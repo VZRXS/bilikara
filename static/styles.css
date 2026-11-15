@@ -10546,6 +10546,11 @@ body.is-presentation-stage-only .left-column {
    remain fixed and the outer Sources scrollbar is suppressed. */
 .request-sources-view .source-browse-scroll.is-detail-view {
   overflow-y: hidden;
+  /* Extend the clipping edge above the fixed header for its hover lift,
+     without moving the TopSlot or adding to its first-card gap. */
+  margin-top: calc(-1 * var(--request-content-paint-inset));
+  padding-top: var(--request-content-paint-inset);
+  box-sizing: border-box;
   padding-right: 0;
   scrollbar-gutter: auto;
 }
@@ -10553,15 +10558,16 @@ body.is-presentation-stage-only .left-column {
 .request-sources-view .source-browse-scroll.is-detail-view > :is(.follow-browser, .favlist-browser) {
   height: 100%;
   grid-template-rows: minmax(0, 1fr) auto;
-  overflow: hidden;
+  /* Let header hover paint reach the outer scrollport's reserved inset. */
+  overflow: visible;
 }
 
 .request-sources-view .source-browse-scroll.is-detail-view .follow-up-items-view {
   height: 100%;
-  padding-top: 2px;
+  padding-top: 0;
   box-sizing: border-box;
   grid-template-rows: auto minmax(0, 1fr);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .request-sources-view .source-browse-scroll.is-detail-view :is(#follow-song-results, #favlist-song-results) {
