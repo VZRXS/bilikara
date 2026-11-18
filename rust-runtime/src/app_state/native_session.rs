@@ -1141,6 +1141,7 @@ impl AppState {
         }
         let sequence = positive(body, "status_sequence")?;
         let item_id = text(body, "item_id")?;
+        let reported_item = item_id.clone();
         let current_time = number(body, "current_time")?;
         let duration = if body.get("duration").is_none_or(Value::is_null) {
             0.0
@@ -1166,6 +1167,12 @@ impl AppState {
         let paused = body["is_paused"]
             .as_bool()
             .ok_or_else(|| ApiError::invalid("缺少暂停状态"))?;
+        // Optional logical intent; is_paused stays the media observation.
+        let play_intent = match body.get("play_intent") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(intent)) => Some(*intent),
+            Some(_) => return Err(ApiError::invalid("无效的播放意图")),
+        };
         if paused == (phase == "playing") {
             return Err(ApiError::invalid("播放状态不一致"));
         }
@@ -1202,6 +1209,26 @@ impl AppState {
             now,
         })?;
         self.native_session.observation = Some(observation);
+        // Once the handback commands have drained, a report that carries the
+        // Host's logical intent ends the handback's authority: intent already
+        // separates a transient split-player hold from a real user pause, so a
+        // user pause right after the handback must win (P10-stab review F1).
+        // Clients without play_intent only report the media observation; for
+        // them a report must agree with the handback, since an observed pause
+        // can still be that hold or the handback's own seek.
+        let drained = self.player_control_head().is_none();
+        let cast = &mut self.native_session.cast;
+        cast.local_play_intent = play_intent.map(|playing| (generation, reported_item, playing));
+        if cast.resume_status_pending
+            && drained
+            && (play_intent.is_some()
+                || cast
+                    .published_resume
+                    .as_ref()
+                    .is_none_or(|resume| resume["is_paused"].as_bool() == Some(paused)))
+        {
+            cast.resume_status_pending = false;
+        }
         self.native_session.revision += 1;
         Ok(json!({"accepted":true,"duplicate":false}))
     }
