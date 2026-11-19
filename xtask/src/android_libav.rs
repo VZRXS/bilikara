@@ -193,6 +193,20 @@ fn binary(tc: &Path, name: &str) -> PathBuf {
     tc.join("bin")
         .join(format!("{name}{}", env::consts::EXE_SUFFIX))
 }
+// Windows extended-length (\\?\) spellings stay inside xtask for filesystem
+// validation only. NDK clang derives its sysroot and libc++ headers from the
+// path it was launched through, and MSYS2 bash cannot map such a PATH entry, so
+// the NDK must be given as an ordinary drive or UNC path (Gradle passes one).
+// Reject it instead of stripping the prefix (AGENTS.md section 6.1).
+fn verbatim(path: &Path) -> bool {
+    matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if prefix.kind().is_verbatim())
+}
+fn launchable_ndk(ndk: &Path) -> Result<()> {
+    if verbatim(ndk) {
+        return Err("Pass --ndk as an ordinary drive or UNC path: NDK clang and MSYS2 tools cannot run through a Windows extended (\\\\?\\) path".into());
+    }
+    Ok(())
+}
 fn library_names(signalsmith: bool) -> Vec<&'static str> {
     let mut names = LIBRARIES.to_vec();
     if signalsmith {
@@ -367,6 +381,31 @@ fn verify_signer(status: &str) -> Result<()> {
     }
     Ok(())
 }
+// MSYS2 gpg/tar reject Windows extended (\\?\) paths, so these tools use
+// relative arguments under the owned work directory.
+fn source_commands(work: &Path) -> [Command; 3] {
+    let source_arg = |name: &str| format!("prefix/source/{name}");
+    let mut gpg = Command::new("gpg");
+    gpg.current_dir(work)
+        .args(["--no-options", "--homedir", "keyring"])
+        .args(["--no-autostart", "--batch", "--dearmor", "--output"])
+        .arg("keyring/release.gpg")
+        .arg(source_arg("ffmpeg-devel.asc"));
+    // gpgv verifies public material without contacting gpg-agent. This also
+    // preserves legitimate long/CJK build paths without Unix socket limits.
+    let mut gpgv = Command::new("gpgv");
+    gpgv.current_dir(work)
+        .args(["--homedir", "keyring", "--keyring", "keyring/release.gpg"])
+        .args(["--status-fd", "1"])
+        .arg(source_arg(&format!("ffmpeg-{VERSION}.tar.xz.asc")))
+        .arg(source_arg(&format!("ffmpeg-{VERSION}.tar.xz")));
+    let mut tar = Command::new("tar");
+    tar.current_dir(work)
+        .arg("-xf")
+        .arg(source_arg(&format!("ffmpeg-{VERSION}.tar.xz")))
+        .args(["-C", "."]);
+    [gpg, gpgv, tar]
+}
 fn upstream(o: &Options, tc: &Path, key: &str) -> Result<PathBuf> {
     let cached = o.cache.join(key);
     if cached.exists() {
@@ -437,32 +476,11 @@ fn upstream(o: &Options, tc: &Path, key: &str) -> Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&keyring, fs::Permissions::from_mode(0o700))?;
     }
-    // MSYS2 gpg/tar reject Windows extended (\\?\) paths, so these tools use
-    // relative arguments under the owned work directory.
-    let source_arg = |name: &str| format!("prefix/source/{name}");
-    let mut gpg = Command::new("gpg");
-    gpg.current_dir(work.path())
-        .args(["--no-options", "--homedir", "keyring"])
-        .args(["--no-autostart", "--batch", "--dearmor", "--output"])
-        .arg("keyring/release.gpg")
-        .arg(source_arg("ffmpeg-devel.asc"));
+    let [gpg, gpgv, tar] = source_commands(work.path());
     execute(gpg, &prefix.join("records/key.log"), 30)?;
-    // gpgv verifies public material without contacting gpg-agent. This also
-    // preserves legitimate long/CJK build paths without Unix socket limits.
-    let mut gpg = Command::new("gpgv");
-    gpg.current_dir(work.path())
-        .args(["--homedir", "keyring", "--keyring", "keyring/release.gpg"])
-        .args(["--status-fd", "1"])
-        .arg(source_arg(&format!("ffmpeg-{VERSION}.tar.xz.asc")))
-        .arg(source_arg(&format!("ffmpeg-{VERSION}.tar.xz")));
     let sig = prefix.join("records/signature.log");
-    execute(gpg, &sig, 30)?;
+    execute(gpgv, &sig, 30)?;
     verify_signer(&fs::read_to_string(sig)?)?;
-    let mut tar = Command::new("tar");
-    tar.current_dir(work.path())
-        .arg("-xf")
-        .arg(source_arg(&format!("ffmpeg-{VERSION}.tar.xz")))
-        .args(["-C", "."]);
     execute(tar, &prefix.join("records/extract.log"), 60)?;
     let source = work.path().join(format!("ffmpeg-{VERSION}"));
     let mut build = Command::new("bash");
@@ -1040,6 +1058,69 @@ fn source_kit(root: &Path, prefix: &Path, to: &Path) -> Result<()> {
     zip.finish()?;
     Ok(())
 }
+// The companion sources, headers and libraries are copied under the owned stage
+// directory first; NDK clang then sees only relative arguments there, so quoted
+// includes resolve beside their source even when the stage path is extended.
+fn companion_commands(
+    tc: &Path,
+    stage: &Path,
+    abi: Abi,
+    signalsmith: bool,
+) -> (Option<Command>, Command) {
+    let target = format!("--target={}24", abi.triple);
+    let cpp = signalsmith.then(|| {
+        let mut cpp = command(tc, "clang++");
+        cpp.current_dir(stage).arg(&target).args([
+            "-std=c++17",
+            "-O2",
+            "-fPIC",
+            "-fvisibility=hidden",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            "media-libav/stretch.cpp",
+            "-o",
+            "stretch.o",
+        ]);
+        cpp
+    });
+    let mut cc = command(tc, "clang");
+    cc.current_dir(stage).arg(target).args([
+        "-std=c11",
+        "-O2",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-shared",
+        "-I",
+        "include",
+        "-I",
+        ".",
+        "media-libav/probe.c",
+        "-L",
+        "lib",
+        "-lavformat",
+        "-lavcodec",
+        "-lavutil",
+        "-lswresample",
+        "-lm",
+        "-Wl,-z,defs",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,-z,common-page-size=16384",
+        "-Wl,-soname,libbilikara_media_libav.so",
+    ]);
+    if signalsmith {
+        cc.args(["stretch.o", "-lc++_shared"]);
+    }
+    cc.arg("-o").arg(format!(
+        "payload/jniLibs/{}/libbilikara_media_libav.so",
+        abi.name
+    ));
+    (cpp, cc)
+}
 fn companion(root: &Path, o: &Options, tc: &Path, prefix: &Path, key: &str) -> Result<()> {
     let parent = o.out.parent().ok_or("No Android output parent")?;
     fs::create_dir_all(parent)?;
@@ -1078,22 +1159,8 @@ fn companion(root: &Path, o: &Options, tc: &Path, prefix: &Path, key: &str) -> R
         files::copy(&source, &stage.path().join("lib").join(name))?;
         files::copy(&source, &libraries.join(name))?;
     }
-    let target = format!("--target={}24", o.abi.triple);
-    if o.signalsmith {
-        let mut cpp = command(tc, "clang++");
-        cpp.current_dir(stage.path()).arg(&target).args([
-            "-std=c++17",
-            "-O2",
-            "-fPIC",
-            "-fvisibility=hidden",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-c",
-            "media-libav/stretch.cpp",
-            "-o",
-            "stretch.o",
-        ]);
+    let (cpp, cc) = companion_commands(tc, stage.path(), o.abi, o.signalsmith);
+    if let Some(cpp) = cpp {
         execute(cpp, &stage.path().join("cpp.log"), 120)?;
         files::copy(
             &tc.join("sysroot/usr/lib")
@@ -1102,40 +1169,6 @@ fn companion(root: &Path, o: &Options, tc: &Path, prefix: &Path, key: &str) -> R
             &libraries.join("libc++_shared.so"),
         )?;
     }
-    let mut cc = command(tc, "clang");
-    cc.current_dir(stage.path()).arg(target).args([
-        "-std=c11",
-        "-O2",
-        "-fPIC",
-        "-fvisibility=hidden",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-shared",
-        "-I",
-        "include",
-        "-I",
-        ".",
-        "media-libav/probe.c",
-        "-L",
-        "lib",
-        "-lavformat",
-        "-lavcodec",
-        "-lavutil",
-        "-lswresample",
-        "-lm",
-        "-Wl,-z,defs",
-        "-Wl,-z,max-page-size=16384",
-        "-Wl,-z,common-page-size=16384",
-        "-Wl,-soname,libbilikara_media_libav.so",
-    ]);
-    if o.signalsmith {
-        cc.args(["stretch.o", "-lc++_shared"]);
-    }
-    cc.arg("-o").arg(format!(
-        "payload/jniLibs/{}/libbilikara_media_libav.so",
-        o.abi.name
-    ));
     execute(cc, &stage.path().join("cc.log"), 120)?;
     let mut facts = BTreeMap::new();
     for name in library_names(o.signalsmith) {
@@ -1249,6 +1282,7 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
     // Validate the NDK through canonical paths, retaining the caller's native
     // spelling for the launched compiler's own sysroot discovery.
     paths::absolute(&o.ndk)?;
+    launchable_ndk(&o.ndk)?;
     o.out = paths::absolute(&o.out)?;
     o.cache = libav_cache::cache_location(&root, &o.cache)?;
     paths::disjoint(&o.out, &o.cache)?;
@@ -1748,6 +1782,99 @@ mod tests {
             let mut args = base.clone();
             args.extend(extra.into_iter().map(Into::into));
             assert!(options(args).is_err());
+        }
+    }
+    #[test]
+    fn external_tools_receive_relative_arguments_in_their_owned_directory() {
+        // Owned directories may be canonical (extended on Windows); tools never see them as arguments.
+        let (work, stage, tc) = if cfg!(windows) {
+            (
+                r"\\?\C:\cache\.android-libav-work",
+                r"\\?\C:\out\.android-libav-output-1",
+                r"C:\Android\ndk\toolchains\llvm\prebuilt\windows-x86_64",
+            )
+        } else {
+            (
+                "/cache/.android-libav-work",
+                "/out/.android-libav-output-1",
+                "/android/ndk/toolchains/llvm/prebuilt/linux-x86_64",
+            )
+        };
+        let (work, stage, tc) = (Path::new(work), Path::new(stage), Path::new(tc));
+        let check = |cmd: &Command, cwd: &Path| {
+            assert_eq!(cmd.get_current_dir(), Some(cwd));
+            for arg in cmd.get_args() {
+                let text = arg.to_string_lossy();
+                assert!(
+                    !Path::new(arg).is_absolute()
+                        && !verbatim(Path::new(arg))
+                        && !text.starts_with('\\')
+                        && !text.starts_with('/'),
+                    "{:?} passes {text}",
+                    cmd.get_program()
+                );
+            }
+        };
+        let names: Vec<_> = source_commands(work)
+            .iter()
+            .map(|cmd| {
+                check(cmd, work);
+                cmd.get_program().to_owned()
+            })
+            .collect();
+        assert_eq!(names, ["gpg", "gpgv", "tar"]);
+        for signalsmith in [false, true] {
+            let (cpp, cc) = companion_commands(tc, stage, abi("arm64-v8a").unwrap(), signalsmith);
+            assert_eq!(cpp.is_some(), signalsmith);
+            if let Some(cpp) = &cpp {
+                check(cpp, stage);
+                assert_eq!(cpp.get_program(), binary(tc, "clang++").as_os_str());
+            }
+            check(&cc, stage);
+            assert_eq!(
+                cc.get_program(),
+                binary(tc, "clang").as_os_str(),
+                "NDK tools keep the caller's spelling"
+            );
+            let args: Vec<_> = cc
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(args.contains(&"media-libav/probe.c".into()));
+            assert_eq!(args.contains(&"stretch.o".into()), signalsmith);
+            assert_eq!(
+                args.last().unwrap(),
+                "payload/jniLibs/arm64-v8a/libbilikara_media_libav.so"
+            );
+        }
+    }
+    #[test]
+    fn ordinary_ndk_paths_are_launchable() {
+        let plain = if cfg!(windows) {
+            r"C:\Android\Sdk\ndk\27.0.12077973"
+        } else {
+            "/opt/android/ndk/27.0.12077973"
+        };
+        assert!(!verbatim(Path::new(plain)));
+        assert!(launchable_ndk(Path::new(plain)).is_ok());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_ndk_paths_are_rejected_without_stripping() {
+        for path in [
+            r"\\?\C:\Android\Sdk\ndk",
+            r"\\?\UNC\server\share\ndk",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\ndk",
+        ] {
+            assert!(verbatim(Path::new(path)), "{path}");
+            let error = launchable_ndk(Path::new(path)).unwrap_err().to_string();
+            assert!(
+                error.contains("--ndk") && error.contains(r"\\?\"),
+                "{error}"
+            );
+        }
+        for path in [r"C:\Android\Sdk\ndk", r"\\server\share\ndk", r"\\.\C:\ndk"] {
+            assert!(!verbatim(Path::new(path)), "{path}");
         }
     }
     #[test]
