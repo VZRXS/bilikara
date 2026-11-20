@@ -2033,6 +2033,14 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   color: var(--muted);
 }
 
+/* Only a desktop exit runs the cache cleanup; Android and iOS end the app
+   without it, so they offer a manual clear (the compact data-reset tool) in
+   place of the promise. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .cache-auto-clear-hint,
+:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .cache-clear-button {
+  display: none;
+}
+
 .cache-slider-block {
   width: min(190px, 100%);
 }
