@@ -19,6 +19,72 @@ const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function home(t) { const result = mkdtempSync(path.join(tmpdir(), 'native business 中文 $() & ')); t.after(() => rmSync(result, { recursive: true, force: true })); return result; }
 const start = (directory, env = isolatedEnvironment(directory), assets = path.join(root, 'static')) => RunningHost.start(executable, directory, ['--headless', '--port', '0', '--data-dir', path.join(directory, 'data'), '--static-dir', assets], env);
 
+test('ear-monitor audio uses real Range/HEAD, rejects ordinary originals and bounds live responses', {timeout:300000}, async t => {
+  const {default:http} = await import('node:http');
+  const {buildNativeAlpha} = await import('./native_runtime_artifacts.mjs');
+  const binary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  const directory = home(t), video = path.join(directory, 'video.mp4'), audio = path.join(directory, 'audio.m4a');
+  writeFileSync(video, 'video'); writeFileSync(audio, Buffer.alloc(8 * 1024 * 1024, 7));
+  const host = await RunningHost.start(binary, directory, [directory, path.join(root, 'static'), video, audio, '3'], isolatedEnvironment(directory), true);
+  const held = [];
+  const open = (client, url, method='GET') => new Promise((resolve, reject) => {
+    const request = http.request(new URL(url, client.base), {method, headers:{Cookie:[...client.cookies].map(([k,v])=>`${k}=${v}`).join('; ')}}, response => {
+      response.on('error', ()=>{}); response.pause(); resolve({request,response});
+    });
+    request.on('error', reject); request.end();
+  });
+  try {
+    const remotes = [];
+    for (let i=0;i<7;i++) {
+      const remote = new HttpClient(host.base); await remote.request('/remote');
+      await remote.api('/api/remote-identity/register', {name:'Alice',claim:true}); remotes.push(remote);
+    }
+    const listing = await remotes[0].api('/api/ear-monitor/tracks');
+    assert.deepEqual(listing.items.map(item=>item.role), ['current','next']);
+    const track = listing.items[0].tracks[0], url = track.url;
+    assert.equal(track.delivery, 'original'); assert.equal('original_url' in track, false);
+    const range = await remotes[0].request(url, undefined, {Range:'bytes=2-4'});
+    assert.equal(range.status,206); assert.deepEqual(range.body,Buffer.from([7,7,7]));
+    assert.equal(range.headers['content-range'],`bytes 2-4/${8*1024*1024}`);
+    assert.match(range.headers['cache-control'],/private.*immutable/);
+    const head = await open(remotes[0], url, 'HEAD');
+    assert.equal(head.response.statusCode,200); assert.equal(head.response.headers['content-length'],String(8*1024*1024));
+    head.response.resume();
+    const badRange = await remotes[0].request(url, undefined, {Range:'bytes=99999999-'});
+    assert.equal(badRange.status,416);
+    const original = url.replace('/audio/','/original/');
+    const ordinaryOriginal = await remotes[0].request(original);
+    assert.equal(ordinaryOriginal.status,404); assert.equal(JSON.parse(ordinaryOriginal.body).code,'not_transcoded_track');
+    assert.equal((await host.request(url)).status,403); assert.equal((await host.request(original)).status,403);
+    for (let i=0;i<16;i++) {
+      const client = remotes[Math.floor(i/3)];
+      const stream = await open(client,url); assert.equal(stream.response.statusCode,200); held.push(stream);
+      if(i===2) assert.equal((await remotes[0].request(url)).status,429,'one device has at most three live responses');
+    }
+    assert.equal((await remotes[6].request(url)).status,429,'sixteen live responses exhaust the shared budget');
+    assert.equal((await remotes[6].request(original)).status,429,'original and audio share the same budget');
+    assert.equal((await host.api('/api/state')).ear_monitor.listeners,6);
+    assert.equal('ear_monitor' in await remotes[6].api('/api/state'),false);
+    for(const stream of held) {stream.response.destroy();stream.request.destroy();} held.length=0;
+    await waitFor(async()=> (await remotes[0].request(url,undefined,{Range:'bytes=0-0'})).status===206,'audio permits were not retired');
+    const beforePermission = await host.api('/api/state');
+    const disabled = await host.api('/api/ear-monitor/settings',{enabled:false});
+    assert.equal(disabled.player_settings.ear_monitor_enabled,false); assert.equal(disabled.capabilities.ear_monitor,false);
+    assert.equal(disabled.playback_generation,beforePermission.playback_generation);
+    assert.equal(disabled.current_item.item_incarnation_id,beforePermission.current_item.item_incarnation_id);
+    assert.equal(disabled.current_item.artifact_set_id,beforePermission.current_item.artifact_set_id);
+    for(const route of ['/api/ear-monitor/clock','/api/ear-monitor/tracks',url,original]) {
+      const denied=await remotes[0].request(route); assert.equal(denied.status,403);assert.equal(JSON.parse(denied.body).code,'ear_monitor_disabled');
+    }
+    const enabled = await host.api('/api/ear-monitor/settings',{enabled:true});
+    assert.equal(enabled.capabilities.ear_monitor,true);
+    assert.equal((await remotes[0].request('/api/ear-monitor/settings',{enabled:false})).status,403);
+  } finally {
+    for(const stream of held) {stream.response.destroy();stream.request.destroy();}
+    await host.close();
+  }
+});
+
 test('ear-monitor clock round trips share a monotonic origin for Host and LAN Remote', async t => {
   const directory = home(t);
   const host = await start(directory);

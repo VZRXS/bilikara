@@ -604,6 +604,7 @@ mod tests {
             sample_root: None,
             stop: Arc::new(AtomicBool::new(false)),
             api_slots: Arc::new(Semaphore::new(1)),
+            ear_slots: Arc::new(Semaphore::new(16)),
             export_slots: Arc::new(Semaphore::new(1)),
             export_renderer: std::sync::OnceLock::new(),
             port: 0,

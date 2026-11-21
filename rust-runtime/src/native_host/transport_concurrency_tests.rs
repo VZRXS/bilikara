@@ -59,6 +59,7 @@ fn health_while_stalled(assets: AssetSource, release: &Stall, stalled: impl Fn()
         assets,
         stop: Arc::new(AtomicBool::new(false)),
         api_slots: Arc::new(Semaphore::new(32)),
+        ear_slots: Arc::new(Semaphore::new(16)),
         export_slots: Arc::new(Semaphore::new(1)),
         export_renderer: Default::default(),
         port,

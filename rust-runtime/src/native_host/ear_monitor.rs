@@ -3,6 +3,7 @@
 //! ordinary API slots. Listener leases are transient; only Q5 is persisted.
 use super::*;
 use crate::app_state::AppState;
+use axum::body::HttpBody;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -101,6 +102,250 @@ pub(super) fn heartbeat(revision: u64) -> String {
     )
 }
 
+#[derive(Default)]
+pub(crate) struct Listeners(HashMap<String, Listener>);
+struct Listener {
+    generation: u64,
+    last_seen: Instant,
+    in_flight: usize,
+    track_id: String,
+    bytes: u64,
+}
+impl Listeners {
+    fn admit(&mut self, device: &str, track: &str, generation: u64) -> Result<(), ApiError> {
+        let instant = Instant::now();
+        self.0.retain(|_, listener| {
+            listener.in_flight > 0
+                || instant.saturating_duration_since(listener.last_seen) < Duration::from_secs(60)
+        });
+        if self.0.len() >= 256 && !self.0.contains_key(device) {
+            return Err(busy());
+        }
+        let listener = self.0.entry(device.into()).or_insert_with(|| Listener {
+            generation,
+            last_seen: instant,
+            in_flight: 0,
+            track_id: String::new(),
+            bytes: 0,
+        });
+        if listener.in_flight >= 3 {
+            return Err(busy());
+        }
+        if listener.generation != generation {
+            listener.generation = generation;
+            listener.bytes = 0;
+        }
+        listener.last_seen = instant;
+        listener.in_flight += 1;
+        listener.track_id = track.into();
+        Ok(())
+    }
+    fn release(&mut self, device: &str) {
+        if let Some(listener) = self.0.get_mut(device) {
+            listener.in_flight = listener.in_flight.saturating_sub(1);
+        }
+    }
+    fn read(&mut self, device: &str, generation: u64, bytes: usize) {
+        if let Some(listener) = self.0.get_mut(device)
+            && listener.generation == generation
+        {
+            listener.bytes = listener.bytes.saturating_add(bytes as u64);
+        }
+    }
+    pub(crate) fn snapshot(&self, generation: u64, name: impl Fn(&str) -> Option<String>) -> Value {
+        let instant = Instant::now();
+        let mut listeners = self.0.iter().filter_map(|(key, listener)| {
+            let age = instant.saturating_duration_since(listener.last_seen).as_secs_f64();
+            (age < 60.0 && listener.generation == generation).then(|| name(key).map(|name| (listener.last_seen, json!({
+                "device_name":name, "last_seen_ago_s":age, "track_id":listener.track_id, "bytes":listener.bytes
+            })))).flatten()
+        }).collect::<Vec<_>>();
+        listeners.sort_by_key(|(last, _)| std::cmp::Reverse(*last));
+        json!({"listeners":listeners.len(),"recent":listeners.into_iter().take(16).map(|(_, value)| value).collect::<Vec<_>>()})
+    }
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+fn unavailable() -> ApiError {
+    ApiError::new(403, "ear_monitor_unavailable", "耳返仅限局域网使用")
+}
+fn authorize_audio(
+    app: &AppState,
+    identity: &Identity,
+    address: IpAddr,
+) -> Result<(String, u64), ApiError> {
+    let device = app.native_ear_authorize(identity)?;
+    if !lan_address(address) {
+        return Err(unavailable());
+    }
+    let (_, _, generation) = app.native_ktv_identity(identity).ok_or_else(unavailable)?;
+    Ok((device, generation))
+}
+fn candidates(
+    app: &AppState,
+) -> Result<Vec<(crate::app_state::PlaylistItem, &'static str)>, ApiError> {
+    let input = app.native_cast_input()?;
+    Ok(input
+        .current_item
+        .into_iter()
+        .map(|item| (item, "current"))
+        .chain(input.next_item.into_iter().map(|item| (item, "next")))
+        .collect())
+}
+// E2 exposes known FLAC originals. H2 replaces this hook with complete native
+// probe facts (rate/channels/AAC profile) when admitting transcode tasks.
+fn needs_transcode(variant: &serde_json::Map<String, Value>) -> bool {
+    variant["audio_url"]
+        .as_str()
+        .is_some_and(|url| url.ends_with(".flac"))
+}
+fn tracks(app: &AppState, query: &str) -> Result<Value, ApiError> {
+    let mut requested = None;
+    let mut want = None;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if !identifier(&value) {
+            return Err(ApiError::invalid("无效的音轨标识"));
+        }
+        let slot = match key.as_ref() {
+            "item_id" => &mut requested,
+            "want" => &mut want,
+            _ => return Err(ApiError::invalid("无效的音轨参数")),
+        };
+        if slot.replace(value.into_owned()).is_some() {
+            return Err(ApiError::invalid("重复的音轨参数"));
+        }
+    }
+    let items = candidates(app)?;
+    if requested
+        .as_ref()
+        .is_some_and(|id| !items.iter().any(|(item, _)| &item.id == id))
+    {
+        return Err(ApiError::new(404, "not_current", "歌曲不在当前播放窗口"));
+    }
+    Ok(
+        json!({"items":items.into_iter().filter(|(item, _)| item.cache_status == "ready" && requested.as_ref().is_none_or(|id| id == &item.id))
+        .map(|(item, role)| {
+            let tracks = item.audio_variants.iter().filter_map(|variant| {
+                let id = variant["id"].as_str()?;
+                if !identifier(id) || !identifier(&item.id) || !identifier(&item.artifact_set_id) { return None; }
+                let flac = needs_transcode(variant);
+                let mut track = json!({"id":id,"label":variant["label"],"page":variant["page"],
+                    "mime":if flac {"audio/flac"} else {"audio/mp4"},"codec":if flac {json!("flac")} else {Value::Null},
+                    "delivery":"original","state":"ready","source_codec":if flac {json!("flac")} else {Value::Null},"source_rate":Value::Null,
+                    "url":format!("/api/ear-monitor/audio/{}/{}/{}",item.id,item.artifact_set_id,id)});
+                if flac { track["original_url"] = json!(format!("/api/ear-monitor/original/{}/{}/{}",item.id,item.artifact_set_id,id)); }
+                Some(track)
+            }).collect::<Vec<_>>();
+            json!({"item_id":item.id,"artifact_set_id":item.artifact_set_id,"role":role,"host_selected_variant_id":item.selected_audio_variant_id,"tracks":tracks})
+        }).collect::<Vec<_>>() }),
+    )
+}
+fn select(app: &AppState, path: &str) -> Result<(String, String), ApiError> {
+    let pieces = path
+        .trim_start_matches("/api/ear-monitor/")
+        .split('/')
+        .collect::<Vec<_>>();
+    if pieces.len() != 4
+        || !matches!(pieces[0], "audio" | "original")
+        || !pieces[1..].iter().all(|s| identifier(s))
+    {
+        return Err(ApiError::new(404, "not_current", "无效的音轨地址"));
+    }
+    let item = candidates(app)?
+        .into_iter()
+        .find(|(item, _)| item.id == pieces[1])
+        .map(|(item, _)| item)
+        .ok_or_else(|| ApiError::new(404, "not_current", "歌曲不在当前播放窗口"))?;
+    if item.artifact_set_id != pieces[2] {
+        return Err(ApiError::new(410, "stale_artifact", "音轨缓存已替换"));
+    }
+    if item.cache_status != "ready" {
+        return Err(ApiError::new(404, "not_current", "音轨尚未就绪"));
+    }
+    let variant = item
+        .audio_variants
+        .iter()
+        .find(|variant| variant["id"] == pieces[3])
+        .ok_or_else(|| ApiError::new(404, "not_current", "音轨不存在"))?;
+    if pieces[0] == "original" && !needs_transcode(variant) {
+        return Err(ApiError::new(
+            404,
+            "not_transcoded_track",
+            "普通音轨无需原始文件回退",
+        ));
+    }
+    let path = variant["audio_url"]
+        .as_str()
+        .filter(|url| url.starts_with(&format!("/media/{}/", item.artifact_relative_directory)))
+        .filter(|url| {
+            url.strip_prefix("/media/")
+                .and_then(files::safe_relative)
+                .is_some()
+        })
+        .ok_or_else(|| ApiError::new(404, "not_current", "音轨地址无效"))?;
+    Ok((path.into(), pieces[3].into()))
+}
+
+struct AudioLease {
+    device: String,
+    generation: u64,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+impl Drop for AudioLease {
+    fn drop(&mut self) {
+        let device = std::mem::take(&mut self.device);
+        retire_state(move |app| {
+            app.native().ear_listeners.release(&device);
+            Ok(())
+        });
+    }
+}
+struct AudioReader {
+    body: Body,
+    buffered: axum::body::Bytes,
+    lease: AudioLease,
+}
+impl tokio::io::AsyncRead for AudioReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if buffer.remaining() == 0 {
+            return std::task::Poll::Ready(Ok(()));
+        }
+        while self.buffered.is_empty() {
+            match std::pin::Pin::new(&mut self.body).poll_frame(cx) {
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+                std::task::Poll::Ready(None) => return std::task::Poll::Ready(Ok(())),
+                std::task::Poll::Ready(Some(Err(error))) => {
+                    return std::task::Poll::Ready(Err(std::io::Error::other(error)));
+                }
+                std::task::Poll::Ready(Some(Ok(frame))) => {
+                    if let Ok(bytes) = frame.into_data() {
+                        self.buffered = bytes;
+                    }
+                }
+            }
+        }
+        let bytes = self.buffered.len().min(buffer.remaining());
+        buffer.put_slice(&self.buffered.split_to(bytes));
+        let device = self.lease.device.clone();
+        let generation = self.lease.generation;
+        retire_state(move |app| {
+            app.native().ear_listeners.read(&device, generation, bytes);
+            Ok(())
+        });
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
 pub(super) async fn route(
     context: Arc<HostContext>,
     identity: Identity,
@@ -146,12 +391,466 @@ pub(super) async fn route(
         .await?;
         return Ok(json_response(200, json!({"ok":true,"data":snapshot})));
     }
-    Err(ApiError::new(404, "not_found", "耳返接口不存在"))
+    if path == "/api/ear-monitor/tracks" && request.method() == Method::GET {
+        let query = request.uri().query().unwrap_or("").to_owned();
+        let value = state_task(move |app| {
+            authorize_audio(app, &identity, address)?;
+            tracks(app, &query)
+        })
+        .await?;
+        return Ok(json_response(200, json!({"ok":true,"data":value})));
+    }
+    if !(path.starts_with("/api/ear-monitor/audio/")
+        || path.starts_with("/api/ear-monitor/original/"))
+        || !matches!(*request.method(), Method::GET | Method::HEAD)
+    {
+        return Err(ApiError::new(404, "not_found", "耳返接口不存在"));
+    }
+    let auth = identity.clone();
+    state_task(move |app| authorize_audio(app, &auth, address)).await?;
+    let permit = context
+        .ear_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| busy())?;
+    let (media, lease) = state_task(move |app| {
+        let (device, generation) = authorize_audio(app, &identity, address)?;
+        let (media, track) = select(app, &path)?;
+        app.native()
+            .ear_listeners
+            .admit(&device, &track, generation)?;
+        Ok((
+            media,
+            AudioLease {
+                device,
+                generation,
+                _permit: permit,
+            },
+        ))
+    })
+    .await?;
+    let head = request.method() == Method::HEAD;
+    let response = files::media(&context, &media, request.headers(), head).await?;
+    let (mut parts, body) = response.into_parts();
+    if !head && matches!(parts.status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
+        parts.headers.insert(
+            "cache-control",
+            "private, max-age=31536000, immutable".parse().unwrap(),
+        );
+        let reader = AudioReader {
+            body,
+            buffered: axum::body::Bytes::new(),
+            lease,
+        };
+        return Ok(Response::from_parts(
+            parts,
+            Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
+                reader,
+                64 * 1024,
+            )),
+        ));
+    }
+    drop(lease);
+    if head && parts.status.is_success() {
+        parts.headers.insert(
+            "cache-control",
+            "private, max-age=31536000, immutable".parse().unwrap(),
+        );
+    }
+    Ok(Response::from_parts(parts, body))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::{AppStateRequest, CacheEvent};
+
+    fn phone(app: &mut AppState, token: &str) -> Identity {
+        let identity = Identity {
+            token: app.native_join_remote("", token.into()).unwrap(),
+            loopback: false,
+            client: token.into(),
+        };
+        app.native_register(&identity, &json!({"name":"Alice","claim":true}), false, 3.0)
+            .unwrap();
+        identity
+    }
+    fn fixture(root: &Path) -> (AppState, Identity, Identity) {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        app.open_artifact_lifetime(root).unwrap();
+        let template = app.native_core_snapshot().unwrap().current_item.unwrap();
+        for id in ["next", "later"] {
+            let mut item = template.clone();
+            item.id = id.into();
+            app.native_execute(AppStateRequest::AddItem {
+                schema_version: 1,
+                item,
+                position: "tail".into(),
+                requester_name: "Alice".into(),
+                requester_user_id: None,
+                reset_av_delay: false,
+                allow_repeat: true,
+                now: 2.0,
+            })
+            .unwrap();
+        }
+        for id in ["first", "next", "later"] {
+            let snapshot = app.native_core_snapshot().unwrap();
+            let item = snapshot
+                .current_item
+                .iter()
+                .chain(&snapshot.playlist)
+                .find(|item| item.id == id)
+                .unwrap();
+            let reserved = app
+                .native_execute(AppStateRequest::BeginCacheAttempt {
+                    schema_version: 1,
+                    item_id: id.into(),
+                    expected_item_incarnation_id: item.item_incarnation_id.clone(),
+                })
+                .unwrap();
+            let relative = reserved["artifact_relative_directory"].as_str().unwrap();
+            let directory = root.join(relative);
+            std::fs::create_dir_all(&directory).unwrap();
+            for file in ["video.mp4", "audio.m4a", "audio.flac"] {
+                std::fs::write(directory.join(file), b"0123456789").unwrap();
+            }
+            let event: CacheEvent = serde_json::from_value(json!({"kind":"ready","message":"ready",
+                "video_relative_path":format!("{relative}/video.mp4"),"video_media_url":format!("/media/{relative}/video.mp4"),
+                "audio_variants":[{"id":"aac","label":"AAC","page":1,"audio_url":format!("/media/{relative}/audio.m4a")},
+                    {"id":"flac","label":"FLAC","page":1,"audio_url":format!("/media/{relative}/audio.flac")}],
+                "selected_audio_variant_id":"aac","item_incarnation_id":reserved["item_incarnation_id"],
+                "artifact_set_id":reserved["artifact_set_id"],"artifact_relative_directory":relative})).unwrap();
+            app.native_execute(AppStateRequest::ApplyCacheEvent {
+                schema_version: 1,
+                item_id: id.into(),
+                cache_attempt_token: reserved["cache_attempt_token"].as_u64().unwrap(),
+                event,
+                now: 3.0,
+            })
+            .unwrap();
+        }
+        let remote = phone(&mut app, "ear-phone");
+        (app, host, remote)
+    }
+    fn context(directory: &Path) -> Arc<HostContext> {
+        Arc::new(HostContext {
+            directory: directory.into(),
+            cache_root: directory.into(),
+            assets: Arc::new(|_| None),
+            sample_root: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            api_slots: Arc::new(Semaphore::new(0)),
+            ear_slots: Arc::new(Semaphore::new(16)),
+            export_slots: Arc::new(Semaphore::new(1)),
+            export_renderer: Default::default(),
+            port: 9123,
+            desktop: true,
+            bind_address: std::net::Ipv4Addr::LOCALHOST,
+            allowed_hosts: Default::default(),
+            bbdown: None,
+            aria2: Default::default(),
+            aria2_prepare: Default::default(),
+            shutdown_token: None,
+            desktop_installation: None,
+            workers: Default::default(),
+        })
+    }
+    fn request(path: &str, method: Method, range: Option<&str>) -> Request<Body> {
+        let mut request = Request::builder().uri(path).method(method);
+        if let Some(range) = range {
+            request = request.header("range", range);
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn ear_audio_window_original_urls_authorization_and_path_injection() {
+        let root = std::env::temp_dir().join(format!("ear-auth-{}", token().unwrap()));
+        let (mut app, host, remote) = fixture(&root);
+        let data = tracks(&app, "want=flac").unwrap();
+        assert_eq!(data["items"].as_array().unwrap().len(), 2);
+        assert_eq!(data["items"][0]["role"], "current");
+        assert_eq!(data["items"][1]["role"], "next");
+        assert_eq!(data["items"][0]["tracks"][1]["delivery"], "original");
+        let audio = data["items"][0]["tracks"][1]["url"].as_str().unwrap();
+        let original = data["items"][0]["tracks"][1]["original_url"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            select(&app, audio).unwrap(),
+            select(&app, original).unwrap()
+        );
+        assert!(data["items"][0]["tracks"][0].get("original_url").is_none());
+        assert_eq!(
+            select(&app, &original.replace("/flac", "/aac"))
+                .unwrap_err()
+                .code,
+            "not_transcoded_track"
+        );
+        assert_eq!(tracks(&app, "item_id=later").unwrap_err().status, 404);
+        for url in [audio, original] {
+            assert_eq!(
+                select(&app, &url.replace("/first/", "/later/"))
+                    .unwrap_err()
+                    .status,
+                404
+            );
+            assert_eq!(
+                select(
+                    &app,
+                    &url.replace(data["items"][0]["artifact_set_id"].as_str().unwrap(), "old")
+                )
+                .unwrap_err()
+                .status,
+                410
+            );
+            for injected in ["..", "%2e%2e", "C:", "a%2fb", "a\\b", "https:"] {
+                assert!(select(&app, &url.replace("/flac", &format!("/{injected}"))).is_err());
+            }
+        }
+        let local = "192.168.1.2".parse().unwrap();
+        assert!(authorize_audio(&app, &remote, local).is_ok());
+        assert_eq!(authorize_audio(&app, &host, local).unwrap_err().status, 403);
+        assert_eq!(
+            authorize_audio(&app, &remote, "8.8.8.8".parse().unwrap())
+                .unwrap_err()
+                .status,
+            403
+        );
+        let visitor = Identity {
+            token: app.native_join_remote("", "visitor".into()).unwrap(),
+            ..remote.clone()
+        };
+        assert_eq!(
+            authorize_audio(&app, &visitor, local).unwrap_err().status,
+            403
+        );
+        app.native_execute(AppStateRequest::SetEarMonitorEnabled {
+            schema_version: 1,
+            enabled: false,
+            now: 5.0,
+        })
+        .unwrap();
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["capabilities"]["ear_monitor"],
+            false
+        );
+        assert_eq!(
+            authorize_audio(&app, &remote, local).unwrap_err().code,
+            "ear_monitor_disabled"
+        );
+        assert!(
+            app.native_snapshot(false)
+                .unwrap()
+                .get("ear_monitor")
+                .is_none()
+        );
+        app.native_execute(AppStateRequest::SetEarMonitorEnabled {
+            schema_version: 1,
+            enabled: true,
+            now: 6.0,
+        })
+        .unwrap();
+        app.native_execute(AppStateRequest::BeginSession {
+            schema_version: 1,
+            new_session: crate::app_state::SessionArchiveSeed {
+                file_name: "new.json".into(),
+                session_started_at: 7.0,
+                items: vec![],
+            },
+            now: 7.0,
+        })
+        .unwrap();
+        assert_eq!(
+            authorize_audio(&app, &remote, local).unwrap_err().status,
+            403
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ear_audio_range_head_reader_lease_and_response_limits() {
+        let _lock = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!("ear-stream-{}", token().unwrap()));
+        let (fixture, _, remote) = fixture(&root);
+        let data = tracks(&fixture, "").unwrap();
+        let audio = data["items"][0]["tracks"][1]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let original = data["items"][0]["tracks"][1]["original_url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let artifact = root.join(
+            fixture
+                .native_core_snapshot()
+                .unwrap()
+                .current_item
+                .unwrap()
+                .artifact_relative_directory,
+        );
+        with_app(|app| {
+            *app = fixture;
+            Ok(())
+        })
+        .unwrap();
+        let context = context(&root);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = "127.0.0.1".parse().unwrap();
+        runtime.block_on(async {
+            for path in [&audio, &original] {
+                let response = route(
+                    context.clone(),
+                    remote.clone(),
+                    local,
+                    request(path, Method::GET, Some("bytes=2-4")),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.status(), 206);
+                assert_eq!(response.headers()["content-range"], "bytes 2-4/10");
+                assert_eq!(response.headers()["content-type"], "audio/flac");
+                assert!(
+                    response.headers()["cache-control"]
+                        .to_str()
+                        .unwrap()
+                        .contains("immutable")
+                );
+                assert_eq!(
+                    to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+                    b"234"
+                );
+                let response = route(
+                    context.clone(),
+                    remote.clone(),
+                    local,
+                    request(path, Method::HEAD, None),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.headers()["content-length"], "10");
+                assert!(
+                    to_bytes(response.into_body(), 100)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                let response = route(
+                    context.clone(),
+                    remote.clone(),
+                    local,
+                    request(path, Method::GET, Some("bytes=100-")),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.status(), 416);
+                assert_eq!(response.headers()["content-range"], "bytes */10");
+            }
+            let mut held = Vec::new();
+            for _ in 0..3 {
+                held.push(
+                    route(
+                        context.clone(),
+                        remote.clone(),
+                        local,
+                        request(&audio, Method::GET, None),
+                    )
+                    .await
+                    .unwrap(),
+                );
+            }
+            assert_eq!(
+                route(
+                    context.clone(),
+                    remote.clone(),
+                    local,
+                    request(&original, Method::GET, None)
+                )
+                .await
+                .unwrap_err()
+                .status,
+                429
+            );
+            for n in 1..6 {
+                let phone = with_app(|app| Ok(phone(app, &format!("listener-{n}")))).unwrap();
+                for _ in 0..3 {
+                    if held.len() == 16 {
+                        break;
+                    }
+                    held.push(
+                        route(
+                            context.clone(),
+                            phone.clone(),
+                            local,
+                            request(&original, Method::GET, None),
+                        )
+                        .await
+                        .unwrap(),
+                    );
+                }
+            }
+            assert_eq!(context.ear_slots.available_permits(), 0);
+            assert_eq!(
+                route(
+                    context.clone(),
+                    remote.clone(),
+                    local,
+                    request(&audio, Method::HEAD, None)
+                )
+                .await
+                .unwrap_err()
+                .status,
+                429
+            );
+            let stats =
+                with_app(|app| Ok(app.native_snapshot(true)?["ear_monitor"].clone())).unwrap();
+            assert_eq!(stats["listeners"], 6);
+            assert!(!stats.to_string().contains("listener-"));
+            drop(held);
+            assert_eq!(context.ear_slots.available_permits(), 16);
+            let response = route(
+                context.clone(),
+                remote.clone(),
+                local,
+                request(&original, Method::GET, None),
+            )
+            .await
+            .unwrap();
+            with_app(|app| {
+                app.native_execute(AppStateRequest::RemoveItem {
+                    schema_version: 1,
+                    item_id: "first".into(),
+                    expected_queue_version: None,
+                    reset_av_delay: false,
+                    now: 8.0,
+                })?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(maintenance::collect(&root, false).unwrap(), 0);
+            assert!(artifact.exists());
+            assert_eq!(
+                to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+                b"0123456789"
+            );
+            assert_eq!(with_app(|app| Ok(app.artifact_reader_count())).unwrap(), 0);
+            assert_eq!(maintenance::collect(&root, false).unwrap(), 1);
+            assert!(!artifact.exists());
+        });
+        with_app(|app| {
+            *app = AppState::default();
+            Ok(())
+        })
+        .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn clock_authorization_and_rolling_device_budget() {
@@ -289,6 +988,7 @@ mod tests {
             sample_root: None,
             stop: Arc::new(AtomicBool::new(false)),
             api_slots: Arc::new(Semaphore::new(0)),
+            ear_slots: Arc::new(Semaphore::new(16)),
             export_slots: Arc::new(Semaphore::new(1)),
             export_renderer: Default::default(),
             port: 9123,

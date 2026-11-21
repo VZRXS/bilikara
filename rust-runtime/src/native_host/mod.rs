@@ -165,6 +165,7 @@ pub(crate) struct HostContext {
     sample_root: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     api_slots: Arc<Semaphore>,
+    ear_slots: Arc<Semaphore>,
     export_slots: Arc<Semaphore>,
     export_renderer: std::sync::OnceLock<RemoteExportRenderer>,
     port: u16,
@@ -531,6 +532,7 @@ fn start_observed(
         assets,
         stop: Arc::new(AtomicBool::new(false)),
         api_slots: Arc::new(Semaphore::new(32)),
+        ear_slots: Arc::new(Semaphore::new(16)),
         export_slots: Arc::new(Semaphore::new(1)),
         export_renderer: std::sync::OnceLock::new(),
         port,
@@ -746,13 +748,20 @@ async fn handle(
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Response {
+    let ear_media = request.uri().path().starts_with("/api/ear-monitor/audio/")
+        || request
+            .uri()
+            .path()
+            .starts_with("/api/ear-monitor/original/");
     let response = match handle_inner(context, address, request).await {
         Ok(value) => value,
         Err(error) => error.response(),
     };
     let mut response = response;
     let headers = response.headers_mut();
-    headers.insert("cache-control", "no-store".parse().unwrap());
+    if !ear_media || !headers.contains_key("cache-control") {
+        headers.insert("cache-control", "no-store".parse().unwrap());
+    }
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("x-frame-options", "DENY".parse().unwrap());

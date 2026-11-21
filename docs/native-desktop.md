@@ -1654,10 +1654,49 @@ no additional periodic message is sent. Internet Remote's explicit public
 projection excludes anchors and the ear-monitor capability. The Python source
 Host does not implement these Rust-only interfaces.
 
+### Audio tracks and original fallback
+
+`GET /api/ear-monitor/tracks` returns `{ok:true,data:{items:[...]}}` for the
+cache-ready current item and waiting head. `item_id` optionally selects either
+one; a different item returns 404 `not_current`. `want=<variant_id>` is the
+selected-track hint reserved for transcode admission. Each item has `item_id`,
+`artifact_set_id`, `role` (`current`/`next`), `host_selected_variant_id`, and
+`tracks`. Each track contains `id`, `label`, `page`, `mime`, nullable `codec`,
+`source_codec`, `source_rate`, `delivery`, `state`, and `url`. Unknown codec/rate
+facts remain null rather than guessing that every MP4 contains AAC-LC.
+
+`GET|HEAD /api/ear-monitor/audio/<item>/<artifact>/<variant>` uses identifiers to
+resolve an authoritative cached audio path. It supports single byte ranges
+(206), HEAD and unsatisfiable ranges (416). Old artifact identifiers return 410
+`stale_artifact`; other items, unavailable cache and missing variants return 404.
+Identifiers cannot inject a path or external URL. Responses use private immutable
+cache headers because the URL contains the immutable artifact identity.
+
+Known FLAC tracks also include `original_url`, pointing to
+`GET|HEAD /api/ear-monitor/original/<item>/<artifact>/<variant>`. It applies the
+same identity/window/artifact/permission checks and Range/HEAD handling, and
+always reads the original cache file. It never waits for a derived file or
+returns `ear_track_preparing`. Ordinary tracks omit `original_url` and return
+404 `not_transcoded_track` on this route. Before H2 adds native probe-based
+classification and transcoding, all delivered tracks have `delivery: "original"`
+and `state: "ready"`; both FLAC URLs resolve to the same original file. H2 will
+extend this to other admitted high-resolution audio formats.
+
+Audio, original and tracks require a non-Host LAN Remote registered to a singer
+in the current session generation; expired identities and public peers receive
+403. Host's own playback continues to use `/media/`. Audio/original responses
+share sixteen server slots and three slots per device. These routes bypass
+ordinary API slots, and both the concurrency permit and existing media reader
+lease live until the response completes or disconnects. Cache collection cannot
+delete the source of an in-flight response. Host-only `ear_monitor` snapshots
+report recent device names, track IDs, read bytes and ages (at most sixteen recent
+entries); no token digest or filesystem path is exposed. These statistics are
+transient and do not produce progress-only state revisions.
+
 ### Host permission
 
 Host's output settings include **Allow LAN ear monitoring**. The native Host-only
-`POST /api/ear-monitor/settings` accepts JSON `{enabled:true|false}`, commits
+`POST /api/ear-monitor/settings` accepts JSON `{"enabled":true}` (or `false` to disable), commits
 `SetEarMonitorEnabled` through AppState and returns the normal native snapshot.
 The setting survives restart and defaults to enabled for older records without
 the field. It does not change the playback generation or current media identity.

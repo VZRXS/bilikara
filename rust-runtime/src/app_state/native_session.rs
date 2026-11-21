@@ -262,6 +262,7 @@ pub(crate) struct NativeSession {
     // Receipt time is not part of observation equality: retries keep their anchor.
     observation_anchor: Option<Value>,
     pub ear_clock_requests: crate::native_host::ear_monitor::ClockRequests,
+    pub ear_listeners: crate::native_host::ear_monitor::Listeners,
     diagnostics: VecDeque<Value>,
     remote_connection_diagnostics: VecDeque<Value>,
     login_diagnostics: VecDeque<crate::native_host::LoginDiagnostic>,
@@ -440,6 +441,38 @@ impl AppState {
             .as_ref()
             .map(|data| data.player_settings.ear_monitor_enabled)
             .ok_or_else(|| ApiError::new(503, "state_unavailable", "Host 尚未初始化"))
+    }
+
+    pub(crate) fn native_ear_authorize(&self, identity: &Identity) -> Result<String, ApiError> {
+        if self.native_authorize(identity, false)? {
+            return Err(ApiError::new(
+                403,
+                "ear_monitor_unavailable",
+                "耳返音轨只供局域网 Remote 使用",
+            ));
+        }
+        let digest = device_digest(&identity.token);
+        let current = self.data.as_ref().is_some_and(|data| {
+            self.native_session
+                .devices
+                .get(&digest)
+                .is_some_and(|device| device.generation == data.session_generation)
+        });
+        if !current || self.native_ktv_identity(identity).is_none() {
+            return Err(ApiError::new(
+                403,
+                "ear_monitor_unavailable",
+                "请在当前会话中重新登记",
+            ));
+        }
+        if !self.native_ear_enabled()? {
+            return Err(ApiError::new(
+                403,
+                "ear_monitor_disabled",
+                "Host 已关闭局域网耳返",
+            ));
+        }
+        Ok(digest)
     }
 
     pub(crate) fn native_session_archives(&self) -> Vec<SessionArchiveSeed> {
@@ -1161,6 +1194,21 @@ impl AppState {
         }
         value["capabilities"] = json!({"native_android_alpha":!session.desktop,"native_android_beta":!session.desktop,"desktop_preview":session.desktop,"backend":"rust","platform":if session.desktop {"desktop"} else {"android"},"native_host":true,"event_heartbeat":true,"local_remote":true,"internet_remote":true,"gatcha":true,"shared_search":true,"desktop_tools":false,"playlist_export":session.remote_export_ready,"app_update":true,"announcements":host,"song_rating":true,"catalog_write":true,"maintenance":true});
         value["capabilities"]["ear_monitor"] = json!(snapshot.player_settings.ear_monitor_enabled);
+        if host {
+            value["ear_monitor"] =
+                session
+                    .ear_listeners
+                    .snapshot(snapshot.session_generation, |digest| {
+                        session
+                            .devices
+                            .get(digest)
+                            .filter(|device| {
+                                device.generation == snapshot.session_generation
+                                    && !device.name.is_empty()
+                            })
+                            .map(|device| device.name.clone())
+                    });
+        }
         value["app"] = json!({"version":session.updates.version_label().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),
             "releases_url":"https://github.com/VZRXS/bilikara/releases"});
         value["session_flags"] = json!({"auto_restored_backup":false,
