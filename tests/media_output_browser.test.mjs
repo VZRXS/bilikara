@@ -248,7 +248,25 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         await remote.setViewportSize({width:320,height:780});
         await remote.evaluate(()=>{state.data.media_output.target='local';render();});
         assert.equal(await card.isVisible(),false);
-        assert.equal(await remote.locator('#remote-av-sync-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','hidden output leaves no divider before the first visible section');
+        // AGENTS §5.7: rules separate visible sections only. The LAN ear-monitor section precedes av-sync, so av-sync
+        // keeps its rule exactly while an earlier section is visible, and the first visible section never has one.
+        const dividers=()=>remote.evaluate(()=>{
+          const visible=[...document.querySelectorAll('.playback-sheet-secondary .remote-setting-panel')].filter(n=>!n.hidden&&!n.classList.contains('hidden')&&n.getClientRects().length);
+          return {ear:visible.some(n=>n.id==='remote-ear-monitor'),first:visible[0]?.id,firstRule:visible[0]&&getComputedStyle(visible[0]).borderTopWidth,
+            avSync:getComputedStyle(document.getElementById('remote-av-sync-panel')).borderTopWidth};
+        });
+        let rules=await dividers();
+        // The LAN snapshot publishes the ear-monitor capability (Q5 on by default); the public projection never does.
+        assert.equal(rules.ear,source==='local','ear-monitor section visibility follows the snapshot: '+JSON.stringify(rules));
+        assert.equal(rules.firstRule,'0px','no divider before the first visible section: '+JSON.stringify(rules));
+        assert.equal(rules.avSync,rules.ear?'1px':'0px','hidden output leaves no divider; a visible ear-monitor section is separated from av-sync: '+JSON.stringify(rules));
+        if(source==='local'){
+          // Host Q5 off withdraws the capability: the ear-monitor section hides and av-sync becomes the first rule-free section.
+          await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision=(next.revision||0)+1;
+            next.capabilities={...next.capabilities,ear_monitor:false};applyStateSnapshot(next);render();});
+          rules=await dividers();
+          assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.avSync],[false,'remote-av-sync-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
+        }
         await remote.waitForFunction(()=>!state.playbackMetadataLayoutFrame&&!playbackSheetGesture?.active&&JSON.parse(state.playbackMetadataLayoutSignature||'{}').viewportHeight===780);
         await remote.locator('#playback-sheet-collapse').click();
         await remote.locator('#playback-sheet').waitFor({state:"hidden"});
