@@ -66,6 +66,23 @@ test('IPA extraction rejects unsafe/ambiguous envelopes, provenance, signatures,
   }
 });
 
+test('an iOS casting candidate requires an embedded companion before it can produce a receipt or copy', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'bilikara-cast-ipa-'));
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const ipa = path.join(root, 'candidate.ipa');
+  const output = path.join(root, 'verified.ipa');
+  await fs.writeFile(ipa, unsignedFixture({direct: true}));
+  const verify = fileURLToPath(new URL('../scripts/verify_ios_unsigned.py', import.meta.url));
+  const args = [verify, ipa, '--ipa', '--sha', sha, '--run-id', String(runId),
+    '--version', '0.9.0', '--identifier', 'com.bilikara.app', '--output', output,
+    '--require-cast-companion', path.join(root, 'unused-llvm-objdump')];
+  assert.throws(
+    () => execFileSync(process.platform === 'win32' ? 'python' : 'python3', args, {stdio: 'pipe'}),
+    error => error.status !== 0 && /Missing iOS cast companion framework/.test(error.stderr.toString('utf8')),
+  );
+  await assert.rejects(fs.stat(output), {code: 'ENOENT'});
+});
+
 test('dry-run source labels never authorize publication or change release production inputs', async t => {
   const input = await fixture(t);
   const manifest = await collectRelease({...input, dryRun: true, sourceNames: names, applicationVersion: '0.9.0'});

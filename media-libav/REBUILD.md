@@ -83,3 +83,24 @@ BILIKARA_TEST_ANDROID_NDK=/absolute/sdk/ndk/27.0.12077973 BILIKARA_TEST_ANDROID_
 ```
 
 该检查读取最终 ZIP，拒绝路径穿越、链接、重复项、过量内容和额外 ABI/原生库；使用固定 NDK 检查七个库的 ELF 架构、16 KiB LOAD 对齐及依赖闭包，确认 Rust shell 不链接 libav、companion 保留运行时导出。校验随包许可证、构建事实、重建包中的上游 SHA 与 DSP 源码清单。APK 签名与 ZIP 页面对齐仍由 Android build-tools 分别检查；这些检查不代表真机运行或后台/温升验收。
+
+## iOS cast companion artifact check
+
+The casting candidate expects the device build of the companion at
+`Frameworks/BilikaraMedia.framework/BilikaraMedia` within the app. Its install
+name is `@rpath/BilikaraMedia.framework/BilikaraMedia`. Build the framework with
+the iPhoneOS SDK for ARM64 and deployment target iOS 15.0. Link the libav
+archives and Signalsmith into the framework so that only the system C/C++
+libraries are loaded separately.
+
+```sh
+python3 scripts/verify_ios_unsigned.py /absolute/candidate.ipa --ipa \
+  --sha "$candidate_sha" --run-id "$bundle_run_id" --version "$app_version" \
+  --identifier "$app_identifier" --require-cast-companion "$(xcrun --find llvm-objdump)"
+```
+
+The opt-in check inspects the unsigned IPA, device platform, framework import
+paths and actual dyld L0/L1 exports. It records the size and SHA-256 of the
+framework binary. Runtime ABI negotiation and receiver playback still require
+execution on Apple platforms. The ordinary unsigned-IPA verifier also accepts
+builds without the optional companion.
