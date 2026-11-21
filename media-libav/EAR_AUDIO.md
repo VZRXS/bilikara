@@ -53,6 +53,13 @@ An explicit unsupported version returns 410, preventing old parameter URLs
 from being populated with new encodings. Bump the version when encoding
 parameters change.
 
+The process retains at most 1,024 failed conversion records. Upon reaching that
+limit it stops admitting new conversions and serves original-file fallbacks
+until restart, rather than forgetting failures and retrying broken artifacts.
+Retired source artifacts lose all other scheduling/ready entries; active file
+readers retain their leases until the response closes. Host-only diagnostics
+expose `admission_closed` when the failure limit has been reached.
+
 ## Reproducible validation
 
 Build the companion from the current source with the existing pinned prefix;

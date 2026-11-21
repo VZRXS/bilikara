@@ -11,6 +11,15 @@ use crate::experimental_libav::{
 use std::collections::HashSet;
 
 pub const QUOTA: u64 = 256 * 1024 * 1024;
+const MAX_FAILURES: usize = 1024;
+const UNKNOWN_ESTIMATE: u64 = 32 * 1024 * 1024;
+fn estimated_bytes(duration_us: Option<i64>) -> u64 {
+    duration_us
+        .filter(|duration| *duration > 0)
+        .map(|duration| (duration as u64).saturating_mul(30_000) / 1_000_000 + 65_536)
+        .unwrap_or(UNKNOWN_ESTIMATE)
+        .min(QUOTA)
+}
 const IDLE: Duration = Duration::from_secs(600);
 const UNKNOWN_TIMEOUT: Duration = Duration::from_secs(600);
 fn transcode_timeout(duration_us: Option<i64>) -> Duration {
@@ -47,6 +56,9 @@ enum Outcome {
     Running,
     Ready(Arc<EarFile>),
     Failed(&'static str),
+    // Once the process failure ledger is full, no new conversions are admitted.
+    // This state can be pruned: the process-wide latch prevents later retries.
+    Suppressed,
 }
 struct Entry {
     facts: Facts,
@@ -70,6 +82,7 @@ pub struct State {
     attempts: u64,
     completed: u64,
     cancelled: u64,
+    failures: usize,
     recent: VecDeque<Value>,
 }
 impl State {
@@ -101,7 +114,11 @@ impl State {
                 route,
                 read_at: Instant::now(),
                 outcome: if required {
-                    Outcome::Waiting
+                    if self.failures >= MAX_FAILURES {
+                        Outcome::Suppressed
+                    } else {
+                        Outcome::Waiting
+                    }
                 } else {
                     Outcome::Original
                 },
@@ -124,7 +141,7 @@ impl State {
     pub(super) fn failed(&self, key: &Key) -> bool {
         self.entries
             .get(key)
-            .is_some_and(|entry| matches!(entry.outcome, Outcome::Failed(_)))
+            .is_some_and(|entry| matches!(entry.outcome, Outcome::Failed(_) | Outcome::Suppressed))
     }
     pub(super) fn project(&self, key: &Key, track: &mut Value) {
         if let Some(entry) = self.entries.get(key) {
@@ -149,6 +166,11 @@ impl State {
                         "ear_transcode_failed"
                     });
                 }
+                Outcome::Suppressed => {
+                    track["delivery"] = json!("original_fallback");
+                    track["state"] = json!("failed");
+                    track["reason"] = json!("ear_transcode_failed");
+                }
                 _ => {
                     track["state"] = json!("preparing");
                     track["retry_after_ms"] = json!(RETRY_MS);
@@ -164,7 +186,7 @@ impl State {
         entry.read_at = Instant::now();
         match &entry.outcome {
             Outcome::Ready(file) => Ok(Some(file.clone())),
-            Outcome::Original | Outcome::Failed(_) => Ok(None),
+            Outcome::Original | Outcome::Failed(_) | Outcome::Suppressed => Ok(None),
             _ => {
                 let mut error = ApiError::new(409, "ear_track_preparing", "正在准备音轨");
                 error.extra = json!({"retry_after_ms":RETRY_MS});
@@ -187,10 +209,12 @@ impl State {
         if self
             .entries
             .values()
-            .any(|entry| matches!(entry.outcome, Outcome::Queued | Outcome::Ready(_)))
+            .any(|entry| matches!(entry.outcome, Outcome::Queued | Outcome::Running))
         {
             Duration::from_millis(100)
         } else {
+            // Ready files only need the once-per-second retirement pass.
+            // Keep this bounded so shutdown observes stop within one wait.
             Duration::from_secs(1)
         }
     }
@@ -199,7 +223,6 @@ impl State {
         for (key, entry) in &mut self.entries {
             if (!active || !window.contains_key(key)) && matches!(entry.outcome, Outcome::Queued) {
                 entry.outcome = Outcome::Waiting;
-                self.cancelled += 1;
             }
         }
         if !active {
@@ -240,8 +263,14 @@ impl State {
                 break;
             }
             if let Some(entry) = self.entries.get_mut(&key)
-                && let Outcome::Ready(file) =
-                    std::mem::replace(&mut entry.outcome, Outcome::Waiting)
+                && let Outcome::Ready(file) = std::mem::replace(
+                    &mut entry.outcome,
+                    if self.failures >= MAX_FAILURES {
+                        Outcome::Suppressed
+                    } else {
+                        Outcome::Waiting
+                    },
+                )
             {
                 available = available.saturating_add(file.summary.bytes);
                 retired.push(file);
@@ -251,11 +280,19 @@ impl State {
     }
     fn retire_sources(&mut self, artifacts: &HashSet<String>) -> Vec<Arc<EarFile>> {
         let mut retired = Vec::new();
-        for (key, entry) in &mut self.entries {
-            if !artifacts.contains(&key.artifact)
-                && matches!(entry.outcome, Outcome::Ready(_))
-                && let Outcome::Ready(file) =
-                    std::mem::replace(&mut entry.outcome, Outcome::Waiting)
+        let obsolete: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(key, entry)| {
+                !artifacts.contains(&key.artifact) && !matches!(entry.outcome, Outcome::Failed(_))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in obsolete {
+            if let Some(Entry {
+                outcome: Outcome::Ready(file),
+                ..
+            }) = self.entries.remove(&key)
             {
                 retired.push(file);
             }
@@ -266,6 +303,9 @@ impl State {
         let Some(entry) = self.entries.get_mut(key) else {
             return;
         };
+        if matches!(entry.outcome, Outcome::Failed(_) | Outcome::Suppressed) {
+            return;
+        }
         let stage = match result {
             Ok(file) => {
                 entry.outcome = Outcome::Ready(file);
@@ -273,12 +313,22 @@ impl State {
                 "complete"
             }
             Err("cancelled" | "yield") => {
+                if !matches!(entry.outcome, Outcome::Running) {
+                    return;
+                }
                 entry.outcome = Outcome::Queued;
                 self.cancelled += 1;
                 "cancelled"
             }
             Err(reason) => {
-                entry.outcome = Outcome::Failed(reason);
+                if self.failures < MAX_FAILURES {
+                    entry.outcome = Outcome::Failed(reason);
+                    self.failures += 1;
+                } else {
+                    // Concurrent probing can fill the ledger while this one
+                    // worker is still encoding. The process latch covers it.
+                    entry.outcome = Outcome::Suppressed;
+                }
                 reason
             }
         };
@@ -289,12 +339,20 @@ impl State {
         while self.recent.len() > 20 {
             self.recent.pop_front();
         }
+        if self.failures >= MAX_FAILURES {
+            for entry in self.entries.values_mut() {
+                if matches!(entry.outcome, Outcome::Waiting | Outcome::Queued) {
+                    entry.outcome = Outcome::Suppressed;
+                }
+            }
+        }
     }
     pub(crate) fn diagnostics(&self) -> Value {
         json!({"queued":self.entries.values().filter(|e| matches!(e.outcome, Outcome::Queued)).count(),
             "running":self.entries.values().filter(|e| matches!(e.outcome, Outcome::Running)).count(),
             "ready":self.entries.values().filter(|e| matches!(e.outcome, Outcome::Ready(_))).count(),
             "failed":self.entries.values().filter(|e| matches!(e.outcome, Outcome::Failed(_))).count(),
+            "admission_closed":self.failures >= MAX_FAILURES,
             "attempts":self.attempts,"completed":self.completed,"cancelled":self.cancelled,"recent":self.recent})
     }
 }
@@ -426,11 +484,7 @@ fn inspect(
     if !valid && path.extension().is_some_and(|ext| ext == "flac") {
         facts.codec = Some("flac".into());
     }
-    let estimate = duration_us
-        .filter(|duration| *duration > 0)
-        .map(|duration| (duration as u64).saturating_mul(30_000) / 1_000_000 + 65_536)
-        .unwrap_or(QUOTA)
-        .min(QUOTA);
+    let estimate = estimated_bytes(duration_us);
     (facts, estimate, valid, transcode_timeout(duration_us))
 }
 
@@ -496,7 +550,7 @@ pub(super) fn prepare(
                         codec: route.ends_with(".flac").then(|| "flac".into()),
                         ..Facts::default()
                     },
-                    QUOTA,
+                    UNKNOWN_ESTIMATE,
                     false,
                     UNKNOWN_TIMEOUT,
                 )
@@ -557,10 +611,15 @@ fn ensure_worker(app: &mut AppState, context: &Arc<HostContext>) {
     if context.spawn("ear-transcode", move || run(ctx)).is_ok() {
         app.native().ear_transcode.worker_started = true;
     } else {
-        for entry in app.native().ear_transcode.entries.values_mut() {
-            if matches!(entry.outcome, Outcome::Queued | Outcome::Waiting) {
-                entry.outcome = Outcome::Failed("ear_transcode_unavailable");
-            }
+        let state = &mut app.native().ear_transcode;
+        let queued: Vec<_> = state
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.outcome, Outcome::Queued | Outcome::Waiting))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in queued {
+            state.finish(&key, Err("ear_transcode_unavailable"), Duration::ZERO);
         }
     }
 }
@@ -823,6 +882,192 @@ mod tests {
         )
     }
     #[test]
+    fn cancellation_counts_running_attempts_once_and_ignores_queue_retirement() {
+        let mut state = State::default();
+        let key = Key::new("old", "flac");
+        state.entries.insert(key.clone(), entry(Outcome::Running));
+        state.finish(&key, Err("cancelled"), Duration::from_secs(1));
+        state.finish(&key, Err("cancelled"), Duration::from_secs(1));
+        assert_eq!(state.diagnostics()["cancelled"], 1);
+        assert!(state.next(&HashMap::new(), Instant::now()).is_none());
+        assert_eq!(state.diagnostics()["cancelled"], 1);
+        state.enqueue(&HashSet::from([key.clone()]));
+        assert!(state.next(&HashMap::new(), Instant::now()).is_none());
+        assert_eq!(state.diagnostics()["cancelled"], 1);
+        state.entries.get_mut(&key).unwrap().outcome = Outcome::Running;
+        state.finish(&key, Err("yield"), Duration::from_secs(1));
+        assert_eq!(state.diagnostics()["cancelled"], 2);
+    }
+    #[test]
+    fn unknown_duration_reserves_space_without_evicting_every_ready_file() {
+        for duration in [None, Some(0), Some(-1)] {
+            assert_eq!(estimated_bytes(duration), 32 * 1024 * 1024);
+        }
+        assert_eq!(estimated_bytes(Some(1_000_000)), 95_536);
+        assert_eq!(estimated_bytes(Some(i64::MAX)), QUOTA);
+        let root = root();
+        let storage = CastSession::new_ear(&root, QUOTA).unwrap();
+        let mut state = State::default();
+        for artifact in ["a", "b", "c"] {
+            state.entries.insert(
+                Key::new(artifact, "flac"),
+                entry(Outcome::Ready(bytes(&storage, b"1234"))),
+            );
+        }
+        // Other pinned outputs occupy the balance. Unknown duration needs only
+        // four additional bytes here, not the entire 256 MiB budget.
+        assert!(
+            state
+                .evict(
+                    &HashMap::new(),
+                    QUOTA - UNKNOWN_ESTIMATE,
+                    estimated_bytes(None),
+                    QUOTA
+                )
+                .is_empty()
+        );
+        let retired = state.evict(
+            &HashMap::new(),
+            QUOTA - UNKNOWN_ESTIMATE + 4,
+            estimated_bytes(None),
+            QUOTA,
+        );
+        assert_eq!(retired.len(), 1);
+        assert_eq!(state.diagnostics()["ready"], 2);
+        drop(retired);
+        drop(state);
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn retirement_prunes_states_and_bounded_failures_never_retry() {
+        let mut state = State::default();
+        for outcome in [
+            Outcome::Original,
+            Outcome::Waiting,
+            Outcome::Queued,
+            Outcome::Suppressed,
+        ] {
+            state
+                .entries
+                .insert(Key::new("retired", "a"), entry(outcome));
+            assert!(state.retire_sources(&HashSet::new()).is_empty());
+            assert!(state.entries.is_empty());
+        }
+        let pending = Key::new("pending", "a");
+        let running = Key::new("in-flight", "a");
+        state
+            .entries
+            .insert(running.clone(), entry(Outcome::Running));
+        state
+            .entries
+            .insert(pending.clone(), entry(Outcome::Queued));
+        for index in 0..MAX_FAILURES {
+            let key = Key::new(&format!("failed-{index}"), "a");
+            state.register(
+                key,
+                "/media/private.flac".into(),
+                (entry(Outcome::Waiting).facts, 4, true, UNKNOWN_TIMEOUT),
+                false,
+            );
+        }
+        assert!(matches!(
+            state.entries[&pending].outcome,
+            Outcome::Suppressed
+        ));
+        state.finish(&running, Err("decode"), Duration::from_secs(1));
+        assert!(matches!(
+            state.entries[&running].outcome,
+            Outcome::Suppressed
+        ));
+        assert_eq!(state.failures, MAX_FAILURES);
+        drop(state.retire_sources(&HashSet::new()));
+        assert_eq!(state.entries.len(), MAX_FAILURES);
+        for index in 0..20 {
+            let key = Key::new(&format!("new-{index}"), "a");
+            state.register(
+                key.clone(),
+                "/media/private.flac".into(),
+                (entry(Outcome::Waiting).facts, 4, true, UNKNOWN_TIMEOUT),
+                true,
+            );
+            assert!(state.failed(&key));
+            assert!(state.audio(&key).unwrap().is_none());
+            state.enqueue(&HashSet::from([key.clone()]));
+            assert!(
+                state
+                    .next(&HashMap::from([(key, 0)]), Instant::now())
+                    .is_none()
+            );
+            drop(state.retire_sources(&HashSet::new()));
+            assert_eq!(state.entries.len(), MAX_FAILURES);
+        }
+        let old = Key::new("failed-0", "a");
+        state.register(
+            old.clone(),
+            "new path".into(),
+            (entry(Outcome::Waiting).facts, 4, true, UNKNOWN_TIMEOUT),
+            true,
+        );
+        assert!(matches!(
+            state.entries[&old].outcome,
+            Outcome::Failed("ear_transcode_unavailable")
+        ));
+        assert_eq!(state.diagnostics()["failed"], MAX_FAILURES);
+        assert_eq!(state.diagnostics()["admission_closed"], true);
+        let root = root();
+        let storage = CastSession::new_ear(&root, QUOTA).unwrap();
+        let ready = Key::new("previous-success", "a");
+        state.entries.insert(
+            ready.clone(),
+            entry(Outcome::Ready(bytes(&storage, b"1234"))),
+        );
+        drop(state.evict(&HashMap::new(), QUOTA, 4, QUOTA));
+        state.enqueue(&HashSet::from([ready.clone()]));
+        assert!(matches!(state.entries[&ready].outcome, Outcome::Suppressed));
+        assert!(
+            state
+                .next(&HashMap::from([(ready, 0)]), Instant::now())
+                .is_none()
+        );
+        drop(state);
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ready_files_use_maintenance_interval_until_work_needs_progress() {
+        let root = root();
+        let storage = CastSession::new_ear(&root, QUOTA).unwrap();
+        let mut state = State::default();
+        let ready = Key::new("ready", "flac");
+        let other = Key::new("other", "flac");
+        state.entries.insert(
+            ready.clone(),
+            entry(Outcome::Ready(bytes(&storage, b"1234"))),
+        );
+        assert_eq!(state.poll_interval(), Duration::from_secs(1));
+        for outcome in [
+            Outcome::Original,
+            Outcome::Waiting,
+            Outcome::Failed("decode"),
+            Outcome::Suppressed,
+        ] {
+            state.entries.insert(other.clone(), entry(outcome));
+            assert_eq!(state.poll_interval(), Duration::from_secs(1));
+        }
+        for outcome in [Outcome::Queued, Outcome::Running] {
+            state.entries.insert(other.clone(), entry(outcome));
+            assert_eq!(state.poll_interval(), Duration::from_millis(100));
+        }
+        state.entries.remove(&other);
+        state.enqueue(&HashSet::from([ready]));
+        assert_eq!(state.poll_interval(), Duration::from_secs(1));
+        assert_eq!(state.diagnostics()["ready"], 1);
+        drop(state);
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn idle_worker_backs_off_and_enqueue_wakes_it() {
         let mut state = State::default();
         let key = Key::new("current", "flac");
@@ -1074,6 +1319,9 @@ mod tests {
         );
         let retired = state.retire_sources(&HashSet::from(["current".into(), "next".into()]));
         drop(retired);
+        assert_eq!(state.entries.len(), 2);
+        assert!(!state.entries.contains_key(&keys[2]));
+        assert!(!state.entries.contains_key(&keys[3]));
         assert!(reader_path.exists());
         assert_eq!(CastSession::recover_ear(&root).retained_live, 1);
         drop(open_reader);
