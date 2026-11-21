@@ -140,16 +140,12 @@ impl Listeners {
         listener.track_id = track.into();
         Ok(())
     }
-    fn release(&mut self, device: &str) {
+    fn release(&mut self, device: &str, generation: u64, bytes: u64) {
         if let Some(listener) = self.0.get_mut(device) {
             listener.in_flight = listener.in_flight.saturating_sub(1);
-        }
-    }
-    fn read(&mut self, device: &str, generation: u64, bytes: usize) {
-        if let Some(listener) = self.0.get_mut(device)
-            && listener.generation == generation
-        {
-            listener.bytes = listener.bytes.saturating_add(bytes as u64);
+            if listener.generation == generation {
+                listener.bytes = listener.bytes.saturating_add(bytes);
+            }
         }
     }
     pub(crate) fn snapshot(&self, generation: u64, name: impl Fn(&str) -> Option<String>) -> Value {
@@ -295,13 +291,20 @@ fn select(app: &AppState, path: &str) -> Result<(String, String), ApiError> {
 struct AudioLease {
     device: String,
     generation: u64,
+    // Accumulate locally; the AppState lock is entered once when retiring the
+    // response, including partial reads followed by client cancellation.
+    bytes: u64,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl Drop for AudioLease {
     fn drop(&mut self) {
         let device = std::mem::take(&mut self.device);
+        let generation = self.generation;
+        let bytes = self.bytes;
         retire_state(move |app| {
-            app.native().ear_listeners.release(&device);
+            app.native()
+                .ear_listeners
+                .release(&device, generation, bytes);
             Ok(())
         });
     }
@@ -336,12 +339,7 @@ impl tokio::io::AsyncRead for AudioReader {
         }
         let bytes = self.buffered.len().min(buffer.remaining());
         buffer.put_slice(&self.buffered.split_to(bytes));
-        let device = self.lease.device.clone();
-        let generation = self.lease.generation;
-        retire_state(move |app| {
-            app.native().ear_listeners.read(&device, generation, bytes);
-            Ok(())
-        });
+        self.lease.bytes = self.lease.bytes.saturating_add(bytes as u64);
         std::task::Poll::Ready(Ok(()))
     }
 }
@@ -424,6 +422,7 @@ pub(super) async fn route(
             AudioLease {
                 device,
                 generation,
+                bytes: 0,
                 _permit: permit,
             },
         ))
@@ -476,6 +475,9 @@ mod tests {
         identity
     }
     fn fixture(root: &Path) -> (AppState, Identity, Identity) {
+        fixture_with_audio(root, b"0123456789")
+    }
+    fn fixture_with_audio(root: &Path, audio: &[u8]) -> (AppState, Identity, Identity) {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
         app.open_artifact_lifetime(root).unwrap();
         let template = app.native_core_snapshot().unwrap().current_item.unwrap();
@@ -513,7 +515,15 @@ mod tests {
             let directory = root.join(relative);
             std::fs::create_dir_all(&directory).unwrap();
             for file in ["video.mp4", "audio.m4a", "audio.flac"] {
-                std::fs::write(directory.join(file), b"0123456789").unwrap();
+                std::fs::write(
+                    directory.join(file),
+                    if file == "video.mp4" {
+                        &b"0123456789"[..]
+                    } else {
+                        audio
+                    },
+                )
+                .unwrap();
             }
             let event: CacheEvent = serde_json::from_value(json!({"kind":"ready","message":"ready",
                 "video_relative_path":format!("{relative}/video.mp4"),"video_media_url":format!("/media/{relative}/video.mp4"),
@@ -850,6 +860,134 @@ mod tests {
         })
         .unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ear_audio_byte_totals_commit_once_when_response_lease_releases() {
+        let _lock = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!("ear-accounting-{}", token().unwrap()));
+        let audio = vec![7; 128 * 1024];
+        let (fixture, _, remote) = fixture_with_audio(&root, &audio);
+        let data = tracks(&fixture, "").unwrap();
+        let url = data["items"][0]["tracks"][1]["original_url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (device, _) = authorize_audio(&fixture, &remote, "127.0.0.1".parse().unwrap()).unwrap();
+        with_app(|app| {
+            *app = fixture;
+            Ok(())
+        })
+        .unwrap();
+        let observed = || {
+            with_app(|app| {
+                let listener = app.native().ear_listeners.0.get(&device).unwrap();
+                Ok((listener.bytes, listener.in_flight))
+            })
+            .unwrap()
+        };
+        let context = context(&root);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let response = route(
+                context.clone(),
+                remote.clone(),
+                "127.0.0.1".parse().unwrap(),
+                request(&url, Method::GET, None),
+            )
+            .await
+            .unwrap();
+            let mut body = response.into_body();
+            let frame = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx))
+                .await
+                .unwrap()
+                .unwrap();
+            let read = frame.into_data().unwrap().len();
+            assert!(
+                read > 0 && read < audio.len(),
+                "cancel before the complete source has been read"
+            );
+            assert_eq!(
+                observed(),
+                (0, 1),
+                "reading a chunk must not enter AppState to publish progress"
+            );
+            assert_eq!(context.ear_slots.available_permits(), 15);
+            drop(body);
+            assert_eq!(
+                observed(),
+                (read as u64, 0),
+                "cancellation commits only the bytes actually read"
+            );
+            assert_eq!(context.ear_slots.available_permits(), 16);
+            let response = route(
+                context.clone(),
+                remote.clone(),
+                "127.0.0.1".parse().unwrap(),
+                request(&url, Method::GET, Some("bytes=0-2")),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+                &[7, 7, 7]
+            );
+            assert_eq!(
+                observed(),
+                (read as u64 + 3, 0),
+                "EOF commits the complete range once"
+            );
+            let response = route(
+                context.clone(),
+                remote,
+                "127.0.0.1".parse().unwrap(),
+                request(&url, Method::HEAD, None),
+            )
+            .await
+            .unwrap();
+            assert!(
+                to_bytes(response.into_body(), 100)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                observed(),
+                (read as u64 + 3, 0),
+                "HEAD contributes no audio bytes"
+            );
+        });
+        with_app(|app| {
+            *app = AppState::default();
+            Ok(())
+        })
+        .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ear_audio_retirement_counts_bytes_only_in_the_matching_session() {
+        let mut listeners = Listeners::default();
+        listeners.admit("device", "old", 1).unwrap();
+        listeners.admit("device", "new", 2).unwrap();
+        listeners.admit("device", "new", 2).unwrap();
+        assert_eq!(listeners.admit("device", "new", 2).unwrap_err().status, 429);
+        listeners.release("device", 1, 100);
+        assert_eq!(
+            (listeners.0["device"].bytes, listeners.0["device"].in_flight),
+            (0, 2)
+        );
+        listeners.release("device", 2, 7);
+        listeners.release("device", 2, 9);
+        assert_eq!(
+            (listeners.0["device"].bytes, listeners.0["device"].in_flight),
+            (16, 0)
+        );
     }
 
     #[test]

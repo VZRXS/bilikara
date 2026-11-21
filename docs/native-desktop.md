@@ -1690,8 +1690,11 @@ ordinary API slots, and both the concurrency permit and existing media reader
 lease live until the response completes or disconnects. Cache collection cannot
 delete the source of an in-flight response. Host-only `ear_monitor` snapshots
 report recent device names, track IDs, read bytes and ages (at most sixteen recent
-entries); no token digest or filesystem path is exposed. These statistics are
-transient and do not produce progress-only state revisions.
+entries); no token digest or filesystem path is exposed. Read bytes accumulate
+inside each response lease and are committed once on EOF, failure or cancellation,
+together with releasing its device count. In-progress bytes appear in diagnostics
+when the response retires; old-session completions never credit the new session.
+These statistics are transient and do not produce progress-only state revisions.
 
 ### Host permission
 
