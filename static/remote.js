@@ -5716,6 +5716,7 @@ function renderSourceManagementControls() {
 // getEventSource follows replacements without opening another connection.
 // onChange publishes {enabled, leadMs, selectedTrackId, tracks, status, keyShift}.
 // setEnabled/resume are invoked synchronously in the click stack to unlock audio.
+// deviceId is a local preference identity, never a page client ID or auth token.
 const remoteEarMonitorRoot = document.getElementById("remote-ear-monitor");
 let remoteEarMonitorController = null;
 let remoteEarMonitorBound = false;
@@ -5726,6 +5727,60 @@ let remoteEarMonitorTracksSignature = "";
 let remoteEarMonitorModel = {
   enabled: false, leadMs: 200, selectedTrackId: "", tracks: [], status: "off", keyShift: 0,
 };
+let remoteEarMonitorPreferenceDeviceId = "";
+const remoteEarMonitorIdentityKey = "bilikara.remote.ear-monitor-device.v1";
+const remoteEarMonitorPreferencePrefix = "bilikara.ear-monitor.v1.";
+const remoteEarMonitorCleanupScanLimit = 128;
+const remoteEarMonitorCleanupDeleteLimit = 32;
+
+function remoteEarMonitorDeviceId() {
+  if (window.BilikaraRemoteTransport?.mode !== "local") return "";
+  if (remoteEarMonitorPreferenceDeviceId) return remoteEarMonitorPreferenceDeviceId;
+  // LAN device credentials are HttpOnly; the readable identity is user/session
+  // scoped, not device scoped. Public Remote peer IDs are document scoped too.
+  // This one origin-local ID survives refresh, rename and room/session changes.
+  try {
+    const storage = window.localStorage;
+    let record;
+    try { record = JSON.parse(storage.getItem(remoteEarMonitorIdentityKey) || "null"); } catch { /* Create a new local preference identity. */ }
+    remoteEarMonitorPreferenceDeviceId = typeof record?.id === "string" && record.id.length > 0 && record.id.length <= 128
+      ? record.id : createClientId();
+    record = { id: remoteEarMonitorPreferenceDeviceId, cursor: Number.isSafeInteger(record?.cursor) ? record.cursor : -1 };
+    // Never remove old settings unless their replacement identity is durable.
+    storage.setItem(remoteEarMonitorIdentityKey, JSON.stringify(record));
+    const currentKey = remoteEarMonitorPreferencePrefix + encodeURIComponent(record.id);
+    const length = storage.length;
+    const start = record.cursor >= 0 ? Math.min(record.cursor, length - 1) : length - 1;
+    const scanned = Math.min(start + 1, remoteEarMonitorCleanupScanLimit);
+    const oldKeys = [];
+    const candidates = [];
+    for (let count = 0; count < scanned; count++) {
+      const key = storage.key(start - count);
+      if (!key?.startsWith(remoteEarMonitorPreferencePrefix) || key === currentKey) continue;
+      oldKeys.push(key);
+      const raw = storage.getItem(key);
+      try {
+        const value = raw?.length <= 2048 ? JSON.parse(raw) : null;
+        if (value && typeof value.enabled === "boolean" && Number.isFinite(value.leadMs)
+          && typeof value.selectedTrackId === "string") candidates.push(raw);
+      } catch { /* Malformed legacy preferences are only cleanup candidates. */ }
+    }
+    // Legacy keys carry no recency metadata. Copy a sole unambiguous record,
+    // without interpreting its policy; R1 validates settings when it mounts.
+    if (storage.getItem(currentKey) === null && start === length - 1 && scanned === length && candidates.length === 1) {
+      storage.setItem(currentKey, candidates[0]);
+    }
+    for (const key of oldKeys.slice(0, remoteEarMonitorCleanupDeleteLimit)) storage.removeItem(key);
+    // Scan backwards, retaining progress for the next page load. Deleting the
+    // inspected higher indices leaves the next lower index unchanged.
+    record.cursor = start - scanned;
+    storage.setItem(remoteEarMonitorIdentityKey, JSON.stringify(record));
+  } catch {
+    // Storage denial/quota must not prevent listening. Refresh persistence is
+    // unavailable then; retain a single ephemeral identity for this document.
+  }
+  return remoteEarMonitorPreferenceDeviceId ||= createClientId();
+}
 
 function remoteEarMonitorAvailable() {
   return window.BilikaraRemoteTransport?.mode === "local"
@@ -5750,7 +5805,7 @@ function syncRemoteEarMonitor(snapshot) {
         remoteEarMonitorModel = model;
         renderRemoteEarMonitor();
       },
-      deviceId: state.clientId,
+      deviceId: remoteEarMonitorDeviceId(),
       transportMode: window.BilikaraRemoteTransport?.mode,
       getEventSource: () => state.eventSource,
     });

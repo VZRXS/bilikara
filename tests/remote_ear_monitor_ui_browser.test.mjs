@@ -145,7 +145,22 @@ for (const engine of engines) {
     const mount = (await page.evaluate(() => __ear.mounts))[0];
     assert.deepEqual(mount.keys, ['deviceId', 'getEventSource', 'getSnapshot', 't', 'transportMode', 'onChange'].sort());
     assert.equal(mount.root, 'remote-ear-monitor'); assert.equal(mount.transportMode, 'local');
-    assert.equal(mount.deviceId, await page.evaluate(() => state.clientId));
+    // deviceId is the origin-local preference identity (511dcbc), not the per-page clientId: it is the id recorded under
+    // bilikara.remote.ear-monitor-device.v1 and is shared by a new page load of the same origin while clientId changes.
+    const identity = target => target.evaluate(() => ({clientId: state.clientId,
+      stored: JSON.parse(localStorage.getItem('bilikara.remote.ear-monitor-device.v1') || 'null')?.id}));
+    const first = await identity(page);
+    assert.ok(typeof mount.deviceId === 'string' && mount.deviceId.length > 0, 'a device identity is passed to the engine');
+    assert.equal(mount.deviceId, first.stored, 'deviceId is the stored ear-monitor device identity');
+    assert.notEqual(mount.deviceId, first.clientId, 'deviceId is not the per-page client ID');
+    const again = await page.context().newPage();
+    await again.goto(page.url());
+    await again.waitForFunction(() => typeof __ear !== 'undefined' && __ear.mounts.length === 1);
+    const remounted = (await again.evaluate(() => __ear.mounts))[0], second = await identity(again);
+    assert.equal(remounted.deviceId, mount.deviceId, 'a new page load mounts with the same device identity');
+    assert.equal(second.stored, mount.deviceId);
+    assert.notEqual(second.clientId, first.clientId, 'contrast: the page client ID changes per page load');
+    await again.close();
     assert.equal(await page.evaluate(() => __ear.ctx.getEventSource() === state.eventSource && __ear.ctx.getSnapshot() === state.data), true);
     assert.deepEqual((await calls(page, 'setConnected')).at(-1), [true], 'the current connection phase reaches the engine');
     assert.ok((await calls(page, 'update')).some(([snapshot]) => snapshot.ear_monitor), 'snapshots reach the engine');
