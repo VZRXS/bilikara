@@ -1225,6 +1225,7 @@ impl AppState {
                             })
                             .map(|device| device.name.clone())
                     });
+            value["ear_monitor"]["transcode"] = session.ear_transcode.diagnostics();
         }
         value["app"] = json!({"version":session.updates.version_label().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),
             "releases_url":"https://github.com/VZRXS/bilikara/releases"});

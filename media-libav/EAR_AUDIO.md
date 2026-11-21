@@ -44,6 +44,15 @@ worker thread outside AppState locks. Poll panics cannot unwind across C; they
 cancel the call. The wrapper does not retry or implement an original-file
 fallback; the service chooses its documented fallback after receiving an error.
 
+The tracks response's audio `url` includes `?v=PARAMETERS_VERSION` (currently
+`v=1`). Remote consumes this returned URL directly. It cannot reuse E2's
+previously cached FLAC at the unversioned audio URL. Only the current version
+or the separate immutable `original_url` receives year-long private caching;
+unversioned audio and failed-conversion fallbacks use `private, no-store`.
+An explicit unsupported version returns 410, preventing old parameter URLs
+from being populated with new encodings. Bump the version when encoding
+parameters change.
+
 ## Reproducible validation
 
 Build the companion from the current source with the existing pinned prefix;

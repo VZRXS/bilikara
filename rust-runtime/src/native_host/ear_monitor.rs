@@ -197,12 +197,21 @@ fn candidates(
         .chain(input.next_item.into_iter().map(|item| (item, "next")))
         .collect())
 }
-// E2 exposes known FLAC originals. H2 replaces this hook with complete native
-// probe facts (rate/channels/AAC profile) when admitting transcode tasks.
-fn needs_transcode(variant: &serde_json::Map<String, Value>) -> bool {
-    variant["audio_url"]
-        .as_str()
-        .is_some_and(|url| url.ends_with(".flac"))
+// Immutable native facts take precedence over the pre-inspection FLAC hint.
+fn needs_transcode(
+    app: &AppState,
+    artifact: &str,
+    variant: &serde_json::Map<String, Value>,
+) -> bool {
+    let key = transcode::Key::new(artifact, variant["id"].as_str().unwrap_or(""));
+    app.native_ear_transcode().facts(&key).map_or_else(
+        || {
+            variant["audio_url"]
+                .as_str()
+                .is_some_and(|url| url.ends_with(".flac"))
+        },
+        policy::needs_transcode,
+    )
 }
 fn tracks(app: &AppState, query: &str) -> Result<Value, ApiError> {
     let mut requested = None;
@@ -233,17 +242,29 @@ fn tracks(app: &AppState, query: &str) -> Result<Value, ApiError> {
             let tracks = item.audio_variants.iter().filter_map(|variant| {
                 let id = variant["id"].as_str()?;
                 if !identifier(id) || !identifier(&item.id) || !identifier(&item.artifact_set_id) { return None; }
-                let flac = needs_transcode(variant);
+                let required = needs_transcode(app, &item.artifact_set_id, variant);
+                let flac = variant["audio_url"].as_str().is_some_and(|url| url.ends_with(".flac"));
                 let mut track = json!({"id":id,"label":variant["label"],"page":variant["page"],
                     "mime":if flac {"audio/flac"} else {"audio/mp4"},"codec":if flac {json!("flac")} else {Value::Null},
                     "delivery":"original","state":"ready","source_codec":if flac {json!("flac")} else {Value::Null},"source_rate":Value::Null,
-                    "url":format!("/api/ear-monitor/audio/{}/{}/{}",item.id,item.artifact_set_id,id)});
-                if flac { track["original_url"] = json!(format!("/api/ear-monitor/original/{}/{}/{}",item.id,item.artifact_set_id,id)); }
+                    "url":format!("/api/ear-monitor/audio/{}/{}/{}?v={}",item.id,item.artifact_set_id,id,policy::PARAMETERS_VERSION)});
+                app.native_ear_transcode().project(&transcode::Key::new(&item.artifact_set_id, id), &mut track);
+                if required { track["original_url"] = json!(format!("/api/ear-monitor/original/{}/{}/{}",item.id,item.artifact_set_id,id)); }
                 Some(track)
             }).collect::<Vec<_>>();
             json!({"item_id":item.id,"artifact_set_id":item.artifact_set_id,"role":role,"host_selected_variant_id":item.selected_audio_variant_id,"tracks":tracks})
         }).collect::<Vec<_>>() }),
     )
+}
+fn audio_version(query: Option<&str>) -> Result<bool, ApiError> {
+    let Some(query) = query else {
+        return Ok(false);
+    };
+    if query == format!("v={}", policy::PARAMETERS_VERSION) {
+        Ok(true)
+    } else {
+        Err(ApiError::new(410, "stale_parameters", "音轨转码参数已更新"))
+    }
 }
 fn select(app: &AppState, path: &str) -> Result<(String, String), ApiError> {
     let pieces = path
@@ -272,7 +293,7 @@ fn select(app: &AppState, path: &str) -> Result<(String, String), ApiError> {
         .iter()
         .find(|variant| variant["id"] == pieces[3])
         .ok_or_else(|| ApiError::new(404, "not_current", "音轨不存在"))?;
-    if pieces[0] == "original" && !needs_transcode(variant) {
+    if pieces[0] == "original" && !needs_transcode(app, &item.artifact_set_id, variant) {
         return Err(ApiError::new(
             404,
             "not_transcoded_track",
@@ -394,6 +415,21 @@ pub(super) async fn route(
     }
     if path == "/api/ear-monitor/tracks" && request.method() == Method::GET {
         let query = request.uri().query().unwrap_or("").to_owned();
+        let auth = identity.clone();
+        state_task(move |app| authorize_audio(app, &auth, address)).await?;
+        let ctx = context.clone();
+        let auth = identity.clone();
+        let preparing_query = query.clone();
+        let _permit = context
+            .ear_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        tokio::task::spawn_blocking(move || {
+            transcode::prepare(&ctx, &auth, address, &preparing_query, true)
+        })
+        .await
+        .map_err(|_| ApiError::new(500, "task", "音轨检查失败"))??;
         let value = state_task(move |app| {
             authorize_audio(app, &identity, address)?;
             tracks(app, &query)
@@ -409,19 +445,58 @@ pub(super) async fn route(
     }
     let auth = identity.clone();
     state_task(move |app| authorize_audio(app, &auth, address)).await?;
+    let versioned = if path.starts_with("/api/ear-monitor/audio/") {
+        audio_version(request.uri().query())?
+    } else {
+        false
+    };
     let permit = context
         .ear_slots
         .clone()
         .try_acquire_owned()
         .map_err(|_| busy())?;
-    let (media, lease) = state_task(move |app| {
+    let ctx = context.clone();
+    let auth = identity.clone();
+    let checked_path = path.clone();
+    tokio::task::spawn_blocking(move || {
+        with_app(|app| {
+            authorize_audio(app, &auth, address)?;
+            select(app, &checked_path.replacen("/original/", "/audio/", 1))
+        })?;
+        let pieces: Vec<_> = checked_path.split('/').collect();
+        transcode::prepare(
+            &ctx,
+            &auth,
+            address,
+            &format!("item_id={}&want={}", pieces[4], pieces[6]),
+            false,
+        )
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "task", "音轨检查失败"))??;
+    let (media, derived, immutable, lease) = state_task(move |app| {
         let (device, generation) = authorize_audio(app, &identity, address)?;
         let (media, track) = select(app, &path)?;
+        let pieces: Vec<_> = path.split('/').collect();
+        let immutable = path.starts_with("/api/ear-monitor/original/")
+            || (versioned
+                && !app
+                    .native_ear_transcode()
+                    .failed(&transcode::Key::new(pieces[5], &track)));
+        let derived = if path.starts_with("/api/ear-monitor/audio/") {
+            app.native()
+                .ear_transcode
+                .audio(&transcode::Key::new(pieces[5], &track))?
+        } else {
+            None
+        };
         app.native()
             .ear_listeners
             .admit(&device, &track, generation)?;
         Ok((
             media,
+            derived,
+            immutable,
             AudioLease {
                 device,
                 generation,
@@ -432,12 +507,22 @@ pub(super) async fn route(
     })
     .await?;
     let head = request.method() == Method::HEAD;
-    let response = files::media(&context, &media, request.headers(), head).await?;
+    let response = if let Some(file) = derived {
+        transcode::serve(file, request.headers(), head).await?
+    } else {
+        files::media(&context, &media, request.headers(), head).await?
+    };
     let (mut parts, body) = response.into_parts();
     if !head && matches!(parts.status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
         parts.headers.insert(
             "cache-control",
-            "private, max-age=31536000, immutable".parse().unwrap(),
+            if immutable {
+                "private, max-age=31536000, immutable"
+            } else {
+                "private, no-store"
+            }
+            .parse()
+            .unwrap(),
         );
         let reader = AudioReader {
             body,
@@ -456,7 +541,13 @@ pub(super) async fn route(
     if head && parts.status.is_success() {
         parts.headers.insert(
             "cache-control",
-            "private, max-age=31536000, immutable".parse().unwrap(),
+            if immutable {
+                "private, max-age=31536000, immutable"
+            } else {
+                "private, no-store"
+            }
+            .parse()
+            .unwrap(),
         );
     }
     Ok(Response::from_parts(parts, body))
@@ -587,6 +678,17 @@ mod tests {
         assert_eq!(data["items"][1]["role"], "next");
         assert_eq!(data["items"][0]["tracks"][1]["delivery"], "original");
         let audio = data["items"][0]["tracks"][1]["url"].as_str().unwrap();
+        let uri: axum::http::Uri = audio.parse().unwrap();
+        assert_eq!(
+            uri.query(),
+            Some(format!("v={}", policy::PARAMETERS_VERSION).as_str())
+        );
+        assert!(audio_version(uri.query()).unwrap());
+        assert!(!audio_version(None).unwrap());
+        for stale in ["v=0", "v=2", "v=1&v=0", "", "unrelated=1"] {
+            assert_eq!(audio_version(Some(stale)).unwrap_err().status, 410);
+        }
+        let audio = uri.path();
         let original = data["items"][0]["tracks"][1]["original_url"]
             .as_str()
             .unwrap();
@@ -734,7 +836,11 @@ mod tests {
                     response.headers()["cache-control"]
                         .to_str()
                         .unwrap()
-                        .contains("immutable")
+                        .contains(if path == &original {
+                            "immutable"
+                        } else {
+                            "no-store"
+                        })
                 );
                 assert_eq!(
                     to_bytes(response.into_body(), 100).await.unwrap().as_ref(),

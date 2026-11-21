@@ -46,6 +46,10 @@ struct Entry {
     read_at: Instant,
 }
 
+/// Process-local NativeSession state, deliberately excluded from checkpoints.
+/// Completed outputs use a 256 MiB independent budget. Failure entries outlive
+/// eviction so repeated Remote polls never restart a broken artifact. Reports
+/// retain only the last 20 fixed stages/timings and bounded source codec facts.
 #[derive(Default)]
 pub struct State {
     entries: HashMap<Key, Entry>,
@@ -382,10 +386,8 @@ fn inspect(
         duration_us = info
             .samples
             .map(|samples| (samples * 1_000_000 / u64::from(info.sample_rate.max(1))) as i64);
-    } else if let Ok(Some(config)) = crate::media_backend::aac_decoder_specific_config(path)
-        && let Some(aac) = policy::aac_facts(&config)
-    {
-        facts = aac;
+    } else if let Ok(Some(config)) = crate::media_backend::aac_decoder_specific_config(path) {
+        facts = policy::with_aac_config(facts, &config);
     }
     let valid = facts.codec.is_some();
     if !valid && path.extension().is_some_and(|ext| ext == "flac") {
@@ -779,6 +781,34 @@ mod tests {
                 })
                 .unwrap(),
         )
+    }
+    #[test]
+    fn task_diagnostics_are_host_only_and_contain_no_source_paths() {
+        let root = root();
+        let (mut app, _, _) = fixture(&root);
+        app.native().ear_transcode.register(
+            Key::new("artifact", "flac"),
+            "private source path".into(),
+            (entry(Outcome::Waiting).facts, 100, true),
+            false,
+        );
+        let host = app.native_snapshot(true).unwrap();
+        let diagnostics = &host["ear_monitor"]["transcode"];
+        assert_eq!(diagnostics["failed"], 1);
+        assert_eq!(
+            diagnostics["recent"][0]["stage"],
+            "ear_transcode_unavailable"
+        );
+        assert_eq!(diagnostics["recent"][0]["source_rate"], 96000);
+        assert!(!diagnostics.to_string().contains("private"));
+        assert!(
+            app.native_snapshot(false)
+                .unwrap()
+                .get("ear_monitor")
+                .is_none()
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn unavailable_is_permanent_but_normal_aac_remains_original() {
@@ -1186,6 +1216,34 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let url = format!("/api/ear-monitor/audio/first/{}/flac", key.artifact);
+            for (address, cache) in [
+                (url.clone(), "private, no-store"),
+                (
+                    format!("{url}?v={}", policy::PARAMETERS_VERSION),
+                    "private, max-age=31536000, immutable",
+                ),
+            ] {
+                let response = route(
+                    ctx.clone(),
+                    remote.clone(),
+                    "127.0.0.1".parse().unwrap(),
+                    request(&address, Method::HEAD, None),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.status(), 200);
+                assert_eq!(response.headers()["cache-control"], cache);
+            }
+            let stale = route(
+                ctx.clone(),
+                remote.clone(),
+                "127.0.0.1".parse().unwrap(),
+                request(&format!("{url}?v=0"), Method::GET, None),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(stale.code, "stale_parameters");
+            let url = format!("{url}?v={}", policy::PARAMETERS_VERSION);
             let response = route(
                 ctx.clone(),
                 remote.clone(),
@@ -1195,6 +1253,10 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(response.headers()["content-type"], "audio/mp4");
+            assert_eq!(
+                response.headers()["cache-control"],
+                "private, max-age=31536000, immutable"
+            );
             let size = file.summary.bytes;
             drop(file);
             let retired = with_app(|app| {

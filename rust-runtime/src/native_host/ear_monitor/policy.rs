@@ -87,6 +87,18 @@ pub fn aac_facts(config: &[u8]) -> Option<Facts> {
     })
 }
 
+/// ASC channel configuration zero delegates the layout to a Program Config
+/// Element. Preserve the stream probe's layout instead of losing multichannel
+/// admission when filling the AAC object type from the container configuration.
+pub fn with_aac_config(observed: Facts, config: &[u8]) -> Facts {
+    let Some(mut aac) = aac_facts(config) else {
+        return observed;
+    };
+    aac.channels = aac.channels.max(observed.channels);
+    aac.rate = aac.rate.max(observed.rate);
+    aac
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +135,20 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn aac_program_config_keeps_probed_multichannel_and_sbr_rate() {
+        let observed = Facts {
+            codec: Some("aac".into()),
+            rate: Some(96000),
+            channels: Some(6),
+            aac_object_type: None,
+        };
+        let merged = with_aac_config(observed, &[0x11, 0x80]); // LC, 48k, layout via PCE
+        assert_eq!(merged.channels, Some(6));
+        assert_eq!(merged.rate, Some(96000));
+        assert_eq!(merged.aac_object_type, Some(2));
+        assert!(needs_transcode(&merged));
     }
     #[test]
     fn aac_configuration_distinguishes_lc_and_sbr() {
