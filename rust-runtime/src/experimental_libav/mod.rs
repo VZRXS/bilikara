@@ -16,6 +16,7 @@ mod wire;
 pub mod cast_mux;
 /// Pure developer comparison semantics; never consulted by normal media work.
 pub mod comparison;
+pub mod ear_audio;
 pub mod live_audio;
 pub mod live_ts;
 pub(crate) mod load_cache;
