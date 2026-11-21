@@ -8,6 +8,7 @@
   const limits = Object.freeze({
     defaultLeadMs: 200, minLeadMs: -5000, maxLeadMs: 5000,
     intentLimitMs: 3000, heartbeatWindowMs: 30000, driftThresholdMs: 15,
+    heartbeatWarmupSamples: 4, driftConfirmSamples: 3,
     rateThreshold: .020, seekThreshold: .080, startThreshold: .030,
     prepareIntervalMs: 2000, prepareLimitMs: 60000,
   });
@@ -34,8 +35,15 @@
     reset() {
       this.offset = null;
       this.rtt = null;
+      this.resetHeartbeats();
+    }
+
+    resetHeartbeats() {
       this.heartbeats = [];
       this.heartbeatBaseline = null;
+      this.heartbeatWarmup = 0;
+      this.driftDirection = 0;
+      this.driftConfirmations = 0;
     }
 
     synchronize(samples) {
@@ -44,8 +52,7 @@
       if (!best) return false;
       this.offset = best.offset;
       this.rtt = best.rtt;
-      this.heartbeats = [];
-      this.heartbeatBaseline = null;
+      this.resetHeartbeats();
       return true;
     }
 
@@ -58,10 +65,19 @@
       this.heartbeats = this.heartbeats.filter(sample => arrivedAt - sample.at <= limits.heartbeatWindowMs);
       this.heartbeats.push({ at: arrivedAt, difference: arrivedAt - hostMonoMs });
       const minimum = Math.min(...this.heartbeats.map(sample => sample.difference));
-      if (this.heartbeatBaseline === null) this.heartbeatBaseline = minimum;
-      // Arrival jitter can delay a heartbeat. The sliding minimum estimates the
-      // stable one-way floor; only a changed floor requests another RTT round.
-      return Math.abs(minimum - this.heartbeatBaseline) > limits.driftThresholdMs;
+      // A delayed first heartbeat must not define the floor of every RTT round.
+      // Warm up from received samples, then require sustained same-sign drift;
+      // no timer infers network or playback state between heartbeat arrivals.
+      if (this.heartbeatWarmup < limits.heartbeatWarmupSamples) {
+        this.heartbeatBaseline = minimum;
+        this.heartbeatWarmup++;
+        return false;
+      }
+      const drift = minimum - this.heartbeatBaseline;
+      const direction = Math.abs(drift) > limits.driftThresholdMs ? Math.sign(drift) : 0;
+      this.driftConfirmations = direction ? (direction === this.driftDirection ? this.driftConfirmations + 1 : 1) : 0;
+      this.driftDirection = direction;
+      return this.driftConfirmations >= limits.driftConfirmSamples;
     }
   }
 
@@ -79,6 +95,11 @@
     return anchor;
   }
 
+  function confirmedHostPause(snapshot, anchor) {
+    return anchor?.paused === true && anchor.play_intent === false
+      && ["paused", "ready-paused"].includes(snapshot?.player_status?.observed_phase);
+  }
+
   function projectAnchor(snapshot, hostMs, { leadMs = limits.defaultLeadMs, intentStartedHostMs = null } = {}) {
     const anchor = anchorFor(snapshot);
     if (!anchor || !finite(hostMs)) return null;
@@ -87,6 +108,12 @@
     const intentStart = finite(intentStartedHostMs) ? intentStartedHostMs : anchor.host_mono_ms;
     const intentEnd = intentStart + limits.intentLimitMs;
     const projectedAt = tentative ? Math.min(hostMs, intentEnd) : hostMs;
+    // A confirmed Host pause is aligned even if the observation is old. Under
+    // upstream U13 the Host may really play but report paused + false intent:
+    // Remote then stays silent until observations recover; the root fix is upstream.
+    const waitingForHost = anchor.paused && !confirmedHostPause(snapshot, anchor)
+      && (snapshot.player_status.observed_phase === "starting"
+        || hostMs - anchor.host_mono_ms >= limits.intentLimitMs);
     const elapsed = anchor.paused && !tentative ? 0 : Math.max(0, projectedAt - anchor.host_mono_ms) / 1000;
     const effectiveDelay = snapshot.player_settings?.av_delay?.effective_delay_ms;
     // Rust already applied the AV policy. Translate only the difference since
@@ -96,7 +123,7 @@
     return {
       position: Math.max(0, anchor.audio_time + elapsed * anchor.rate + avTranslation + preferences({ leadMs }).leadMs / 1000),
       playing: !anchor.paused || (tentative && hostMs < intentEnd),
-      tentative, rate: anchor.rate, status: tentative ? "aligning" : "aligned",
+      tentative, rate: anchor.rate, status: tentative || waitingForHost ? "aligning" : "aligned",
     };
   }
 
@@ -148,6 +175,8 @@
       this.tracks = [];
       this.selectedId = "";
       this.failed = new Set();
+      this.staleUrls = new Set();
+      this.warmedUrls = new Set();
       this.activeUrl = "";
       this.activeTrackKey = "";
       this.catalogVersion = 0;
@@ -174,7 +203,13 @@
     getState() {
       return {
         enabled: this.enabled, leadMs: this.settings.leadMs, selectedTrackId: this.selectedId,
-        tracks: this.tracks.map(track => ({ id: track.id, label: track.label, state: track.state, delivery: track.delivery })),
+        tracks: this.tracks.map(track => ({
+          id: track.id, label: track.label, state: track.state,
+          // R2 uses delivery for its notice. Report the Remote's active source,
+          // even while the Host still describes the transcode job as preparing.
+          delivery: this.selectedId === track.id && this.activeUrl === this.fallback?.url
+            && this.fallback.key === this.selectionKey(track) ? "original_fallback" : track.delivery,
+        })),
         status: this.status, keyShift: finite(this.snapshot?.player_settings?.key_shift) ? this.snapshot.player_settings.key_shift : 0,
       };
     }
@@ -227,9 +262,10 @@
       });
       this.listen(this.audio, "error", () => { void this.mediaError(); });
       this.listen(this.audio, "pause", () => {
-        if (this.ownedPauses) { this.ownedPauses--; return; }
         // A browser interruption is not a Host pause. It needs another gesture.
-        if (this.mayPlay() && !this.starting && !this.audio.ended) {
+        // A queued event from a previous source cannot override current media
+        // state. Owned pauses are muted before pause(), without a sticky flag.
+        if (this.audio.paused && !this.audio.muted && this.mayPlay() && !this.starting && !this.audio.ended) {
           this.resumeRequired = true;
           this.unlocked = false;
           this.setStatus("resume_required");
@@ -254,7 +290,6 @@
       if (!this.audio) return;
       // Mute first so an owned pause cannot be mistaken for an interruption.
       this.audio.muted = true;
-      if (!this.audio.paused) this.ownedPauses = (this.ownedPauses || 0) + 1;
       this.audio.pause();
       this.audio.playbackRate = 1;
       if (clear) {
@@ -276,13 +311,22 @@
       }, (this.root.ownerDocument || global.document)?.hidden ? 15000 : 1000);
     }
 
-    async requestJson(url, kind) {
+    async request(url, kind, read, options = {}) {
       const request = new global.AbortController();
       request.kind = kind;
       this.requests.add(request);
       const deadline = this.later(() => request.abort(), 8000);
       try {
-        const response = await this.fetch(url, { credentials: "same-origin", cache: "no-store", signal: request.signal });
+        const response = await this.fetch(url, { credentials: "same-origin", cache: "no-store", ...options, signal: request.signal });
+        return await read(response);
+      } finally {
+        this.cancelTimer(deadline);
+        this.requests.delete(request);
+      }
+    }
+
+    requestJson(url, kind) {
+      return this.request(url, kind, async response => {
         const payload = await response.json();
         if (!response.ok || payload?.ok === false) {
           const error = new Error(payload?.code || payload?.error?.code || "ear_monitor_unavailable");
@@ -290,10 +334,7 @@
           throw error;
         }
         return payload.data ?? payload;
-      } finally {
-        this.cancelTimer(deadline);
-        this.requests.delete(request);
-      }
+      });
     }
 
     synchronize() {
@@ -332,10 +373,11 @@
       this.cancelTimer(this.intentTimer);
       this.intentTimer = null;
       const hostNow = this.estimator.hostNow(this.now());
-      if (this.enabled && finite(this.intentStartedHostMs) && finite(hostNow)
-        && hostNow < this.intentStartedHostMs + limits.intentLimitMs) {
+      const anchor = anchorFor(this.snapshot);
+      const start = this.intentStartedHostMs ?? (anchor?.paused && !confirmedHostPause(this.snapshot, anchor) ? anchor.host_mono_ms : null);
+      if (this.enabled && finite(start) && finite(hostNow) && hostNow < start + limits.intentLimitMs) {
         this.intentTimer = this.later(() => { this.intentTimer = null; this.reconcile(); },
-          this.intentStartedHostMs + limits.intentLimitMs - hostNow);
+          start + limits.intentLimitMs - hostNow);
       }
     }
 
@@ -363,13 +405,20 @@
         this.activating = this.syncing = this.loading = null;
         this.loadedCatalog = null;
         this.lastSyncAt = -Infinity;
+        this.clearTrackTimers();
+        this.preparation = this.nextPreparation = null;
         this.stopAudio(true);
       }
       if (programKey !== this.programKey) {
         this.intentStartedHostMs = null;
+        this.clearTrackTimers();
+        this.preparation = this.nextPreparation = this.fallback = null;
+        this.sourceTracks = [];
         this.tracks = [];
         this.selectedId = "";
         this.failed.clear();
+        this.staleUrls.clear();
+        this.abortRequests("prefetch");
         this.stopAudio(true);
         this.programKey = programKey;
       }
@@ -398,25 +447,31 @@
       if (this.loading) return this.loading;
       if (!this.enabled || !this.connected || !this.available() || !this.unlocked
         || this.now() < (this.tracksRetryAt || 0)
+        || ((this.preparation || this.nextPreparation) && this.now() - this.lastTracksAt < limits.prepareIntervalMs)
         || !this.snapshot?.current_item || this.snapshot.current_item.cache_status !== "ready") return Promise.resolve();
       const version = this.catalogVersion;
+      this.lastTracksAt = this.now();
       const query = new URLSearchParams({ item_id: String(this.snapshot.current_item.id) });
       if (this.settings.selectedTrackId) query.set("want", this.settings.selectedTrackId);
       const operation = this.requestJson(`/api/ear-monitor/tracks?${query}`, "tracks").then(data => {
         if (version !== this.catalogVersion || !this.enabled || this.destroyed) return;
         const item = data.items?.find(entry => entry.role === "current" && String(entry.item_id) === String(this.snapshot.current_item.id)
           && entry.artifact_set_id === this.snapshot.current_item.artifact_set_id);
-        this.tracks = (item?.tracks || []).filter(track => typeof track.id === "string").map(track => ({ ...track,
+        this.sourceTracks = (item?.tracks || []).filter(track => typeof track.id === "string").map(track => ({ ...track,
           url: mediaUrl(track.url), original_url: mediaUrl(track.original_url),
         }));
+        this.tracks = this.sourceTracks.map(track => this.fallback?.key === this.selectionKey(track)
+          ? { ...track, url: this.fallback.url, state: "ready", delivery: "original_fallback" } : track);
         this.hostSelectedId = item?.host_selected_variant_id;
         this.trackError = null;
         this.loadedCatalog = this.catalogKey;
+        this.prefetchNext(data.items || []);
         this.chooseTrack();
       }).catch(error => {
         if (version !== this.catalogVersion || !this.enabled || this.destroyed) return;
         this.stopAudio();
         this.trackError = error.status === 403 ? "unavailable" : "disconnected";
+        this.loadedCatalog = null;
         this.tracksRetryAt = this.now() + 5000;
         this.setStatus(this.trackError);
       }).finally(() => { if (this.loading === operation) this.loading = null; });
@@ -425,22 +480,29 @@
     }
 
     trackKey(track) { return JSON.stringify([this.programKey, this.snapshot?.current_item?.artifact_set_id, track?.id, track?.delivery]); }
+    selectionKey(track) { return JSON.stringify([this.programKey, this.snapshot?.current_item?.artifact_set_id, track?.id]); }
+
+    typeSupported(track) {
+      const type = track.mime ? `${track.mime}${track.codec ? `; codecs="${track.codec}"` : ""}` : "";
+      return !type || this.audio.canPlayType(type) !== "";
+    }
 
     supported(track) {
       if (this.failed.has(this.trackKey(track))) return false;
       if (track.state === "preparing") return true;
       if (!track.url || (track.state !== "ready" && track.delivery !== "original_fallback")) return false;
-      const type = track.mime ? `${track.mime}${track.codec ? `; codecs="${track.codec}"` : ""}` : "";
-      return !type || this.audio.canPlayType(type) !== "";
+      return this.typeSupported(track);
     }
 
     chooseTrack() {
+      if (!this.enabled || !this.connected || !this.available() || !this.unlocked || this.destroyed) { this.reconcile(); return; }
       const candidates = this.tracks.filter(track => this.supported(track));
       const track = [this.selectedId, this.settings.selectedTrackId, this.hostSelectedId]
         .map(id => candidates.find(candidate => candidate.id === id)).find(Boolean) || candidates[0];
       this.selectedId = track?.id || "";
-      if (!track) { this.stopAudio(true); this.setStatus("no_tracks"); return; }
-      if (track.state === "preparing") { this.stopAudio(); this.setStatus("preparing"); return; }
+      if (!track) { this.cancelPreparation(); this.stopAudio(true); this.setStatus("no_tracks"); return; }
+      if (track.state === "preparing") { this.waitForTrack(track); return; }
+      this.cancelPreparation();
       const key = this.trackKey(track);
       if (this.activeUrl !== track.url || this.activeTrackKey !== key) {
         this.stopAudio();
@@ -450,6 +512,98 @@
         this.audio.load();
       }
       this.reconcile();
+    }
+
+    clearTrackTimers() {
+      this.cancelTimer(this.preparationTimer);
+      this.cancelTimer(this.nextPreparationTimer);
+      this.preparationTimer = this.nextPreparationTimer = null;
+    }
+
+    cancelPreparation() {
+      this.cancelTimer(this.preparationTimer);
+      this.preparationTimer = null;
+      this.preparation = null;
+    }
+
+    waitForTrack(track) {
+      if (!this.enabled || !this.connected || !this.available() || this.destroyed) return;
+      const key = this.selectionKey(track);
+      if (this.preparation?.key !== key) this.preparation = { key, since: this.now() };
+      this.stopAudio(true);
+      this.setStatus("preparing");
+      this.cancelTimer(this.preparationTimer);
+      const remaining = this.preparation.since + limits.prepareLimitMs - this.now();
+      if (remaining <= 0) {
+        if (track.original_url) {
+          this.fallback = { key, url: track.original_url };
+          this.tracks = this.tracks.map(entry => entry.id === track.id
+            ? { ...entry, url: track.original_url, state: "ready", delivery: "original_fallback" } : entry);
+          this.cancelPreparation();
+          this.chooseTrack();
+        } else {
+          this.failed.add(this.trackKey(track));
+          this.cancelPreparation();
+          this.chooseTrack();
+        }
+        return;
+      }
+      const interval = Math.max(limits.prepareIntervalMs, finite(track.retry_after_ms) ? track.retry_after_ms : 0);
+      this.preparationTimer = this.later(() => {
+        this.preparationTimer = null;
+        if (!this.enabled || !this.connected || this.destroyed) return;
+        if (this.now() - this.preparation.since >= limits.prepareLimitMs) this.waitForTrack(track);
+        else void this.refreshTracks().finally(() => {
+          if (this.preparation?.key === key && !this.preparationTimer && this.enabled && this.connected && this.available() && !this.destroyed) this.waitForTrack(track);
+        });
+      }, Math.min(remaining, Math.max(0, this.lastTracksAt + interval - this.now())));
+    }
+
+    prefetchNext(items) {
+      this.cancelTimer(this.nextPreparationTimer);
+      this.nextPreparationTimer = null;
+      const head = this.snapshot?.playlist?.[0];
+      const item = items.find(entry => entry.role === "next" && String(entry.item_id) === String(head?.id)
+        && entry.artifact_set_id === head?.artifact_set_id && head?.cache_status === "ready");
+      const candidates = (item?.tracks || []).filter(track => track.state === "preparing"
+        || ((track.state === "ready" || track.delivery === "original_fallback") && this.typeSupported(track)));
+      const track = candidates.find(entry => entry.id === this.settings.selectedTrackId)
+        || candidates.find(entry => entry.id === item?.host_selected_variant_id) || candidates[0];
+      if (!track) { this.nextPreparation = null; this.abortRequests("prefetch"); return; }
+      const key = JSON.stringify([item.item_id, item.artifact_set_id, track.id]);
+      if (track.state === "preparing") {
+        if (this.nextPreparation?.key !== key) this.nextPreparation = { key, since: this.now() };
+        const remaining = this.nextPreparation.since + limits.prepareLimitMs - this.now();
+        if (remaining > 0) {
+          const interval = Math.max(limits.prepareIntervalMs, finite(track.retry_after_ms) ? track.retry_after_ms : 0);
+          this.nextPreparationTimer = this.later(() => {
+            this.nextPreparationTimer = null;
+            if (this.enabled && this.connected && !this.destroyed) void this.refreshTracks();
+          }, Math.min(remaining, Math.max(0, this.lastTracksAt + interval - this.now())));
+        }
+        return;
+      }
+      this.nextPreparation = null;
+      const url = mediaUrl(track.url);
+      if (!url || this.warmedUrls.has(url)) return;
+      this.abortRequests("prefetch");
+      this.warmedUrls.add(url);
+      if (this.warmedUrls.size > 4) this.warmedUrls.delete(this.warmedUrls.values().next().value);
+      // Warm a bounded prefix. A server ignoring Range must not turn prefetch
+      // into a full-file allocation, and this optimization never creates audio.
+      void this.request(url, "prefetch", async response => {
+        if (!response.ok) { await response.body?.cancel(); return; }
+        const reader = response.body?.getReader();
+        if (!reader) return;
+        try {
+          let received = 0;
+          while (received < 65536) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received += value.byteLength;
+          }
+        } finally { await reader.cancel(); }
+      }, { cache: "default", headers: { Range: "bytes=0-65535" } }).catch(() => { /* Prefetch never interrupts the current song. */ });
     }
 
     target() {
@@ -539,7 +693,36 @@
     }
 
     async mediaError() {
-      if (!this.enabled || !this.activeUrl || this.destroyed) return;
+      if (!this.enabled || !this.activeUrl || this.destroyed || this.probing) return;
+      const url = this.activeUrl, version = this.catalogVersion;
+      if (this.audio.error?.code !== 3) {
+        const operation = this.request(url, "probe", response => ({ status: response.status }), { method: "HEAD" });
+        this.probing = operation;
+        let result;
+        try { result = await operation; } catch { result = { status: 0 }; }
+        finally { if (this.probing === operation) this.probing = null; }
+        if (version !== this.catalogVersion || url !== this.activeUrl || !this.enabled || this.destroyed) return;
+        if (result.status === 409) {
+          this.sourceTracks = this.sourceTracks.map(track => track.id === this.selectedId ? { ...track, state: "preparing" } : track);
+          this.tracks = this.sourceTracks.slice();
+          this.chooseTrack();
+          return;
+        }
+        if (result.status === 403) {
+          this.trackError = "unavailable"; this.stopAudio(true); this.setStatus("unavailable"); return;
+        }
+        if ([404, 410].includes(result.status) && !this.staleUrls.has(url)) {
+          this.staleUrls.add(url); this.stopAudio(true);
+          this.loadedCatalog = null;
+          await this.refreshTracks();
+          return;
+        }
+        if (result.status === 429 || result.status === 0) {
+          this.trackError = result.status === 429 ? "aligning" : "disconnected";
+          this.tracksRetryAt = this.now() + 5000; this.loadedCatalog = null;
+          this.stopAudio(true); this.setStatus(this.trackError); return;
+        }
+      }
       this.failed.add(this.activeTrackKey);
       this.stopAudio(true);
       this.chooseTrack();
@@ -551,11 +734,14 @@
       this.ensureAudio();
       const version = ++this.activationVersion;
       this.resumeRequired = false;
-      this.audio.muted = true;
       if (!this.activeUrl) this.audio.src = silence;
       let unlocking;
       // Deliberately synchronous: the UI calls this directly from its click.
+      // Unlock an unmuted element for iOS. The WAV contains silence; a retained
+      // song source is muted again in this stack until it has been realigned.
+      this.audio.muted = false;
       try { unlocking = this.audio.play(); } catch (error) { unlocking = Promise.reject(error); }
+      finally { if (this.activeUrl) this.audio.muted = true; }
       const operation = Promise.resolve(unlocking).then(async () => {
         if (version !== this.activationVersion || !this.enabled || this.destroyed) return;
         this.unlocked = true;
@@ -583,6 +769,8 @@
       this.abortRequests();
       this.activating = this.syncing = this.loading = null;
       this.loadedCatalog = null;
+      this.clearTrackTimers();
+      this.preparation = this.nextPreparation = null;
       this.stopAudio(true);
       this.cancelTimer(this.timer);
       this.cancelTimer(this.intentTimer);
@@ -603,11 +791,20 @@
       if (this.destroyed) return;
       if (typeof id !== "string" || !this.tracks.some(track => track.id === id)) return;
       this.settings.selectedTrackId = id;
+      this.catalogVersion++;
+      this.abortRequests("tracks");
+      this.abortRequests("probe");
+      this.loading = this.probing = null;
+      this.loadedCatalog = null;
       this.selectedId = id;
+      this.fallback = null;
+      this.cancelPreparation();
+      if (this.sourceTracks) this.tracks = this.sourceTracks.slice();
       for (const track of this.tracks) if (track.id === id) this.failed.delete(this.trackKey(track));
       this.persist();
       if (!this.enabled) { this.publish(); return; }
       this.chooseTrack();
+      void this.refreshTracks();
     }
 
     resume() { return this.enabled ? this.activate() : Promise.resolve(); }
@@ -621,6 +818,7 @@
         this.abortRequests();
         this.syncing = this.loading = this.activating = null;
         this.loadedCatalog = null;
+        this.clearTrackTimers();
         this.stopAudio();
       } else {
         this.estimator.reset();
@@ -635,6 +833,7 @@
       this.activationVersion++;
       this.catalogVersion++;
       this.abortRequests();
+      this.clearTrackTimers();
       this.stopAudio(true);
       this.cancelTimer(this.timer);
       this.cancelTimer(this.intentTimer);
@@ -650,7 +849,18 @@
    * connection or Host command is created here. Extra audio/fetch/clock/storage
    * injections make the same controller executable in Node without a DOM.
    * Restored enabled settings require a gesture; refresh never auto-unlocks.
-   * Web background/lock-screen and iOS interruptions require device validation.
+   * Transcoding polls at most once per two seconds for sixty seconds. A
+   * timed-out track uses the Host-issued original_url and retains that source
+   * until the next song or explicit selection. onChange(model).tracks reports
+   * delivery=original_fallback for that source regardless of Host job state;
+   * R2 uses this value for its not-transcoded/latency notice.
+   * Confirmed paused/ready-paused + false intent stays aligned and silent;
+   * starting/ambiguous observations retain the bounded U13 waiting behaviour.
+   * U13's known cost is following a false Host pause until observations recover;
+   * correcting that false report belongs upstream, not to Remote inference.
+   * Unmuted gesture unlock and recovery after interruption still require an
+   * actual iPhone/Safari check; Node cannot qualify its autoplay policy.
+   * Web background/lock-screen behaviour also requires device validation.
    */
   function mount(root, ctx) {
     if (instances.has(root)) return instances.get(root);
