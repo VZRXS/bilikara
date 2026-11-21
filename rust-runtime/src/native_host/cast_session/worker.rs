@@ -165,14 +165,14 @@ pub(super) fn run(context: Arc<HostContext>) {
                     }
                 }
                 Request::Connect {
-                    output: _output,
+                    output,
                     renderer,
                     qr,
                     confirmed,
                     location,
                     assisted,
                 } => {
-                    let result = connect(
+                    let connection = connect(
                         ConnectContext {
                             context: &context,
                             id,
@@ -184,8 +184,32 @@ pub(super) fn run(context: Arc<HostContext>) {
                         qr,
                         confirmed,
                         location,
-                    )
-                    .await;
+                    );
+                    tokio::pin!(connection);
+                    let mut resource_tick = tokio::time::interval(Duration::from_millis(250));
+                    resource_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    let mut retained = true;
+                    let mut resource_failure = None;
+                    let result = loop {
+                        tokio::select! {
+                            result = &mut connection => break result,
+                            _ = resource_tick.tick(), if resource_failure.is_none() => {
+                                let next = with_app(|app| {
+                                    let cast = &app.native().cast;
+                                    Ok((cast.operation == id && cast.platform_output_id == Some(output.id()))
+                                        .then_some(!(cast.owns_playback && cast.output_enabled && !cast.paused)))
+                                }).ok().flatten();
+                                if let Some(next) = next.filter(|next| *next != retained) {
+                                    if let Err(error) = output.set_paused(next) {
+                                        resource_failure = Some(ApiError::new(409, error.code(), error.code()));
+                                        cancel.cancel();
+                                    }
+                                    retained = next;
+                                }
+                            }
+                        }
+                    };
+                    let result = resource_failure.map_or(result, Err);
                     if let Some(grant) = &assisted {
                         let _ = with_app(|app| {
                             if super::super::purek::assistance::check_current(

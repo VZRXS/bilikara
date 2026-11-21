@@ -300,17 +300,18 @@ pub(super) fn route(
             json!({"pipeline_available":media::probe().is_ok_and(|probe| probe.cast_mux_available())}),
         );
     }
+    let current_network = (path == "/api/cast/report" && method == Method::GET)
+        .then(crate::cast_platform::network_facts);
     with_app(|app| {
         app.native_authorize(identity, path != "/api/cast/command")?;
         if path == "/api/cast/report" && method == Method::GET {
-            return app
-                .native()
-                .cast
-                .trace
-                .as_ref()
-                .map(|t| {
+            let cast = &app.native().cast;
+            return cast.trace.as_ref().map(|t| {
                     let report = t.report();
-                    json!({"diagnostics":report.diagnostics(),"text":report.text()})
+                    json!({"diagnostics":report.diagnostics(),"text":report.text(),
+                        "lifecycle": {"platform":current_network,"host_http_available":true,
+                            "phase":cast.phase,"connection_retained":cast.connected,
+                            "owns_playback":cast.owns_playback,"receiver_state":cast.receiver_state}})
                 })
                 .ok_or_else(|| {
                     ApiError::new(404, "cast_report_unavailable", "No cast report yet")
@@ -528,7 +529,7 @@ pub(super) fn route(
                             ApiError::invalid("Prepare or discover a receiver first")
                         })?
                     };
-                    let output = crate::cast_platform::OutputLease::acquire()
+                    let output = crate::cast_platform::OutputLease::acquire_retained()
                         .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
                     app.native().cast.room_generation += 1;
                     admit_prepared(
@@ -566,7 +567,7 @@ pub(super) fn route(
                     ))
                 };
                 let snapshot = app.native_snapshot(true)?;
-                let output = crate::cast_platform::OutputLease::acquire()
+                let output = crate::cast_platform::OutputLease::acquire_retained()
                     .map_err(|error| ApiError::new(409, error.code(), error.code()))?;
                 app.native().cast.platform_output_id = Some(output.id());
                 app.native().cast.platform_stop_error = None;
