@@ -20,6 +20,7 @@ mod desktop_import_tool;
 #[cfg(windows)]
 pub(crate) mod desktop_process;
 mod diagnostics;
+pub(crate) mod ear_monitor;
 mod environment;
 mod exports;
 pub use exports::{NativePlaylistExporter, PreparedPlaylistExport, render_rust_export};
@@ -864,6 +865,10 @@ async fn handle_inner(
             json!({"ok":true,"status":"ready","backend":"rust"}),
         ));
     }
+    // Clock sampling must not queue behind ordinary API admission or slow I/O.
+    if path == "/api/ear-monitor/clock" && method == Method::GET {
+        return ear_monitor::clock(identity, address.ip()).await;
+    }
     if matches!(
         path.as_str(),
         "/api/app/shutdown"
@@ -1204,10 +1209,7 @@ async fn event_stream(
             let mut frame = if revision == last_revision {
                 // Named heartbeat reaches EventSource listeners; an SSE
                 // comment alone cannot detect a silently stalled connection.
-                format!(
-                    "event: heartbeat\ndata: {{\"state_revision\":{}}}\n\n",
-                    current_revision
-                )
+                ear_monitor::heartbeat(current_revision)
             } else {
                 last_revision = revision;
                 cached_frame.to_string()

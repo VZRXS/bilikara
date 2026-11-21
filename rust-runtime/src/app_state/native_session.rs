@@ -261,6 +261,7 @@ pub(crate) struct NativeSession {
     observation: Option<Value>,
     // Receipt time is not part of observation equality: retries keep their anchor.
     observation_anchor: Option<Value>,
+    pub ear_clock_requests: crate::native_host::ear_monitor::ClockRequests,
     diagnostics: VecDeque<Value>,
     remote_connection_diagnostics: VecDeque<Value>,
     login_diagnostics: VecDeque<crate::native_host::LoginDiagnostic>,

@@ -19,6 +19,36 @@ const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function home(t) { const result = mkdtempSync(path.join(tmpdir(), 'native business 中文 $() & ')); t.after(() => rmSync(result, { recursive: true, force: true })); return result; }
 const start = (directory, env = isolatedEnvironment(directory), assets = path.join(root, 'static')) => RunningHost.start(executable, directory, ['--headless', '--port', '0', '--data-dir', path.join(directory, 'data'), '--static-dir', assets], env);
 
+test('ear-monitor clock round trips share a monotonic origin for Host and LAN Remote', async t => {
+  const directory = home(t);
+  const host = await start(directory);
+  try {
+    const anonymous = new HttpClient(host.base);
+    const denied = await anonymous.request('/api/ear-monitor/clock');
+    assert.equal(denied.status, 403);
+    const remote = new HttpClient(host.base);
+    assert.equal((await remote.request('/remote')).status, 200);
+    const snapshot = await host.api('/api/state');
+    assert.equal(snapshot.capabilities.ear_monitor, true);
+    let previous;
+    for (let i = 0; i < 8; i++) {
+      const client = i % 2 ? remote : host;
+      const t0 = performance.now();
+      const sample = await client.api('/api/ear-monitor/clock');
+      const t1 = performance.now();
+      assert.equal(typeof sample.host_mono_ms, 'number');
+      assert.ok(Number.isFinite(sample.host_mono_ms) && sample.host_mono_ms >= 0);
+      if (previous) {
+        const elapsed = sample.host_mono_ms - previous.stamp;
+        assert.ok(elapsed >= 0, 'shared Host/Remote clock never moves backward');
+        assert.ok(elapsed >= t0 - previous.t1 - 1 && elapsed <= t1 - previous.t0 + 1,
+          'Host clock interval lies within the measured request intervals');
+      }
+      previous = {t0, t1, stamp: sample.host_mono_ms};
+    }
+  } finally { await host.close(); }
+});
+
 test('real roster and fixed queue markers survive previous-session restart with fresh incarnations', { skip: process.platform !== 'linux' && 'local TLS fixture requires Linux native trust', timeout: 60000 }, async t => {
   const directory = home(t), data = path.join(directory, 'data'); mkdirSync(data);
   writeFileSync(path.join(data, '.bilikara-desktop-rust-preview'), 'desktop-rust-preview-v1\n');

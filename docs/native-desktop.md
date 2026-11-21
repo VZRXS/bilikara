@@ -1627,3 +1627,24 @@ refresh the receipt: a client can shift the target by subtracting the difference
 between the new effective delay and `anchor.av_delay_ms`. Key shift is informational;
 ear monitoring does not follow Host pitch changes. First-version Remote playback
 is available only for `source: "web"`; TV/native output positions are diagnostic.
+
+### Clock sampling
+
+`GET /api/ear-monitor/clock` returns
+`{"ok":true,"data":{"host_mono_ms":123456.7}}`. It accepts an authenticated Host
+or LAN Remote cookie from a loopback, private or link-local peer, including IPv6
+ULA/link-local and IPv4-mapped LAN addresses. Invalid credentials return 403;
+a public peer returns 403 `ear_monitor_unavailable`. Each device cookie has a
+rolling limit of ten accepted requests per second, shared across tabs; exceeding
+it returns 429 `ear_monitor_busy`. Sampling bypasses ordinary API slots, performs
+only a short authorization/limiter operation under AppState's lock, and reads
+the clock outside that lock without mutating state revisions or persistence.
+
+Clients can take 6–8 round trips and choose the smallest RTT, estimating
+`offset = host_mono_ms - (local_send_ms + local_receive_ms) / 2`. Existing SSE
+`heartbeat` events add `host_mono_ms` beside `state_revision`, from the same origin,
+for drift detection. Cached full `state` frames gain no per-frame timestamp and
+no additional periodic message is sent. Internet Remote's explicit public
+projection excludes anchors and the ear-monitor capability. The Python source
+Host does not implement these Rust-only interfaces. Track delivery and the
+Host permission setting are separate implementation steps.
