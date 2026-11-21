@@ -26,9 +26,16 @@ try{
   s=await waitFor(async()=>{const s=await f.state();return s.media_output.pipeline_level==='L2'&&f.uri!==before&&!s.media_output.busy&&s;},'composited show',30000);
   mark('show');
   assert.equal(s.cast.picture,'composited');assert.equal(s.cast.effective_mode,'live');
-  assert.equal(s.media_output.picture,'composited');assert.equal(s.media_output.pipeline_reason,null);
+  assert.equal(s.media_output.picture,'composited');
+  const expectedFallback = process.env.BILIKARA_TEST_CAST_SHOW_H264_UNAVAILABLE
+    ? 'h264_encoder_unavailable' : null;
+  assert.equal(s.media_output.pipeline_reason,expectedFallback);
   // Linux packages no H.264 encoder: the companion's software MPEG-2.
   assert.match(s.media_output.composite_encoder,/^(companion_mpeg2|mpeg2_software)$/);
+  assert.equal(s.media_output.receiver_capabilities.composited_codec,'mpeg2');
+  const report = await f.client.api('/api/cast/report');
+  assert.equal(report.delivery.pipeline_reason,expectedFallback);
+  assert.match(report.delivery.composite_encoder,/^(companion_mpeg2|mpeg2_software)$/);
   assert.equal(s.media_output.composite_reason,null);
   assert.equal(s.purek.output.target_room_id,connection);assert.equal(f.registrations,1);
   for(const key of ['supports_pitch_shift','supports_runtime_av_offset','supports_track_switch'])assert.equal(s.purek.output.capabilities[key],true,key);

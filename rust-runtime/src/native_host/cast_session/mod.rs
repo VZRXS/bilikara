@@ -77,6 +77,8 @@ pub(crate) struct State {
     pub room_failure: Option<(String, &'static str)>,
     // Local output failures do not revoke the receiver connection or room lease.
     pub output_failure: Option<(String, &'static str)>,
+    /// Nonterminal track-switch result for the current output.
+    pub track_error: Option<&'static str>,
     pub connection_id: Option<String>,
     pub connection_cancel: Option<CancellationToken>,
     pub offset_mode: bilikara_rust::output_audio::OffsetMode,
@@ -98,6 +100,8 @@ pub(crate) struct State {
     pub l1_refusal: Option<&'static str>,
     /// Encoder of the admitted composited (L2) video; None when not composited.
     pub composited: Option<&'static str>,
+    /// Admission fallback that kept L2 with a different encoder.
+    pub composite_fallback: Option<&'static str>,
     /// Why a composited picture fell back (`composite_unavailable`,
     /// `composite_source_size`, `l1_unavailable`).
     pub composite_refusal: Option<&'static str>,
@@ -168,7 +172,7 @@ impl State {
             "renderers":self.renderers.iter().map(|r| json!({"device_key":renderer_key(r),"preferences_persisted":preference_key(r).is_some(),"label":r.description.name.chars().take(100).collect::<String>()})).collect::<Vec<_>>(),
             "devices":preferences.devices.iter().chain(self.session_devices.iter()).map(|(key,d)|(key.clone(),json!({"mode":d.mode,"learned_mode":d.learned_mode,"picture":d.picture}))).collect::<serde_json::Map<_,_>>(),
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
-            "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code,"resume":self.resume,
+            "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
             "picture":preference.picture,"compositing":crate::cast_compositor::capability(),
             "busy":self.control_busy || self.pending.is_some() || self.pipeline_running,"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
@@ -187,6 +191,7 @@ impl State {
         self.room_error = None;
         self.room_failure = None;
         self.output_failure = None;
+        self.track_error = None;
         self.capability_probe_running = false;
         self.protocol_state = None;
         self.protocol_error = None;
@@ -296,9 +301,7 @@ pub(super) fn route(
     }
     if path == "/api/cast/capabilities" && method == Method::GET {
         with_app(|app| app.native_authorize(identity, true))?;
-        return Ok(
-            json!({"pipeline_available":media::probe().is_ok_and(|probe| probe.cast_mux_available())}),
-        );
+        return Ok(media::capabilities());
     }
     if path == "/api/cast/report" && method == Method::GET {
         with_app(|app| app.native_authorize(identity, true))?;
@@ -310,7 +313,12 @@ pub(super) fn route(
                     json!({"diagnostics":report.diagnostics(),"text":report.text(),
                         "lifecycle": {"platform":current_network,"host_http_available":true,
                             "phase":cast.phase,"connection_retained":cast.connected,
-                            "owns_playback":cast.owns_playback,"receiver_state":cast.receiver_state}})
+                            "owns_playback":cast.owns_playback,"receiver_state":cast.receiver_state},
+                        "delivery": {"pipeline_level":cast.pipeline_level(),
+                            "pipeline_reason":cast.pipeline_reason(),
+                            "composite_encoder":cast.composited,
+                            "generation":cast.owns_playback.then_some(cast.generation),
+                            "first_get_written":cast.owns_playback && cast.delivered}})
                 })
                 .ok_or_else(|| {
                     ApiError::new(404, "cast_report_unavailable", "No cast report yet")

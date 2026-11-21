@@ -169,6 +169,7 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
     assert.equal(audio.status,0,audio.stderr);
   }
   env.BILIKARA_TEST_PUREK_L1='1';env.BILIKARA_TEST_PUREK_COMPOSITED='1';env.BILIKARA_TEST_CAST_SHOW_SIZE='320x180';
+  if (process.platform === 'linux') env.BILIKARA_TEST_CAST_SHOW_H264_UNAVAILABLE = '1';
   env.BILIKARA_TEST_PUREK_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_PUREK_HOME);
   env.BILIKARA_TEST_NODE=process.execPath;env.BILIKARA_CF_API_URL='';env.BILIKARA_CATALOG_SHEETS_URL='';
   const cast=await runNative(binary,['--exact','native_host::purek::tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,180000,root);

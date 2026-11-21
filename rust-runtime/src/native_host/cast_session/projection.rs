@@ -11,7 +11,7 @@ pub(super) fn legacy_error(code: &str) -> &str {
         }
         "cast_purek_cancelled" | "cancelled" | "purek_cancelled" => "purek_stopped",
         code if code.starts_with("purek_") => code,
-        "cast_track_prepare_failed" | "cast_track_rejected" | "cast_track_restore_failed" => code,
+        "cast_track_prepare_failed" | "cast_track_rejected" | "cast_track_no_delivery" | "cast_track_restore_failed" => code,
         "cast_purek_qr_invalid" | "cast_purek_address_not_allowed" => "purek_qr_invalid",
         "cast_purek_authorization_rejected" => "purek_authorization",
         "cast_purek_identity_changed" | "cast_purek_route_changed" => "purek_identity_changed",
@@ -105,7 +105,7 @@ impl State {
     }
 
     /// L2 composited, L1 (DSP audio with copied video), L0 (raw T3).
-    fn pipeline_level(&self) -> Option<&'static str> {
+    pub(super) fn pipeline_level(&self) -> Option<&'static str> {
         self.owns_playback.then(|| {
             if self.composited.is_some() {
                 "L2"
@@ -118,6 +118,9 @@ impl State {
     }
 
     pub(crate) fn pipeline_reason(&self) -> Option<&'static str> {
+        if self.owns_playback && self.composited.is_some() {
+            return self.composite_fallback;
+        }
         (self.owns_playback && !self.l1).then(|| {
             self.l1_refusal.unwrap_or(match self.mode {
                 Mode::File => "file_mode",
@@ -198,7 +201,7 @@ impl State {
         if let Some((code, _)) = &self.output_failure {
             return Some(legacy_error(code));
         }
-        if let Some(code @ ("cast_track_prepare_failed" | "cast_track_rejected")) = self.error_code.as_deref() {
+        if self.owns_playback && let Some(code) = self.track_error {
             return Some(code);
         }
         match self.status() {
@@ -256,7 +259,11 @@ impl State {
             Some(false) => "no",
             None => "unknown",
         };
-        let codec = super::show::expected_codec();
+        let codec = match self.composited {
+            Some("companion_mpeg2" | "mpeg2_software") => "mpeg2",
+            Some(_) => "h264",
+            None => super::show::expected_codec(),
+        };
         let declared =
             json!({"ts":tri(ts),"h264":tri(h264),"mpeg2":tri(mpeg2),"mp4":tri(mp4),"live":live});
         let lacking = |keys: &[&str]| {

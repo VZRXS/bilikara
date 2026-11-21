@@ -5236,6 +5236,7 @@ impl AppState {
                             let cast = &mut self.native_session.cast;
                             cast.control = Some(Control::FileTrack { playback_generation: generation, variant: variant.to_owned() });
                             cast.control_busy = true;
+                            cast.track_error = None;
                             self.native_session.revision += 1;
                         }
                         let mut response = self.execute_inner(AppStateRequest::Snapshot { schema_version: 1 });

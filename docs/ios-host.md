@@ -82,7 +82,7 @@ app is read-only. The gate does not substitute for installation/device acceptanc
 build entry tests on macOS 15 ARM64. Shared frontend tests run once in Desktop
 Linux. Manual `Bundle` accepts `target=ios` (or `mobile` / default `all`) and
 runs independently without starting CI. The bundle builds the device target
-`aarch64-apple-ios` with `--no-sign`, using Xcode 16.4
+`aarch64-apple-ios` with `--no-sign`, using Xcode 27.1
 and SHA-256-verified XcodeGen 2.46.0. Android retains its own SDK, media and
 signing steps.
 
@@ -225,7 +225,7 @@ and [local-network privacy](https://developer.apple.com/documentation/technotes/
 | QuickJS | iOS device/simulator bindgen enabled; actual C compilation and execution require the corresponding SDK. |
 | Export/fonts | Shared renderer is present; mobile renderer registration, font discovery, system sharing and temporary-file ownership remain to be implemented/verified. |
 | Automatic volume | The iOS shell selects the statically linked Rust AAC-LC/FLAC scanner. First enable must actually decode the current cached audio before confirming availability; old sidecars or a saved enable preference cannot qualify a new process. Device energy, interruptions and long playback remain unqualified. |
-| libav / Pure K / DLNA | No iOS companion is installed or claimed. They do not gate startup and retain explicit unavailable results. |
+| libav / Pure K / DLNA | No iOS companion is provisioned. Host-only `GET /api/cast/capabilities` reports both L0 and L1 unavailable with `companion_not_available`. Local WebKit playback and Host startup remain available. |
 | Updates | iOS rejects the Android APK workflow. Version checks, installation guidance and upgrade retention require a separate iOS implementation. |
 | Audio session | A narrow Rust/Objective-C adapter selects `AVAudioSessionCategoryPlayback` before Host startup and reports fixed startup errors. It does not activate audio at launch or request a microphone. Actual activation and routing remain device checks. |
 | Lifecycle / audience | A scene-bound UIKit adapter discovers independent external scenes and opens the shared muted audience compositor only on explicit activation. Host audio and Rust state remain authoritative. Physical AirPlay/HDMI, interruptions and background playback still require device qualification. |

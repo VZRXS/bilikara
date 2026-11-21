@@ -332,6 +332,7 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
         s.owns_playback = false;
         s.l1 = false;
         s.composited = None;
+        s.composite_fallback = None;
         s.phase = Phase::Active;
         s.control = None;
         s.control_busy = false;
@@ -840,6 +841,7 @@ async fn play_session(
                         s.owns_playback = false;
                         s.l1 = false;
                         s.composited = None;
+                        s.composite_fallback = None;
                         s.control = None;
                         s.control_busy = false;
                         s.resume = Some(json!({"playback_generation":snap.playback_generation,
@@ -850,7 +852,7 @@ async fn play_session(
                         Ok(())
                     })?;
                 }
-                update(id, |s| {s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.control_busy = false;});
+                update(id, |s| {s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None; s.control_busy = false;});
                 // Keep the connection/room lease, but do not monitor the receiver
                 // while output is off. Restart detects a receiver that went away.
                 tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1515,6 +1517,7 @@ async fn play_show(
                         s.owns_playback = false;
                         s.l1 = false;
                         s.composited = None;
+                        s.composite_fallback = None;
                         s.control = None;
                         s.control_busy = false;
                         s.resume = Some(json!({"playback_generation":snap.playback_generation,
@@ -1530,6 +1533,7 @@ async fn play_show(
                     s.owns_playback = false;
                     s.l1 = false;
                     s.composited = None;
+                    s.composite_fallback = None;
                     s.control_busy = false;
                 });
                 tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1550,6 +1554,7 @@ async fn play_show(
                     s.generation += 1;
                     s.l1 = false;
                     s.composited = None;
+                    s.composite_fallback = None;
                     s.delivered = false;
                     s.published_resume = None;
                     s.playback_generation = input.playback_generation;
@@ -1568,8 +1573,12 @@ async fn play_show(
                     },
                 );
                 output_ids.insert(generation, output);
-                let hub = with_app(|app| Ok(app.native().cast.overlay.clone()))?;
-                let show = match show::start(context.clone(), (id, generation), hub, cancel).await {
+                let sinks = query_capabilities(client, id, trace, connection, Some(output), cancel).await;
+                let (hub, permits_mpeg2) = with_app(|app| {
+                    let cast = &app.native().cast;
+                    Ok((cast.overlay.clone(), cast.receiver_capabilities()["declared"]["mpeg2"] != "no"))
+                })?;
+                let show = match show::start(context.clone(), (id, generation), hub, permits_mpeg2, cancel).await {
                     Ok(show) => show,
                     Err(e) if cancel.is_cancelled() => return Err(e),
                     Err(e) => {
@@ -1591,7 +1600,6 @@ async fn play_show(
                         return Err(error("cast_publish_failed"));
                     }
                 };
-                let sinks = query_capabilities(client, id, trace, connection, Some(output), cancel).await;
                 let bytes_before = endpoint.diagnostics().bytes_written;
                 let started = record(
                     trace,
@@ -1610,6 +1618,7 @@ async fn play_show(
                         .await,
                 );
                 let encoder = show.encoder;
+                let fallback = show.fallback;
                 running = Some(Running { show, output, generation, began: Instant::now(), seen_playing: false, restarted: false, bytes_before });
                 if let Err(e) = started {
                     endpoint.clear_generation();
@@ -1627,6 +1636,7 @@ async fn play_show(
                     s.l1 = true;
                     s.l1_refusal = None;
                     s.composited = Some(encoder);
+                    s.composite_fallback = fallback;
                     s.connected = true;
                     s.receiver_state = Some("playing");
                     s.error_code = None;
@@ -1836,12 +1846,14 @@ async fn play_show(
         update(id, |s| {
             s.composite_refusal = Some(reason);
             s.composited = None;
+            s.composite_fallback = None;
             s.mode = s.pure_mode;
         });
     }
     if matches!(result, Ok(ShowExit::Pure)) {
         update(id, |s| {
             s.composited = None;
+            s.composite_fallback = None;
         });
     }
     result
@@ -1951,7 +1963,9 @@ async fn start_output_once(
         s.generation += 1;
         s.l1 = false;
         s.composited = None;
+        s.composite_fallback = None;
         s.delivered = false;
+        s.track_error = None;
         s.published_resume = None;
         s.playback_generation = snap.playback_generation;
         s.phase = Phase::Connecting;
@@ -2135,6 +2149,7 @@ async fn start_output_once(
             .and_then(|live| live.refusal)
             .or_else(|| file_profile.as_ref().and_then(|(_, refusal)| *refusal));
         s.composited = None;
+        s.composite_fallback = None;
         s.connected = true;
         s.paused = false;
         s.duration = duration;
@@ -2186,11 +2201,11 @@ async fn replace_file_track(
 ) -> Result<(), ApiError> {
     let id = resources.id;
     let Some(previous) = out.complete_file.clone() else {
-        update(id, |state| state.error_code = Some("cast_track_file_required".into()));
+        update(id, |state| state.track_error = Some("cast_track_file_required"));
         return Ok(());
     };
     if out.l1 || out.playback_generation != playback_generation {
-        update(id, |state| state.error_code = Some("stale_player".into()));
+        update(id, |state| state.track_error = Some("stale_player"));
         return Ok(());
     }
     let candidate = || {
@@ -2215,20 +2230,20 @@ async fn replace_file_track(
         resources.stop.clone(),
     ).await;
     let Ok(Ok(prepared)) = prepared else {
-        update(id, |state| state.error_code = Some("cast_track_prepare_failed".into()));
+        update(id, |state| state.track_error = Some("cast_track_prepare_failed"));
         return Ok(());
     };
     match candidate() {
         Ok(current) if current.artifact_set_id == item.artifact_set_id => {}
         Err(error) if error.code == "cancelled" => return Ok(()),
         _ => {
-            update(id, |state| state.error_code = Some("cast_track_prepare_failed".into()));
+            update(id, |state| state.track_error = Some("cast_track_prepare_failed"));
             return Ok(());
         }
     }
     let position = bounded_position(out.start + if out.clock_running { out.began.elapsed().as_secs_f64() } else { 0.0 }, out.duration);
     let file = Arc::new(prepared.file);
-    let changed = play_replacement_file(resources, out, file.clone(), position).await;
+    let changed = play_replacement_file(resources, out, file.clone(), position, playback_generation).await;
     let committed = match changed {
         Ok(()) => with_app(|app| {
             let current = app.native_cast_file_candidate(&item.id, &item.item_incarnation_id, variant, playback_generation)?;
@@ -2260,11 +2275,11 @@ async fn replace_file_track(
             out.baked = Some(prepared.baked);
             update(id, |state| {
                 state.playback_generation = generation;
-                state.error_code = None;
+                state.track_error = None;
             });
         }
         Err(_) if resources.cancel.is_cancelled() => return Err(error("cancelled")),
-        Err(_) => {
+        Err(failure) => {
             let generation = with_app(|app| Ok(app.native_cast_input()?.playback_generation))?;
             if generation != playback_generation {
                 // A different program now owns the receiver. The main loop will
@@ -2272,10 +2287,19 @@ async fn replace_file_track(
                 resources.endpoint.clear_generation();
                 return Ok(());
             }
-            if play_replacement_file(resources, out, previous, position).await.is_err() {
-                return Err(error("cast_track_restore_failed"));
+            match play_replacement_file(resources, out, previous, position, playback_generation).await {
+                Ok(()) => {
+                    let code = if failure.code == "cast_track_no_delivery" {
+                        "cast_track_no_delivery"
+                    } else {
+                        "cast_track_rejected"
+                    };
+                    update(id, |state| state.track_error = Some(code));
+                }
+                Err(e) if e.code == "stale_player" => resources.endpoint.clear_generation(),
+                Err(e) if e.code == "cancelled" => return Err(e),
+                Err(_) => return Err(error("cast_track_restore_failed")),
             }
-            update(id, |state| state.error_code = Some("cast_track_rejected".into()));
         }
     }
     Ok(())
@@ -2286,39 +2310,60 @@ async fn play_replacement_file(
     out: &mut Output,
     file: Arc<crate::experimental_libav::cast_mux::CastFile>,
     position: f64,
+    playback_generation: u64,
 ) -> Result<(), ApiError> {
-    let generation = update(resources.id, |state| {
-        state.generation += 1;
-        state.delivered = false;
-        state.generation
-    }).ok_or_else(|| error("cancelled"))?;
-    let media = resources.endpoint.publish_shared_file(generation, file, TsMime::Mp2t)
-        .map_err(|_| error("cast_publish_failed"))?;
     let known = query_capabilities(resources.client, resources.id, resources.trace, resources.connection, Some(out.id), resources.cancel).await;
-    record(resources.trace, resources.connection, Some(out.id), resources.client.start(StartRequest {
-        uri: &media.uri,
-        title: &out.item.display_title,
-        file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64(out.duration.max(0.0)) }),
-        capabilities: CapabilityQuery::Known(known),
-    }, resources.cancel).await)?;
-    if position > 0.0 {
-        record(resources.trace, resources.connection, Some(out.id), soap(resources.client.seek(Duration::from_secs_f64(position), resources.cancel)).await)?;
-    }
-    let received = tokio::time::timeout(Duration::from_secs(7), async {
-        loop {
-            let delivery = resources.endpoint.diagnostics();
-            if delivery.generation == Some(generation) && delivery.first_get_written {
-                return Ok(());
-            }
-            tokio::select! {
-                _ = resources.cancel.cancelled() => return Err(error("cancelled")),
-                _ = tokio::time::sleep(Duration::from_millis(60)) => {}
-            }
+    let (generation, media) = with_app(|app| {
+        // Capability negotiation awaits the receiver. The original program
+        // must still own this operation when its replacement URI is published.
+        let current = app.native_cast_program_matches(playback_generation);
+        let state = &mut app.native().cast;
+        if state.operation != resources.id || state.cancel.is_cancelled() {
+            return Err(error("cancelled"));
         }
-    }).await.map_err(|_| error("cast_track_no_delivery"))?;
-    received?;
-    if out.paused {
-        record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
+        if !current {
+            return Err(error("stale_player"));
+        }
+        let generation = state.generation + 1;
+        let media = resources.endpoint.publish_shared_file(generation, file, TsMime::Mp2t)
+            .map_err(|_| error("cast_publish_failed"))?;
+        state.generation = generation;
+        state.delivered = false;
+        app.native().revision += 1;
+        Ok((generation, media))
+    })?;
+    tokio::select! {
+        biased;
+        _ = resources.cancel.cancelled() => return Err(error("cancelled")),
+        _ = file_track_superseded(playback_generation) => return Err(error("stale_player")),
+        result = async {
+            record(resources.trace, resources.connection, Some(out.id), resources.client.start(StartRequest {
+                uri: &media.uri,
+                title: &out.item.display_title,
+                file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64(out.duration.max(0.0)) }),
+                capabilities: CapabilityQuery::Known(known),
+            }, resources.cancel).await)?;
+            if position > 0.0 {
+                record(resources.trace, resources.connection, Some(out.id), soap(resources.client.seek(Duration::from_secs_f64(position), resources.cancel)).await)?;
+            }
+            let received = tokio::time::timeout(Duration::from_secs(7), async {
+                loop {
+                    let delivery = resources.endpoint.diagnostics();
+                    if delivery.generation == Some(generation) && delivery.first_get_written {
+                        return Ok(());
+                    }
+                    tokio::select! {
+                        _ = resources.cancel.cancelled() => return Err(error("cancelled")),
+                        _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+                    }
+                }
+            }).await.map_err(|_| error("cast_track_no_delivery"))?;
+            received?;
+            if out.paused {
+                record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
+            }
+            Ok::<(), ApiError>(())
+        } => result?,
     }
     out.generation = generation;
     out.start = position;
@@ -2333,6 +2378,14 @@ async fn play_replacement_file(
         state.delivered = true;
     });
     Ok(())
+}
+
+async fn file_track_superseded(playback_generation: u64) {
+    while with_app(|app| Ok(app.native_cast_program_matches(playback_generation)))
+        .unwrap_or(false)
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 fn bounded_position(position: f64, duration: f64) -> f64 {

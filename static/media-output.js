@@ -157,7 +157,7 @@
       nodes.toggle.setAttribute("aria-label",t("mediaOutput.dlna")+(!network&&noDevice?` · ${t("mediaOutput.status.notConnected")}`:""));
       nodes.toggle.disabled=pending||output.busy||(!network&&noDevice);
       nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
-      const trackError = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_restore_failed"].includes(output.last_error)
+      const trackError = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output.last_error)
         ? `cast.error.${output.last_error}` : null;
       nodes.retry.hidden=!host||!network||!output.last_error||Boolean(trackError && phase!=="error");
       text(nodes.retry,t(nodes.retry.hasAttribute("aria-busy")?"mediaOutput.working":"mediaOutput.retry"));

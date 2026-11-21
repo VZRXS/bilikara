@@ -720,6 +720,10 @@ impl AppState {
         })
     }
 
+    pub(crate) fn native_cast_program_matches(&self, generation: u64) -> bool {
+        self.data.as_ref().is_some_and(|data| data.playback_generation == generation)
+    }
+
     pub(crate) fn native_cast_file_candidate(
         &self,
         item_id: &str,

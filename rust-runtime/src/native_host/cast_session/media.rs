@@ -156,33 +156,54 @@ pub(super) fn inputs_for(
     }
     Ok(input)
 }
-pub(super) fn probe() -> Result<LibavMetadataProbe, ApiError> {
+fn open_companion() -> Result<LibavMetadataProbe, &'static str> {
     #[cfg(test)]
     if let Some(path) = std::env::var_os("BILIKARA_TEST_CAST_COMPANION") {
         // Explicit test-only same-build companion, never an HTTP input.
-        return unsafe { LibavMetadataProbe::load(Path::new(&path)) }.map_err(|_| {
-            ApiError::new(
-                501,
-                "cast_backend_unavailable",
-                "Test companion cannot load",
-            )
-        });
+        return load_companion(Path::new(&path));
     }
-    let path = crate::media_routing::output_companion().ok_or_else(|| {
-        ApiError::new(
+    let path = crate::media_routing::output_companion().ok_or("companion_not_available")?;
+    load_companion(path)
+}
+
+fn load_companion(path: &Path) -> Result<LibavMetadataProbe, &'static str> {
+    // Only the existing Host-authorized, same-build companion path is accepted.
+    unsafe { LibavMetadataProbe::load(path) }.map_err(|error| match error {
+        ProbeError::NegotiationFailed(_) => "companion_negotiation_failed",
+        _ => "companion_load_failed",
+    })
+}
+
+pub(super) fn probe() -> Result<LibavMetadataProbe, ApiError> {
+    open_companion().map_err(|reason| {
+        let mut error = ApiError::new(
             501,
             "cast_backend_unavailable",
             "Cast companion is unavailable",
-        )
-    })?;
-    // Only the existing Host-authorized, same-build companion path is accepted.
-    unsafe { LibavMetadataProbe::load(path) }.map_err(|_| {
-        ApiError::new(
-            501,
-            "cast_backend_unavailable",
-            "Cast companion cannot load",
-        )
+        );
+        error.extra["backend_reason"] = json!(reason);
+        error
     })
+}
+
+pub(super) fn capabilities() -> Value {
+    match open_companion() {
+        Ok(probe) => {
+            let l0 = probe.cast_mux_available();
+            let l1 = l0 && probe.live_l1_available();
+            let reason = if !l0 {
+                Some("companion_remux_unavailable")
+            } else if !l1 {
+                Some("companion_l1_unavailable")
+            } else {
+                None
+            };
+            json!({"pipeline_available":l0, "l0_available":l0, "l1_available":l1,
+                "backend_reason":reason})
+        }
+        Err(reason) => json!({"pipeline_available":false, "l0_available":false,
+            "l1_available":false, "backend_reason":reason}),
+    }
 }
 pub(super) const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 

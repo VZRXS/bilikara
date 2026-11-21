@@ -12,7 +12,8 @@ use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
     cast_mux::CastStart,
     live_audio::{
-        Composite, CompositeSource, CompositeVideo, Control, EncodedUnit, Event, TranscodeCodec,
+        Composite, CompositeSource, CompositeVideo, Control, EncodedUnit, Encoder, Event,
+        TranscodeCodec,
         composite,
     },
 };
@@ -44,6 +45,7 @@ pub(super) struct Plan {
     pub width: u32,
     pub height: u32,
     pub bit_rate: u32,
+    fallback: Option<&'static str>,
 }
 enum Video {
     External(Arc<dyn Compositor>),
@@ -105,7 +107,71 @@ pub(super) fn plan(
         width,
         height,
         bit_rate,
+        fallback: None,
     })
+}
+
+/// Encoder registration is a hint. Before publishing a continuous URI, check
+/// the internal H.264 encoder at the actual output settings. The selected
+/// codec stays fixed for the life of that URI.
+fn confirm_plan(
+    mut selected: Plan,
+    kinds: u32,
+    permits_mpeg2: bool,
+    stop: &AtomicBool,
+    probe_h264: impl FnOnce(&Plan) -> bool,
+) -> Result<Plan, &'static str> {
+    if !matches!(selected.video, Video::Transcode(TranscodeCodec::H264)) {
+        return Ok(selected);
+    }
+    let usable = !stop.load(Ordering::Acquire) && probe_h264(&selected);
+    if stop.load(Ordering::Acquire) {
+        return Err("cancelled");
+    }
+    if usable {
+        return Ok(selected);
+    }
+    if !permits_mpeg2 || kinds & composite::KIND_MPEG2 == 0 {
+        return Err("composite_unavailable");
+    }
+    selected = plan(composite::KIND_MPEG2, None)?;
+    selected.fallback = Some("h264_encoder_unavailable");
+    Ok(selected)
+}
+
+fn probe_transcode(probe: &LibavMetadataProbe, plan: &Plan, stop: &AtomicBool) -> Option<Encoder> {
+    let Video::Transcode(codec) = plan.video else {
+        return None;
+    };
+    let mut keyframe = false;
+    let report = probe
+        .render_composited_ts_with_events(
+            None,
+            &[],
+            0,
+            stop,
+            &mut |event| {
+                if let Event::Data { key: true, bytes, .. } = event {
+                    keyframe |= !bytes.is_empty();
+                }
+                !stop.load(Ordering::Acquire)
+            },
+            &mut || Ok(neutral_control()),
+            Composite {
+                video: CompositeVideo::Transcode {
+                    codec,
+                    width: plan.width,
+                    height: plan.height,
+                },
+                source: CompositeSource::Blank,
+                fps: FPS,
+                bit_rate: plan.bit_rate,
+                end_us: 500_000,
+                overlay: None,
+            },
+        )
+        .ok()?;
+    (keyframe && report.video_packets > 0).then_some(report.encoder)
 }
 
 /// What a show segment put on the session clock, for the Host's position.
@@ -188,6 +254,7 @@ pub(super) struct Show {
     pub stream: Arc<LiveStream>,
     pub shared: Arc<Shared>,
     pub encoder: &'static str,
+    pub fallback: Option<&'static str>,
     task: Option<tokio::task::JoinHandle<Result<(), ApiError>>>,
 }
 impl Show {
@@ -214,11 +281,12 @@ impl Show {
 }
 
 /// Starts the generator for operation `id` and HTTP generation
-/// `generation`; returns once the first segment produced its start.
+/// `generation`; returns after the first segment buffers a video keyframe.
 pub(super) async fn start(
     context: Arc<HostContext>,
     identity: (u64, u64),
     hub: Arc<overlay::Hub>,
+    permits_mpeg2: bool,
     cancel: &CancellationToken,
 ) -> Result<Show, ApiError> {
     let (stream, producer) = LiveStream::external(LiveOptions::default())
@@ -236,8 +304,29 @@ pub(super) async fn start(
                 if !probe.live_l1_available() {
                     return Err(ApiError::new(409, "cast_prepare_failed", "l1_unavailable"));
                 }
-                let plan = plan(probe.composite_kinds(), cast_compositor::installed())
+                let kinds = probe.composite_kinds();
+                // Exercise the registered-but-unusable H.264 path against
+                // the real software companion on the Linux receiver fixture.
+                #[cfg(all(test, target_os = "linux"))]
+                let kinds = if std::env::var_os("BILIKARA_TEST_CAST_SHOW_H264_UNAVAILABLE").is_some() {
+                    kinds | composite::KIND_H264
+                } else {
+                    kinds
+                };
+                let plan = plan(kinds, cast_compositor::installed())
                     .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
+                let stop = stream.cancellation();
+                let plan = confirm_plan(plan, kinds, permits_mpeg2, &stop, |plan| {
+                    matches!(
+                        probe_transcode(&probe, plan, &stop),
+                        Some(
+                            Encoder::VideoToolbox
+                                | Encoder::MediaFoundationHardware
+                                | Encoder::MediaFoundationSoftware
+                        )
+                    )
+                })
+                .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 Ok((probe, plan))
             })();
             let (probe, plan) = match prepared {
@@ -248,7 +337,7 @@ pub(super) async fn start(
                     return Ok(());
                 }
             };
-            if ready.send(Ok(plan.encoder())).is_err() {
+            if ready.send(Ok((plan.encoder(), plan.fallback))).is_err() {
                 stream.cancel();
                 return Ok(());
             }
@@ -268,29 +357,35 @@ pub(super) async fn start(
             .run()
         })
     };
-    let encoder = planned.await.unwrap_or_else(|_| {
-        Err(ApiError::new(
-            409,
-            "cast_prepare_failed",
-            "Composited cast failed",
-        ))
-    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let encoder = tokio::select! {
+        _ = cancel.cancelled() => Err(ApiError::new(409, "cancelled", "Cast cancelled")),
+        result = tokio::time::timeout_at(deadline, planned) => result
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_else(|| Err(ApiError::new(
+                409, "cast_prepare_failed", "Composited start unavailable"
+            ))),
+    };
     let mut show = Show {
         stream,
         shared,
         encoder: "",
+        fallback: None,
         task: Some(task),
     };
     match encoder {
-        Ok(encoder) => show.encoder = encoder,
+        Ok((encoder, fallback)) => {
+            show.encoder = encoder;
+            show.fallback = fallback;
+        }
         Err(e) => {
             show.stop().await;
             return Err(e);
         }
     }
-    // The first segment opens its decoder and encoder before the URI goes out.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while show.stream.snapshot().start.is_none() {
+    // Starting the muxer is not evidence that the encoder emitted a frame.
+    while show.stream.snapshot().keyframes == 0 {
         if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
             show.stop().await;
             return Err(ApiError::new(
@@ -1011,6 +1106,48 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn h264_preflight_falls_back_before_publication_only_when_mpeg2_is_eligible() {
+        let kinds = composite::KIND_H264 | composite::KIND_MPEG2;
+        let stop = AtomicBool::new(false);
+        let selected = confirm_plan(plan(kinds, None).unwrap(), kinds, true, &stop, |p| {
+            assert_eq!(p.encoder(), "companion_h264");
+            false
+        })
+        .unwrap();
+        assert_eq!(selected.encoder(), "companion_mpeg2");
+        assert_eq!(selected.fallback, Some("h264_encoder_unavailable"));
+
+        assert_eq!(
+            confirm_plan(plan(kinds, None).unwrap(), kinds, false, &stop, |_| false).err(),
+            Some("composite_unavailable")
+        );
+        let selected =
+            confirm_plan(plan(kinds, None).unwrap(), kinds, false, &stop, |_| true).unwrap();
+        assert_eq!(selected.encoder(), "companion_h264");
+        assert_eq!(selected.fallback, None);
+
+        assert_eq!(
+            confirm_plan(plan(kinds, None).unwrap(), kinds, true, &stop, |_| {
+                stop.store(true, Ordering::Release);
+                false
+            })
+            .err(),
+            Some("cancelled")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn mpeg2_encoder_preflight_requires_muxed_video_packets() {
+        let probe = media::probe().unwrap();
+        let plan = plan(composite::KIND_MPEG2, None).unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(probe_transcode(&probe, &plan, &stop), Some(Encoder::Mpeg2));
+        stop.store(true, Ordering::Release);
+        assert_eq!(probe_transcode(&probe, &plan, &stop), None);
+    }
 
     #[test]
     fn plans_prefer_the_platform_then_h264_then_mpeg2_at_a_fixed_size() {

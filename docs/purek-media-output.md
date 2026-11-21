@@ -265,7 +265,7 @@ Host 收到 `410 purek_retired`，Remote 仍为 403。静态 Host、本地 Remot
 | `POST /api/cast/preferences` | `{"auto_discovery":bool}` |
 | `POST /api/cast/command` | 投屏中的播放控制（带 `item_id`、`playback_generation`，下一首另带 `expected_queue_version`），与本地播放命令一样允许已登记的 Remote；`cast.set_device_mode`／`cast.set_device_learning`／`cast.set_device_picture` 仅 Host |
 | `POST /api/cast/overlay` | 仅 Host：合成画面的覆盖层视图模型和卡片文字，见“合成投屏（L2，连续流）” |
-| `GET /api/cast/capabilities` | `pipeline_available`：companion 是否具备投屏合流 |
+| `GET /api/cast/capabilities` | `pipeline_available` 兼容旧客户端，等同 `l0_available`。`l1_available` 同时要求投屏合流与 L1 DSP ABI 验证通过。不可用时 `backend_reason` 给出固定原因，不包含路径或 loader 错误。 |
 | `GET /api/cast/report` | 当前投屏会话的脱敏报告 |
 | `/api/cast/self-test/{start,answer,cancel,handoff,report,download}` | 门店自检 |
 | `POST /api/player/output` | 保留：`{"target":"purek","experimental":true}` 映射为投屏输出开关；`native` 启动独立管线测试；`local` 返回本地 |
@@ -476,12 +476,16 @@ companion 缺少 L1 时使用 T3。
   - `composite_unavailable`：本机没有可用的视频编码器；`l1_unavailable`：缺少 L1 音频处理；
   - `receiver_rejected`：电视拒绝了直播地址（`SetAVTransportURI`／`Play` 失败）；
   - `receiver_live_unsupported`：20 秒内电视既未进入播放也未读取数据，或在播放前连续报告停止。
+  companion 注册了 H.264 时，先以投屏尺寸短编码，检查关键帧和视频包。如果失败且接收端未明确排除 MPEG-2，
+  选用 720p MPEG-2，`pipeline_reason` 记录 `h264_encoder_unavailable`，继续使用 L2。没有合适的编码器时
+  按 `composite_unavailable` 改用纯媒体。投屏地址在实际首段缓冲出关键帧后发布，发布后不在同一地址切换编码器。
   已播放后电视连续三次报告停止时，发送端重新下发一次同一地址；仍失败则按接收端不可达处理。
 - **切换**：纯媒体与合成可在连接中随时切换（设备行的“电视画面”），保持同一个接收端连接和纯 K 注册：
   切到合成时结束当前单曲输出、发布连续流；切回纯媒体时结束连续流、从当前位置重新发布单曲输出。关闭输出
   或断开时与纯媒体相同，回到本地播放（含双屏的 Audience 窗口）并恢复位置。
 - **状态**：`media_output` 的 `picture`、`composite_encoder`（`android_mediacodec`、`media_foundation_hardware`、
-  `media_foundation_software`、`mpeg2_software`；生成第一个片段前为计划值 `companion_h264`／`companion_mpeg2`）、
+  `media_foundation_software`、`videotoolbox`、`mpeg2_software`；首段报告实际编码器前为计划值
+  `companion_h264`／`companion_mpeg2`）、
   `composite_reason` 和 `receiver_capabilities`（见下）；`pipeline_level` 为 `"L2"`。Host 位置按“会话时钟减去
   生成领先量和约 1 秒接收端缓冲”换算到电视正在显示的歌曲位置；歌曲时长取自片源。
 
@@ -495,7 +499,7 @@ companion 缺少 L1 时使用 T3。
 | `declared.h264`、`declared.mpeg2` | TS 中的 H.264（`AVC_TS*` 或无档次）、MPEG-2（`MPEG_TS*` 或无档次） |
 | `declared.mp4` | 声明了 `video/mp4` |
 | `declared.live` | 自检学到直播可用（`yes`）、只能文件（`no`）或未自检（`unknown`） |
-| `composited_codec` | 本机合成会发送的编码：有平台编码器或 Windows 为 `h264`，否则 `mpeg2` |
+| `composited_codec` | 已启动时为当前编码，否则为平台预估。有平台编码器或 Windows 预估为 `h264`，否则为 `mpeg2`。 |
 | `missing.pure`、`missing.composited` | 当前声明为 `no` 的必需项（纯媒体需要 `ts`；合成需要 `ts`、`composited_codec` 和 `live`） |
 
 值为 `yes`、`no` 或 `unknown`；电视未返回协议列表或含通配符时为 `unknown`，不算缺少。Host 的投屏 i 提示
@@ -540,6 +544,11 @@ Android APK 使用 NDK 构建同一 libav/companion（R1 投屏合流、next 的
   无关局域网地址。
 
 ### 诊断
+
+Host-only `/api/cast/report` 的 `lifecycle.platform` 提供 Android Activity、服务状态、请求和已应用模式、停止原因与锁状态。
+`delivery` 提供当前管线等级、原因、媒体交付代次和 `first_get_written`。该标记表示发送端已向该代次
+的 GET 写出媒体字节，不能代替接收端画面或声音确认。仅建立连接时标记仍为 false；历史取流事件见有界的诊断跟踪。
+
 
 投屏会话使用 `rust-runtime/src/dlna/diagnostics/` 的分阶段轨迹（最近六次连接，当前与上一次输出），
 由“复制诊断报告”、诊断 ZIP 的 `diagnostics.cast`／`diagnostics.cast_self_test` 和 `/api/cast/report` 输出；

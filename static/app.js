@@ -16346,7 +16346,7 @@ function renderAudioVariantBar(currentItem, playbackMode) {
   const castTrack = output?.target === "purek" ? output.audio_track_switch : null;
   const trackMessage = document.getElementById("audio-variant-cast-status");
   if (trackMessage) {
-    const error = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_restore_failed"].includes(output?.last_error)
+    const error = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output?.last_error)
       ? `cast.error.${output.last_error}` : "";
     const key = error || (["pending", "file_required"].includes(castTrack) ? `cast.error.cast_track_${castTrack}` : "");
     trackMessage.hidden = !key || variants.length <= 1;
