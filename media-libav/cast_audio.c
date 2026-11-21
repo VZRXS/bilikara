@@ -94,6 +94,11 @@ static int cast_audio_append(CastAudioSource *s,int64_t start,int count) {
     memcpy(s->cache,s->converted+(skip+first)*2,(count-skip-first)*2*sizeof(float));
     s->count+=count-skip;return 0;
 }
+/* Shared decoded-sample accounting; container duration is never authoritative. */
+static int cast_audio_count_samples(int64_t *decoded,int count,int rate) {
+    *decoded+=count;
+    return *decoded<=INT64_C(21600)*rate;
+}
 static int cast_audio_decode(CastAudioSource *s) {
     for(;;) {
         if(interrupted(&s->input.call)) return AVERROR_EXIT;
@@ -110,8 +115,7 @@ static int cast_audio_decode(CastAudioSource *s) {
             if(f->nb_samples<=0||f->nb_samples>65536||f->pts==AV_NOPTS_VALUE||f->decode_error_flags||
                f->sample_rate!=s->decoder->sample_rate||f->format!=s->decoder->sample_fmt||
                av_channel_layout_compare(&f->ch_layout,&s->decoder->ch_layout)) {av_frame_unref(f);return AVERROR_INVALIDDATA;}
-            s->decoded+=f->nb_samples;
-            if(s->decoded>INT64_C(21600)*f->sample_rate) {av_frame_unref(f);return AVERROR_INVALIDDATA;}
+            if(!cast_audio_count_samples(&s->decoded,f->nb_samples,f->sample_rate)) {av_frame_unref(f);return AVERROR_INVALIDDATA;}
             int64_t position=av_rescale_q(f->pts,s->input.format->streams[0]->time_base,(AVRational){1,CAST_AUDIO_RATE});
             int64_t delay=swr_get_delay(s->swr,CAST_AUDIO_RATE);
             if(position < -INT64_C(604800)*CAST_AUDIO_RATE || position > INT64_C(604800)*CAST_AUDIO_RATE || delay<0 || delay>CAST_AUDIO_CONVERT) {av_frame_unref(f);return AVERROR_INVALIDDATA;}
@@ -202,27 +206,13 @@ static int cast_aac_copy_supported(const AVCodecParameters *p) {
         p->ch_layout.nb_channels>=1 && p->ch_layout.nb_channels<=2 &&
         (p->sample_rate==44100 || p->sample_rate==48000);
 }
-static uint32_t cast_audio_open(CastInput *in,const BmRequest *q,int64_t source_us,uint32_t *transcoded) {
-    /* Inspect once to preserve AAC bytes and use the same source validation. */
-    uint32_t status=cast_input_audio(in,q);
-    if(status) return status;
-    if(cast_aac_copy_supported(in->config)) {
-        const AVCodecParameters *p=in->config;
-        if(!p->extradata || p->extradata_size<=0 || p->ch_layout.nb_channels<1 ||
-            p->ch_layout.nb_channels>8 || p->sample_rate<8000 || p->sample_rate>192000) return BM_UNSUPPORTED_CODEC;
-        if(source_us>0) {
-            int ret=av_seek_frame(in->format,0,av_rescale_q(source_us,AV_TIME_BASE_Q,in->format->streams[0]->time_base),AVSEEK_FLAG_BACKWARD);
-            if(ret<0) return error_status(ret);
-        }
-        return BM_OK;
-    }
-    cast_close(in);memset(in,0,sizeof(*in));
-    *transcoded=1;
+/* Shared forced AAC path; callers retain their own copy/transcode policy. */
+static uint32_t cast_audio_transcode_open(CastInput *in,const BmRequest *q,int64_t source_us) {
     CastAudio *a=av_mallocz(sizeof(*a));
     if(!a) return BM_BACKEND_FAILURE;
     in->state=a;in->release=cast_audio_release;in->next=cast_audio_next;in->call.request=q;
     a->source_frame=av_rescale_q(source_us,AV_TIME_BASE_Q,(AVRational){1,CAST_AUDIO_RATE});
-    status=cast_audio_source_open(&a->sources[0],q);if(status) return status;
+    uint32_t status=cast_audio_source_open(&a->sources[0],q);if(status) return status;
     const AVCodec *codec=avcodec_find_encoder(AV_CODEC_ID_AAC);
     a->encoder=avcodec_alloc_context3(codec);a->frame=av_frame_alloc();in->packet=av_packet_alloc();in->format=avformat_alloc_context();
     if(!a->encoder||!a->frame||!in->packet||!in->format) return BM_BACKEND_FAILURE;
@@ -239,4 +229,23 @@ static uint32_t cast_audio_open(CastInput *in,const BmRequest *q,int64_t source_
     stream->time_base=e->time_base;in->format->bit_rate=e->bit_rate;
     ret=avcodec_parameters_from_context(stream->codecpar,e);
     return ret<0?error_status(ret):BM_OK;
+}
+
+static uint32_t cast_audio_open(CastInput *in,const BmRequest *q,int64_t source_us,uint32_t *transcoded) {
+    /* Inspect once to preserve AAC bytes and use the same source validation. */
+    uint32_t status=cast_input_audio(in,q);
+    if(status) return status;
+    if(cast_aac_copy_supported(in->config)) {
+        const AVCodecParameters *p=in->config;
+        if(!p->extradata || p->extradata_size<=0 || p->ch_layout.nb_channels<1 ||
+            p->ch_layout.nb_channels>8 || p->sample_rate<8000 || p->sample_rate>192000) return BM_UNSUPPORTED_CODEC;
+        if(source_us>0) {
+            int ret=av_seek_frame(in->format,0,av_rescale_q(source_us,AV_TIME_BASE_Q,in->format->streams[0]->time_base),AVSEEK_FLAG_BACKWARD);
+            if(ret<0) return error_status(ret);
+        }
+        return BM_OK;
+    }
+    cast_close(in);memset(in,0,sizeof(*in));
+    *transcoded=1;
+    return cast_audio_transcode_open(in,q,source_us);
 }

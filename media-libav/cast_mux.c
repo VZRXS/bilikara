@@ -130,20 +130,36 @@ static int cast_read(CastInput *in) {
 static int64_t cast_time(const CastInput *in, int64_t ticks) {
     return av_rescale_q(ticks, in->format->streams[0]->time_base, AV_TIME_BASE_Q);
 }
+/* Shared bounded, seekable staging writer. The caller owns the file/path. */
+static int bounded_file_write(AVIOContext *file,uint64_t limit,uint64_t *extent,const uint8_t *bytes,int size) {
+    int64_t pos=avio_tell(file);
+    if(size<=0 || pos<0 || (uint64_t)pos>limit || (uint64_t)size>limit-(uint64_t)pos) return AVERROR(ENOSPC);
+    avio_write(file,bytes,size);avio_flush(file);
+    if(file->error<0) return file->error;
+    *extent=FFMAX(*extent,(uint64_t)pos+(uint32_t)size);
+    return size;
+}
+static int64_t bounded_file_seek(AVIOContext *file,uint64_t limit,uint64_t extent,int64_t offset,int whence) {
+    if(whence==AVSEEK_SIZE) return (int64_t)extent;
+    if(whence!=SEEK_SET || offset<0 || (uint64_t)offset>limit) return AVERROR(EINVAL);
+    return avio_seek(file,offset,SEEK_SET);
+}
+static int open_staging_output(AVFormatContext *out,RemuxOutput *scope,AVIOContext **file) {
+    out->opaque=scope;out->io_open=reopen_staging;out->io_close2=close_staging_read;
+    out->interrupt_callback=(AVIOInterruptCB){output_interrupted,scope};
+    AVDictionary *options=NULL;
+    int ret=av_dict_set(&options,"protocol_whitelist","file",0);
+    if(ret>=0) ret=avio_open2(file,scope->path,AVIO_FLAG_WRITE,&out->interrupt_callback,&options);
+    av_dict_free(&options);return ret;
+}
 static int cast_write(void *opaque, const uint8_t *bytes, int size) {
     CastWriter *writer = opaque;
     if (size <= 0 || size > 32768) return AVERROR(EINVAL);
     if (interrupted(&(Call){.request=&writer->request->video})) return AVERROR_EXIT;
     if (writer->file) {
-        int64_t pos = avio_tell(writer->file);
-        if (pos < 0 || (uint64_t)pos > writer->request->max_bytes ||
-            (uint64_t)size > writer->request->max_bytes - (uint64_t)pos) return AVERROR(ENOSPC);
-        avio_write(writer->file, bytes, size);
-        avio_flush(writer->file);
-        if (writer->file->error < 0) return writer->file->error;
-        writer->extent = FFMAX(writer->extent, (uint64_t)pos + (uint32_t)size);
+        int ret=bounded_file_write(writer->file,writer->request->max_bytes,&writer->extent,bytes,size);
         writer->result->bytes = writer->extent;
-        return size;
+        return ret;
     }
     if ((uint64_t)size > writer->request->max_bytes - writer->result->bytes) return AVERROR(ENOSPC);
     if (writer->request->visit(writer->request->opaque, bytes, (uint32_t)size,
@@ -155,9 +171,7 @@ static int cast_write(void *opaque, const uint8_t *bytes, int size) {
 
 static int64_t cast_seek(void *opaque, int64_t offset, int whence) {
     CastWriter *w = opaque;
-    if (whence == AVSEEK_SIZE) return (int64_t)w->extent;
-    if (whence != SEEK_SET || offset < 0 || (uint64_t)offset > w->request->max_bytes) return AVERROR(EINVAL);
-    return avio_seek(w->file, offset, SEEK_SET);
+    return bounded_file_seek(w->file,w->request->max_bytes,w->extent,offset,whence);
 }
 #include "cast_audio.c"
 static uint32_t cast_mux(const BmCastRequest *q, BmCastResult *r) {
@@ -238,12 +252,7 @@ static uint32_t cast_mux(const BmCastRequest *q, BmCastResult *r) {
             (b.st_dev==c.st_dev&&b.st_ino==c.st_ino)) status=BM_INVALID_REQUEST;
 #endif
         if(status) goto done;
-        out->opaque=&file_output;
-        out->io_open=reopen_staging; out->io_close2=close_staging_read;
-        out->interrupt_callback=(AVIOInterruptCB){output_interrupted,&file_output};
-        av_dict_set(&options,"protocol_whitelist","file",0);
-        ret=avio_open2(&writer.file,q->staging_path,AVIO_FLAG_WRITE,&out->interrupt_callback,&options);
-        av_dict_free(&options);
+        ret=open_staging_output(out,&file_output,&writer.file);
         if(ret<0) goto failed;
     }
     uint8_t *buffer = av_malloc(188 * 128);

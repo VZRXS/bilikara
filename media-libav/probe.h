@@ -290,6 +290,22 @@ BM_EXPORT uint32_t bm_cast_info_v1(uint32_t size, BmCastInfo *info);
 BM_EXPORT uint32_t bm_cast_preflight_v1(const BmRequest *, BmCastResult *);
 BM_EXPORT uint32_t bm_cast_mux_v1(const BmCastRequest *, BmCastResult *);
 
+/* Independent ear-monitor schema 1. Descriptor-only audio input; private empty
+ * staging file only, never a public destination. Synchronous cancellation.
+ * AAC-LC 48 kHz stereo at 192 kbps, MP4 edit list retains encoder priming. */
+typedef struct { uint32_t schema, request_size, result_size; } BmEarInfo;
+typedef struct {
+    BmRequest input;
+    const char *staging_path; /* absolute local path, UTF-8 on Windows */
+    uint64_t max_bytes;
+} BmEarRequest;
+typedef struct {
+    uint32_t status, complete, sample_rate, channels;
+    uint64_t packets, bytes, frames; /* audible 48 kHz frames, excluding padding */
+} BmEarResult;
+BM_EXPORT uint32_t bm_ear_info_v1(uint32_t size, BmEarInfo *info);
+BM_EXPORT uint32_t bm_ear_audio_v1(const BmEarRequest *, BmEarResult *);
+
 #ifdef __cplusplus
 }
 #endif

@@ -84,6 +84,13 @@ BILIKARA_TEST_ANDROID_NDK=/absolute/sdk/ndk/27.0.12077973 BILIKARA_TEST_ANDROID_
 
 该检查读取最终 ZIP，拒绝路径穿越、链接、重复项、过量内容和额外 ABI/原生库；使用固定 NDK 检查七个库的 ELF 架构、16 KiB LOAD 对齐及依赖闭包，确认 Rust shell 不链接 libav、companion 保留运行时导出。校验随包许可证、构建事实、重建包中的上游 SHA 与 DSP 源码清单。APK 签名与 ZIP 页面对齐仍由 Android build-tools 分别检查；这些检查不代表真机运行或后台/温升验收。
 
+The companion includes `ear_audio.c` and the independent ear-monitor ABI
+(documented in `EAR_AUDIO.md`), alongside the shared `cast_audio.c`/`cast_mux.c`
+implementation. Source/rebuild kits include these files and `probe.h`/`probe.c`
+ABI wiring. Existing AAC encoding, MP4 muxing and swresample suffice on desktop
+and Android; no libav configure flags or upstream C cache keys change. Rebuild
+the companion from current sources after restoring the C-only cache.
+
 ## iOS cast companion artifact check
 
 The casting candidate expects the device build of the companion at

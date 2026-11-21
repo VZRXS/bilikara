@@ -389,6 +389,21 @@ done:
 }
 
 int main(void) {
+    BmEarInfo ear_info;
+    assert(bm_ear_info_v1(sizeof(ear_info),&ear_info)==BM_OK);
+    assert(ear_info.schema==1 && ear_info.request_size==sizeof(BmEarRequest) && ear_info.result_size==sizeof(BmEarResult));
+    assert(bm_ear_info_v1(sizeof(ear_info)-1,&ear_info)==BM_UNAVAILABLE);
+    assert(bm_ear_info_v1(sizeof(ear_info),NULL)==BM_UNAVAILABLE);
+    BmEarResult ear_result;
+    assert(bm_ear_audio_v1(NULL,&ear_result)==BM_INVALID_REQUEST);
+    assert(ear_result.complete==0);
+    const int ear_rates[]={8000,44100,48000,96000,192000};
+    for(unsigned i=0;i<sizeof(ear_rates)/sizeof(ear_rates[0]);i++) {
+        int64_t decoded=INT64_C(21600)*ear_rates[i]-1024;
+        assert(cast_audio_count_samples(&decoded,1024,ear_rates[i]));
+        assert(decoded==INT64_C(21600)*ear_rates[i]);
+        assert(!cast_audio_count_samples(&decoded,1,ear_rates[i]));
+    }
     AVCodecParameters aac={0};
     aac.codec_id=AV_CODEC_ID_AAC;aac.profile=AV_PROFILE_AAC_LOW;
     aac.sample_rate=48000;aac.ch_layout=(AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;

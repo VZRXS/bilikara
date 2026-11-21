@@ -205,6 +205,8 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         "composite.c",
         "cast_mux.c",
         "cast_audio.c",
+        "ear_audio.c",
+        "EAR_AUDIO.md",
         "CAST_MUX.md",
         "stretch.cpp",
         "test_shim.c",

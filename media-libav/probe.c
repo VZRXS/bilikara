@@ -381,3 +381,4 @@ void bm_scan_release_v1(BmScanResult *result) { free(result); }
 #include "composite.c"
 
 #include "cast_mux.c"
+#include "ear_audio.c"
