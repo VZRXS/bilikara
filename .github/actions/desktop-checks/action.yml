@@ -206,6 +206,7 @@ runs:
       run: |
         set -euo pipefail
         npm run test:libav-prerequisites
+        npm run test:ear-companion
         # Uses this job's actual rebuilt companion and an isolated Rust Host.
         # A synthetic renderer does not qualify physical G2/G2b support.
         npm run test:purek-output

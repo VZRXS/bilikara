@@ -61,11 +61,9 @@ do not rebuild the upstream C libraries or change their cache identity:
 ```sh
 cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
   libav-companion --prefix "$BILIKARA_LIBAV_PREFIX" --out "$PWD/.tmp/ear-companion" --test
-node media-libav/fixture_audio.mjs "$PWD/.tmp/ear-fixtures"
 export BILIKARA_TEST_LIBAV_COMPANION=/absolute/path/to/current/companion
-export BILIKARA_TEST_EAR_FIXTURES="$PWD/.tmp/ear-fixtures"
 cargo test --manifest-path rust-runtime/Cargo.toml --locked --lib ear_audio
-cargo test --manifest-path rust-runtime/Cargo.toml --locked --lib ear_audio -- --ignored --nocapture
+npm run test:ear-companion
 ```
 
 Initialize native MSVC on Windows and use native absolute DLL paths and the
@@ -78,6 +76,17 @@ the actual AAC decode after edit-list/priming handling. Require absolute offset
 at most 48 samples (1 ms) and correlation above 0.97. These native checks do not
 qualify browser edit-list behavior; Chromium/WebKit and physical devices have
 separate acceptance gates.
+
+`test:ear-companion` creates and cleans its own fixtures, exports their absolute
+directory as `BILIKARA_TEST_EAR_FIXTURES`, and uses Cargo's native-host test
+artifact. It runs `real_companion_formats_and_edit_list_alignment`,
+`real_companion_rejects_corruption_no_audio_quota_and_cancellation` and
+`real_companion_transcode_read_and_evict` by exact full name with `--ignored`.
+Each must report one executed passing test. Missing/invalid companion inputs
+fail; there is no optional skip. Desktop/Linux CI runs this gate immediately
+after the required libav prerequisite checks. For individual manual Rust runs,
+generate fixtures with `node media-libav/fixture_audio.mjs ABSOLUTE_DIRECTORY`
+and set `BILIKARA_TEST_EAR_FIXTURES` to that directory yourself.
 
 The suite also checks a non-millisecond tail (96,037 output frames), cancellation
 after actual writes, byte quotas, corruption, no-audio inputs and existing-file

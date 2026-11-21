@@ -8,6 +8,12 @@ import {ciPlan, checkCiGate, groupCiPlatformResults, readCiPlatformMatrix, ciPla
 const required = {
   full: ['desktop', 'mobile', 'auxiliary'], frontend: ['frontend', 'auxiliary'], docs: ['docs'],
 };
+test('ear companion source, fixtures and required gate retain the full native CI plan', () => {
+  for (const file of ['tests/ear_companion.test.mjs', 'media-libav/fixture_audio.mjs',
+    'rust-runtime/src/native_host/ear_monitor/transcode.rs', '.github/actions/desktop-checks/action.yml']) {
+    assert.equal(changeKind([file]), 'full', file);
+  }
+});
 const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url), AsyncFunction = (async () => {}).constructor;

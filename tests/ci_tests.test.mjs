@@ -8,6 +8,26 @@ import {spawnSync} from 'node:child_process';
 import {groups, selectTests} from '../scripts/ci_tests.mjs';
 
 const {scripts} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+test('required ear gate follows companion export and fails missing inputs before Cargo', () => {
+  assert.equal(scripts['test:ear-companion'], 'node --test tests/ear_companion.test.mjs');
+  const exported = desktopWorkflow.indexOf('echo "BILIKARA_TEST_LIBAV_COMPANION=');
+  const prerequisites = desktopWorkflow.indexOf('npm run test:libav-prerequisites');
+  const gate = desktopWorkflow.indexOf('npm run test:ear-companion');
+  const save = desktopWorkflow.indexOf('name: Save verified Linux media test libraries');
+  assert.ok(exported >= 0 && exported < prerequisites && prerequisites < gate && gate < save);
+  assert.equal(desktopWorkflow.split('npm run test:ear-companion').length, 2);
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !['BILIKARA_TEST_LIBAV_COMPANION', 'NODE_TEST_CONTEXT'].includes(key.toUpperCase())));
+  for (const input of ['', 'relative-library', path.resolve('missing-ear-companion'), path.resolve('tests')]) {
+    const result = spawnSync(process.execPath, ['--test', 'tests/ear_companion.test.mjs'], {
+      env: {...environment, BILIKARA_TEST_LIBAV_COMPANION: input, PATH: ''},
+      encoding: 'utf8', timeout: 20000,
+    });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /BILIKARA_TEST_LIBAV_COMPANION must name/);
+    assert.doesNotMatch(result.stdout + result.stderr, /spawn cargo|ENOENT|not recognized/);
+  }
+});
 test('actual workflow reader handles Windows CRLF checkouts without losing jobs or steps', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ci-workflow-crlf-'));
   try {
