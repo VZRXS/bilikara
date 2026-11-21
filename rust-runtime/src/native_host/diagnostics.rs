@@ -2,6 +2,54 @@
 use super::*;
 use crate::diagnostics::{DiagnosticRequest, DiagnosticResult, build_diagnostic_artifact};
 
+// The archive has a narrower contract than the Host's live ear-monitor panel.
+// Never copy device/track identifiers, names, routes or arbitrary error text.
+fn ear_monitor(value: &Value) -> Value {
+    let mut safe = json!({"enabled":value["enabled"].as_bool().unwrap_or(false)});
+    for key in ["lan_connected_devices", "lan_connections"] {
+        safe[key] = json!(value[key].as_u64().unwrap_or(0));
+    }
+    let audio = &value["audio"];
+    safe["audio"] = json!({
+        "listeners":audio["listeners"].as_u64().unwrap_or(0),
+        "active_connections":audio["active_connections"].as_u64().unwrap_or(0),
+        "recent":audio["recent"].as_array().into_iter().flatten().take(16).map(|entry| json!({
+            "last_seen_ago_s":entry["last_seen_ago_s"].as_f64().filter(|age| age.is_finite() && *age >= 0.0 && *age < 60.0),
+            "bytes":entry["bytes"].as_u64().unwrap_or(0)
+        })).collect::<Vec<_>>()
+    });
+    let transcode = &value["transcode"];
+    let mut summary =
+        json!({"admission_closed":transcode["admission_closed"].as_bool().unwrap_or(false)});
+    for key in [
+        "queued",
+        "running",
+        "ready",
+        "failed",
+        "attempts",
+        "completed",
+        "cancelled",
+    ] {
+        summary[key] = json!(transcode[key].as_u64().unwrap_or(0));
+    }
+    let entries = transcode["recent"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    summary["recent"] = json!(entries.iter().skip(entries.len().saturating_sub(20)).map(|entry| {
+        let stage = entry["stage"].as_str().filter(|stage| matches!(*stage,
+            "complete" | "cancelled" | "source" | "storage" | "state" | "decode" |
+            "encode_or_storage" | "timeout" | "ear_transcode_unavailable" | "source_metadata"));
+        let codec = entry["source_codec"].as_str().filter(|codec| matches!(*codec,
+            "aac" | "flac" | "ac3" | "eac3" | "mp3" | "opus" | "alac" | "vorbis" |
+            "pcm_s16le" | "pcm_s24le" | "pcm_s32le" | "pcm_f32le" | "pcm_f64le"));
+        json!({"stage":stage.unwrap_or("unknown"),"elapsed_ms":entry["elapsed_ms"].as_u64(),
+            "source_codec":codec,"source_rate":entry["source_rate"].as_u64().filter(|rate| *rate <= u64::from(u32::MAX))})
+    }).collect::<Vec<_>>());
+    safe["transcode"] = summary;
+    safe
+}
+
 fn safe_text(value: &Value) -> String {
     value
         .as_str()
@@ -258,9 +306,11 @@ fn artifact(
     let aria2_available = context.desktop && context.aria2().is_some();
     let (snapshot, events, cache_policy, cast_trace) = with_app(|app| {
         app.native_authorize(identity, true)?;
+        let mut events = app.native_diagnostics();
+        events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
         Ok((
             app.native_core_snapshot()?,
-            app.native_diagnostics(),
+            events,
             app.native()
                 .cache_policy
                 .snapshot_with(context.desktop && context.bbdown.is_some(), aria2_available),
@@ -412,6 +462,131 @@ pub(super) fn markdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ear_monitor_archive_keeps_bounded_facts_without_private_identifiers() {
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use std::fs;
+        use std::io::Read;
+        let private = [
+            "PRIVATE-BEARER-TOKEN",
+            "C:\\PRIVATE-PATH\\audio.m4a",
+            "PRIVATE-DEVICE-CREDENTIAL",
+            "PRIVATE-SONG-TITLE",
+            "PRIVATE-DEVICE-NAME",
+        ];
+        let mut recent = (0..24).map(|elapsed| json!({
+            "stage":"complete","elapsed_ms":elapsed,"source_codec":"flac","source_rate":96000,
+            "path":private[1],"title":private[3]
+        })).collect::<Vec<_>>();
+        recent[23]["stage"] = json!(private[1]);
+        recent[23]["source_codec"] = json!(private[3]);
+        let raw = json!({"enabled":true,"lan_connected_devices":2,"lan_connections":3,
+            "token":private[0],"credential":private[2],
+            "audio":{"listeners":1,"active_connections":2,"recent":(0..18).map(|_| json!({
+                "last_seen_ago_s":1.0,"bytes":123,"device_name":private[4],"track_id":private[3],"digest":private[2]
+            })).collect::<Vec<_>>()},
+            "transcode":{"queued":1,"running":1,"ready":2,"failed":3,"attempts":7,"completed":2,
+                "cancelled":1,"admission_closed":true,"recent":recent,"source":private[1]}});
+        let safe = ear_monitor(&raw);
+        let root = std::env::temp_dir().join(format!("ear-diagnostics-{}", token().unwrap()));
+        fs::create_dir_all(&root).unwrap();
+        let request: DiagnosticRequest = serde_json::from_value(json!({
+            "app_home":root,"log_dir":root.join("logs"),"system":{},"tools_and_tasks":{},"cache_policy":{},
+            "runtime_state":{"diagnostics":{"ear_monitor":safe}},"connectivity_override":{}
+        })).unwrap();
+        let artifact = assemble(&request, None).unwrap();
+        let bytes = BASE64
+            .decode(&artifact.files["runtime-state.json"])
+            .unwrap();
+        let runtime: Value = serde_json::from_slice(&bytes).unwrap();
+        let ear = &runtime["diagnostics"]["ear_monitor"];
+        assert_eq!(ear["enabled"], true);
+        assert_eq!(ear["lan_connections"], 3);
+        assert_eq!(ear["audio"]["listeners"], 1);
+        assert_eq!(ear["audio"]["active_connections"], 2);
+        assert_eq!(ear["audio"]["recent"].as_array().unwrap().len(), 16);
+        assert_eq!(ear["audio"]["recent"][0]["bytes"], 123);
+        let transcode = &ear["transcode"];
+        assert_eq!(transcode["attempts"], 7);
+        assert_eq!(transcode["admission_closed"], true);
+        assert_eq!(transcode["recent"].as_array().unwrap().len(), 20);
+        assert_eq!(transcode["recent"][0]["elapsed_ms"], 4);
+        assert_eq!(transcode["recent"][18]["source_codec"], "flac");
+        assert_eq!(transcode["recent"][18]["source_rate"], 96000);
+        assert_eq!(transcode["recent"][19]["stage"], "unknown");
+        assert!(transcode["recent"][19]["source_codec"].is_null());
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(
+            BASE64.decode(artifact.zip_base64).unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(zip.len(), artifact.files.len() + 1); // diagnostics.md is also archived
+        for index in 0..zip.len() {
+            let mut file = zip.by_index(index).unwrap();
+            let mut content = String::new();
+            file.read_to_string(&mut content).unwrap();
+            // Match the marker even if a JSON writer escapes path separators.
+            assert!(
+                !content.contains("PRIVATE-"),
+                "private value in {}",
+                file.name()
+            );
+            assert!(!artifact.markdown.contains("PRIVATE-"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ear_monitor_diagnostics_use_live_lan_counts_and_persisted_permission() {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let remote = Identity {
+            token: app
+                .native_join_remote("", "PRIVATE-DEVICE-CREDENTIAL".into())
+                .unwrap(),
+            loopback: false,
+            client: "PRIVATE-DEVICE-NAME".into(),
+        };
+        let key = app.native_open_lan_connection(&remote).unwrap().unwrap();
+        app.native_open_lan_connection(&remote).unwrap();
+        assert!(app.native_open_lan_connection(&host).unwrap().is_none());
+        let safe = ear_monitor(&app.native_diagnostics()["ear_monitor"]);
+        assert_eq!(safe["enabled"], true);
+        assert_eq!(safe["lan_connected_devices"], 1);
+        assert_eq!(safe["lan_connections"], 2);
+        assert_eq!(safe["transcode"]["attempts"], 0);
+        assert!(!safe.to_string().contains("PRIVATE-"));
+        assert!(
+            app.native_snapshot(true)
+                .unwrap()
+                .get("ear_monitor")
+                .is_some()
+        );
+        let remote_snapshot = app.native_snapshot(false).unwrap();
+        assert!(remote_snapshot.get("ear_monitor").is_none());
+        assert!(remote_snapshot["diagnostics"].get("ear_monitor").is_none());
+        assert!(
+            !remote_snapshot
+                .to_string()
+                .contains("lan_connected_devices")
+        );
+        assert!(!remote_snapshot.to_string().contains("active_connections"));
+        app.native_close_lan_connection(&key);
+        assert_eq!(
+            ear_monitor(&app.native_diagnostics()["ear_monitor"])["lan_connections"],
+            1
+        );
+        app.native_close_lan_connection(&key);
+        app.native_execute(crate::app_state::AppStateRequest::SetEarMonitorEnabled {
+            schema_version: 1,
+            enabled: false,
+            now: 4.0,
+        })
+        .unwrap();
+        let safe = ear_monitor(&app.native_diagnostics()["ear_monitor"]);
+        assert_eq!(safe["enabled"], false);
+        assert_eq!(safe["lan_connected_devices"], 0);
+        assert_eq!(safe["lan_connections"], 0);
+    }
 
     #[test]
     fn playback_and_volume_browser_facts_are_bounded_and_drop_untrusted_text() {

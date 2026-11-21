@@ -163,6 +163,19 @@ unchanged). Self-test sample B ships in the desktop resource directory
 (`cast-samples/`, outside the frontend dist) and as Android APK assets unless
 `bilikara.includeCastSamples=false`. See `docs/purek-media-output.md`.
 
+### LAN ear-monitor authority
+
+Ear monitoring is LAN-only; Rust AppState exclusively owns its permission,
+session validation, source window and conversion state. Remote uses the dedicated
+ear-monitor interfaces and must never call Host-only APIs or bypass them via
+`/media/`. Keep `.ear` separate from `.cast`: an independent 256 MiB budget,
+reader leases, LRU eviction protecting current/next and active readers, orphan-only
+recovery, and exclusion from ordinary cache metrics. Changes to transcoding
+parameters must increment `PARAMETERS_VERSION` so URL `v` changes and old cached
+encodings are invalidated. Never export tokens, credentials, device names, paths
+or song titles in ear diagnostics. See `docs/ear-monitor.md` for the durable
+service contract and `media-libav/EAR_AUDIO.md` for its native audio ABI.
+
 ### Queue ordering authority (R7)
 
 Top and manual moves are local selected-ID moves; Next consumes the committed

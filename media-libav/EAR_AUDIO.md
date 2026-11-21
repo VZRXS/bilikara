@@ -1,5 +1,7 @@
 # LAN ear-monitor audio companion
 
+The [LAN ear-monitor service contract](../docs/ear-monitor.md) defines authorization, versioned HTTP routes, fallback, storage policy and diagnostics. [Pure K media output](../docs/purek-media-output.md) defines the cast owner to which ear conversion yields. This document owns the audio ABI and native encoding validation.
+
 `bm_ear_info_v1` and `bm_ear_audio_v1` form an independently negotiated schema 1.
 They do not extend or change cast schema 2. The ordinary metadata ABI and all
 cast declarations/exports remain unchanged. An older companion without these
@@ -44,21 +46,7 @@ worker thread outside AppState locks. Poll panics cannot unwind across C; they
 cancel the call. The wrapper does not retry or implement an original-file
 fallback; the service chooses its documented fallback after receiving an error.
 
-The tracks response's audio `url` includes `?v=PARAMETERS_VERSION` (currently
-`v=1`). Remote consumes this returned URL directly. It cannot reuse E2's
-previously cached FLAC at the unversioned audio URL. Only the current version
-or the separate immutable `original_url` receives year-long private caching;
-unversioned audio and failed-conversion fallbacks use `private, no-store`.
-An explicit unsupported version returns 410, preventing old parameter URLs
-from being populated with new encodings. Bump the version when encoding
-parameters change.
-
-The process retains at most 1,024 failed conversion records. Upon reaching that
-limit it stops admitting new conversions and serves original-file fallbacks
-until restart, rather than forgetting failures and retrying broken artifacts.
-Retired source artifacts lose all other scheduling/ready entries; active file
-readers retain their leases until the response closes. Host-only diagnostics
-expose `admission_closed` when the failure limit has been reached.
+See the [LAN ear-monitor service contract](../docs/ear-monitor.md) for parameter-version caching, the bounded failure ledger and original-file fallback.
 
 ## Reproducible validation
 

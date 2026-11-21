@@ -1844,19 +1844,26 @@ impl AppState {
 
     pub(crate) fn native_diagnostics(&self) -> Value {
         json!({"backend":"rust","queue_departures":self.data.as_ref().map(|data| &data.queue_departures),"events":self.native_session.diagnostics,
-            "playback_delivery": {
-                "head": self.player_control_head(),
-                "claim_generation": self.native_session.claim.as_ref().map(|claim| claim.generation),
-                "observation": self.native_session.observation,
-            },
-            "remote_connection":self.native_session.remote_connection_diagnostics,
-            "bilibili_login":self.native_session.login_diagnostics,
-            "library_refresh":self.native_session.library_diagnostics,
-            "ratings":self.native_session.ratings.events,
-            "purek":self.native_session.cast.diagnostics(),
-            "cast":self.native_session.cast.trace.as_ref().map(|t|t.report().diagnostics()["cast"].clone()),
-            "cast_self_test":self.native_session.cast.self_test.trace.as_ref().map(|t|t.report().diagnostics()["cast_self_test"].clone()),
-            "gatcha_task":self.native_session.login.gacha_snapshot()})
+        "playback_delivery": {
+            "head": self.player_control_head(),
+            "claim_generation": self.native_session.claim.as_ref().map(|claim| claim.generation),
+            "observation": self.native_session.observation,
+        },
+        "remote_connection":self.native_session.remote_connection_diagnostics,
+        "bilibili_login":self.native_session.login_diagnostics,
+        "library_refresh":self.native_session.library_diagnostics,
+        "ratings":self.native_session.ratings.events,
+        "purek":self.native_session.cast.diagnostics(),
+        "cast":self.native_session.cast.trace.as_ref().map(|t|t.report().diagnostics()["cast"].clone()),
+        "cast_self_test":self.native_session.cast.self_test.trace.as_ref().map(|t|t.report().diagnostics()["cast_self_test"].clone()),
+        "gatcha_task":self.native_session.login.gacha_snapshot(),
+        "ear_monitor":{
+            "enabled":self.data.as_ref().is_some_and(|data| data.player_settings.ear_monitor_enabled),
+            "lan_connected_devices":self.native_session.lan_connections.len(),
+            "lan_connections":self.native_session.lan_connections.values().sum::<usize>(),
+            "audio":self.native_session.ear_listeners.diagnostics(self.data.as_ref().map_or(0, |data| data.session_generation)),
+            "transcode":self.native_session.ear_transcode.diagnostics(),
+        }})
     }
 
     pub(crate) fn native_remote_connection_diagnostic(&mut self, body: &Value, now: f64) {

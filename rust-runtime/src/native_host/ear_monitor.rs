@@ -151,6 +151,26 @@ impl Listeners {
             }
         }
     }
+    pub(crate) fn diagnostics(&self, generation: u64) -> Value {
+        let instant = Instant::now();
+        let current = self
+            .0
+            .values()
+            .filter(|listener| listener.generation == generation);
+        let active_connections: usize = current.clone().map(|listener| listener.in_flight).sum();
+        let mut recent = current
+            .filter(|listener| {
+                instant.saturating_duration_since(listener.last_seen) < Duration::from_secs(60)
+            })
+            .collect::<Vec<_>>();
+        recent.sort_by_key(|listener| std::cmp::Reverse(listener.last_seen));
+        json!({"listeners":recent.len(),"active_connections":active_connections,
+            "recent":recent.into_iter().take(16).map(|listener| json!({
+                "last_seen_ago_s":instant.saturating_duration_since(listener.last_seen).as_secs_f64(),
+                "bytes":listener.bytes
+            })).collect::<Vec<_>>()})
+    }
+
     pub(crate) fn snapshot(&self, generation: u64, name: impl Fn(&str) -> Option<String>) -> Value {
         let instant = Instant::now();
         let mut listeners = self.0.iter().filter_map(|(key, listener)| {
@@ -557,6 +577,50 @@ pub(super) async fn route(
 mod tests {
     use super::*;
     use crate::app_state::{AppStateRequest, CacheEvent};
+
+    #[test]
+    fn ear_monitor_diagnostic_counts_are_anonymous_and_generation_scoped() {
+        let mut listeners = Listeners::default();
+        listeners
+            .admit("private-token-digest", "private-song-title", 1)
+            .unwrap();
+        listeners
+            .admit("private-token-digest", "private-song-title", 1)
+            .unwrap();
+        listeners.release("private-token-digest", 1, 123);
+        listeners
+            .admit("old-device-credential", "old-title", 0)
+            .unwrap();
+        listeners.admit("idle", "idle-title", 1).unwrap();
+        listeners.release("idle", 1, 9);
+        listeners.0.get_mut("idle").unwrap().last_seen -= Duration::from_secs(61);
+        let safe = listeners.diagnostics(1);
+        assert_eq!(safe["listeners"], 1);
+        assert_eq!(safe["active_connections"], 1);
+        assert_eq!(safe["recent"][0]["bytes"], 123);
+        assert_eq!(safe["recent"].as_array().unwrap().len(), 1);
+        for private in [
+            "private-token-digest",
+            "private-song-title",
+            "old-device-credential",
+            "old-title",
+            "idle-title",
+        ] {
+            assert!(!safe.to_string().contains(private));
+        }
+        listeners
+            .0
+            .get_mut("private-token-digest")
+            .unwrap()
+            .last_seen -= Duration::from_secs(61);
+        assert_eq!(listeners.diagnostics(1)["listeners"], 0);
+        assert_eq!(
+            listeners.diagnostics(1)["active_connections"],
+            1,
+            "long responses remain counted"
+        );
+        assert_eq!(listeners.diagnostics(2)["active_connections"], 0);
+    }
 
     fn phone(app: &mut AppState, token: &str) -> Identity {
         let identity = Identity {
