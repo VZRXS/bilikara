@@ -91,7 +91,7 @@ pub(super) fn asset(context: &HostContext, path: &str, head: bool) -> Result<Res
 
 /// Inclusive byte range. A malformed/multipart/unsatisfiable range is rejected;
 /// the media file is streamed, never read in full for a seek request.
-fn byte_range(value: Option<&str>, length: u64) -> Result<(u64, u64, bool), ApiError> {
+pub(super) fn byte_range(value: Option<&str>, length: u64) -> Result<(u64, u64, bool), ApiError> {
     if length == 0 {
         return Err(ApiError::new(416, "range", "空媒体文件"));
     }

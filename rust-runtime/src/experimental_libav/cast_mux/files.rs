@@ -205,7 +205,9 @@ pub struct EarFile {
     used: Arc<AtomicU64>,
 }
 impl EarFile {
-    pub fn path(&self) -> &Path { &self.path }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 impl Drop for EarFile {
     fn drop(&mut self) {
@@ -449,7 +451,9 @@ impl CastSession {
         report.log();
         report
     }
-    pub fn used_bytes(&self) -> u64 { self.used.load(Ordering::Acquire) }
+    pub fn used_bytes(&self) -> u64 {
+        self.used.load(Ordering::Acquire)
+    }
     /// Execute outside AppState. An exclusive generator covers reservation,
     /// final validation and publication, including failed-part accounting.
     pub fn ear_audio(
@@ -467,38 +471,64 @@ impl CastSession {
         &self,
         stop: &AtomicBool,
         poll: &dyn Fn() -> bool,
-        render: impl FnOnce(&Path, u64) -> Result<crate::experimental_libav::ear_audio::EarAudioSummary, ProbeError>,
+        render: impl FnOnce(
+            &Path,
+            u64,
+        )
+            -> Result<crate::experimental_libav::ear_audio::EarAudioSummary, ProbeError>,
     ) -> Result<EarFile, ProbeError> {
         let _generation = self.generator.lock().map_err(io_error)?;
         let remaining = self.limit.saturating_sub(self.used_bytes());
-        if stop.load(Ordering::Acquire) || poll() { return Err(ProbeError::Cancelled); }
-        if remaining == 0 { return Err(io_error("session quota exhausted")); }
+        if stop.load(Ordering::Acquire) || poll() {
+            return Err(ProbeError::Cancelled);
+        }
+        if remaining == 0 {
+            return Err(io_error("session quota exhausted"));
+        }
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(io_error)?;
         let name = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let staging = self.directory.path.join(format!("{name}.part"));
         let published = self.directory.path.join(format!("{name}.m4a"));
         let result = (|| {
-            drop(OpenOptions::new().write(true).create_new(true).open(&staging).map_err(io_error)?);
+            drop(
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&staging)
+                    .map_err(io_error)?,
+            );
             let summary = render(&staging, remaining)?;
-            let file = OpenOptions::new().write(true).open(&staging).map_err(io_error)?;
+            let file = OpenOptions::new()
+                .write(true)
+                .open(&staging)
+                .map_err(io_error)?;
             file.sync_all().map_err(io_error)?;
             let size = file.metadata().map_err(io_error)?.len();
             drop(file);
             if size == 0 || size != summary.bytes || size > remaining {
                 return Err(io_error("invalid finalized size"));
             }
-            if stop.load(Ordering::Acquire) || poll() { return Err(ProbeError::Cancelled); }
+            if stop.load(Ordering::Acquire) || poll() {
+                return Err(ProbeError::Cancelled);
+            }
             // This primitive uses renameat2/renamex_np/MoveFileW for files too;
             // unlike hard-link publication it consumes the staging name.
-            crate::file_publication::publish_directory_no_replace(&staging, &published).map_err(io_error)?;
+            crate::file_publication::publish_directory_no_replace(&staging, &published)
+                .map_err(io_error)?;
             self.used.fetch_add(size, Ordering::AcqRel);
-            Ok(EarFile { path: published, summary, _directory: self.directory.clone(), used: self.used.clone() })
+            Ok(EarFile {
+                path: published,
+                summary,
+                _directory: self.directory.clone(),
+                used: self.used.clone(),
+            })
         })();
-        if result.is_err() && fs::remove_file(&staging).is_err() {
-            if let Ok(metadata) = fs::metadata(&staging) {
-                self.used.fetch_add(metadata.len(), Ordering::AcqRel);
-            }
+        if result.is_err()
+            && fs::remove_file(&staging).is_err()
+            && let Ok(metadata) = fs::metadata(&staging)
+        {
+            self.used.fetch_add(metadata.len(), Ordering::AcqRel);
         }
         result
     }
@@ -668,7 +698,11 @@ mod tests {
     fn ear_bytes(session: &CastSession, bytes: &[u8]) -> Result<EarFile, ProbeError> {
         session.render_ear(&AtomicBool::new(false), &|| false, |path, _| {
             fs::write(path, bytes).unwrap();
-            Ok(crate::experimental_libav::ear_audio::EarAudioSummary { bytes: bytes.len() as u64, packets: 1, frames: 1024 })
+            Ok(crate::experimental_libav::ear_audio::EarAudioSummary {
+                bytes: bytes.len() as u64,
+                packets: 1,
+                frames: 1024,
+            })
         })
     }
     #[test]
@@ -710,7 +744,12 @@ mod tests {
             Err(ProbeError::BackendFailure("test".into()))
         });
         assert!(failed.is_err());
-        assert!(matches!(ear.render_ear(&AtomicBool::new(true), &|| false, |_, _| panic!("cancelled")), Err(ProbeError::Cancelled)));
+        assert!(matches!(
+            ear.render_ear(&AtomicBool::new(true), &|| false, |_, _| panic!(
+                "cancelled"
+            )),
+            Err(ProbeError::Cancelled)
+        ));
         assert_eq!(ear.used_bytes(), 0);
         assert_eq!(fs::read_dir(&ear.directory.path).unwrap().count(), 1); // lease only
         drop(ear);

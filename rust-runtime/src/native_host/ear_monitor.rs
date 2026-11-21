@@ -10,6 +10,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 mod policy;
+pub(crate) mod transcode;
 
 #[derive(Default)]
 pub(crate) struct ClockRequests(HashMap<String, VecDeque<Instant>>);
@@ -476,10 +477,10 @@ mod tests {
             .unwrap();
         identity
     }
-    fn fixture(root: &Path) -> (AppState, Identity, Identity) {
+    pub(super) fn fixture(root: &Path) -> (AppState, Identity, Identity) {
         fixture_with_audio(root, b"0123456789")
     }
-    fn fixture_with_audio(root: &Path, audio: &[u8]) -> (AppState, Identity, Identity) {
+    pub(super) fn fixture_with_audio(root: &Path, audio: &[u8]) -> (AppState, Identity, Identity) {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
         app.open_artifact_lifetime(root).unwrap();
         let template = app.native_core_snapshot().unwrap().current_item.unwrap();
@@ -545,7 +546,7 @@ mod tests {
         let remote = phone(&mut app, "ear-phone");
         (app, host, remote)
     }
-    fn context(directory: &Path) -> Arc<HostContext> {
+    pub(super) fn context(directory: &Path) -> Arc<HostContext> {
         Arc::new(HostContext {
             directory: directory.into(),
             cache_root: directory.into(),
@@ -568,7 +569,7 @@ mod tests {
             workers: Default::default(),
         })
     }
-    fn request(path: &str, method: Method, range: Option<&str>) -> Request<Body> {
+    pub(super) fn request(path: &str, method: Method, range: Option<&str>) -> Request<Body> {
         let mut request = Request::builder().uri(path).method(method);
         if let Some(range) = range {
             request = request.header("range", range);

@@ -263,6 +263,7 @@ pub(crate) struct NativeSession {
     observation_anchor: Option<Value>,
     pub ear_clock_requests: crate::native_host::ear_monitor::ClockRequests,
     pub ear_listeners: crate::native_host::ear_monitor::Listeners,
+    pub ear_transcode: crate::native_host::ear_monitor::transcode::State,
     diagnostics: VecDeque<Value>,
     remote_connection_diagnostics: VecDeque<Value>,
     login_diagnostics: VecDeque<crate::native_host::LoginDiagnostic>,
@@ -490,6 +491,22 @@ impl AppState {
 
     pub(crate) fn native(&mut self) -> &mut NativeSession {
         &mut self.native_session
+    }
+
+    pub(crate) fn native_ear_transcode(
+        &self,
+    ) -> &crate::native_host::ear_monitor::transcode::State {
+        &self.native_session.ear_transcode
+    }
+
+    pub(crate) fn native_ear_artifacts(&self) -> std::collections::HashSet<String> {
+        self.data
+            .as_ref()
+            .into_iter()
+            .flat_map(|data| data.current_item.iter().chain(&data.playlist))
+            .filter(|item| item.cache_status == "ready")
+            .map(|item| item.artifact_set_id.clone())
+            .collect()
     }
 
     pub(crate) fn native_authorize(
