@@ -1026,7 +1026,7 @@ fn learned_live_mode_pause_resume_mode_switch_and_connect_cancellation() {
 
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual live producer and HTTP endpoint"]
-fn long_gop_live_keeps_raw_t3_reports_why_and_still_seeks() {
+fn long_gop_live_keeps_l1_dsp_and_keyframe_seeks() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1045,20 +1045,18 @@ fn long_gop_live_keeps_raw_t3_reports_why_and_still_seeks() {
     host.wait(|_| receiver.state.lock().unwrap().bytes > 0);
     let snap = host.snapshot();
     assert_eq!(snap["cast"]["effective_mode"], "live");
-    // L1 refuses a packet more than 4 s after its keyframe; the raw T3
-    // stream plays instead and says why its DSP is unavailable.
-    assert_eq!(snap["media_output"]["pipeline_level"], "L0");
-    assert_eq!(snap["media_output"]["pipeline_reason"], "long_gop");
-    assert_eq!(
-        host.post("/api/player/key-shift", json!({"key_shift":2}))
-            .unwrap_err()
-            .code,
-        "cast_setting_unavailable"
-    );
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
+    let uri = receiver.state.lock().unwrap().uri.clone();
+    host.post("/api/player/key-shift", json!({"key_shift":2})).unwrap();
+    // Playback must remain in the same generation beyond the old cutoff at
+    // four media seconds. The producer leads the receiver by at most 1.9 s.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(host.snapshot()["media_output"]["pipeline_level"], "L1");
+    assert_eq!(receiver.state.lock().unwrap().uri, uri);
     // Live Seek restarts the producer (a new generation and URI) from the
     // keyframe before the target, never with a receiver SOAP Seek.
     let generation = snap["cast"]["generation"].as_u64().unwrap();
-    let uri = receiver.state.lock().unwrap().uri.clone();
     let playback = snap["playback_generation"].clone();
     host.post(
         "/api/cast/command",
@@ -1085,7 +1083,8 @@ fn long_gop_live_keeps_raw_t3_reports_why_and_still_seeks() {
         (10.0..=12.0).contains(&position),
         "keyframe origin: {position}"
     );
-    assert_eq!(snap["media_output"]["pipeline_reason"], "long_gop");
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
 }
 
 fn set_count(receiver: &Receiver) -> usize {
@@ -1107,7 +1106,7 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
         .unwrap_or_else(|p| p.into_inner());
     let receiver = Receiver::new();
     let host = Host::new();
-    host.use_long_media();
+    host.use_video("long-gop-12s.mp4");
     let renderer = receiver.renderer();
     with_app(|app| {
         app.native().cast.renderers.push(renderer.clone());
@@ -1117,7 +1116,7 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
     host.connect(renderer);
     let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
     assert_eq!(snap["cast"]["effective_mode"], "file");
-    // A 2-second GOP source: edits are rendered into a regenerated file.
+    // The ten-second GOP stays eligible for regeneration with DSP.
     assert_eq!(snap["media_output"]["pipeline_level"], "L1");
     assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
     let generation = snap["cast"]["generation"].as_u64().unwrap();
@@ -1133,6 +1132,7 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
     });
     assert_eq!(set_count(&receiver), sets + 1, "one settled regeneration");
     assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
     // The growing render starts at the keyframe before the position: the
     // receiver is not seeked into it.
     assert!(
@@ -1165,12 +1165,30 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
     assert_eq!(set_count(&receiver), sets + 1);
 }
 
+// Hold the global AppState test lock while using this fixture. The native T3
+// producer and receiver remain real; only the L1 capability result is replaced.
+struct WithoutL1;
+
+impl WithoutL1 {
+    fn new() -> Self {
+        assert!(!media::TEST_L1_UNAVAILABLE.swap(true, Ordering::AcqRel));
+        Self
+    }
+}
+
+impl Drop for WithoutL1 {
+    fn drop(&mut self) {
+        media::TEST_L1_UNAVAILABLE.store(false, Ordering::Release);
+    }
+}
+
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
-fn long_gop_file_mode_keeps_the_t3_copy_and_rejects_dsp_edits() {
+fn file_mode_without_l1_keeps_t3_and_rejects_dsp_edits() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    let _without_l1 = WithoutL1::new();
     let receiver = Receiver::new();
     let host = Host::new();
     host.use_video("long-gop-12s.mp4");
@@ -1184,7 +1202,7 @@ fn long_gop_file_mode_keeps_the_t3_copy_and_rejects_dsp_edits() {
     let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
     assert_eq!(snap["cast"]["effective_mode"], "file");
     assert_eq!(snap["media_output"]["pipeline_level"], "L0");
-    assert_eq!(snap["media_output"]["pipeline_reason"], "long_gop");
+    assert_eq!(snap["media_output"]["pipeline_reason"], "l1_unavailable");
     assert_eq!(
         host.post("/api/player/key-shift", json!({"key_shift":2}))
             .unwrap_err()
@@ -1197,6 +1215,7 @@ fn long_gop_file_mode_keeps_the_t3_copy_and_rejects_dsp_edits() {
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
 fn l0_file_track_commit_requires_receiver_delivery_and_rejected_uri_restores_old_track() {
     let _serial = GLOBAL_APP_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _without_l1 = WithoutL1::new();
     let receiver = Receiver::new();
     let host = Host::with_initial_storage(30, None, true);
     host.use_video("long-gop-12s.mp4");

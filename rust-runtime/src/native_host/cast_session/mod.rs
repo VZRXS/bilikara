@@ -94,8 +94,7 @@ pub(crate) struct State {
     pub owns_playback: bool,
     /// Actual admitted live L1 pipeline; never inferred from receiver metadata.
     pub l1: bool,
-    /// Why the admitted live stream is raw T3 instead of L1 (`long_gop`,
-    /// `l1_unavailable`); set with `l1` when an output starts.
+    /// Why the admitted output cannot apply L1 audio processing.
     pub l1_refusal: Option<&'static str>,
     /// Encoder of the admitted composited (L2) video; None when not composited.
     pub composited: Option<&'static str>,

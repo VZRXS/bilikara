@@ -99,10 +99,7 @@ impl State {
         }
     }
 
-    /// Why casting cannot apply pitch, delay or track edits: the source or
-    /// companion L1 refused (`long_gop`, `l1_unavailable`), or a file output
-    /// still being prepared (`file_mode`). None while edits reach the receiver
-    /// (live L1, or file regeneration) and when not casting.
+    /// Whether DSP settings can reach the receiver without file regeneration.
     fn live_l1(&self) -> bool {
         self.l1 && self.mode == Mode::Live
     }
