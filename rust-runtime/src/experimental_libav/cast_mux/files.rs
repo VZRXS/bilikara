@@ -197,6 +197,23 @@ pub struct CastFile {
     used: Arc<AtomicU64>,
     charged: u64,
 }
+/// Published audio lease. Readers keep an Arc until after their OS file closes.
+pub struct EarFile {
+    path: PathBuf,
+    pub summary: crate::experimental_libav::ear_audio::EarAudioSummary,
+    _directory: Arc<Directory>,
+    used: Arc<AtomicU64>,
+}
+impl EarFile {
+    pub fn path(&self) -> &Path { &self.path }
+}
+impl Drop for EarFile {
+    fn drop(&mut self) {
+        if fs::remove_file(&self.path).is_ok() {
+            self.used.fetch_sub(self.summary.bytes, Ordering::AcqRel);
+        }
+    }
+}
 impl CastFile {
     pub fn path(&self) -> &Path {
         &self.path
@@ -360,11 +377,18 @@ impl CastSession {
     /// The caller keeps this object until session end, and file leases until the
     /// last reader closes. No hard links, cache source mutation or external path.
     pub fn new(cache_root: &Path, max_bytes: u64) -> Result<Self, ProbeError> {
+        Self::new_in(cache_root, max_bytes, ".cast")
+    }
+    /// Independent root and accounting; sharing implementation never shares quota.
+    pub fn new_ear(cache_root: &Path, max_bytes: u64) -> Result<Self, ProbeError> {
+        Self::new_in(cache_root, max_bytes, ".ear")
+    }
+    fn new_in(cache_root: &Path, max_bytes: u64, area: &str) -> Result<Self, ProbeError> {
         if max_bytes == 0 || max_bytes > i64::MAX as u64 {
             return Err(io_error("invalid quota"));
         }
         let root = fs::canonicalize(cache_root).map_err(io_error)?;
-        let cast = root.join(".cast");
+        let cast = root.join(area);
         match private_directory(&cast) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -393,6 +417,12 @@ impl CastSession {
     /// reported and left alone, never promoted to a Host startup/cache error.
     /// New sessions independently require a safe, exclusively locked cast root.
     pub fn recover(cache_root: &Path) -> CastRecovery {
+        Self::recover_in(cache_root, ".cast")
+    }
+    pub fn recover_ear(cache_root: &Path) -> CastRecovery {
+        Self::recover_in(cache_root, ".ear")
+    }
+    fn recover_in(cache_root: &Path, area: &str) -> CastRecovery {
         let mut report = CastRecovery::default();
         let root = match fs::canonicalize(cache_root) {
             Ok(root) => root,
@@ -402,7 +432,7 @@ impl CastSession {
                 return report;
             }
         };
-        let cast = root.join(".cast");
+        let cast = root.join(area);
         match fs::symlink_metadata(&cast) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return report,
             Err(e) => {
@@ -418,6 +448,59 @@ impl CastSession {
         }
         report.log();
         report
+    }
+    pub fn used_bytes(&self) -> u64 { self.used.load(Ordering::Acquire) }
+    /// Execute outside AppState. An exclusive generator covers reservation,
+    /// final validation and publication, including failed-part accounting.
+    pub fn ear_audio(
+        &self,
+        probe: &LibavMetadataProbe,
+        input: &Path,
+        stop: &AtomicBool,
+        poll: &dyn Fn() -> bool,
+    ) -> Result<EarFile, ProbeError> {
+        self.render_ear(stop, poll, |staging, remaining| {
+            probe.ear_audio_with_poll(input, staging, remaining, stop, poll)
+        })
+    }
+    pub(crate) fn render_ear(
+        &self,
+        stop: &AtomicBool,
+        poll: &dyn Fn() -> bool,
+        render: impl FnOnce(&Path, u64) -> Result<crate::experimental_libav::ear_audio::EarAudioSummary, ProbeError>,
+    ) -> Result<EarFile, ProbeError> {
+        let _generation = self.generator.lock().map_err(io_error)?;
+        let remaining = self.limit.saturating_sub(self.used_bytes());
+        if stop.load(Ordering::Acquire) || poll() { return Err(ProbeError::Cancelled); }
+        if remaining == 0 { return Err(io_error("session quota exhausted")); }
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(io_error)?;
+        let name = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let staging = self.directory.path.join(format!("{name}.part"));
+        let published = self.directory.path.join(format!("{name}.m4a"));
+        let result = (|| {
+            drop(OpenOptions::new().write(true).create_new(true).open(&staging).map_err(io_error)?);
+            let summary = render(&staging, remaining)?;
+            let file = OpenOptions::new().write(true).open(&staging).map_err(io_error)?;
+            file.sync_all().map_err(io_error)?;
+            let size = file.metadata().map_err(io_error)?.len();
+            drop(file);
+            if size == 0 || size != summary.bytes || size > remaining {
+                return Err(io_error("invalid finalized size"));
+            }
+            if stop.load(Ordering::Acquire) || poll() { return Err(ProbeError::Cancelled); }
+            // This primitive uses renameat2/renamex_np/MoveFileW for files too;
+            // unlike hard-link publication it consumes the staging name.
+            crate::file_publication::publish_directory_no_replace(&staging, &published).map_err(io_error)?;
+            self.used.fetch_add(size, Ordering::AcqRel);
+            Ok(EarFile { path: published, summary, _directory: self.directory.clone(), used: self.used.clone() })
+        })();
+        if result.is_err() && fs::remove_file(&staging).is_err() {
+            if let Ok(metadata) = fs::metadata(&staging) {
+                self.used.fetch_add(metadata.len(), Ordering::AcqRel);
+            }
+        }
+        result
     }
     pub fn mux(
         &self,
@@ -582,6 +665,57 @@ impl CastSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn ear_bytes(session: &CastSession, bytes: &[u8]) -> Result<EarFile, ProbeError> {
+        session.render_ear(&AtomicBool::new(false), &|| false, |path, _| {
+            fs::write(path, bytes).unwrap();
+            Ok(crate::experimental_libav::ear_audio::EarAudioSummary { bytes: bytes.len() as u64, packets: 1, frames: 1024 })
+        })
+    }
+    #[test]
+    fn ear_quota_is_independent_and_live_reader_survives_recovery() {
+        let root = root();
+        let cast = CastSession::new(&root, 1).unwrap();
+        let ear = CastSession::new_ear(&root, 8).unwrap();
+        let file = Arc::new(ear_bytes(&ear, b"12345678").unwrap());
+        assert_eq!(ear.used_bytes(), 8);
+        assert_eq!(cast.used_bytes(), 0);
+        assert!(ear_bytes(&ear, b"1").is_err());
+        let path = file.path().to_owned();
+        let reader_lease = file.clone();
+        let reader = File::open(&path).unwrap();
+        drop(file);
+        drop(ear);
+        assert_eq!(CastSession::recover_ear(&root).retained_live, 1);
+        assert_eq!(CastSession::recover(&root).retained_live, 1);
+        assert!(path.exists());
+        drop(reader);
+        drop(reader_lease);
+        assert!(!path.exists());
+        let orphan = root.join(".ear/0123456789abcdef0123456789abcdef");
+        fs::create_dir(&orphan).unwrap();
+        fs::write(orphan.join("unpublished.part"), b"partial").unwrap();
+        assert_eq!(CastSession::recover_ear(&root).collected, 1);
+        assert!(root.join(".cast").exists());
+        drop(cast);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ear_rejects_bad_size_failure_and_cancellation_without_parts() {
+        let root = root();
+        let ear = CastSession::new_ear(&root, 8).unwrap();
+        assert!(ear_bytes(&ear, b"123456789").is_err());
+        assert!(ear_bytes(&ear, b"").is_err());
+        let failed = ear.render_ear(&AtomicBool::new(false), &|| false, |path, _| {
+            fs::write(path, b"part").unwrap();
+            Err(ProbeError::BackendFailure("test".into()))
+        });
+        assert!(failed.is_err());
+        assert!(matches!(ear.render_ear(&AtomicBool::new(true), &|| false, |_, _| panic!("cancelled")), Err(ProbeError::Cancelled)));
+        assert_eq!(ear.used_bytes(), 0);
+        assert_eq!(fs::read_dir(&ear.directory.path).unwrap().count(), 1); // lease only
+        drop(ear);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn growing_ts_declares_charges_pads_and_cleans_up() {
         let root = root();

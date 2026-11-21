@@ -2970,6 +2970,9 @@ fn cache_metrics(cache_root: &Path) -> Value {
     let mut item_count = 0_u64;
     if let Ok(entries) = fs::read_dir(cache_root) {
         for entry in entries.flatten() {
+            if entry.file_name() == ".ear" {
+                continue;
+            }
             let path = entry.path();
             if !path.is_dir() {
                 continue;
@@ -3035,6 +3038,21 @@ pub(crate) fn append_log(path: &Path, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_metrics_excludes_only_ear_derived_storage() {
+        let root = std::env::temp_dir().join(format!("ear-metrics-{}", std::process::id()));
+        fs::create_dir_all(root.join("artifacts")).unwrap();
+        fs::create_dir_all(root.join(".cast")).unwrap();
+        fs::write(root.join("artifacts/audio"), b"12345").unwrap();
+        fs::write(root.join(".cast/output"), b"678").unwrap();
+        let before = cache_metrics(&root);
+        fs::create_dir_all(root.join(".ear/private")).unwrap();
+        fs::write(root.join(".ear/private/output"), b"not counted").unwrap();
+        assert_eq!(cache_metrics(&root), before);
+        assert_eq!(before["total_bytes"], 8);
+        assert_eq!(before["item_count"], 2);
+        fs::remove_dir_all(root).unwrap();
+    }
     use crate::MediaErrorKind;
 
     thread_local! {
