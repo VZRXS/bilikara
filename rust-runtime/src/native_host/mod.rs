@@ -318,6 +318,15 @@ pub(crate) fn now() -> f64 {
         .map(|v| v.as_secs_f64())
         .unwrap_or(0.0)
 }
+/// One process-wide origin shared by playback receipts, clock replies and SSE.
+pub(crate) fn host_mono_ms() -> f64 {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.0
+}
 pub(crate) fn token() -> Result<String, ApiError> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes)
@@ -375,6 +384,7 @@ fn start_observed(
     progress: &mut startup::Progress,
 ) -> Result<NativeHost, ApiError> {
     use startup::Stage;
+    let _ = host_mono_ms();
     progress.enter(Stage::CacheRecovery);
     let directory = directory
         .canonicalize()

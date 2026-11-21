@@ -412,7 +412,15 @@ fn plan(app: &mut AppState, instant: Instant, paint: bool) -> Result<Option<Plan
         c.pending = false;
     }
     let observation = if paint && c.selected && c.clock.is_some() {
-        facts.map(|f| (f.source.0, f.source.3, c.position, c.duration, !c.playing))
+        facts.as_ref().map(|f| {
+            (
+                f.source.0.clone(),
+                f.source.3,
+                c.position,
+                c.duration,
+                !c.playing,
+            )
+        })
     } else {
         None
     };
@@ -430,6 +438,19 @@ fn plan(app: &mut AppState, instant: Instant, paint: bool) -> Result<Option<Plan
             duration,
             now: now(),
         })?;
+    }
+    if paint && let Some(facts) = facts {
+        let room = &app.native().local_output;
+        let observation = room
+            .controller
+            .observation(&facts.source.0, facts.source.3, room);
+        let intent = room.controller.playing;
+        app.native_record_observation_anchor(
+            &observation,
+            &facts.settings,
+            "native_output",
+            Some(intent),
+        );
     }
     Ok(Some(plan))
 }
@@ -584,4 +605,47 @@ pub(crate) fn maintain(context: Arc<HostContext>) {
     let _ = super::super::output_platform::apply(
         super::super::output_platform::OutputActivity::Stopped,
     );
+}
+
+#[cfg(test)]
+mod ear_monitor_tests {
+    use super::*;
+
+    #[test]
+    fn local_output_anchor_is_stamped_on_observation_commit_only() {
+        let (mut app, _) = crate::app_state::native_session::ear_monitor_tests::setup();
+        app.native().local_output.controller.owns_playback = true;
+        app.native().local_output.controller.selected = true;
+        app.native().local_output.controller.playing = true;
+        let before = crate::native_host::host_mono_ms();
+        plan(&mut app, Instant::now(), true).unwrap();
+        let snapshot = app.native_snapshot(false).unwrap();
+        let anchor = &snapshot["player_status"]["anchor"];
+        assert_eq!(anchor["source"], "native_output");
+        assert_eq!(anchor["status_sequence"], 1);
+        assert_eq!(anchor["play_intent"], true);
+        assert_eq!(anchor["paused"], true); // not streaming yet
+        assert_eq!(anchor["av_delay_ms"], 250);
+        assert!(anchor["host_mono_ms"].as_f64().unwrap() >= before);
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["player_status"]["anchor"],
+            *anchor
+        );
+        plan(&mut app, Instant::now(), false).unwrap();
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["player_status"]["anchor"],
+            *anchor
+        );
+        plan(&mut app, Instant::now(), true).unwrap();
+        let next = app.native_snapshot(false).unwrap();
+        assert_eq!(next["player_status"]["anchor"]["status_sequence"], 2);
+        assert!(
+            next["player_status"]["anchor"]["host_mono_ms"]
+                .as_f64()
+                .unwrap()
+                >= anchor["host_mono_ms"].as_f64().unwrap()
+        );
+        app.native().local_output.controller.owns_playback = false;
+        assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
+    }
 }

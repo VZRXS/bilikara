@@ -1606,3 +1606,24 @@ Architecture: this is Rust-owned stateful policy in `rust-runtime`, not a new
 pure `rust/` rule. Python changes are only command/HTTP/cache-sync adapters;
 there is no Python policy mirror, new FFI symbol or external service operation.
 The gesture is vanilla JavaScript and adds no third-party dependency.
+
+## LAN ear-monitor playback anchors
+
+Native Host and LAN Remote snapshots advertise `capabilities.ear_monitor: true`.
+For an accepted playback observation, `player_status.anchor` contains the current
+`item_id`, `playback_generation`, `status_sequence`, `host_mono_ms`, `media_time`,
+`audio_time`, `av_delay_ms`, `paused`, nullable `play_intent`, `rate` (currently 1),
+`key_shift` and `source` (`web`, `cast` or `native_output`). The timestamp is from
+one process-wide monotonic origin, not the system wall clock; reconnecting clients
+must resample it after Host restart. Audio position is
+`max(0, media_time - av_delay_ms / 1000)`, matching the Host split player.
+
+The receipt is stored separately from the status used for duplicate detection.
+Replaying an accepted sequence does not refresh its anchor or produce a conflict.
+Snapshots never create timestamps. A changed item or playback generation hides
+the old status and anchor; a change of output owner hides a mismatched anchor
+until that owner commits an observation. Effective AV-delay changes alone do not
+refresh the receipt: a client can shift the target by subtracting the difference
+between the new effective delay and `anchor.av_delay_ms`. Key shift is informational;
+ear monitoring does not follow Host pitch changes. First-version Remote playback
+is available only for `source: "web"`; TV/native output positions are diagnostic.

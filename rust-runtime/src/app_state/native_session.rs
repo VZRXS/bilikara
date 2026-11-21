@@ -33,6 +33,182 @@ pub(crate) struct OutputAudioFacts {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) mod ear_monitor_tests {
+    use super::*;
+
+    pub(crate) fn setup() -> (AppState, Identity) {
+        let mut app = AppState::default();
+        let seed = serde_json::from_value(json!({
+            "session_users":["Alice"],"session_started_at":1.0,
+            "session_played_file":"native.json","updated_at":1.0,
+            "player_settings":{"global_av_delay_ms":200,"local_av_delay_ms":50,"key_shift":2},
+            "current_item":{"id":"first","original_url":"https://www.bilibili.com/video/BV1z84y1p7oS",
+                "resolved_url":"https://www.bilibili.com/video/BV1z84y1p7oS?p=1","bvid":"BV1z84y1p7oS",
+                "aid":1,"cid":2,"page":1,"title":"Song","part_title":"P1","display_title":"Song",
+                "cover_url":"","embed_url":"","requester_name":"Alice",
+                "selected_pages":[1],"selected_cids":[2],"selected_durations":[120],"selected_parts":["P1"],
+                "available_pages":[1],"available_cids":[2],"available_durations":[120],"available_parts":["P1"]}
+        })).unwrap();
+        app.native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: Box::new(seed),
+        })
+        .unwrap();
+        let generation = app.native_core_snapshot().unwrap().playback_generation;
+        app.native().host_token = "host".into();
+        app.native_session.claim = Some(Claim {
+            client: "webview".into(),
+            generation,
+            incarnation: String::new(),
+            artifact: String::new(),
+        });
+        let host = Identity {
+            token: "host".into(),
+            loopback: true,
+            client: "webview".into(),
+        };
+        (app, host)
+    }
+
+    fn status(app: &AppState) -> Value {
+        json!({"item_id":"first","playback_generation":app.native_core_snapshot().unwrap().playback_generation,
+            "status_sequence":1,"current_time":61.48,"duration":120.0,"observed_phase":"playing",
+            "is_paused":false,"play_intent":true})
+    }
+
+    #[test]
+    fn ear_anchor_retries_keep_receipt_and_do_not_conflict() {
+        let (mut app, host) = setup();
+        let status = status(&app);
+        let before = crate::native_host::host_mono_ms();
+        app.native_player_status(&host, &status, 4.0).unwrap();
+        let anchor = app.native_snapshot(false).unwrap()["player_status"]["anchor"].clone();
+        let stamp = anchor["host_mono_ms"].as_f64().unwrap();
+        assert!(stamp >= before && stamp <= crate::native_host::host_mono_ms());
+        assert_eq!(anchor["source"], "web");
+        assert_eq!(anchor["key_shift"], 2);
+        assert_eq!(anchor["play_intent"], true);
+        assert_eq!(anchor["rate"], 1);
+        assert_eq!(anchor["av_delay_ms"], 250);
+        assert!((anchor["audio_time"].as_f64().unwrap() - 61.23).abs() < 1e-9);
+        let revision = app.native().revision;
+        assert_eq!(
+            app.native_player_status(&host, &status, 9999.0).unwrap()["duplicate"],
+            true
+        );
+        assert_eq!(app.native().revision, revision);
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["player_status"]["anchor"],
+            anchor
+        );
+        let mut conflict = status.clone();
+        conflict["current_time"] = json!(2.0);
+        assert_eq!(
+            app.native_player_status(&host, &conflict, 5.0)
+                .unwrap_err()
+                .code,
+            "stale_status"
+        );
+        assert_eq!(
+            app.native_session.observation_anchor.as_ref().unwrap(),
+            &anchor
+        );
+        app.native_execute(AppStateRequest::RestartPlaybackProgram { schema_version: 1 })
+            .unwrap();
+        assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
+        assert_eq!(
+            app.native_player_status(&host, &status, 6.0)
+                .unwrap_err()
+                .code,
+            "stale_player"
+        );
+    }
+
+    #[test]
+    fn ear_anchor_item_change_and_av_delay_sign() {
+        let (mut app, host) = setup();
+        let mut report = status(&app);
+        app.native_player_status(&host, &report, 4.0).unwrap();
+        let anchor = app.native_session.observation_anchor.clone();
+        app.data.as_mut().unwrap().player_settings.local_av_delay_ms = -700;
+        // Settings commits can shift the target from the recorded delay without
+        // manufacturing a fresh playback receipt in the snapshot.
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["player_status"]["anchor"],
+            anchor.clone().unwrap()
+        );
+        report["status_sequence"] = json!(2);
+        app.native_player_status(&host, &report, 5.0).unwrap();
+        let view = app.native_snapshot(false).unwrap();
+        assert_eq!(view["player_status"]["anchor"]["av_delay_ms"], -500);
+        assert!(
+            (view["player_status"]["anchor"]["audio_time"]
+                .as_f64()
+                .unwrap()
+                - 61.98)
+                .abs()
+                < 1e-9
+        );
+        app.data.as_mut().unwrap().player_settings.local_av_delay_ms = 50;
+        report["status_sequence"] = json!(3);
+        report["current_time"] = json!(0.1);
+        report["is_paused"] = json!(true);
+        report["observed_phase"] = json!("paused");
+        report["play_intent"] = Value::Null;
+        app.native_player_status(&host, &report, 6.0).unwrap();
+        let view = app.native_snapshot(false).unwrap();
+        assert_eq!(view["player_status"]["anchor"]["audio_time"], 0.0);
+        assert_eq!(view["player_status"]["anchor"]["paused"], true);
+        assert!(view["player_status"]["anchor"]["play_intent"].is_null());
+        app.data.as_mut().unwrap().current_item.as_mut().unwrap().id = "other".into();
+        assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
+    }
+
+    #[test]
+    fn ear_anchor_cast_receipt_is_not_a_web_handback_sequence() {
+        let (mut app, host) = setup();
+        let report = status(&app);
+        app.native_player_status(&host, &report, 4.0).unwrap();
+        let cast = &mut app.native().cast;
+        cast.owns_playback = true;
+        cast.operation = 7;
+        cast.observation_sequence = 100;
+        cast.phase = crate::native_host::cast_session::Phase::Active;
+        cast.delivered = true;
+        cast.position = 40.0;
+        cast.duration = 120.0;
+        let generation = app.native_core_snapshot().unwrap().playback_generation;
+        app.native_cast_observation(7, generation).unwrap();
+        let view = app.native_snapshot(false).unwrap();
+        let anchor = &view["player_status"]["anchor"];
+        assert_eq!(anchor["source"], "cast");
+        assert_eq!(anchor["status_sequence"], 101);
+        assert_eq!(anchor["audio_time"], 39.75);
+        assert_eq!(anchor["paused"], false);
+        let saved = app.native_session.observation_anchor.clone();
+        assert!(app.native_cast_observation(6, generation).is_err());
+        assert_eq!(app.native_session.observation_anchor, saved);
+        app.native().cast.owns_playback = false;
+        assert!(
+            app.native_snapshot(false).unwrap()["player_status"]
+                .get("anchor")
+                .is_none()
+        );
+        let mut next = report;
+        next["status_sequence"] = json!(2);
+        app.native_player_status(&host, &next, 5.0).unwrap();
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["player_status"]["anchor"]["source"],
+            "web"
+        );
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["capabilities"]["ear_monitor"],
+            true
+        );
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct NativeSession {
     pub cast: crate::native_host::cast_session::State,
@@ -83,6 +259,8 @@ pub(crate) struct NativeSession {
     identity_revision: u64,
     claim: Option<Claim>,
     observation: Option<Value>,
+    // Receipt time is not part of observation equality: retries keep their anchor.
+    observation_anchor: Option<Value>,
     diagnostics: VecDeque<Value>,
     remote_connection_diagnostics: VecDeque<Value>,
     login_diagnostics: VecDeque<crate::native_host::LoginDiagnostic>,
@@ -954,7 +1132,26 @@ impl AppState {
                 })
                 .unwrap_or(Value::Null);
         }
+        let source = if session.cast.owns_playback {
+            "cast"
+        } else if session.local_output.controller.owns_playback {
+            "native_output"
+        } else {
+            "web"
+        };
+        if let Some(anchor) = &session.observation_anchor
+            && value["player_status"].is_object()
+            && anchor["source"] == source
+            && ["item_id", "playback_generation", "status_sequence"]
+                .iter()
+                .all(|key| anchor[key] == value["player_status"][key])
+            && anchor["media_time"] == value["player_status"]["current_time"]
+            && anchor["paused"] == value["player_status"]["is_paused"]
+        {
+            value["player_status"]["anchor"] = anchor.clone();
+        }
         value["capabilities"] = json!({"native_android_alpha":!session.desktop,"native_android_beta":!session.desktop,"desktop_preview":session.desktop,"backend":"rust","platform":if session.desktop {"desktop"} else {"android"},"native_host":true,"event_heartbeat":true,"local_remote":true,"internet_remote":true,"gatcha":true,"shared_search":true,"desktop_tools":false,"playlist_export":session.remote_export_ready,"app_update":true,"announcements":host,"song_rating":true,"catalog_write":true,"maintenance":true});
+        value["capabilities"]["ear_monitor"] = json!(true);
         value["app"] = json!({"version":session.updates.version_label().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),
             "releases_url":"https://github.com/VZRXS/bilikara/releases"});
         value["session_flags"] = json!({"auto_restored_backup":false,
@@ -1257,6 +1454,12 @@ impl AppState {
             duration,
             now,
         })?;
+        self.native_record_observation_anchor(
+            &observation,
+            &snapshot.player_settings,
+            "web",
+            play_intent,
+        );
         self.native_session.observation = Some(observation);
         // Once the handback commands have drained, a report that carries the
         // Host's logical intent ends the handback's authority: intent already
@@ -1311,11 +1514,46 @@ impl AppState {
         self.native_session.cast.worker_mutation = false;
         result?;
         self.native_session.cast.observation_sequence += 1;
+        let projected = self.native_session.cast.observation(&item.id, generation);
+        self.native_record_observation_anchor(
+            &projected,
+            &snapshot.player_settings,
+            "cast",
+            Some(!paused),
+        );
+        // Keep the existing handback observation and its sequencing semantics.
         self.native_session.observation = Some(
             json!({"item_id":item.id,"playback_generation":generation,"observed_phase":if paused {"paused"} else {"playing"},"is_paused":paused,"current_time":position,"duration":duration}),
         );
         self.native_session.revision += 1;
         Ok(())
+    }
+
+    /// Called only when committing a playback observation under the AppState lock.
+    /// Positive AV delay holds audio behind video, as in syncSplitPlayer.
+    pub(crate) fn native_record_observation_anchor(
+        &mut self,
+        observation: &Value,
+        settings: &PlayerSettingsSnapshot,
+        source: &str,
+        play_intent: Option<bool>,
+    ) {
+        let media_time = observation["current_time"].as_f64().unwrap_or(0.0);
+        let av_delay_ms = settings.av_delay.effective_delay_ms;
+        self.native_session.observation_anchor = Some(json!({
+            "item_id": observation["item_id"],
+            "playback_generation": observation["playback_generation"],
+            "status_sequence": observation["status_sequence"],
+            "host_mono_ms": crate::native_host::host_mono_ms(),
+            "media_time": media_time,
+            "audio_time": (media_time - f64::from(av_delay_ms) / 1000.0).max(0.0),
+            "av_delay_ms": av_delay_ms,
+            "paused": observation["is_paused"],
+            "play_intent": play_intent,
+            "rate": 1,
+            "key_shift": settings.key_shift,
+            "source": source,
+        }));
     }
 
     pub(crate) fn native_control(

@@ -777,6 +777,33 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
 mod tests {
     use super::*;
     #[test]
+    fn public_state_never_projects_ear_monitor_capability_or_anchor() {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let generation = app.native_core_snapshot().unwrap().playback_generation;
+        app.native_player_status(
+            &host,
+            &json!({"item_id":"first","playback_generation":generation,
+            "status_sequence":1,"current_time":25.0,"duration":120.0,"observed_phase":"playing",
+            "is_paused":false,"play_intent":true}),
+            4.0,
+        )
+        .unwrap();
+        let lan = app.native_snapshot(false).unwrap();
+        assert!(lan["player_status"]["anchor"].is_object());
+        assert_eq!(lan["capabilities"]["ear_monitor"], true);
+        let public = public_state(&mut app).unwrap();
+        assert_eq!(
+            public["player_status"],
+            json!({"playing":true,"position_seconds":25.0,"duration_seconds":120.0})
+        );
+        for forbidden in ["anchor", "ear_monitor", "host_mono_ms", "av_delay_ms"] {
+            assert!(
+                !public.to_string().contains(&format!("\"{forbidden}\"")),
+                "{forbidden}"
+            );
+        }
+    }
+    #[test]
     fn public_source_refresh_keeps_progress_and_commit_counters_only() {
         let projected = public_source_status(&json!({
             "busy": true, "background_busy": true, "last_status": "running",
