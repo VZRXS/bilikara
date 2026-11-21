@@ -139,7 +139,12 @@
 
   // A short silent WAV unlocks the one media element in the activation stack,
   // before any clock/catalog request. It never becomes a second playback node.
-  const silence = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==";
+  const silence = new Uint8Array([
+    82, 73, 70, 70, 38, 0, 0, 0, 87, 65, 86, 69,
+    102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
+    64, 31, 0, 0, 64, 31, 0, 0, 1, 0, 8, 0,
+    100, 97, 116, 97, 2, 0, 0, 0, 128, 128,
+  ]);
   const instances = new WeakMap();
 
   function mediaUrl(value) {
@@ -296,7 +301,26 @@
         this.activeUrl = this.activeTrackKey = "";
         this.audio.removeAttribute("src");
         this.audio.load();
+        this.releaseUnlockSource();
       }
+    }
+
+    unlockSource() {
+      // Create synchronously in the gesture, and reuse it if permission fails.
+      // The native Host admits blob media; its CSP does not admit inline media.
+      if (!this.unlockUrl) this.unlockUrl = global.URL.createObjectURL(new global.Blob([silence], { type: "audio/wav" }));
+      return this.unlockUrl;
+    }
+
+    releaseUnlockSource() {
+      if (!this.unlockUrl) return;
+      const url = this.unlockUrl;
+      this.unlockUrl = null;
+      if (this.audio?.src === url) {
+        this.audio.removeAttribute("src");
+        this.audio.load();
+      }
+      global.URL.revokeObjectURL(url);
     }
 
     schedule() {
@@ -509,6 +533,7 @@
         this.activeUrl = track.url;
         this.activeTrackKey = key;
         this.audio.src = track.url;
+        this.releaseUnlockSource();
         this.audio.load();
       }
       this.reconcile();
@@ -631,6 +656,10 @@
       const anchor = anchorFor(this.snapshot);
       if (anchor && anchor.source !== "web") { this.stopAudio(); this.setStatus("output_unavailable"); return; }
       if (this.resumeRequired) { this.setStatus("resume_required"); return; }
+      // loadedmetadata can arrive before the gesture play() resolves and before
+      // clock sync starts. Do not let ordinary missing-target correction pause
+      // that pending unlock; it is reconciled normally after play settles.
+      if (this.activating && !this.unlocked) { this.setStatus("aligning"); return; }
       if (this.clockError || this.trackError) { this.stopAudio(); this.setStatus(this.clockError || this.trackError); return; }
       const track = this.tracks.find(entry => entry.id === this.selectedId);
       if (track?.state === "preparing") { this.setStatus("preparing"); return; }
@@ -734,26 +763,36 @@
       this.ensureAudio();
       const version = ++this.activationVersion;
       this.resumeRequired = false;
-      if (!this.activeUrl) this.audio.src = silence;
+      this.unlocked = false;
       let unlocking;
       // Deliberately synchronous: the UI calls this directly from its click.
       // Unlock an unmuted element for iOS. The WAV contains silence; a retained
       // song source is muted again in this stack until it has been realigned.
-      this.audio.muted = false;
-      try { unlocking = this.audio.play(); } catch (error) { unlocking = Promise.reject(error); }
+      try {
+        if (!this.activeUrl) this.audio.src = this.unlockSource();
+        this.audio.muted = false;
+        unlocking = this.audio.play();
+      } catch (error) { unlocking = Promise.reject(error); }
       finally { if (this.activeUrl) this.audio.muted = true; }
       const operation = Promise.resolve(unlocking).then(async () => {
         if (version !== this.activationVersion || !this.enabled || this.destroyed) return;
         this.unlocked = true;
         this.stopAudio();
+        this.releaseUnlockSource();
         await Promise.all([this.synchronize(), this.refreshTracks()]);
         this.reconcile();
       }).catch(() => {
         if (version !== this.activationVersion || !this.enabled || this.destroyed) return;
+        this.stopAudio();
         this.unlocked = false;
         this.resumeRequired = true;
         this.setStatus("resume_required");
-      }).finally(() => { if (this.activating === operation) this.activating = null; });
+      }).finally(() => {
+        if (this.activating === operation) {
+          this.activating = null;
+          this.reconcile();
+        }
+      });
       this.activating = operation;
       this.schedule();
       return operation;
@@ -835,6 +874,7 @@
       this.abortRequests();
       this.clearTrackTimers();
       this.stopAudio(true);
+      this.releaseUnlockSource();
       this.cancelTimer(this.timer);
       this.cancelTimer(this.intentTimer);
       this.unbindStream?.();

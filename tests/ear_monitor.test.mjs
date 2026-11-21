@@ -189,6 +189,7 @@ class SimulatedAudio extends EventTarget {
   constructor(clock, delay) {
     super(); this.clock = clock; this.delay = delay; this.paused = true; this.duration = 180;
     this.readyState = 0; this.seeking = false; this.ended = false; this.plays = []; this.seeks = [];
+    this.unlockEvents = [];
     this._time = 0; this._at = clock.now(); this._rate = 1; this.advancing = false; this.serial = 0;
   }
   set src(value) { this._src = value; this._time = 0; this._at = this.clock.now(); this.readyState = 1; this.error = null; }
@@ -202,7 +203,27 @@ class SimulatedAudio extends EventTarget {
     this.plays.push({ at: this.clock.now(), src: this.src, muted: this.muted });
     if (this.blocked) return Promise.reject(Object.assign(new Error('gesture required'), { name: 'NotAllowedError' }));
     this.paused = false;
-    if (this.src?.startsWith('data:')) return Promise.resolve();
+    if (this.src?.startsWith('data:')) return Promise.reject(Object.assign(new Error("media-src 'self' blob: blocks inline media"), { name: 'NotSupportedError' }));
+    if (this.src?.startsWith('blob:')) {
+      const serial = ++this.serial;
+      this.unlockPending = true; this.unlockEvents.push('play');
+      return new Promise((resolve, reject) => {
+        const complete = () => {
+          if (serial !== this.serial || this.paused) {
+            this.unlockPending = false; this.unlockEvents.push('aborted');
+            reject(Object.assign(new Error('unlock interrupted by pause'), { name: 'AbortError' }));
+          } else {
+            this.unlockPending = false; this.unlockEvents.push('resolved'); resolve();
+          }
+        };
+        queueMicrotask(() => {
+          if (serial !== this.serial || this.paused) { complete(); return; }
+          this.unlockEvents.push('loadedmetadata');
+          this.dispatchEvent(new Event('loadedmetadata'));
+          queueMicrotask(complete);
+        });
+      });
+    }
     const serial = ++this.serial;
     return new Promise((resolve, reject) => this.clock.setTimeout(() => {
       if (serial !== this.serial || this.paused) { reject(Object.assign(new Error('stale play'), { name: 'AbortError' })); return; }
@@ -210,12 +231,13 @@ class SimulatedAudio extends EventTarget {
     }, this.delay));
   }
   pause() {
+    if (this.unlockPending) this.unlockEvents.push('pause');
     const wasPaused = this.paused;
     this._time = this.currentTime; this._at = this.clock.now(); this.advancing = false; this.paused = true; this.serial++;
     if (!wasPaused) this.dispatchEvent(new Event('pause'));
   }
   removeAttribute(name) { if (name === 'src') { this._src = ''; this.readyState = 0; } }
-  load() { if (this.src && !this.src.startsWith('data:')) queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata'))); }
+  load() { if (this.src && !this.src.startsWith('blob:')) queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata'))); }
 }
 
 function fixture({ delay = 200, transportMode = 'local', storage = new Map(), deviceId = 'phone-a', initial = snapshot() } = {}) {
@@ -225,8 +247,16 @@ function fixture({ delay = 200, transportMode = 'local', storage = new Map(), de
   const calls = [], models = [];
   let current = initial, eventSource = new EventTarget(), catalog, mediaStatus = 200, responder;
   const reads = { read: 0, cancel: 0 };
+  const urls = { live: new Map(), created: [], revoked: [] };
+  class MediaURL extends URL {
+    static createObjectURL(blob) {
+      const url = `blob:http://host.test/unlock-${urls.created.length + 1}`;
+      urls.created.push(url); urls.live.set(url, blob); return url;
+    }
+    static revokeObjectURL(url) { urls.revoked.push(url); urls.live.delete(url); }
+  }
   const store = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
-  const context = { URL, URLSearchParams, AbortController };
+  const context = { URL: MediaURL, Blob, URLSearchParams, AbortController };
   vm.runInNewContext(source, context);
   const tracksFor = item => ({ item_id: item.id, artifact_set_id: item.artifact_set_id, role: 'current', host_selected_variant_id: 'p1', tracks: [
     { id: 'p1', label: 'Original', state: 'ready', delivery: 'original', mime: 'audio/mp4', codec: 'mp4a.40.2', url: `/api/ear-monitor/audio/${item.id}/${item.artifact_set_id}/p1` },
@@ -246,7 +276,7 @@ function fixture({ delay = 200, transportMode = 'local', storage = new Map(), de
   const ctx = { clock, audio, fetch, storage: store, getSnapshot: () => current, getEventSource: () => eventSource,
     onChange: model => models.push(model), t: value => value, deviceId, transportMode };
   const controller = context.BilikaraEarMonitor.mount(root, ctx);
-  return { controller, clock, audio, calls, models, storage, root, ctx, reads,
+  return { controller, clock, audio, calls, models, storage, root, ctx, reads, urls,
     mount: () => context.BilikaraEarMonitor.mount(root, ctx),
     setSnapshot(data) { current = data; controller.update(data); }, snapshot: () => current,
     setCatalog(data) { catalog = data; }, tracksFor,
@@ -262,10 +292,12 @@ test('mount is idempotent and activation unlocks synchronously before clock/cata
   assert.equal(f.mount(), f.controller);
   const pending = f.controller.setEnabled(true);
   assert.equal(f.audio.plays.length, 1);
-  assert.ok(f.audio.plays[0].src.startsWith('data:audio/wav;'));
+  assert.ok(f.audio.plays[0].src.startsWith('blob:'));
+  assert.equal(f.urls.created.length, 1, 'the blob is allocated synchronously in the click stack');
   assert.equal(f.audio.plays[0].muted, false, 'gesture unlock uses an unmuted element');
   assert.equal(f.calls.length, 0, 'network is deferred until after gesture unlock');
   assert.equal(f.controller.setEnabled(true), pending, 'pending activation is shared');
+  assert.equal(f.urls.created.length, 1, 'duplicate activation never allocates another blob');
   await flush(); await pending; await f.clock.advance(200);
   assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, 8);
   assert.equal(f.calls.filter(call => call.url.includes('/tracks')).length, 1);
@@ -274,6 +306,8 @@ test('mount is idempotent and activation unlocks synchronously before clock/cata
   assert.ok(f.audio.plays.slice(1).every(play => play.muted), 'song starts remain muted until measured alignment');
   assert.equal(f.controller.getState().status, 'aligned');
   assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-9);
+  assert.deepEqual(f.urls.revoked, [f.audio.plays[0].src], 'switching to the real track releases the unlock blob');
+  assert.equal(f.urls.live.size, 0);
   const seeks = f.audio.seeks.length;
   await f.clock.advance(5000);
   assert.equal(f.audio.seeks.length, seeks, 'matching local projections never periodically seek');
@@ -315,7 +349,7 @@ test('pause/resume, seek, AV delay, output changes and generation changes retain
   assert.equal(f.audio.src, '/api/ear-monitor/audio/next/b/p1');
   assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
   assert.equal(f.controller.getState().status, 'aligned');
-  assert.equal(f.audio.plays.filter(play => play.src.startsWith('data:')).length, 1, 'no new unlock across songs');
+  assert.equal(f.audio.plays.filter(play => play.src.startsWith('blob:')).length, 1, 'no new unlock across songs');
 });
 
 test('interruption requires resume and resume calls play before returning its Promise', async t => {
@@ -338,13 +372,96 @@ test('gesture activation at a paused Host plays only silent PCM and then restore
   const pending = f.controller.setEnabled(true);
   const play = f.audio.plays[0];
   assert.equal(play.muted, false);
-  const wav = Buffer.from(play.src.split(',')[1], 'base64');
+  const blob = f.urls.live.get(play.src);
+  assert.equal(blob.type, 'audio/wav');
+  const wav = Buffer.from(await blob.arrayBuffer());
   assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
   assert.equal(wav.readUInt16LE(34), 8);
   assert.ok(wav.subarray(44).length > 0 && wav.subarray(44).every(sample => sample === 128), 'unsigned PCM samples are silent');
   await pending;
   assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
   assert.equal(f.audio.plays.length, 1, 'the paused song is never audibly started');
+  assert.deepEqual(f.urls.revoked, [play.src], 'successful unlock releases its silent source even while Host is paused');
+});
+
+test('a blocked unlock reuses one blob through resume attempts and destroy releases it once', async () => {
+  const f = fixture(); f.audio.blocked = true;
+  await f.controller.setEnabled(true); await f.controller.resume();
+  assert.equal(f.controller.getState().status, 'resume_required');
+  assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true, 'failed unlock leaves no playing source');
+  assert.equal(f.urls.created.length, 1); assert.equal(f.urls.live.size, 1);
+  assert.equal(f.urls.revoked.length, 0);
+  f.controller.destroy();
+  assert.deepEqual(f.urls.revoked, f.urls.created); assert.equal(f.urls.live.size, 0);
+  f.controller.destroy(); assert.equal(f.urls.revoked.length, 1, 'cleanup is idempotent');
+});
+
+test('initial unlock metadata before play resolves cannot pause the unsynchronized source', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy());
+  const clockCallsAtMetadata = [];
+  f.audio.addEventListener('loadedmetadata', () => {
+    if (f.audio.unlockPending) clockCallsAtMetadata.push(f.calls.filter(call => call.url.includes('/clock')).length);
+  });
+  const pending = f.controller.setEnabled(true);
+  assert.equal(f.audio.plays.length, 1, 'unlock still begins inside the click stack');
+  await pending; await f.clock.advance(200);
+  assert.deepEqual(clockCallsAtMetadata, [0], 'target is not synchronized when unlock metadata arrives');
+  assert.deepEqual(f.audio.unlockEvents, ['play', 'loadedmetadata', 'resolved']);
+  assert.equal(f.controller.getState().status, 'aligned');
+  assert.equal(f.controller.getState().tracks.length, 2);
+  assert.equal(f.urls.live.size, 0);
+});
+
+test('resume metadata before play resolves completes one click after an earlier failed unlock', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy());
+  f.audio.blocked = true; await f.controller.setEnabled(true);
+  assert.equal(f.controller.getState().status, 'resume_required');
+  f.audio.blocked = false;
+  const clockCallsAtMetadata = [];
+  f.audio.addEventListener('loadedmetadata', () => {
+    if (f.audio.unlockPending) clockCallsAtMetadata.push(f.calls.filter(call => call.url.includes('/clock')).length);
+  });
+  const plays = f.audio.plays.length, pending = f.controller.resume();
+  assert.equal(f.audio.plays.length, plays + 1, 'resume also begins synchronously');
+  await pending; await f.clock.advance(200);
+  assert.deepEqual(clockCallsAtMetadata, [0]);
+  assert.deepEqual(f.audio.unlockEvents, ['play', 'loadedmetadata', 'resolved']);
+  assert.equal(f.controller.getState().status, 'aligned');
+  assert.equal(f.controller.getState().tracks.length, 2);
+  assert.equal(f.urls.created.length, 1, 'resume reuses the failed attempt URL');
+  assert.deepEqual(f.urls.revoked, f.urls.created);
+});
+
+test('a missing target after successful activation still immediately stops Remote playback', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  const data = structuredClone(f.snapshot()); data.state_revision++; data.player_status = null;
+  f.setSnapshot(data);
+  assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
+  assert.equal(f.controller.getState().status, 'aligning');
+});
+
+test('destroy during pending gesture unlock releases the blob and cannot restart playback', async () => {
+  const f = fixture(), pending = f.controller.setEnabled(true);
+  f.controller.destroy();
+  assert.equal(f.urls.live.size, 0); assert.deepEqual(f.urls.revoked, f.urls.created);
+  await pending;
+  assert.equal(f.audio.paused, true); assert.equal(f.audio.src, '');
+  assert.equal(f.calls.length, 0); assert.equal(f.clock.timers.size, 0);
+  assert.equal(f.urls.revoked.length, 1);
+});
+
+test('native Host media CSP admits blob unlocks and Remote scripts never use inline audio/video sources', async () => {
+  const host = readFileSync(new URL('../rust-runtime/src/native_host/files.rs', import.meta.url), 'utf8');
+  const directive = host.match(/media-src\s+([^;]+);/)[1].trim();
+  assert.equal(directive, "'self' blob:");
+  const html = readFileSync(new URL('../static/remote.html', import.meta.url), 'utf8');
+  const scripts = new Set([...html.matchAll(/<script\b[^>]*\bsrc="\/([^"/]+\.js)"/g)].map(match => match[1]));
+  assert.ok(scripts.has('remote-ear-monitor.js'));
+  for (const name of scripts) {
+    assert.doesNotMatch(readFileSync(new URL(`../static/${name}`, import.meta.url), 'utf8'), /data:(?:audio|video)\//i, name);
+  }
+  const audio = new SimulatedAudio(new SimulatedTime(), 200); audio.src = 'data:audio/wav;base64,AA==';
+  await assert.rejects(audio.play(), /media-src 'self' blob:/, 'inline media is not a usable unlock source under the Host policy');
 });
 
 test('unsupported and failed audio switches to another track without affecting Host state', async t => {
@@ -442,7 +559,7 @@ test('preparing polls no faster than two seconds then starts transcoded audio on
   item.tracks[0].state = 'ready'; await f.clock.advance(201);
   assert.equal(f.controller.getState().status, 'aligned');
   assert.equal(f.controller.getState().tracks[0].delivery, 'transcoded');
-  assert.equal(f.audio.plays.filter(call => call.src.startsWith('data:')).length, 1);
+  assert.equal(f.audio.plays.filter(call => call.src.startsWith('blob:')).length, 1);
   const requests = f.calls.filter(call => call.url.includes('/tracks'));
   assert.ok(requests.every((call, i) => i === 0 || call.at - requests[i - 1].at >= 2000));
 });
@@ -617,7 +734,7 @@ test('starting and ambiguous U13 observations wait without inventing playback, t
     await f.clock.advance(200);
     assert.equal(f.controller.getState().status, 'aligned');
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
-    assert.equal(f.audio.plays.filter(play => play.src.startsWith('data:')).length, 1);
+    assert.equal(f.audio.plays.filter(play => play.src.startsWith('blob:')).length, 1);
   }
 });
 
