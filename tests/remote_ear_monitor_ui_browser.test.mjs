@@ -1,0 +1,394 @@
+// Remote ear-monitor UI (R2) against a real Rust Host and the shipped Remote page.
+// The R1 engine is replaced by a test-only window.BilikaraEarMonitor stub that records mount/ctx/calls and lets each
+// test drive onChange(model); /remote-ear-monitor.js is served empty so the stub stays authoritative. The Host at this
+// baseline does not yet project capabilities.ear_monitor, so the test injects it into every /api/state response and
+// SSE state frame the Remote receives (window.__earCapability), keeping the real snapshot path and revision guard.
+import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import test, {after, before} from 'node:test';
+import {chromium, webkit} from 'playwright';
+import {root, runNative} from './desktop_construction_support.mjs';
+import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
+import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+
+const linux = process.platform === 'linux';
+let alpha, mediaHome, files = [], devices = 0;
+const hosts = [];
+before(async () => {
+  if (!linux) return;
+  alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  mediaHome = mkdtempSync(path.join(tmpdir(), 'bilikara-ear-ui-media-'));
+  for (const [fixture, name] of [['video-reordered-start.mp4', 'video.mp4'], ['audio.m4a', 'audio.m4a']]) {
+    const file = path.join(mediaHome, name);
+    const result = await runNative('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-stream_loop', '-1', '-i',
+      path.join(root, 'tests/fixtures/bbdown', fixture), '-t', '60', '-c', 'copy', '-movflags', '+faststart', file], process.env, 30000);
+    assert.equal(result.status, 0, result.stderr);
+    files.push(file);
+  }
+}, {timeout: 600000});
+after(async () => {
+  for (const host of hosts) await host.close();
+  if (mediaHome) rmSync(mediaHome, {recursive: true, force: true});
+});
+
+async function host() {
+  if (hosts.length) return hosts[0];
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-ear-ui-'));
+  const running = await RunningHost.start(alpha, home, [home, path.join(root, 'static'), ...files, '3'], isolatedEnvironment(home), true);
+  const close = running.close.bind(running);
+  running.close = async () => { await close(); rmSync(home, {recursive: true, force: true}); };
+  await running.api('/api/session-users/add', {name: 'Ear singer'});
+  hosts.push(running);
+  return running;
+}
+
+// Test-only engine stub and capability injection, installed before any page script.
+function installStub() {
+  window.__earCapability = true;
+  const ear = window.__ear = {mounts: [], calls: [], ctx: null, mode: 'ok', pending: null, model: null};
+  const record = (name, ...args) => ear.calls.push({name, args: args.map(arg => name === 'update'
+    ? {revision: arg?.state_revision, ear_monitor: arg?.capabilities?.ear_monitor === true} : arg)});
+  const settle = (name, apply) => {
+    if (ear.mode === 'fail') return Promise.reject(Object.assign(new Error('stub failure'), {stub: name}));
+    const done = () => { apply(); ear.ctx.onChange({...ear.model}); };
+    if (ear.mode === 'hold') return new Promise(resolve => { ear.pending = () => { done(); resolve(); }; });
+    done();
+    return Promise.resolve();
+  };
+  window.BilikaraEarMonitor = {
+    mount(rootNode, ctx) {
+      ear.mounts.push({root: rootNode.id, keys: Object.keys(ctx).sort(), deviceId: ctx.deviceId, transportMode: ctx.transportMode});
+      ear.ctx = ctx;
+      ear.model = {enabled: false, leadMs: 200, selectedTrackId: '', tracks: [], status: 'off', keyShift: 0};
+      return {
+        update: snapshot => record('update', snapshot),
+        setConnected: connected => record('setConnected', connected),
+        setEnabled: enabled => { record('setEnabled', enabled); return settle('setEnabled', () => { ear.model.enabled = enabled; ear.model.status = enabled ? 'aligning' : 'off'; }); },
+        setLeadMs: ms => { record('setLeadMs', ms); return settle('setLeadMs', () => { ear.model.leadMs = ms; }); },
+        selectTrack: id => { record('selectTrack', id); return settle('selectTrack', () => { ear.model.selectedTrackId = id; }); },
+        resume: () => { record('resume'); return settle('resume', () => { ear.model.status = 'aligned'; }); },
+        heartbeat: () => record('heartbeat'), destroy: () => record('destroy'), getState: () => ({...ear.model}),
+      };
+    },
+  };
+  // Inject the capability into the real snapshots (fetch /api/state and SSE "state" frames).
+  const inject = text => {
+    try { const value = JSON.parse(text), data = value?.data && value.ok !== undefined ? value.data : value;
+      if (data && typeof data === 'object' && 'state_revision' in data) data.capabilities = {...(data.capabilities || {}), ear_monitor: window.__earCapability === true};
+      return JSON.stringify(value); } catch { return text; }
+  };
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const response = await nativeFetch(input, init), url = typeof input === 'string' ? input : input?.url || '';
+    if (!/\/api\/state(?:\?|$)/.test(new URL(url, location.href).pathname + new URL(url, location.href).search)) return response;
+    return new Response(inject(await response.text()), {status: response.status, statusText: response.statusText, headers: response.headers});
+  };
+  const add = EventSource.prototype.addEventListener;
+  EventSource.prototype.addEventListener = function (type, listener, options) {
+    if (type !== 'state' || typeof listener !== 'function') return add.call(this, type, listener, options);
+    return add.call(this, type, function (event) { listener.call(this, new MessageEvent('state', {data: inject(event.data), lastEventId: event.lastEventId})); }, options);
+  };
+}
+
+async function openRemote(t, browser, {viewport = [393, 844], hash = '', language = 'zh', capability = true} = {}) {
+  const running = await host();
+  const context = await browser.newContext({viewport: {width: viewport[0], height: viewport[1]}, hasTouch: true, isMobile: true, locale: 'zh-CN'});
+  t.after(() => context.close());
+  await context.addCookies([...running.cookies].map(([name, value]) => ({name, value, url: running.base})));
+  await context.addInitScript(language => { localStorage.setItem('bilikara.ui.language', language); }, language);
+  await context.addInitScript(installStub);
+  await context.addInitScript(capability => { window.__earCapability = capability; }, capability);
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== running.base) return route.abort();
+    if (url.pathname === '/remote-ear-monitor.js') return route.fulfill({body: '/* R1 engine replaced by the test stub */', contentType: 'text/javascript'});
+    return route.continue();
+  });
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(running.base + '/remote' + hash);
+  await page.waitForFunction(() => typeof state !== 'undefined');
+  if (!hash) {
+    await page.waitForFunction(() => state.data?.current_item);
+    if (!await page.evaluate(async () => { await fetchRemoteIdentity(); return Boolean(state.remoteIdentity?.registered); })) {
+      await page.locator('#remote-identity-input').fill(`Ear ${++devices}`);
+      await page.locator('#remote-identity-submit').click();
+      await page.waitForFunction(() => state.remoteIdentity?.registered);
+    }
+    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+    await page.waitForFunction(() => state.remoteConnectionPhase === 'connected');
+  }
+  return {page, errors, running};
+}
+
+const panel = '#remote-ear-monitor';
+async function openSheet(page) {
+  await page.evaluate(() => { if (!openPlaybackSheet({animate: false})) throw Error('playback sheet unavailable'); });
+  await page.locator('.playback-sheet-body:not([inert])').waitFor({state: 'visible'});
+  await page.locator(panel).scrollIntoViewIfNeeded();
+}
+const drive = (page, patch) => page.evaluate(patch => { Object.assign(__ear.model, patch); __ear.ctx.onChange({...__ear.model}); }, patch);
+const calls = (page, name) => page.evaluate(name => __ear.calls.filter(call => call.name === name).map(call => call.args), name);
+const text = (page, selector) => page.locator(selector).evaluate(node => node.textContent);
+const tr = (page, key, values) => page.evaluate(([key, values]) => t(key, values), [key, values]);
+const engines = [chromium, webkit];
+
+// ---------- entry gating ----------
+for (const engine of engines) {
+  test(`${engine.name()} ear monitor mounts only for a LAN Remote with capabilities.ear_monitor [R2]`, {skip: !linux, timeout: 180000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    // LAN Remote with the capability: one mount with the R1 contract, visible panel, connection and snapshots forwarded.
+    const {page, errors} = await openRemote(t, browser);
+    await page.waitForFunction(() => __ear.mounts.length === 1);
+    const mount = (await page.evaluate(() => __ear.mounts))[0];
+    assert.deepEqual(mount.keys, ['deviceId', 'getEventSource', 'getSnapshot', 't', 'transportMode', 'onChange'].sort());
+    assert.equal(mount.root, 'remote-ear-monitor'); assert.equal(mount.transportMode, 'local');
+    assert.equal(mount.deviceId, await page.evaluate(() => state.clientId));
+    assert.equal(await page.evaluate(() => __ear.ctx.getEventSource() === state.eventSource && __ear.ctx.getSnapshot() === state.data), true);
+    assert.deepEqual((await calls(page, 'setConnected')).at(-1), [true], 'the current connection phase reaches the engine');
+    assert.ok((await calls(page, 'update')).some(([snapshot]) => snapshot.ear_monitor), 'snapshots reach the engine');
+    await openSheet(page);
+    assert.equal(await page.locator(panel).isVisible(), true);
+    // Capability removed: the panel hides and the mounted engine still receives the snapshot so it can stop audio.
+    await page.evaluate(async () => { window.__earCapability = false; await fetchState({force: true}); });
+    await page.waitForFunction(() => document.getElementById('remote-ear-monitor').hidden);
+    assert.equal((await calls(page, 'update')).at(-1)[0].ear_monitor, false);
+    assert.equal(await page.evaluate(() => __ear.mounts.length), 1, 'no remount');
+    assert.deepEqual(errors, []);
+    // No capability from the start: nothing mounts and nothing shows.
+    const none = await openRemote(t, browser, {capability: false});
+    await none.page.waitForTimeout(500);
+    assert.equal(await none.page.evaluate(() => __ear.mounts.length), 0, 'no capability: no mount');
+    assert.equal(await none.page.evaluate(() => document.getElementById('remote-ear-monitor').hidden), true, 'no capability: hidden');
+    // Public Remote (remote-transport-client internet mode): a snapshot claiming the capability still neither mounts nor shows.
+    const pub = await openRemote(t, browser, {hash: '#room=fixture-room&join=fixture-join'});
+    assert.equal(await pub.page.evaluate(() => window.BilikaraRemoteTransport?.mode), 'internet');
+    const local = await page.evaluate(() => structuredClone(state.data));
+    await pub.page.evaluate(snapshot => {
+      snapshot.capabilities = {...(snapshot.capabilities || {}), ear_monitor: true};
+      applyStateSnapshot(snapshot); render();
+    }, local);
+    assert.equal(await pub.page.evaluate(() => __ear.mounts.length), 0, 'public Remote: no mount');
+    assert.equal(await pub.page.evaluate(() => document.getElementById('remote-ear-monitor').hidden), true, 'public Remote: hidden');
+  });
+}
+
+// ---------- geometry, languages and hover ----------
+for (const engine of engines) {
+  test(`${engine.name()} ear monitor controls keep 44px targets, fit 360px in three languages and have no hover styling [R2]`, {skip: !linux, timeout: 180000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    for (const language of ['zh', 'en', 'ja']) {
+      const {page, errors} = await openRemote(t, browser, {viewport: [360, 740], language});
+      await page.waitForFunction(() => __ear.mounts.length === 1);
+      await openSheet(page);
+      await drive(page, {enabled: true, status: 'resume_required', keyShift: 3,
+        tracks: [{id: 'a', label: 'Original vocal track with a long translated label', delivery: 'original_fallback'}, {id: 'b', label: 'Instrumental'}], selectedTrackId: 'a'});
+      const g = await page.locator(panel).evaluate(root => {
+        const box = root.getBoundingClientRect();
+        const controls = [...root.querySelectorAll('#ear-monitor-toggle,#ear-monitor-resume,[data-ear-lead-step],#ear-monitor-track,.ear-monitor-lead-wrap')]
+          .filter(n => n.getClientRects().length).map(n => { const r = n.getBoundingClientRect(); return {id: n.id || n.className || n.dataset.earLeadStep, h: r.height, l: r.left, r: r.right}; });
+        // A native <select> clips its own option text; WebKit still counts that text in its parent's scroll width,
+        // so wrappers of a select are judged by their visible box below, not by scrollWidth.
+        const texts = [...root.querySelectorAll('p,label,button')].filter(n => n.getClientRects().length && !n.querySelector('select'))
+          .map(n => ({id: n.id, over: n.scrollWidth - n.clientWidth}));
+        const beyond = [...root.querySelectorAll('*')].filter(n => n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden')
+          .map(n => { const r = n.getBoundingClientRect(); return {tag: n.tagName, id: n.id, left: r.left - box.left, right: r.right - box.right}; })
+          .filter(o => o.left < -0.5 || o.right > 0.5);
+        return {beyond, overflow: root.scrollWidth - root.clientWidth, docOverflow: document.documentElement.scrollWidth - innerWidth, controls, texts, box: [box.left, box.right]};
+      });
+      const label = `${engine.name()} ${language}: ` + JSON.stringify(g);
+      assert.ok(g.controls.length >= 7, label);
+      for (const c of g.controls) {
+        assert.ok(c.h >= 44 - 0.5, `44px control: ${label}`);
+        assert.ok(c.l >= g.box[0] - 0.5 && c.r <= g.box[1] + 0.5, `control inside the panel: ${label}`);
+      }
+      assert.deepEqual(g.beyond, [], `no visible box extends outside the panel at 360px: ${label}`);
+      assert.ok(g.docOverflow <= 1, `no horizontal page overflow at 360px: ${label}`);
+      assert.ok(g.texts.every(n => n.over <= 1), `no clipped text: ${label}`);
+      assert.equal(await text(page, '#ear-monitor-key-shift'), await tr(page, 'earMonitor.keyShift', {key: '+3'}));
+      // No hover-only styling on Remote: moving a mouse over each control changes no visual property.
+      const look = selector => page.locator(selector).evaluate(n => { const s = getComputedStyle(n); return [s.backgroundColor, s.color, s.borderColor, s.boxShadow, s.transform, s.outlineStyle, s.opacity].join('|'); });
+      for (const selector of ['#ear-monitor-toggle', '#ear-monitor-resume', '[data-ear-lead-step="10"]', '#ear-monitor-track']) {
+        await page.mouse.move(0, 0);
+        const plain = await look(selector);
+        const b = await page.locator(selector).boundingBox();
+        await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+        await page.waitForTimeout(250);
+        assert.equal(await look(selector), plain, `${selector} has no hover styling (${language})`);
+      }
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  });
+}
+
+// ---------- busy guard and failure recovery ----------
+for (const engine of engines) {
+  test(`${engine.name()} ear monitor actions are busy-guarded and recover after a failure [R2]`, {skip: !linux, timeout: 120000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    const {page, errors} = await openRemote(t, browser);
+    await page.waitForFunction(() => __ear.mounts.length === 1);
+    await openSheet(page);
+    await drive(page, {tracks: [{id: 'a', label: 'Original'}], selectedTrackId: 'a'});
+    const toggle = page.locator('#ear-monitor-toggle');
+    assert.equal(await toggle.innerText(), await tr(page, 'earMonitor.enable'));
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+    // Pending enable: busy label, aria-busy, every control disabled, duplicate activation rejected.
+    await page.evaluate(() => { __ear.mode = 'hold'; });
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-busy'), 'true');
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal(await toggle.innerText(), await tr(page, 'earMonitor.enabling'));
+    for (const selector of ['[data-ear-lead-step="10"]', '#ear-monitor-lead', '#ear-monitor-track']) assert.equal(await page.locator(selector).isDisabled(), true, `${selector} disabled while busy`);
+    await toggle.dispatchEvent('click'); await toggle.dispatchEvent('click');
+    assert.deepEqual(await calls(page, 'setEnabled'), [[true]], 'one setEnabled while pending');
+    await page.evaluate(() => __ear.pending());
+    await page.waitForFunction(() => !document.getElementById('ear-monitor-toggle').hasAttribute('aria-busy'));
+    assert.equal(await toggle.isEnabled(), true);
+    assert.equal(await toggle.innerText(), await tr(page, 'earMonitor.disable'));
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    // Failure: visible error, controls restored; the next successful action clears the error.
+    await page.evaluate(() => { __ear.mode = 'fail'; });
+    await page.locator('[data-ear-lead-step="10"]').click();
+    await page.locator('#ear-monitor-error').waitFor({state: 'visible'});
+    assert.equal(await text(page, '#ear-monitor-error'), await tr(page, 'earMonitor.actionFailed'));
+    assert.equal(await page.locator('[data-ear-lead-step="10"]').isEnabled(), true);
+    assert.equal(await page.locator('[data-ear-lead-step="10"]').getAttribute('aria-busy'), null);
+    assert.equal(await toggle.isEnabled(), true);
+    await page.evaluate(() => { __ear.mode = 'ok'; });
+    await page.locator('[data-ear-lead-step="10"]').click();
+    await page.locator('#ear-monitor-error').waitFor({state: 'hidden'});
+    assert.equal(await page.locator('#ear-monitor-lead').inputValue(), '210');
+    assert.deepEqual(errors, []);
+  });
+}
+
+// ---------- status line, fallback and key-shift notices ----------
+const statuses = {off: 'earMonitor.off', aligned: 'earMonitor.aligned', aligning: 'earMonitor.aligning', resume_required: 'earMonitor.resumeRequired',
+  preparing: 'earMonitor.preparing', no_tracks: 'earMonitor.noTracks', output_unavailable: 'earMonitor.outputUnavailable',
+  disconnected: 'earMonitor.disconnected', unavailable: 'earMonitor.unavailable'};
+for (const engine of engines) {
+  test(`${engine.name()} ear monitor status line, resume, fallback and key-shift notices follow the engine model [R2]`, {skip: !linux, timeout: 120000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    const {page, errors} = await openRemote(t, browser);
+    await page.waitForFunction(() => __ear.mounts.length === 1);
+    await openSheet(page);
+    for (const language of ['zh', 'en', 'ja']) {
+      await page.evaluate(language => setLanguage(language), language);
+      for (const [status, key] of Object.entries(statuses)) {
+        await drive(page, {status});
+        assert.equal(await text(page, '#ear-monitor-status'), await tr(page, key), `${language} ${status}`);
+        assert.equal(await page.locator('#ear-monitor-resume').isVisible(), status === 'resume_required', `resume action only for resume_required (${status})`);
+      }
+    }
+    await drive(page, {status: 'mystery'});
+    assert.equal(await text(page, '#ear-monitor-status'), await tr(page, 'earMonitor.unavailable'), 'unknown status falls back to unavailable');
+    // Resume is an explicit action in the click stack.
+    await drive(page, {status: 'resume_required'});
+    await page.locator('#ear-monitor-resume').click();
+    await page.waitForFunction(() => document.getElementById('ear-monitor-resume').hidden);
+    assert.equal((await calls(page, 'resume')).length, 1);
+    assert.equal(await text(page, '#ear-monitor-status'), await tr(page, 'earMonitor.aligned'));
+    // Fallback notice only for an enabled monitor whose selected track is original_fallback.
+    const tracks = [{id: 'a', label: 'Original', delivery: 'original_fallback'}, {id: 'b', label: 'Instrumental', delivery: 'transcoded'}];
+    for (const [patch, shown] of [[{enabled: true, tracks, selectedTrackId: 'a'}, true], [{enabled: false, tracks, selectedTrackId: 'a'}, false], [{enabled: true, tracks, selectedTrackId: 'b'}, false]]) {
+      await drive(page, patch);
+      assert.equal(await page.locator('#ear-monitor-fallback').isVisible(), shown, JSON.stringify(patch));
+      if (shown) assert.equal(await text(page, '#ear-monitor-fallback'), await tr(page, 'earMonitor.fallback'));
+    }
+    // Key-shift notice only while enabled and shifted.
+    for (const [patch, shown, key] of [[{enabled: true, keyShift: 2}, true, '+2'], [{enabled: true, keyShift: -3}, true, '-3'], [{enabled: true, keyShift: 0}, false], [{enabled: false, keyShift: 2}, false]]) {
+      await drive(page, patch);
+      assert.equal(await page.locator('#ear-monitor-key-shift').isVisible(), shown, JSON.stringify(patch));
+      if (shown) assert.equal(await text(page, '#ear-monitor-key-shift'), await tr(page, 'earMonitor.keyShift', {key}));
+    }
+    assert.deepEqual(errors, []);
+  });
+}
+
+// ---------- delay steps, value and range ----------
+for (const engine of engines) {
+  test(`${engine.name()} ear monitor delay steps by 10/50 ms, accepts typed values and stays within -5000..5000 [R2]`, {skip: !linux, timeout: 120000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    const {page, errors} = await openRemote(t, browser);
+    await page.waitForFunction(() => __ear.mounts.length === 1);
+    await openSheet(page);
+    const lead = page.locator('#ear-monitor-lead');
+    assert.equal(await lead.inputValue(), '200');
+    for (const [step, expected] of [['10', 210], ['50', 260], ['-10', 250], ['-50', 200]]) {
+      await page.locator(`[data-ear-lead-step="${step}"]`).click();
+      assert.deepEqual((await calls(page, 'setLeadMs')).at(-1), [expected], `step ${step}`);
+      assert.equal(await lead.inputValue(), String(expected));
+    }
+    for (const [delta, key] of [['10', 'earMonitor.earlier'], ['50', 'earMonitor.earlier'], ['-10', 'earMonitor.later'], ['-50', 'earMonitor.later']]) {
+      assert.equal(await page.locator(`[data-ear-lead-step="${delta}"]`).getAttribute('aria-label'), await tr(page, key, {ms: Math.abs(Number(delta))}));
+    }
+    // Typed values are rounded and clamped; an empty value restores the current lead without a call.
+    for (const [typed, expected] of [['1234', 1234], ['99999', 5000], ['-99999', -5000], ['33.4', 33]]) {
+      await lead.fill(typed); await lead.dispatchEvent('change');
+      assert.deepEqual((await calls(page, 'setLeadMs')).at(-1), [expected], `typed ${typed}`);
+    }
+    const count = (await calls(page, 'setLeadMs')).length;
+    await lead.fill(''); await lead.dispatchEvent('change');
+    assert.equal((await calls(page, 'setLeadMs')).length, count, 'empty input sends nothing');
+    assert.equal(await lead.inputValue(), '33');
+    assert.deepEqual([await lead.getAttribute('min'), await lead.getAttribute('max'), await lead.getAttribute('step')], ['-5000', '5000', '10']);
+    // Steps that would leave the range are disabled.
+    const enabled = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-ear-lead-step]')].map(b => [b.dataset.earLeadStep, !b.disabled])));
+    await drive(page, {leadMs: 4990});
+    assert.deepEqual(await enabled(), {'-50': true, '-10': true, '10': true, '50': false});
+    await drive(page, {leadMs: 5000});
+    assert.deepEqual(await enabled(), {'-50': true, '-10': true, '10': false, '50': false});
+    await drive(page, {leadMs: -5000});
+    assert.deepEqual(await enabled(), {'-50': false, '-10': false, '10': true, '50': true});
+    assert.deepEqual(errors, []);
+  });
+}
+
+// ---------- track selection ----------
+for (const engine of engines) {
+  test(`${engine.name()} ear monitor track selection lists engine tracks and reports the choice [R2]`, {skip: !linux, timeout: 120000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    const {page, errors} = await openRemote(t, browser);
+    await page.waitForFunction(() => __ear.mounts.length === 1);
+    await openSheet(page);
+    const select = page.locator('#ear-monitor-track');
+    assert.equal(await select.isDisabled(), true, 'no tracks: disabled');
+    assert.deepEqual(await select.evaluate(n => [...n.options].map(o => [o.value, o.textContent])), [['', await tr(page, 'earMonitor.noTracks')]]);
+    await drive(page, {tracks: [{id: 'orig', label: '原唱'}, {id: 'inst', label: '伴奏'}], selectedTrackId: 'orig'});
+    assert.deepEqual(await select.evaluate(n => [...n.options].map(o => [o.value, o.textContent])), [['orig', '原唱'], ['inst', '伴奏']]);
+    assert.equal(await select.inputValue(), 'orig');
+    await select.selectOption('inst');
+    assert.deepEqual((await calls(page, 'selectTrack')).at(-1), ['inst']);
+    assert.equal(await select.inputValue(), 'inst');
+    const node = await select.evaluate(n => { window.__trackNode = n.options[0]; return true; });
+    await drive(page, {status: 'aligned'});
+    assert.equal(await select.evaluate(n => n.options[0] === window.__trackNode), true, 'unchanged tracks keep their option nodes');
+    assert.ok(node);
+    await drive(page, {tracks: [], selectedTrackId: ''});
+    assert.equal(await select.isDisabled(), true);
+    assert.deepEqual(errors, []);
+  });
+}
+
+// ---------- connection forwarding ----------
+for (const engine of engines) {
+  test(`${engine.name()} ear monitor follows the connection phase and gets a fresh update after reconnecting [R2]`, {skip: !linux, timeout: 120000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    const {page, errors} = await openRemote(t, browser);
+    await page.waitForFunction(() => __ear.mounts.length === 1);
+    await page.evaluate(() => { __ear.calls.length = 0; });
+    await page.evaluate(() => setRemoteConnectionPhase('reconnecting'));
+    assert.deepEqual((await page.evaluate(() => __ear.calls.filter(c => c.name === 'setConnected').map(c => c.args[0]))), [false]);
+    await page.evaluate(() => setRemoteConnectionPhase('offline'));
+    await page.evaluate(() => setRemoteConnectionPhase('connected'));
+    // Real SSE snapshots may interleave update() calls; check the connection sequence and the update right after reconnecting.
+    const sequence = await page.evaluate(() => __ear.calls.map(c => c.name === 'setConnected' ? `setConnected:${c.args[0]}` : c.name));
+    assert.deepEqual(sequence.filter(name => name.startsWith('setConnected')), ['setConnected:false', 'setConnected:false', 'setConnected:true'], JSON.stringify(sequence));
+    assert.equal(sequence[sequence.indexOf('setConnected:true') + 1], 'update', 'reconnecting hands the engine the current snapshot again: ' + JSON.stringify(sequence));
+    assert.equal(await page.evaluate(() => __ear.ctx.getEventSource() === state.eventSource), true);
+    assert.deepEqual(errors, []);
+  });
+}
