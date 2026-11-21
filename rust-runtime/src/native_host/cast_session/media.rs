@@ -76,9 +76,9 @@ pub(super) fn l1_track_ids(
         .map(str::to_owned)
         .collect()
 }
-/// Why live delivery cannot run L1 for this source. `live_ts.c` refuses any
-/// video packet more than 4 s after its keyframe; T3 has no such limit, so
-/// those sources keep the raw T3 stream and report the reason.
+/// L1 uses the live DSP muxer for both streamed and growing-file delivery.
+/// Keep its four-second DTS bound. File-mode T3 and raw live T3 do not use
+/// the DSP scheduler; raw live storage still retains whole GOPs under its byte cap.
 pub(super) fn l1_refusal(available: bool, facts: &CastSummary) -> Option<&'static str> {
     if !available {
         return Some("l1_unavailable");
