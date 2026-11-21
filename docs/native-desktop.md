@@ -1609,7 +1609,8 @@ The gesture is vanilla JavaScript and adds no third-party dependency.
 
 ## LAN ear-monitor playback anchors
 
-Native Host and LAN Remote snapshots advertise `capabilities.ear_monitor: true`.
+Native Host and LAN Remote snapshots advertise `capabilities.ear_monitor` according
+to the persisted `player_settings.ear_monitor_enabled` permission (default true).
 For an accepted playback observation, `player_status.anchor` contains the current
 `item_id`, `playback_generation`, `status_sequence`, `host_mono_ms`, `media_time`,
 `audio_time`, `av_delay_ms`, `paused`, nullable `play_intent`, `rate` (currently 1),
@@ -1619,6 +1620,9 @@ must resample it after Host restart. Audio position is
 `max(0, media_time - av_delay_ms / 1000)`, matching the Host split player.
 
 The receipt is stored separately from the status used for duplicate detection.
+Web/cast receipts are sampled on entry to the locked observation adapter, before
+validation and durable commit I/O. They still include the small Host loopback
+transport bias; they are not timestamps measured inside the browser player.
 Replaying an accepted sequence does not refresh its anchor or produce a conflict.
 Snapshots never create timestamps. A changed item or playback generation hides
 the old status and anchor; a change of output owner hides a mismatched anchor
@@ -1633,7 +1637,9 @@ is available only for `source: "web"`; TV/native output positions are diagnostic
 `GET /api/ear-monitor/clock` returns
 `{"ok":true,"data":{"host_mono_ms":123456.7}}`. It accepts an authenticated Host
 or LAN Remote cookie from a loopback, private or link-local peer, including IPv6
-ULA/link-local and IPv4-mapped LAN addresses. Invalid credentials return 403;
+ULA/link-local, RFC 6598 CGNAT (100.64/10), and IPv4-mapped LAN addresses. Global
+IPv6 peers remain unavailable because their address alone cannot establish a LAN
+connection. Invalid credentials return 403;
 a public peer returns 403 `ear_monitor_unavailable`. Each device cookie has a
 rolling limit of ten accepted requests per second, shared across tabs; exceeding
 it returns 429 `ear_monitor_busy`. Sampling bypasses ordinary API slots, performs
@@ -1646,5 +1652,17 @@ Clients can take 6–8 round trips and choose the smallest RTT, estimating
 for drift detection. Cached full `state` frames gain no per-frame timestamp and
 no additional periodic message is sent. Internet Remote's explicit public
 projection excludes anchors and the ear-monitor capability. The Python source
-Host does not implement these Rust-only interfaces. Track delivery and the
-Host permission setting are separate implementation steps.
+Host does not implement these Rust-only interfaces.
+
+### Host permission
+
+Host's output settings include **Allow LAN ear monitoring**. The native Host-only
+`POST /api/ear-monitor/settings` accepts JSON `{enabled:true|false}`, commits
+`SetEarMonitorEnabled` through AppState and returns the normal native snapshot.
+The setting survives restart and defaults to enabled for older records without
+the field. It does not change the playback generation or current media identity.
+Turning it off makes `capabilities.ear_monitor` false and rejects subsequent
+clock, tracks, audio and original requests with 403 `ear_monitor_disabled`.
+Existing responses finish under their reader leases. The settings endpoint stays
+available to Host while disabled so the permission can be restored. It uses
+ordinary API admission; the UI remains busy until its request settles.

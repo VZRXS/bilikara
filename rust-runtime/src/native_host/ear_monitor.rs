@@ -1,6 +1,6 @@
 //! LAN ear-monitor transport. Clock samples share the playback-anchor origin.
 //! GET /api/ear-monitor/clock is authenticated before sampling and bypasses
-//! ordinary API slots. No wall clock or persistent ear-monitor state is used.
+//! ordinary API slots. Listener leases are transient; only Q5 is persisted.
 use super::*;
 use crate::app_state::AppState;
 use sha2::{Digest, Sha256};
@@ -38,12 +38,19 @@ impl ClockRequests {
 }
 
 fn busy() -> ApiError {
-    ApiError::new(429, "ear_monitor_busy", "对时请求较多，请稍后重试")
+    ApiError::new(429, "ear_monitor_busy", "耳返请求较多，请稍后重试")
 }
 
 fn lan_address(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            // S2: match the existing private cast transport's RFC 6598 rule.
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || (octets[0] == 100 && octets[1] & 0xc0 == 0x40)
+        }
         IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
             || ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
             |ip| lan_address(IpAddr::V4(ip)),
@@ -58,6 +65,13 @@ fn authorize_clock(
     instant: Instant,
 ) -> Result<(), ApiError> {
     app.native_authorize(identity, false)?;
+    if !app.native_ear_enabled()? {
+        return Err(ApiError::new(
+            403,
+            "ear_monitor_disabled",
+            "Host 已关闭局域网耳返",
+        ));
+    }
     if !lan_address(address) {
         return Err(ApiError::new(
             403,
@@ -85,6 +99,54 @@ pub(super) fn heartbeat(revision: u64) -> String {
         "event: heartbeat\ndata: {{\"state_revision\":{revision},\"host_mono_ms\":{}}}\n\n",
         host_mono_ms()
     )
+}
+
+pub(super) async fn route(
+    context: Arc<HostContext>,
+    identity: Identity,
+    address: IpAddr,
+    request: Request<Body>,
+) -> Result<Response, ApiError> {
+    let path = request.uri().path().to_owned();
+    if path == "/api/ear-monitor/settings" && request.method() == Method::POST {
+        let auth = identity.clone();
+        state_task(move |app| app.native_authorize(&auth, true)).await?;
+        let _permit = context
+            .api_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        if !request
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/json"))
+        {
+            return Err(ApiError::new(415, "content_type", "仅支持 JSON 请求"));
+        }
+        let bytes =
+            tokio::time::timeout(Duration::from_secs(5), to_bytes(request.into_body(), 1024))
+                .await
+                .map_err(|_| ApiError::new(408, "timeout", "请求接收超时"))?
+                .map_err(|_| ApiError::invalid("设置请求过大"))?;
+        let body: Value =
+            serde_json::from_slice(&bytes).map_err(|_| ApiError::invalid("无效的耳返设置"))?;
+        let enabled = body["enabled"]
+            .as_bool()
+            .ok_or_else(|| ApiError::invalid("缺少耳返开关状态"))?;
+        let snapshot = state_task(move |app| {
+            app.native_authorize(&identity, true)?;
+            app.native_execute(crate::app_state::AppStateRequest::SetEarMonitorEnabled {
+                schema_version: 1,
+                enabled,
+                now: now(),
+            })?;
+            app.native_snapshot(true)
+        })
+        .await?;
+        return Ok(json_response(200, json!({"ok":true,"data":snapshot})));
+    }
+    Err(ApiError::new(404, "not_found", "耳返接口不存在"))
 }
 
 #[cfg(test)]
@@ -165,6 +227,8 @@ mod tests {
             "10.1.2.3",
             "172.16.1.2",
             "192.168.1.1",
+            "100.64.0.1",
+            "100.127.255.254",
             "169.254.1.2",
             "::1",
             "fd12::1",
@@ -176,6 +240,8 @@ mod tests {
         for ip in [
             "8.8.8.8",
             "172.32.1.1",
+            "100.63.255.255",
+            "100.128.0.1",
             "0.0.0.0",
             "::",
             "2001:4860:4860::8888",

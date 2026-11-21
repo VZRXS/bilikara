@@ -10642,6 +10642,7 @@ function render() {
   window.BilikaraPureK?.sync(data.purek);
   syncMediaOutputComponents();
   renderCacheSettings(data.bbdown, data.ffmpeg, data.cache_policy);
+  renderEarMonitorHostSetting();
   renderRemoteAccess(data.remote_access);
   if (sessionChoicePending) return;
   if (window.BilikaraPresentationFeedback) renderPresentationFeedback();
@@ -21420,6 +21421,44 @@ async function setCacheLimit(maxCacheItems) {
       renderCacheSlider(state.data.cache_policy);
     }
   }
+}
+
+let earMonitorHostSaving = false;
+const earMonitorHostBoundControls = new WeakSet();
+async function setEarMonitorHostEnabled(event) {
+  const toggle = event.currentTarget;
+  if (earMonitorHostSaving || toggle.disabled) return;
+  const originalDisabled = toggle.disabled;
+  const enabled = state.data?.player_settings?.ear_monitor_enabled === false;
+  earMonitorHostSaving = true;
+  toggle.disabled = true;
+  toggle.setAttribute("aria-busy", "true");
+  renderEarMonitorHostSetting();
+  try {
+    await apiPostStateSnapshot("/api/ear-monitor/settings", { enabled });
+  } catch (error) {
+    setAppMessage(error.message, true);
+  } finally {
+    earMonitorHostSaving = false;
+    toggle.disabled = originalDisabled;
+    toggle.removeAttribute("aria-busy");
+    renderEarMonitorHostSetting();
+  }
+}
+
+function renderEarMonitorHostSetting() {
+  const group = document.getElementById("ear-monitor-host-settings");
+  const toggle = document.getElementById("ear-monitor-host-toggle");
+  if (!group || !toggle) return;
+  group.hidden = state.data?.capabilities?.native_host !== true;
+  if (!group.hidden && !earMonitorHostBoundControls.has(toggle)) {
+    toggle.addEventListener("click", setEarMonitorHostEnabled);
+    earMonitorHostBoundControls.add(toggle);
+  }
+  const enabled = state.data?.player_settings?.ear_monitor_enabled !== false;
+  toggle.setAttribute("aria-checked", String(enabled));
+  setTextContent(document.getElementById("ear-monitor-host-state"),
+    t(earMonitorHostSaving ? "earMonitor.hostSaving" : enabled ? "earMonitor.hostOn" : "earMonitor.hostOff"));
 }
 
 async function setAdvanceDelay(delaySeconds) {

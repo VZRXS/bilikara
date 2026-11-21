@@ -869,6 +869,9 @@ async fn handle_inner(
     if path == "/api/ear-monitor/clock" && method == Method::GET {
         return ear_monitor::clock(identity, address.ip()).await;
     }
+    if path.starts_with("/api/ear-monitor/") {
+        return ear_monitor::route(context, identity, address.ip(), request).await;
+    }
     if matches!(
         path.as_str(),
         "/api/app/shutdown"

@@ -274,9 +274,15 @@ pub struct BackupSeed {
     pub updated_at: f64,
 }
 
+fn ear_monitor_default_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerSettingsSeed {
+    #[serde(default = "ear_monitor_default_enabled")]
+    pub ear_monitor_enabled: bool,
     #[serde(default)]
     pub global_av_delay_ms: i32,
     #[serde(default)]
@@ -296,6 +302,7 @@ pub struct PlayerSettingsSeed {
 impl Default for PlayerSettingsSeed {
     fn default() -> Self {
         Self {
+            ear_monitor_enabled: true,
             global_av_delay_ms: 0,
             local_av_delay_ms: 0,
             av_delay_locked: false,
@@ -608,6 +615,11 @@ pub enum AppStateRequest {
         key_shift: i32,
         now: f64,
     },
+    SetEarMonitorEnabled {
+        schema_version: u32,
+        enabled: bool,
+        now: f64,
+    },
     SetAudioVariant {
         schema_version: u32,
         item_id: String,
@@ -873,6 +885,7 @@ impl AppStateRequest {
             | Self::SetMuted { schema_version, .. }
             | Self::SetSongAdvanceDelay { schema_version, .. }
             | Self::SetKeyShift { schema_version, .. }
+            | Self::SetEarMonitorEnabled { schema_version, .. }
             | Self::SetAudioVariant { schema_version, .. }
             | Self::AddSessionUser { schema_version, .. }
             | Self::RegisterRemoteUser { schema_version, .. }
@@ -932,6 +945,7 @@ impl AppStateRequest {
             | Self::SetMuted { now, .. }
             | Self::SetSongAdvanceDelay { now, .. }
             | Self::SetKeyShift { now, .. }
+            | Self::SetEarMonitorEnabled { now, .. }
             | Self::SetAudioVariant { now, .. }
             | Self::AddSessionUser { now, .. }
             | Self::RegisterRemoteUser { now, .. }
@@ -986,6 +1000,7 @@ pub struct AvDelaySnapshot {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PlayerSettingsSnapshot {
+    pub(crate) ear_monitor_enabled: bool,
     pub(crate) av_offset_ms: i32,
     pub(crate) av_delay: AvDelaySnapshot,
     pub(crate) volume_percent: i32,
@@ -2268,6 +2283,7 @@ impl AppStateData {
             playback_program,
             playback_mode: self.playback_mode.clone(),
             player_settings: PlayerSettingsSnapshot {
+                ear_monitor_enabled: self.player_settings.ear_monitor_enabled,
                 av_offset_ms: av_delay.effective_delay_ms,
                 av_delay,
                 volume_percent: self.player_settings.volume_percent,
@@ -3645,6 +3661,13 @@ fn apply_mutation(
             }
             data.player_settings.song_advance_delay_seconds = value;
             Ok(MutationResult::changed(json!({"value": value}), true))
+        }
+        AppStateRequest::SetEarMonitorEnabled { enabled, .. } => {
+            if data.player_settings.ear_monitor_enabled == enabled {
+                return Ok(MutationResult::unchanged(json!({"enabled": enabled})));
+            }
+            data.player_settings.ear_monitor_enabled = enabled;
+            Ok(MutationResult::changed(json!({"enabled": enabled}), true))
         }
         AppStateRequest::SetKeyShift { key_shift, .. } => {
             let value = key_shift.clamp(MIN_KEY_SHIFT, MAX_KEY_SHIFT);
@@ -6536,6 +6559,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "native-host")]
+    fn ear_monitor_permission_persists_defaults_and_preserves_playback_generation() {
+        let legacy: PlayerSettingsSeed = serde_json::from_value(json!({})).unwrap();
+        assert!(legacy.ear_monitor_enabled);
+        assert!(
+            serde_json::from_value::<PlayerSettingsSeed>(json!({"ear_monitor_enabled":"false"}))
+                .is_err()
+        );
+        let directory = std::env::temp_dir().join(format!(
+            "ear-setting-{}",
+            crate::native_host::token().unwrap()
+        ));
+        let mut app = AppState::default();
+        let before = success(app.initialize_native(&directory, seed()))
+            .snapshot
+            .unwrap();
+        let after = success(app.execute(AppStateRequest::SetEarMonitorEnabled {
+            schema_version: 1,
+            enabled: false,
+            now: 20.0,
+        }))
+        .snapshot
+        .unwrap();
+        assert!(!after.player_settings.ear_monitor_enabled);
+        assert_eq!(after.playback_generation, before.playback_generation);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(directory.join("host-state.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["state"]["player_settings"]["ear_monitor_enabled"],
+            false
+        );
+        success(app.execute(AppStateRequest::Shutdown { schema_version: 1 }));
+        let reopened = success(app.initialize_native(&directory, seed()))
+            .snapshot
+            .unwrap();
+        assert!(!reopened.player_settings.ear_monitor_enabled);
+        success(app.execute(AppStateRequest::Shutdown { schema_version: 1 }));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn defer_current_preserves_every_item_and_explicit_position() {
         for index in 0..3 {
             let mut state = AppState::default();
@@ -7824,6 +7889,7 @@ mod tests {
         initial.session_history = vec![history("BV-session:p1:a1", "Bob")];
         initial.session_played = vec![played("current", "Alice")];
         initial.player_settings = PlayerSettingsSeed {
+            ear_monitor_enabled: true,
             global_av_delay_ms: 120,
             local_av_delay_ms: -20,
             av_delay_locked: true,
@@ -8879,6 +8945,7 @@ mod tests {
         initial.current_item = Some(item("a", "BV-a", "Alice"));
         initial.playback_mode = "online".to_owned();
         initial.player_settings = PlayerSettingsSeed {
+            ear_monitor_enabled: true,
             global_av_delay_ms: 125,
             local_av_delay_ms: -25,
             av_delay_locked: true,

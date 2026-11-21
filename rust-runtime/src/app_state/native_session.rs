@@ -435,6 +435,13 @@ fn number(body: &Value, key: &str) -> Result<f64, ApiError> {
 }
 
 impl AppState {
+    pub(crate) fn native_ear_enabled(&self) -> Result<bool, ApiError> {
+        self.data
+            .as_ref()
+            .map(|data| data.player_settings.ear_monitor_enabled)
+            .ok_or_else(|| ApiError::new(503, "state_unavailable", "Host 尚未初始化"))
+    }
+
     pub(crate) fn native_session_archives(&self) -> Vec<SessionArchiveSeed> {
         self.data
             .as_ref()
@@ -866,6 +873,7 @@ impl AppState {
             track: item.selected_audio_variant_id.clone(),
             cache_ready: item.cache_status == "ready",
             settings: PlayerSettingsSnapshot {
+                ear_monitor_enabled: data.player_settings.ear_monitor_enabled,
                 av_offset_ms: av_delay.effective_delay_ms,
                 av_delay,
                 volume_percent: data.player_settings.volume_percent,
@@ -1152,7 +1160,7 @@ impl AppState {
             value["player_status"]["anchor"] = anchor.clone();
         }
         value["capabilities"] = json!({"native_android_alpha":!session.desktop,"native_android_beta":!session.desktop,"desktop_preview":session.desktop,"backend":"rust","platform":if session.desktop {"desktop"} else {"android"},"native_host":true,"event_heartbeat":true,"local_remote":true,"internet_remote":true,"gatcha":true,"shared_search":true,"desktop_tools":false,"playlist_export":session.remote_export_ready,"app_update":true,"announcements":host,"song_rating":true,"catalog_write":true,"maintenance":true});
-        value["capabilities"]["ear_monitor"] = json!(true);
+        value["capabilities"]["ear_monitor"] = json!(snapshot.player_settings.ear_monitor_enabled);
         value["app"] = json!({"version":session.updates.version_label().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),
             "releases_url":"https://github.com/VZRXS/bilikara/releases"});
         value["session_flags"] = json!({"auto_restored_backup":false,
@@ -1375,6 +1383,8 @@ impl AppState {
         body: &Value,
         now: f64,
     ) -> Result<Value, ApiError> {
+        // S3: keep receipt time ahead of validation and durable commit I/O.
+        let received_mono_ms = crate::native_host::host_mono_ms();
         self.native_authorize(identity, true)?;
         let generation = positive(body, "playback_generation")?;
         if self.native_session.cast.owns_playback
@@ -1455,11 +1465,12 @@ impl AppState {
             duration,
             now,
         })?;
-        self.native_record_observation_anchor(
+        self.native_record_observation_anchor_at(
             &observation,
             &snapshot.player_settings,
             "web",
             play_intent,
+            received_mono_ms,
         );
         self.native_session.observation = Some(observation);
         // Once the handback commands have drained, a report that carries the
@@ -1491,6 +1502,7 @@ impl AppState {
         operation: u64,
         generation: u64,
     ) -> Result<(), ApiError> {
+        let received_mono_ms = crate::native_host::host_mono_ms();
         let snapshot = self.native_core_snapshot()?;
         if self.native_session.cast.operation != operation
             || generation != snapshot.playback_generation
@@ -1516,11 +1528,12 @@ impl AppState {
         result?;
         self.native_session.cast.observation_sequence += 1;
         let projected = self.native_session.cast.observation(&item.id, generation);
-        self.native_record_observation_anchor(
+        self.native_record_observation_anchor_at(
             &projected,
             &snapshot.player_settings,
             "cast",
             Some(!paused),
+            received_mono_ms,
         );
         // Keep the existing handback observation and its sequencing semantics.
         self.native_session.observation = Some(
@@ -1539,13 +1552,30 @@ impl AppState {
         source: &str,
         play_intent: Option<bool>,
     ) {
+        self.native_record_observation_anchor_at(
+            observation,
+            settings,
+            source,
+            play_intent,
+            crate::native_host::host_mono_ms(),
+        );
+    }
+
+    fn native_record_observation_anchor_at(
+        &mut self,
+        observation: &Value,
+        settings: &PlayerSettingsSnapshot,
+        source: &str,
+        play_intent: Option<bool>,
+        received_mono_ms: f64,
+    ) {
         let media_time = observation["current_time"].as_f64().unwrap_or(0.0);
         let av_delay_ms = settings.av_delay.effective_delay_ms;
         self.native_session.observation_anchor = Some(json!({
             "item_id": observation["item_id"],
             "playback_generation": observation["playback_generation"],
             "status_sequence": observation["status_sequence"],
-            "host_mono_ms": crate::native_host::host_mono_ms(),
+            "host_mono_ms": received_mono_ms,
             "media_time": media_time,
             "audio_time": (media_time - f64::from(av_delay_ms) / 1000.0).max(0.0),
             "av_delay_ms": av_delay_ms,
