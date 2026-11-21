@@ -12,7 +12,17 @@ use std::collections::HashSet;
 
 pub const QUOTA: u64 = 256 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(600);
-const TIMEOUT: Duration = Duration::from_secs(120);
+const UNKNOWN_TIMEOUT: Duration = Duration::from_secs(600);
+fn transcode_timeout(duration_us: Option<i64>) -> Duration {
+    duration_us
+        .filter(|duration| *duration > 0)
+        .map(|duration| {
+            Duration::from_micros((duration as u64).saturating_mul(2))
+                .saturating_add(Duration::from_secs(30))
+                .min(Duration::from_secs(1800))
+        })
+        .unwrap_or(UNKNOWN_TIMEOUT)
+}
 pub(super) const RETRY_MS: u64 = 2000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +51,7 @@ enum Outcome {
 struct Entry {
     facts: Facts,
     estimate: u64,
+    timeout: Duration,
     route: String,
     outcome: Outcome,
     read_at: Instant,
@@ -54,6 +65,7 @@ struct Entry {
 pub struct State {
     entries: HashMap<Key, Entry>,
     worker_started: bool,
+    worker_thread: Option<thread::Thread>,
     last_request: Option<Instant>,
     attempts: u64,
     completed: u64,
@@ -65,13 +77,13 @@ impl State {
         &mut self,
         key: Key,
         route: String,
-        observation: (Facts, u64, bool),
+        observation: (Facts, u64, bool, Duration),
         available: bool,
     ) {
         if self.entries.contains_key(&key) {
             return;
         }
-        let (facts, estimate, valid) = observation;
+        let (facts, estimate, valid, timeout) = observation;
         let failure = if !available {
             Some("ear_transcode_unavailable")
         } else if !valid {
@@ -85,6 +97,7 @@ impl State {
             Entry {
                 facts,
                 estimate,
+                timeout,
                 route,
                 read_at: Instant::now(),
                 outcome: if required {
@@ -165,6 +178,20 @@ impl State {
             if selected.contains(key) && matches!(entry.outcome, Outcome::Waiting) {
                 entry.outcome = Outcome::Queued;
             }
+        }
+        if let Some(worker) = &self.worker_thread {
+            worker.unpark();
+        }
+    }
+    fn poll_interval(&self) -> Duration {
+        if self
+            .entries
+            .values()
+            .any(|entry| matches!(entry.outcome, Outcome::Queued | Outcome::Ready(_)))
+        {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
         }
     }
     fn next(&mut self, window: &HashMap<Key, u8>, now: Instant) -> Option<Key> {
@@ -299,7 +326,13 @@ fn stop_reason(
     elapsed: Duration,
     now: Instant,
 ) -> Result<Option<&'static str>, ApiError> {
-    if elapsed >= TIMEOUT {
+    let timeout = app
+        .native()
+        .ear_transcode
+        .entries
+        .get(key)
+        .map_or(UNKNOWN_TIMEOUT, |entry| entry.timeout);
+    if elapsed >= timeout {
         return Ok(Some("timeout"));
     }
     let window = window(app)?;
@@ -355,7 +388,7 @@ fn inspect(
     path: &Path,
     probe: Option<&LibavMetadataProbe>,
     stop: &AtomicBool,
-) -> (Facts, u64, bool) {
+) -> (Facts, u64, bool, Duration) {
     let mut facts = Facts::default();
     let mut duration_us = None;
     if let Some(metadata) = probe.and_then(|p| p.probe_metadata(path, stop).ok()) {
@@ -398,7 +431,7 @@ fn inspect(
         .map(|duration| (duration as u64).saturating_mul(30_000) / 1_000_000 + 65_536)
         .unwrap_or(QUOTA)
         .min(QUOTA);
-    (facts, estimate, valid)
+    (facts, estimate, valid, transcode_timeout(duration_us))
 }
 
 /// Read only missing immutable facts, outside AppState. Authorization and the
@@ -455,7 +488,7 @@ pub(super) fn prepare(
             }
             app.native_pin_media(&route)
         })?);
-        let (facts, estimate, valid) = source_path(context, &route)
+        let observation = source_path(context, &route)
             .map(|path| inspect(&path, probe.as_ref(), &context.stop))
             .unwrap_or_else(|_| {
                 (
@@ -465,17 +498,15 @@ pub(super) fn prepare(
                     },
                     QUOTA,
                     false,
+                    UNKNOWN_TIMEOUT,
                 )
             });
         with_app(|app| {
             authorize_audio(app, identity, address)?;
             if window(app)?.contains_key(&key) {
-                app.native().ear_transcode.register(
-                    key,
-                    route,
-                    (facts, estimate, valid),
-                    available,
-                );
+                app.native()
+                    .ear_transcode
+                    .register(key, route, observation, available);
             }
             Ok(())
         })?;
@@ -556,6 +587,10 @@ fn low_priority() {
 }
 fn run(context: Arc<HostContext>) {
     low_priority();
+    let _ = with_app(|app| {
+        app.native().ear_transcode.worker_thread = Some(thread::current());
+        Ok(())
+    });
     let mut storage = None;
     let mut collection_at = Instant::now();
     while !context.stop.load(Ordering::Acquire) {
@@ -567,9 +602,11 @@ fn run(context: Arc<HostContext>) {
             drop(retired);
             collection_at = Instant::now();
         }
+        let idle_delay = std::cell::Cell::new(Duration::from_secs(1));
         let task = with_app(|app| {
             let window = window(app)?;
             let key = app.native().ear_transcode.next(&window, Instant::now());
+            idle_delay.set(app.native().ear_transcode.poll_interval());
             if cast_busy(app) || !app.native_ear_enabled()? {
                 return Ok(None);
             }
@@ -589,19 +626,20 @@ fn run(context: Arc<HostContext>) {
             let state = &mut app.native().ear_transcode;
             state.entries.get_mut(&key).unwrap().outcome = Outcome::Running;
             state.attempts += 1;
-            Ok(Some((key, route, SourceLease(pin))))
+            let timeout = state.entries[&key].timeout;
+            Ok(Some((key, route, SourceLease(pin), timeout)))
         })
         .ok()
         .flatten();
-        let Some((key, route, lease)) = task else {
-            thread::sleep(Duration::from_millis(100));
+        let Some((key, route, lease, timeout)) = task else {
+            thread::park_timeout(idle_delay.get());
             continue;
         };
         let started = Instant::now();
         let reason = std::cell::Cell::new("cancelled");
         let last_poll = std::cell::Cell::new(None::<Instant>);
         let poll = || {
-            if started.elapsed() >= TIMEOUT {
+            if started.elapsed() >= timeout {
                 reason.set("timeout");
                 return true;
             }
@@ -663,6 +701,7 @@ fn run(context: Arc<HostContext>) {
     }
     let _ = with_app(|app| {
         app.native().ear_transcode.worker_started = false;
+        app.native().ear_transcode.worker_thread = None;
         Ok(())
     });
 }
@@ -763,6 +802,7 @@ mod tests {
                 aac_object_type: None,
             },
             estimate: 4,
+            timeout: UNKNOWN_TIMEOUT,
             route: "/media/artifacts/secret/audio.flac".into(),
             outcome,
             read_at: Instant::now(),
@@ -783,13 +823,84 @@ mod tests {
         )
     }
     #[test]
+    fn idle_worker_backs_off_and_enqueue_wakes_it() {
+        let mut state = State::default();
+        let key = Key::new("current", "flac");
+        assert!(state.poll_interval() >= Duration::from_secs(1));
+        state.entries.insert(key.clone(), entry(Outcome::Waiting));
+        assert!(state.poll_interval() >= Duration::from_secs(1));
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            // unpark retains a token even if enqueue wins the race to park.
+            thread::park_timeout(Duration::from_secs(5));
+            send.send(()).unwrap();
+        });
+        state.worker_thread = Some(worker.thread().clone());
+        state.enqueue(&HashSet::from([key.clone()]));
+        receive
+            .recv_timeout(Duration::from_secs(1))
+            .expect("enqueue must wake the idle worker");
+        worker.join().unwrap();
+        assert_eq!(
+            state
+                .next(&HashMap::from([(key, 0)]), Instant::now())
+                .unwrap()
+                .artifact,
+            "current"
+        );
+    }
+    #[test]
+    fn timeout_scales_with_duration_and_bounds_unknown_or_extreme_inputs() {
+        assert_eq!(transcode_timeout(Some(1_000_000)), Duration::from_secs(32));
+        assert_eq!(
+            transcode_timeout(Some(300_000_000)),
+            Duration::from_secs(630)
+        );
+        assert_eq!(
+            transcode_timeout(Some(3_600_000_000)),
+            Duration::from_secs(1800)
+        );
+        assert_eq!(transcode_timeout(Some(i64::MAX)), Duration::from_secs(1800));
+        for duration in [None, Some(0), Some(-1)] {
+            assert_eq!(transcode_timeout(duration), UNKNOWN_TIMEOUT);
+        }
+        let root = root();
+        let (mut app, _, _) = fixture(&root);
+        let key = Key::new(
+            &app.native_cast_input()
+                .unwrap()
+                .current_item
+                .unwrap()
+                .artifact_set_id,
+            "flac",
+        );
+        let mut value = entry(Outcome::Running);
+        value.timeout = transcode_timeout(Some(300_000_000));
+        app.native()
+            .ear_transcode
+            .entries
+            .insert(key.clone(), value);
+        app.native().ear_transcode.touch();
+        let now = Instant::now();
+        assert_eq!(
+            stop_reason(&mut app, &key, Duration::from_secs(629), now).unwrap(),
+            None
+        );
+        assert_eq!(
+            stop_reason(&mut app, &key, Duration::from_secs(630), now).unwrap(),
+            Some("timeout")
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn task_diagnostics_are_host_only_and_contain_no_source_paths() {
         let root = root();
         let (mut app, _, _) = fixture(&root);
         app.native().ear_transcode.register(
             Key::new("artifact", "flac"),
             "private source path".into(),
-            (entry(Outcome::Waiting).facts, 100, true),
+            (entry(Outcome::Waiting).facts, 100, true, UNKNOWN_TIMEOUT),
             false,
         );
         let host = app.native_snapshot(true).unwrap();
@@ -818,13 +929,13 @@ mod tests {
         state.register(
             key.clone(),
             "private source path".into(),
-            (facts.clone(), 100, true),
+            (facts.clone(), 100, true, UNKNOWN_TIMEOUT),
             false,
         );
         state.register(
             key.clone(),
             "private source path".into(),
-            (facts, 100, true),
+            (facts, 100, true, UNKNOWN_TIMEOUT),
             true,
         );
         state.enqueue(&HashSet::from([key.clone()]));
@@ -841,7 +952,12 @@ mod tests {
         state.register(
             aac.clone(),
             "private source path".into(),
-            (policy::aac_facts(&[0x11, 0x90]).unwrap(), 100, true),
+            (
+                policy::aac_facts(&[0x11, 0x90]).unwrap(),
+                100,
+                true,
+                UNKNOWN_TIMEOUT,
+            ),
             false,
         );
         assert!(matches!(state.entries[&aac].outcome, Outcome::Original));
@@ -875,7 +991,7 @@ mod tests {
             Some("yield")
         );
         assert_eq!(
-            stop_reason(&mut app, &current, TIMEOUT, Instant::now()).unwrap(),
+            stop_reason(&mut app, &current, UNKNOWN_TIMEOUT, Instant::now()).unwrap(),
             Some("timeout")
         );
         assert_eq!(
