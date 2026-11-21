@@ -4740,6 +4740,85 @@ body.remote-identity-modal-open {
   justify-content: flex-start;
 }
 
+/* Ear-monitor actions share Remote controls and never acquire hover feedback. */
+#remote-ear-monitor[hidden],
+#remote-ear-monitor [hidden] {
+  display: none;
+}
+
+.ear-monitor-delay,
+.ear-monitor-track-field {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.ear-monitor-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(44px, 1fr));
+  gap: 8px;
+}
+
+#remote-ear-monitor .remote-step-button {
+  /* Keep +/-50 readable inside a 44px cell, including the narrow sheet. */
+  padding-inline: 4px;
+}
+
+#remote-ear-monitor button:not(.remote-info-button),
+#remote-ear-monitor select,
+#remote-ear-monitor input,
+#remote-ear-monitor .runtime-settings-select-shell,
+#remote-ear-monitor .ear-monitor-lead-wrap {
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 16px;
+}
+
+#remote-ear-monitor > button,
+#remote-ear-monitor .runtime-settings-select-shell,
+#remote-ear-monitor select {
+  width: 100%;
+  border-radius: 14px;
+}
+
+#remote-ear-monitor select {
+  /* The native picker and option DOM retain the complete track label. */
+  text-overflow: ellipsis;
+}
+
+#remote-ear-monitor select:focus {
+  /* The shared shell owns the inset focus ring outside native WebKit paint. */
+  outline: none;
+  box-shadow: none;
+}
+
+#remote-ear-monitor .ear-monitor-lead-wrap {
+  width: 100%;
+  border-radius: 999px;
+}
+
+#remote-ear-monitor .ear-monitor-lead-wrap input {
+  flex: 1;
+  width: 0;
+}
+
+.ear-monitor-status {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#ear-monitor-error {
+  color: var(--red);
+}
+
 .playback-sheet .remote-info-button {
   width: 44px;
   min-width: 44px;
@@ -4779,10 +4858,29 @@ body.remote-identity-modal-open {
 
 .playback-sheet #remote-key-shift-panel .remote-setting-controls {
   grid-template-columns:
-    minmax(44px, 1fr)
+    minmax(44px, max-content)
     minmax(44px, 0.6fr)
-    minmax(96px, 1.5fr)
+    minmax(80px, 1.5fr)
     minmax(44px, 0.6fr);
+}
+
+.playback-sheet #remote-key-shift-reset-button {
+  /* Reserve the complete translated label instead of squeezing its padding. */
+  width: max-content;
+  min-width: 44px;
+  white-space: nowrap;
+}
+
+.playback-sheet #remote-key-shift-panel .remote-input-wrap {
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+.playback-sheet #remote-key-shift-panel .remote-input-wrap input[type="number"] {
+  /* The numeric field yields width to Reset while its pill keeps the target. */
+  flex: 1;
+  width: 0;
+  min-width: 0;
 }
 
 .playback-sheet .remote-input-wrap,

@@ -5,6 +5,12 @@ import { test } from 'node:test';
 import path from 'node:path';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
+// These transport-only fixtures extract functions without the resident UI block.
+// Keep the ear-monitor boundary inert here; rendered coverage belongs to R2/W1.
+const earMonitorUiStubs = `
+function syncRemoteEarMonitor() {}
+function setRemoteEarMonitorConnected() {}
+`;
 import { contains, hasContent, sourceIndex, iterableValues, concatenate } from './frontend_contract_support.mjs';
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const RemoteSseFrontendTest = {
@@ -33,10 +39,10 @@ start = sourceIndex(source, "function applyStateSnapshot");
 end = sourceIndex(source, "function clearEventStreamReconnectTimer", start);
 epoch_start = sourceIndex(source, "function stateEpochTransition");
 epoch_end = sourceIndex(source, "const CACHE_VOLATILE_ITEM_KEYS", epoch_start);
-this.apply_snapshot_source = concatenate(source.slice(epoch_start, epoch_end), source.slice(start, end));
+this.apply_snapshot_source = earMonitorUiStubs + concatenate(source.slice(epoch_start, epoch_end), source.slice(start, end));
 start = sourceIndex(source, "async function fetchState");
 end = sourceIndex(source, "async function searchGatchaCache", start);
-this.state_transport_source = source.slice(start, end);
+this.state_transport_source = earMonitorUiStubs + source.slice(start, end);
 start = sourceIndex(source, "function renderCurrentItem");
 end = sourceIndex(source, "function renderCurrentRatingButton", start);
 this.current_item_render_source = source.slice(start, end);

@@ -68,11 +68,24 @@ assert.ok(contains("data-i18n=\"service.dataCleanupScope\"", advanced));
 assert.ok(contains("data-i18n=\"service.diagnosticsHint\"", advanced));
 assert.ok(!contains("class=\"cache-panel-hint cache-data-cleanup-scope\"", advanced));
 playback_sheet = this.remote_html.slice(sourceIndex(this.remote_html, "id=\"playback-sheet\""), sourceIndex(this.remote_html, "id=\"remote-identity-modal\""));
-assert.deepEqual(countOccurrences(playback_sheet, "class=\"remote-info-button\""), 3);
-assert.deepEqual(countOccurrences(playback_sheet, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 3);
-assert.deepEqual(countOccurrences(playback_sheet, "data-i18n-aria-label=\"common.moreInfo\""), 3);
+assert.deepEqual(countOccurrences(playback_sheet, "class=\"remote-info-button\""), 4);
+assert.deepEqual(countOccurrences(playback_sheet, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 4);
+assert.deepEqual(countOccurrences(playback_sheet, "data-i18n-aria-label=\"common.moreInfo\""), 4);
 assert.deepEqual(countOccurrences(playback_sheet, "aria-describedby=\"remote-"), 3);
-assert.deepEqual(countOccurrences(playback_sheet, "role=\"tooltip\""), 4);
+assert.deepEqual(countOccurrences(playback_sheet, "role=\"tooltip\""), 5);
+// Ear monitor reuses the same accessible, click/focus-only info bubble owner.
+const earPanel = playback_sheet.slice(sourceIndex(playback_sheet, 'id="remote-ear-monitor"'), sourceIndex(playback_sheet, 'id="remote-av-sync-panel"'));
+for (const markup of ['remote-contextual-info-region', 'class="info-trigger-wrap"', 'class="remote-info-button"',
+  'aria-expanded="false"', 'aria-describedby="ear-monitor-info"', 'data-i18n-aria-label="common.moreInfo"',
+  'class="contextual-info-glyph" aria-hidden="true">i</span>',
+  'id="ear-monitor-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.help"']) {
+  assert.ok(contains(markup, earPanel), markup);
+}
+const infoBubbleRules = splitOnce(this.remote_css.slice(sourceIndex(this.remote_css, '\n.remote-tooltip-bubble {')), '}')[0];
+assert.ok(contains('max-width: min(320px, calc(100vw - 48px));', infoBubbleRules));
+assert.ok(contains('font-size: 13px;', infoBubbleRules));
+assert.ok(contains('line-height: 1.45;', infoBubbleRules));
+assert.ok(contains('border-radius: 12px;', infoBubbleRules));
 assert.deepEqual(countOccurrences(playback_sheet, "id=\"playback-metadata-popover\""), 1);
 metadata_popover = playback_sheet.slice(sourceIndex(playback_sheet, "id=\"playback-metadata-popover\""), undefined);
 assert.ok(!contains("aria-modal=\"true\"", metadata_popover));

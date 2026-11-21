@@ -767,6 +767,12 @@ function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n-aria-label]").forEach((element) => {
     setElementAttribute(element, "aria-label", element.dataset.i18nAriaLabel);
   });
+  // Localize resident step controls even while the ear-monitor panel is hidden
+  // or unavailable. Keep the original nodes and their pending/disabled state.
+  root.querySelectorAll("[data-ear-lead-step]").forEach((button) => {
+    const delta = Number(button.dataset.earLeadStep);
+    setElementAttribute(button, "aria-label", delta < 0 ? "earMonitor.later" : "earMonitor.earlier", { ms: Math.abs(delta) });
+  });
   root.querySelectorAll("[data-i18n-alt]").forEach((element) => {
     setElementAttribute(element, "alt", element.dataset.i18nAlt);
   });
@@ -1478,6 +1484,7 @@ function setRemoteConnectionPhase(phase) {
     state.currentPlaybackClockSignature = "";
   }
   state.remoteConnectionPhase = nextPhase;
+  setRemoteEarMonitorConnected(nextPhase === "connected");
   renderRemoteConnectionStatus();
   return true;
 }
@@ -3388,6 +3395,7 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   });
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
   state.data = snapshot;
+  syncRemoteEarMonitor(snapshot);
   globalThis.BilikaraVolumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
   if (epochTransition === "restart" || previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id) {
     clearRemoteVolumeCommitTimer();
@@ -5701,6 +5709,185 @@ function renderSourceManagementControls() {
   renderSourcesFollowBrowse();
 }
 
+// Remote ear-monitor UI / R1 integration contract:
+// mount(root, {getSnapshot, t, onChange, deviceId, transportMode, getEventSource})
+// returns {update, setEnabled, setLeadMs, selectTrack, resume, heartbeat,
+// setConnected, destroy, getState}. R1 owns audio, preferences and SSE listeners;
+// getEventSource follows replacements without opening another connection.
+// onChange publishes {enabled, leadMs, selectedTrackId, tracks, status, keyShift}.
+// setEnabled/resume are invoked synchronously in the click stack to unlock audio.
+const remoteEarMonitorRoot = document.getElementById("remote-ear-monitor");
+let remoteEarMonitorController = null;
+let remoteEarMonitorBound = false;
+let remoteEarMonitorBusy = false;
+let remoteEarMonitorBusyKey = "";
+let remoteEarMonitorActionFailed = false;
+let remoteEarMonitorTracksSignature = "";
+let remoteEarMonitorModel = {
+  enabled: false, leadMs: 200, selectedTrackId: "", tracks: [], status: "off", keyShift: 0,
+};
+
+function remoteEarMonitorAvailable() {
+  return window.BilikaraRemoteTransport?.mode === "local"
+    && state.data?.capabilities?.ear_monitor === true;
+}
+
+function setRemoteEarMonitorConnected(connected) {
+  remoteEarMonitorController?.setConnected(connected);
+  // Reconnection may deliver the same revision on a new EventSource. Let R1
+  // follow that source even when the snapshot revision guard rejects a replay.
+  if (connected && state.data) remoteEarMonitorController?.update(state.data);
+}
+
+function syncRemoteEarMonitor(snapshot) {
+  if (!remoteEarMonitorRoot) return;
+  remoteEarMonitorRoot.hidden = !remoteEarMonitorAvailable();
+  if (!remoteEarMonitorController && remoteEarMonitorAvailable()) {
+    remoteEarMonitorController = window.BilikaraEarMonitor?.mount(remoteEarMonitorRoot, {
+      getSnapshot: () => state.data,
+      t,
+      onChange(model) {
+        remoteEarMonitorModel = model;
+        renderRemoteEarMonitor();
+      },
+      deviceId: state.clientId,
+      transportMode: window.BilikaraRemoteTransport?.mode,
+      getEventSource: () => state.eventSource,
+    });
+    if (remoteEarMonitorController) {
+      bindRemoteEarMonitor();
+      setRemoteEarMonitorConnected(state.remoteConnectionPhase === "connected");
+    }
+  }
+  // Also pass capability removal to an already mounted engine so it stops audio.
+  remoteEarMonitorController?.update(snapshot);
+  renderRemoteEarMonitor();
+}
+
+function renderRemoteEarMonitor() {
+  const root = remoteEarMonitorRoot;
+  if (!root || root.hidden) return;
+  const model = remoteEarMonitorModel;
+  const busy = remoteEarMonitorBusy;
+  const toggle = root.querySelector("#ear-monitor-toggle");
+  const resume = root.querySelector("#ear-monitor-resume");
+  const lead = root.querySelector("#ear-monitor-lead");
+  const select = root.querySelector("#ear-monitor-track");
+  const setText = (node, value) => {
+    if (node.textContent !== value) node.textContent = value;
+  };
+  const toggleKey = busy && toggle.hasAttribute("aria-busy") ? remoteEarMonitorBusyKey
+    : model.enabled ? "earMonitor.disable" : "earMonitor.enable";
+  toggle.dataset.i18n = toggleKey;
+  setText(toggle, t(toggleKey));
+  toggle.setAttribute("aria-pressed", String(Boolean(model.enabled)));
+  toggle.disabled = busy || !remoteEarMonitorController;
+  resume.hidden = model.status !== "resume_required";
+  resume.disabled = busy || !remoteEarMonitorController;
+  resume.dataset.i18n = resume.hasAttribute("aria-busy") ? "earMonitor.resuming" : "earMonitor.resume";
+  setText(resume, t(resume.dataset.i18n));
+  lead.disabled = busy || !remoteEarMonitorController;
+  if (document.activeElement !== lead || busy) lead.value = String(model.leadMs);
+  root.querySelectorAll("[data-ear-lead-step]").forEach((button) => {
+    const delta = Number(button.dataset.earLeadStep);
+    button.disabled = busy || !remoteEarMonitorController
+      || Number(model.leadMs) + delta < -5000 || Number(model.leadMs) + delta > 5000;
+  });
+
+  const tracks = Array.isArray(model.tracks) ? model.tracks : [];
+  const signature = JSON.stringify([state.language, tracks]);
+  if (signature !== remoteEarMonitorTracksSignature) {
+    remoteEarMonitorTracksSignature = signature;
+    const options = tracks.map((track) => {
+      const option = document.createElement("option");
+      option.value = track.id;
+      option.textContent = track.label || t("earMonitor.track");
+      return option;
+    });
+    if (!options.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = t("earMonitor.noTracks");
+      options.push(option);
+    }
+    select.replaceChildren(...options);
+  }
+  select.value = model.selectedTrackId || "";
+  select.disabled = busy || !remoteEarMonitorController || !tracks.length;
+  const statusKeys = {
+    off: "earMonitor.off", aligned: "earMonitor.aligned", aligning: "earMonitor.aligning",
+    resume_required: "earMonitor.resumeRequired", preparing: "earMonitor.preparing",
+    no_tracks: "earMonitor.noTracks", output_unavailable: "earMonitor.outputUnavailable",
+    disconnected: "earMonitor.disconnected", unavailable: "earMonitor.unavailable",
+  };
+  setText(root.querySelector("#ear-monitor-status"), t(
+    remoteEarMonitorController ? statusKeys[model.status] || "earMonitor.unavailable" : "earMonitor.unavailable",
+  ));
+  const selectedTrack = tracks.find((track) => track.id === model.selectedTrackId);
+  const fallback = root.querySelector("#ear-monitor-fallback");
+  fallback.hidden = !model.enabled || selectedTrack?.delivery !== "original_fallback";
+  setText(fallback, t("earMonitor.fallback"));
+  const keyShift = Number(model.keyShift);
+  const keyShiftNotice = root.querySelector("#ear-monitor-key-shift");
+  keyShiftNotice.hidden = !model.enabled || !Number.isFinite(keyShift) || keyShift === 0;
+  setText(keyShiftNotice, t("earMonitor.keyShift", { key: keyShift > 0 ? `+${keyShift}` : keyShift }));
+  root.querySelector("#ear-monitor-error").hidden = !remoteEarMonitorActionFailed;
+}
+
+async function runRemoteEarMonitorAction(button, operation, busyKey = "") {
+  if (remoteEarMonitorBusy || button.disabled || !remoteEarMonitorAvailable()) return;
+  const wasDisabled = button.disabled;
+  remoteEarMonitorBusy = true;
+  remoteEarMonitorBusyKey = busyKey;
+  remoteEarMonitorActionFailed = false;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  renderRemoteEarMonitor();
+  try {
+    // Do not defer this call: mobile audio unlock needs the activating gesture.
+    await operation();
+  } catch {
+    remoteEarMonitorActionFailed = true;
+  } finally {
+    remoteEarMonitorBusy = false;
+    button.disabled = wasDisabled;
+    button.removeAttribute("aria-busy");
+    renderRemoteEarMonitor();
+  }
+}
+
+function bindRemoteEarMonitor() {
+  if (remoteEarMonitorBound) return;
+  remoteEarMonitorBound = true;
+  const root = remoteEarMonitorRoot;
+  const toggle = root.querySelector("#ear-monitor-toggle");
+  toggle.addEventListener("click", () => {
+    const enable = !remoteEarMonitorModel.enabled;
+    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(enable),
+      enable ? "earMonitor.enabling" : "earMonitor.disabling");
+  });
+  const resume = root.querySelector("#ear-monitor-resume");
+  resume.addEventListener("click", () => runRemoteEarMonitorAction(resume, () => remoteEarMonitorController.resume()));
+  const select = root.querySelector("#ear-monitor-track");
+  select.addEventListener("change", () => {
+    const id = select.value;
+    runRemoteEarMonitorAction(select, () => remoteEarMonitorController.selectTrack(id));
+  });
+  const lead = root.querySelector("#ear-monitor-lead");
+  const changeLead = (button, value) => {
+    if (!Number.isFinite(value)) {
+      lead.value = String(remoteEarMonitorModel.leadMs);
+      return;
+    }
+    const ms = Math.max(-5000, Math.min(5000, Math.round(value)));
+    runRemoteEarMonitorAction(button, () => remoteEarMonitorController.setLeadMs(ms));
+  };
+  lead.addEventListener("change", () => changeLead(lead, lead.value.trim() ? Number(lead.value) : NaN));
+  root.querySelectorAll("[data-ear-lead-step]").forEach((button) => {
+    button.addEventListener("click", () => changeLead(button, Number(remoteEarMonitorModel.leadMs) + Number(button.dataset.earLeadStep)));
+  });
+}
+
 function render() {
   const data = state.data;
   if (!data) {
@@ -5708,6 +5895,7 @@ function render() {
   }
   const playbackMode = frontendPlaybackMode(data.playback_mode);
 
+  renderRemoteEarMonitor();
   window.BilikaraMediaOutput?.sync(data,{host:false,t,request:apiPost,bindHelp:bindRemoteContextualInfo,onError:message=>setFormMessage(message,true),accept:snapshot=>{if(applyStateSnapshot(snapshot))render();}});
   window.BilikaraKtvRemote?.room(data.ktv_room);
   renderRemoteIdentity();

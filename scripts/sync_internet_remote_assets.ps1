@@ -36,6 +36,7 @@ $files = @(
     "remote-queue.css",
     "remote-queue.js",
     "remote-transport-client.js",
+    "remote-ear-monitor.js",
     "media-output.js",
     "media-output.css",
     "remote.css",

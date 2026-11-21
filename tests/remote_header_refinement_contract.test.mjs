@@ -214,6 +214,8 @@ assert.ok(!contains("class=\"remote-menu-section-action\"", panel));
 async test_connection_status_uses_the_same_indicator_and_localized_bubble() {
 let result;
 result = (await this.run_node(`
+// Header-only fixture: the resident ear-monitor UI is outside this extraction.
+function setRemoteEarMonitorConnected() {}
 renderRemoteConnectionStatus();
 const initial = {
   triggerPhase: elements.remoteConnectionIndicator.dataset.connectionPhase,
