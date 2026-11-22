@@ -177,8 +177,10 @@ or song titles in ear diagnostics. See `docs/ear-monitor.md` for the durable
 service contract and `media-libav/EAR_AUDIO.md` for its native audio ABI.
 Pair Web media positions with validated Host process-monotonic sampling times;
 keep clock metadata outside observation equality and preserve replay anchors.
-Mark legacy receipt fallback explicitly in diagnostics; invalid new timing must
-not relabel an old media position as a fresh observation.
+Keep legitimate observations anchored with explicitly degraded receipts when
+calibration is unusable, and distinguish them from legacy receipts in diagnostics.
+Retain authorization, cross-epoch and hard-future guards; a receipt fallback must
+never be presented as validated sampling precision.
 
 ### Queue ordering authority (R7)
 

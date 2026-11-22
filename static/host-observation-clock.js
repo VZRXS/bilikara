@@ -2,7 +2,7 @@
 (function (global) {
   "use strict";
   const limits = Object.freeze({ samples: 8, maxRttMs: 20, maxCalibrationAgeMs: 30000,
-    maxSampleSpanMs: 5, refreshMs: 5000, activeLeaseMs: 10000, requestTimeoutMs: 1000 });
+    maxSampleSpanMs: 5, refreshMs: 5000, keepWarmMs: 15000, requestTimeoutMs: 1000 });
   const finite = value => typeof value === "number" && Number.isFinite(value);
 
   class HostClock {
@@ -13,41 +13,62 @@
       this.Abort = ctx.AbortController || global.AbortController;
       this.document = ctx.document || global.document;
       this.window = ctx.window || global;
-      this.request = ctx.request;
+      // Resolved lazily after app.js has loaded; preserves its iOS JSON bridge
+      // even when a settings snapshot enables idle warming before any capture.
+      this.request = ctx.request || ((url, options) => typeof global.fetchHostApi === "function"
+        ? global.fetchHostApi(url, options) : global.fetch(url, options));
       this.enabled = false;
       this.best = null;
       this.version = 0;
       this.lastAttempt = -Infinity;
-      this.activeUntil = -Infinity;
       this.timer = null;
       this.controller = null;
       this.inFlight = null;
       this.destroyed = false;
       this.blocked = false;
       this.onVisibility = () => {
-        if (this.document?.hidden) return;
+        if (this.document?.hidden) { this.cancelWork(); return; }
         this.invalidate();
-        if (this.enabled) {
-          this.activeUntil = this.now() + limits.activeLeaseMs;
-          this.synchronize();
-        }
+        if (this.enabled) this.synchronize();
       };
       this.onResume = () => this.onVisibility();
       this.document?.addEventListener?.("visibilitychange", this.onVisibility);
       this.window?.addEventListener?.("pageshow", this.onResume);
       this.window?.addEventListener?.("focus", this.onResume);
+      const Observer = ctx.MutationObserver || global.MutationObserver;
+      const toggle = this.document?.getElementById?.("ear-monitor-host-toggle");
+      const group = this.document?.getElementById?.("ear-monitor-host-settings");
+      if (typeof Observer === "function" && toggle) {
+        this.permissionObserver = new Observer(() => {
+          if (group?.hidden) { this.setEnabled(false); return; }
+          const value = toggle.getAttribute("aria-checked");
+          if (value === "true" || value === "false") this.setEnabled(value === "true");
+        });
+        this.permissionObserver.observe(toggle, { attributes: true, attributeFilter: ["aria-checked"] });
+      }
     }
 
-    invalidate() {
+    cancelWork() {
       this.version++;
-      this.best = null;
-      this.lastAttempt = -Infinity;
-      this.blocked = false;
       this.controller?.abort();
       this.controller = null;
       this.inFlight = null;
       if (this.timer !== null) this.cancelTimer(this.timer);
       this.timer = null;
+    }
+
+    invalidate() {
+      this.cancelWork();
+      this.best = null;
+      this.lastAttempt = -Infinity;
+      this.blocked = false;
+    }
+
+    setEnabled(enabled) {
+      if (enabled === this.enabled) return;
+      this.invalidate();
+      this.enabled = enabled;
+      if (enabled) this.synchronize();
     }
 
     capture(readPosition, options = {}) {
@@ -73,7 +94,6 @@
         calibration_age_ms: status === "calibrated" ? age : null,
         sample_span_ms: finite(span) && span >= 0 ? span : null });
       if (enabled && !this.destroyed) {
-        this.activeUntil = after + limits.activeLeaseMs;
         // Permission can turn off/on between two observations. A current
         // enabled snapshot may retry a forbidden probe after the fixed backoff.
         if (this.blocked && after - this.lastAttempt >= limits.refreshMs) this.blocked = false;
@@ -82,12 +102,14 @@
       return Object.freeze({ value, timing });
     }
 
-    synchronize() {
+    synchronize(warm = false) {
       if (this.inFlight) return this.inFlight;
       const started = this.now();
-      if (this.destroyed || !this.enabled || this.blocked
+      const fresh = this.best && started >= this.best.at && started - this.best.at <= limits.maxCalibrationAgeMs;
+      const interval = fresh ? limits.keepWarmMs : limits.refreshMs;
+      if (this.destroyed || !this.enabled || this.document?.hidden || this.blocked
         || typeof this.request !== "function" || typeof this.Abort !== "function"
-        || !finite(started) || started >= this.activeUntil || started - this.lastAttempt < limits.refreshMs) return Promise.resolve();
+        || !finite(started) || started - this.lastAttempt < interval) return Promise.resolve();
       if (this.timer !== null) this.cancelTimer(this.timer);
       this.timer = null;
       this.lastAttempt = started;
@@ -95,7 +117,8 @@
       let best = null;
       const operation = (async () => {
         let epoch = null;
-        for (let index = 0; index < limits.samples; index++) {
+        const samples = warm || fresh ? 1 : limits.samples;
+        for (let index = 0; index < samples; index++) {
           const controller = new this.Abort();
           this.controller = controller;
           const timeout = this.later(() => controller.abort(), limits.requestTimeoutMs);
@@ -134,9 +157,8 @@
       }).finally(() => {
         if (version !== this.version) return;
         this.inFlight = null;
-        if (!this.destroyed && !this.blocked && this.enabled
-          && this.now() + limits.refreshMs < this.activeUntil) {
-          this.timer = this.later(() => { this.timer = null; this.synchronize(); }, limits.refreshMs);
+        if (!this.destroyed && !this.blocked && this.enabled && !this.document?.hidden) {
+          this.timer = this.later(() => { this.timer = null; this.synchronize(true); }, limits.keepWarmMs);
         }
       });
       this.inFlight = operation;
@@ -149,6 +171,7 @@
       this.document?.removeEventListener?.("visibilitychange", this.onVisibility);
       this.window?.removeEventListener?.("pageshow", this.onResume);
       this.window?.removeEventListener?.("focus", this.onResume);
+      this.permissionObserver?.disconnect();
     }
   }
 

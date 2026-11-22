@@ -7,9 +7,17 @@ const source = readFileSync(new URL('../static/host-observation-clock.js', impor
 function fixture(samples = []) {
   let time = 1000, calls = 0, nextTimer = 0;
   const timers = new Map(), listeners = new Map();
+  let permissionCallback, disconnected = false;
+  const group = {hidden: false};
+  const toggle = {value: 'true', getAttribute: name => name === 'aria-checked' ? toggle.value : null};
+  class MutationObserver {
+    constructor(callback) { permissionCallback = callback; }
+    observe(target, options) { assert.equal(target, toggle); assert.deepEqual(Array.from(options.attributeFilter), ['aria-checked']); }
+    disconnect() { disconnected = true; }
+  }
   const document = {hidden: false, addEventListener: (name, fn) => listeners.set(name, fn),
-    removeEventListener: name => listeners.delete(name)};
-  const setTimeout = (fn, ms) => { const id = ++nextTimer; timers.set(id, {fn, ms}); return id; };
+    removeEventListener: name => listeners.delete(name), getElementById: name => name === 'ear-monitor-host-toggle' ? toggle : name === 'ear-monitor-host-settings' ? group : null};
+  const setTimeout = (fn, ms) => { const id = ++nextTimer; timers.set(id, {fn, ms, due: time + ms}); return id; };
   const clearTimeout = id => timers.delete(id);
   const context = {performance: {now: () => time}, setTimeout, clearTimeout, AbortController,
     Date: {now() { throw Error('Wall clock must not participate'); }}};
@@ -25,9 +33,21 @@ function fixture(samples = []) {
       data: {host_mono_ms: start + rtt / 2 + (sample.offset ?? 500), clock_epoch: sample.epoch ?? 'epoch-a'}})};
   };
   const clock = new context.BilikaraHostObservationClock.HostClock({now: () => time, request,
-    setTimeout, clearTimeout, AbortController, document, window: {}});
+    setTimeout, clearTimeout, AbortController, document, window: {}, MutationObserver});
   const capture = (read = () => 12, enabled = true) => clock.capture(read, {enabled});
-  return {clock, capture, timers, listeners, document, context,
+  return {clock, capture, timers, listeners, document, context, group,
+    togglePermission(value) {toggle.value = String(value); permissionCallback();},
+    get observerDisconnected() {return disconnected;},
+    async advance(ms) {
+      const target = time + ms;
+      for (;;) {
+        const next = [...timers].filter(([, timer]) => timer.due <= target).sort((a, b) => a[1].due - b[1].due)[0];
+        if (!next) break;
+        time = next[1].due; timers.delete(next[0]); next[1].fn();
+        if (clock.inFlight) await clock.inFlight;
+      }
+      time = Math.max(time, target);
+    },
     get calls() {return calls;}, get time() {return time;}, set time(value) {time = value;}};
 }
 
@@ -110,13 +130,61 @@ test('request timeout uses AbortController and an invalidated reply cannot block
   assert.equal(f.clock.blocked, false); f.clock.destroy();
 });
 
-test('a temporary failed round retains a fresh mapping and refresh work expires with its active lease', async () => {
+test('a temporary failed warm probe retains a fresh mapping and schedules its next visible probe', async () => {
   const f = fixture([...Array.from({length: 8}, () => ({})), {reject: true}]);
   f.capture(); await f.clock.synchronize(); const best = f.clock.best;
-  f.time += 5000; f.capture(); await f.clock.synchronize();
+  f.time += 15000; f.capture(); await f.clock.synchronize();
   assert.equal(f.clock.best, best);
-  f.time += 10001;
-  const before = f.calls; await f.clock.synchronize(); assert.equal(f.calls, before);
+  assert.ok([...f.timers.values()].some(timer => timer.ms === 15000));
+  f.clock.destroy();
+});
+
+test('a pause over 40 seconds keeps the first resumed media sample precise without a heartbeat', async () => {
+  const f = fixture(); f.capture(); await f.clock.synchronize();
+  assert.equal(f.calls, 8, 'initial calibration takes a bounded cold round');
+  await f.advance(45000); // No captures while the song is paused or loading.
+  assert.equal(f.calls, 10, 'only one request per 15-second warm interval');
+  const resumed = f.capture(() => 12.5);
+  assert.equal(resumed.timing.status, 'calibrated');
+  assert.equal(resumed.value, 12.5);
+  assert.equal(resumed.timing.sampled_host_mono_ms, f.time + 500);
+  assert.equal(f.calls, 10, 'resume does not wait for a new round or another observation');
+  f.clock.destroy();
+});
+
+test('visible idle warming stops when hidden or the committed Host switch is off and restarts on enable', async () => {
+  const f = fixture(); f.capture(); await f.clock.synchronize();
+  f.document.hidden = true; f.listeners.get('visibilitychange')();
+  assert.equal(f.timers.size, 0);
+  const hiddenCalls = f.calls;
+  await f.advance(45000); f.capture(); await f.clock.synchronize();
+  assert.equal(f.calls, hiddenCalls, 'hidden Host does not issue background probes');
+  f.document.hidden = false; f.listeners.get('visibilitychange')(); await f.clock.synchronize();
+  assert.equal(f.capture().timing.status, 'calibrated');
+  f.togglePermission(false);
+  assert.equal(f.clock.enabled, false); assert.equal(f.timers.size, 0);
+  const offCalls = f.calls; await f.advance(45000); assert.equal(f.calls, offCalls);
+  f.togglePermission(true); await f.clock.synchronize();
+  assert.equal(f.calls, offCalls + 8, 'a committed on transition restarts without a media event');
+  await f.advance(15001); assert.equal(f.calls, offCalls + 9);
+  f.clock.destroy(); assert.equal(f.observerDisconnected, true);
+});
+
+test('default warm transport resolves the Host JSON bridge lazily without app.js wiring changes', async () => {
+  const f = fixture(); const request = f.clock.request; f.clock.destroy();
+  f.context.fetchHostApi = request;
+  f.context.fetch = () => {throw Error('native JSON bridge must be preserved');};
+  const clock = new f.context.BilikaraHostObservationClock.HostClock({now: () => f.time,
+    setTimeout: () => 1, clearTimeout() {}, AbortController, document: {hidden: false}, window: {}});
+  clock.setEnabled(true); await clock.synchronize();
+  assert.equal(f.calls, 8); assert.equal(clock.best.epoch, 'epoch-a'); clock.destroy();
+});
+
+test('a hidden/uninitialized settings group does not warm from its placeholder switch', async () => {
+  const f = fixture(); f.group.hidden = true;
+  f.togglePermission(true); await f.clock.synchronize(); assert.equal(f.calls, 0);
+  f.group.hidden = false; f.togglePermission(true); await f.clock.synchronize();
+  assert.equal(f.calls, 8, 'the committed Native Host settings projection starts calibration');
   f.clock.destroy();
 });
 

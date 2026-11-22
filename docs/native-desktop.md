@@ -1623,10 +1623,15 @@ Timing metadata is stored separately from the status used for duplicate detectio
 Web observations with valid B2 timing pair the media position with its frozen
 browser sampling instant, translated into the Host process's monotonic clock.
 Only the authenticated loopback Host's current claimed generation may submit it;
-invalid or unavailable new-client timing leaves playback state accepted without
-an extrapolatable anchor. Old clients without timing retain an adapter-entry
-receipt (before validation and durable commit I/O), explicitly marked as degraded
-in Host diagnostics; that legacy receipt still includes transport/queue bias.
+unavailable, expired or malformed new-client timing falls back to the existing
+adapter-entry receipt (before validation and durable commit I/O), counted as
+`degraded_receipts` with its fixed reason in Host diagnostics. This keeps the
+first resumed observation anchored after a long pause or loading interval, even
+if calibration is unavailable. Old clients without timing retain a separately
+counted `legacy_receipts` fallback. Receipt modes include transport/queue bias;
+an explicit foreign clock epoch or a timestamp over the 15 ms hard future limit
+still suppresses the anchor. Existing authorization/claim failures still reject
+the request without changing playback state or its previous anchor.
 Cast receipts retain their existing adapter-entry timing. See the
 [sampling and calibration contract](ear-monitor.md#观测采样时刻与标定) for fields,
 fixed quality/age bounds and restart/recovery behavior.

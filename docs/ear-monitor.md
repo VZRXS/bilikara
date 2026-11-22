@@ -17,7 +17,7 @@ Rust AppState 是许可、会话代次、音轨窗口和转码状态的唯一权
 
 ### 观测采样时刻与标定
 
-原生 Host 页用独立的 `host-observation-clock.js` 标定本页 `performance.now()` 到 Rust 进程单调时钟的偏移；Host 与 Remote 各自标定，不能共用另一页面的时间原点。每轮向 `/api/ear-monitor/clock` 最多发 8 次往返并取最小 RTT；只接受 RTT 不超过 20 ms 的样本。若临时断连或共享设备预算的 429 中断一轮，可保留本轮已经取得的合格样本；403/404 必须清除标定。活跃观测触发标定并延长 10 秒活动租期，在租期内约每 5 秒刷新；标定失效不能阻塞播放器。它使用现有 Host HTTP/iOS 原生桥，不增加 SSE 消息，不改变播放控制。
+原生 Host 页用独立的 `host-observation-clock.js` 标定本页 `performance.now()` 到 Rust 进程单调时钟的偏移；Host 与 Remote 各自标定，不能共用另一页面的时间原点。首次或恢复标定最多发 8 次往返并取最小 RTT，只接受 RTT 不超过 20 ms 的样本；标定新鲜时只发一个请求刷新。若临时断连或共享设备预算的 429 中断一轮，可保留本轮已经取得的合格样本；403/404 必须清除标定。许可开启且 Host 页面可见时，即使暂停、长加载而没有媒体观测，也每 15 秒向 `/api/ear-monitor/clock` 发一个保温请求，约每分钟 4 次；不再依赖最后一次观测后 10 秒的活动租期，也不在正常播放时每 5 秒重复 8 次。尚未取得有效标定时，媒体观测可按 5 秒退避重试。它使用现有 Host HTTP/iOS 原生桥，不增加 SSE 消息，不改变播放控制。
 
 `observedHostPlayerStatus` 在读取 `video.currentTime` 前后采单调时间，用中点标记采样，随整份待发观测冻结。请求缓存、fetch/原生桥调度、原生排队和持久化不会把这个时间刷新为发送或接收时刻。`POST /api/player/status` 可附加：
 
@@ -31,13 +31,17 @@ Rust AppState 是许可、会话代次、音轨窗口和转码状态的唯一权
 }
 ```
 
-`clock_epoch` 是 `/clock` 返回的独立随机进程标识，不是凭据、Host token 或摘要；重启即变化。标定未就绪时 `status: "uncalibrated"`，Q5 关闭时为 `disabled`，采样跨度异常时为 `sampling_gap`；未就绪字段为 `null`。Host 页面后台时仍可沿用有效标定，避免最小化窗口中断耳返；恢复前台、窗口重新聚焦或 `pageshow` 会失效并重新标定。Q5 关闭会暂停探测；403/404 停止后台探测，后续许可开启的观测可在 5 秒退避后重试，避免快速关/开被永久卡住。
+`clock_epoch` 是 `/clock` 返回的独立随机进程标识，不是凭据、Host token 或摘要；重启即变化。标定未就绪时 `status: "uncalibrated"`，Q5 关闭时为 `disabled`，采样跨度异常时为 `sampling_gap`；未就绪字段为 `null`。隐藏/后台时取消定时与在途探测，仍可沿用尚未过期的标定；恢复前台、窗口重新聚焦或 `pageshow` 会重新标定。helper 只读观察现有 Host 开关的 `aria-checked` 快照：关闭立即停止，开启可在没有新媒体事件时重启，不新增 app.js 回调；Rust `/clock` 的许可检查仍是权威。403/404 停止保温，后续许可开启的观测可在 5 秒退避后重试，避免快速关/开被永久卡住。
 
-Rust 只接受已认证、loopback、持有当前 claim client/item/playback_generation 的 Host 观测。新时间必须有限且非负、epoch 匹配、RTT ≤20 ms、采样跨度 ≤5 ms，提交锚点时距采样不超过 2000 ms，且“采样时标定年龄 + 提交等待时间”不超过 30000 ms。未来容差为 `min(15, RTT/2 + sample_span/2 + 1)` ms，由服务端固定上限约束；仅容差内的轻微未来值可夹到当前单调时间。过旧、跨 epoch、明显未来、格式错误或低质量时间不硬夹、不伪造新 receipt：播放状态正常提交，精确 anchor 暂不投影，耳返等待下次有效观测。尚未标定时也如此；标定就绪后使用下一次现有观测（播放中心跳最多约 5 秒一次），不另外强制上报。
+Rust 只接受已认证、loopback、持有当前 claim client/item/playback_generation 的 Host 观测。精确采样时间必须有限且非负、epoch 匹配、RTT ≤20 ms、采样跨度 ≤5 ms，提交锚点时距采样不超过 2000 ms，且“采样时标定年龄 + 提交等待时间”不超过 30000 ms。精确模式的未来容差为 `min(15, RTT/2 + sample_span/2 + 1)` ms；容差内的轻微未来值可夹到当前单调时间。
 
-旧客户端**缺少整个** `observation_timing` 时兼容 adapter-entry receipt，Host 诊断明确标为 `receipt / legacy_missing`；传入 `null` 或错误对象不是旧客户端降级。时间元数据不参与既有 observation 相等比较，同序号重放保留第一次接受的锚点和诊断计数；换歌/代次/claim 的既有拒绝规则不变。cast/native_output 的锚点来源和 Remote 可用范围不变，公网不投影锚点。
+合法 Host 观测的标定未就绪、标定或样本过期、采样间隙、低质量、格式/版本/数字错误（包括整个元数据为 `null`）、缺少可用 epoch，均退回 **adapter-entry receipt**，即原生适配器取得 AppState 锁后、校验与持久化前采集的接收时刻。超出精确模式未来容差、但不超过 15 ms 硬上限的小偏差也退回 receipt。它仍投影完整锚点，诊断标为 `source: "receipt"` 并按原因增加 `degraded_receipts`；不承诺采样精度，也不把坏客户端时间硬夹成精确时间。因此暂停/加载超过 40 秒后的第一次恢复观测、播放中卡顿或一次坏标定，都不必再等约 5 秒心跳才能有可播放目标；即使保温失败，也保持原有接收锚点行为。
 
-当标定质量有效、期间时钟速率稳定时，位置误差预算约为“Host 标定最小 RTT/2 + Remote 标定最小 RTT/2 + 采样精度与漂移”。状态传输晚到的时间可正确成为观测年龄；它仍会延后暂停/seek 等消息到达，不能消除 DOM 媒体时间与设备实际出声之间的误差。持续高 RTT 时宁可暂不提供精确锚点；保持 V 阶段真机验证，不以固定提前量代替修正。
+以下仍不投影锚点：元数据明确携带非空且不匹配的 `clock_epoch`，或可解析的采样时间超过当前单调时间 **15 ms 硬上限**；这些检查优先于普通降级，不能用 `uncalibrated` 或坏版本包装来掩盖可疑输入。请求的播放状态可正常提交，但诊断记 `rejected / epoch` 或 `rejected / future`。来源、loopback、claim、item 或代次校验失败则维持既有 403/409，拒绝整个请求且不改已有状态/锚点。
+
+旧客户端**缺少整个** `observation_timing` 时，receipt 诊断仍为 `legacy_missing` 并单独增加 `legacy_receipts`；有字段但不可用的现代客户端计入 `degraded_receipts`。时间元数据不参与既有 observation 相等比较，同序号重放保留第一次接受的锚点和诊断计数；换歌/代次/claim 的既有拒绝规则不变。cast/native_output 的锚点来源和 Remote 可用范围不变，公网不投影锚点。
+
+当标定质量有效、期间时钟速率稳定时，位置误差预算约为“Host 标定最小 RTT/2 + Remote 标定最小 RTT/2 + 采样精度与漂移”。状态传输晚到的时间可正确成为观测年龄；它仍会延后暂停/seek 等消息到达，不能消除 DOM 媒体时间与设备实际出声之间的误差。receipt 降级保留原有传输/排队偏差，以收听连续性优先；保持 V 阶段真机验证，不以固定提前量代替修正。
 
 ## 接口与权限
 
@@ -103,7 +107,7 @@ Remote 准备等待最多 60 秒，然后用该音轨的 `original_url` 播放�
 Host 实时 `ear_monitor` 面板可含最近设备名与音轨 ID，仅供本机管理。诊断包的 `runtime-state.json → diagnostics.ear_monitor` 使用更窄的匿名投影：
 
 - `enabled`、`lan_connected_devices`（LAN SSE 设备数）、`lan_connections`（LAN SSE 连接数）。
-- `timing.sampled/legacy_receipts/rejected`：已接受新序号观测的采样锚点、旧客户端 receipt 降级和精确时间拒绝计数；`last` 仅含固定 `source/reason` 及 `age_ms/rtt_ms/calibration_age_ms/sample_span_ms` 质量数值。既有 `player_status` 的正常提交不因精确时间拒绝失败；诊断不导出 `clock_epoch` 或任意客户端文本。
+- `timing.sampled/legacy_receipts/degraded_receipts/rejected`：已接受新序号 Web 观测的采样锚点、旧客户端 receipt、新客户端 receipt 降级和可疑时间拒绝计数；`last` 仅含固定 `source/reason` 及精确模式的 `age_ms/rtt_ms/calibration_age_ms/sample_span_ms` 质量数值。普通坏标定仍有 receipt 锚点；诊断不导出 `clock_epoch` 或任意客户端文本。
 - `audio.listeners`（当前会话代次最近 60 秒请求过音频的设备数）、`audio.active_connections`（当前会话设备占用的音频响应许可数，含同设备尚未退完的旧代次响应），及最多 16 条匿名 `audio.recent`（`last_seen_ago_s`、`bytes`）。字节在响应完成、失败或取消时一次性提交，进行中的读取量尚未计入；旧代次完成不会记入新代次。
 - `transcode.queued/running/ready/failed`、`admission_closed`、累计 `attempts/completed/cancelled`，以及最后 20 条 `recent`：固定阶段 `stage`、`elapsed_ms`、`source_codec`、`source_rate`。未知阶段归为 `unknown`，白名单外编码为 `null`。
 

@@ -134,7 +134,7 @@ pub(crate) mod ear_monitor_tests {
     }
 
     #[test]
-    fn ear_timing_invalid_or_unavailable_keeps_playback_state_without_a_precise_anchor() {
+    fn ear_timing_uses_receipts_for_unusable_metadata_but_not_suspicious_input() {
         let (mut app, host) = setup();
         for (index, (field, value, expected)) in [
             ("status", json!("uncalibrated"), "uncalibrated"),
@@ -151,13 +151,29 @@ pub(crate) mod ear_monitor_tests {
             let mut body = sampled_status(&app);
             body["status_sequence"] = json!(index + 1);
             body["observation_timing"][field] = value;
+            let before = crate::native_host::host_mono_ms();
             assert_eq!(
                 app.native_player_status(&host, &body, 4.0).unwrap()["accepted"],
                 true
             );
             let snapshot = app.native_snapshot(false).unwrap();
             assert_eq!(snapshot["player_status"]["status_sequence"], index + 1);
-            assert!(snapshot["player_status"].get("anchor").is_none());
+            if expected == "epoch" || expected == "future" {
+                assert!(snapshot["player_status"].get("anchor").is_none());
+                assert_eq!(
+                    app.native_diagnostics()["ear_monitor"]["timing"]["last"]["source"],
+                    "rejected"
+                );
+            } else {
+                let at = snapshot["player_status"]["anchor"]["host_mono_ms"]
+                    .as_f64()
+                    .unwrap();
+                assert!(at >= before && at <= crate::native_host::host_mono_ms());
+                assert_eq!(
+                    app.native_diagnostics()["ear_monitor"]["timing"]["last"]["source"],
+                    "receipt"
+                );
+            }
             assert!(snapshot.get("ear_monitor").is_none());
             assert_eq!(
                 app.native_diagnostics()["ear_monitor"]["timing"]["last"]["reason"],
@@ -170,8 +186,70 @@ pub(crate) mod ear_monitor_tests {
         assert!(app.native_snapshot(false).unwrap()["player_status"]["anchor"].is_object());
         let timing = &app.native_diagnostics()["ear_monitor"]["timing"];
         assert_eq!(timing["legacy_receipts"], 1);
+        assert_eq!(timing["degraded_receipts"], 5);
+        assert_eq!(timing["rejected"], 2);
         assert_eq!(timing["last"]["source"], "receipt");
         assert_eq!(timing["last"]["reason"], "legacy_missing");
+    }
+
+    #[test]
+    fn ear_first_resume_after_long_pause_has_an_anchor_without_another_observation() {
+        let (mut app, host) = setup();
+        let mut pause = sampled_status(&app);
+        pause["observed_phase"] = json!("paused");
+        pause["is_paused"] = json!(true);
+        pause["play_intent"] = json!(false);
+        pause["current_time"] = json!(12.0);
+        app.native_player_status(&host, &pause, 4.0).unwrap();
+        // Simulate the helper after a 45-second pause: its old calibration is
+        // unavailable. No real sleep, new clock round or heartbeat is needed.
+        let mut resume = pause;
+        resume["status_sequence"] = json!(2);
+        resume["observed_phase"] = json!("playing");
+        resume["is_paused"] = json!(false);
+        resume["play_intent"] = json!(true);
+        resume["observation_timing"] = json!({"version":1,"status":"uncalibrated",
+            "clock_epoch":null,"sampled_host_mono_ms":null});
+        let before = crate::native_host::host_mono_ms();
+        app.native_player_status(&host, &resume, 49.0).unwrap();
+        let snapshot = app.native_snapshot(false).unwrap();
+        let anchor = &snapshot["player_status"]["anchor"];
+        assert_eq!(anchor["status_sequence"], 2);
+        assert_eq!(anchor["paused"], false);
+        assert_eq!(anchor["media_time"], 12.0);
+        assert!(anchor["host_mono_ms"].as_f64().unwrap() >= before);
+        assert_eq!(
+            app.native_diagnostics()["ear_monitor"]["timing"]["degraded_receipts"],
+            1
+        );
+        assert_eq!(
+            app.native_diagnostics()["ear_monitor"]["timing"]["last"]["reason"],
+            "uncalibrated"
+        );
+        let first_anchor = anchor.clone();
+        resume["observation_timing"] =
+            json!({"version":1,"status":"calibrated","clock_epoch":"forged"});
+        assert_eq!(
+            app.native_player_status(&host, &resume, 49.5).unwrap()["duplicate"],
+            true
+        );
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["player_status"]["anchor"],
+            first_anchor
+        );
+        assert_eq!(
+            app.native_diagnostics()["ear_monitor"]["timing"]["degraded_receipts"],
+            1
+        );
+        let mut expired = sampled_status(&app);
+        expired["status_sequence"] = json!(3);
+        expired["observation_timing"]["calibration_age_ms"] = json!(45_000);
+        app.native_player_status(&host, &expired, 50.0).unwrap();
+        assert!(app.native_snapshot(false).unwrap()["player_status"]["anchor"].is_object());
+        assert_eq!(
+            app.native_diagnostics()["ear_monitor"]["timing"]["degraded_receipts"],
+            2
+        );
     }
 
     #[test]
@@ -211,6 +289,27 @@ pub(crate) mod ear_monitor_tests {
                 .code,
             "stale_player"
         );
+        let mut uncalibrated = body.clone();
+        uncalibrated["observation_timing"] = json!({"version":1,"status":"uncalibrated"});
+        assert_eq!(
+            app.native_player_status(&wrong_client, &uncalibrated, 4.0)
+                .unwrap_err()
+                .code,
+            "stale_player"
+        );
+        assert_eq!(
+            app.native_player_status(
+                &Identity {
+                    loopback: false,
+                    ..host.clone()
+                },
+                &uncalibrated,
+                4.0
+            )
+            .unwrap_err()
+            .status,
+            403
+        );
         for (field, value) in [
             ("item_id", json!("other")),
             ("playback_generation", json!(999)),
@@ -228,6 +327,7 @@ pub(crate) mod ear_monitor_tests {
         let timing = &app.native_diagnostics()["ear_monitor"]["timing"];
         assert_eq!(timing["sampled"], 0);
         assert_eq!(timing["rejected"], 0);
+        assert_eq!(timing["degraded_receipts"], 0);
     }
 
     #[test]
@@ -1691,7 +1791,10 @@ impl AppState {
         );
         self.native_session.ear_timing.record(&timing);
         let anchor_time = match timing {
-            crate::native_host::ear_monitor::ObservationTiming::Receipt => Some(received_mono_ms),
+            crate::native_host::ear_monitor::ObservationTiming::Receipt
+            | crate::native_host::ear_monitor::ObservationTiming::DegradedReceipt(_) => {
+                Some(received_mono_ms)
+            }
             crate::native_host::ear_monitor::ObservationTiming::Sampled { at, .. } => Some(at),
             crate::native_host::ear_monitor::ObservationTiming::Rejected(_) => None,
         };
@@ -1704,8 +1807,8 @@ impl AppState {
                 at,
             );
         } else {
-            // Keep accepted playback state, but never pair an old position with
-            // a fabricated fresh receipt when a new client's timing is invalid.
+            // Cross-epoch/gross-future input remains untrusted. Ordinary missing
+            // or unusable calibration instead retains an explicit receipt above.
             self.native_session.observation_anchor = None;
         }
         self.native_session.observation = Some(observation);

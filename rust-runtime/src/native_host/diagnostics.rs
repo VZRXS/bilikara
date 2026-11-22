@@ -11,7 +11,12 @@ fn ear_monitor(value: &Value) -> Value {
     }
     let timing = &value["timing"];
     let mut timing_summary = json!({});
-    for key in ["sampled", "legacy_receipts", "rejected"] {
+    for key in [
+        "sampled",
+        "legacy_receipts",
+        "degraded_receipts",
+        "rejected",
+    ] {
         timing_summary[key] = json!(timing[key].as_u64().unwrap_or(0));
     }
     let last = &timing["last"];
@@ -531,7 +536,7 @@ mod tests {
         recent[23]["source_codec"] = json!(private[3]);
         let raw = json!({"enabled":true,"lan_connected_devices":2,"lan_connections":3,
             "token":private[0],"credential":private[2],
-            "timing":{"sampled":1,"legacy_receipts":2,"rejected":3,"clock_epoch":private[0],
+            "timing":{"sampled":1,"legacy_receipts":2,"degraded_receipts":4,"rejected":3,"clock_epoch":private[0],
                 "last":{"source":"sampled","reason":private[3],"age_ms":12.0,"rtt_ms":2.0,
                     "calibration_age_ms":500.0,"sample_span_ms":1.0,"clock_epoch":private[2],"device_name":private[4],"path":private[1]}},
             "audio":{"listeners":1,"active_connections":2,"recent":(0..18).map(|_| json!({
@@ -556,6 +561,7 @@ mod tests {
         assert_eq!(ear["lan_connections"], 3);
         assert_eq!(ear["timing"]["sampled"], 1);
         assert_eq!(ear["timing"]["legacy_receipts"], 2);
+        assert_eq!(ear["timing"]["degraded_receipts"], 4);
         assert_eq!(ear["timing"]["rejected"], 3);
         assert_eq!(ear["timing"]["last"]["source"], "sampled");
         assert_eq!(ear["timing"]["last"]["rtt_ms"], 2.0);

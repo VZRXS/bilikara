@@ -32,6 +32,7 @@ const MAX_FUTURE_MS: f64 = 15.0;
 #[derive(Debug)]
 pub(crate) enum ObservationTiming {
     Receipt,
+    DegradedReceipt(&'static str),
     Sampled {
         at: f64,
         age: f64,
@@ -43,23 +44,44 @@ pub(crate) enum ObservationTiming {
 }
 
 pub(crate) fn observation_timing(body: &Value, received: f64) -> ObservationTiming {
-    use ObservationTiming::{Receipt, Rejected, Sampled};
+    use ObservationTiming::{DegradedReceipt, Receipt, Rejected, Sampled};
     let Some(timing) = body.get("observation_timing") else {
         return Receipt;
     };
-    if !timing.is_object() || timing["version"].as_u64() != Some(1) {
+    if !received.is_finite() || received < 0.0 {
         return Rejected("invalid");
+    }
+    if !timing.is_object() {
+        return DegradedReceipt("invalid");
+    }
+    // Missing/bad quality must not mask a positively identified foreign epoch
+    // or a grossly future stamp. These guards precede ordinary fallback cases.
+    if let Some(epoch) = timing["clock_epoch"]
+        .as_str()
+        .filter(|epoch| !epoch.is_empty())
+        && !matches!(CLOCK_EPOCH.get(), Some(Ok(expected)) if epoch == expected.as_str())
+    {
+        return Rejected("epoch");
+    }
+    if timing["sampled_host_mono_ms"]
+        .as_f64()
+        .is_some_and(|at| at.is_finite() && at > received + MAX_FUTURE_MS)
+    {
+        return Rejected("future");
+    }
+    if timing["version"].as_u64() != Some(1) {
+        return DegradedReceipt("invalid");
     }
     match timing["status"].as_str() {
         Some("calibrated") => {}
-        Some("uncalibrated") => return Rejected("uncalibrated"),
-        Some("disabled") => return Rejected("disabled"),
-        Some("sampling_gap") => return Rejected("sampling_gap"),
-        _ => return Rejected("invalid"),
+        Some("uncalibrated") => return DegradedReceipt("uncalibrated"),
+        Some("disabled") => return DegradedReceipt("disabled"),
+        Some("sampling_gap") => return DegradedReceipt("sampling_gap"),
+        _ => return DegradedReceipt("invalid"),
     }
     if !matches!(CLOCK_EPOCH.get(), Some(Ok(epoch)) if timing["clock_epoch"].as_str() == Some(epoch.as_str()))
     {
-        return Rejected("epoch");
+        return DegradedReceipt("invalid");
     }
     let number = |key: &str| timing[key].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
     let (Some(at), Some(rtt), Some(calibration_age), Some(span)) = (
@@ -68,28 +90,25 @@ pub(crate) fn observation_timing(body: &Value, received: f64) -> ObservationTimi
         number("calibration_age_ms"),
         number("sample_span_ms"),
     ) else {
-        return Rejected("invalid");
+        return DegradedReceipt("invalid");
     };
-    if !received.is_finite() || received < 0.0 {
-        return Rejected("invalid");
-    }
     if span > MAX_SAMPLE_SPAN_MS {
-        return Rejected("sampling_gap");
+        return DegradedReceipt("sampling_gap");
     }
     if rtt > MAX_CLOCK_RTT_MS {
-        return Rejected("quality");
+        return DegradedReceipt("quality");
     }
     // Reported quality can only narrow this fixed server-side future budget.
     let future_tolerance = (rtt / 2.0 + span / 2.0 + 1.0).min(MAX_FUTURE_MS);
     if at > received + future_tolerance {
-        return Rejected("future");
+        return DegradedReceipt("future");
     }
     let age = (received - at).max(0.0);
     if age > MAX_OBSERVATION_AGE_MS {
-        return Rejected("stale");
+        return DegradedReceipt("stale");
     }
     if calibration_age + age > MAX_CALIBRATION_AGE_MS {
-        return Rejected("quality");
+        return DegradedReceipt("quality");
     }
     Sampled {
         at: at.min(received),
@@ -104,6 +123,7 @@ pub(crate) fn observation_timing(body: &Value, received: f64) -> ObservationTimi
 pub(crate) struct TimingDiagnostics {
     sampled: u64,
     legacy_receipts: u64,
+    degraded_receipts: u64,
     rejected: u64,
     last: Value,
 }
@@ -113,6 +133,10 @@ impl TimingDiagnostics {
             ObservationTiming::Receipt => {
                 self.legacy_receipts = self.legacy_receipts.saturating_add(1);
                 json!({"source":"receipt","reason":"legacy_missing"})
+            }
+            ObservationTiming::DegradedReceipt(reason) => {
+                self.degraded_receipts = self.degraded_receipts.saturating_add(1);
+                json!({"source":"receipt","reason":reason})
             }
             ObservationTiming::Rejected(reason) => {
                 self.rejected = self.rejected.saturating_add(1);
@@ -133,7 +157,7 @@ impl TimingDiagnostics {
     }
     pub(crate) fn snapshot(&self) -> Value {
         json!({"sampled":self.sampled,"legacy_receipts":self.legacy_receipts,
-            "rejected":self.rejected,"last":self.last})
+            "degraded_receipts":self.degraded_receipts,"rejected":self.rejected,"last":self.last})
     }
 }
 
@@ -721,37 +745,49 @@ mod tests {
             observation_timing(&base, 10_000.0),
             ObservationTiming::Sampled { at: 10_000.0, .. }
         ));
-        for (key, value, reason) in [
-            ("version", json!(2), "invalid"),
-            ("status", json!("private-path-or-error"), "invalid"),
-            ("status", json!("uncalibrated"), "uncalibrated"),
-            ("status", json!("disabled"), "disabled"),
-            ("status", json!("sampling_gap"), "sampling_gap"),
-            ("clock_epoch", json!("previous-process"), "epoch"),
-            ("clock_epoch", Value::Null, "epoch"),
-            ("sampled_host_mono_ms", json!(-1), "invalid"),
-            ("sampled_host_mono_ms", json!("NaN"), "invalid"),
-            ("sampled_host_mono_ms", json!(f64::INFINITY), "invalid"),
-            ("sampled_host_mono_ms", json!(7999.9), "stale"),
-            ("sampled_host_mono_ms", json!(10_002.1), "future"),
-            ("sampled_host_mono_ms", json!(f64::MAX), "future"),
-            ("rtt_ms", json!(-1), "invalid"),
-            ("rtt_ms", json!(20.1), "quality"),
-            ("calibration_age_ms", json!(30_000.1), "quality"),
-            ("calibration_age_ms", json!("0"), "invalid"),
-            ("sample_span_ms", json!(5.1), "sampling_gap"),
+        for (key, value, reason, suspicious) in [
+            ("version", json!(2), "invalid", false),
+            ("status", json!("private-path-or-error"), "invalid", false),
+            ("status", json!("uncalibrated"), "uncalibrated", false),
+            ("status", json!("disabled"), "disabled", false),
+            ("status", json!("sampling_gap"), "sampling_gap", false),
+            ("clock_epoch", json!("previous-process"), "epoch", true),
+            ("clock_epoch", Value::Null, "invalid", false),
+            ("sampled_host_mono_ms", json!(-1), "invalid", false),
+            ("sampled_host_mono_ms", json!("NaN"), "invalid", false),
+            (
+                "sampled_host_mono_ms",
+                json!(f64::INFINITY),
+                "invalid",
+                false,
+            ),
+            ("sampled_host_mono_ms", json!(7999.9), "stale", false),
+            ("sampled_host_mono_ms", json!(10_002.1), "future", false),
+            ("sampled_host_mono_ms", json!(f64::MAX), "future", true),
+            ("rtt_ms", json!(-1), "invalid", false),
+            ("rtt_ms", json!(20.1), "quality", false),
+            ("calibration_age_ms", json!(30_000.1), "quality", false),
+            ("calibration_age_ms", json!("0"), "invalid", false),
+            ("sample_span_ms", json!(5.1), "sampling_gap", false),
         ] {
             let mut body = base.clone();
             body["observation_timing"][key] = value;
-            assert!(
-                matches!(observation_timing(&body, 10_000.0), ObservationTiming::Rejected(found) if found == reason),
-                "{key}: {body}"
-            );
+            match observation_timing(&body, 10_000.0) {
+                ObservationTiming::Rejected(found) => {
+                    assert!(suspicious, "{key}");
+                    assert_eq!(found, reason);
+                }
+                ObservationTiming::DegradedReceipt(found) => {
+                    assert!(!suspicious, "{key}");
+                    assert_eq!(found, reason);
+                }
+                other => panic!("unexpected timing for {key}: {other:?}"),
+            }
         }
         for timing in [Value::Null, json!([]), json!("private-credential")] {
             assert!(matches!(
                 observation_timing(&json!({"observation_timing":timing}), 10_000.0),
-                ObservationTiming::Rejected("invalid")
+                ObservationTiming::DegradedReceipt("invalid")
             ));
         }
         let mut oldest = calibrated_body(8000.0);
@@ -763,7 +799,7 @@ mod tests {
         oldest["observation_timing"]["calibration_age_ms"] = json!(28_000.1);
         assert!(matches!(
             observation_timing(&oldest, 10_000.0),
-            ObservationTiming::Rejected("quality")
+            ObservationTiming::DegradedReceipt("quality")
         ));
         let mut future = calibrated_body(10_013.5);
         future["observation_timing"]["rtt_ms"] = json!(20);
@@ -776,6 +812,18 @@ mod tests {
         assert!(matches!(
             observation_timing(&future, 10_000.0),
             ObservationTiming::Rejected("future")
+        ));
+        // Suspicious timestamps must not be hidden behind an uncalibrated or
+        // unsupported metadata envelope to obtain a receipt fallback.
+        future["observation_timing"]["status"] = json!("uncalibrated");
+        assert!(matches!(
+            observation_timing(&future, 10_000.0),
+            ObservationTiming::Rejected("future")
+        ));
+        future["observation_timing"]["clock_epoch"] = json!("other-process");
+        assert!(matches!(
+            observation_timing(&future, 10_000.0),
+            ObservationTiming::Rejected("epoch")
         ));
     }
 
@@ -794,7 +842,7 @@ mod tests {
         }
         assert!(matches!(
             observation_timing(&body, 12_000.1),
-            ObservationTiming::Rejected("stale")
+            ObservationTiming::DegradedReceipt("stale")
         ));
         assert_eq!(clock_epoch().unwrap(), clock_epoch().unwrap());
     }
