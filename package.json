@@ -77,6 +77,7 @@
     "test:auxiliary": "node --test tests/signalsmith_vendor.test.mjs tests/tool_asset_metadata.test.mjs tests/tool_asset_workflows.test.mjs tests/ci_summary.test.mjs tests/ci_targets.test.mjs tests/ci_plan.test.mjs tests/ci_tests.test.mjs tests/ci_diagnostics.test.mjs tests/ci_release.test.mjs tests/android_ndk_selection.test.mjs tests/ci_sdk_space.test.mjs tests/ui_toast_ownership.test.mjs",
     "test:ear-monitor-engine": "node --test tests/ear_monitor.test.mjs",
     "test:ear-monitor": "node --test tests/ear_monitor_browser.test.mjs",
+    "test:ear-transcode": "node --test tests/ear_monitor_transcode_browser.test.mjs",
     "test:remote-sync": "node --test tests/internet_remote_frontend_contract.test.mjs tests/internet_remote_ice.test.mjs tests/internet_remote_deployment.test.mjs tests/internet_remote_host_lifecycle.test.mjs tests/internet_remote_provisioning.test.mjs",
     "test:automatic-volume": "node --test tests/automatic_volume.test.mjs",
     "test:portable-loudness": "node --test tests/portable_loudness.test.mjs",
