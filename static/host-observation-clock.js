@@ -1,8 +1,9 @@
 /* Host observation timing only; no playback controls or media ownership. */
 (function (global) {
   "use strict";
-  const limits = Object.freeze({ samples: 8, maxRttMs: 20, maxCalibrationAgeMs: 30000,
-    maxSampleSpanMs: 5, refreshMs: 5000, keepWarmMs: 15000, requestTimeoutMs: 1000 });
+  const limits = Object.freeze({ samples: 4, probeIntervalMs: 250, maxRttMs: 20, maxCalibrationAgeMs: 30000,
+    maxSampleSpanMs: 5, refreshMs: 5000, keepWarmMs: 15000, hiddenWarmMs: 20000,
+    historySamples: 16, requestTimeoutMs: 1000, maxBackoffMs: 60000 });
   const finite = value => typeof value === "number" && Number.isFinite(value);
 
   class HostClock {
@@ -10,7 +11,6 @@
       this.now = ctx.now || (() => global.performance.now());
       this.later = ctx.setTimeout || global.setTimeout.bind(global);
       this.cancelTimer = ctx.clearTimeout || global.clearTimeout.bind(global);
-      this.Abort = ctx.AbortController || global.AbortController;
       this.document = ctx.document || global.document;
       this.window = ctx.window || global;
       // Resolved lazily after app.js has loaded; preserves its iOS JSON bridge
@@ -19,15 +19,19 @@
         ? global.fetchHostApi(url, options) : global.fetch(url, options));
       this.enabled = false;
       this.best = null;
+      this.calibrations = [];
       this.version = 0;
       this.lastAttempt = -Infinity;
       this.timer = null;
-      this.controller = null;
+      this.pacing = null;
+      this.nextProbeAt = -Infinity;
+      this.retryAt = -Infinity;
+      this.backoffMs = limits.refreshMs;
       this.inFlight = null;
       this.destroyed = false;
       this.blocked = false;
       this.onVisibility = () => {
-        if (this.document?.hidden) { this.cancelWork(); return; }
+        if (this.document?.hidden) { this.cancelWork(); this.scheduleWarm(); return; }
         this.invalidate();
         if (this.enabled) this.synchronize();
       };
@@ -50,9 +54,13 @@
 
     cancelWork() {
       this.version++;
-      this.controller?.abort();
-      this.controller = null;
-      this.inFlight = null;
+      // Invalidating ownership never cancels a network request. Keep its slot
+      // until fetch and JSON parsing settle, and discard its obsolete result.
+      if (this.pacing) {
+        this.cancelTimer(this.pacing.timer);
+        this.pacing.resolve();
+        this.pacing = null;
+      }
       if (this.timer !== null) this.cancelTimer(this.timer);
       this.timer = null;
     }
@@ -60,6 +68,7 @@
     invalidate() {
       this.cancelWork();
       this.best = null;
+      this.calibrations = [];
       this.lastAttempt = -Infinity;
       this.blocked = false;
     }
@@ -69,6 +78,35 @@
       this.invalidate();
       this.enabled = enabled;
       if (enabled) this.synchronize();
+    }
+
+    selectBest(at) {
+      // Keep each probe's original age: a slower warm reply cannot renew or
+      // replace a better mapping, and an expired minimum cannot live forever.
+      this.calibrations = this.calibrations.filter(sample => at >= sample.at
+        && at - sample.at <= limits.maxCalibrationAgeMs);
+      this.best = this.calibrations.reduce((best, sample) => !best || sample.rtt < best.rtt ? sample : best, null);
+      return this.best;
+    }
+
+    remember(samples) {
+      this.calibrations = this.calibrations.concat(samples).slice(-limits.historySamples);
+      this.selectBest(this.now());
+    }
+
+    scheduleWarm() {
+      if (this.timer !== null) this.cancelTimer(this.timer);
+      this.timer = null;
+      if (this.destroyed || this.blocked || !this.enabled) return;
+      // Hidden timers may run much later. Probe once when allowed; never catch
+      // up with bursts or extend a mapping's 30-second quality lifetime.
+      const version = this.version;
+      const timer = this.later(() => {
+        if (version !== this.version || this.timer !== timer) return;
+        this.timer = null;
+        this.synchronize(true);
+      }, Math.max(this.document?.hidden ? limits.hiddenWarmMs : limits.keepWarmMs, this.retryAt - this.now()));
+      this.timer = timer;
     }
 
     capture(readPosition, options = {}) {
@@ -81,7 +119,7 @@
       const at = (before + after) / 2;
       const span = after - before;
       if (!finite(before) || !finite(after) || span < 0 || (this.best && at < this.best.at)) this.invalidate();
-      const best = this.best;
+      const best = this.selectBest(at);
       const age = best ? at - best.at : null;
       let status = "uncalibrated";
       if (!enabled) status = "disabled";
@@ -105,61 +143,75 @@
     synchronize(warm = false) {
       if (this.inFlight) return this.inFlight;
       const started = this.now();
-      const fresh = this.best && started >= this.best.at && started - this.best.at <= limits.maxCalibrationAgeMs;
-      const interval = fresh ? limits.keepWarmMs : limits.refreshMs;
-      if (this.destroyed || !this.enabled || this.document?.hidden || this.blocked
-        || typeof this.request !== "function" || typeof this.Abort !== "function"
-        || !finite(started) || started - this.lastAttempt < interval) return Promise.resolve();
+      const fresh = this.selectBest(started);
+      const interval = this.document?.hidden ? limits.hiddenWarmMs : fresh ? limits.keepWarmMs : limits.refreshMs;
+      if (this.destroyed || !this.enabled || this.blocked
+        || typeof this.request !== "function" || !finite(started)) return Promise.resolve();
+      if (started < this.retryAt || started - this.lastAttempt < interval) {
+        if (this.timer === null) this.scheduleWarm();
+        return Promise.resolve();
+      }
       if (this.timer !== null) this.cancelTimer(this.timer);
       this.timer = null;
       this.lastAttempt = started;
       const version = this.version;
-      let best = null;
       const operation = (async () => {
         let epoch = null;
-        const samples = warm || fresh ? 1 : limits.samples;
+        const samples = warm || fresh || this.document?.hidden ? 1 : limits.samples;
         for (let index = 0; index < samples; index++) {
-          const controller = new this.Abort();
-          this.controller = controller;
-          const timeout = this.later(() => controller.abort(), limits.requestTimeoutMs);
+          while (this.now() < this.nextProbeAt) {
+            const wait = this.nextProbeAt - this.now();
+            await new Promise(resolve => { this.pacing = {resolve, timer: this.later(resolve, wait)}; });
+            this.pacing = null;
+            if (version !== this.version || this.destroyed || !this.enabled) return;
+          }
+          if (version !== this.version || this.destroyed || !this.enabled) return;
+          let expired = false;
+          const timeout = this.later(() => { expired = true; }, limits.requestTimeoutMs);
           try {
             const t0 = this.now();
-            const response = await this.request("/api/ear-monitor/clock", { signal: controller.signal, cache: "no-store" });
+            this.nextProbeAt = t0 + limits.probeIntervalMs;
+            const response = await this.request("/api/ear-monitor/clock", { cache: "no-store" });
+            // Rate feedback outlives the round that sent the request. Focus or
+            // permission toggles cannot erase a device-budget cooldown.
+            if (response.status === 429) {
+              this.retryAt = this.now() + this.backoffMs;
+              this.backoffMs = Math.min(this.backoffMs * 2, limits.maxBackoffMs);
+            }
             if (version !== this.version || this.destroyed) return;
             if (!response.ok) {
-              if (response.status === 403 || response.status === 404) { this.blocked = true; this.best = null; }
+              if (response.status === 403 || response.status === 404) {
+                this.blocked = true; this.best = null; this.calibrations = [];
+              }
               throw new Error("clock_unavailable");
             }
             const envelope = await response.json();
             const t1 = this.now();
             if (version !== this.version || this.destroyed) return;
+            if (expired || t1 - t0 > limits.requestTimeoutMs) break;
             const data = envelope?.ok === true ? envelope.data : null;
             if (!data || typeof data.clock_epoch !== "string" || !data.clock_epoch
               || data.clock_epoch.length > 128 || !finite(data.host_mono_ms) || data.host_mono_ms < 0
               || !finite(t0) || !finite(t1) || t1 < t0) throw new Error("invalid_clock");
-            if (epoch !== null && epoch !== data.clock_epoch) best = null;
-            if (this.best && this.best.epoch !== data.clock_epoch) this.best = null;
+            if (epoch !== null && epoch !== data.clock_epoch) { this.best = null; this.calibrations = []; }
+            if (this.best && this.best.epoch !== data.clock_epoch) { this.best = null; this.calibrations = []; }
             epoch = data.clock_epoch;
             const rtt = t1 - t0;
-            if (rtt <= limits.maxRttMs && (!best || rtt < best.rtt)) {
-              best = { epoch, rtt, at: t1, offset: data.host_mono_ms - (t0 + t1) / 2 };
+            this.backoffMs = limits.refreshMs;
+            if (rtt <= limits.maxRttMs) {
+              this.remember([{ epoch, rtt, at: t1, offset: data.host_mono_ms - (t0 + t1) / 2 }]);
             }
           } finally {
             this.cancelTimer(timeout);
-            if (this.controller === controller) this.controller = null;
           }
         }
-        if (version === this.version && best) this.best = best;
       })().catch(() => {
-        if (version === this.version && !this.blocked && best) this.best = best;
         // A temporary slow/failed round need not discard a still-fresh mapping.
         // A 403/404 stops background probes; a later enabled capture can retry.
       }).finally(() => {
-        if (version !== this.version) return;
         this.inFlight = null;
-        if (!this.destroyed && !this.blocked && this.enabled && !this.document?.hidden) {
-          this.timer = this.later(() => { this.timer = null; this.synchronize(true); }, limits.keepWarmMs);
-        }
+        this.scheduleWarm();
+        if (version !== this.version && !this.document?.hidden && this.enabled && !this.destroyed) this.synchronize();
       });
       this.inFlight = operation;
       return operation;
