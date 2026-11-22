@@ -1,6 +1,44 @@
 //! Portable timing checks and explicitly required real-companion package checks.
 use super::*;
 
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_LIBAV_COMPANION"]
+fn real_companion_remux_poll_cancellation_keeps_shared_stop() {
+    let companion = PathBuf::from(
+        std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").expect("companion required"),
+    );
+    let probe = unsafe { LibavMetadataProbe::load(&companion) }.unwrap();
+    let directory = Scratch::new(&std::env::temp_dir()).unwrap();
+    fs::remove_file(&directory.file).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/bbdown/audio.m4a");
+    let stop = AtomicBool::new(false);
+    let publishing = std::cell::Cell::new(false);
+    let poll = || publishing.get();
+    let callback = super::super::Callback::with_poll(&stop, &poll);
+    let result = probe.remux_impl(
+        &CopyRemuxRequest {
+            source: &source,
+            destination: &directory.file,
+            expected_kind: ExpectedMediaKind::Audio,
+        },
+        CopyProfile::Mp4,
+        &callback,
+        &mut || publishing.set(true),
+        &mut || panic!("cancelled remux must not publish"),
+    );
+    assert!(
+        publishing.get(),
+        "cancel only after real C remux and validation"
+    );
+    assert_eq!(result.unwrap_err(), ProbeError::Cancelled);
+    assert!(!stop.load(Ordering::Acquire));
+    assert!(!directory.file.exists());
+    assert_eq!(fs::read_dir(&directory.directory).unwrap().count(), 0);
+}
+
 fn summary(base: super::super::TimeBase) -> super::super::PacketSummary {
     use super::super::{PacketSummary, StreamType, TimestampBounds};
     PacketSummary {

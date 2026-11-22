@@ -71,7 +71,8 @@ under Cargo's validation.
 Desktop/Linux runs `npm run test:ear-companion` after exporting the rebuilt
 `BILIKARA_TEST_LIBAV_COMPANION`. This required gate generates private FLAC
 fixtures, sets `BILIKARA_TEST_EAR_FIXTURES`, and executes the two H1 audio ABI
-tests plus H2's transcode/read/eviction test individually with `--exact --ignored`.
+tests, H2's transcode/read/eviction and cancellation/Host-HTTP tests, and the
+media-routing and remux cancellation-isolation tests individually with `--exact --ignored`.
 Every selection must report exactly one passing test; missing inputs, invalid
 companions and renamed or skipped cases fail the job. It reuses the native-host
 test artifact selected by Cargo, without rebuilding the upstream C libraries.

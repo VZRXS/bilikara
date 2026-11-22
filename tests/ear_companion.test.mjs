@@ -21,6 +21,9 @@ test('required ear companion: formats, failure boundaries and service leases', {
     'experimental_libav::ear_audio::native::tests::real_companion_formats_and_edit_list_alignment',
     'experimental_libav::ear_audio::native::tests::real_companion_rejects_corruption_no_audio_quota_and_cancellation',
     'native_host::ear_monitor::transcode::tests::real_companion_transcode_read_and_evict',
+    'native_host::ear_monitor::transcode::tests::real_companion_cancel_keeps_host_http_alive',
+    'media_routing::tests::real_companion_routing_cancellation_does_not_mutate_shared_stop',
+    'experimental_libav::remux::package_tests::real_companion_remux_poll_cancellation_keeps_shared_stop',
   ]) {
     const result = await runNative(binary, ['--exact', name, '--ignored', '--nocapture'], environment, 90000, root);
     assert.equal(result.status, 0, `${name}\n${result.stdout}${result.stderr}`);

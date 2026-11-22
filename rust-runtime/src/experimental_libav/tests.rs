@@ -415,18 +415,19 @@ fn live_cancellation_and_repeated_cleanup() {
         ProbeError::Cancelled
     );
     assert!(callback.observations.load(Ordering::Relaxed) >= 2);
-    assert!(flag.load(Ordering::Relaxed));
+    assert!(!flag.load(Ordering::Acquire));
     let fds = || std::fs::read_dir("/proc/self/fd").unwrap().count();
     let before = fds();
     for _ in 0..100 {
         assert_eq!(probe_file(&probe, "av.mp4").unwrap().streams.len(), 2);
         assert!(probe_file(&probe, "truncated.mp4").is_err());
-        flag.store(false, Ordering::Relaxed);
-        callback.observations.store(0, Ordering::Relaxed);
+        let mut callback = Callback::new(&flag);
+        callback.cancel_on_observation = 2;
         assert_eq!(
             probe.probe_with_callback(&source, &callback).unwrap_err(),
             ProbeError::Cancelled
         );
+        assert!(!flag.load(Ordering::Acquire));
     }
     assert_eq!(fds(), before, "no input descriptor accumulation");
 }

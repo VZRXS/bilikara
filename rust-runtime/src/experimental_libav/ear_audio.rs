@@ -509,6 +509,7 @@ mod native {
                 Err(ProbeError::Cancelled)
             ));
             assert!(std::fs::metadata(&cancelled).unwrap().len() > 1024);
+            assert!(!stop.load(std::sync::atomic::Ordering::Acquire));
             let output = temp.empty("quota.part");
             assert!(
                 probe
@@ -529,6 +530,7 @@ mod native {
                     .ear_audio_with_poll(&input, &output, 1024 * 1024, &stop, &|| panic!("cancel")),
                 Err(ProbeError::Cancelled)
             ));
+            assert!(!stop.load(std::sync::atomic::Ordering::Acquire));
             let video = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .unwrap()
@@ -604,7 +606,8 @@ mod native {
             let mut callback = Callback::with_poll(&stop, &poll);
             let opaque = (&mut callback as *mut Callback<'_>).cast();
             assert_eq!(cancellation_callback(opaque), 1);
-            assert!(stop.load(std::sync::atomic::Ordering::Relaxed));
+            assert!(!stop.load(std::sync::atomic::Ordering::Acquire));
+            assert_eq!(cancellation_callback(opaque), 1);
         }
     }
 }

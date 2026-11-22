@@ -743,6 +743,44 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires trusted BILIKARA_TEST_LIBAV_COMPANION"]
+    fn real_companion_routing_cancellation_does_not_mutate_shared_stop() {
+        let companion = PathBuf::from(
+            std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").expect("companion required"),
+        );
+        let stop = AtomicBool::new(false);
+        // Exercise both actual with_poll entry points after loading the library.
+        // Cancellation precedes opening the source or creating any destination.
+        let source = companion.with_extension("missing-source");
+        let destination = companion.with_extension("must-not-be-created");
+        let request = InspectRequest {
+            schema_version: 1,
+            operation: Operation::Metadata,
+            source: source.clone(),
+            expected_kind: ExpectedMediaKind::Audio,
+            container_hint: None,
+            compatibility: None,
+        };
+        assert_eq!(
+            inspect_libav(&request, &companion, &stop, &|| true).unwrap_err(),
+            ProbeError::Cancelled
+        );
+        assert!(!stop.load(Ordering::Acquire));
+        let request = MediaNormalizeRequest {
+            schema_version: 1,
+            source,
+            destination: destination.clone(),
+            expected_kind: ExpectedMediaKind::Audio,
+        };
+        assert_eq!(
+            normalize_libav(&request, CopyProfile::Mp4, &companion, &stop, &|| true).unwrap_err(),
+            ProbeError::Cancelled
+        );
+        assert!(!stop.load(Ordering::Acquire));
+        assert!(!destination.exists());
+    }
+
+    #[test]
     fn fallback_is_exhaustively_separate_from_s3_retry() {
         for kind in [
             MediaErrorKind::InvalidRequest,
@@ -863,7 +901,7 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(failure.kind, "cancelled");
-        flag.store(false, Ordering::Relaxed);
+        assert!(!flag.load(Ordering::Acquire));
         let missing = Configuration {
             companion: Some(fixtures.join("absent-companion")),
             ..config.clone()

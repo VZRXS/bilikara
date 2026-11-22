@@ -75,8 +75,12 @@ separate acceptance gates.
 `test:ear-companion` creates and cleans its own fixtures, exports their absolute
 directory as `BILIKARA_TEST_EAR_FIXTURES`, and uses Cargo's native-host test
 artifact. It runs `real_companion_formats_and_edit_list_alignment`,
-`real_companion_rejects_corruption_no_audio_quota_and_cancellation` and
-`real_companion_transcode_read_and_evict` by exact full name with `--ignored`.
+`real_companion_rejects_corruption_no_audio_quota_and_cancellation`,
+`real_companion_transcode_read_and_evict`,
+`real_companion_cancel_keeps_host_http_alive`,
+`real_companion_routing_cancellation_does_not_mutate_shared_stop` and
+`real_companion_remux_poll_cancellation_keeps_shared_stop` by exact full
+name with `--ignored`.
 Each must report one executed passing test. Missing/invalid companion inputs
 fail; there is no optional skip. Desktop/Linux CI runs this gate immediately
 after the required libav prerequisite checks. For individual manual Rust runs,
@@ -87,6 +91,26 @@ The suite also checks a non-millisecond tail (96,037 output frames), cancellatio
 after actual writes, byte quotas, corruption, no-audio inputs and existing-file
 protection. The C test shim checks negotiated layouts and the exact six-hour
 decoded-sample boundary at supported rates, without encoding six hours of audio.
+
+### Cancellation ownership audit
+
+The shared Rust `Callback` treats its borrowed atomic flag as read-only input.
+Poll cancellation, poll panics and test-injected C cancellation latch only its
+private atomic flag. Cancellation remains sticky for that operation, while a
+new operation sharing the owner's flag is unaffected. Owner shutdown still
+cancels all operations borrowing that flag.
+
+| Call sites | Flag ownership and regression coverage |
+| --- | --- |
+| Ear scheduler `transcode::render_task` / `ear_audio` | A fresh task flag; Host shutdown is read-only in the combined poll. Real cancellation after encoder writes leaves `/api/health` and `/api/state` serving, permits a subsequent conversion, and releases staging bytes. H1 checks cancellation and poll panic leave the borrowed flag false. |
+| Metadata probe, packet scan, copy remux and `media_routing::{inspect_libav, normalize_libav}` | Shared `Callback` never writes caller state. Probe/scan injection and both real routing entry points assert isolation. Real remux cancellation after C output/validation prevents publication and preserves the caller flag. Remux checks the same callback before/after C execution and before publication; its layout reader only reads the owner's flag. |
+| Cast mux preflight and copy/audio-transcode visitors | Preflight uses the read-only shared callback. Visitors keep stop/failure locally; callback rejection/panic cannot change the caller flag. Unit and real audio-transcode cases check this. Native cast workers supply a per-generation `mux_stop`, with a separate prefetch flag. |
+| Live TS copy and L1 live audio | TS visitors keep rejection/failure locally. L1 combines caller stop with its own failure flag; controls/visitor cancellation and panic never write caller stop. Unit and real L1 cases cover both owner cancellation and internal cancellation. Cast L1 uses the stream-owned cancellation flag. |
+| PCM decode/loudness | Uses the read-only shared callback plus a local invalid-frame flag. Malformed-frame rejection asserts the owner flag stays false. |
+| Cast self-test preparation/remux and pipeline | Preparation/remux create private task flags; their watcher writes only those flags. Pipeline and self-test watchers read Host stop and cancel their own token. The real self-test cancellation scenario asserts Host stop remains false. |
+
+The companion ABI receives only a callback plus opaque context, not a writable
+Host shutdown flag. No C ABI or cast schema change is needed for this fix.
 
 Also run the existing cast mux/session companion suites (including the Linux
 cast-session inventory), `npm run test:desktop-build` and

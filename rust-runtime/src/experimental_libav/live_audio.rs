@@ -155,7 +155,7 @@ mod tests {
         }
         // Exercise native encoder/decoder/DSP cleanup before start, after live
         // bytes, and when a Rust control callback unwinds at the FFI boundary.
-        for stage in 0..3 {
+        for stage in 0..5 {
             let stop = AtomicBool::new(stage == 0);
             let mut delivered = 0;
             let result = probe.render_live_ts(
@@ -168,10 +168,13 @@ mod tests {
                     if stage == 1 {
                         stop.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    true
+                    stage != 3
                 },
                 &mut || {
                     assert_ne!(stage, 2, "synthetic control failure");
+                    if stage == 4 {
+                        return Err(ProbeError::Cancelled);
+                    }
                     Ok(Control {
                         offset_ms: 0,
                         key_shift: 0,
@@ -191,8 +194,11 @@ mod tests {
                 );
             } else {
                 assert!(matches!(result, Err(ProbeError::Cancelled)));
-                assert_eq!(delivered > 0, stage == 1);
+                if stage < 2 {
+                    assert_eq!(delivered > 0, stage == 1);
+                }
             }
+            assert_eq!(stop.load(std::sync::atomic::Ordering::Acquire), stage < 2);
         }
     }
 
@@ -1134,6 +1140,22 @@ mod native {
     struct Cancellation<'a> {
         stop: &'a AtomicBool,
         failed: AtomicBool,
+    }
+    #[test]
+    fn l1_internal_cancellation_does_not_mutate_shared_stop() {
+        let stop = AtomicBool::new(false);
+        let mut local = Cancellation {
+            stop: &stop,
+            failed: AtomicBool::new(false),
+        };
+        let opaque = (&mut local as *mut Cancellation<'_>).cast();
+        assert_eq!(cancelled(opaque), 0);
+        local.failed.store(true, Ordering::Release);
+        assert_eq!(cancelled(opaque), 1);
+        assert!(!stop.load(Ordering::Acquire));
+        local.failed.store(false, Ordering::Release);
+        stop.store(true, Ordering::Release);
+        assert_eq!(cancelled(opaque), 1);
     }
     struct Context<'a> {
         cancellation: &'a Cancellation<'a>,

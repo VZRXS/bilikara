@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn callback_poll_cancellation_is_latched_without_mutating_shared_stop() {
+    use std::sync::atomic::Ordering;
+    let shared_stop = AtomicBool::new(false);
+    let requested = std::cell::Cell::new(true);
+    let poll = || requested.get();
+    let callback = Callback::with_poll(&shared_stop, &poll);
+    assert!(callback.is_cancelled());
+    assert!(
+        !shared_stop.load(Ordering::Acquire),
+        "task cancellation must not shut down the Host"
+    );
+    requested.set(false);
+    assert!(
+        callback.is_cancelled(),
+        "cancellation stays local and latched"
+    );
+    assert!(
+        !Callback::new(&shared_stop).is_cancelled(),
+        "another task is unaffected"
+    );
+    shared_stop.store(true, Ordering::Release);
+    assert!(
+        Callback::new(&shared_stop).is_cancelled(),
+        "owner shutdown still propagates"
+    );
+}
+
+#[test]
 fn negotiation_rejects_mismatched_runtime_facts_and_layout() {
     fn set<const N: usize>(out: &mut wire::Text<N>, value: &str) {
         out.len = value.len() as u32;

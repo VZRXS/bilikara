@@ -644,6 +644,18 @@ fn low_priority() {
         pthread_set_qos_class_self_np(0x09, 0);
     }
 }
+fn render_task(
+    context: &HostContext,
+    session: &CastSession,
+    probe: &LibavMetadataProbe,
+    path: &Path,
+    poll: &dyn Fn() -> bool,
+) -> Result<EarFile, ProbeError> {
+    let task_stop = AtomicBool::new(false);
+    session.ear_audio(probe, path, &task_stop, &|| {
+        context.stop.load(Ordering::Acquire) || poll()
+    })
+}
 fn run(context: Arc<HostContext>) {
     low_priority();
     let _ = with_app(|app| {
@@ -739,8 +751,7 @@ fn run(context: Arc<HostContext>) {
             .map_err(|_| "state")?;
             drop(retired); // filesystem deletion stays outside the AppState lock
             let path = source_path(&context, &route)?;
-            session
-                .ear_audio(&probe, &path, &context.stop, &poll)
+            render_task(&context, session, &probe, &path, &poll)
                 .map(Arc::new)
                 .map_err(|error| match error {
                     ProbeError::Cancelled => reason.get(),
@@ -1506,6 +1517,94 @@ mod tests {
             );
             assert!(!path.exists());
         });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    #[ignore = "requires freshly built companion and fixture_audio.mjs outputs"]
+    fn real_companion_cancel_keeps_host_http_alive() {
+        use std::io::{Read, Write};
+        let _serial = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let companion =
+            std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").expect("fresh companion required");
+        let inputs = PathBuf::from(
+            std::env::var_os("BILIKARA_TEST_EAR_FIXTURES").expect("ear fixtures required"),
+        );
+        let probe = unsafe { LibavMetadataProbe::load(Path::new(&companion)) }.unwrap();
+        crate::execute_app_state(crate::AppStateRequest::Shutdown { schema_version: 1 });
+        let seed = serde_json::from_value(json!({"session_users":["Alice"],"session_started_at":1,"session_played_file":"session.json","updated_at":1})).unwrap();
+        assert!(
+            crate::execute_app_state(crate::AppStateRequest::Initialize {
+                schema_version: 1,
+                state: Box::new(seed)
+            })
+            .error()
+            .is_none()
+        );
+        let root = root();
+        let host = crate::native_host::NativeHost::start(&root, Arc::new(|_| None)).unwrap();
+        let ctx = host.context.clone();
+        let token = with_app(|app| Ok(app.native().host_token.clone())).unwrap();
+        let assert_http = |path: &str| {
+            let mut socket =
+                std::net::TcpStream::connect(("127.0.0.1", host.local_port())).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            write!(socket, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: bilikara_native={token}\r\nConnection: close\r\n\r\n", host.local_port()).unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 "), "{path}: {response}");
+        };
+        assert_http("/api/health");
+        let storage = CastSession::new_ear(&ctx.cache_root, QUOTA).unwrap();
+        let directory = std::fs::read_dir(ctx.cache_root.join(".ear"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_dir())
+            .unwrap();
+        let written = std::cell::Cell::new(false);
+        let input = inputs.join("flac-24-96.flac");
+        let result = render_task(&ctx, &storage, &probe, &input, &|| {
+            let partial = std::fs::read_dir(&directory).unwrap().any(|entry| {
+                let path = entry.unwrap().path();
+                path.extension().is_some_and(|ext| ext == "part")
+                    && std::fs::metadata(path).unwrap().len() > 1024
+            });
+            written.set(written.get() || partial);
+            partial
+        });
+        assert!(matches!(result, Err(ProbeError::Cancelled)));
+        assert!(
+            written.get(),
+            "cancel after actual encoder writes, not before admission"
+        );
+        assert_eq!(storage.used_bytes(), 0);
+        // Let the real Host graceful-shutdown watcher observe any poisoned stop.
+        thread::sleep(Duration::from_millis(350));
+        assert_http("/api/health");
+        assert_http("/api/state");
+        assert!(!ctx.stop.load(Ordering::Acquire));
+        drop(render_task(&ctx, &storage, &probe, &input, &|| false).unwrap());
+        assert_eq!(storage.used_bytes(), 0);
+        ctx.stop.store(true, Ordering::Release);
+        let polled = std::cell::Cell::new(false);
+        assert!(matches!(
+            render_task(&ctx, &storage, &probe, &input, &|| {
+                polled.set(true);
+                false
+            }),
+            Err(ProbeError::Cancelled)
+        ));
+        assert!(
+            !polled.get(),
+            "process shutdown cancels a task before its own poll"
+        );
+        drop(storage);
+        drop(host);
+        drop(ctx);
+        crate::execute_app_state(crate::AppStateRequest::Shutdown { schema_version: 1 });
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

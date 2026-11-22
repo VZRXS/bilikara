@@ -331,6 +331,41 @@ mod native {
             }
         }
     }
+    #[test]
+    fn cast_copy_and_audio_callback_cancellation_does_not_mutate_shared_stop() {
+        let stop = AtomicBool::new(false);
+        for panic in [false, true] {
+            let mut callback = |_: CastEvent<'_>| {
+                assert!(!panic, "callback panic");
+                false
+            };
+            let mut visitor = Visitor {
+                cancelled: &stop,
+                callback: &mut callback,
+                failed: false,
+                stopped: false,
+                pacing: CastPacing::FullSpeed,
+                began: std::time::Instant::now(),
+                last_us: 0,
+                bytes: 0,
+                limit: 1024,
+                start: None,
+            };
+            assert_eq!(
+                deliver(
+                    &mut visitor,
+                    CastEvent::Data {
+                        bytes: &[0x47; 188],
+                        time_us: 0,
+                        key: true
+                    }
+                ),
+                1
+            );
+            assert_eq!(cancelled((&mut visitor as *mut Visitor<'_>).cast()), 1);
+            assert!(!stop.load(Ordering::Acquire));
+        }
+    }
     extern "C" fn on_start(opaque: *mut c_void, raw: *const StartData) -> i32 {
         // SAFETY: synchronous companion borrows this visitor and start data.
         let visitor = unsafe { &mut *(opaque as *mut Visitor<'_>) };

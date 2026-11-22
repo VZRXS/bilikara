@@ -326,6 +326,26 @@ mod native {
             }
         }
     }
+    #[test]
+    fn live_copy_callback_cancellation_does_not_mutate_shared_stop() {
+        let stop = AtomicBool::new(false);
+        for panic in [false, true] {
+            let mut callback = |_: &[u8], _: i64, _: bool| {
+                assert!(!panic, "callback panic");
+                false
+            };
+            let mut visitor = Visitor {
+                cancelled: &stop,
+                callback: &mut callback,
+                failed: false,
+                stopped: false,
+            };
+            let opaque = (&mut visitor as *mut Visitor<'_>).cast();
+            assert_eq!(visit(opaque, [0x47; 188].as_ptr(), 188, 0, 1), 1);
+            assert_eq!(cancelled(opaque), 1);
+            assert!(!stop.load(Ordering::Acquire));
+        }
+    }
     pub(super) fn run(
         probe: &LibavMetadataProbe,
         video: &Path,

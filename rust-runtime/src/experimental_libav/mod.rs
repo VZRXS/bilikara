@@ -430,7 +430,9 @@ fn backend_error(message: &str) -> ProbeError {
     target_os = "windows"
 ))]
 pub(crate) struct Callback<'a> {
+    // Caller-owned shutdown is an input, never a callback output.
     pub(crate) flag: &'a AtomicBool,
+    cancelled: AtomicBool,
     poll: Option<&'a dyn Fn() -> bool>,
     #[cfg(test)]
     cancel_on_observation: u32,
@@ -447,6 +449,7 @@ impl<'a> Callback<'a> {
     fn new(flag: &'a AtomicBool) -> Self {
         Self {
             flag,
+            cancelled: AtomicBool::new(false),
             poll: None,
             #[cfg(test)]
             cancel_on_observation: 0,
@@ -464,14 +467,19 @@ impl<'a> Callback<'a> {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         use std::sync::atomic::Ordering;
+        if self.cancelled.load(Ordering::Acquire) {
+            return true;
+        }
         // A panicking host callback fails closed as cancellation. It cannot
         // unwind through the C interrupt callback or invite backend fallback.
-        if self.poll.is_some_and(|poll| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).unwrap_or(true)
-        }) {
-            self.flag.store(true, Ordering::Relaxed);
+        if self.flag.load(Ordering::Acquire)
+            || self.poll.is_some_and(|poll| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).unwrap_or(true)
+            })
+        {
+            self.cancelled.store(true, Ordering::Release);
         }
-        self.flag.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Acquire)
     }
 }
 #[cfg(any(
@@ -488,7 +496,7 @@ extern "C" fn cancellation_callback(opaque: *mut std::ffi::c_void) -> i32 {
     let callback = unsafe { &*opaque.cast::<Callback<'_>>() };
     #[cfg(test)]
     if callback.observations.fetch_add(1, Ordering::Relaxed) + 1 == callback.cancel_on_observation {
-        callback.flag.store(true, Ordering::Relaxed);
+        callback.cancelled.store(true, Ordering::Release);
     }
     i32::from(callback.is_cancelled())
 }

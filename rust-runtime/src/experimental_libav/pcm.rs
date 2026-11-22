@@ -183,6 +183,27 @@ mod native {
         }));
         i32::from(!matches!(outcome, Ok(true)))
     }
+    #[test]
+    fn rejected_pcm_callback_does_not_mutate_shared_stop() {
+        let stop = AtomicBool::new(false);
+        let mut visitor = Visitor {
+            cancelled: &stop,
+            meter: None,
+            error: false,
+        };
+        assert_eq!(
+            visit(
+                (&mut visitor as *mut Visitor<'_>).cast(),
+                std::ptr::null(),
+                1,
+                2,
+                48000
+            ),
+            1
+        );
+        assert!(visitor.error);
+        assert!(!stop.load(Ordering::Acquire));
+    }
     impl LibavMetadataProbe {
         pub(super) fn decode_loudness(
             &self,

@@ -212,6 +212,10 @@ fn scenario(name: &str) -> Value {
                         start.elapsed() < Duration::from_secs(3),
                         "cancellation exceeded 3 seconds"
                     );
+                    assert!(
+                        !host.context.stop.load(Ordering::Acquire),
+                        "self-test cancellation must not shut down the Host"
+                    );
                     break;
                 }
                 let cell = state["cell"].as_str().unwrap();

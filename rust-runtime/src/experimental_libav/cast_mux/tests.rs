@@ -628,6 +628,10 @@ fn live_start_precedes_data_and_file_ts_avoids_cbr_padding() {
     );
     assert!(matches!(result, Err(ProbeError::Cancelled)));
     assert_eq!(data, 1); // start is delivered even though no EOF/summary was reached
+    assert!(
+        !stop.load(Ordering::Acquire),
+        "cast audio cancellation stays task-local"
+    );
     for panic in [false, true] {
         let result = probe.cast_ts_with_events(
             &inputs,
@@ -645,6 +649,7 @@ fn live_start_precedes_data_and_file_ts_avoids_cbr_padding() {
         } else {
             assert!(matches!(result, Err(ProbeError::Cancelled)));
         }
+        assert!(!stop.load(Ordering::Acquire));
     }
     let session = CastSession::new(&root, 8 * 1024 * 1024).unwrap();
     let file = session.mux(&probe, &inputs, CastFormat::Ts, &stop).unwrap();
