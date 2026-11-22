@@ -175,6 +175,10 @@ parameters must increment `PARAMETERS_VERSION` so URL `v` changes and old cached
 encodings are invalidated. Never export tokens, credentials, device names, paths
 or song titles in ear diagnostics. See `docs/ear-monitor.md` for the durable
 service contract and `media-libav/EAR_AUDIO.md` for its native audio ABI.
+Pair Web media positions with validated Host process-monotonic sampling times;
+keep clock metadata outside observation equality and preserve replay anchors.
+Mark legacy receipt fallback explicitly in diagnostics; invalid new timing must
+not relabel an old media position as a fresh observation.
 
 ### Queue ordering authority (R7)
 

@@ -9,6 +9,54 @@ fn ear_monitor(value: &Value) -> Value {
     for key in ["lan_connected_devices", "lan_connections"] {
         safe[key] = json!(value[key].as_u64().unwrap_or(0));
     }
+    let timing = &value["timing"];
+    let mut timing_summary = json!({});
+    for key in ["sampled", "legacy_receipts", "rejected"] {
+        timing_summary[key] = json!(timing[key].as_u64().unwrap_or(0));
+    }
+    let last = &timing["last"];
+    let mut last_safe = json!({});
+    if let Some(source) = last["source"]
+        .as_str()
+        .filter(|source| matches!(*source, "sampled" | "receipt" | "rejected"))
+    {
+        last_safe["source"] = json!(source);
+    }
+    if let Some(reason) = last["reason"].as_str().filter(|reason| {
+        matches!(
+            *reason,
+            "legacy_missing"
+                | "invalid"
+                | "uncalibrated"
+                | "disabled"
+                | "sampling_gap"
+                | "epoch"
+                | "quality"
+                | "future"
+                | "stale"
+        )
+    }) {
+        last_safe["reason"] = json!(reason);
+    }
+    for (key, maximum) in [
+        ("age_ms", 2000.0),
+        ("rtt_ms", 20.0),
+        ("calibration_age_ms", 30_000.0),
+        ("sample_span_ms", 5.0),
+    ] {
+        if let Some(number) = last[key]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0 && *n <= maximum)
+        {
+            last_safe[key] = json!(number);
+        }
+    }
+    timing_summary["last"] = if last.is_object() {
+        last_safe
+    } else {
+        Value::Null
+    };
+    safe["timing"] = timing_summary;
     let audio = &value["audio"];
     safe["audio"] = json!({
         "listeners":audio["listeners"].as_u64().unwrap_or(0),
@@ -483,6 +531,9 @@ mod tests {
         recent[23]["source_codec"] = json!(private[3]);
         let raw = json!({"enabled":true,"lan_connected_devices":2,"lan_connections":3,
             "token":private[0],"credential":private[2],
+            "timing":{"sampled":1,"legacy_receipts":2,"rejected":3,"clock_epoch":private[0],
+                "last":{"source":"sampled","reason":private[3],"age_ms":12.0,"rtt_ms":2.0,
+                    "calibration_age_ms":500.0,"sample_span_ms":1.0,"clock_epoch":private[2],"device_name":private[4],"path":private[1]}},
             "audio":{"listeners":1,"active_connections":2,"recent":(0..18).map(|_| json!({
                 "last_seen_ago_s":1.0,"bytes":123,"device_name":private[4],"track_id":private[3],"digest":private[2]
             })).collect::<Vec<_>>()},
@@ -503,6 +554,14 @@ mod tests {
         let ear = &runtime["diagnostics"]["ear_monitor"];
         assert_eq!(ear["enabled"], true);
         assert_eq!(ear["lan_connections"], 3);
+        assert_eq!(ear["timing"]["sampled"], 1);
+        assert_eq!(ear["timing"]["legacy_receipts"], 2);
+        assert_eq!(ear["timing"]["rejected"], 3);
+        assert_eq!(ear["timing"]["last"]["source"], "sampled");
+        assert_eq!(ear["timing"]["last"]["rtt_ms"], 2.0);
+        assert_eq!(ear["timing"]["last"]["age_ms"], 12.0);
+        assert!(ear["timing"]["last"].get("clock_epoch").is_none());
+        assert!(ear["timing"]["last"].get("reason").is_none());
         assert_eq!(ear["audio"]["listeners"], 1);
         assert_eq!(ear["audio"]["active_connections"], 2);
         assert_eq!(ear["audio"]["recent"].as_array().unwrap().len(), 16);

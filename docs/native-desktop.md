@@ -1619,15 +1619,22 @@ one process-wide monotonic origin, not the system wall clock; reconnecting clien
 must resample it after Host restart. Audio position is
 `max(0, media_time - av_delay_ms / 1000)`, matching the Host split player.
 
-The receipt is stored separately from the status used for duplicate detection.
-Web/cast receipts are sampled on entry to the locked observation adapter, before
-validation and durable commit I/O. They still include the small Host loopback
-transport bias; they are not timestamps measured inside the browser player.
+Timing metadata is stored separately from the status used for duplicate detection.
+Web observations with valid B2 timing pair the media position with its frozen
+browser sampling instant, translated into the Host process's monotonic clock.
+Only the authenticated loopback Host's current claimed generation may submit it;
+invalid or unavailable new-client timing leaves playback state accepted without
+an extrapolatable anchor. Old clients without timing retain an adapter-entry
+receipt (before validation and durable commit I/O), explicitly marked as degraded
+in Host diagnostics; that legacy receipt still includes transport/queue bias.
+Cast receipts retain their existing adapter-entry timing. See the
+[sampling and calibration contract](ear-monitor.md#观测采样时刻与标定) for fields,
+fixed quality/age bounds and restart/recovery behavior.
 Replaying an accepted sequence does not refresh its anchor or produce a conflict.
 Snapshots never create timestamps. A changed item or playback generation hides
 the old status and anchor; a change of output owner hides a mismatched anchor
 until that owner commits an observation. Effective AV-delay changes alone do not
-refresh the receipt: a client can shift the target by subtracting the difference
+refresh the anchor time: a client can shift the target by subtracting the difference
 between the new effective delay and `anchor.av_delay_ms`. Key shift is informational;
 ear monitoring does not follow Host pitch changes. Remote playback
 is available only for `source: "web"`; TV/native output positions are diagnostic.
@@ -1635,7 +1642,7 @@ is available only for `source: "web"`; TV/native output positions are diagnostic
 ### Clock sampling
 
 `GET /api/ear-monitor/clock` returns
-`{"ok":true,"data":{"host_mono_ms":123456.7}}`. It accepts an authenticated Host
+`{"ok":true,"data":{"host_mono_ms":123456.7,"clock_epoch":"opaque-epoch"}}`. It accepts an authenticated Host
 or LAN Remote cookie from a loopback, private or link-local peer, including IPv6
 ULA/link-local, RFC 6598 CGNAT (100.64/10), and IPv4-mapped LAN addresses. Global
 IPv6 peers remain unavailable because their address alone cannot establish a LAN

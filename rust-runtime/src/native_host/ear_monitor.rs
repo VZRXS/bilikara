@@ -12,6 +12,131 @@ use std::time::Instant;
 mod policy;
 pub(crate) mod transcode;
 
+// Initialized only by the clock endpoint, outside the AppState lock. Validation
+// merely reads it: a client cannot cause entropy acquisition under that lock.
+static CLOCK_EPOCH: std::sync::OnceLock<Result<String, ()>> = std::sync::OnceLock::new();
+pub(crate) fn clock_epoch() -> Result<&'static str, ApiError> {
+    CLOCK_EPOCH
+        .get_or_init(|| token().map_err(|_| ()))
+        .as_ref()
+        .map(String::as_str)
+        .map_err(|_| ApiError::new(503, "ear_clock_unavailable", "无法标定播放时钟"))
+}
+
+pub(crate) const MAX_OBSERVATION_AGE_MS: f64 = 2000.0;
+const MAX_CLOCK_RTT_MS: f64 = 20.0;
+const MAX_CALIBRATION_AGE_MS: f64 = 30_000.0;
+const MAX_SAMPLE_SPAN_MS: f64 = 5.0;
+const MAX_FUTURE_MS: f64 = 15.0;
+
+#[derive(Debug)]
+pub(crate) enum ObservationTiming {
+    Receipt,
+    Sampled {
+        at: f64,
+        age: f64,
+        rtt: f64,
+        calibration_age: f64,
+        span: f64,
+    },
+    Rejected(&'static str),
+}
+
+pub(crate) fn observation_timing(body: &Value, received: f64) -> ObservationTiming {
+    use ObservationTiming::{Receipt, Rejected, Sampled};
+    let Some(timing) = body.get("observation_timing") else {
+        return Receipt;
+    };
+    if !timing.is_object() || timing["version"].as_u64() != Some(1) {
+        return Rejected("invalid");
+    }
+    match timing["status"].as_str() {
+        Some("calibrated") => {}
+        Some("uncalibrated") => return Rejected("uncalibrated"),
+        Some("disabled") => return Rejected("disabled"),
+        Some("sampling_gap") => return Rejected("sampling_gap"),
+        _ => return Rejected("invalid"),
+    }
+    if !matches!(CLOCK_EPOCH.get(), Some(Ok(epoch)) if timing["clock_epoch"].as_str() == Some(epoch.as_str()))
+    {
+        return Rejected("epoch");
+    }
+    let number = |key: &str| timing[key].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+    let (Some(at), Some(rtt), Some(calibration_age), Some(span)) = (
+        number("sampled_host_mono_ms"),
+        number("rtt_ms"),
+        number("calibration_age_ms"),
+        number("sample_span_ms"),
+    ) else {
+        return Rejected("invalid");
+    };
+    if !received.is_finite() || received < 0.0 {
+        return Rejected("invalid");
+    }
+    if span > MAX_SAMPLE_SPAN_MS {
+        return Rejected("sampling_gap");
+    }
+    if rtt > MAX_CLOCK_RTT_MS {
+        return Rejected("quality");
+    }
+    // Reported quality can only narrow this fixed server-side future budget.
+    let future_tolerance = (rtt / 2.0 + span / 2.0 + 1.0).min(MAX_FUTURE_MS);
+    if at > received + future_tolerance {
+        return Rejected("future");
+    }
+    let age = (received - at).max(0.0);
+    if age > MAX_OBSERVATION_AGE_MS {
+        return Rejected("stale");
+    }
+    if calibration_age + age > MAX_CALIBRATION_AGE_MS {
+        return Rejected("quality");
+    }
+    Sampled {
+        at: at.min(received),
+        age,
+        rtt,
+        calibration_age,
+        span,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TimingDiagnostics {
+    sampled: u64,
+    legacy_receipts: u64,
+    rejected: u64,
+    last: Value,
+}
+impl TimingDiagnostics {
+    pub(crate) fn record(&mut self, timing: &ObservationTiming) {
+        self.last = match timing {
+            ObservationTiming::Receipt => {
+                self.legacy_receipts = self.legacy_receipts.saturating_add(1);
+                json!({"source":"receipt","reason":"legacy_missing"})
+            }
+            ObservationTiming::Rejected(reason) => {
+                self.rejected = self.rejected.saturating_add(1);
+                json!({"source":"rejected","reason":reason})
+            }
+            ObservationTiming::Sampled {
+                age,
+                rtt,
+                calibration_age,
+                span,
+                ..
+            } => {
+                self.sampled = self.sampled.saturating_add(1);
+                json!({"source":"sampled","age_ms":age,"rtt_ms":rtt,
+                    "calibration_age_ms":calibration_age,"sample_span_ms":span})
+            }
+        };
+    }
+    pub(crate) fn snapshot(&self) -> Value {
+        json!({"sampled":self.sampled,"legacy_receipts":self.legacy_receipts,
+            "rejected":self.rejected,"last":self.last})
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ClockRequests(HashMap<String, VecDeque<Instant>>);
 
@@ -90,11 +215,12 @@ fn authorize_clock(
 
 pub(super) async fn clock(identity: Identity, address: IpAddr) -> Result<Response, ApiError> {
     state_task(move |app| authorize_clock(app, &identity, address, Instant::now())).await?;
+    let epoch = clock_epoch()?;
     // Stamp after authorization: no snapshot serialization or I/O between this
     // sample and the response, and no AppState lock while reading the clock.
     Ok(json_response(
         200,
-        json!({"ok":true,"data":{"host_mono_ms":host_mono_ms()}}),
+        json!({"ok":true,"data":{"host_mono_ms":host_mono_ms(),"clock_epoch":epoch}}),
     ))
 }
 
@@ -577,6 +703,101 @@ pub(super) async fn route(
 mod tests {
     use super::*;
     use crate::app_state::{AppStateRequest, CacheEvent};
+
+    fn calibrated_body(at: f64) -> Value {
+        json!({"observation_timing":{"version":1,"status":"calibrated",
+            "clock_epoch":clock_epoch().unwrap(),"sampled_host_mono_ms":at,
+            "rtt_ms":2,"calibration_age_ms":0,"sample_span_ms":0}})
+    }
+
+    #[test]
+    fn ear_observation_timing_boundaries_epoch_and_untrusted_quality() {
+        let base = calibrated_body(10_000.0);
+        assert!(matches!(
+            observation_timing(&json!({}), 10_000.0),
+            ObservationTiming::Receipt
+        ));
+        assert!(matches!(
+            observation_timing(&base, 10_000.0),
+            ObservationTiming::Sampled { at: 10_000.0, .. }
+        ));
+        for (key, value, reason) in [
+            ("version", json!(2), "invalid"),
+            ("status", json!("private-path-or-error"), "invalid"),
+            ("status", json!("uncalibrated"), "uncalibrated"),
+            ("status", json!("disabled"), "disabled"),
+            ("status", json!("sampling_gap"), "sampling_gap"),
+            ("clock_epoch", json!("previous-process"), "epoch"),
+            ("clock_epoch", Value::Null, "epoch"),
+            ("sampled_host_mono_ms", json!(-1), "invalid"),
+            ("sampled_host_mono_ms", json!("NaN"), "invalid"),
+            ("sampled_host_mono_ms", json!(f64::INFINITY), "invalid"),
+            ("sampled_host_mono_ms", json!(7999.9), "stale"),
+            ("sampled_host_mono_ms", json!(10_002.1), "future"),
+            ("sampled_host_mono_ms", json!(f64::MAX), "future"),
+            ("rtt_ms", json!(-1), "invalid"),
+            ("rtt_ms", json!(20.1), "quality"),
+            ("calibration_age_ms", json!(30_000.1), "quality"),
+            ("calibration_age_ms", json!("0"), "invalid"),
+            ("sample_span_ms", json!(5.1), "sampling_gap"),
+        ] {
+            let mut body = base.clone();
+            body["observation_timing"][key] = value;
+            assert!(
+                matches!(observation_timing(&body, 10_000.0), ObservationTiming::Rejected(found) if found == reason),
+                "{key}: {body}"
+            );
+        }
+        for timing in [Value::Null, json!([]), json!("private-credential")] {
+            assert!(matches!(
+                observation_timing(&json!({"observation_timing":timing}), 10_000.0),
+                ObservationTiming::Rejected("invalid")
+            ));
+        }
+        let mut oldest = calibrated_body(8000.0);
+        oldest["observation_timing"]["calibration_age_ms"] = json!(28_000);
+        assert!(matches!(
+            observation_timing(&oldest, 10_000.0),
+            ObservationTiming::Sampled { age: 2000.0, .. }
+        ));
+        oldest["observation_timing"]["calibration_age_ms"] = json!(28_000.1);
+        assert!(matches!(
+            observation_timing(&oldest, 10_000.0),
+            ObservationTiming::Rejected("quality")
+        ));
+        let mut future = calibrated_body(10_013.5);
+        future["observation_timing"]["rtt_ms"] = json!(20);
+        future["observation_timing"]["sample_span_ms"] = json!(5);
+        assert!(matches!(
+            observation_timing(&future, 10_000.0),
+            ObservationTiming::Sampled { at: 10_000.0, .. }
+        ));
+        future["observation_timing"]["sampled_host_mono_ms"] = json!(10_015.1);
+        assert!(matches!(
+            observation_timing(&future, 10_000.0),
+            ObservationTiming::Rejected("future")
+        ));
+    }
+
+    #[test]
+    fn ear_sampled_anchor_accounts_for_frontend_and_native_queue_delay() {
+        let body = calibrated_body(10_000.0);
+        for delay in [0.0, 50.0, 426.0, 500.0, 2000.0] {
+            let ObservationTiming::Sampled { at, age, .. } =
+                observation_timing(&body, 10_000.0 + delay)
+            else {
+                panic!("valid queued sample rejected");
+            };
+            let remote_now = 13_000.0;
+            assert_eq!(61.0 + (remote_now - at) / 1000.0, 64.0);
+            assert_eq!(age, delay);
+        }
+        assert!(matches!(
+            observation_timing(&body, 12_000.1),
+            ObservationTiming::Rejected("stale")
+        ));
+        assert_eq!(clock_epoch().unwrap(), clock_epoch().unwrap());
+    }
 
     #[test]
     fn ear_monitor_diagnostic_counts_are_anonymous_and_generation_scoped() {
@@ -1340,6 +1561,8 @@ mod tests {
                     .unwrap();
             assert_eq!(value["ok"], true);
             assert!(value["data"]["host_mono_ms"].as_f64().unwrap() >= before);
+            assert_eq!(value["data"]["clock_epoch"], clock_epoch().unwrap());
+            assert_ne!(value["data"]["clock_epoch"], "host");
             let result = handle_inner(
                 context,
                 "127.0.0.1:23456".parse().unwrap(),

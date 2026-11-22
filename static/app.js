@@ -18272,7 +18272,11 @@ function observedHostPlayerStatus(itemId, session, video, audio = session?.audio
     return null;
   }
 
-  const rawCurrentTime = Number(video.currentTime || 0);
+  const statusSample = globalThis.BilikaraHostObservationClock?.capture(
+    () => Number(video.currentTime || 0),
+    { enabled: state.data?.capabilities?.ear_monitor === true, request: fetchHostApi },
+  );
+  const rawCurrentTime = statusSample ? statusSample.value : Number(video.currentTime || 0);
   const rawDuration = Number(video.duration);
   if (
     !Number.isFinite(rawCurrentTime)
@@ -18299,6 +18303,7 @@ function observedHostPlayerStatus(itemId, session, video, audio = session?.audio
   }
   return {
     observed_phase: observedPhase,
+    ...(statusSample ? { observation_timing: statusSample.timing } : {}),
     is_paused: observedPhase !== "playing",
     // Logical intent: a transient split-player hold observes "paused" while
     // playback is still intended (Rust cast handback captures this, not the hold).
