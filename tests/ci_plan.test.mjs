@@ -9,7 +9,7 @@ const required = {
   full: ['desktop', 'mobile', 'auxiliary'], frontend: ['frontend', 'auxiliary'], docs: ['docs'],
 };
 test('ear companion source, fixtures and required gate retain the full native CI plan', () => {
-  for (const file of ['tests/ear_companion.test.mjs', 'media-libav/fixture_audio.mjs',
+  for (const file of ['tests/ear_companion.test.mjs', 'tests/ear_monitor_transcode_browser.test.mjs', 'package.json', 'media-libav/fixture_audio.mjs',
     'rust-runtime/src/native_host/ear_monitor/transcode.rs', '.github/actions/desktop-checks/action.yml']) {
     assert.equal(changeKind([file]), 'full', file);
   }

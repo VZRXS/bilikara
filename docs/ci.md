@@ -77,6 +77,8 @@ Every selection must report exactly one passing test; missing inputs, invalid
 companions and renamed or skipped cases fail the job. It reuses the native-host
 test artifact selected by Cargo, without rebuilding the upstream C libraries.
 
+Desktop/Linux then runs `npm run test:ear-transcode` in the same required companion step with FFmpeg, Chromium/WebKit and a private IPv4 interface: W2 checks real preparing/fallback responses and Chromium per-marker alignment within 5 ms; WebKit verifies decoded alignment and played marker presence/order, with element-time alignment left unverified for physical-device gate V.
+
 iOS Check caches the Tauri graph and keeps its store separate from unsigned
 Bundle, so an immutable Check save cannot prevent storing compiled app artifacts.
 SDK/target identities are part of the effective Rust shared keys, including the

@@ -1,4 +1,4 @@
-import {desktopWorkflow} from './ci_workflow_support.mjs';
+import {desktopChecks, desktopWorkflow} from './ci_workflow_support.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs';
@@ -8,6 +8,34 @@ import {spawnSync} from 'node:child_process';
 import {groups, selectTests} from '../scripts/ci_tests.mjs';
 
 const {scripts} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+test('required ear-transcode browser gate runs once after ear-companion in the Linux companion step', () => {
+  const file = 'tests/ear_monitor_transcode_browser.test.mjs';
+  assert.equal(scripts['test:ear-transcode'], `node --test ${file}`);
+  const steps = desktopChecks.split('\n      - name: ');
+  const selected = steps.filter(step => step.startsWith('Verify real libav prerequisite contracts\n'));
+  assert.equal(selected.length, 1);
+  const step = selected[0];
+  assert.match(step, /^        if: runner\.os == 'Linux'$/m);
+  assert.match(step, /^        shell: bash$/m);
+  assert.match(step, /^          set -euo pipefail$/m);
+  assert.doesNotMatch(step, /continue-on-error|\|\|\s*true/);
+  assert.deepEqual(step.split('\n').map(line => line.trim()).filter(line =>
+    /^npm run test:(?:libav-prerequisites|ear-companion|ear-transcode)$/.test(line)),
+  ['npm run test:libav-prerequisites', 'npm run test:ear-companion', 'npm run test:ear-transcode']);
+  assert.equal((desktopWorkflow.match(/^\s*npm run test:ear-transcode$/gm) ?? []).length, 1);
+  const gate = desktopChecks.indexOf('name: Verify real libav prerequisite contracts');
+  for (const prerequisite of ['echo "BILIKARA_TEST_LIBAV_COMPANION=',
+    'npm exec -- playwright install --with-deps chromium webkit',
+    'apt-get install -y g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg']) {
+    const index = desktopChecks.indexOf(prerequisite);
+    assert.ok(index >= 0 && index < gate, prerequisite);
+  }
+  // These groups can execute before a real companion is available.
+  for (const suites of [groups.frontend, groups.shared]) {
+    assert.ok(!selectTests(suites, scripts).files.includes(file));
+  }
+});
+
 test('required ear gate follows companion export and fails missing inputs before Cargo', () => {
   assert.equal(scripts['test:ear-companion'], 'node --test tests/ear_companion.test.mjs');
   const exported = desktopWorkflow.indexOf('echo "BILIKARA_TEST_LIBAV_COMPANION=');
