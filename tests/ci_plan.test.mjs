@@ -140,6 +140,21 @@ test('only an open PR for this exact repository, branch and HEAD can suppress a 
 });
 
 
+test('only the Linux matrix job receives the 120-minute budget', () => {
+  const jobsText = workflow.replace(/\r\n/g, '\n').split('\njobs:\n')[1];
+  const jobs = new Map([...jobsText.matchAll(/^  ([a-z][\w-]*):\n([\s\S]*?)(?=^  [a-z][\w-]*:\n|$(?![\s\S]))/gm)]
+    .map(([, name, block]) => [name, block]));
+  const expression = jobs.get('platforms').match(/^    timeout-minutes: \$\{\{ (.+) \}\}$/m)?.[1];
+  assert.equal(expression, "matrix.label == 'Linux' && 120 || 90");
+  const timeout = new Function('matrix', `return (${expression});`);
+  for (const row of readCiPlatformMatrix(workflow).include) {
+    assert.equal(timeout(row), row.label === 'Linux' ? 120 : 90, `${row.label}/${row.os}`);
+  }
+  for (const [name, minutes] of Object.entries({preflight: 5, frontend: 60, auxiliary: 10, docs: 5, gate: 5})) {
+    assert.equal(jobs.get(name).match(/^    timeout-minutes: (\d+)$/m)?.[1], String(minutes), name);
+  }
+});
+
 test('the actual static matrix contains every required platform exactly once and rejects partial execution definitions', () => {
   const expected = [
     ['Linux', 'ubuntu-latest', 'desktop'], ['Windows', 'windows-latest', 'desktop'],

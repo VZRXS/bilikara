@@ -108,3 +108,24 @@ without evidence that its transfer/setup cost benefits the remaining workload.
 Validate workflow changes with `npm run test:auxiliary`,
 `node scripts/ci_tests.mjs tooling` and actionlint. Platform and extracted-package
 checks still require their actual operating systems and native prerequisites.
+
+## Known durations and job-splitting options
+
+CI-1's 2026-11-22 Linux runs reached the previous 90-minute job limit:
+[round 1](https://github.com/kevinx96/bilikara/actions/runs/44965783431) was cancelled
+during `Verify rendered native ratings and media workflows` after that step had
+run for 34m06s; [round 2](https://github.com/kevinx96/bilikara/actions/runs/44973193272)
+completed in 86m59s, with a separate
+browser assertion failure. The rendered step took 35m50s in round 2 (at least
+34 minutes in both rounds), `Verify real libav prerequisite contracts` took
+18m57s / 19m23s (about 19 minutes), and `Rust Checks and Build` took
+14m57s / 8m10s (about 8–15 minutes depending on cache warmth). Linux therefore
+has a 120-minute job budget to accommodate the observed cache-dependent variation.
+Windows, macOS, Android and iOS retain 90 minutes, including Android on Ubuntu;
+the separate frontend and other jobs retain their existing limits. This change
+does not relax test assertions or resolve the separate browser failure.
+As a follow-up proposal for upstream, split rendered-browser and real-companion
+verification from Rust build checks into dependent jobs. Such a split needs
+explicit transfer and validation of same-commit Host binaries, companion libraries
+and their private dependencies, plus planned cache ownership and complete Gate
+coverage; cache reuse alone is not an artifact handoff. No jobs are split here.

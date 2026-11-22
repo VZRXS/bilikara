@@ -67,7 +67,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.run == 'true' && needs.preflight.outputs.scope == 'full'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.label == 'Linux' && 120 || 90 }}
     strategy:
       fail-fast: false
       # JSON is valid YAML and lets Gate independently verify the actual target set.
