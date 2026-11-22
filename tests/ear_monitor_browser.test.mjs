@@ -20,22 +20,25 @@
 //
 // Tolerances (all positions in ms, on that common clock):
 // - EXTRAP = 20 + RTT/2. The Remote projection (the engine's public projectAnchor with the Remote's own clock estimate)
-//   is compared with the Host's observed position (Host video currentTime). The Host stamps an anchor on receipt of
-//   the status POST whose position it captured at send (plan §1.2), so the projection lags by that anchor's transport.
-//   The test measures it per anchor (anchor host_mono_ms − the POST's send instant, both on the Host clock) and asserts
-//   the residual (projection error + transport) — the Remote's own extrapolation — within 20 ms (T0: ≈ 6 ms, 3×) plus
-//   the clock-sync bound RTT/2. Under CI-parallel load transport measured 12–57 ms and the raw error equalled −transport
-//   to ≈ 1 ms; the transport range is printed (W1-diag), not counted against the Remote.
+//   is compared directly with the Host's observed position (Host video currentTime). B2: the Host page samples that
+//   position together with its calibrated Host-clock instant and the anchor carries the sampling instant, so delivery
+//   delay of the status POST no longer shifts the anchor. Sources: Host sampling/calibration (span ≤ 5 ms, calibration
+//   RTT ≤ 20 ms) and the Remote clock-sync bound RTT/2; 20 ms is the existing basis (T0 ≈ 6 ms, 3×). Each sample's
+//   anchor is matched to its own status POST: sampled when its host_mono_ms equals that POST's sampled_host_mono_ms,
+//   otherwise degraded (receipt time). Valid samples must be measured and sampled; degraded ones are counted and must
+//   be 0 in normal running. The pre-B2 residual (error + POST delivery delay) is still printed (W1-diag).
+//   Scope of the degraded checks: each alignment window (after settling) must contain 0 degraded samples, and the
+//   long-pause resume transition must not raise B2's degraded_receipts counter; start-up receipts before the first
+//   calibration (observed 1–2 per Host) are reported (W1-b2 timing), not asserted.
 // - Audible alignment (Chromium): the engine treats |error| < 20 ms as aligned, corrects 20–80 ms by playbackRate and
 //   seeks above 80 ms (limits.rateThreshold/seekThreshold). Median |error| ≤ 20 + AudioContext quantum residual 15 +
-//   EXTRAP; every sample ≤ 80 + EXTRAP (nothing beyond the seek threshold survives a correction). Samples whose anchor
-//   arrived later than EXTRAP (a Host-side delivery delay; up to 426 ms under CI-parallel load) cannot judge audible
-//   alignment against the Host and are excluded from it (counted in W1-diag); their residual is still asserted.
+//   EXTRAP; every sample ≤ 80 + EXTRAP (nothing beyond the seek threshold survives a correction).
 // - Propagation: Remote reaction to a Host pause within 500 ms (plan C1 threshold; T0 pause reports arrive in ≤ 5 ms),
 //   to a resume within 500 ms + START_DELAY_MS (T0 resume `playing` reports ≤ 118 ms), and to a song change within
 //   3000 ms (T0 report 78 ms, plus the new track catalog and source load).
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test, {after, before} from 'node:test';
@@ -61,11 +64,19 @@ before(async () => {
     const result = await runNative('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-stream_loop', '-1', '-i',
       path.join(root, 'tests/fixtures/bbdown', fixture), '-t', '90', '-c', 'copy', path.join(media, name)], process.env, 30000);
     assert.equal(result.status, 0, result.stderr);
+    // Diagnostics: identify the generated fixture so a run whose Host fails to start can be compared with a good run.
+    const bytes = readFileSync(path.join(media, name));
+    console.log(`W1-fixture ${name} ${bytes.length} bytes sha1 ${createHash('sha1').update(bytes).digest('hex').slice(0, 12)}`);
   }
 }, {timeout: 600000});
 after(async () => { for (const close of cleanup.reverse()) await close(); });
 
+// Start-up failure location: every Host start/page open logs its ordinal in this file run and the current scenario.
+let hostStarts = 0, scenario = 'file start';
+const setScenario = label => { scenario = label; };
 async function startHost() {
+  hostStarts++;
+  console.log(`W1-host start #${hostStarts} (${scenario})`);
   const home = mkdtempSync(path.join(tmpdir(), 'bilikara-ear-w1-'));
   const host = await RunningHost.start(alpha, home, [home, path.join(root, 'static'), path.join(media, 'video.mp4'),
     path.join(media, 'audio.m4a'), '3'], isolatedEnvironment(home), true);
@@ -74,7 +85,7 @@ async function startHost() {
 }
 
 // Desktop single-screen Host page: its split player reports the observations the anchor is built from.
-async function openHost(t, browser, host) {
+async function openHost(t, browser, host, engineName = '') {
   const context = await browser.newContext({viewport: {width: 1280, height: 800}, locale: 'zh-CN'});
   t.after(() => context.close());
   await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
@@ -85,13 +96,20 @@ async function openHost(t, browser, host) {
     const originalFetch = window.fetch;
     window.fetch = function (input, init) {
       const url = String(input?.url || input);
+      if (url.includes('/api/ear-monitor/clock')) {
+        const started = performance.now(), probes = window.__clockProbes ||= [];
+        const record = outcome => { probes.push({at: started + (window.__monoOffset ?? NaN), ms: performance.now() - started, outcome}); probes.splice(0, probes.length - 64); };
+        return originalFetch.apply(this, arguments).then(response => { record(response.status); return response; }, error => { record(error.name); throw error; });
+      }
       if (!url.includes('/api/player/status') || init?.method !== 'POST') return originalFetch.apply(this, arguments);
       let body = {}; try { body = JSON.parse(init.body); } catch { /* Not JSON. */ }
       // queued: playback time between capture (current_time) and this send. The Host keeps one pending status while an
       // earlier POST is in flight (sendHostPlayerStatus), so a payload may leave after its capture.
       const video = typeof state === 'undefined' ? null : state.hostPlaybackSession?.video;
       const queued = video && !video.paused && Number.isFinite(body.current_time) ? Math.max(0, (video.currentTime - body.current_time) * 1000) : 0;
-      const entry = {seq: body.status_sequence, t: body.current_time, phase: body.observed_phase, queued, sent: (performance.now() + (window.__monoOffset ?? NaN))};
+      const timing = body.observation_timing ? {status: body.observation_timing.status, at: body.observation_timing.sampled_host_mono_ms,
+        epoch: body.observation_timing.clock_epoch} : null;
+      const entry = {seq: body.status_sequence, t: body.current_time, phase: body.observed_phase, intent: body.play_intent, queued, timing, sent: (performance.now() + (window.__monoOffset ?? NaN))};
       window.__statusPosts.push(entry); if (window.__statusPosts.length > 40) window.__statusPosts.shift();
       return originalFetch.apply(this, arguments).then(response => { entry.done = (performance.now() + (window.__monoOffset ?? NaN)); entry.status = response.status; return response; });
     };
@@ -102,6 +120,9 @@ async function openHost(t, browser, host) {
       const now = typeof state === 'undefined' ? false : Boolean(state.localVideoHeldForAudio);
       if (now !== held) { held = now; window.__hostEvents.push({type: held ? 'hold' : 'release', at: (performance.now() + (window.__monoOffset ?? NaN))}); }
     }, 5);
+    // The B2 helper invalidates its calibration on focus, pageshow and visibilitychange-to-visible: count them.
+    for (const type of ['focus', 'pageshow']) window.addEventListener(type, () => window.__hostEvents.push({type, at: performance.now() + (window.__monoOffset ?? NaN)}));
+    document.addEventListener('visibilitychange', () => window.__hostEvents.push({type: `visibility-${document.visibilityState}`, at: performance.now() + (window.__monoOffset ?? NaN)}));
     for (const type of ['pause', 'playing', 'waiting', 'seeking', 'seeked']) document.addEventListener(type, event => {
       if (event.target instanceof HTMLVideoElement) window.__hostEvents.push({type, at: (performance.now() + (window.__monoOffset ?? NaN)),
         item: event.target.dataset.playerItemId || '', t: event.target.currentTime});
@@ -116,16 +137,32 @@ async function openHost(t, browser, host) {
     }
     return route.continue();
   });
-  const page = await context.newPage(), errors = [];
+  const page = await context.newPage(), errors = [], consoleLog = [];
+  pageErrorLists.push(errors);
   page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (['error', 'warning'].includes(message.type())) { consoleLog.push(message.text().slice(0, 200)); consoleLog.splice(0, consoleLog.length - 8); } });
   await page.goto(host.base);
-  await page.waitForFunction(() => { const s = state.hostPlaybackSession; return s?.video && !s.video.paused && s.video.currentTime > .3; },
-    null, {timeout: 30000}).catch(async () => assert.fail(`Host playback did not start within 30 s: ${JSON.stringify(await page.evaluate(() => {
-    const s = state.hostPlaybackSession;
-    return {phase: s?.phase, item: state.data?.current_item?.id, cache: state.data?.current_item?.cache_status, start: state.localPlaybackStartState,
-      video: s?.video && {paused: s.video.paused, t: s.video.currentTime, rs: s.video.readyState, error: s.video.error?.code},
-      audio: s?.audio && {paused: s.audio.paused, t: s.audio.currentTime, rs: s.audio.readyState}};
-  }))}`));
+  const started = await page.waitForFunction(() => { const s = state.hostPlaybackSession; return s?.video && !s.video.paused && s.video.currentTime > .3; },
+    null, {timeout: 30000}).then(() => true, () => false);
+  if (!started) {
+    const hostState = await page.evaluate(() => {
+      const s = state.hostPlaybackSession;
+      return {phase: s?.phase, item: state.data?.current_item?.id, cache: state.data?.current_item?.cache_status, start: state.localPlaybackStartState,
+        lastSync: state.localPlayerSyncLastAction, blocked: {audio: Boolean(state.localAudioPlaybackBlocked), video: Boolean(state.localVideoPlaybackBlocked)},
+        video: s?.video && {paused: s.video.paused, t: s.video.currentTime, rs: s.video.readyState, error: s.video.error?.code ?? null},
+        audio: s?.audio && {paused: s.audio.paused, t: s.audio.currentTime, rs: s.audio.readyState, error: s.audio.error?.code ?? null}};
+    });
+    // Local WSL runs: a Chromium failure here with sync-startup-failed at audio readyState 1 is upstream U15 (3 s start-up watchdog, no recovery); it stays a failure. Both CI runs passed.
+    // The Host's own start-up diagnostics name the exact watchdog/readiness reason.
+    const startupEvents = await host.api('/api/diagnostics/native').then(data => (data?.events || []).filter(entry => /start|split|readiness|playback/i.test(JSON.stringify(entry)))
+      .slice(-4).map(entry => JSON.stringify(Object.fromEntries(Object.entries(entry).filter(([key]) => !/^(audio|video)_(buffered|network|playback_rate|seeking|ended)|dropped|drift|duration/.test(key)))).slice(0, 900)),
+      error => [`diagnostics unavailable: ${error.message}`]);
+    const clockSkew = await page.evaluate(() => Math.round(Date.now() - (performance.timeOrigin + performance.now())));
+    const evidence = `Host playback did not start within 30 s (host start #${hostStarts}, ${scenario}): ${JSON.stringify(hostState)} wall-vs-monotonic skew ${clockSkew} ms, Host start-up diagnostics ${JSON.stringify(startupEvents)} console: ${JSON.stringify(consoleLog)} pageerrors: ${JSON.stringify(errors)}`;
+    console.log(`W1-startup-failed ${engineName} #${hostStarts} (${scenario}): ${JSON.stringify(hostState)} skew ${clockSkew} ms diagnostics ${JSON.stringify(startupEvents)}`);
+    u10(engineName, evidence, webkitStartSignature(hostState) && !errors.length && !consoleLog.length);
+  }
+  console.log(`W1-host page started #${hostStarts} ${engineName} (${scenario}) skew ${await page.evaluate(() => Math.round(Date.now() - (performance.timeOrigin + performance.now())))} ms`);
   await pageClock(page);
   return {page, errors};
 }
@@ -167,6 +204,7 @@ async function openRemote(t, browser, host, engineName) {
     };
   }, {delay: engineName === 'chromium' ? START_DELAY_MS : 0, routeAudioContext: engineName === 'chromium'});
   const page = await context.newPage(), errors = [];
+  pageErrorLists.push(errors);
   page.on('pageerror', error => {
     // WebKit reports a fetch cancelled through AbortController (the engine aborts its own HEAD probe when the track
     // changes, and catches the rejection) as "Fetch API cannot load … due to access control checks". Not a page error.
@@ -276,10 +314,13 @@ async function alignment(host, remote) {
   // Observation transport: the Host stamps the anchor when the status POST arrives (plan §1.2), while its position
   // was captured in the Host page before the POST was sent: (receipt − send), both on the Host clock, plus the
   // playback time the captured payload waited before its send.
-  const transport = await host.evaluate(({seq, mono}) => {
+  const {transport, source} = await host.evaluate(({seq, mono}) => {
     const post = [...window.__statusPosts].reverse().find(entry => entry.seq === seq);
     const value = post ? mono - post.sent + post.queued : NaN;
-    return Number.isFinite(value) ? value : null;
+    // B2: a sampled anchor carries the Host page's calibrated sampling instant from its own POST; anything else is a
+    // receipt-time (degraded) anchor.
+    const sampled = post?.timing?.status === 'calibrated' && Number.isFinite(post.timing.at) && Math.abs(mono - post.timing.at) < 0.5;
+    return {transport: Number.isFinite(value) ? value : null, source: post ? (sampled ? 'sampled' : 'receipt') : null};
   }, {seq: r.anchor.seq, mono: r.anchorMono});
   const v = h1.v + (h2.v - h1.v) * (r.at - h1.at) / Math.max(1e-6, h2.at - h1.at);
   const extrap = (r.projection - r.lead - v) * 1000;
@@ -287,58 +328,101 @@ async function alignment(host, remote) {
   // measured: the anchor's own status POST was found and its transport is a finite number. An unmeasured sample has no
   // residual and never counts as valid (it is resampled).
   const measured = Number.isFinite(transport);
-  return {extrap, measured, residual: measured ? extrap + transport : NaN, audible: (r.t - r.lead - v) * 1000, hostPaused: h1.paused || h2.paused,
+  return {extrap, measured, source, residual: measured ? extrap + transport : NaN, audible: (r.t - r.lead - v) * 1000, hostPaused: h1.paused || h2.paused,
     hostSeeking: h1.seeking || h2.seeking, hostCorrection, transport, anchor: r.anchor, avDelay: r.avDelay, phase: r.phase, remotePaused: r.paused, remoteMuted: r.muted, status: r.status, gap: h2.at - h1.at};
 }
+
+// U10 (Playwright WebKit media environment, headless Linux): A/B on the same Host binary showed the WebKit Host page
+// failing to start (2/4 with B2, 3/4 with the pre-B2 frontend) and not resuming after a 45 s pause in both arms, while
+// Chromium started and resumed 8/8 in both. Only those two observed states are skipped, for WebKit only and only when the
+// Host state matches the recorded signature exactly (evidence printed); any other WebKit error, a page/console error, a
+// media error code or a blocked play() fails normally, and Chromium never skips.
+// - Start-up: phase binding/start pending, or phase failed/start startup-failed; no media error codes; play not blocked.
+// - No resume after 45 s: phase and start "starting", Host intends to play, both media unpaused with readyState ≥ 2, no
+//   media error codes, and no Host `playing` event.
+class U10 extends Error {}
+const noMediaError = state => [state?.video, state?.audio].every(media => media && media.error == null);
+const webkitStartSignature = state => noMediaError(state) && !state.blocked?.audio && !state.blocked?.video
+  && ((state.phase === 'binding' && state.start === 'pending') || (state.phase === 'failed' && state.start === 'startup-failed'));
+const webkitResumeSignature = state => noMediaError(state) && state?.phase === 'starting' && state.start === 'starting' && state.shouldPlay === true
+  && [state.video, state.audio].every(media => media.paused === false && media.rs >= 2) && !state.events?.includes('playing');
+// holdVideoForAudio (registered upstream issue, static/app.js playback session; not changed in next): after a resume the
+// split player holds video while WebKit audio stays seeking (app.js audio.seeking → wait-for-audio), with no time limit.
+// Seen twice in 9 local WSL W1 passes (WebKit long pause only); reproduced without the B2 helper (pre-B2 status path).
+// Skipped for WebKit only on this exact state: phase playing/start established, last sync action wait-for-audio, video
+// held for audio and paused, audio unpaused, still seeking, readyState ≥ 2, Host intends to play, no media error codes.
+const webkitHoldVideoForAudioSignature = state => noMediaError(state) && state?.phase === 'playing' && state.start === 'established'
+  && state.lastSync === 'wait-for-audio' && state.shouldPlay === true && state.heldForAudio === true
+  && state.video.paused === true && state.audio.paused === false && state.audioSeeking === true && state.audio.rs >= 2;
+// Every Host and Remote page opened by the running test registers its error list; a known-issue skip is allowed only
+// while all of them are empty, so a page error or CSP violation anywhere in the test fails it instead of being skipped.
+let pageErrorLists = [];
+function u10(engineName, message, signatureMatched, label = 'U10 WebKit Host media') {
+  const pageErrors = pageErrorLists.flat();
+  if (engineName === 'webkit' && signatureMatched && !pageErrors.length) throw new U10(`${label}: ${message}`);
+  assert.fail(pageErrors.length ? `${message} page errors: ${JSON.stringify(pageErrors).slice(0, 900)}` : message);
+}
+const skipOnU10 = body => async t => {
+  pageErrorLists = [];
+  try { await body(t); } catch (error) { if (error instanceof U10) { t.diagnostic(error.message.slice(0, 900)); t.skip(error.message.slice(0, 200)); return; } throw error; }
+};
 
 const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor(sorted.length / 2)]; };
 
 // Poll (bounded) until the Remote is audibly aligned, then assert a 10-sample window.
+// B2: a valid sample is measured (its anchor's own POST was found) and sampled (the anchor carries the Host page's
+// calibrated sampling instant); its projection error is asserted directly. Degraded (receipt-time) anchors are counted
+// separately and must not occur in normal running; Host corrections are set aside as before.
 async function assertAligned(label, hostPage, remote, engineName, tolerance) {
   const audibleChecked = engineName === 'chromium';
-  // A late anchor (transport beyond the projection basis, i.e. > 3× T0's unloaded transport) moves the Remote's target
-  // by that Host-side delay; the Remote is still checked on its residual, but the sample cannot judge audible alignment
-  // against the Host. Under CI-parallel load transport measured 2–426 ms (5 passes), unloaded 1–7 ms.
-  const late = entry => entry.measured && entry.transport > tolerance.extrap;
+  const valid = entry => entry.measured && entry.source === 'sampled';
+  // B2 hint: after (re)calibration the next existing report (≈ 5 s) carries the first sampled anchor.
   const settleBy = Date.now() + 15000, recent = [];
   for (;;) {
     const sample = await alignment(hostPage, remote);
     recent.push(sample);
-    const tail = recent.filter(entry => entry.measured && !late(entry)).slice(-3);
+    const tail = recent.filter(valid).slice(-3);
     const settled = tail.length === 3 && tail.every(entry => !entry.hostPaused && !entry.hostCorrection && !entry.hostSeeking && !entry.remotePaused && !entry.remoteMuted
-      && Math.abs(entry.residual) <= tolerance.extrap && (!audibleChecked || Math.abs(entry.audible) <= tolerance.median)
+      && Math.abs(entry.extrap) <= tolerance.extrap && (!audibleChecked || Math.abs(entry.audible) <= tolerance.median)
       && ['aligned', 'aligning'].includes(entry.status));
     if (settled) break;
     if (Date.now() > settleBy) assert.fail(`${label}: Remote did not settle within 15 s: ${JSON.stringify(recent.slice(-4))} host: ${JSON.stringify(await hostPage.evaluate(() => {
       const session = state.hostPlaybackSession;
       return {session: {item: session?.video?.dataset.playerItemId, v: session?.video?.currentTime, a: session?.audio?.currentTime, phase: session?.phase,
         held: Boolean(state.localVideoHeldForAudio)}, reported: (({current_time, item_id, observed_phase, anchor}) => ({current_time, item_id, observed_phase, media: anchor?.media_time, seq: anchor?.status_sequence}))(state.data?.player_status || {}),
-        current: state.data?.current_item?.id, generation: state.data?.playback_generation,
+        current: state.data?.current_item?.id, generation: state.data?.playback_generation, timing: state.data?.ear_monitor?.timing,
         videos: [...document.querySelectorAll('video')].map(video => ({item: video.dataset.playerItemId, t: video.currentTime, paused: video.paused, session: video === session?.video})),
-        posts: window.__statusPosts.slice(-8).map(entry => ({seq: entry.seq, t: entry.t, phase: entry.phase, ms: entry.done ? Math.round(entry.done - entry.sent) : 'pending',
+        posts: window.__statusPosts.slice(-8).map(entry => ({seq: entry.seq, t: entry.t, phase: entry.phase, timing: entry.timing?.status, ms: entry.done ? Math.round(entry.done - entry.sent) : 'pending',
           ago: Math.round(performance.now() + window.__monoOffset - entry.sent)}))};
     }))}`);
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  const samples = [], excluded = [], lateSamples = [], unmeasured = [];
+  const samples = [], excluded = [], degraded = [], unmeasured = [];
   for (let attempt = 0; attempt < 30 && samples.length < 10; attempt++) {
     const sample = await alignment(hostPage, remote);
-    (sample.hostCorrection || sample.hostSeeking ? excluded : !sample.measured ? unmeasured : late(sample) ? lateSamples : samples).push(sample);
+    (sample.hostCorrection || sample.hostSeeking ? excluded : !sample.measured ? unmeasured : sample.source !== 'sampled' ? degraded : samples).push(sample);
     await new Promise(resolve => setTimeout(resolve, 300));
   }
-  // Every non-correction sample, including late ones, must show the Remote's own extrapolation within tolerance.
-  const judged = samples.concat(lateSamples);
-  const detail = JSON.stringify(samples.map(entry => [Math.round(entry.residual * 10) / 10, Math.round(entry.extrap * 10) / 10,
+  const detail = JSON.stringify(samples.map(entry => [Math.round(entry.extrap * 10) / 10, Math.round(entry.residual * 10) / 10,
     Math.round(entry.audible * 10) / 10, entry.status, entry.transport == null ? null : Math.round(entry.transport)]));
   const range = values => values.length ? `${Math.round(Math.min(...values))}..${Math.round(Math.max(...values))}` : '-';
-  console.log(`W1-diag ${engineName} ${label}: residual ${range(judged.map(entry => entry.residual))} ms, extrap ${range(judged.map(entry => entry.extrap))} ms, transport ${range(judged.map(entry => entry.transport).filter(Number.isFinite))} ms, corrections ${excluded.length}, late ${lateSamples.length}, unmeasured ${unmeasured.length}`);
-  // 30 attempts for 10 valid samples: at most 20 may be set aside, and every valid sample carries its own measurement.
-  assert.ok(excluded.length + lateSamples.length + unmeasured.length <= 20,
-    `${label}: at most 20 of 30 samples set aside (corrections ${excluded.length}, late ${lateSamples.length}, unmeasured ${unmeasured.length})`);
-  assert.equal(samples.length, 10, `${label}: 10 measured samples outside Host corrections (${excluded.length}), late anchors (${lateSamples.length}) and unmeasured transport (${unmeasured.length}): ${detail}`);
-  assert.ok(samples.every(entry => entry.measured), `${label}: every valid sample has its anchor's measured transport`);
-  assert.ok(judged.every(entry => Math.abs(entry.residual) <= tolerance.extrap),
-    `${label}: Remote projection follows the Host observed position within ${tolerance.extrap.toFixed(1)} ms after the anchor's measured transport [residual, extrap, audible, status, transport]: ${detail}`);
+  console.log(`W1-diag ${engineName} ${label}: extrap ${range(samples.map(entry => entry.extrap))} ms, residual ${range(samples.map(entry => entry.residual))} ms, transport ${range(samples.map(entry => entry.transport).filter(Number.isFinite))} ms, audible ${range(samples.map(entry => entry.audible))} ms, corrections ${excluded.length}, degraded ${degraded.length}, unmeasured ${unmeasured.length}`);
+  // 30 attempts for 10 valid samples: at most 20 may be set aside.
+  assert.ok(excluded.length + degraded.length + unmeasured.length <= 20,
+    `${label}: at most 20 of 30 samples set aside (corrections ${excluded.length}, degraded ${degraded.length}, unmeasured ${unmeasured.length})`);
+  if (degraded.length) {
+    const statuses = await hostPage.evaluate(seqs => seqs.map(seq => { const post = [...window.__statusPosts].reverse().find(entry => entry.seq === seq);
+      return `${seq}:${post?.timing?.status ?? 'none'}${post?.timing?.status === 'calibrated' ? '' : ''}`; }), [...new Set(degraded.map(entry => entry.anchor.seq))]);
+    const probes = await hostPage.evaluate(() => { const list = window.__clockProbes || [], ms = list.map(entry => entry.ms).sort((x, y) => x - y);
+      return {count: list.length, outcomes: [...new Set(list.map(entry => entry.outcome))], minMs: ms[0], medianMs: ms[Math.floor(ms.length / 2)], maxMs: ms.at(-1),
+        within20: ms.filter(value => value <= 20).length,
+        invalidations: window.__hostEvents.filter(entry => ['focus', 'pageshow', 'visibility-visible'].includes(entry.type)).length}; });
+    assert.fail(`${label}: no degraded (receipt-time) anchors in normal running: ${degraded.length} samples, anchor POST timing ${JSON.stringify(statuses)}, Host /clock probes ${JSON.stringify(probes)}`);
+  }
+  assert.equal(samples.length, 10, `${label}: 10 measured sampled anchors outside Host corrections (${excluded.length}) and unmeasured (${unmeasured.length}): ${detail}`);
+  assert.ok(samples.every(valid), `${label}: every valid sample is measured and sampled`);
+  assert.ok(samples.every(entry => Math.abs(entry.extrap) <= tolerance.extrap),
+    `${label}: Remote projection follows the Host observed position within ${tolerance.extrap.toFixed(1)} ms [extrap, residual, audible, status, transport]: ${detail}`);
   assert.ok(samples.every(entry => !entry.remotePaused && !entry.remoteMuted), `${label}: Remote audio keeps playing audibly: ${detail}`);
   if (audibleChecked) {
     assert.ok(median(samples.map(entry => Math.abs(entry.audible))) <= tolerance.median,
@@ -355,7 +439,20 @@ async function control(remote, action, extra = {}) {
 
 const firstHostEvent = (hostPage, type, since, predicate = '') => hostPage.waitForFunction(({type, since, predicate}) => window.__hostEvents.find(entry =>
   entry.type === type && entry.at >= since && (!predicate || entry.item !== predicate)), {type, since, predicate}, {timeout: 15000})
-  .then(handle => handle.jsonValue());
+  .then(handle => handle.jsonValue(), async () => {
+    const hostState = await hostPage.evaluate(since => {
+      const session = state.hostPlaybackSession;
+      return {phase: session?.phase, start: state.localPlaybackStartState, lastSync: state.localPlayerSyncLastAction, shouldPlay: state.localShouldBePlaying,
+        heldForAudio: state.localVideoHeldForAudio === true, audioSeeking: session?.audio?.seeking ?? null,
+        video: session?.video && {paused: session.video.paused, t: session.video.currentTime, rs: session.video.readyState, error: session.video.error?.code ?? null},
+        audio: session?.audio && {paused: session.audio.paused, t: session.audio.currentTime, rs: session.audio.readyState, error: session.audio.error?.code ?? null},
+        events: window.__hostEvents.filter(entry => entry.at >= since).map(entry => entry.type).slice(-12),
+        posts: window.__statusPosts.filter(entry => entry.sent >= since).map(entry => `${entry.seq}:${entry.phase}:${entry.timing?.status}`)};
+    }, since);
+    const error = new assert.AssertionError({message: `no Host ${type} event within 15 s: ${JSON.stringify(hostState)}`});
+    error.hostState = hostState;
+    throw error;
+  });
 const firstEarEvent = (remote, type, since, timeout, filter = {}) => remote.waitForFunction(({type, since, filter}) => window.__earEvents.find(entry =>
   entry.type === type && entry.at >= since && (filter.unmuted ? !entry.muted : true) && (!filter.srcExcludes || !entry.src.includes(filter.srcExcludes))),
 {type, since, filter}, {timeout}).then(handle => handle.jsonValue(), async () => assert.fail(`no Remote ${type} event within ${timeout} ms: ${JSON.stringify(
@@ -372,11 +469,12 @@ const unexpected = statuses => statuses.filter(status => ['resume_required', 'di
 for (const engine of [chromium, webkit]) {
   const engineName = engine.name();
   test(`${engineName} LAN ear monitor follows a real Host end to end: one gesture, alignment, pause/resume/seek/next, Host switch off [W1]`,
-    {skip: !linux, timeout: 360000}, async t => {
+    {skip: !linux, timeout: 360000}, skipOnU10(async t => {
+      setScenario(`${engineName} end-to-end`);
       const host = await startHost();
       const browser = await engine.launch({headless: true});
       t.after(() => browser.close());
-      const {page: hostPage, errors: hostErrors} = await openHost(t, browser, host);
+      const {page: hostPage, errors: hostErrors} = await openHost(t, browser, host, engineName);
       let {page: remote, errors} = await openRemote(t, browser, host, engineName);
       const snapshot = await remote.evaluate(() => ({capability: state.data.capabilities?.ear_monitor, mode: window.BilikaraRemoteTransport?.mode,
         anchor: state.data.player_status?.anchor}));
@@ -452,10 +550,10 @@ for (const engine of [chromium, webkit]) {
         let sample;
         for (let attempt = 0; attempt < 10; attempt++) {
           sample = await alignment(hostPage, remote);
-          if (!sample.hostCorrection && !sample.hostSeeking && sample.measured) break;
+          if (!sample.hostCorrection && !sample.hostSeeking && sample.measured && sample.source === 'sampled') break;
           await new Promise(resolve => setTimeout(resolve, 300));
         }
-        assert.ok(!sample.hostCorrection && sample.measured && Math.abs(sample.residual) <= tolerance.extrap, `the Remote projection follows the seek: ${JSON.stringify(sample)}`);
+        assert.ok(!sample.hostCorrection && sample.measured && sample.source === 'sampled' && Math.abs(sample.extrap) <= tolerance.extrap, `the Remote projection follows the seek: ${JSON.stringify(sample)}`);
       }
       statuses = await traceSince(remote, since);
       assert.deepEqual(unexpected(statuses), [], `seek keeps the ear monitor active: ${statuses}`);
@@ -534,7 +632,145 @@ for (const engine of [chromium, webkit]) {
 
       assert.deepEqual(hostErrors, []);
       assert.deepEqual(errors, []);
-    });
+    }));
+}
+
+// B2 scenarios: sampled anchors across a long pause, rapid Host-switch toggles, a hidden Host page and a Host restart.
+// Host captures that are not calibrated (uncalibrated/sampling_gap/disabled) produce no sampled anchor; they are counted
+// per scenario (W1-b2 lines). Every scenario ends in a direct alignment window with 0 degraded anchors.
+const hostCaptures = (hostPage, since) => hostPage.evaluate(since => {
+  const posts = window.__statusPosts.filter(entry => entry.sent >= since);
+  return {posts: posts.length, calibrated: posts.filter(entry => entry.timing?.status === 'calibrated').length,
+    phases: posts.map(entry => `${entry.seq}:${entry.phase}${entry.intent ? '+intent' : ''}`),
+    other: posts.filter(entry => entry.timing?.status !== 'calibrated').map(entry => `${entry.seq}:${entry.timing?.status ?? 'none'}`),
+    epochs: [...new Set(posts.map(entry => entry.timing?.epoch).filter(Boolean))],
+    probes: (list => ({count: list.length, outcomes: [...new Set(list.map(entry => entry.outcome))], over20ms: list.filter(entry => entry.ms > 20).length,
+      maxMs: Math.round(Math.max(0, ...list.map(entry => entry.ms)))}))((window.__clockProbes || []).filter(entry => entry.at >= since)),
+    invalidations: window.__hostEvents.filter(entry => entry.at >= since && ['focus', 'pageshow', 'visibility-visible'].includes(entry.type)).length};
+}, since);
+const hostTiming = async host => (await host.api('/api/diagnostics/native'))?.ear_monitor?.timing ?? null;
+const tolerances = rtt => ({extrap: 20 + rtt / 2, median: 20 + 15 + 20 + rtt / 2, max: 80 + 20 + rtt / 2});
+const clockEpoch = page => page.evaluate(async () => (await (await fetch('/api/ear-monitor/clock', {cache: 'no-store'})).json()).data?.clock_epoch);
+
+for (const engine of [chromium, webkit]) {
+  const engineName = engine.name();
+  test(`${engineName} B2 sampled anchors after a long pause, Host-switch toggles, a hidden Host page and a Host restart [W1]`,
+    {skip: !linux, timeout: 480000}, skipOnU10(async t => {
+      const browser = await engine.launch({headless: true});
+      t.after(() => browser.close());
+      const audible = engineName === 'chromium';
+      setScenario(`${engineName} B2 scenarios: start`);
+      let host = await startHost();
+      let {page: hostPage, errors: hostErrors} = await openHost(t, browser, host, engineName);
+      let {page: remote, errors} = await openRemote(t, browser, host, engineName);
+      await openSheet(remote);
+      await remote.locator('#ear-monitor-toggle').click();
+      await waitStatus(remote, 'aligned', 10000);
+      let tolerance = tolerances((await remoteClock(remote)).rtt);
+      await assertAligned('b2 start', hostPage, remote, engineName, tolerance);
+
+      setScenario(`${engineName} B2 scenarios: long pause`);
+      // 1. Pause longer than the 10 s lease + 30 s calibration age (M1), then resume: an anchor for the playing state
+      // must reach the Remote within 500 ms of the Host video playing (plan C1), without another gesture.
+      let since = await now(remote);
+      await control(remote, 'toggle-play');
+      await firstHostEvent(hostPage, 'pause', since);
+      await remote.waitForFunction(() => state.data.player_status?.anchor?.paused === true, null, {timeout: 5000});
+      // The scenario needs real elapsed time; nothing else is awaited here.
+      await new Promise(resolve => setTimeout(resolve, 45000));
+      const pausedSeq = await remote.evaluate(() => state.data.player_status?.anchor?.status_sequence);
+      const degradedBefore = (await hostTiming(host))?.degraded_receipts;
+      since = await now(remote);
+      await control(remote, 'toggle-play');
+      const resumed = await firstHostEvent(hostPage, 'playing', since).catch(error =>
+        webkitHoldVideoForAudioSignature(error.hostState) && !hostErrors.length
+          ? u10(engineName, `Host did not resume after a 45 s pause: ${error.message}`, true, 'Upstream holdVideoForAudio (WebKit)')
+          : u10(engineName, `Host did not resume after a 45 s pause: ${error.message}`, webkitResumeSignature(error.hostState) && !hostErrors.length));
+      const resumeAnchor = await remote.waitForFunction(seq => { const anchor = state.data.player_status?.anchor;
+        return anchor && anchor.status_sequence > seq && (anchor.paused === false || anchor.play_intent === true)
+          && {seq: anchor.status_sequence, mono: anchor.host_mono_ms, paused: anchor.paused, at: performance.now() + window.__monoOffset}; }, pausedSeq, {timeout: 5000})
+        .then(handle => handle.jsonValue(), async () => assert.fail(`no resume anchor after a 45 s pause: ${JSON.stringify(await hostCaptures(hostPage, since))}`));
+      const anchorAt = resumeAnchor.at;
+      // The first resume anchor must be matched to its own POST, measured and sampled (not a receipt-time anchor).
+      const resumePost = await hostPage.evaluate(({seq, mono}) => { const post = [...window.__statusPosts].reverse().find(entry => entry.seq === seq);
+        const transport = post ? mono - post.sent + post.queued : NaN;
+        return {found: Boolean(post), measured: Number.isFinite(transport), sampled: post?.timing?.status === 'calibrated' && Number.isFinite(post.timing.at) && Math.abs(mono - post.timing.at) < 0.5,
+          timing: post?.timing?.status ?? null}; }, resumeAnchor);
+      assert.deepEqual([resumePost.found, resumePost.measured, resumePost.sampled], [true, true, true], `the first resume anchor is measured and sampled: ${JSON.stringify({resumeAnchor, resumePost})}`);
+      const firstAnchor = {anchor: {paused: resumeAnchor.paused}, source: 'sampled'};
+      await remote.waitForFunction(() => state.data.player_status?.anchor?.paused === false, null, {timeout: 15000})
+        .catch(async () => assert.fail(`no playing anchor within 15 s of resuming: ${JSON.stringify(await hostCaptures(hostPage, since))}`));
+      const playingAt = await now(remote);
+      const pauseCaptures = await hostCaptures(hostPage, since);
+      console.log(`W1-b2 ${engineName} long pause: resume anchor ${Math.round(anchorAt - resumed.at)} ms (${firstAnchor.anchor.paused ? 'paused+intent' : 'playing'}, ${firstAnchor.source}), playing anchor ${Math.round(playingAt - resumed.at)} ms after Host playing, captures ${JSON.stringify(pauseCaptures)}`);
+      assert.ok(anchorAt - resumed.at <= 500, `a resume anchor reaches the Remote within 500 ms (${Math.round(anchorAt - resumed.at)} ms)`);
+      // Recovery transition: B2's own counter must not record a degraded (receipt-time) anchor while resuming.
+      const degradedAfter = (await hostTiming(host))?.degraded_receipts;
+      assert.equal(degradedAfter, degradedBefore, `no degraded receipt anchors across the resume transition (${degradedBefore} → ${degradedAfter})`);
+      if (audible) {
+        const earPlaying = await firstEarEvent(remote, 'playing', since, 10000);
+        assert.ok(earPlaying.at - resumed.at <= resumeLimit(engineName), `Remote audio resumes within ${resumeLimit(engineName)} ms (${Math.round(earPlaying.at - resumed.at)} ms)`);
+      }
+      assert.deepEqual(unexpected(await traceSince(remote, since)), [], 'the long pause needs no gesture');
+      await assertAligned('after long pause', hostPage, remote, engineName, tolerance);
+
+      setScenario(`${engineName} B2 scenarios: switch toggles`);
+      // 2. Rapid Host-switch toggles ending on: the Remote recovers without a gesture and anchors are sampled again.
+      for (const enabled of [false, true, false, true]) {
+        await host.api('/api/ear-monitor/settings', {enabled});
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+      since = await now(remote);
+      await remote.waitForFunction(() => state.data.capabilities?.ear_monitor === true, null, {timeout: 5000});
+      await waitStatus(remote, 'aligned', 15000);
+      assert.deepEqual((await traceSince(remote, since)).filter(status => status === 'resume_required'), [], 'Host-switch toggles need no gesture');
+      await assertAligned('after Host-switch toggles', hostPage, remote, engineName, tolerance);
+      console.log(`W1-b2 ${engineName} switch toggles: captures ${JSON.stringify(await hostCaptures(hostPage, since))}`);
+
+      setScenario(`${engineName} B2 scenarios: hidden Host page`);
+      // 3. Host page hidden, then visible: the helper invalidates and recalibrates on visibilitychange (emulated through
+      // document.hidden/visibilityState, the signals the helper and app.js read).
+      await hostPage.evaluate(() => {
+        Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+        Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      since = await now(remote);
+      await hostPage.evaluate(() => {
+        delete document.hidden; delete document.visibilityState;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await assertAligned('after hidden Host page', hostPage, remote, engineName, tolerance);
+      console.log(`W1-b2 ${engineName} hidden page: captures ${JSON.stringify(await hostCaptures(hostPage, since))}`);
+      assert.deepEqual(hostErrors, []);
+      assert.deepEqual(errors, []);
+      console.log(`W1-b2 ${engineName} Host timing before restart: ${JSON.stringify(await hostTiming(host))}`);
+
+      setScenario(`${engineName} B2 scenarios: Host restart`);
+      // 4. Host restart: a new process has a new clock epoch. The open Remote reports the loss; pages on the restarted
+      // Host calibrate against the new epoch and align again. (The alpha Host binds a fresh port, so the old pages cannot
+      // follow; the desktop Host keeps its port.)
+      const epochBefore = await clockEpoch(remote);
+      await host.close();
+      await remote.waitForFunction(() => ['disconnected', 'unavailable'].includes(remoteEarMonitorModel.status), null, {timeout: 15000});
+      host = await startHost();
+      ({page: hostPage, errors: hostErrors} = await openHost(t, browser, host, engineName));
+      ({page: remote, errors} = await openRemote(t, browser, host, engineName));
+      const epochAfter = await clockEpoch(remote);
+      assert.ok(epochBefore && epochAfter && epochAfter !== epochBefore, 'a restarted Host has a new clock epoch');
+      await openSheet(remote);
+      since = await now(remote);
+      await remote.locator('#ear-monitor-toggle').click();
+      await waitStatus(remote, 'aligned', 10000);
+      tolerance = tolerances((await remoteClock(remote)).rtt);
+      await assertAligned('after Host restart', hostPage, remote, engineName, tolerance);
+      const restartCaptures = await hostCaptures(hostPage, since);
+      assert.deepEqual(restartCaptures.epochs, [epochAfter], 'the restarted Host page samples only against the new epoch');
+      console.log(`W1-b2 ${engineName} Host restart: captures ${JSON.stringify(restartCaptures)} timing ${JSON.stringify(await hostTiming(host))}`);
+      assert.deepEqual(hostErrors, []);
+      assert.deepEqual(errors, []);
+    }));
 }
 
 // Public (Internet) Remote channel: no anchor, no capability, and no ear-monitor message is accepted (plan §1.2, §1.8).
