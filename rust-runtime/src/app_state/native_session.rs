@@ -134,6 +134,51 @@ pub(crate) mod ear_monitor_tests {
     }
 
     #[test]
+    fn ear_delayed_old_sequence_cannot_replace_a_newer_anchor_or_count_timing() {
+        use crate::native_host::ear_monitor::{ObservationTiming, observation_timing};
+        let (mut app, host) = setup();
+        let mut late = sampled_status(&app);
+        late["current_time"] = json!(10.0);
+        late["observation_timing"]["sampled_host_mono_ms"] = json!(0.0);
+        // Deterministically model five seconds in transit, without sleeping:
+        // the widened timing window alone would accept this sampling time.
+        assert!(matches!(
+            observation_timing(&late, 5000.0),
+            ObservationTiming::Sampled {
+                at: 0.0,
+                age: 5000.0,
+                ..
+            }
+        ));
+
+        let mut newer = sampled_status(&app);
+        newer["status_sequence"] = json!(2);
+        newer["current_time"] = json!(80.0);
+        newer["observed_phase"] = json!("paused");
+        newer["is_paused"] = json!(true);
+        newer["play_intent"] = json!(false);
+        app.native_player_status(&host, &newer, 4.0).unwrap();
+        let before = app.native_snapshot(false).unwrap()["player_status"].clone();
+        let timing = app.native_diagnostics()["ear_monitor"]["timing"].clone();
+        let revision = app.native().revision;
+        assert_eq!(before["anchor"]["status_sequence"], 2);
+        assert_eq!(before["anchor"]["paused"], true);
+
+        for metadata in [
+            late["observation_timing"].clone(),
+            json!({"version":1,"status":"uncalibrated"}),
+        ] {
+            late["observation_timing"] = metadata;
+            let error = app.native_player_status(&host, &late, 9.0).unwrap_err();
+            assert_eq!(error.status, 409);
+            assert_eq!(error.code, "stale_status");
+            assert_eq!(app.native_snapshot(false).unwrap()["player_status"], before);
+            assert_eq!(app.native_diagnostics()["ear_monitor"]["timing"], timing);
+            assert_eq!(app.native().revision, revision);
+        }
+    }
+
+    #[test]
     fn ear_timing_uses_receipts_for_unusable_metadata_but_not_suspicious_input() {
         let (mut app, host) = setup();
         for (index, (field, value, expected)) in [

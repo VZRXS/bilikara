@@ -44,7 +44,7 @@ fn ear_monitor(value: &Value) -> Value {
         last_safe["reason"] = json!(reason);
     }
     for (key, maximum) in [
-        ("age_ms", 2000.0),
+        ("age_ms", super::ear_monitor::MAX_CALIBRATION_AGE_MS),
         ("rtt_ms", 20.0),
         ("calibration_age_ms", 30_000.0),
         ("sample_span_ms", 5.0),
@@ -517,6 +517,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ear_monitor_timing_age_is_bounded_by_the_same_calibration_budget() {
+        for (age, accepted) in [
+            (5000.0, true),
+            (30_000.0, true),
+            (30_000.1, false),
+            (-1.0, false),
+        ] {
+            let safe = ear_monitor(&json!({"timing":{"last":{"source":"sampled","age_ms":age}}}));
+            assert_eq!(safe["timing"]["last"].get("age_ms").is_some(), accepted);
+        }
+    }
+
+    #[test]
     fn ear_monitor_archive_keeps_bounded_facts_without_private_identifiers() {
         use base64::engine::general_purpose::STANDARD as BASE64;
         use std::fs;
@@ -537,7 +550,7 @@ mod tests {
         let raw = json!({"enabled":true,"lan_connected_devices":2,"lan_connections":3,
             "token":private[0],"credential":private[2],
             "timing":{"sampled":1,"legacy_receipts":2,"degraded_receipts":4,"rejected":3,"clock_epoch":private[0],
-                "last":{"source":"sampled","reason":private[3],"age_ms":12.0,"rtt_ms":2.0,
+                "last":{"source":"sampled","reason":private[3],"age_ms":5000.0,"rtt_ms":2.0,
                     "calibration_age_ms":500.0,"sample_span_ms":1.0,"clock_epoch":private[2],"device_name":private[4],"path":private[1]}},
             "audio":{"listeners":1,"active_connections":2,"recent":(0..18).map(|_| json!({
                 "last_seen_ago_s":1.0,"bytes":123,"device_name":private[4],"track_id":private[3],"digest":private[2]
@@ -565,7 +578,7 @@ mod tests {
         assert_eq!(ear["timing"]["rejected"], 3);
         assert_eq!(ear["timing"]["last"]["source"], "sampled");
         assert_eq!(ear["timing"]["last"]["rtt_ms"], 2.0);
-        assert_eq!(ear["timing"]["last"]["age_ms"], 12.0);
+        assert_eq!(ear["timing"]["last"]["age_ms"], 5000.0);
         assert!(ear["timing"]["last"].get("clock_epoch").is_none());
         assert!(ear["timing"]["last"].get("reason").is_none());
         assert_eq!(ear["audio"]["listeners"], 1);

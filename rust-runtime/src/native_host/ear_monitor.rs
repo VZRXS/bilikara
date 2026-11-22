@@ -23,9 +23,8 @@ pub(crate) fn clock_epoch() -> Result<&'static str, ApiError> {
         .map_err(|_| ApiError::new(503, "ear_clock_unavailable", "无法标定播放时钟"))
 }
 
-pub(crate) const MAX_OBSERVATION_AGE_MS: f64 = 2000.0;
 const MAX_CLOCK_RTT_MS: f64 = 20.0;
-const MAX_CALIBRATION_AGE_MS: f64 = 30_000.0;
+pub(crate) const MAX_CALIBRATION_AGE_MS: f64 = 30_000.0;
 const MAX_SAMPLE_SPAN_MS: f64 = 5.0;
 const MAX_FUTURE_MS: f64 = 15.0;
 
@@ -104,9 +103,10 @@ pub(crate) fn observation_timing(body: &Value, received: f64) -> ObservationTimi
         return DegradedReceipt("future");
     }
     let age = (received - at).max(0.0);
-    if age > MAX_OBSERVATION_AGE_MS {
-        return DegradedReceipt("stale");
-    }
+    // Queueing ages the observation, not the measured position. Keep its
+    // sampling instant while the original calibration's total drift budget
+    // remains valid; relabeling a late sample as receipt would add that delay
+    // to the position error. Identity, epoch, sequence and quality stay checked.
     if calibration_age + age > MAX_CALIBRATION_AGE_MS {
         return DegradedReceipt("quality");
     }
@@ -761,7 +761,6 @@ mod tests {
                 "invalid",
                 false,
             ),
-            ("sampled_host_mono_ms", json!(7999.9), "stale", false),
             ("sampled_host_mono_ms", json!(10_002.1), "future", false),
             ("sampled_host_mono_ms", json!(f64::MAX), "future", true),
             ("rtt_ms", json!(-1), "invalid", false),
@@ -830,19 +829,42 @@ mod tests {
     #[test]
     fn ear_sampled_anchor_accounts_for_frontend_and_native_queue_delay() {
         let body = calibrated_body(10_000.0);
-        for delay in [0.0, 50.0, 426.0, 500.0, 2000.0] {
+        for delay in [0.0, 50.0, 426.0, 500.0, 2000.0, 2000.1, 5000.0, 30_000.0] {
             let ObservationTiming::Sampled { at, age, .. } =
                 observation_timing(&body, 10_000.0 + delay)
             else {
                 panic!("valid queued sample rejected");
             };
-            let remote_now = 13_000.0;
-            assert_eq!(61.0 + (remote_now - at) / 1000.0, 64.0);
-            assert_eq!(age, delay);
+            let remote_now = 10_000.0 + delay + 100.0;
+            let truth = 61.0 + (delay + 100.0) / 1000.0;
+            assert_eq!(at, 10_000.0);
+            assert_eq!(61.0 + (remote_now - at) / 1000.0, truth);
+            let receipt_target = 61.0 + 0.1;
+            assert!((truth - receipt_target - delay / 1000.0).abs() < 1e-12);
+            assert!((age - delay).abs() < 1e-9);
         }
         assert!(matches!(
-            observation_timing(&body, 12_000.1),
-            ObservationTiming::DegradedReceipt("stale")
+            observation_timing(&body, 40_000.1),
+            ObservationTiming::DegradedReceipt("quality")
+        ));
+        let mut aged = body.clone();
+        aged["observation_timing"]["calibration_age_ms"] = json!(25_000);
+        assert!(matches!(
+            observation_timing(&aged, 15_000.0),
+            ObservationTiming::Sampled {
+                at: 10_000.0,
+                age: 5000.0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            observation_timing(&aged, 15_000.1),
+            ObservationTiming::DegradedReceipt("quality")
+        ));
+        aged["observation_timing"]["clock_epoch"] = json!("forged");
+        assert!(matches!(
+            observation_timing(&aged, 15_000.0),
+            ObservationTiming::Rejected("epoch")
         ));
         assert_eq!(clock_epoch().unwrap(), clock_epoch().unwrap());
     }

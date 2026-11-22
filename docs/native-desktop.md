@@ -1622,8 +1622,10 @@ must resample it after Host restart. Audio position is
 Timing metadata is stored separately from the status used for duplicate detection.
 Web observations with valid B2 timing pair the media position with its frozen
 browser sampling instant, translated into the Host process's monotonic clock.
-Only the authenticated loopback Host's current claimed generation may submit it;
-unavailable, expired or malformed new-client timing falls back to the existing
+Only the authenticated loopback Host's current claimed generation may submit it.
+Queue delays over two seconds retain the original sampling time while the total
+calibration-plus-transit age remains within 30 seconds. Unavailable, expired or
+malformed new-client timing falls back to the existing
 adapter-entry receipt (before validation and durable commit I/O), counted as
 `degraded_receipts` with its fixed reason in Host diagnostics. This keeps the
 first resumed observation anchored after a long pause or loading interval, even
