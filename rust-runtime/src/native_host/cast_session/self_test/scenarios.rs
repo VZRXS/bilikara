@@ -1089,6 +1089,89 @@ fn disconnect_retains_only_an_authorized_room_and_only_on_request() {
     assert!(receiver.state.lock().unwrap().actions.is_empty());
 }
 
+#[test]
+fn disconnect_retention_clears_only_the_assistance_owned_room() {
+    use crate::native_host::purek::assistance;
+
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for host_replacement in [false, true] {
+        let host = Host::new();
+        let receiver = Receiver::new();
+        let (remote, connection) = with_app(|app| {
+            app.native().state_epoch = "retention-host".into();
+            let token = app.native_join_remote("", "retention-phone".into())?;
+            let remote = Identity {
+                token,
+                loopback: true,
+                client: "retention-phone".into(),
+            };
+            app.native_register(&remote, &json!({"name":"Alice","claim":true}), false, 2.0)?;
+            let connection = assistance::open_lan(app, &remote)?;
+            Ok((remote, connection))
+        })
+        .unwrap();
+        let send = |request| {
+            assistance::lan_route(
+                &host.context,
+                &remote,
+                &json!({"connection_id":connection,"request":request}),
+            )
+        };
+        let requested = send(json!({"operation":"ktv.scan.request"})).unwrap();
+        let binding = json!({"request_id":requested["session"]["request_id"],
+            "host_epoch":requested["host_epoch"]});
+        let mut approve = binding.clone();
+        approve["operation"] = json!("approve");
+        host.post("/api/ktv/host", approve).unwrap();
+        let mut submit = binding.clone();
+        submit["operation"] = json!("ktv.scan.submit");
+        submit["url"] = json!(receiver.qr());
+        send(submit).unwrap();
+        assert_eq!(host.snapshot()["ktv_assistance"]["candidate_owned"], true);
+
+        // Remote assistance never grants the Host-only retention operation.
+        assert!(
+            route(
+                &host.context,
+                &remote,
+                &Method::POST,
+                "/api/cast/disconnect",
+                &json!({"retain_room":true})
+            )
+            .is_err()
+        );
+        assert_eq!(host.snapshot()["ktv_assistance"]["candidate_owned"], true);
+        if host_replacement {
+            // Even identical credentials in a later Host generation are a new
+            // room. Retiring the old assistance grant must not erase them.
+            host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+                .unwrap();
+        }
+        host.post("/api/cast/disconnect", json!({"retain_room":true}))
+            .unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+        let retained = with_app(|app| {
+            assistance::refresh(app);
+            Ok(app.native().cast.room.is_some())
+        })
+        .unwrap();
+        assert_eq!(
+            retained, host_replacement,
+            "retain_room must not orphan an unconnected assistance candidate"
+        );
+        assert_eq!(host.snapshot()["ktv_assistance"]["candidate_owned"], false);
+        let mut link = binding;
+        link["operation"] = json!("authorization_link");
+        assert!(host.post("/api/ktv/host", link).is_err());
+        assert!(
+            receiver.state.lock().unwrap().actions.is_empty(),
+            "staged-room cleanup must not register the receiver"
+        );
+    }
+}
+
 // P10 review N1/N2/N4: a prepared Pure K room that is not the selected device
 // is reported (never silently ignored), the Host output projection shows the
 // probe instead of "stopping", and handoff leaves only the device it took over.

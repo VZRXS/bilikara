@@ -585,7 +585,9 @@ Host-only `/api/cast/report` 的 `lifecycle.platform` 提供 Android Activity、
   报告经 `/api/cast/self-test/report` 读取、`/download` 下载，Android 通过系统分享发送；内容按“诊断”的规则脱敏。
 - **`retain_room`**：界面的顺序是 prepare → `/api/cast/disconnect` → start。`disconnect` 的可选布尔
   `retain_room:true` 让普通会话照常被替换、登记照常撤销并等待 release，只保留已授权的纯 K 房间凭据供
-  自检重新登记；普通 DLNA 描述地址不保留，非布尔值作为无效请求拒绝。其他断开均不带此参数。
+  自检重新登记；尚未完成连接交接的 Remote 协助候选（含限时恢复候选）在断开推进房间代次前按原归属清理，
+  不因保留参数脱离许可而残留。已交接的连接和后续 Host 代次的房间不受旧候选清理影响。
+  普通 DLNA 描述地址不保留，非布尔值作为无效请求拒绝。其他断开均不带此参数。
 - 交接（继续投屏）时 `cast.room` 改为实际接管的设备；准备好的房间正是该设备时保留其凭据。
 - 样片 B 使用 Kirakara Show 投屏参数的合成测试片（`resources/cast-samples/SOURCE.md`），桌面随包资源目录分发
   （不进前端 dist），Android 作为 APK 资产；对比样片 A 可判断失败来自原片编码还是交付方式。
