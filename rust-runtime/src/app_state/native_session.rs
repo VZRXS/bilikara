@@ -1269,11 +1269,15 @@ impl AppState {
             .is_some_and(|data| data.playback_generation == generation)
     }
 
+    pub(crate) fn native_receiver_connection_matches(&self, expected: u64) -> bool {
+        self.native_session.cast.receiver_volume_connection() == Some(expected)
+    }
+
     pub(super) fn execute_receiver_volume(&mut self, request: AppStateRequest) -> AppStateResponse {
         let Some(data) = self.data.as_ref() else {
             return uninitialized_response();
         };
-        let Some(mut level) = self.native_session.cast.receiver_volume_level() else {
+        let Some(mut level) = self.native_session.cast.requested_receiver_volume() else {
             return execute_error_response(rejected(
                 "cast_volume_unavailable",
                 "Receiver volume control is unavailable",
@@ -1299,12 +1303,7 @@ impl AppState {
             }
             _ => unreachable!("only volume and mute commands are routed here"),
         };
-        let generation = data.playback_generation;
-        if self
-            .native_session
-            .cast
-            .enqueue_receiver_volume(generation, level.percent, level.muted)
-        {
+        if self.native_session.cast.enqueue_receiver_volume(level) {
             self.native_session.revision += 1;
         }
         let mut response = self.execute_inner(AppStateRequest::Snapshot { schema_version: 1 });
@@ -1541,10 +1540,6 @@ impl AppState {
         }
         if !session.local_output.controller.owns_playback {
             value["media_output"] = session.cast.output_projection(host);
-            if let Some(level) = session.cast.receiver_volume_level() {
-                value["player_settings"]["volume_percent"] = json!(level.percent);
-                value["player_settings"]["is_muted"] = json!(level.muted);
-            }
         }
         if session.cast.owns_playback {
             value["player_status"] = snapshot

@@ -3400,17 +3400,19 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   volumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
   const songChanged = epochTransition === "restart"
     || previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id;
-  const receiverChanged = volumeControl?.receiverGeneration(previousSnapshot?.media_output)
-    !== volumeControl?.receiverGeneration(snapshot.media_output);
+  const receiverConnection = volumeControl?.receiverConnection(snapshot.media_output) ?? null;
+  const receiverChanged = epochTransition === "restart"
+    || (volumeControl?.receiverConnection(previousSnapshot?.media_output) ?? null) !== receiverConnection;
+  const localSongChanged = songChanged && receiverConnection === null;
   const cancelVolumeCommit = state.remoteVolumeCommitTimer && volumeControl?.networkVolumeUnavailable(snapshot.media_output);
-  if (songChanged || receiverChanged || cancelVolumeCommit) {
+  if (localSongChanged || receiverChanged || cancelVolumeCommit) {
     clearRemoteVolumeCommitTimer();
     state.remoteVolumeSaveSeq += 1;
     state.remoteSettingsEchoSuppressUntil = 0;
     state.remoteLocalVolumePercent = null;
     state.remoteLocalMuted = null;
   }
-  if (songChanged) {
+  if (localSongChanged) {
     volumeControl?.resetForSong(elements.remoteVolumeSlider, snapshot.player_settings.volume_percent);
   }
   const programChanged = Boolean(
@@ -7220,6 +7222,10 @@ function serverRemoteVolumePercent(playerSettings = state.data?.player_settings)
 }
 
 function currentRemoteVolumePercent(playerSettings = state.data?.player_settings) {
+  const output = state.data?.media_output;
+  const control = globalThis.BilikaraVolumeControl;
+  if (control?.networkVolumeUnavailable(output)) return null;
+  if (control?.receiverMode(output)) return control.receiverLevel(output).percent;
   if (state.remoteLocalVolumePercent !== null && Date.now() < state.remoteSettingsEchoSuppressUntil) {
     return state.remoteLocalVolumePercent;
   }
@@ -7232,6 +7238,8 @@ function serverRemoteMuted(playerSettings = state.data?.player_settings) {
 }
 
 function currentRemoteMuted(playerSettings = state.data?.player_settings) {
+  const level = globalThis.BilikaraVolumeControl?.receiverLevel(state.data?.media_output);
+  if (level) return level.muted;
   if (state.remoteLocalMuted !== null && Date.now() < state.remoteSettingsEchoSuppressUntil) {
     return state.remoteLocalMuted;
   }
@@ -8038,14 +8046,15 @@ async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options 
   const volumeControl = globalThis.BilikaraVolumeControl;
   const output = state.data?.media_output;
   if (volumeControl?.networkVolumeUnavailable(output)) return false;
+  const receiver = volumeControl?.receiverMode(output);
   const payload = {};
   if (volumePercent !== undefined) {
     const boundedVolumePercent = boundedRemoteVolumePercent(volumePercent);
     if (boundedVolumePercent === null) {
       return;
     }
-    payload.volume_percent = volumeControl?.receiverMode(output) ? Math.min(100, boundedVolumePercent) : boundedVolumePercent;
-    payload.expected_item_incarnation_id = state.data?.current_item?.item_incarnation_id || "";
+    payload.volume_percent = receiver ? Math.min(100, boundedVolumePercent) : boundedVolumePercent;
+    if (!receiver) payload.expected_item_incarnation_id = state.data?.current_item?.item_incarnation_id || "";
   }
   if (isMuted !== undefined) {
     payload.is_muted = Boolean(isMuted);
@@ -8054,7 +8063,8 @@ async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options 
     return;
   }
 
-  const requestSeq = markRemoteVolumeWrite(payload);
+  if (receiver) payload.expected_receiver_connection = volumeControl.receiverConnection(output);
+  const requestSeq = receiver ? ++state.remoteVolumeSaveSeq : markRemoteVolumeWrite(payload);
   renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   if (options.debounce) {
     clearRemoteVolumeCommitTimer();

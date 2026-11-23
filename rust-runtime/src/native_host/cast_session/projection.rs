@@ -142,6 +142,9 @@ impl State {
             "desired_playing":self.output_enabled && !self.paused,"position":self.position,"duration":self.duration,
             "transition_remaining_ms":0,"pipeline_level":self.pipeline_level(),
             "volume_control":self.volume_control(),
+            "receiver_volume":self.receiver_volume_connection().map(|connection| json!({
+                "connection":connection,"level":self.receiver_volume.level()
+            })),
             "volume_error":(self.owns_playback && !self.volume_host_gain && self.receiver_volume.failed)
                 .then_some("cast_receiver_volume_failed"),
             "pipeline_reason":self.pipeline_reason(),

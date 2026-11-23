@@ -218,23 +218,33 @@ test('Host cast volume explains unsupported delivery and keeps its control geome
     };
     state.localPlayerVolume = 0.6;
     state.localPlayerMuted = false;
+    state.volumeSaveSeq = 0;
     window.setClassToggle = (node, name, active) => node.classList.toggle(name, active);
+    window.frontendPlaybackMode = () => 'local';
+    window.activeLocalPlayerElements = () => ({});
+    window.applyStoredVolumeToMountedPlayer = () => {};
+    window.persistLocalVolumePreferences = () => {};
+    window.recordPlaybackTrace = () => {};
+    window.volumeWrites = [];
+    window.queueLocalPlayerSettingsWrite = (_path, body) => {
+      volumeWrites.push(body);
+      return new Promise(resolve => { window.finishVolumeWrite = resolve; });
+    };
   }, read('index.html'));
   await page.addScriptTag({content: read('volume-control.js')});
   await page.addScriptTag({content: [
     appSection('const cacheAdvancedInfoHoverDelayMs', 'function syncVisiblePlaybackContextualTooltipPosition()'),
     appSection('function resetContextualTooltipPosition(', 'function renderProvidedRemoteQr('),
     appSection('function bindHostContextualInfo(', 'elements.hostWorkspaceButtons?.forEach'),
-    appSection('function volumePercentText()', 'function networkDspUnavailable()'),
+    appSection('function currentHostVolumePercent()', 'function networkDspUnavailable()'),
+    appSection('function syncLocalPlayerSettingsFromSnapshot(', 'function queueLocalPlayerSettingsWrite('),
+    appSection('async function setLocalPlayerVolumeAndMuted(', 'function audioVariantSwitchLocked('),
+    appSection('globalThis.BilikaraVolumeControl?.bind({', 'elements.keyShiftDecButton?.addEventListener('),
   ].join('\n')});
   await page.evaluate(() => {
-    BilikaraVolumeControl.bind({
-      slider: elements.volumeSlider, value: elements.volumeValue, mute: elements.volumeMuteButton,
-      t, getValue: () => 60, onInput() {},
-      onCommit: () => new Promise(resolve => { window.finishVolumeWrite = resolve; }),
-    });
-    window.renderCastVolume = (target, pipeline_level, volume_control, volume_error) => {
-      state.data.media_output = {target, pipeline_level, volume_control, volume_error};
+    window.renderCastVolume = (target, pipeline_level, volume_control, volume_error, percent = 35) => {
+      const receiver_volume = volume_control === 'receiver' ? {connection: 4, level: {percent, muted: false}} : null;
+      state.data.media_output = {target, pipeline_level, volume_control, volume_error, receiver_volume};
       renderVolumeControls('local');
     };
     renderCastVolume('local', null, null);
@@ -286,18 +296,41 @@ test('Host cast volume explains unsupported delivery and keeps its control geome
   assert.equal(await page.evaluate(message => fixture.messages.filter(value => value === message).length,
     dictionary.ja['mediaOutput.volumeReceiverFailed']), 1);
   await page.evaluate(() => closeCacheAdvancedInfo());
+  const value = page.locator('#volume-value');
+  await page.evaluate(() => {
+    state.localPlayerVolume = 2.5;
+    state.data.player_settings.volume_percent = 250;
+    renderCastVolume('local', null, null);
+  });
+  assert.equal(await value.textContent(), '250%');
   await page.evaluate(() => renderCastVolume('purek', 'L0', 'receiver'));
-  await page.locator('#volume-value').click();
+  assert.equal(await value.textContent(), '35%');
+  await value.click();
   const editor = page.locator('.volume-adjust-popover');
-  assert.equal(await editor.locator('input[type="number"]').getAttribute('max'), '100');
-  assert.equal(await editor.locator('.automatic-volume-section').isVisible(), false);
-  await page.evaluate(() => renderCastVolume('purek', 'L1', 'host_gain'));
-  assert.equal(await editor.locator('input[type="number"]').getAttribute('max'), '500');
   const draft = editor.locator('input[type="number"]');
+  const steps = editor.locator('[data-volume-step]');
+  assert.equal(await draft.getAttribute('max'), '100');
+  assert.equal(await draft.inputValue(), '35');
+  assert.equal(await editor.locator('.automatic-volume-section').isVisible(), false);
+  await steps.first().click();
+  assert.deepEqual(await page.evaluate(() => volumeWrites), [{volume_percent: 25, is_muted: false}]);
+  assert.equal(await value.textContent(), '35%', 'Stay on the last Rust confirmation during a write');
+  await page.evaluate(() => { finishVolumeWrite(state.data); delete window.finishVolumeWrite; });
+  await page.waitForFunction(() => !document.querySelector('[data-volume-close]').disabled);
+  await page.evaluate(() => renderCastVolume('purek', 'L0', 'receiver', undefined, 42));
+  assert.equal(await value.textContent(), '42%', 'A Remote ACK updates Host without a song change');
+  assert.equal(await draft.inputValue(), '42');
+  await page.evaluate(() => renderCastVolume('local', null, null));
+  assert.equal(await value.textContent(), '250%');
+  assert.equal(await draft.inputValue(), '250');
+  await page.evaluate(() => renderCastVolume('purek', 'L0', 'unavailable', 'cast_receiver_volume_failed'));
+  assert.equal(await value.textContent(), '—');
+  assert.equal(await steps.first().isDisabled(), true);
+  await page.evaluate(() => renderCastVolume('purek', 'L1', 'host_gain'));
+  assert.equal(await draft.getAttribute('max'), '500');
   await draft.fill('85');
   await page.evaluate(() => renderCastVolume('purek', 'L0', 'host_gain'));
   assert.equal(await draft.evaluate(node => document.activeElement === node && node.value === '85'), true);
-  const steps = editor.locator('[data-volume-step]');
   await editor.evaluate(dialog => Promise.allSettled(dialog.getAnimations().map(animation => animation.finished)));
   const stepSizes = await sizes(steps);
   assert.ok(stepSizes.every(([width, height]) => width > 0 && height > 0));
@@ -385,14 +418,9 @@ test('Remote cast volume reads the projected capability and cancels queued write
     section('let remoteContextualInfoPositionFrame', 'elements.playbackSheetSummaryCopy?.addEventListener('),
     section('document.addEventListener("click", (event) => {\n  if (\n    state.playbackMetadataPopoverField',
       'document.addEventListener("keydown"'),
+    section('globalThis.BilikaraVolumeControl?.bind({', 'elements.remoteKeyShiftPanel?.addEventListener('),
   ].join('\n')});
   await page.evaluate(() => {
-    BilikaraVolumeControl.bind({
-      slider: elements.remoteVolumeSlider, value: elements.remoteVolumeValue, mute: elements.remoteVolumeMuteButton,
-      t, getValue: () => currentRemoteVolumePercent(),
-      onInput: percent => setRemoteVolumeSettings({volumePercent: percent}, {debounce: true}),
-      onCommit: percent => setRemoteVolumeSettings({volumePercent: percent}),
-    });
     window.updateVolumeProjection = output => applyStateSnapshot({
       ...state.data, state_revision: state.data.state_revision + 1, media_output: output,
     });
@@ -416,13 +444,15 @@ test('Remote cast volume reads the projected capability and cancels queued write
     ['purek', 'L1', undefined, true],
     ['local', null, null, false],
   ]) {
-    await page.evaluate(update => updateVolumeProjection(update), {target, pipeline_level, volume_control});
+    const receiver_volume = volume_control === 'receiver' ? {connection: 4, level: {percent: 35, muted: false}} : null;
+    await page.evaluate(update => updateVolumeProjection(update), {target, pipeline_level, volume_control, receiver_volume});
     await notice.waitFor({state: blocked ? 'visible' : 'hidden'});
     assert.equal(await notice.textContent(), dictionary.en['mediaOutput.volumeUnavailable']);
     assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.disabled)), Array(3).fill(blocked));
     assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-describedby'))),
       Array(3).fill(blocked ? 'remote-volume-network-help' : null));
     assert.deepEqual(await measure(), initialSizes);
+    assert.equal(await page.locator('#remote-volume-value').textContent(), blocked ? '—' : receiver_volume ? '35%' : '60%');
   }
   await page.clock.install();
   const queued = await page.evaluate(async () => {
@@ -435,7 +465,7 @@ test('Remote cast volume reads the projected capability and cancels queued write
     return [queuedBefore, retainedDuringRedelivery, state.remoteVolumeCommitTimer, await setRemoteVolumeSettings({isMuted: true})];
   });
   assert.deepEqual(queued, [true, true, null, false]);
-  assert.equal(await page.locator('#remote-volume-value').textContent(), '60%');
+  assert.equal(await page.locator('#remote-volume-value').textContent(), '—');
   await page.clock.runFor(200);
   assert.deepEqual(await page.evaluate(() => calls), []);
   await page.evaluate(() => {
@@ -446,17 +476,36 @@ test('Remote cast volume reads the projected capability and cancels queued write
   });
   assert.equal(await notice.textContent(), dictionary.en['mediaOutput.volumeReceiverFailed']);
   assert.deepEqual(await page.evaluate(() => volumeErrors), [dictionary.en['mediaOutput.volumeReceiverFailed']]);
-  const replacement = await page.evaluate(async () => {
-    const output = {target: 'purek', pipeline_level: 'L0', volume_control: 'receiver'};
+  const receiverOutput = {target: 'purek', pipeline_level: 'L0', volume_control: 'receiver',
+    receiver_volume: {connection: 4, level: {percent: 35, muted: false}}};
+  const retained = await page.evaluate(async output => {
     updateVolumeProjection({...output, stream_generation: 4});
     await setRemoteVolumeSettings({volumePercent: 73}, {debounce: true});
-    updateVolumeProjection({...output, stream_generation: 5});
+    applyStateSnapshot({...state.data, current_item: {item_incarnation_id: 'next-song'},
+      state_revision: state.data.state_revision + 1, media_output: {...output, stream_generation: 5}});
+    return Boolean(state.remoteVolumeCommitTimer);
+  }, receiverOutput);
+  assert.equal(retained, true);
+  await page.clock.runFor(200);
+  assert.deepEqual(await page.evaluate(() => calls.splice(0)), [['/api/player/volume',
+    {volume_percent: 73, expected_receiver_connection: 4}]]);
+  const replacement = await page.evaluate(async output => {
+    await setRemoteVolumeSettings({volumePercent: 72}, {debounce: true});
+    updateVolumeProjection({...output, stream_generation: 6,
+      receiver_volume: {connection: 5, level: {percent: 33, muted: false}}});
     return [state.remoteVolumeCommitTimer, state.remoteLocalVolumePercent];
-  });
+  }, receiverOutput);
   assert.deepEqual(replacement, [null, null]);
-  assert.equal(await page.locator('#remote-volume-value').textContent(), '60%');
+  assert.equal(await page.locator('#remote-volume-value').textContent(), '33%');
   await page.clock.runFor(200);
   assert.deepEqual(await page.evaluate(() => calls), []);
+  await page.locator('#remote-volume-value').click();
+  const editor = page.locator('.volume-adjust-popover');
+  assert.equal(await editor.locator('input[type="number"]').inputValue(), '33');
+  await editor.locator('[data-volume-step="-10"]').click();
+  assert.deepEqual(await page.evaluate(() => calls), [['/api/player/volume',
+    {volume_percent: 23, is_muted: false, expected_receiver_connection: 5}]]);
+  assert.equal(await page.locator('#remote-volume-value').textContent(), '33%');
   assert.deepEqual(errors, []);
 });
 

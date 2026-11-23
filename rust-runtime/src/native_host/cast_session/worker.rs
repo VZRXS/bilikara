@@ -334,7 +334,7 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
         s.owns_playback = false;
         s.l1 = false;
         s.volume_host_gain = false;
-        s.receiver_volume.start_delivery();
+        s.receiver_volume.suspend_output();
         s.composited = None;
         s.composite_fallback = None;
         s.phase = Phase::Active;
@@ -872,7 +872,7 @@ async fn play_session(
                 }
                 update(id, |s| {
                     s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None; s.control_busy = false;
-                    s.volume_host_gain = false; s.receiver_volume.start_delivery();
+                    s.volume_host_gain = false;
                 });
                 // Keep the connection/room lease, but do not monitor the receiver
                 // while output is off. Restart detects a receiver that went away.
@@ -1561,7 +1561,6 @@ async fn play_show(
                     s.owns_playback = false;
                     s.l1 = false;
                     s.volume_host_gain = false;
-                    s.receiver_volume.start_delivery();
                     s.composited = None;
                     s.composite_fallback = None;
                     s.control_busy = false;
@@ -1582,7 +1581,6 @@ async fn play_show(
                         s.position = snap["player_status"]["current_time"].as_f64().unwrap_or(0.0);
                     }
                     s.generation += 1;
-                    s.receiver_volume.start_delivery();
                     s.l1 = false;
                     s.composited = None;
                     s.composite_fallback = None;
@@ -1993,7 +1991,6 @@ async fn start_output_once(
     }
     let generation = update(id, |s| {
         s.generation += 1;
-        s.receiver_volume.start_delivery();
         s.l1 = false;
         s.composited = None;
         s.composite_fallback = None;

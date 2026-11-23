@@ -30,15 +30,19 @@
   }
 
   function networkVolumeUnavailable(output) {
-    return output?.target === "purek" && !["host_gain", "receiver"].includes(output.volume_control);
+    return output?.target === "purek" && output.volume_control !== "host_gain" && !receiverLevel(output);
   }
 
   function receiverMode(output) {
     return output?.target === "purek" && output.volume_control === "receiver";
   }
 
-  function receiverGeneration(output) {
-    return receiverMode(output) ? output.stream_generation : null;
+  function receiverLevel(output) {
+    return receiverMode(output) ? output.receiver_volume?.level ?? null : null;
+  }
+
+  function receiverConnection(output) {
+    return output?.receiver_volume?.connection ?? null;
   }
 
   function setText(node, text) {
@@ -60,9 +64,10 @@
     slider.value = String(toPosition(current));
     slider.style.setProperty("--range-fill-percent", `${toPosition(current)}%`);
     slider.setAttribute("aria-valuenow", String(toPosition(current)));
-    slider.setAttribute("aria-valuetext", `${current}%`);
+    const label = percent === null ? "—" : `${current}%`;
+    slider.setAttribute("aria-valuetext", label);
     slider.closest(".volume-control")?.classList.toggle("is-boosted", current > 100);
-    setText(value, `${current}%`);
+    setText(value, label);
   }
 
   function bind({ slider, value, mute, t, getValue, onInput, onCommit, getAutomatic, onAutomatic, bindInfo, closeInfo }) {
@@ -93,7 +98,7 @@
 
     function change(percent) {
       if (unavailable) return;
-      render(slider, value, percent);
+      if (!receiver) render(slider, value, percent);
       onInput(percent);
     }
     slider.addEventListener("input", () => change(toPercent(slider.value)));
@@ -580,7 +585,7 @@
   }
 
   globalThis.BilikaraVolumeControl = {
-    bind, render, renderAvailability, networkVolumeUnavailable, receiverMode, receiverGeneration,
+    bind, render, renderAvailability, networkVolumeUnavailable, receiverMode, receiverLevel, receiverConnection,
     resetForSong, refreshAutomatic, toPosition, toPercent,
     getDiagnostics: () => automaticEvents.map(event => ({ ...event })) };
 })();

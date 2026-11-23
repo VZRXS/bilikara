@@ -4416,6 +4416,29 @@ impl AppState {
         }
 
         let request = validation.request.clone();
+        let expected_receiver_connection = match &request {
+            RemoteRequestV1::PlayerSetVolume {
+                expected_receiver_connection,
+                ..
+            }
+            | RemoteRequestV1::PlayerSetMuted {
+                expected_receiver_connection,
+                ..
+            } => *expected_receiver_connection,
+            _ => None,
+        };
+        if let Some(expected) = expected_receiver_connection {
+            #[cfg(feature = "native-host")]
+            let matches = self.native_receiver_connection_matches(expected);
+            #[cfg(not(feature = "native-host"))]
+            let matches = {
+                let _ = expected;
+                false
+            };
+            if !matches {
+                return execute_error_response(rejected("stale_receiver", "Cast receiver changed"));
+            }
+        }
         let (mutation, host_effect, identity_reply) = match request {
             RemoteRequestV1::Ktv(request) => {
                 if !matches!(request, bilikara_rust::KtvRequestV1::Status {})
@@ -4887,6 +4910,7 @@ impl AppState {
             RemoteRequestV1::PlayerSetVolume {
                 volume_percent,
                 expected_item_incarnation_id,
+                ..
             } => (
                 AppStateRequest::SetVolume {
                     schema_version: SCHEMA_VERSION,
@@ -4897,7 +4921,7 @@ impl AppState {
                 None,
                 None,
             ),
-            RemoteRequestV1::PlayerSetMuted { is_muted } => (
+            RemoteRequestV1::PlayerSetMuted { is_muted, .. } => (
                 AppStateRequest::SetMuted {
                     schema_version: SCHEMA_VERSION,
                     is_muted,

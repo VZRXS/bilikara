@@ -1166,8 +1166,12 @@
         if (body.volume_percent !== undefined) await request("player.set_volume", {
           volume_percent: Number(body.volume_percent),
           ...(body.expected_item_incarnation_id === undefined ? {} : { expected_item_incarnation_id: body.expected_item_incarnation_id }),
+          ...(body.expected_receiver_connection === undefined ? {} : { expected_receiver_connection: body.expected_receiver_connection }),
         });
-        if (body.is_muted !== undefined) response = await request("player.set_muted", { is_muted: Boolean(body.is_muted) });
+        if (body.is_muted !== undefined) response = await request("player.set_muted", {
+          is_muted: Boolean(body.is_muted),
+          ...(body.expected_receiver_connection === undefined ? {} : { expected_receiver_connection: body.expected_receiver_connection }),
+        });
         else response = await request("state.get", { since_revision: null }, "bulk");
       } else if (method === "POST" && url.pathname === "/api/player/av-delay-action") {
         response = await request("player.av_delay_action", body);

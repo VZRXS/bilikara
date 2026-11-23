@@ -581,6 +581,14 @@ pub(super) fn dispatch(
                 if body.get("volume_percent").is_none() && body.get("is_muted").is_none() {
                     return Err(ApiError::invalid("缺少音量或静音状态"));
                 }
+                if let Some(connection) = body.get("expected_receiver_connection") {
+                    let connection = connection
+                        .as_u64()
+                        .ok_or_else(|| ApiError::invalid("无效的投屏连接"))?;
+                    if !app.native_receiver_connection_matches(connection) {
+                        return Err(ApiError::new(409, "stale_receiver", "投屏接收端已更换"));
+                    }
+                }
                 // Parse both inputs before committing either existing core command.
                 let settings = app.native_core_snapshot()?.player_settings;
                 let volume = body

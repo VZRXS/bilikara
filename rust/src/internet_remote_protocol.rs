@@ -382,10 +382,14 @@ pub enum RemoteRequestV1 {
         volume_percent: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_item_incarnation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_receiver_connection: Option<u64>,
     },
     #[serde(rename = "player.set_muted")]
     PlayerSetMuted {
         is_muted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_receiver_connection: Option<u64>,
     },
     #[serde(rename = "player.set_key_shift")]
     PlayerSetKeyShift {
@@ -733,12 +737,16 @@ struct VolumeBody {
     volume_percent: u16,
     #[serde(default)]
     expected_item_incarnation_id: Option<String>,
+    #[serde(default)]
+    expected_receiver_connection: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MutedBody {
     is_muted: bool,
+    #[serde(default)]
+    expected_receiver_connection: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1068,13 +1076,21 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
         RemoteRequestV1::PlayerSetVolume {
             volume_percent,
             expected_item_incarnation_id,
+            expected_receiver_connection,
         } => {
             i32::from(*volume_percent) <= crate::MAX_VOLUME_PERCENT
                 && expected_item_incarnation_id
                     .as_ref()
                     .is_none_or(|id| id.is_empty() || valid_item_incarnation_id(id))
+                && expected_receiver_connection
+                    .is_none_or(|id| (1..=MAX_SAFE_JSON_INTEGER).contains(&id))
         }
-        RemoteRequestV1::PlayerSetMuted { .. } => true,
+        RemoteRequestV1::PlayerSetMuted {
+            expected_receiver_connection,
+            ..
+        } => {
+            expected_receiver_connection.is_none_or(|id| (1..=MAX_SAFE_JSON_INTEGER).contains(&id))
+        }
         RemoteRequestV1::PlayerSetKeyShift { key_shift } => (-6..=6).contains(key_shift),
         RemoteRequestV1::OutputSetOffsetMode { offset_mode } => {
             matches!(offset_mode.as_str(), "splice" | "gradual")
@@ -1412,12 +1428,14 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
             RemoteRequestV1::PlayerSetVolume {
                 volume_percent: body.volume_percent,
                 expected_item_incarnation_id: body.expected_item_incarnation_id,
+                expected_receiver_connection: body.expected_receiver_connection,
             }
         }
         "player.set_muted" => {
             let body: MutedBody = body(value)?;
             RemoteRequestV1::PlayerSetMuted {
                 is_muted: body.is_muted,
+                expected_receiver_connection: body.expected_receiver_connection,
             }
         }
         "output.set_offset_mode" => {
@@ -2389,6 +2407,7 @@ mod tests {
                 RemoteRequestV1::PlayerSetVolume {
                     volume_percent: volume,
                     expected_item_incarnation_id: None,
+                    expected_receiver_connection: None,
                 }
             );
         }
@@ -2411,6 +2430,7 @@ mod tests {
                 RemoteRequestV1::PlayerSetVolume {
                     volume_percent: 500,
                     expected_item_incarnation_id: Some(expected.into()),
+                    expected_receiver_connection: None,
                 }
             );
         }

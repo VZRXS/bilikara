@@ -6,17 +6,12 @@ use std::time::Instant;
 const SEND_INTERVAL: Duration = Duration::from_millis(150);
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
 const SOAP_TIMEOUT: Duration = Duration::from_secs(3);
+const RESTORE_TIMEOUT: Duration = Duration::from_millis(750);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Level {
     pub percent: u8,
     pub muted: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Generation {
-    stream: u64,
-    program: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -30,27 +25,24 @@ pub(in crate::native_host) struct ReceiverVolume {
     renderer: Option<String>,
     declared: bool,
     pub(super) failed: bool,
-    level: Option<Level>,
     confirmed: Option<Level>,
-    confirmed_on_device: bool,
-    pending: Option<(Generation, Level)>,
-    reapply: bool,
-    delivery_cancel: CancellationToken,
+    pending: Option<Level>,
+    in_flight: Option<Level>,
+    output_cancel: CancellationToken,
 }
 
 impl ReceiverVolume {
     pub(super) fn reset_connection(&mut self, retain_confirmed: bool) {
-        self.delivery_cancel.cancel();
-        if !retain_confirmed || !self.confirmed_on_device {
-            *self = Self::default();
-        } else {
-            self.delivery_cancel = CancellationToken::new();
-            self.declared = false;
-            self.failed = false;
-            self.level = None;
-            self.pending = None;
-            self.reapply = false;
-        }
+        self.output_cancel.cancel();
+        let confirmed = self
+            .confirmed
+            .filter(|_| retain_confirmed && self.in_flight.is_none());
+        let renderer = self.renderer.take().filter(|_| confirmed.is_some());
+        *self = Self {
+            renderer,
+            confirmed,
+            ..Self::default()
+        };
     }
 
     pub(super) fn connect(&mut self, renderer: String, declared: bool) {
@@ -59,76 +51,68 @@ impl ReceiverVolume {
         }
         self.renderer = Some(renderer);
         self.declared = declared;
-        self.reapply = declared && self.confirmed_on_device;
+        // Only automatic reconnection carries a confirmed level through reset.
+        // GetVolume is still required on a fresh, manual connection.
+        self.pending = self.confirmed.take();
     }
 
-    pub(super) fn start_delivery(&mut self) {
-        self.delivery_cancel.cancel();
-        self.delivery_cancel = CancellationToken::new();
+    pub(super) fn suspend_output(&mut self) {
+        self.output_cancel.cancel();
+        self.output_cancel = CancellationToken::new();
         self.pending = None;
-        if self.level.is_some() {
-            self.level = self.confirmed;
-        }
+        self.in_flight = None;
+        self.confirmed = None;
+        self.failed = false;
     }
 
     pub(super) fn recovered(&mut self) {
         self.failed = false;
-        self.reapply = self.confirmed_on_device;
+        if self.pending.is_none() && self.in_flight.is_none() {
+            self.pending = self.confirmed;
+        }
+    }
+
+    pub(super) fn declared(&self) -> bool {
+        self.declared
     }
 
     pub(super) fn level(&self) -> Option<Level> {
-        self.level.filter(|_| self.declared && !self.failed)
+        self.confirmed.filter(|_| self.declared && !self.failed)
     }
 
-    #[cfg(test)]
-    pub(super) fn confirmed_level(&self) -> Option<Level> {
-        self.confirmed
+    pub(super) fn requested_level(&self) -> Option<Level> {
+        self.pending.or(self.in_flight).or(self.level())
     }
 
-    pub(super) fn enqueue(&mut self, stream: u64, program: u64, level: Level) -> bool {
-        if self.level == Some(level) {
+    pub(super) fn enqueue(&mut self, level: Level) -> bool {
+        if self.requested_level() == Some(level) {
             return false;
         }
-        self.level = Some(level);
-        self.pending = Some((Generation { stream, program }, level));
+        self.pending = Some(level);
         true
     }
 
-    fn next(&mut self, generation: Generation, can_write: bool) -> Option<Command> {
-        if !self.declared || self.failed {
+    fn next(&mut self, can_write: bool) -> Option<Command> {
+        if !self.declared || self.failed || self.in_flight.is_some() {
             return None;
         }
-        if let Some((pending, _)) = self.pending
-            && pending != generation
-        {
-            self.start_delivery();
+        if can_write && let Some(level) = self.pending.take() {
+            self.in_flight = Some(level);
+            return Some(Command::Write(level));
         }
-        if can_write {
-            if let Some((_, level)) = self.pending.take() {
-                self.reapply = false;
-                return Some(Command::Write(level));
-            }
-            if self.reapply {
-                self.reapply = false;
-                return self.confirmed.map(Command::Write);
-            }
-        }
-        (self.level.is_none() && !self.reapply).then_some(Command::Read)
+        (self.confirmed.is_none() && self.pending.is_none()).then_some(Command::Read)
     }
 
-    fn complete(&mut self, result: Result<(Level, bool), ()>) {
+    fn complete(&mut self, result: Result<Level, ()>) {
+        self.in_flight = None;
         match result {
-            Ok((level, confirmed_on_device)) => {
+            Ok(level) => {
                 self.confirmed = Some(level);
-                self.confirmed_on_device = confirmed_on_device;
-                if self.pending.is_none() {
-                    self.level = Some(level);
-                }
             }
             Err(()) => {
                 self.failed = true;
                 self.pending = None;
-                self.level = None;
+                self.confirmed = None;
             }
         }
     }
@@ -145,59 +129,73 @@ fn active(cast: &State, operation: u64) -> bool {
 
 pub(super) async fn run(operation: u64, client: Arc<ControlClient>, cancel: CancellationToken) {
     let mut last_write: Option<Instant> = None;
+    let mut restore_volume = None;
     while !cancel.is_cancelled() {
-        let work = with_app(|app| {
+        let (suspended, work) = with_app(|app| {
             let cast = &app.native().cast;
-            if !active(cast, operation) {
-                return Ok(None);
+            if cast.operation == operation && (!cast.output_enabled || cast.volume_host_gain) {
+                return Ok((true, None));
             }
-            let generation = Generation {
-                stream: cast.generation,
-                program: cast.playback_generation,
-            };
-            if !app.native_cast_program_matches(generation.program) {
-                return Ok(None);
+            let playing_program = cast.playback_generation;
+            if !active(cast, operation) || !app.native_cast_program_matches(playing_program) {
+                return Ok((false, None));
             }
             let can_write = last_write.is_none_or(|last| last.elapsed() >= SEND_INTERVAL);
             let receiver = &mut app.native().cast.receiver_volume;
-            Ok(receiver
-                .next(generation, can_write)
-                .map(|command| (generation, command, receiver.delivery_cancel.clone())))
+            let confirmed = receiver.level();
+            Ok((
+                false,
+                receiver
+                    .next(can_write)
+                    .map(|command| (command, receiver.output_cancel.clone(), confirmed)),
+            ))
         })
-        .ok()
-        .flatten();
-        if let Some((generation, command, delivery_cancel)) = work {
+        .unwrap_or_default();
+        if suspended && let Some(percent) = restore_volume {
+            if restore_muted_volume(&client, percent).await {
+                restore_volume = None;
+            }
+            // Try once per suspension; keep a failed restore for teardown.
+            while !cancel.is_cancelled() {
+                let still_suspended = with_app(|app| {
+                    let cast = &app.native().cast;
+                    Ok(cast.operation == operation
+                        && (!cast.output_enabled || cast.volume_host_gain))
+                })
+                .unwrap_or(false);
+                if !still_suspended {
+                    break;
+                }
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(POLL_INTERVAL) => {}
+                }
+            }
+        }
+        if let Some((command, output_cancel, confirmed)) = work {
+            if let Command::Write(level) = command
+                && level.muted
+            {
+                restore_volume
+                    .get_or_insert(confirmed.map_or(level.percent, |level| level.percent));
+            }
             let request = async {
                 match command {
                     Command::Read => {
-                        match client.get_volume(&delivery_cancel).await.result {
-                            Ok(percent) => Ok((
-                                Level {
-                                    percent,
-                                    muted: false,
-                                },
-                                true,
-                            )),
-                            // Some receivers implement only SetVolume. Invalid Action
-                            // leaves it usable; do not write this unverified initial value.
-                            Err(error) if error.upnp_code == Some(401) => Ok((
-                                Level {
-                                    percent: 100,
-                                    muted: false,
-                                },
-                                false,
-                            )),
-                            Err(error) => Err(error),
-                        }
+                        client
+                            .get_volume(&output_cancel)
+                            .await
+                            .result
+                            .map(|percent| Level {
+                                percent,
+                                muted: false,
+                            })
                     }
                     Command::Write(level) => client
-                        .set_volume(
-                            if level.muted { 0 } else { level.percent },
-                            &delivery_cancel,
-                        )
+                        .set_volume(if level.muted { 0 } else { level.percent }, &output_cancel)
                         .await
                         .result
-                        .map(|()| (level, true)),
+                        .map(|()| level),
                 }
             };
             let writing = matches!(command, Command::Write(_));
@@ -207,24 +205,23 @@ pub(super) async fn run(operation: u64, client: Arc<ControlClient>, cancel: Canc
             let result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
-                _ = delivery_cancel.cancelled() => continue,
+                _ = output_cancel.cancelled() => continue,
                 result = tokio::time::timeout(SOAP_TIMEOUT, request) => result,
             };
             if writing {
                 last_write = Some(Instant::now());
+                if let Ok(Ok(level)) = result.as_ref() {
+                    restore_volume = level.muted.then_some(level.percent);
+                }
             }
             let _ = with_app(|app| {
-                if !app.native_cast_program_matches(generation.program) {
-                    return Ok(());
-                }
                 let cast = &mut app.native().cast;
                 if cast.operation == operation
-                    && cast.generation == generation.stream
                     && cast.owns_playback
                     && cast.output_enabled
                     && !cast.volume_host_gain
                     && !cancel.is_cancelled()
-                    && !delivery_cancel.is_cancelled()
+                    && !output_cancel.is_cancelled()
                 {
                     let result = result.ok().and_then(Result::ok).ok_or(());
                     cast.receiver_volume.complete(result);
@@ -238,6 +235,16 @@ pub(super) async fn run(operation: u64, client: Arc<ControlClient>, cancel: Canc
             _ = tokio::time::sleep(POLL_INTERVAL) => {}
         }
     }
+    if let Some(percent) = restore_volume {
+        restore_muted_volume(&client, percent).await;
+    }
+}
+
+async fn restore_muted_volume(client: &ControlClient, percent: u8) -> bool {
+    let cancel = CancellationToken::new();
+    tokio::time::timeout(RESTORE_TIMEOUT, client.set_volume(percent, &cancel))
+        .await
+        .is_ok_and(|response| response.result.is_ok())
 }
 
 #[cfg(test)]
@@ -247,45 +254,49 @@ mod tests {
     #[test]
     fn cast_volume_reconnect_replays_only_the_same_receivers_confirmed_level() {
         let mut volume = ReceiverVolume::default();
-        let generation = Generation {
-            stream: 1,
-            program: 2,
-        };
         let initial = Level {
             percent: 41,
             muted: false,
         };
         volume.connect("first".into(), true);
-        assert!(matches!(volume.next(generation, true), Some(Command::Read)));
-        volume.complete(Ok((initial, true)));
-        assert!(volume.enqueue(
-            generation.stream,
-            generation.program,
-            Level {
-                percent: 90,
-                muted: false
-            }
-        ));
+        assert!(matches!(volume.next(true), Some(Command::Read)));
+        volume.complete(Ok(initial));
+        assert!(volume.enqueue(Level {
+            percent: 90,
+            muted: false
+        }));
 
         volume.reset_connection(true);
         volume.connect("first".into(), true);
-        assert!(
-            matches!(volume.next(generation, true), Some(Command::Write(level)) if level == initial)
-        );
-        volume.complete(Ok((initial, true)));
-        assert!(volume.next(generation, true).is_none());
+        assert!(matches!(volume.next(true), Some(Command::Write(level)) if level == initial));
+        volume.complete(Ok(initial));
+        assert!(volume.next(true).is_none());
 
-        assert!(volume.enqueue(
-            generation.stream,
-            generation.program,
-            Level {
-                percent: 72,
-                muted: true
-            }
-        ));
+        // A manual Connect reads the device, even when the same renderer is selected.
+        volume.reset_connection(false);
+        volume.connect("first".into(), true);
+        assert!(matches!(volume.next(true), Some(Command::Read)));
+        volume.complete(Ok(initial));
+
+        assert!(volume.enqueue(Level {
+            percent: 72,
+            muted: true
+        }));
         volume.reset_connection(true);
         volume.connect("replacement".into(), true);
-        assert!(matches!(volume.next(generation, true), Some(Command::Read)));
+        assert!(matches!(volume.next(true), Some(Command::Read)));
         assert!(volume.level().is_none());
+
+        // A cancelled request may have changed the physical volume before its
+        // SOAP reply; automatic reconnect must read it instead of replaying 41.
+        volume.complete(Ok(initial));
+        assert!(volume.enqueue(Level {
+            percent: 75,
+            muted: false
+        }));
+        assert!(matches!(volume.next(true), Some(Command::Write(_))));
+        volume.reset_connection(true);
+        volume.connect("replacement".into(), true);
+        assert!(matches!(volume.next(true), Some(Command::Read)));
     }
 }

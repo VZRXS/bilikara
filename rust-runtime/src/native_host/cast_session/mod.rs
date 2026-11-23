@@ -191,8 +191,7 @@ impl State {
         self.mux_stop.store(true, Ordering::Release);
         self.operation += 1;
         self.volume_host_gain = false;
-        self.receiver_volume
-            .reset_connection(matches!(&request, Request::Connect { .. }));
+        self.receiver_volume.reset_connection(false);
         self.pending = Some(request);
         self.phase = phase;
         self.control = None;
@@ -216,7 +215,7 @@ impl State {
         self.owns_playback.then(|| {
             if self.volume_host_gain {
                 "host_gain"
-            } else if self.receiver_volume.level().is_some() {
+            } else if self.output_enabled && self.receiver_volume.level().is_some() {
                 "receiver"
             } else {
                 "unavailable"
@@ -225,26 +224,29 @@ impl State {
     }
 
     pub(crate) fn admit_volume_delivery(&mut self, mode: Mode) {
-        self.volume_host_gain = self.composited.is_some() || (self.l1 && mode == Mode::Live);
+        let host_gain = self.composited.is_some() || (self.l1 && mode == Mode::Live);
+        if host_gain && !self.volume_host_gain {
+            self.receiver_volume.suspend_output();
+        }
+        self.volume_host_gain = host_gain;
     }
 
-    pub(crate) fn receiver_volume_level(&self) -> Option<receiver_volume::Level> {
+    pub(crate) fn receiver_volume_connection(&self) -> Option<u64> {
+        (self.owns_playback
+            && self.output_enabled
+            && !self.volume_host_gain
+            && self.receiver_volume.declared())
+        .then_some(self.operation)
+    }
+
+    pub(crate) fn requested_receiver_volume(&self) -> Option<receiver_volume::Level> {
         (self.volume_control() == Some("receiver"))
-            .then(|| self.receiver_volume.level())
+            .then(|| self.receiver_volume.requested_level())
             .flatten()
     }
 
-    pub(crate) fn enqueue_receiver_volume(
-        &mut self,
-        program: u64,
-        percent: u8,
-        muted: bool,
-    ) -> bool {
-        self.receiver_volume.enqueue(
-            self.generation,
-            program,
-            receiver_volume::Level { percent, muted },
-        )
+    pub(crate) fn enqueue_receiver_volume(&mut self, level: receiver_volume::Level) -> bool {
+        self.receiver_volume.enqueue(level)
     }
 }
 
@@ -507,6 +509,9 @@ pub(super) fn route(
                         s.error_code = None;
                     }
                     s.output_enabled = enabled;
+                    if !enabled {
+                        s.receiver_volume.suspend_output();
+                    }
                     s.control_busy = true;
                 }
             }

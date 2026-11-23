@@ -10,11 +10,6 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
         .clone();
     let snapshot = app.native_snapshot(false)?;
     state["media_output"] = snapshot["media_output"].clone();
-    if state["media_output"]["volume_control"] == "receiver" {
-        for key in ["volume_percent", "is_muted"] {
-            state["player_settings"][key] = snapshot["player_settings"][key].clone();
-        }
-    }
     state["ktv_room"] = snapshot["ktv_room"].clone();
     state["capabilities"]["ktv_assistance"] = json!(true);
     state["song_ratings"] = snapshot["song_ratings"].clone();

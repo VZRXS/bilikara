@@ -341,7 +341,10 @@ impl Receiver {
                         _ => String::new(),
                     };
                     if state.unsupported
-                        && matches!(action.as_str(), "GetTransportInfo" | "GetPositionInfo")
+                        && matches!(
+                            action.as_str(),
+                            "GetTransportInfo" | "GetPositionInfo" | "GetVolume"
+                        )
                     {
                         (500,"<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>401</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>".to_owned())
                     } else {
@@ -693,7 +696,7 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
     let host = Host::new();
     let initial_host_volume =
         with_app(|app| Ok(app.native_core_snapshot()?.player_settings.volume_percent)).unwrap();
-    let program = with_app(|app| {
+    with_app(|app| {
         let program = app.native_cast_input()?.playback_generation;
         let cast = &mut app.native().cast;
         cast.operation = 1;
@@ -707,7 +710,7 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
         cast.l1 = true;
         cast.admit_volume_delivery(Mode::File);
         cast.receiver_volume.connect(renderer_key(&renderer), true);
-        Ok(program)
+        Ok(())
     })
     .unwrap();
 
@@ -730,9 +733,23 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
             let task = tokio::spawn(receiver_volume::run(1, client, cancel.clone()));
             await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
                 .await;
-            assert_eq!(host.snapshot()["player_settings"]["volume_percent"], 41);
+            assert_eq!(
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"],
+                41
+            );
+            assert_eq!(
+                host.snapshot()["player_settings"]["volume_percent"],
+                initial_host_volume
+            );
             let lan = with_app(|app| app.native_snapshot(false)).unwrap();
-            assert_eq!(lan["player_settings"]["volume_percent"], 41);
+            assert_eq!(
+                lan["media_output"]["receiver_volume"]["level"]["percent"],
+                41
+            );
+            assert_eq!(
+                lan["player_settings"]["volume_percent"],
+                initial_host_volume
+            );
             assert_eq!(host.snapshot()["media_output"]["pipeline_level"], "L1");
             assert_eq!(
                 host.post(
@@ -756,6 +773,15 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
             })
             .unwrap();
             assert_eq!(stale, "item_incarnation_mismatch");
+            assert_eq!(
+                host.post(
+                    "/api/player/volume",
+                    json!({"volume_percent":50,"expected_receiver_connection":2})
+                )
+                .unwrap_err()
+                .code,
+                "stale_receiver"
+            );
 
             let write = |level: u8| {
                 host.post("/api/player/volume", json!({"volume_percent": level}))
@@ -781,7 +807,7 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
             await_cast_volume(|| receiver.state.lock().unwrap().volume == 48).await;
             await_cast_volume(|| {
                 with_app(|app| {
-                    Ok(app.native().cast.receiver_volume.confirmed_level()
+                    Ok(app.native().cast.receiver_volume.level()
                         == Some(receiver_volume::Level {
                             percent: 48,
                             muted: false,
@@ -791,18 +817,74 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
             })
             .await;
 
-            // The old generation's pending value must not become the reconnect value.
+            // The pending receiver volume belongs to the same connection during redelivery.
+            with_app(|app| {
+                app.native().cast.phase = Phase::Connecting;
+                Ok(())
+            })
+            .unwrap();
+            host.post(
+                "/api/player/volume",
+                json!({"volume_percent":75,"expected_receiver_connection":1}),
+            )
+            .unwrap();
+            assert_eq!(
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"],
+                48
+            );
+            receiver.state.lock().unwrap().response_delay = Duration::from_millis(200);
             with_app(|app| {
                 let cast = &mut app.native().cast;
-                assert!(cast.enqueue_receiver_volume(program, 75, false));
                 cast.generation += 1;
-                cast.receiver_volume.start_delivery();
-                cast.receiver_volume.recovered();
+                cast.phase = Phase::Active;
                 Ok(())
             })
             .unwrap();
             await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 5).await;
-            assert_eq!(receiver.state.lock().unwrap().volume, 48);
+            assert_eq!(receiver.state.lock().unwrap().volume, 75);
+            assert_eq!(
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"],
+                48
+            );
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                cast.generation += 1;
+                cast.phase = Phase::Connecting;
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"] == 75
+            })
+            .await;
+            receiver.state.lock().unwrap().response_delay = Duration::ZERO;
+            with_app(|app| {
+                app.native().cast.phase = Phase::Active;
+                Ok(())
+            })
+            .unwrap();
+
+            host.post("/api/player/volume", json!({"is_muted":true}))
+                .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["muted"] == true
+            })
+            .await;
+            host.post("/api/cast/output", json!({"enabled":false}))
+                .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 75).await;
+            assert!(host.snapshot()["media_output"]["receiver_volume"].is_null());
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                cast.output_enabled = true;
+                cast.control_busy = false;
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"] == 75
+            })
+            .await;
 
             receiver.state.lock().unwrap().fault_on = Some("SetVolume");
             write(66);
@@ -829,7 +911,7 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
                     .iter()
                     .filter(|name| *name == "SetVolume")
                     .count(),
-                6
+                8
             );
             assert_eq!(
                 with_app(|app| Ok(app.native_core_snapshot()?.player_settings.volume_percent))
@@ -847,6 +929,9 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
                 Ok(())
             })
             .unwrap();
+            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
+                .await;
+            write(67);
             await_cast_volume(|| {
                 host.snapshot()["media_output"]["volume_error"] == "cast_receiver_volume_failed"
             })
@@ -864,11 +949,51 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
                     .iter()
                     .filter(|name| *name == "SetVolume")
                     .count(),
-                7
+                9
+            );
+            {
+                let mut state = receiver.state.lock().unwrap();
+                state.hang_on = None;
+                state.unsupported = true;
+            }
+            with_app(|app| {
+                app.native().cast.receiver_volume.recovered();
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["volume_error"] == "cast_receiver_volume_failed"
+            })
+            .await;
+            assert!(host.snapshot()["media_output"]["receiver_volume"]["level"].is_null());
+            assert_eq!(
+                host.snapshot()["media_output"]["volume_control"],
+                "unavailable"
+            );
+            assert_eq!(
+                host.post("/api/player/volume", json!({"volume_percent":90}))
+                    .unwrap_err()
+                    .code,
+                "cast_volume_unavailable"
             );
 
+            receiver.state.lock().unwrap().unsupported = false;
+            with_app(|app| {
+                app.native().cast.receiver_volume.recovered();
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
+                .await;
+            host.post("/api/player/volume", json!({"is_muted":true}))
+                .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["muted"] == true
+            })
+            .await;
             cancel.cancel();
             task.await.unwrap();
+            assert_eq!(receiver.state.lock().unwrap().volume, 75);
         });
 }
 
