@@ -133,8 +133,47 @@ fn version_provenance_never_uses_crate_or_package_numeric_version() {
     let branch = format!("work/v0.8.0-g{}", &commit[..12]);
     git(root, &["tag", "v0.8.0-preview.2"]);
     assert_eq!(c.version().unwrap(), branch);
+    let declared = "0123456789abcdef0123456789abcdef01234567";
+    let pinned = "fedcba9876543210fedcba9876543210fedcba98";
+    assert_ne!(&commit[..12], &declared[..12]);
+    assert_eq!(
+        config(root, &[("BILIKARA_BUILD_CHECKOUT_COMMIT", pinned)])
+            .version()
+            .unwrap(),
+        "work/v0.8.0-gfedcba987654"
+    );
+    assert_eq!(
+        config(
+            root,
+            &[
+                ("BILIKARA_SOURCE_COMMIT", declared),
+                ("BILIKARA_BUILD_CHECKOUT_COMMIT", pinned),
+            ],
+        )
+        .version()
+        .unwrap(),
+        "work/v0.8.0-g0123456789ab"
+    );
+    assert!(
+        config(root, &[("BILIKARA_SOURCE_COMMIT", "")])
+            .version()
+            .is_err()
+    );
     git(root, &["checkout", "-q", "--detach", "HEAD"]);
     assert_eq!(c.version().unwrap(), "v0.8.0-preview.2");
+    assert_eq!(
+        config(
+            root,
+            &[
+                ("GITHUB_REF_TYPE", "tag"),
+                ("GITHUB_REF_NAME", "v0.8.0-preview.2"),
+                ("BILIKARA_SOURCE_COMMIT", declared),
+            ],
+        )
+        .version()
+        .unwrap(),
+        "v0.8.0-preview.2"
+    );
     assert_eq!(
         config(
             root,

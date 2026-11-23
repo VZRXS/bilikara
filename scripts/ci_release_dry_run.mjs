@@ -10,7 +10,7 @@ import {verifyReleaseMirror} from './verify_release_mirror.mjs';
 import {desktopTargets} from './ci_targets.mjs';
 import {buildMetadata} from './android_release.mjs';
 
-export async function releaseDryRun({sha, runId, ref, artifacts, directory, output, applicationVersion, sourceRun}) {
+export async function releaseDryRun({sha, sourceCommit = sha, runId, ref, artifacts, directory, output, applicationVersion, sourceRun}) {
   assert.ok(sourceRun && ['push','workflow_dispatch'].includes(sourceRun.event), 'A real source run event is required');
   assert.equal(sourceRun.id, runId, 'Source run identity mismatch');
   assert.equal(sourceRun.head_sha, sha, 'Source run commit mismatch');
@@ -18,9 +18,11 @@ export async function releaseDryRun({sha, runId, ref, artifacts, directory, outp
   assert.match(applicationVersion, /^\d+\.\d+\.\d+$/);
   const rehearsalTag = `v${applicationVersion}`;
   const safeRef = ref.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'local';
+  const android = buildMetadata({GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: ref,
+    GITHUB_EVENT_NAME: sourceRun.event, BILIKARA_SOURCE_COMMIT: sourceCommit});
   const sourceNames = [
-    ...desktopTargets.map(row => `bilikara-${row.slug}-${row.arch}-${safeRef}-${sha.slice(0, 12)}.zip`),
-    buildMetadata({GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: ref, GITHUB_EVENT_NAME: sourceRun.event}).apk,
+    ...desktopTargets.map(row => `bilikara-${row.slug}-${row.arch}-${safeRef}-${android.sourceCommit.slice(0, 12)}.zip`),
+    android.apk,
     `bilikara-ios-device-arm64-unsigned-${sha}`,
     ANDROID_SOURCE_KIT,
   ];

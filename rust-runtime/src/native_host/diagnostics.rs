@@ -222,13 +222,13 @@ fn volume_controls(value: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn environment(body: &Value, timestamp: f64) -> Value {
+fn environment(body: &Value, timestamp: f64, installed_version: Option<&str>) -> Value {
     let date = time::OffsetDateTime::from_unix_timestamp(timestamp as i64)
         .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
     let platform = &body["native_environment"];
     let mut system = json!({
         "generated_at":format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",date.year(),u8::from(date.month()),date.day(),date.hour(),date.minute(),date.second()),
-        "app_version":"0.8.0 · bilikara beta", "system":format!("{} {}",std::env::consts::OS,std::env::consts::ARCH),
+        "app_version":installed_version.unwrap_or("0.8.0 · bilikara beta"), "system":format!("{} {}",std::env::consts::OS,std::env::consts::ARCH),
         "python_implementation":"not applicable (Rust Native)","python_version":"", "frozen_bundle":cfg!(any(target_os="android", target_os="ios")),
         "browser":{"user_agent":safe_text(&body["browser"]["user_agent"]),"platform":safe_text(&body["browser"]["platform"])},
     });
@@ -257,7 +257,18 @@ fn environment(body: &Value, timestamp: f64) -> Value {
             safe_text(&platform["webview_version"])
         ));
     }
+    add_source_commit(&mut system, SOURCE_COMMIT, SOURCE_COMMIT_ORIGIN);
     system
+}
+
+fn add_source_commit(system: &mut Value, commit: Option<&str>, origin: Option<&str>) {
+    if let (Some(commit), Some(short), Some(origin)) = (commit, short_source_commit(commit), origin)
+    {
+        let version = system["app_version"].as_str().unwrap_or_default();
+        system["app_version"] = json!(format!("{version} · {short}"));
+        system["source_commit"] = json!(commit);
+        system["source_commit_origin"] = json!(origin);
+    }
 }
 
 fn home_username(path: &Path, names: &mut Vec<String>) {
@@ -357,7 +368,7 @@ fn artifact(
     body: &Value,
 ) -> Result<DiagnosticResult, ApiError> {
     let aria2_available = context.desktop && context.aria2().is_some();
-    let (snapshot, events, cache_policy, cast_trace) = with_app(|app| {
+    let (snapshot, events, cache_policy, cast_trace, installed_version) = with_app(|app| {
         app.native_authorize(identity, true)?;
         let mut events = app.native_diagnostics();
         events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
@@ -368,6 +379,7 @@ fn artifact(
                 .cache_policy
                 .snapshot_with(context.desktop && context.bbdown.is_some(), aria2_available),
             app.native().cast.trace.clone(),
+            app.native().installed_app_version(),
         ))
     })?;
     // Never include the login checkpoint, access URLs, tokens, or raw HTTP headers.
@@ -381,15 +393,7 @@ fn artifact(
             "artifact_set_id":item.artifact_set_id})
         })
         .collect::<Vec<_>>();
-    let mut system = environment(body, now());
-    if context.desktop {
-        let version = desktop::update_facts().version;
-        system["app_version"] = json!(if version.is_empty() {
-            "dev".to_owned()
-        } else {
-            version
-        });
-    }
+    let system = environment(body, now(), installed_version.as_deref());
     let mut local_usernames = snapshot.session_users;
     local_usernames.extend(local_account_names());
     // Copy diagnostics renders runtime facts in Markdown too; browser facts in
@@ -685,6 +689,7 @@ mod tests {
                 "volume_controls":entries,
             }}),
             1_789_200_000.0,
+            None,
         );
         let playback = &value["browser"]["playback"];
         assert_eq!(playback["phase"], "playing");
@@ -713,13 +718,39 @@ mod tests {
     #[test]
     fn diagnostic_environment_supplies_renderer_keys_and_bounds_untrusted_browser_facts() {
         let value = environment(
-            &json!({"browser":{"user_agent":"Android WebView\nTest","platform":"Android","secret":"do not copy"}}),
+            &json!({"browser":{"user_agent":"Android WebView\nTest","platform":"Android","secret":"do not copy"},
+                "source_commit":"untrusted", "source_commit_origin":"untrusted"}),
             1_789_200_000.0,
+            Some("0.9.0-dev"),
         );
         assert_eq!(value["generated_at"], "2026-09-12T08:00:00Z");
         assert!(!value["app_version"].as_str().unwrap().is_empty());
+        let commit = SOURCE_COMMIT.expect("Cargo must embed the source commit");
+        let origin = SOURCE_COMMIT_ORIGIN.expect("Cargo must embed the source commit origin");
+        assert_eq!(
+            value["app_version"],
+            format!("0.9.0-dev · {}", &commit[..7])
+        );
+        assert_eq!(value["source_commit"], commit);
+        assert_eq!(value["source_commit_origin"], origin);
         assert!(!value["system"].as_str().unwrap().is_empty());
         assert_eq!(value["browser"]["user_agent"], "Android WebViewTest");
         assert!(value["browser"].get("secret").is_none());
+    }
+
+    #[test]
+    fn diagnostic_source_commit_preserves_platform_version_labels() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        for (label, origin) in [
+            ("0.9.0-dev (9000000) · bilikara beta", "declared"),
+            ("0.9.0", "checkout"),
+            ("dev", "checkout"),
+        ] {
+            let mut system = json!({"app_version": label});
+            add_source_commit(&mut system, Some(commit), Some(origin));
+            assert_eq!(system["app_version"], format!("{label} · 0123456"));
+            assert_eq!(system["source_commit"], commit);
+            assert_eq!(system["source_commit_origin"], origin);
+        }
     }
 }

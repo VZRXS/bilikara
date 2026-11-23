@@ -11512,8 +11512,8 @@ function renderCacheSettings(bbdown, ffmpeg, cachePolicy) {
   renderCachePolicyControls(cachePolicy);
   renderUpdatePreviewControl();
   if (elements.cachePanelVersion) {
-    const version = state.data?.app?.version || "";
-    const versionText = version ? `bilikara ${version}` : "bilikara";
+    const { version, source_commit_short: commit } = state.data?.app || {};
+    const versionText = [version ? `bilikara ${version}` : "bilikara", commit].filter(Boolean).join(" · ");
     if (elements.cachePanelVersion.textContent !== versionText) {
       elements.cachePanelVersion.textContent = versionText;
     }
@@ -12272,6 +12272,7 @@ function validatedHostSnapshotIdentity(snapshot) {
 }
 
 const hostReadinessSnapshotFields = Object.freeze([
+  "app",
   "remote_access",
   "bbdown",
   "ffmpeg",

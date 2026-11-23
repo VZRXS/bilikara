@@ -640,6 +640,14 @@ fn build_markdown(inputs: MarkdownInputs<'_>) -> String {
         "## Environment".to_owned(),
         String::new(),
         format!("- App: `{}`", text_field(system, "app_version")),
+    ];
+    if let (Some(commit), Some(origin)) = (
+        system.get("source_commit").and_then(Value::as_str),
+        system.get("source_commit_origin").and_then(Value::as_str),
+    ) {
+        lines.push(format!("- Source commit: `{commit}` (`{origin}`)"));
+    }
+    lines.extend([
         format!("- System: `{}`", text_field(system, "system")),
         format!(
             "- Python: `{} {}`",
@@ -664,7 +672,7 @@ fn build_markdown(inputs: MarkdownInputs<'_>) -> String {
         String::new(),
         "| Tool | Installed | Version | State | Message |".to_owned(),
         "| --- | --- | --- | --- | --- |".to_owned(),
-    ];
+    ]);
     if let Some(tools) = tools {
         for (name, item) in tools {
             lines.push(format!(

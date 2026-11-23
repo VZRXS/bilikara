@@ -122,20 +122,41 @@ test('actual naming script preserves all branch/tag/architecture archive and upl
   excludes(upload, ['if: always()', 'dist/']); excludes(bundle, ['Upload native libav diagnostics', 'diagnostics-${{ steps.bundle-name.outputs.artifact_name }}', 'dist/libav-build-records']);
   assert.ok(bundle.indexOf('Resolve bundle archive name') < bundle.indexOf('Build Windows libav'));
   for (const slug of ['windows', 'macos']) for (const arch of ['x64', 'arm64']) {
-    for (const [type, ref, suffix] of [['branch', 'work/v0.8.0', `${slug}-${arch}-work-v0.8.0`], ['branch', 'v0.8.0', `${slug}-${arch}-v0.8.0`],
-      ['tag', 'v0.8.0', `v0.8.0-${slug}-${arch}`], ['tag', 'v0.8.0-preview.1', `v0.8.0-preview.1-${slug}-${arch}`],
-      ['branch', '', `${slug}-${arch}-local`], ['branch', '///', `${slug}-${arch}-local`]]) {
+    for (const [type, ref, suffix, declared] of [
+      ['branch', 'work/v0.8.0', `${slug}-${arch}-work-v0.8.0`, true],
+      ['branch', 'v0.8.0', `${slug}-${arch}-v0.8.0`, false],
+      ['tag', 'v0.8.0', `v0.8.0-${slug}-${arch}`, true],
+      ['tag', 'v0.8.0-preview.1', `v0.8.0-preview.1-${slug}-${arch}`, false],
+      ['branch', '', `${slug}-${arch}-local`, false], ['branch', '///', `${slug}-${arch}-local`, false],
+    ]) {
       const directory = ownedDirectory('bundle naming');
       try {
         const output = path.join(directory, 'output'), envFile = path.join(directory, 'env');
-        const result = await runBash(script(bundle, 'Resolve bundle archive name'), directory, {...process.env,
-          GITHUB_SHA: '0123456789abcdef0123456789abcdef01234567', GITHUB_REF_TYPE: type, GITHUB_REF_NAME: ref, BUNDLE_SLUG: slug, BUNDLE_ARCH: arch, GITHUB_OUTPUT: portable(output), GITHUB_ENV: portable(envFile)});
+        const env = {...process.env, GITHUB_SHA: 'f'.repeat(40), BILIKARA_BUILD_CHECKOUT_COMMIT: 'a'.repeat(40),
+          GITHUB_REF_TYPE: type, GITHUB_REF_NAME: ref, BUNDLE_SLUG: slug, BUNDLE_ARCH: arch,
+          GITHUB_OUTPUT: portable(output), GITHUB_ENV: portable(envFile)};
+        delete env.BILIKARA_SOURCE_COMMIT;
+        if (declared) env.BILIKARA_SOURCE_COMMIT = '0123456789abcdef0123456789abcdef01234567';
+        const result = await runBash(script(bundle, 'Resolve bundle archive name'), directory, env);
         assert.equal(result.status, 0, result.stdout + result.stderr);
-        const name = 'bilikara-' + suffix + (type === 'branch' ? '-0123456789ab' : '');
+        const shortCommit = declared ? '0123456789ab' : 'aaaaaaaaaaaa';
+        const name = 'bilikara-' + suffix + (type === 'branch' ? `-${shortCommit}` : '');
         assert.equal(readFileSync(output, 'utf8'), `archive_name=${name}.zip\nartifact_name=${name}\n`);
         assert.equal(readFileSync(envFile, 'utf8'), `BUNDLE_ARCHIVE=${name}.zip\n`);
       } finally { rmSync(directory, {recursive: true, force: true}); }
     }
+  }
+});
+
+test('package lanes resolve the build source with pinned Node before naming and compiling', () => {
+  for (const [workflow, firstConsumer] of [[bundle, 'Resolve bundle archive name'],
+    [android, 'Resolve APK and prepare signing'], [android, 'Build iOS without signing credentials'],
+    [manual, 'Build iOS Ad Hoc']]) {
+    const resolver = step(workflow, 'Resolve build source commit');
+    includes(resolver, ['run: node scripts/source_commit.mjs']);
+    includes(step(workflow, 'Setup Node.js'), ['node-version: 24']);
+    assert.ok(workflow.indexOf('Setup Node.js') < workflow.indexOf('Resolve build source commit'));
+    assert.ok(workflow.indexOf('Resolve build source commit') < workflow.indexOf(firstConsumer));
   }
 });
 

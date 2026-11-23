@@ -10,6 +10,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { androidVersion, buildMetadata, devVersion, prepareBetaSigning, sourceVersion, verifyBetaSigner } from "../scripts/android_release.mjs";
 
+const declaredCommit = "0123456789abcdef0123456789abcdef01234567";
+const checkoutCommit = () => execFileSync("git", ["rev-parse", "HEAD"], {
+  cwd: new URL("../", import.meta.url), encoding: "utf8", timeout: 10000,
+}).trim();
+
 test("Android preview/stable versionCodes increase without colliding with prior Alpha", () => {
   const tags = ["v0.8.0-preview.0", "v0.8.0-preview.12", "v0.8.0", "v0.8.1-preview.0", "v0.8.1", "v0.9.0", "v1.0.0"];
   let code = 8000;
@@ -21,15 +26,48 @@ test("Android preview/stable versionCodes increase without colliding with prior 
 test("only tag APKs use the installable release name", () => {
   const debug = buildMetadata({ GITHUB_REF_TYPE: "branch", GITHUB_REF_NAME: "codex/android-beta" });
   assert.equal(debug.release, false); assert.match(debug.apk, /-debug\.apk$/);
-  const release = buildMetadata({ GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: "v0.8.0-preview.1" });
-  assert.equal(release.apk, "bilikara-v0.8.0-preview.1-android-arm64.apk");
+  for (const [tag, code] of [["v0.8.0-preview.1", 8000001], ["v0.8.0", 8009999]]) {
+    const tagEnv = { GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: tag };
+    for (const env of [tagEnv, { ...tagEnv, BILIKARA_SOURCE_COMMIT: declaredCommit }]) {
+      const release = buildMetadata(env);
+      assert.equal(release.release, true);
+      assert.equal(release.signing, "release");
+      assert.equal(release.apk, `bilikara-${tag}-android-arm64.apk`);
+      assert.deepEqual(release.version, { name: tag.slice(1), code });
+    }
+  }
 });
 test("manual Bundle uses automatic naming and never accepts an embedded-version label", () => {
-  const env = {GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'feature/ios', GITHUB_EVENT_NAME: 'workflow_dispatch'};
+  const env = {GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'feature/ios', GITHUB_EVENT_NAME: 'workflow_dispatch',
+    BILIKARA_SOURCE_COMMIT: declaredCommit};
   const original = buildMetadata(env);
-  assert.equal(original.apk, 'bilikara-beta-feature-ios-android-arm64-debug.apk');
+  assert.equal(original.apk, 'bilikara-beta-feature-ios-0123456-android-arm64-debug.apk');
   assert.deepEqual(buildMetadata({...env, BILIKARA_BUNDLE_VERSION: 'v99.0.0'}), original);
   assert.equal(original.release, false);
+});
+test("APK metadata separates the declared or checked-out commit from the application version", () => {
+  const env = { GITHUB_REF_TYPE: "branch", GITHUB_REF_NAME: "feature/ios", GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_SHA: "f".repeat(40) };
+  const checkedOut = checkoutCommit();
+  for (const [overrides, commit, origin] of [
+    [{}, checkedOut, "checkout"],
+    [{ BILIKARA_BUILD_CHECKOUT_COMMIT: "c".repeat(40) }, "c".repeat(40), "checkout"],
+    [{ BILIKARA_BUILD_CHECKOUT_COMMIT: "c".repeat(40), BILIKARA_SOURCE_COMMIT: declaredCommit }, declaredCommit, "declared"],
+  ]) {
+    const meta = buildMetadata({ ...env, ...overrides }, "0.9.0");
+    assert.equal(meta.sourceCommit, commit);
+    assert.equal(meta.sourceCommitOrigin, origin);
+    assert.equal(meta.apk, `bilikara-beta-feature-ios-${commit.slice(0, 7)}-android-arm64-ephemeral-debug.apk`);
+    assert.deepEqual(meta.version, { name: "0.9.0-dev", code: 9000000 });
+  }
+});
+test("invalid source declarations fail branch and tag builds", () => {
+  for (const value of ["", null, "1".repeat(39), "a".repeat(41), "A".repeat(40), "g".repeat(40), `${declaredCommit}\n`]) {
+    for (const type of ["branch", "tag"]) {
+      assert.throws(() => buildMetadata({ GITHUB_REF_TYPE: type, GITHUB_REF_NAME: "v0.9.0",
+        BILIKARA_SOURCE_COMMIT: value }), /BILIKARA_SOURCE_COMMIT must be a 40-character lowercase hex SHA/);
+    }
+  }
 });
 test("non-tag APKs show the committed source version as a dev build", () => {
   const source = JSON.parse(fs.readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version;
@@ -82,12 +120,37 @@ function temporaryDirectory(t) {
 function isolatedCli(directory, overrides) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^ANDROID_(?:BETA_|KEYSTORE|KEY_ALIAS|KEY_PASSWORD)/.test(key)) delete env[key];
+  delete env.BILIKARA_SOURCE_COMMIT;
+  delete env.BILIKARA_BUILD_CHECKOUT_COMMIT;
   Object.assign(env, {
     GITHUB_REF_TYPE: "branch", GITHUB_REF_NAME: "work/v0.8.0", GITHUB_EVENT_NAME: "workflow_dispatch",
     RUNNER_TEMP: directory, GITHUB_ENV: path.join(directory, "github-env"), GITHUB_OUTPUT: path.join(directory, "github-output"),
   }, overrides);
   return spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/android_release.mjs", import.meta.url))], { env, encoding: "utf8", timeout: 30000 });
 }
+
+test("CI exports the resolved commit without turning a checkout into a declaration", t => {
+  const directory = temporaryDirectory(t);
+  const githubEnv = path.join(directory, "github-env");
+  const env = { ...process.env, GITHUB_ENV: githubEnv, GITHUB_SHA: "f".repeat(40) };
+  delete env.BILIKARA_SOURCE_COMMIT;
+  env.BILIKARA_BUILD_CHECKOUT_COMMIT = "c".repeat(40);
+  const args = [fileURLToPath(new URL("../scripts/source_commit.mjs", import.meta.url))];
+  const run = () => spawnSync(process.execPath, args, { cwd: directory, env, encoding: "utf8", timeout: 30000 });
+  const checkedOut = run();
+  assert.equal(checkedOut.status, 0, checkedOut.stderr);
+  const checkoutExport = `BILIKARA_BUILD_CHECKOUT_COMMIT=${checkoutCommit()}\n`;
+  assert.equal(fs.readFileSync(githubEnv, "utf8"), checkoutExport);
+  env.BILIKARA_SOURCE_COMMIT = "";
+  const invalid = run();
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /BILIKARA_SOURCE_COMMIT must be a 40-character lowercase hex SHA/);
+  assert.equal(fs.readFileSync(githubEnv, "utf8"), checkoutExport);
+  env.BILIKARA_SOURCE_COMMIT = declaredCommit;
+  const declared = run();
+  assert.equal(declared.status, 0, declared.stderr);
+  assert.equal(fs.readFileSync(githubEnv, "utf8"), `${checkoutExport}BILIKARA_SOURCE_COMMIT=${declaredCommit}\n`);
+});
 
 test("manual beta builds fail closed without a stable signer; PRs use clearly disposable signing", t => {
   const manual = buildMetadata({ GITHUB_REF_TYPE: "branch", GITHUB_REF_NAME: "dev", GITHUB_EVENT_NAME: "workflow_dispatch" });

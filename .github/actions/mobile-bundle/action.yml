@@ -58,6 +58,10 @@ runs:
         node-version: 24
         cache: npm
 
+    - name: Resolve build source commit
+      shell: bash
+      run: node scripts/source_commit.mjs
+
     - name: Install locked Node dependencies
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: npm ci

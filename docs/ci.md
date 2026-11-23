@@ -112,6 +112,24 @@ Validate workflow changes with `npm run test:auxiliary`,
 `node scripts/ci_tests.mjs tooling` and actionlint. Platform and extracted-package
 checks still require their actual operating systems and native prerequisites.
 
+## Build source commit
+
+When a packaging branch adds workflow-only commits or carries a source snapshot,
+set `BILIKARA_SOURCE_COMMIT=<next source SHA>` in the build job's environment
+before invoking the Bundle actions. For the separate iOS Ad Hoc lane, set it in
+that job too. The value must be the full 40-character lowercase hexadecimal
+commit ID. With the variable unset, the build records the checked-out `HEAD`.
+A source export without Git metadata requires the explicit declaration.
+
+On the Host, the version in the Settings footer shows the first seven characters
+of the source commit. In Settings under Diagnostics, **Copy .md** includes the
+full SHA and its origin alongside the version. The desktop diagnostic ZIP also
+records `source_commit` and `source_commit_origin` in `environment.json`. The
+origin is `declared` for an explicit SHA and `checkout` for `HEAD`. Branch APK
+names use seven characters, and branch desktop archive names use twelve. For an
+offline distribution rehearsal of a wrapping branch, pass its declared SHA as
+`sourceCommit` in the rehearsal JSON while keeping `sha` as the Actions run SHA.
+
 ## Known durations and job-splitting options
 
 CI-1's 2026-11-22 Linux runs reached the previous 90-minute job limit:

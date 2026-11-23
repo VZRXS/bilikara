@@ -4,6 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { resolveSourceCommit } from "./source_commit.mjs";
 
 // Public certificate pin; the independent beta private key lives in Actions
 // Secrets and the maintainer's signing backup, never in the repository/cache.
@@ -35,15 +36,18 @@ export function devVersion(source) {
 }
 
 export function buildMetadata(env, source = sourceVersion()) {
+  const { commit: sourceCommit, origin: sourceCommitOrigin } = resolveSourceCommit(env);
   const release = env.GITHUB_REF_TYPE === "tag";
   if (release) {
     const version = androidVersion(env.GITHUB_REF_NAME);
-    return { release: true, signing: "release", version, apk: `bilikara-${env.GITHUB_REF_NAME}-android-arm64.apk` };
+    return { release: true, signing: "release", version, sourceCommit, sourceCommitOrigin,
+      apk: `bilikara-${env.GITHUB_REF_NAME}-android-arm64.apk` };
   }
   const ref = String(env.GITHUB_REF_NAME || "local").replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 80);
   const signing = env.GITHUB_EVENT_NAME === "workflow_dispatch" ? "beta" : "ephemeral";
   const suffix = signing === "beta" ? "debug" : "ephemeral-debug";
-  return { release: false, signing, version: devVersion(source), apk: `bilikara-beta-${ref}-android-arm64-${suffix}.apk` };
+  return { release: false, signing, version: devVersion(source), sourceCommit, sourceCommitOrigin,
+    apk: `bilikara-beta-${ref}-${sourceCommit.slice(0, 7)}-android-arm64-${suffix}.apk` };
 }
 
 export function prepareBetaSigning(env, expectedCertificate = betaCertificateSha256) {

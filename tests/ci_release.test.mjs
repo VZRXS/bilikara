@@ -94,14 +94,17 @@ test('dry-run source labels never authorize publication or change release produc
 
 for (const event of ['push','workflow_dispatch']) test(`${event} offline distribution rehearsal includes six original packages, the Android source kit, metadata URLs and real-byte failure checks`, async t => {
   const input = await fixture(t), ref = 'work/ci-validation-fixture';
+  const sourceCommit = event === 'push' ? undefined : 'fedcba9876543210fedcba9876543210fedcba98';
+  const artifactCommit = sourceCommit ?? sha;
   const sourceNames = ['windows-x64', 'windows-arm64', 'macos-arm64', 'macos-x64']
-    .map(target => `bilikara-${target}-work-ci-validation-fixture-${sha.slice(0, 12)}.zip`);
-  sourceNames.push(`bilikara-beta-work-ci-validation-fixture-android-arm64-${event==='push'?'ephemeral-debug':'debug'}.apk`, names[5], ANDROID_SOURCE_KIT);
+    .map(target => `bilikara-${target}-work-ci-validation-fixture-${artifactCommit.slice(0, 12)}.zip`);
+  sourceNames.push(`bilikara-beta-work-ci-validation-fixture-${artifactCommit.slice(0, 7)}-android-arm64-${event==='push'?'ephemeral-debug':'debug'}.apk`, names[5], ANDROID_SOURCE_KIT);
   input.artifacts.forEach((row, index) => {row.name = sourceNames[index];});
   const output = input.destination + '-dry-run';
   const sourceRun = {id:runId,head_sha:sha,head_branch:ref,event};
-  const result = await releaseDryRun({...input, ref, output, applicationVersion: '0.9.0', sourceRun});
+  const result = await releaseDryRun({...input, ref, output, applicationVersion: '0.9.0', sourceCommit, sourceRun});
   assert.equal(result.source_event,event);
+  assert.equal(result.sha, sha);
   assert.equal(result.publication_api_calls, 0);
   assert.equal(result.dry_run, true);
   assert.equal(result.assets.length, 8);

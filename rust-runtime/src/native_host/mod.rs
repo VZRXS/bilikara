@@ -46,6 +46,13 @@ pub mod startup;
 mod transport_concurrency_tests;
 pub(crate) mod updates;
 
+pub(crate) const SOURCE_COMMIT: Option<&str> = option_env!("BILIKARA_SOURCE_COMMIT");
+const SOURCE_COMMIT_ORIGIN: Option<&str> = option_env!("BILIKARA_SOURCE_COMMIT_ORIGIN");
+
+pub(crate) fn short_source_commit(commit: Option<&str>) -> Option<&str> {
+    commit.and_then(|commit| commit.get(..7))
+}
+
 use crate::app_state::native_session::{Identity, with_app};
 use axum::{
     Router,

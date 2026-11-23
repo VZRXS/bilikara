@@ -193,11 +193,26 @@ impl Config {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
     pub fn version(&self) -> Result<String> {
+        let source_commit = ["BILIKARA_SOURCE_COMMIT", "BILIKARA_BUILD_CHECKOUT_COMMIT"]
+            .into_iter()
+            .find_map(|key| self.env.get(key).map(|value| (key, value)))
+            .map(|(key, value)| {
+                value
+                    .to_str()
+                    .filter(|commit| {
+                        commit.len() == 40
+                            && commit
+                                .bytes()
+                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                    .ok_or_else(|| format!("{key} must be a 40-character lowercase hex SHA"))
+            })
+            .transpose()?;
         let explicit = self.env.text("BILIKARA_VERSION");
         let version = if !explicit.is_empty() {
             explicit
         } else {
-            let commit = self.git(&["rev-parse", "--verify", "HEAD"]);
+            let checkout_commit = self.git(&["rev-parse", "--verify", "HEAD"]);
             let branch = self.git(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
             let changes = self.git(&["status", "--porcelain", "--untracked-files=normal"]);
             let mut tag = self.git(&["describe", "--exact-match", "--tags", "HEAD"]);
@@ -206,12 +221,12 @@ impl Config {
             let tag_checkout = ref_type == "tag"
                 || (ref_type.is_empty() && branch.as_deref().unwrap_or("").is_empty());
             if ref_type == "tag" && !ref_name.is_empty() {
-                tag = (commit.is_some()
+                tag = (checkout_commit.is_some()
                     && self.git(&[
                         "rev-parse",
                         "--verify",
                         &format!("refs/tags/{ref_name}^{{commit}}"),
-                    ]) == commit)
+                    ]) == checkout_commit)
                     .then(|| ref_name.clone());
             }
             if tag_checkout
@@ -235,7 +250,10 @@ impl Config {
                     .replace_all(&label, "-");
                 let label = label.trim_matches(['-', '.', '/']);
                 let label = if label.is_empty() { "dev" } else { label };
-                let commit = commit.unwrap_or_else(|| self.env.text("GITHUB_SHA"));
+                let commit = source_commit
+                    .map(str::to_owned)
+                    .or(checkout_commit)
+                    .unwrap_or_else(|| self.env.text("GITHUB_SHA"));
                 let short = if Regex::new(r"^[0-9a-fA-F]{7,64}$")
                     .unwrap()
                     .is_match(&commit)

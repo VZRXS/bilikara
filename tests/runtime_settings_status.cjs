@@ -9,7 +9,7 @@ function functionSource(name, next) {
 const indicators = {};
 const context = {
   state: { language: "zh", data: {} },
-  elements: { serviceStatusIndicator: "service" },
+  elements: { serviceStatusIndicator: "service", cachePanelVersion: { textContent: "" } },
   t: key => key,
   formatQualityLabel: x => x, formatCacheChipMeta() {}, formatCacheUsage() {},
   localizedBBDownLoginMessage: x => x,
@@ -38,6 +38,15 @@ context.renderCacheSettings({...native,login:{logged_in:true}}, {state:"failed"}
 assert.equal(indicators.service,"failed", "Legacy media failures still affect overall runtime status");
 context.renderCacheSettings({download_source:"native",ready:true,login:{logged_in:true}}, {state:"disabled"}, {});
 assert.equal(indicators.service,"ready", "Existing native Host readiness DTO stays supported");
+for (const [app, text] of [
+  [{ version: "0.9.0-dev", source_commit_short: "0123456" }, "bilikara 0.9.0-dev · 0123456"],
+  [{ version: "0.9.0" }, "bilikara 0.9.0"],
+  [undefined, "bilikara"],
+]) {
+  context.state.data.app = app;
+  context.renderCacheSettings(native, {state:"disabled"}, {});
+  assert.equal(context.elements.cachePanelVersion.textContent, text);
+}
 assert.equal(context.aggregateToolStatusState({state:"checking"}),"loading");
 assert.equal(context.aggregateToolStatusState({state:"error"}),"failed");
 vm.runInContext(functionSource("localizedBBDownLoginMessage", "localizedApiMessage"), context);

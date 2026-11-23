@@ -595,6 +595,12 @@ impl std::fmt::Debug for NativeSession {
 }
 
 impl NativeSession {
+    pub(crate) fn installed_app_version(&self) -> Option<String> {
+        self.updates.version_label().or_else(|| {
+            (!self.announcements.version.is_empty()).then(|| self.announcements.version.clone())
+        })
+    }
+
     pub(super) fn reconcile_identities(
         &mut self,
         before: &HashMap<String, String>,
@@ -1538,7 +1544,7 @@ impl AppState {
                     });
             value["ear_monitor"]["transcode"] = session.ear_transcode.diagnostics();
         }
-        value["app"] = json!({"version":session.updates.version_label().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),
+        value["app"] = json!({"version":session.installed_app_version().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),
             "releases_url":"https://github.com/VZRXS/bilikara/releases"});
         value["session_flags"] = json!({"auto_restored_backup":false,
             "startup_choice_pending":self.native_session_choice_pending()});
@@ -1621,6 +1627,9 @@ impl AppState {
         value["capabilities"]["source_queue_titles"] = json!(true);
         value["gatcha_favlist_updated_at"] = json!(session.favlist_updated_at);
         if host {
+            value["app"]["source_commit_short"] = json!(crate::native_host::short_source_commit(
+                crate::native_host::SOURCE_COMMIT
+            ));
             // One authoritative update status for both platforms. The desktop
             // check-only loop and the Android loop project the same state the
             // status route returns; there is no second placeholder projection.
