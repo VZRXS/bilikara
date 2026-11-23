@@ -37,6 +37,7 @@
     "allow-open-external-web-url",
     "allow-open-bilibili-login",
     "allow-get-presentation-displays",
+    "allow-performance-environment",
     "allow-get-presentation-session",
     "allow-show-presentation-display-identifiers",
     "allow-dismiss-presentation-display-identifiers",

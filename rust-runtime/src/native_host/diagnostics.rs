@@ -1,6 +1,7 @@
 //! Shared diagnostic renderer with bounded, host-only platform facts and probes.
 use super::*;
 use crate::diagnostics::{DiagnosticRequest, DiagnosticResult, build_diagnostic_artifact};
+mod performance;
 
 // The archive has a narrower contract than the Host's live ear-monitor panel.
 // Never copy device/track identifiers, names, routes or arbitrary error text.
@@ -398,10 +399,13 @@ fn artifact(
     local_usernames.extend(local_account_names());
     // Copy diagnostics renders runtime facts in Markdown too; browser facts in
     // environment.json alone would be absent from the clipboard report.
-    let frontend = json!({
+    let mut frontend = json!({
         "playback":system["browser"]["playback"],
         "volume_controls":system["browser"]["volume_controls"],
     });
+    if let Some(record) = performance::sanitize(&body["browser"]["playback_performance"]) {
+        frontend["playback_performance"] = record;
+    }
     let request = DiagnosticRequest {
         app_home: context.directory.clone(),
         log_dir: context.directory.join("logs"),

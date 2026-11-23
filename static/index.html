@@ -1064,6 +1064,14 @@
                     </button>
                   </div>
                 </div>
+                <div class="cache-panel-row" id="performance-diagnostics-row" hidden>
+                  <label class="cache-panel-label">
+                    <input type="checkbox" id="performance-freeze">
+                    <span data-i18n="service.freezeStage">冻结舞台布局（对照）</span>
+                  </label>
+                  <button type="button" class="toolbar-button settings-tool-button"
+                    id="performance-record-button" data-i18n="service.startPerformance">开始性能记录</button>
+                </div>
               </div>
             </section>
             <section class="settings-section settings-section-card" id="ear-monitor-host-settings" hidden>
@@ -2079,6 +2087,7 @@
   <script src="/source-removal.js" defer></script>
   <script src="/browse-search.js" defer></script>
   <script src="/export-download.js" defer></script>
+  <script src="/performance-recording.js" defer></script>
   <script src="/diagnostics-copy.js" defer></script>
   <script src="/song-detail.js" defer></script>
   <script src="/presentation-scene.js" defer></script>

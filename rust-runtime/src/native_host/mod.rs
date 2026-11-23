@@ -1012,7 +1012,14 @@ async fn handle_inner(
             Duration::from_secs(5),
             to_bytes(
                 request.into_body(),
-                if host && path == "/api/purek/decode" {
+                if host
+                    && matches!(
+                        path.as_str(),
+                        "/api/purek/decode"
+                            | "/api/diagnostics/package"
+                            | "/api/diagnostics/markdown"
+                    )
+                {
                     512 * 1024
                 } else {
                     64 * 1024

@@ -148,7 +148,8 @@ fn validate_backend_download_request(
     }
     if request_url.path() == "/api/diagnostics/package" && request_url.query().is_none() {
         let body = request.body.clone().unwrap_or_else(|| "{}".to_string());
-        if body.len() > 64 * 1024 {
+        // A bounded performance recording can include four script entries per long frame.
+        if body.len() > 512 * 1024 {
             return Err("诊断请求体过大".to_string());
         }
         if !serde_json::from_str::<serde_json::Value>(&body)
@@ -1394,6 +1395,18 @@ mod tests {
             validate_backend_download_response(&mismatched, &request),
             Err("后端文件名与 Content-Type 不一致".to_string())
         );
+    }
+
+    #[test]
+    fn performance_recording_download_accepts_bounded_large_body() {
+        for (bytes, accepted) in [(80 * 1024, true), (512 * 1024, false)] {
+            let body = serde_json::json!({"browser":{"padding":"x".repeat(bytes)}}).to_string();
+            let request = download_request("/api/diagnostics/package", Some(&body), None);
+            assert_eq!(
+                validate_backend_download_request(&request).is_ok(),
+                accepted
+            );
+        }
     }
 
     #[test]

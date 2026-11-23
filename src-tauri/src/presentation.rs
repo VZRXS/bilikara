@@ -1130,7 +1130,7 @@ fn validate_playback_state(candidate: &ControllerPlaybackState) -> Result<(), St
 }
 
 #[cfg(target_os = "windows")]
-fn wide_string(value: &[u16]) -> String {
+pub(crate) fn wide_string(value: &[u16]) -> String {
     let length = value
         .iter()
         .position(|character| *character == 0)
@@ -1139,9 +1139,7 @@ fn wide_string(value: &[u16]) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_display_metadata() -> Result<HashMap<String, Vec<NativeDisplayMetadata>>, String> {
-    let mut metadata: HashMap<String, Vec<NativeDisplayMetadata>> = HashMap::new();
-    let mut source_path_counts: HashMap<String, usize> = HashMap::new();
+pub(crate) fn windows_active_paths() -> Result<Vec<DISPLAYCONFIG_PATH_INFO>, String> {
     for _ in 0..3 {
         let mut path_count = 0;
         let mut mode_count = 0;
@@ -1175,92 +1173,100 @@ fn windows_display_metadata() -> Result<HashMap<String, Vec<NativeDisplayMetadat
                 "Windows display metadata query failed with code {query_result}"
             ));
         }
-        let active_paths = paths.iter().take(path_count as usize).collect::<Vec<_>>();
-        let mut raw_source_path_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
-        for path in &active_paths {
-            let source_key = (
-                path.sourceInfo.adapterId.HighPart,
-                path.sourceInfo.adapterId.LowPart,
-                path.sourceInfo.id,
-            );
-            *raw_source_path_counts.entry(source_key).or_default() += 1;
-        }
-        for path in active_paths {
-            let raw_source_key = (
-                path.sourceInfo.adapterId.HighPart,
-                path.sourceInfo.adapterId.LowPart,
-                path.sourceInfo.id,
-            );
-            let active_path_count = raw_source_path_counts
-                .get(&raw_source_key)
-                .copied()
-                .unwrap_or_default();
-            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-            source.header.size = std::mem::size_of_val(&source) as u32;
-            source.header.adapterId = path.sourceInfo.adapterId;
-            source.header.id = path.sourceInfo.id;
-            // SAFETY: source begins with a fully initialized DISPLAYCONFIG header.
-            if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 {
-                continue;
-            }
-            let source_name = wide_string(&source.viewGdiDeviceName);
-            if source_name.is_empty() {
-                continue;
-            }
-            let source_key = source_name.to_ascii_lowercase();
-            source_path_counts
-                .entry(source_key.clone())
-                .and_modify(|count| *count = (*count).max(active_path_count))
-                .or_insert(active_path_count);
-            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-            target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
-            target.header.size = std::mem::size_of_val(&target) as u32;
-            target.header.adapterId = path.targetInfo.adapterId;
-            target.header.id = path.targetInfo.id;
-            // SAFETY: target follows the same initialized packet contract.
-            if unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } != 0 {
-                continue;
-            }
-            let device_path = wide_string(&target.monitorDevicePath);
-            if device_path.is_empty() {
-                continue;
-            }
-            let friendly_name = wide_string(&target.monitorFriendlyDeviceName);
-            metadata
-                .entry(source_key)
-                .or_default()
-                .push(NativeDisplayMetadata {
-                    id: format!("windows-device-path:{}", device_path.to_ascii_lowercase()),
-                    name: friendly_name,
-                    built_in: matches!(
-                        path.targetInfo.outputTechnology,
-                        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
-                            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
-                            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
-                    ),
-                    mirrored: false,
-                    identity_stable: true,
-                });
-        }
-        for (source_key, entries) in &mut metadata {
-            entries.sort_by(|left, right| left.id.cmp(&right.id));
-            entries.dedup_by(|left, right| left.id == right.id);
-            let mirrored = display_source_is_mirrored(
-                source_path_counts
-                    .get(source_key)
-                    .copied()
-                    .unwrap_or_default(),
-                entries.len(),
-            );
-            for entry in entries {
-                entry.mirrored = mirrored;
-                entry.identity_stable = !mirrored;
-            }
-        }
-        return Ok(metadata);
+        paths.truncate(path_count as usize);
+        return Ok(paths);
     }
-    Err("Windows display topology changed during discovery".to_string())
+    Err("Windows display topology changed during discovery".into())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_display_metadata() -> Result<HashMap<String, Vec<NativeDisplayMetadata>>, String> {
+    let mut metadata: HashMap<String, Vec<NativeDisplayMetadata>> = HashMap::new();
+    let mut source_path_counts: HashMap<String, usize> = HashMap::new();
+    let active_paths = windows_active_paths()?;
+    let mut raw_source_path_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
+    for path in &active_paths {
+        let source_key = (
+            path.sourceInfo.adapterId.HighPart,
+            path.sourceInfo.adapterId.LowPart,
+            path.sourceInfo.id,
+        );
+        *raw_source_path_counts.entry(source_key).or_default() += 1;
+    }
+    for path in active_paths {
+        let raw_source_key = (
+            path.sourceInfo.adapterId.HighPart,
+            path.sourceInfo.adapterId.LowPart,
+            path.sourceInfo.id,
+        );
+        let active_path_count = raw_source_path_counts
+            .get(&raw_source_key)
+            .copied()
+            .unwrap_or_default();
+        let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = std::mem::size_of_val(&source) as u32;
+        source.header.adapterId = path.sourceInfo.adapterId;
+        source.header.id = path.sourceInfo.id;
+        // SAFETY: source begins with a fully initialized DISPLAYCONFIG header.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 {
+            continue;
+        }
+        let source_name = wide_string(&source.viewGdiDeviceName);
+        if source_name.is_empty() {
+            continue;
+        }
+        let source_key = source_name.to_ascii_lowercase();
+        source_path_counts
+            .entry(source_key.clone())
+            .and_modify(|count| *count = (*count).max(active_path_count))
+            .or_insert(active_path_count);
+        let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        target.header.size = std::mem::size_of_val(&target) as u32;
+        target.header.adapterId = path.targetInfo.adapterId;
+        target.header.id = path.targetInfo.id;
+        // SAFETY: target follows the same initialized packet contract.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } != 0 {
+            continue;
+        }
+        let device_path = wide_string(&target.monitorDevicePath);
+        if device_path.is_empty() {
+            continue;
+        }
+        let friendly_name = wide_string(&target.monitorFriendlyDeviceName);
+        metadata
+            .entry(source_key)
+            .or_default()
+            .push(NativeDisplayMetadata {
+                id: format!("windows-device-path:{}", device_path.to_ascii_lowercase()),
+                name: friendly_name,
+                built_in: matches!(
+                    path.targetInfo.outputTechnology,
+                    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                        | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                        | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+                ),
+                mirrored: false,
+                identity_stable: true,
+            });
+    }
+    for (source_key, entries) in &mut metadata {
+        entries.sort_by(|left, right| left.id.cmp(&right.id));
+        entries.dedup_by(|left, right| left.id == right.id);
+        let mirrored = display_source_is_mirrored(
+            source_path_counts
+                .get(source_key)
+                .copied()
+                .unwrap_or_default(),
+            entries.len(),
+        );
+        for entry in entries {
+            entry.mirrored = mirrored;
+            entry.identity_stable = !mirrored;
+        }
+    }
+    Ok(metadata)
 }
 
 #[cfg(target_os = "macos")]

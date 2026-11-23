@@ -98,6 +98,7 @@ pub(crate) fn run() {
             platform::open_external_web_url,
             crate::bilibili_login::open_bilibili_login,
             backend_download::save_backend_download,
+            crate::performance_environment::performance_environment,
             presentation::get_presentation_displays,
             presentation::get_presentation_session,
             presentation::show_presentation_display_identifiers,

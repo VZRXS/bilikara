@@ -37,6 +37,7 @@ fn main() {
         "open_external_web_url",
         "open_bilibili_login",
         "get_presentation_displays",
+        "performance_environment",
         "get_presentation_session",
         "show_presentation_display_identifiers",
         "dismiss_presentation_display_identifiers",

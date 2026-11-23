@@ -230,6 +230,9 @@ const state = {
   cacheLimitActiveRequestSequence: 0,
   cachePolicySaving: false,
   diagnosticsBusy: false,
+  stageLayoutFrozen: false,
+  performanceRecording: null,
+  lastPerformanceRecording: null,
   diagnosticsCopyController: null,
   applicationRestartInFlight: false,
   avOffsetSaving: false,
@@ -2330,6 +2333,7 @@ function applyPresentationSession(candidate) {
     state.presentationHostReadyKey = "";
   }
   state.presentationSession = session;
+  state.performanceRecording?.controlsChanged();
   syncPresentationOutputHeartbeat();
   state.presentationLastAppliedCommandSequence = Math.max(
     state.presentationLastAppliedCommandSequence,
@@ -2560,6 +2564,7 @@ function dismissPresentationDisplayIdentifiers() {
 const presentationDisplayRefreshDebounceMs = 280;
 
 function schedulePresentationDisplayRefreshFromWindowEvent() {
+  state.performanceRecording?.geometryChanged();
   if (
     !state.presentationSettingsOpen
     || state.presentationSession.phase !== "inactive"
@@ -5056,8 +5061,12 @@ function trapDeveloperDialogFocus(event, dialog) {
 
 function syncHostColumnAdmission() {
   const root = document.documentElement;
+  if (state.stageLayoutFrozen) return root.dataset.hostColumns || "compact";
+  const recording = state.performanceRecording;
+  if (recording) recording.counts.columns++;
   if (globalThis.BilikaraHostLayout?.isPortrait()) {
     root.dataset.hostColumns = "phone";
+    recording?.layoutChanged();
     return "phone";
   }
   const bounds = elements.hostContentRegion?.getBoundingClientRect?.();
@@ -5070,7 +5079,10 @@ function syncHostColumnAdmission() {
       + minimum("--host-workspace-min-rem") + gap
     && bounds.height >= minimum("--host-two-column-min-block-rem");
   const layout = fits ? "two" : "compact";
-  if (root.dataset.hostColumns !== layout) root.dataset.hostColumns = layout;
+  if (root.dataset.hostColumns !== layout) {
+    root.dataset.hostColumns = layout;
+    recording?.layoutChanged();
+  }
   return layout;
 }
 
@@ -5487,6 +5499,7 @@ function measureStageControlTrayNaturalSize(width, { layout = "", density = "" }
   tray.hidden = false;
   tray.style.width = `${Math.max(280, Math.round(width))}px`;
   tray.style.maxHeight = "none";
+  if (state.performanceRecording) state.performanceRecording.counts.tray_write_read_passes++;
   const visibleChildren = (container) => [...(container?.children || [])]
     .filter((child) => !child.hidden && (child.offsetWidth || child.offsetHeight));
   const controlsStayOnOneRow = [
@@ -5552,6 +5565,7 @@ function measureStageControlTrayNaturalSize(width, { layout = "", density = "" }
 }
 
 function findStageControlFit(width, { layout = "" } = {}) {
+  if (state.performanceRecording) state.performanceRecording.counts.control_fit++;
   const availableWidth = Math.max(0, Number(width || 0));
   const densities = ["full", "compact", "plain"];
   let fallback = { density: "plain", size: { width: 0, height: 0, contentFits: false } };
@@ -5704,6 +5718,7 @@ function setStageControlTrayOpen(open, { restoreFocus = false, moveFocus = true 
 // Shared by desktop and Android: wrap only complete titles, otherwise use
 // the existing short-overflow motion or continuous long-title loop.
 function measureCurrentTitle({allowTwoLines, titleHeightSlack}) {
+  if (state.performanceRecording) state.performanceRecording.counts.title++;
   const titleNode = elements.currentTitle;
   const titleTextNode = elements.currentTitleText || titleNode;
   const titleStyle = titleNode ? window.getComputedStyle(titleNode) : null;
@@ -5718,6 +5733,7 @@ function measureCurrentTitle({allowTwoLines, titleHeightSlack}) {
   let titleNaturalWrappedHeight = titleLineHeight;
   if (allowTwoLines && titleOverflowsSingleLine && titleNode && titleTextNode) {
     titleNode.classList.add("is-measuring-two-line");
+    if (state.performanceRecording) state.performanceRecording.counts.title_write_read_passes++;
     titleNaturalWrappedHeight = titleTextNode.scrollHeight - titlePaintPadding;
     titleNode.classList.remove("is-measuring-two-line");
   }
@@ -5749,6 +5765,9 @@ function measureCurrentTitle({allowTwoLines, titleHeightSlack}) {
 
 function measurePersistentStage() {
   state.stageMeasureFrame = null;
+  if (state.stageLayoutFrozen) return elements.appShell?.dataset.stageMode;
+  const recording = state.performanceRecording;
+  if (recording) recording.counts.measure++;
   if (!elements.appShell || !elements.leftColumn || !elements.playerPanel) {
     return "compact";
   }
@@ -5769,6 +5788,7 @@ function measurePersistentStage() {
     elements.appShell.dataset.stageControlDensity = "compact";
     elements.playerPanel.style.removeProperty("--stage-frame-inline-size");
     elements.playerPanel.style.removeProperty("--stage-frame-block-size");
+    if (recording) { recording.counts.frame_writes++; recording.layoutChanged(); }
     if (changed || !state.stageControlTrayOpen) {
       clearStageControlTrayPosition();
       setStageControlTrayOpen(true, {moveFocus: false});
@@ -5907,6 +5927,7 @@ function measurePersistentStage() {
   elements.playerPanel.style.setProperty("--stage-frame-inline-size", `${Math.floor(frameWidth)}px`);
   elements.playerPanel.style.setProperty("--stage-frame-block-size", `${Math.floor(frameHeight)}px`);
   elements.playerPanel.style.setProperty("--stage-control-region-block-size", `${Math.floor(controlRegionHeight)}px`);
+  if (recording) { recording.counts.frame_writes++; recording.layoutChanged(); }
   if (previousLayout !== controlLayout) {
     if (inlineControls) {
       state.stageControlInlineCollapsed = false;
@@ -5926,7 +5947,7 @@ function measurePersistentStage() {
 }
 
 function schedulePersistentStageMeasurement() {
-  if (state.stageMeasureFrame !== null) {
+  if (state.stageLayoutFrozen || state.stageMeasureFrame !== null) {
     return;
   }
   state.stageMeasureFrame = window.requestAnimationFrame(measurePersistentStage);
@@ -5935,7 +5956,10 @@ function schedulePersistentStageMeasurement() {
 function initializePersistentStageFitting() {
   if (typeof ResizeObserver === "function") {
     state.stageResizeObserver?.disconnect?.();
-    state.stageResizeObserver = new ResizeObserver(schedulePersistentStageMeasurement);
+    state.stageResizeObserver = new ResizeObserver(() => {
+      if (state.performanceRecording) state.performanceRecording.counts.stage_resize++;
+      schedulePersistentStageMeasurement();
+    });
     state.stageResizeObserver.observe(elements.leftColumn);
     state.stageResizeObserver.observe(elements.playerPanel);
     if (elements.audioVariantAnchor) {
@@ -5946,6 +5970,7 @@ function initializePersistentStageFitting() {
     queueRowHeights.clear();
     queueCapacityDirty = true;
     state.queueScrollResizeObserver = new ResizeObserver(entries => {
+      if (state.performanceRecording) state.performanceRecording.counts.queue_resize++;
       for (const entry of entries) {
         if (!entry.target.classList.contains("song-item") || entry.target.parentElement !== elements.playlist) continue;
         const box = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
@@ -7081,7 +7106,8 @@ async function fetchState({signal = null} = {}) {
   const renderSignature = renderSignatureForData(state.data);
   if (renderSignature !== state.lastPollRenderSignature) {
     state.lastPollRenderSignature = renderSignature;
-    render();
+    if (signal && state.performanceRecording) state.performanceRecording.render(render);
+    else render();
   } else if (hasDownloadingItems(state.data)) {
     refreshRetryButtons();
   }
@@ -20800,6 +20826,10 @@ function diagnosticBrowserInfo() {
     mobile: Boolean(userAgentData?.mobile),
     brands,
     playback: diagnosticPlayerInfo(),
+    playback_performance: {
+      schema_version:1, frozen:state.stageLayoutFrozen, recording:Boolean(state.performanceRecording),
+      sample:state.performanceRecording?.snapshot() || state.lastPerformanceRecording,
+    },
     browse_layout: window.BilikaraResultPager?.diagnostics?.() || [],
     volume_controls: window.BilikaraVolumeControl?.getDiagnostics?.() || [],
   };
@@ -22798,6 +22828,41 @@ elements.updateAutomaticCheckbox?.addEventListener("change", async (event) => {
   }
 });
 
+const performanceRecordButton = document.getElementById("performance-record-button");
+const performanceRow = document.getElementById("performance-diagnostics-row");
+if (performanceRow && typeof tauriInvoke() === "function") performanceRow.hidden = false;
+performanceRecordButton?.addEventListener("click", () => {
+  state.diagnosticsCopyController = null;
+  if (state.performanceRecording) {
+    state.lastPerformanceRecording = state.performanceRecording.stop();
+    state.performanceRecording = null;
+  } else {
+    const invoke = tauriInvoke();
+    state.performanceRecording = window.BilikaraPerformanceRecording.start({
+      frame:elements.playerFrame,
+      nativeSnapshot:invoke ? inventory => invoke("performance_environment", {inventory}) : null,
+      getFrozen:() => state.stageLayoutFrozen,
+      getDualScreen:() => state.presentationSession?.mode === "localDualScreen"
+        && ["active", "activating"].includes(state.presentationSession.phase),
+      getLayout:() => ({
+        columns:document.documentElement.dataset.hostColumns || null,
+        controls:elements.appShell.dataset.stageControlsLayout || null,
+        width:parseFloat(elements.playerPanel.style.getPropertyValue("--stage-frame-inline-size")) || 0,
+        height:parseFloat(elements.playerPanel.style.getPropertyValue("--stage-frame-block-size")) || 0,
+      }),
+    });
+    state.lastPerformanceRecording = null;
+  }
+  const key = state.performanceRecording ? "service.stopPerformance" : "service.startPerformance";
+  performanceRecordButton.dataset.i18n = key;
+  performanceRecordButton.textContent = t(key);
+});
+document.getElementById("performance-freeze")?.addEventListener("change", event => {
+  state.stageLayoutFrozen = event.currentTarget.checked;
+  state.diagnosticsCopyController = null;
+  state.performanceRecording?.controlsChanged();
+  if (!state.stageLayoutFrozen) schedulePersistentStageMeasurement();
+});
 elements.diagnosticCopyButton?.addEventListener("click", copyDiagnosticsMarkdown);
 window.addEventListener("bilikara:webview-diagnostics-error", event => setAppMessage(event.detail, true));
 elements.diagnosticPackageButton?.addEventListener("click", downloadDiagnosticsPackage);
