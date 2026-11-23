@@ -569,6 +569,10 @@ impl Host {
         self.song_with_audio(id, duration, false);
     }
     fn song_with_audio(&self, id: &str, duration: u64, alternate: bool) {
+        self.queue_song(id, duration);
+        self.cache_song(id, alternate);
+    }
+    fn queue_song(&self, id: &str, duration: u64) {
         let item=serde_json::from_value(json!({"id":id,"original_url":"https://example.test/video","resolved_url":"https://example.test/video","bvid":id,"aid":1,"cid":2,"page":1,"title":id,"part_title":"P1","display_title":id,"cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[2],"selected_durations":[duration],"selected_parts":["P1"],"available_pages":[1],"available_cids":[2],"available_durations":[duration],"available_parts":["P1"]})).unwrap();
         assert!(
             crate::execute_app_state(AppStateRequest::AddItem {
@@ -584,6 +588,8 @@ impl Host {
             .error()
             .is_none()
         );
+    }
+    fn cache_song(&self, id: &str, alternate: bool) {
         let snap = with_app(|app| app.native_core_snapshot()).unwrap();
         let item = snap
             .current_item

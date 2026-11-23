@@ -342,19 +342,37 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
   连接接收端期间（`cast.connected`），DownKyi 的新下载也只选 AVC（原生下载器本来只下 AVC）；
   手动重新缓存（`/api/cache/retry` 带 `force:true`）因此得到 AVC 版本。连接状态的变化按解码兼容性变化处理，
   替换仍在进行的下载；已完成的缓存不会被自动替换。
-- 开播顺序 Stop → SetAVTransportURI（转义后的 DIDL-Lite；被 SOAP Fault 拒绝时空元数据重试一次）→ Play。
-  **开播前的 Stop 任何错误都忽略**，只完整记录进诊断。GetProtocolInfo 失败、为空或未列出 MPEG-TS 都不阻止
-  起播，默认按 `http-get:*:video/MP2T:*`。
+- 起播与换歌都先发 Stop。除取消外，Stop 出错也继续，每 100 ms 查询一次 GetTransportInfo，最多等 1.5 秒。
+  STOPPED 或 NO_MEDIA_PRESENT 确认已停；PAUSED_PLAYBACK 仍可能恢复播放，继续查询。中间轮询记入诊断，
+  超时记 `stop_unconfirmed`。随后发 SetAVTransportURI 和 Play。DIDL-Lite 元数据被拒时用空元数据重试一次。
+  GetProtocolInfo 失败、为空或未列出 MPEG-TS 时仍使用 `http-get:*:video/MP2T:*`。
+- 从发出 SetAVTransportURI 起接受当前 URI 的首个 GET，截止时间为**最后一次实际发出的 Play 加 3 秒**。
+  接收端可以在 Play 前预取，也可以等 Play 成功后再拉流。Play 自身重试时重新计时，以容纳慢 SOAP。
+  未收到 GET 时，对同一 URI 重发一次完整序列；仍未收到则报 `cast_receiver_stalled`。两轮请求使用同一
+  URI 和输出代次，第二轮等待期间迟到的 GET 仍表示这份媒体已送达。送达前的 STOPPED 不参与曲终或停止计数。
+  自动重连时，对支持传输状态查询的设备还要确认已恢复播放或暂停。仅拉取媒体、始终返回 STOPPED 的设备会耗尽同一重试预算。
+  换音轨共用 3 秒窗口，须收到首批正文才提交新轨，否则立即回滚原轨；恢复原轨时允许一次重发。
 - 拉流来源：私有、共享（100.64.0.0/10）、链路本地和回环来源一律接受；与描述地址不同只记
   `http.peer_mismatch` 诊断；**只有公网来源**在读完请求头后返回 403。**不返回 409**：每个端点（即每个能力
   令牌）同时最多 4 个 GET，第五个关闭最旧的连接。请求头须在 5 秒、8 KiB 内完整到达，否则不回应直接关闭。
 - 背压：两种模式都等待 socket 背压；每次写入进展重置期限，**连续 15 秒没有写入进展**才断开该连接，
   不设短写超时。取消输出立即结束发送。
 - 新 generation 发布后旧 URI 返回 404。
-- 状态监测：GetTransportInfo 是参考信息；Fault、HTTP 404 或非标准回复停用轮询但不断开。只有真实连接失败
-  持续 8 秒静默且 4 秒恢复窗口内没有成功响应才视为失联。发送端 EOF 而接收端仍报 PLAYING 不推进下一首；
-  中途 STOPPED 不推进；接近结尾的 STOPPED 推进一次。下一首使用新 URI，保留接收端连接和纯 K 登记；
-  未缓存的下一首明确失败，不连续跳歌。
+- GetTransportInfo 遇到 Fault、HTTP 404 或非标准回复可停止该项监测。GetPositionInfo 接受裸秒数（如 `0`）；
+  单次时间格式异常后继续读取。明确拒绝该动作（UPnP 401）或连续三次其他协议错误时，本次输出停读位置，
+  仍监测传输状态。持续 8 秒通信静默，再经过 4 秒恢复窗口仍无回复，才确认失联。
+- 自然曲终需要当前代次完整送达、接收端确曾 PLAYING、在线返回 STOPPED 或 NO_MEDIA_PRESENT、播放未暂停、
+  Seek 已稳定，并且位置距离末尾不超过 3 秒。优先使用接收端最后的可信位置，忽略停止时清零的读数；读数
+  缺失、始终为零或停滞时，使用最后运行到的播放时钟，停止后冻结。发送完文件或失联都不能单独触发 Next。
+  每代最多推进一次。自然结束、手动 Next 或移除当前曲后，空队列和未缓存歌曲都保留连接和纯 K 登记。
+  Host 和 Remote 的 `media_output.status=waiting` 通过 `waiting_reason` 区分等待点歌（`song`）、
+  等待缓存（`cache`）和缓存失败（`cache_failed`，同时报告 `last_error=cast_cache_failed`）。缓存就绪后只起播
+  当前歌曲和代次。失败时可继续点下一首，断开或重新连接会取消旧等待。重置或替换整个 Host 会话仍结束原投屏。
+  合成画面继续通过原 URI 发送等待卡，Host 和 Remote 同时显示对应的等待原因。
+- 意外失联、两次起播均无 GET 或持续意外停止时，按保存位置暂停交还本地，并显示自动重连进度。
+  自交还起最多 30 秒、三次尝试，各次退避 1、2、4 秒。只续接原设备、房间和歌曲代次，恢复原播放或暂停意图。
+  主动断开、新建连接或换歌会取消旧重连。重连耗尽后保持本地暂停，显示错误并提供手动重新连接。
+  恢复状态保留用户选中的房间，后台自动发现不会覆盖它；重试耗尽后用户仍可手动发现其他设备。
 
 `rust-runtime/src/dlna/cast_http/README.md` 记录 T4 的完整 HTTP 合同、缓冲上限和外部生产者接口。
 

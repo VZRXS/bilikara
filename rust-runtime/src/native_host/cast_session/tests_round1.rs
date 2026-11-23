@@ -36,6 +36,15 @@ fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
         assert_eq!(snap["cast"]["receiver_state"], "stopped");
         assert_eq!(snap["cast"]["connected"], true);
         assert_eq!(snap["cast"]["owns_playback"], after.is_some());
+        if after.is_some() {
+            let rejected = host
+                .post(
+                    "/api/cast/command",
+                    json!({"action":"pause", "playback_generation":generation+1}),
+                )
+                .unwrap_err();
+            assert_eq!(rejected.code, "cast_busy");
+        }
         assert_eq!(snap["cast"]["position"], 0.0);
         assert_eq!(snap["media_output"]["status"], "waiting");
         assert_eq!(snap["media_output"]["last_error"], Value::Null);
@@ -625,6 +634,19 @@ fn stopped_mid_song_after_pause_and_during_seek_never_advances() {
                 if scenario == "paused" { 119.0 } else { 40.0 },
                 "STOPPED must freeze the last receiver position throughout recovery"
             );
+            assert_eq!(snap["cast"]["resume"]["is_paused"], true);
+            assert_eq!(snap["cast"]["auto_reconnect"]["attempt"], 1);
+            let old_uri = receiver.state.lock().unwrap().uri.clone();
+            host.post(
+                "/api/player/next",
+                json!({"playback_generation":snap["playback_generation"]}),
+            )
+            .unwrap();
+            let cancelled = host
+                .wait(|s| s["cast"]["auto_reconnect"].is_null() && s["cast"]["phase"] == "idle");
+            assert_eq!(cancelled["current_item"]["id"], "song-two");
+            assert!(cancelled["cast"]["resume"].is_null());
+            assert_eq!(receiver.state.lock().unwrap().uri, old_uri);
         }
     }
 }
@@ -885,6 +907,89 @@ fn playlist_program_changes_keep_receiver_session() {
                 >= 2
         );
     }
+    let host = Host::new();
+    let receiver = Receiver::new();
+    host.post(
+        "/api/playlist/clear",
+        json!({"expected_queue_version":host.snapshot()["queue_version"]}),
+    )
+    .unwrap();
+    host.queue_song("uncached", 120);
+    host.queue_song("next-pending", 120);
+    host.connect(receiver.renderer());
+    let active = host.snapshot();
+    let connection = &active["purek"]["output"]["target_room_id"];
+    assert!(connection.is_string());
+    host.post(
+        "/api/playlist/remove",
+        json!({"item_id":"song-one","expected_queue_version":active["queue_version"]}),
+    )
+    .unwrap();
+    let waiting = host.wait(|s| s["media_output"]["waiting_reason"] == "cache");
+    assert_eq!(waiting["current_item"]["id"], "uncached");
+    assert_eq!(&waiting["purek"]["output"]["target_room_id"], connection);
+    let incarnation = waiting["current_item"]["item_incarnation_id"]
+        .as_str()
+        .unwrap();
+    let attempt =
+        crate::app_state::begin_cache_attempt_for_runtime("uncached", incarnation).unwrap();
+    assert!(
+        crate::execute_app_state(AppStateRequest::ApplyCacheEvent {
+            schema_version: 1,
+            item_id: "uncached".into(),
+            cache_attempt_token: attempt.cache_attempt_token,
+            event: crate::app_state::CacheEvent::Failed {
+                message: "fixture".into()
+            },
+            now: 4.0
+        })
+        .error()
+        .is_none()
+    );
+    let failed = host.wait(|s| s["media_output"]["waiting_reason"] == "cache_failed");
+    assert_eq!(failed["media_output"]["last_error"], "cast_cache_failed");
+    let remote = with_app(|app| app.native_snapshot(false)).unwrap();
+    assert_eq!(remote["media_output"]["waiting_reason"], "cache_failed");
+    assert_eq!(remote["media_output"]["last_error"], "cast_cache_failed");
+    assert_eq!(failed["cast"]["connected"], true);
+    host.post(
+        "/api/player/next",
+        json!({"playback_generation":failed["playback_generation"]}),
+    )
+    .unwrap();
+    let next = host.wait(|s| {
+        s["current_item"]["id"] == "next-pending" && s["media_output"]["waiting_reason"] == "cache"
+    });
+    host.cache_song("next-pending", false);
+    let resumed = host.wait(|s| {
+        s["media_output"]["status"] == "streaming" && !s["cast"]["busy"].as_bool().unwrap()
+    });
+    assert_eq!(resumed["current_item"]["id"], next["current_item"]["id"]);
+    assert_eq!(&resumed["purek"]["output"]["target_room_id"], connection);
+    assert!(resumed["media_output"]["last_error"].is_null());
+
+    host.queue_song("replace-while-waiting", 120);
+    host.command("next");
+    host.wait(|s| s["media_output"]["waiting_reason"] == "cache");
+    let old_uri = receiver.state.lock().unwrap().uri.clone();
+    let replacement = Receiver::new();
+    host.connect(replacement.renderer());
+    let moved = host.wait(|s| s["media_output"]["waiting_reason"] == "cache");
+    assert_ne!(&moved["purek"]["output"]["target_room_id"], connection);
+    host.cache_song("replace-while-waiting", false);
+    host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
+    assert!(replacement.state.lock().unwrap().uri.is_some());
+    assert_eq!(receiver.state.lock().unwrap().uri, old_uri);
+
+    host.queue_song("disconnect-while-waiting", 120);
+    host.command("next");
+    host.wait(|s| s["media_output"]["waiting_reason"] == "cache");
+    let last_uri = replacement.state.lock().unwrap().uri.clone();
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    host.cache_song("disconnect-while-waiting", false);
+    assert_eq!(host.snapshot()["cast"]["connected"], false);
+    assert_eq!(replacement.state.lock().unwrap().uri, last_uri);
 }
 
 #[test]
@@ -1068,6 +1173,12 @@ fn destructive_session_changes_exit_with_explicit_reason_and_clear_queue_retains
             thread::sleep(Duration::from_millis(150));
             assert_eq!(host.snapshot()["cast"]["phase"], "active");
             assert_eq!(host.snapshot()["current_item"]["id"], "song-one");
+        } else if action == "clear_current" {
+            // Clearing the current program inside this session now keeps its registration.
+            let waiting = host.wait(|s| s["media_output"]["waiting_reason"] == "song");
+            assert_eq!(waiting["cast"]["connected"], true);
+            assert_eq!(waiting["cast"]["owns_playback"], false);
+            assert!(waiting["cast"]["error_code"].is_null());
         } else {
             let snap = host.wait(|s| s["cast"]["phase"] == "idle");
             assert_eq!(snap["cast"]["owns_playback"], false);
@@ -1075,8 +1186,6 @@ fn destructive_session_changes_exit_with_explicit_reason_and_clear_queue_retains
                 snap["cast"]["error_code"],
                 if action == "restore" {
                     "cast_media_unavailable"
-                } else if action == "clear_current" {
-                    "cast_no_current_item"
                 } else {
                     "cast_queue_finished"
                 }

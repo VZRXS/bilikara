@@ -228,6 +228,38 @@ fn stop_timeout_is_advisory_and_no_media_confirms_stop_in_one_poll() {
 }
 
 #[test]
+fn paused_stop_confirmation_is_recorded_and_waits_for_stopped() {
+    let fixture = Fixture::start(vec![
+        Reply::ok(SoapAction::Stop),
+        Reply::fields(
+            SoapAction::GetTransportInfo,
+            "<CurrentTransportState>PAUSED_PLAYBACK</CurrentTransportState>",
+        ),
+        stopped_reply(),
+        Reply::ok(SoapAction::SetAVTransportURI),
+        Reply::ok(SoapAction::Play),
+    ]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let uri = format!("http://{}/cast.ts", fixture.address);
+    let operation = run(client.start(
+        request(&uri, CapabilityQuery::Skip),
+        &CancellationToken::new(),
+    ));
+    operation.result.unwrap();
+    assert_eq!(
+        operation.stages[1].stage,
+        Stage::Action(SoapAction::GetTransportInfo)
+    );
+    assert_eq!(operation.stages[1].disposition, Disposition::Ignored);
+    assert_eq!(
+        operation.stages[2].stage,
+        Stage::Action(SoapAction::GetTransportInfo)
+    );
+    assert_ne!(operation.stages[2].disposition, Disposition::Ignored);
+    assert_eq!(fixture.join().len(), 5);
+}
+
+#[test]
 fn unresponsive_stop_confirmation_releases_set_uri_at_1500_ms() {
     let fixture = Fixture::start(vec![
         Reply::ok(SoapAction::Stop),

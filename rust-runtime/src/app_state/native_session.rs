@@ -572,6 +572,7 @@ pub(crate) struct NativeSession {
 
 /// Bounded worker input: never clone queue history on the polling hot path.
 pub(crate) struct NativeCastInput {
+    pub session_generation: u64,
     pub current_item: Option<PlaylistItem>,
     pub next_item: Option<PlaylistItem>,
     pub playback_generation: u64,
@@ -1258,6 +1259,7 @@ impl AppState {
             .as_ref()
             .ok_or_else(|| ApiError::new(503, "state_unavailable", "Host is not initialized"))?;
         Ok(NativeCastInput {
+            session_generation: data.session_generation,
             current_item: data.current_item.clone(),
             next_item: data.playlist.first().cloned(),
             playback_generation: data.playback_generation,
@@ -1540,7 +1542,9 @@ impl AppState {
             value["cast"] = session.cast.snapshot(self.cast_preferences()?);
         }
         if !session.local_output.controller.owns_playback {
-            value["media_output"] = session.cast.output_projection(host);
+            value["media_output"] = session
+                .cast
+                .output_projection(host, snapshot.current_item.as_ref());
         }
         if session.cast.owns_playback {
             value["player_status"] = snapshot

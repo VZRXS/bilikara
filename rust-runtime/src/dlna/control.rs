@@ -377,6 +377,8 @@ impl ControlClient {
                     stages.extend(poll.stages);
                     break;
                 }
+                poll.stages[0].disposition = Disposition::Ignored;
+                stages.extend(poll.stages);
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         };
@@ -420,7 +422,7 @@ impl ControlClient {
         } else {
             set_result?;
         }
-        let play_sent = tokio::time::Instant::now();
+        let mut play_sent = tokio::time::Instant::now();
         let mut playing = self.play(cancel).await;
         let retry = playing
             .result
@@ -437,6 +439,7 @@ impl ControlClient {
                 _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
+            play_sent = tokio::time::Instant::now();
             let mut playing = self.play(cancel).await;
             playing.stages[0].attempt = 2;
             stages.extend(playing.stages);

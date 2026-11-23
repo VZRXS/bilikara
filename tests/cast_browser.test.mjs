@@ -79,7 +79,7 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
   await idle(page,'#cast-cancel-operation');
 });
 
-for(const code of ['cast_receiver_unreachable','cast_receiver_stalled','cast_reconnect_exhausted'])test(`${code} exposes reconnect and discovery after cleanup`,async t=>{
+for(const code of ['cast_receiver_unreachable','cast_receiver_stalled','cast_transport_stopped','cast_reconnect_exhausted'])test(`${code} exposes reconnect and discovery after cleanup`,async t=>{
   const page=await openManage(t);
   await page.evaluate(error_code=>fixture.update({
     purek:{room_name:'Fixture room',connected:false},

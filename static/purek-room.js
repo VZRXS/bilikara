@@ -102,7 +102,9 @@
     const status=byId("cast-status");
     // An active connection can stay authorized while next plays locally.
     const casting=state.data?.media_output?.target==="purek"&&value.output_enabled!==false;
-    const phaseKey=state.data?.media_output?.status==="waiting"?"mediaOutput.status.waiting":value.phase==="active"&&!casting?"purek.connected":`cast.phase.${value.phase}`;
+    const output=state.data?.media_output;
+    const waitKey=["song","cache","cache_failed"].includes(output?.waiting_reason)?`cast.waiting.${output.waiting_reason}`:"mediaOutput.status.waiting";
+    const phaseKey=output?.status==="waiting"?waitKey:value.phase==="active"&&!casting?"purek.connected":`cast.phase.${value.phase}`;
     const statusText=value.auto_reconnect?t("cast.autoReconnect",value.auto_reconnect):value.error_code?castError(value.error_code):value.phase&&value.phase!=="idle"?t(phaseKey):"";
     text(status,[statusText,hint].filter(Boolean).join(" · "));
     status.hidden=!status.textContent;

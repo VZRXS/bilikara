@@ -9,6 +9,7 @@ use tokio::{
 
 mod companion;
 mod external;
+mod fb13b_review;
 mod review;
 
 fn run(future: impl Future<Output = ()>) {

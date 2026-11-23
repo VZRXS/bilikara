@@ -134,7 +134,8 @@
       if(errorKey&&errorContext!==context(data))clearError();
       current = data;
       const output = data?.media_output, network = selected(data), t = options.t;
-      root.hidden = !output || (!options.host && !network) || (root.dataset.mediaOutput === "console" && !network);
+      const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
+      root.hidden = !output || (!network && !waiting && (!options.host || root.dataset.mediaOutput === "console"));
       if (root.hidden) { actionEpoch++; clearError(); return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       if(nodes.addDevice){
@@ -146,6 +147,8 @@
       text(nodes.experimental,t("purek.experimental"));
       nodes.help.setAttribute("aria-label",t("common.moreInfo"));
       text(nodes.status, t(`mediaOutput.status.${["local","notConnected","authorized","probing","unverified","ready","unsupported","starting","streaming","paused","pausing","stopping","waiting","error","stopped"].includes(phase)?phase:"stopped"}`));
+      if(waiting && ["song","cache","cache_failed"].includes(output.waiting_reason))
+        text(nodes.status,t(`cast.waiting.${output.waiting_reason}`));
       text(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"purek.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "purek.output.unverified" : "mediaOutput.chooseHint"));
       renderCapabilities(output, network, t);
       nodes.pipeline.hidden=!canTestPipeline();
@@ -153,7 +156,7 @@
       nodes.pipeline.title=t("mediaOutput.standaloneHint");
       text(nodes.pipeline,t(nodes.pipeline.hasAttribute("aria-busy")?"mediaOutput.working":"mediaOutput.pipelineTest"));
       nodes.targets.hidden = !host;
-      nodes.toggle.checked=network;
+      nodes.toggle.checked=network || waiting;
       nodes.toggle.setAttribute("aria-label",t("mediaOutput.dlna")+(!network&&noDevice?` · ${t("mediaOutput.status.notConnected")}`:""));
       nodes.toggle.disabled=pending||output.busy||(!network&&noDevice);
       nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");

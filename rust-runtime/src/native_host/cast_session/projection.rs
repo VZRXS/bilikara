@@ -83,14 +83,14 @@ impl State {
             "probing"
         } else if self.phase == Phase::Connecting || self.room_busy {
             "starting"
-        } else if self.control_busy {
-            if self.paused { "starting" } else { "pausing" }
         } else if self.connected
             && self.output_enabled
             && self.receiver_state == Some("stopped")
             && !self.delivered
         {
             "waiting"
+        } else if self.control_busy {
+            if self.paused { "starting" } else { "pausing" }
         } else if self.owns_playback {
             if self.paused {
                 "paused"
@@ -142,11 +142,23 @@ impl State {
         })
     }
 
-    pub(crate) fn output_projection(&self, host: bool) -> Value {
-        json!({"schema_version":1,
+    pub(crate) fn output_projection(
+        &self,
+        host: bool,
+        current: Option<&crate::app_state::PlaylistItem>,
+    ) -> Value {
+        // The continuous picture still sends a waiting card over the same URI.
+        let mut status = self.status();
+        if self.composited.is_some()
+            && matches!(status, "streaming" | "paused")
+            && current.is_none_or(|item| item.cache_status != "ready")
+        {
+            status = "waiting";
+        }
+        let mut projection = json!({"schema_version":1,
             "target":if self.owns_playback {"purek"} else {"local"},
             "requested_target":if self.output_enabled || self.self_test_owns_output() {"purek"} else {"local"},
-            "status":self.status(),"available":crate::media_routing::output_companion().is_some(),
+            "status":status,"available":crate::media_routing::output_companion().is_some(),
             "authorized":self.connected,"can_manage":host,"experimental":true,"qualified":false,
             "busy":self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output(),
             "desired_playing":self.output_enabled && !self.paused,"position":self.position,"duration":self.duration,
@@ -167,7 +179,19 @@ impl State {
             "offset_mode":match self.offset_mode {bilikara_rust::output_audio::OffsetMode::Splice=>"splice",bilikara_rust::output_audio::OffsetMode::Gradual=>"gradual"},"last_error":self.output_error(),
             "measured_adjust_latency_ms":null,"position_source":"sender_estimate",
             "thermal_status":null,"thermal_headroom":null,
-            "failure":if host {self.failure()} else {Value::Null}})
+            "failure":if host {self.failure()} else {Value::Null}});
+        if status == "waiting" {
+            match current.map(|i| i.cache_status.as_str()) {
+                None => projection["waiting_reason"] = json!("song"),
+                Some("failed") => {
+                    projection["waiting_reason"] = json!("cache_failed");
+                    projection["last_error"] = json!("cast_cache_failed");
+                }
+                Some("ready") => {}
+                Some(_) => projection["waiting_reason"] = json!("cache"),
+            }
+        }
+        projection
     }
 
     fn failure(&self) -> Value {
@@ -609,7 +633,7 @@ mod tests {
             json!(["ts"])
         );
         assert_eq!(
-            state.output_projection(true)["receiver_capabilities"]["declared"]["mp4"],
+            state.output_projection(true, None)["receiver_capabilities"]["declared"]["mp4"],
             "yes"
         );
     }
@@ -629,25 +653,31 @@ mod tests {
         ] {
             state.protocol_state = Some(crate::dlna::diagnostics::ProtocolState::Reported);
             state.sink_protocols = protocols;
-            assert_eq!(state.output_projection(false)["status"], "unverified");
+            assert_eq!(state.output_projection(false, None)["status"], "unverified");
             assert_eq!(state.room_snapshot()["output"]["status"], "unverified");
             assert_eq!(
-                state.output_projection(false)["last_error"],
+                state.output_projection(false, None)["last_error"],
                 "purek_output_capabilities_unverified"
             );
             // Advisory metadata must not relabel actual, already delivered media.
             state.owns_playback = true;
             state.output_enabled = true;
             state.delivered = true;
-            assert_eq!(state.output_projection(false)["status"], "streaming");
+            assert_eq!(state.output_projection(false, None)["status"], "streaming");
+            state.composited = Some("fixture");
+            let card = state.output_projection(false, None);
+            assert_eq!(card["status"], "waiting");
+            assert_eq!(card["waiting_reason"], "song");
+            assert_eq!(card["pipeline_level"], "L2");
+            state.composited = None;
             state.owns_playback = false;
         }
         state.connected = false;
         state.error_code = Some("missing_av_transport".into());
-        assert_eq!(state.output_projection(true)["status"], "unsupported");
+        assert_eq!(state.output_projection(true, None)["status"], "unsupported");
         assert_eq!(state.room_snapshot()["output"]["status"], "unsupported");
         assert_eq!(
-            state.output_projection(true)["last_error"],
+            state.output_projection(true, None)["last_error"],
             "purek_output_no_av_transport"
         );
         assert_eq!(state.room_snapshot()["error_code"], "purek_renderer");

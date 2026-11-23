@@ -81,7 +81,7 @@ export async function fixture(options={}){
           options.silentPlays--;f.transport='STOPPED';f.position=119;
           return res.end(soap(action));
         }
-        f.transport='PLAYING';res.end(soap(action));
+        f.transport=options.pullWhileStopped?'STOPPED':'PLAYING';res.end(soap(action));
         if(options.getDelayMs)await delay(options.getDelayMs);
         if(options.pull!==false){const uri=f.uri,received=[];f.received.set(uri,received);f.pulls.push(transfer(uri,{received,maxBytes:options.maxMediaBytes}).then(r=>{assert.equal(r.status,200);f.media.push({...r,uri});}).catch(e=>f.errors.push(e)));}return;
       }
@@ -95,6 +95,7 @@ export async function fixture(options={}){
       if(action==='GetTransportInfo'||action==='GetPositionInfo'){
         if(f.refuse){res.destroy();return;}
         if(f.unsupported){res.statusCode=500;return res.end(fault);}
+        if(action==='GetPositionInfo'&&options.positionFault){res.statusCode=500;return res.end(fault.replace('<errorCode>401', '<errorCode>501'));}
         const time=n=>typeof n==='string'?n:[Math.floor(n/3600),Math.floor(n/60)%60,Math.floor(n)%60].map(v=>String(v).padStart(2,'0')).join(':');
         const fields=action==='GetTransportInfo'?`<CurrentTransportState>${f.transport}</CurrentTransportState>`:`<TrackDuration>${time(f.duration)}</TrackDuration><RelTime>${time(f.position)}</RelTime>`;
         if(action==='GetPositionInfo'&&options.positionGate)await options.positionGate;

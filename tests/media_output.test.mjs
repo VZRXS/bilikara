@@ -120,6 +120,17 @@ test('the connected empty room shows the waiting status after natural EOF',()=>{
   assert.equal(f.node('.media-output-error').hidden,true);
 });
 
+for(const host of [true,false])test(`waiting and failed cache are visible with local playback ownership (host=${host})`,()=>{
+  const f=fixture();f.options.host=host;
+  for(const reason of ['cache','cache_failed','song']){
+    f.output({target:'local',requested_target:'purek',authorized:true,status:'waiting',waiting_reason:reason,last_error:reason==='cache_failed'?'cast_cache_failed':null});
+    assert.equal(f.root.hidden,false);
+    assert.equal(f.node('.media-output-status').hidden,false);
+    assert.equal(f.status(),`cast.waiting.${reason}`);
+    assert.equal(f.node('.media-output-toggle').checked,true);
+  }
+});
+
 test('local output shows each automatic retry and the exhaustion error',()=>{
   const f=fixture();
   f.output({target:'local',authorized:false,status:'error'});

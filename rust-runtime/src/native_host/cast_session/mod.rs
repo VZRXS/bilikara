@@ -57,6 +57,7 @@ pub(crate) enum Request {
 
 #[derive(Clone)]
 pub(crate) struct Reconnect {
+    cause: String,
     generation: u64,
     room_generation: u64,
     device: String,
