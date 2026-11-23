@@ -409,6 +409,16 @@
                 </span>
               </label>
             </div>
+            <div class="cache-panel-row cache-policy-row">
+              <label class="cache-quality-field" for="default-audio-track">
+                <span class="cache-panel-label" data-i18n="service.defaultAudioTrack">新点歌曲默认音轨</span>
+                <span class="runtime-settings-select-shell"><select id="default-audio-track" class="cache-quality-select" disabled>
+                  <option value="default" data-i18n="service.audioTrackDefault">现有默认</option>
+                  <option value="prefer_off_vocal" data-i18n="service.audioTrackOff">优先伴唱</option>
+                  <option value="prefer_on_vocal" data-i18n="service.audioTrackOn">优先原唱</option>
+                </select></span>
+              </label>
+            </div>
             <div class="cache-panel-row cache-policy-row playback-engine-row" id="playback-engine-row">
               <label class="cache-quality-field" for="playback-engine-select" title="选择本机播放引擎" data-i18n-title="playbackEngine.hint">
                 <span class="cache-panel-label" data-i18n="playbackEngine.label">播放引擎</span>
@@ -2089,6 +2099,7 @@
   <script src="/media-output.js" defer></script>
   <script src="/native-output.js" defer></script>
   <script src="/runtime-select.js" defer></script>
+  <script src="/default-audio-track.js" defer></script>
   <script src="/host-observation-clock.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/cast-self-test.js" defer></script>

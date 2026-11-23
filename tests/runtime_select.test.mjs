@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 const runtimeSource=readFileSync(new URL('../static/runtime-select.js',import.meta.url),'utf8');
 const appSource=readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
+const readStatic=name=>readFileSync(new URL('../static/'+name,import.meta.url),'utf8');
 const slice=(start,end)=>{
   const first=appSource.indexOf(start),last=appSource.indexOf(end,first);
   assert.ok(first>=0&&last>first,'actual renderer/listener source must exist');
@@ -43,6 +44,64 @@ function fixture(platform='ios',popover=true) {
   const loadListeners=()=>vm.runInContext(slice('elements.cacheQualitySelect?.addEventListener("change"','elements.cacheHiresCheckbox?.addEventListener("change"'),context);
   return {window,document,elements,state,writes,installed,created,render,loadRenderer,loadListeners};
 }
+
+test('new-request audio preference uses localized Host options and follows accepted settings across saves', async () => {
+  const html = readStatic('index.html');
+  const markup = html.match(/<label[^>]*for="default-audio-track">([\s\S]*?)<\/label>/)[1];
+  assert.match(markup, /runtime-settings-select-shell/);
+  assert.deepEqual([...markup.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]),
+    ['default', 'prefer_off_vocal', 'prefer_on_vocal']);
+  assert.doesNotMatch(readStatic('remote.html'), /id="default-audio-track"/);
+  const languages = JSON.parse(readStatic('i18n.json')).languages;
+  for (const language of ['zh', 'en', 'ja']) {
+    for (const [, key] of markup.matchAll(/data-i18n="([^"]+)"/g)) assert.ok(languages[language][key], key);
+  }
+  assert.match(appSource, /BilikaraDefaultAudioTrack\?\.sync\(data\.player_settings\)/);
+  assert.ok(html.includes('src="/default-audio-track.js"'));
+
+  const attributes = new Map(), writes = [], errors = [];
+  let change, resolve, reject;
+  const select = {
+    addEventListener(type, listener) { assert.equal(type, 'change'); change = listener; },
+    setAttribute(key, value) { attributes.set(key, value); },
+    removeAttribute(key) { attributes.delete(key); },
+  };
+  const window = {}, state = {data:{player_settings:{default_audio_track:'default'}}};
+  vm.runInNewContext(readStatic('default-audio-track.js'), {
+    window, state, document:{getElementById:id => id === 'default-audio-track' && select},
+    apiPostStateSnapshot(url, body) {
+      writes.push([url, body.default_audio_track]);
+      return new Promise((yes, no) => { resolve = yes; reject = no; });
+    },
+    setAppMessage(message) { errors.push(message); },
+  });
+  const sync = () => window.BilikaraDefaultAudioTrack.sync(state.data.player_settings);
+  sync();
+  assert.equal(select.value, 'default');
+  select.value = 'prefer_off_vocal';
+  const pending = change();
+  sync();
+  assert.equal(select.value, 'prefer_off_vocal');
+  assert.equal(select.disabled, true);
+  assert.equal(attributes.get('aria-busy'), 'true');
+  await change();
+  assert.deepEqual(writes, [['/api/player/default-audio-track', 'prefer_off_vocal']]);
+  state.data.player_settings.default_audio_track = 'prefer_off_vocal';
+  resolve();
+  await pending;
+  assert.equal(select.disabled, false);
+  assert.equal(attributes.size, 0);
+  select.value = 'default';
+  const failed = change();
+  state.data.player_settings.default_audio_track = 'prefer_on_vocal';
+  sync();
+  reject(new Error('save failed'));
+  await failed;
+  assert.equal(select.value, 'prefer_on_vocal');
+  assert.equal(select.disabled, false);
+  assert.equal(attributes.size, 0);
+  assert.deepEqual(errors, ['save failed']);
+});
 
 test('runtime select hooks leave original controls visible and install no input or popup handlers on any platform',()=>{
   for(const platform of ['ios','android','desktop']) for(const popover of [true,false]) {

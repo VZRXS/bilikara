@@ -463,6 +463,80 @@ mod tests {
     }
 
     #[test]
+    fn default_audio_track_checkpoint_and_queue_restore() {
+        let directory = TestDirectory::new();
+        let mut initial = serde_json::to_value(seed()).unwrap();
+        initial["player_settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default_audio_track");
+        initial["backup"] = json!({"current_item":item("backup"),"updated_at":10});
+        let mut backup_with_host_setting = initial["backup"].clone();
+        backup_with_host_setting["default_audio_track"] = json!("prefer_off_vocal");
+        assert!(serde_json::from_value::<BackupSeed>(backup_with_host_setting).is_err());
+        fs::write(
+            directory.0.join("host-state.json"),
+            serde_json::to_vec(&json!({"schema_version":1,"state":initial})).unwrap(),
+        )
+        .unwrap();
+        let mut app = AppState::default();
+        let before = snapshot(app.initialize_native(&directory.0, seed()));
+        assert_eq!(
+            before.player_settings.default_audio_track,
+            DefaultAudioTrack::Default
+        );
+        for invalid in [
+            json!("off"),
+            json!(null),
+            json!(false),
+            json!(1),
+            json!({"prefer_off_vocal":null}),
+        ] {
+            assert!(serde_json::from_value::<AppStateRequest>(json!({
+                "command":"set_default_audio_track","schema_version":1,"now":20,"default_audio_track":invalid
+            })).is_err());
+            assert!(
+                serde_json::from_value::<PlayerSettingsSeed>(
+                    json!({"default_audio_track":invalid})
+                )
+                .is_err()
+            );
+        }
+        let changed = snapshot(app.execute(AppStateRequest::SetDefaultAudioTrack {
+            schema_version: 1,
+            default_audio_track: DefaultAudioTrack::PreferOffVocal,
+            now: 20.0,
+        }));
+        assert_eq!(before.playback_generation, changed.playback_generation);
+        assert_eq!(changed.history, before.history);
+        assert_eq!(changed.playlist, before.playlist);
+        assert!(changed.backup.available);
+        let restored = snapshot(app.execute(AppStateRequest::RestoreBackup {
+            schema_version: 1,
+            reset_av_delay: false,
+            now: 21.0,
+        }));
+        assert_eq!(restored.current_item.unwrap().id, "backup");
+        assert_eq!(
+            restored.player_settings.default_audio_track,
+            DefaultAudioTrack::PreferOffVocal
+        );
+        assert_eq!(
+            saved(&directory).player_settings.default_audio_track,
+            DefaultAudioTrack::PreferOffVocal
+        );
+        drop(app);
+        let mut app = AppState::default();
+        snapshot(app.initialize_native(&directory.0, seed()));
+        assert_eq!(
+            resolve_session(&mut app, true)
+                .player_settings
+                .default_audio_track,
+            DefaultAudioTrack::PreferOffVocal
+        );
+    }
+
+    #[test]
     fn version_one_checkpoint_upgrades_without_losing_records() {
         let directory = TestDirectory::new();
         fs::create_dir_all(&directory.0).unwrap();

@@ -6,7 +6,7 @@ import { chromium, webkit } from 'playwright';
 import { root } from './desktop_construction_support.mjs';
 import { ownedDirectory } from './libav_prerequisite_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
-import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
+import { HttpClient, RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
 let alpha;
 before(async () => {
@@ -333,13 +333,27 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.match(rename.blur, /blur\(/);
     await page.keyboard.press('Escape');
     await page.locator('#cache-settings-toggle').click();
-    for (const selector of ['#cache-quality-select', '#cache-download-source-select']) {
+    for (const selector of ['#cache-quality-select', '#cache-download-source-select', '#default-audio-track']) {
       assert.deepEqual(await page.locator(selector).evaluate(select => {
         const style = getComputedStyle(select);
         return { height: select.getBoundingClientRect().height, font: style.fontSize,
           weight: style.fontWeight, radius: style.borderRadius, appearance: style.appearance };
       }), { height: 34, font: '13px', weight: '700', radius: '999px', appearance: 'auto' });
     }
+    const track = page.locator('#default-audio-track');
+    assert.equal(await track.inputValue(), 'default');
+    await track.selectOption('prefer_off_vocal');
+    await page.waitForFunction(() => state.data.player_settings.default_audio_track === 'prefer_off_vocal'
+      && !document.querySelector('#default-audio-track').disabled);
+    assert.equal((await host.api('/api/state')).player_settings.default_audio_track, 'prefer_off_vocal');
+    const remote = new HttpClient(host.base);
+    await remote.request('/remote');
+    await remote.api('/api/remote-identity/register', { name: 'VZRXS', claim: true });
+    const route = '/api/player/default-audio-track';
+    assert.equal((await remote.request(route, { default_audio_track: 'prefer_on_vocal' })).status, 403);
+    assert.equal((await host.request(route, { default_audio_track: 'off' })).status, 400);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('#default-audio-track')?.value === 'prefer_off_vocal');
   });
 
   test(`actual ${name} user editor preserves motion, focus and layers through rapid reopening and navigation`, {

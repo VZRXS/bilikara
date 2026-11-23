@@ -2353,6 +2353,13 @@ class BilikaraHandler(BaseHTTPRequestHandler):
                 CONTEXT.set_song_advance_delay_seconds(delay_seconds)
                 self._write_json({"ok": True, "data": CONTEXT.snapshot()})
                 return
+            if route == "/api/player/default-audio-track":
+                if not self._is_local_client():
+                    self._write_json({"ok": False, "error": "forbidden"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                CONTEXT.store.set_default_audio_track(body.get("default_audio_track"))
+                self._write_json({"ok": True, "data": CONTEXT.snapshot()})
+                return
             if route == "/api/player/key-shift":
                 key_shift = body.get("key_shift")
                 if not isinstance(key_shift, int):
@@ -2890,6 +2897,7 @@ class BilikaraHandler(BaseHTTPRequestHandler):
         requester_user_id = next((user["id"] for user in admission.get("session_user_entries", []) if user["name"] == requester_name), None)
         item = fetch_video_item(
             url,
+            default_audio_track=admission.get("player_settings", {}).get("default_audio_track", "default"),
             selected_video_page=selected_video_page,
             selected_audio_pages=selected_audio_pages,
         )

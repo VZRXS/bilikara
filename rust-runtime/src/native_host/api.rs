@@ -243,36 +243,44 @@ pub(super) fn dispatch(
     }
     if path == "/api/playlist/add" {
         let url = text(&body, "url")?;
-        let (cookie, session_generation, requester, requester_user_id) = with_app(|app| {
-            let requester =
-                app.native_requester(identity, body["requester_name"].as_str().unwrap_or(""))?;
-            let snapshot = app.native_core_snapshot()?;
-            if snapshot.session_users.is_empty() {
-                return Err(ApiError::invalid("请先添加本场 KTV 用户"));
-            }
-            if !context.desktop {
-                queue_space(snapshot.playlist.len())?;
-            }
-            let requester = if requester.is_empty() {
-                snapshot.session_users[0].clone()
-            } else {
-                requester
-            };
-            let user = snapshot
-                .session_user_entries
-                .iter()
-                .find(|user| user.name == requester)
-                .ok_or_else(|| {
-                    ApiError::new(409, "session_user_not_found", "点歌人已移除，请重新选择")
-                })?;
-            Ok((
-                app.native().cookie.clone(),
-                snapshot.session_generation,
-                requester,
-                user.id.clone(),
-            ))
-        })?;
-        let request=serde_json::from_value::<NativeVideoRequest>(json!({"url":url,"selected_video_page":body.get("selected_video_page"),"selected_audio_pages":body.get("selected_audio_pages")})).map_err(|_|ApiError::invalid("分 P 选择格式无效"))?;
+        let (cookie, session_generation, requester, requester_user_id, default_audio_track) =
+            with_app(|app| {
+                let requester =
+                    app.native_requester(identity, body["requester_name"].as_str().unwrap_or(""))?;
+                let snapshot = app.native_core_snapshot()?;
+                if snapshot.session_users.is_empty() {
+                    return Err(ApiError::invalid("请先添加本场 KTV 用户"));
+                }
+                if !context.desktop {
+                    queue_space(snapshot.playlist.len())?;
+                }
+                let requester = if requester.is_empty() {
+                    snapshot.session_users[0].clone()
+                } else {
+                    requester
+                };
+                let user = snapshot
+                    .session_user_entries
+                    .iter()
+                    .find(|user| user.name == requester)
+                    .ok_or_else(|| {
+                        ApiError::new(409, "session_user_not_found", "点歌人已移除，请重新选择")
+                    })?;
+                Ok((
+                    app.native().cookie.clone(),
+                    snapshot.session_generation,
+                    requester,
+                    user.id.clone(),
+                    snapshot.player_settings.default_audio_track,
+                ))
+            })?;
+        let mut request: NativeVideoRequest = serde_json::from_value(json!({
+            "url": url,
+            "selected_video_page": body.get("selected_video_page"),
+            "selected_audio_pages": body.get("selected_audio_pages"),
+        }))
+        .map_err(|_| ApiError::invalid("分 P 选择格式无效"))?;
+        request.default_audio_track = default_audio_track;
         let item = fetch_native_video(&request, &cookie).map_err(|error| {
             if let Some(bvid) = &error.missing_bvid {
                 catalog::delete_invalid(bvid);
@@ -615,6 +623,10 @@ pub(super) fn dispatch(
             "/api/player/advance-delay" => {
                 command["command"] = json!("set_song_advance_delay");
                 command["delay_seconds"] = body["delay_seconds"].clone();
+            }
+            "/api/player/default-audio-track" => {
+                command["command"] = json!("set_default_audio_track");
+                command["default_audio_track"] = body["default_audio_track"].clone();
             }
             "/api/player/key-shift" => {
                 command["command"] = json!("set_key_shift");

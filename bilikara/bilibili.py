@@ -2105,11 +2105,13 @@ def fetch_owner_info(raw_input: str) -> tuple[int, str, str]:
 def fetch_video_item(
     raw_input: str,
     *,
+    default_audio_track: str = "default",
     selected_video_page: int | None = None,
     selected_audio_pages: list[int] | None = None,
 ) -> PlaylistItem:
     return PlaylistItem.from_dict(_video_service(
         "item", raw_input,
+        default_audio_track=default_audio_track,
         selected_video_page=selected_video_page,
         selected_audio_pages=selected_audio_pages,
     ))

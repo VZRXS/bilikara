@@ -433,13 +433,23 @@ fn add(
         let (bvid, page) = catalog_parts(id)?;
         format!("https://www.bilibili.com/video/{bvid}?p={page}")
     };
-    let cookie = with_app(|app| {
+    let (cookie, default_audio_track) = with_app(|app| {
+        let snapshot = app.native_core_snapshot()?;
         if !context.desktop {
-            api::queue_space(app.native_core_snapshot()?.playlist.len())?;
+            api::queue_space(snapshot.playlist.len())?;
         }
-        Ok(app.native().cookie.clone())
+        Ok((
+            app.native().cookie.clone(),
+            snapshot.player_settings.default_audio_track,
+        ))
     })?;
-    let request: NativeVideoRequest = serde_json::from_value(json!({"url":url,"selected_video_page":effect.get("selected_video_page"),"selected_audio_pages":effect.get("selected_audio_pages")})).map_err(|_| ApiError::invalid("分 P 参数无效"))?;
+    let mut request: NativeVideoRequest = serde_json::from_value(json!({
+        "url": url,
+        "selected_video_page": effect.get("selected_video_page"),
+        "selected_audio_pages": effect.get("selected_audio_pages"),
+    }))
+    .map_err(|_| ApiError::invalid("分 P 参数无效"))?;
+    request.default_audio_track = default_audio_track;
     let item = fetch_native_video(&request, &cookie).map_err(|error| {
         if let Some(bvid) = &error.missing_bvid {
             catalog::delete_invalid(bvid);

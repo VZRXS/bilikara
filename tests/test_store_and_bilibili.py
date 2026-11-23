@@ -249,6 +249,18 @@ class PlaylistStoreTest(unittest.TestCase):
         self.assertEqual(snapshot["key_shift"], 3)
         self.assertEqual(restored_store.key_shift, 3)
 
+    def test_default_audio_track_round_trips_without_accepting_invalid_settings(self):
+        self.assertEqual(self.store.default_audio_track, "default")
+        self.store.set_default_audio_track("prefer_off_vocal")
+        with self.assertRaises(ValueError):
+            self.store.set_default_audio_track("off")
+        restored = PlaylistStore(
+            state_file=self.state_file,
+            backup_file=self.backup_file,
+            session_archive_dir=self.session_archive_dir,
+        )
+        self.assertEqual(restored.default_audio_track, "prefer_off_vocal")
+
     def test_key_shift_bounds(self):
         self.store.set_key_shift(10)
         self.assertEqual(self.store.key_shift, 6)

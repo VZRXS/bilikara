@@ -217,6 +217,7 @@ impl Import {
                         | "volume_percent"
                         | "is_muted"
                         | "song_advance_delay_seconds"
+                        | "default_audio_track"
                         | "key_shift"
                 )
             });
@@ -705,6 +706,34 @@ mod tests {
             json!({"uid_weight":30,"favlist_weight":70,"excluded_uids":["123"]}),
         );
     }
+    #[test]
+    fn default_audio_track_desktop_import_keeps_source_preference_and_rejects_invalid_values() {
+        let f = Fixture::new();
+        populate(&f);
+        f.put(
+            "data/player_state.json",
+            json!({"playback_mode":"local","player_settings":{"volume_percent":64}}),
+        );
+        let legacy_dest = f.0.join("legacy-import");
+        restore(&f.source(), &legacy_dest, "").unwrap();
+        let (_, legacy) = NativeHostStorage::open(&legacy_dest).unwrap();
+        assert_eq!(
+            legacy.unwrap().player_settings.default_audio_track,
+            bilikara_rust::DefaultAudioTrack::Default
+        );
+
+        let player = |value: Value| json!({"playback_mode":"local","player_settings":{"default_audio_track":value}});
+        f.put("data/player_state.json", player(json!("off")));
+        assert!(restore(&f.source(), &f.dest(), "").is_err());
+        f.put("data/player_state.json", player(json!("prefer_on_vocal")));
+        restore(&f.source(), &f.dest(), "").unwrap();
+        let (_, saved) = NativeHostStorage::open(&f.dest()).unwrap();
+        assert_eq!(
+            saved.unwrap().player_settings.default_audio_track,
+            bilikara_rust::DefaultAudioTrack::PreferOnVocal
+        );
+    }
+
     #[test]
     fn empty_and_populated_restore_keep_records_and_invalidate_only_media() {
         let empty = Fixture::new();

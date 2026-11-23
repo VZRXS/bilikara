@@ -146,6 +146,19 @@ class PlaylistStore:
             return bool(self._snapshot["player_settings"]["is_muted"])
 
     @property
+    def default_audio_track(self) -> str:
+        with self.lock:
+            return self._snapshot["player_settings"]["default_audio_track"]
+
+    def set_default_audio_track(self, value: str) -> None:
+        try:
+            self._request("set_default_audio_track", default_audio_track=value)
+        except rust_runtime.RustAppStateError as exc:
+            if exc.status == "invalid_request":
+                raise ValueError("Invalid default audio track") from exc
+            raise
+
+    @property
     def song_advance_delay_seconds(self) -> int:
         with self.lock:
             return int(
@@ -1200,6 +1213,7 @@ class PlaylistStore:
                         "av_delay_locked": settings["av_delay_locked"],
                         "volume_percent": settings["volume_percent"],
                         "is_muted": settings["is_muted"],
+                        "default_audio_track": settings["default_audio_track"],
                         "song_advance_delay_seconds": settings[
                             "song_advance_delay_seconds"
                         ],
@@ -1315,6 +1329,7 @@ class PlaylistStore:
                     settings.get("volume_percent"), 100, 0, MAX_VOLUME_PERCENT
                 ),
                 "is_muted": bool(settings.get("is_muted", False)),
+                "default_audio_track": settings.get("default_audio_track", "default"),
                 "song_advance_delay_seconds": self._bounded_int(
                     settings.get("song_advance_delay_seconds"),
                     DEFAULT_SONG_ADVANCE_DELAY_SECONDS,

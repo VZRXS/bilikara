@@ -1228,6 +1228,7 @@ impl AppState {
                 volume_percent: data.player_settings.volume_percent,
                 is_muted: data.player_settings.is_muted,
                 song_advance_delay_seconds: data.player_settings.song_advance_delay_seconds,
+                default_audio_track: data.player_settings.default_audio_track,
                 key_shift: data.player_settings.key_shift,
             },
         })

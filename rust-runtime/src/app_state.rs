@@ -5,7 +5,7 @@ use crate::internet_remote::{
     PlaylistAddBindingSelection, project_remote_state,
 };
 use bilikara_rust::{
-    AvDelayAction, AvDelayState, DuplicateActiveItem, DuplicateHistoryEntry,
+    AvDelayAction, AvDelayState, DefaultAudioTrack, DuplicateActiveItem, DuplicateHistoryEntry,
     PlaylistDuplicateRequest, PlaylistIdentity, PlaylistOrderItem, PlaylistOrderOperation,
     PlaylistOrderRequest, PlaylistSlotType, RemoteAvDelayActionV1, RemoteLane,
     RemotePlaylistPositionV1, RemoteProfile, RemoteRequestV1, decide_av_delay,
@@ -296,6 +296,8 @@ pub struct PlayerSettingsSeed {
     #[serde(default = "default_song_advance_delay_seconds")]
     pub song_advance_delay_seconds: i32,
     #[serde(default)]
+    pub default_audio_track: DefaultAudioTrack,
+    #[serde(default)]
     pub key_shift: i32,
 }
 
@@ -309,6 +311,7 @@ impl Default for PlayerSettingsSeed {
             volume_percent: default_volume_percent(),
             is_muted: false,
             song_advance_delay_seconds: default_song_advance_delay_seconds(),
+            default_audio_track: DefaultAudioTrack::default(),
             key_shift: 0,
         }
     }
@@ -610,6 +613,11 @@ pub enum AppStateRequest {
         delay_seconds: i32,
         now: f64,
     },
+    SetDefaultAudioTrack {
+        schema_version: u32,
+        default_audio_track: DefaultAudioTrack,
+        now: f64,
+    },
     SetKeyShift {
         schema_version: u32,
         key_shift: i32,
@@ -884,6 +892,7 @@ impl AppStateRequest {
             | Self::SetVolume { schema_version, .. }
             | Self::SetMuted { schema_version, .. }
             | Self::SetSongAdvanceDelay { schema_version, .. }
+            | Self::SetDefaultAudioTrack { schema_version, .. }
             | Self::SetKeyShift { schema_version, .. }
             | Self::SetEarMonitorEnabled { schema_version, .. }
             | Self::SetAudioVariant { schema_version, .. }
@@ -944,6 +953,7 @@ impl AppStateRequest {
             | Self::SetVolume { now, .. }
             | Self::SetMuted { now, .. }
             | Self::SetSongAdvanceDelay { now, .. }
+            | Self::SetDefaultAudioTrack { now, .. }
             | Self::SetKeyShift { now, .. }
             | Self::SetEarMonitorEnabled { now, .. }
             | Self::SetAudioVariant { now, .. }
@@ -1006,6 +1016,7 @@ pub struct PlayerSettingsSnapshot {
     pub(crate) volume_percent: i32,
     pub(crate) is_muted: bool,
     pub(crate) song_advance_delay_seconds: i32,
+    pub(crate) default_audio_track: DefaultAudioTrack,
     pub(crate) key_shift: i32,
 }
 
@@ -2289,6 +2300,7 @@ impl AppStateData {
                 volume_percent: self.player_settings.volume_percent,
                 is_muted: self.player_settings.is_muted,
                 song_advance_delay_seconds: self.player_settings.song_advance_delay_seconds,
+                default_audio_track: self.player_settings.default_audio_track,
                 key_shift: self.player_settings.key_shift,
             },
             current_item: self.current_item.clone(),
@@ -3661,6 +3673,21 @@ fn apply_mutation(
             }
             data.player_settings.song_advance_delay_seconds = value;
             Ok(MutationResult::changed(json!({"value": value}), true))
+        }
+        AppStateRequest::SetDefaultAudioTrack {
+            default_audio_track,
+            ..
+        } => {
+            if data.player_settings.default_audio_track == default_audio_track {
+                return Ok(MutationResult::unchanged(
+                    json!({"value": default_audio_track}),
+                ));
+            }
+            data.player_settings.default_audio_track = default_audio_track;
+            Ok(MutationResult::changed(
+                json!({"value": default_audio_track}),
+                false,
+            ))
         }
         AppStateRequest::SetEarMonitorEnabled { enabled, .. } => {
             if data.player_settings.ear_monitor_enabled == enabled {
@@ -7922,6 +7949,7 @@ mod tests {
             volume_percent: 42,
             is_muted: true,
             song_advance_delay_seconds: 8,
+            default_audio_track: DefaultAudioTrack::PreferOffVocal,
             key_shift: 3,
         };
         let snapshot = initialize(&mut state, initial.clone());
@@ -8978,6 +9006,7 @@ mod tests {
             volume_percent: 42,
             is_muted: true,
             song_advance_delay_seconds: 8,
+            default_audio_track: DefaultAudioTrack::PreferOnVocal,
             key_shift: 3,
         };
         initial.current_item_started = true;
@@ -10709,18 +10738,21 @@ mod tests {
 
     #[test]
     fn added_audio_preselection_survives_admission_and_cache_publication() {
-        for (video_page, parts, ids) in [
+        for (video_page, audio_page, parts, ids) in [
             (
+                2,
                 2,
                 ["Off Vocal", "On Vocal"],
                 ["p1_off_vocal", "p2_on_vocal"],
             ),
             (
                 1,
+                1,
                 ["on vocal", "off vocal"],
                 ["p1_on_vocal", "p2_off_vocal"],
             ),
-            (2, ["伴奏", "原唱"], ["p1_track_1", "p2_track_2"]),
+            (2, 2, ["伴奏", "原唱"], ["p1_track_1", "p2_track_2"]),
+            (1, 2, ["原唱", "伴奏"], ["p1_track_1", "p2_track_2"]),
         ] {
             let mut state = AppState::default();
             initialize(&mut state, seed());
@@ -10736,7 +10768,7 @@ mod tests {
                 requested.available_parts = requested.selected_parts.clone();
                 requested.available_cids = requested.selected_cids.clone();
                 requested.available_durations = requested.selected_durations.clone();
-                let selected_id = ids[video_page as usize - 1];
+                let selected_id = ids[audio_page - 1];
                 requested.selected_audio_variant_id = selected_id.to_owned();
                 // Admission must still discard caller-supplied cached media.
                 let caller_incarnation = "i-00000000000000000000000000000001-0000000000000001";

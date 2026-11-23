@@ -10642,6 +10642,7 @@ function render() {
   window.BilikaraPureK?.sync(data.purek);
   syncMediaOutputComponents();
   renderCacheSettings(data.bbdown, data.ffmpeg, data.cache_policy);
+  window.BilikaraDefaultAudioTrack?.sync(data.player_settings);
   renderEarMonitorHostSetting();
   renderRemoteAccess(data.remote_access);
   if (sessionChoicePending) return;

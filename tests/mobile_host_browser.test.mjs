@@ -1047,6 +1047,9 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     if(nativeDock)await page.evaluate(()=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index:4}})));
     else await go(page,'my');
     await page.locator('#android-my-scroll').evaluate(n=>{n.scrollTop=120;});
+    // Clicking scrolls a partly covered entry into view first (the iOS native
+    // dock's inset leaves it 3px short at 120px); My saves the offset it leaves at.
+    await page.locator('#android-open-settings').scrollIntoViewIfNeeded();
     const scroll=await page.locator('#android-my-scroll').evaluate(n=>n.scrollTop);
     assert.ok(scroll>0,'the scroll restoration case must start at a nonzero offset');
     const my=await sample();

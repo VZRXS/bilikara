@@ -38,7 +38,7 @@ pub use asset_selection::{
 };
 pub use audio_binding::{
     AudioBindingDecision, AudioBindingError, AudioBindingMode, AudioBindingRequest,
-    AudioBindingResult, AudioPageDescriptor, decide_audio_binding,
+    AudioBindingResult, AudioPageDescriptor, DefaultAudioTrack, decide_audio_binding,
 };
 pub use audio_stream_ranking::{
     AudioRegularReason, AudioStreamDescriptor, AudioStreamSelection, AudioStreamSelectionError,

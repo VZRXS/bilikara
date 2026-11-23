@@ -67,7 +67,7 @@ impl Fixture {
     }
     fn populate(&self, source: &Path) {
         fs::create_dir_all(source.join("data/played_sessions")).unwrap();
-        fs::write(source.join("data/player_state.json"), br#"{"playback_mode":"local","player_settings":{"av_offset_ms":300,"volume_percent":64}}"#).unwrap();
+        fs::write(source.join("data/player_state.json"), br#"{"playback_mode":"local","player_settings":{"av_offset_ms":300,"volume_percent":64,"default_audio_track":"prefer_off_vocal"}}"#).unwrap();
         fs::write(
             source.join("data/session_users.json"),
             "{\"session_users\":[\"小林\",\"Alice\"]}",
@@ -886,6 +886,13 @@ fn native_source_is_copied_without_conversion_and_cleanup_keeps_complete_backups
             native.clone()
         };
         assert_eq!(native_tree(&retained, None).unwrap(), stamp);
+        for data in [&retained, &f.target()] {
+            let (_, seed) = NativeHostStorage::open(data).unwrap();
+            assert_eq!(
+                seed.unwrap().player_settings.default_audio_track,
+                bilikara_rust::DefaultAudioTrack::PreferOffVocal
+            );
+        }
         assert_eq!(
             fs::read(retained.join("cache/nested/audio.flac")).unwrap(),
             b"exact native cache bytes"
