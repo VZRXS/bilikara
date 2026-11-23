@@ -12,6 +12,7 @@ function fixture(types = ['long-animation-frame', 'longtask']) {
   let now = 100, tick, long, mutation, current, registrations = 0, frozen = false;
   const displays = [{origin:[0,0], size:[1920,1080], hdr:false, primary:true, scale:1.25}];
   const monitor = [0,0], layout = {columns:'two', controls:'inline-natural', width:800, height:450};
+  const output = {target:'local',pipeline_level:null};
   class Observer {
     static supportedEntryTypes = types;
     constructor(callback) { this.send = callback; long = this; }
@@ -36,9 +37,11 @@ function fixture(types = ['long-animation-frame', 'longtask']) {
   assert.equal(tick, undefined);
   const recorder = window.BilikaraPerformanceRecording.start({frame:{querySelector:() => current},
     nativeSnapshot:async () => ({current_monitor:monitor.slice(), size:[800,600], position:[1,2], scale:1.25,
+      maximized:true, fullscreen:false,
       displays, webview2_version:'140.0.1.2'}), getFrozen:() => frozen, getDualScreen:() => false,
-    getLayout:() => ({...layout})});
-  return {recorder, monitor, layout, get video() { return current; }, get observer() { return long; },
+    getMediaOutput:() => output, getLayout:() => ({...layout})});
+  return {recorder, monitor, layout, output, advance(ms) { now += ms; },
+    get video() { return current; }, get observer() { return long; },
     frame(ms, presentedFrames) { now += ms; tick(now, {presentedFrames}); },
     replace() { current = makeVideo(); mutation(); },
     clean() { assert.equal(tick,null); assert.equal(mutation,null); assert.ok(long.closed); },
@@ -54,8 +57,7 @@ test('frame histogram, recent percentiles and chronological event rings survive 
   f.video.quality.droppedVideoFrames += 2;
   f.video.quality.totalVideoFrames += 5000;
   for (let i = 0; i < 145; i++) assert.equal(f.render(i),42);
-  f.layout.controls = 'inline-scrollable';
-  f.recorder.layoutChanged();
+  f.recorder.measure(() => { f.layout.controls = 'inline-scrollable'; });
   f.freeze();
   const s = f.recorder.stop();
   f.clean();
@@ -75,6 +77,32 @@ test('frame histogram, recent percentiles and chronological event rings survive 
   assert.equal(s.environment.at(-1).frozen,true);
   assert.equal(s.layout.counts.inline_scrollable_changes,1);
   assert.equal(s.layout.transitions[0].controls,'inline-scrollable');
+});
+
+test('all completed fits have bounded timing samples and only committed layout changes become transitions', () => {
+  const f = fixture();
+  f.frame(1,1);
+  for (let i = 0; i < 130; i++) {
+    f.recorder.measure(() => {
+      f.layout.width = 999;
+      f.advance(0.75);
+      f.layout.width = i === 129 ? 900 : 800;
+    });
+  }
+  f.frame(20,2);
+  const s = f.recorder.stop();
+  assert.equal(s.layout.counts.measure,130);
+  assert.equal(s.layout.durations.count,130);
+  assert.equal(s.layout.durations.p95_ms,.75);
+  assert.equal(s.layout.measurements.length,128);
+  assert.equal(s.layout.measurements[0].at_ms,2.5);
+  assert.equal(s.layout.measurements[0].changed,false);
+  const last = s.layout.measurements.at(-1);
+  assert.deepEqual({...last},{at_ms:97.75,duration_ms:.75,changed:true});
+  assert.equal(s.layout.transition_count,1);
+  assert.equal(s.layout.transitions[0].at_ms,last.at_ms + last.duration_ms);
+  const stall = s.frames.stalls[0];
+  assert.ok(stall.at_ms - stall.gap_ms <= last.at_ms && last.at_ms < stall.at_ms);
 });
 
 test('source replacement and pause break intervals, quality deltas span video nodes', () => {
@@ -101,6 +129,9 @@ test('native monitor changes tag subsequent stalls and keep inventory from start
   await new Promise(resolve => setImmediate(resolve));
   f.frame(10,1);
   f.monitor[0] = -2560;
+  f.output.target = 'native';
+  f.output.pipeline_level = 'L1';
+  f.recorder.controlsChanged();
   f.recorder.geometryChanged();
   await new Promise(resolve => setTimeout(resolve,120));
   f.frame(64,2);
@@ -109,6 +140,9 @@ test('native monitor changes tag subsequent stalls and keep inventory from start
   assert.deepEqual(Array.from(s.environment.at(-1).current_monitor),[-2560,0]);
   assert.equal(s.displays.length,1);
   assert.equal(s.webview2_version,'140.0.1.2');
+  assert.equal(s.environment.at(-1).maximized,true);
+  assert.equal(s.environment.at(-1).fullscreen,false);
+  assert.deepEqual({...s.environment.at(-1).media_output},{target:'native',pipeline_level:'L1'});
 });
 
 test('recording strips URL credentials and third-party attribution, preserves local function and forced layout', () => {

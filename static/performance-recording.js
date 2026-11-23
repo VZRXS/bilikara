@@ -4,6 +4,10 @@ window.BilikaraPerformanceRecording = (() => {
   const eventLimit = 128, sampleLimit = 4096, stallMs = 50;
   const bucketUpperMs = [8, 12, 16, 17, 20, 25, 33, 34, 42, 50, 67, 100, 250];
   const round = n => Math.round(n * 100) / 100;
+  function mediaOutput(value) {
+    return {target:["local","purek","native"].includes(value?.target) ? value.target : null,
+      pipeline_level:["L0","L1","L2"].includes(value?.pipeline_level) ? value.pipeline_level : null};
+  }
   function ring(limit) {
     const items = [];
     let count = 0;
@@ -38,14 +42,15 @@ window.BilikaraPerformanceRecording = (() => {
     };
   }
 
-  function start({frame, nativeSnapshot, getFrozen, getDualScreen, getLayout}) {
+  function start({frame, nativeSnapshot, getFrozen, getDualScreen, getLayout, getMediaOutput}) {
     const began = performance.now(), startedAt = Date.now();
     const at = () => round(performance.now() - began);
     const cleanups = [];
     const environment = ring(eventLimit), stalls = ring(eventLimit), longs = ring(eventLimit);
     const transitions = ring(eventLimit), renders = ring(eventLimit);
+    const measurements = ring(eventLimit), measureTimes = distribution();
     const gaps = distribution(), renderTimes = distribution(), longTimes = distribution();
-    const counts = {measure:0, columns:0, control_fit:0, title:0, title_write_read_passes:0, tray_write_read_passes:0, stage_resize:0,
+    const counts = {measure:0, frozen_skips:0, columns:0, control_fit:0, title:0, title_write_read_passes:0, tray_write_read_passes:0, stage_resize:0,
       queue_resize:0, frame_writes:0, frame_changes:0, columns_changes:0, inline_scrollable_changes:0};
     let active = true, inventory = null, version = null, currentMonitor = null, geometry = {};
     let frozen = getFrozen(), dual = getDualScreen();
@@ -53,6 +58,8 @@ window.BilikaraPerformanceRecording = (() => {
     function context() {
       const row = {current_monitor:currentMonitor, position:geometry.position ?? null,
         size:geometry.size ?? null, scale:geometry.scale ?? null, dpr:window.devicePixelRatio,
+        maximized:geometry.maximized ?? null, fullscreen:geometry.fullscreen ?? null,
+        media_output:mediaOutput(getMediaOutput?.()),
         dual_screen:dual, frozen};
       const key = JSON.stringify(row);
       if (key !== contextKey) {
@@ -187,13 +194,21 @@ window.BilikaraPerformanceRecording = (() => {
 
     let previous = getLayout();
     const initialLayout = {...previous};
-    function layoutChanged() {
+    function measure(fn) {
+      const start = performance.now();
+      const result = fn();
+      const end = performance.now();
+      const duration = end - start;
+      counts.measure++;
+      measureTimes.add(duration);
       const next = getLayout();
-      if (next.columns !== previous.columns) counts.columns_changes++;
       if ((next.controls === "inline-scrollable") !== (previous.controls === "inline-scrollable")) counts.inline_scrollable_changes++;
       if (next.width !== previous.width || next.height !== previous.height) counts.frame_changes++;
-      if (Object.keys(next).some(k => next[k] !== previous[k])) transitions.add({at_ms:at(), ...next});
+      const changed = Object.keys(next).some(k => next[k] !== previous[k]);
+      if (changed) transitions.add({at_ms:round(end - began), ...next});
+      measurements.add({at_ms:round(start - began), duration_ms:round(duration), changed});
       previous = next;
+      return result;
     }
     function snapshot() {
       sampleQuality();
@@ -208,10 +223,11 @@ window.BilikaraPerformanceRecording = (() => {
           poll_render:renderTimes.snapshot(), poll_events:renders.values()},
         layout:{counts:{...counts}, measure_per_s:duration ? round(1000 * counts.measure / duration) : 0,
           columns_per_s:duration ? round(1000 * counts.columns / duration) : 0,
+          measurements:measurements.values(), durations:measureTimes.snapshot(),
           initial:initialLayout, transitions:transitions.values(), transition_count:transitions.count}};
     }
     return {
-      counts, layoutChanged, geometryChanged, snapshot,
+      counts, measure, geometryChanged, snapshot,
       controlsChanged() { frozen = getFrozen(); dual = getDualScreen(); context(); },
       render(fn) {
         const t = performance.now();
@@ -230,5 +246,5 @@ window.BilikaraPerformanceRecording = (() => {
       },
     };
   }
-  return {start};
+  return {start, mediaOutput};
 })();

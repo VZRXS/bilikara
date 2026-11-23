@@ -28,11 +28,37 @@ test('Host records committed geometry and keeps its video through freeze and tha
   });
   await page.goto('http://localhost/');
   await page.waitForFunction(() => document.documentElement.dataset.hostColumns === 'two');
+  await page.locator('[data-host-workspace="settings"]').click();
+  for (const width of [700,1600]) {
+    await page.setViewportSize({width,height:950});
+    for (const lang of ['zh','en','ja']) {
+      await page.evaluate(language => setLanguage(language),lang);
+      const row = page.locator('#performance-diagnostics-row');
+      await row.scrollIntoViewIfNeeded();
+      const metrics = await row.evaluate(el => {
+        const button = el.querySelector('button'), label = el.querySelector('label');
+        const rect = button.getBoundingClientRect(), bounds = el.getBoundingClientRect();
+        const copy = getComputedStyle(document.getElementById('diagnostic-copy-button'));
+        return {surface:getComputedStyle(button).backgroundColor, peerSurface:copy.backgroundColor,
+          height:rect.height, rightGap:bounds.right - rect.right, labelCase:getComputedStyle(label).textTransform,
+          labelSpacing:getComputedStyle(label).letterSpacing, overflow:el.scrollWidth - el.clientWidth,
+          pressed:button.getAttribute('aria-pressed')};
+      });
+      assert.equal(metrics.surface,metrics.peerSurface);
+      assert.equal(metrics.height,30);
+      assert.ok(metrics.rightGap >= -1 && metrics.rightGap < 2,JSON.stringify(metrics));
+      assert.ok(metrics.overflow <= 1);
+      assert.equal(metrics.labelCase,'none');
+      assert.ok(['normal','0px'].includes(metrics.labelSpacing));
+      assert.equal(metrics.pressed,'false');
+    }
+  }
+  await page.waitForFunction(() => document.documentElement.dataset.hostColumns === 'two');
   await page.evaluate(() => {
     window.retainedVideo = document.createElement('video');
     elements.playerFrame.append(window.retainedVideo);
-    document.getElementById('performance-record-button').click();
   });
+  await page.locator('#performance-record-button').click();
   const read = () => page.evaluate(() => ({
     columns:document.documentElement.dataset.hostColumns,
     width:elements.playerPanel.style.getPropertyValue('--stage-frame-inline-size'),
@@ -40,25 +66,35 @@ test('Host records committed geometry and keeps its video through freeze and tha
     node:elements.playerFrame.contains(window.retainedVideo),
   }));
   const wide = await read();
+  assert.equal(await page.locator('#performance-record-button').getAttribute('aria-pressed'),'true');
   assert.ok(wide.rendered > 0);
   await page.setViewportSize({width:800,height:700});
   await page.waitForFunction(() => document.documentElement.dataset.hostColumns === 'compact');
   const narrow = await read();
   assert.notEqual(narrow.width,wide.width);
   assert.notEqual(narrow.rendered,wide.rendered);
-  await page.evaluate(() => document.getElementById('performance-freeze').click());
+  await page.locator('label[for="performance-freeze"]').click();
   await page.setViewportSize({width:1600,height:950});
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const frozen = await read();
   assert.equal(frozen.width,narrow.width);
   assert.equal(frozen.columns,'compact');
-  await page.evaluate(() => document.getElementById('performance-freeze').click());
+  const duringFreeze = await page.evaluate(() => {
+    const recording = state.performanceRecording;
+    const count = recording.counts.measure, skips = recording.counts.frozen_skips;
+    schedulePersistentStageMeasurement();
+    measurePersistentStage();
+    return {countDelta:recording.counts.measure - count, skipsDelta:recording.counts.frozen_skips - skips,
+      resizeSkips:skips};
+  });
+  assert.equal(duringFreeze.countDelta,0);
+  assert.equal(duringFreeze.skipsDelta,2);
+  assert.ok(duringFreeze.resizeSkips > 0);
+  await page.locator('label[for="performance-freeze"]').click();
   await page.waitForFunction(() => document.documentElement.dataset.hostColumns === 'two');
   assert.deepEqual(await read(),wide);
-  const record = await page.evaluate(() => {
-    document.getElementById('performance-record-button').click();
-    return diagnosticBrowserInfo().playback_performance;
-  });
+  await page.locator('#performance-record-button').click();
+  const record = await page.evaluate(() => diagnosticBrowserInfo().playback_performance);
   assert.equal(record.schema_version,1);
   assert.equal(record.recording,false);
   assert.equal(record.frozen,false);
@@ -66,4 +102,10 @@ test('Host records committed geometry and keeps its video through freeze and tha
   assert.ok(record.sample.layout.counts.columns_changes >= 2);
   assert.ok(record.sample.layout.counts.frame_changes >= 2);
   assert.ok(record.sample.layout.counts.stage_resize > 0);
+  assert.equal(await page.locator('#performance-record-button').getAttribute('aria-pressed'),'false');
+  const changes = record.sample.layout.measurements.filter(m => m.changed);
+  assert.equal(record.sample.layout.transition_count,changes.length);
+  for (const [i, change] of changes.entries()) {
+    assert.ok(Math.abs(change.at_ms + change.duration_ms - record.sample.layout.transitions[i].at_ms) < .02);
+  }
 });

@@ -1065,12 +1065,15 @@
                   </div>
                 </div>
                 <div class="cache-panel-row" id="performance-diagnostics-row" hidden>
-                  <label class="cache-panel-label">
-                    <input type="checkbox" id="performance-freeze">
+                  <label class="cache-preview-field" for="performance-freeze">
                     <span data-i18n="service.freezeStage">冻结舞台布局（对照）</span>
+                    <input type="checkbox" id="performance-freeze">
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
-                  <button type="button" class="toolbar-button settings-tool-button"
-                    id="performance-record-button" data-i18n="service.startPerformance">开始性能记录</button>
+                  <div class="cache-panel-actions">
+                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button"
+                      id="performance-record-button" aria-pressed="false" data-i18n="service.startPerformance">开始性能记录</button>
+                  </div>
                 </div>
               </div>
             </section>

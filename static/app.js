@@ -3868,7 +3868,10 @@ async function togglePlayerFullscreen() {
       changed = await requestElementFullscreen(elements.playerPanel);
     }
     if (!changed) setAppMessage(t("player.fullscreenFailed"), true);
-    if (changed) handleFullscreenChange();
+    if (changed) {
+      handleFullscreenChange();
+      state.performanceRecording?.geometryChanged();
+    }
   } catch {
     setAppMessage(t("player.fullscreenFailed"), true);
   } finally {
@@ -5065,8 +5068,8 @@ function syncHostColumnAdmission() {
   const recording = state.performanceRecording;
   if (recording) recording.counts.columns++;
   if (globalThis.BilikaraHostLayout?.isPortrait()) {
+    if (recording && root.dataset.hostColumns !== "phone") recording.counts.columns_changes++;
     root.dataset.hostColumns = "phone";
-    recording?.layoutChanged();
     return "phone";
   }
   const bounds = elements.hostContentRegion?.getBoundingClientRect?.();
@@ -5081,7 +5084,7 @@ function syncHostColumnAdmission() {
   const layout = fits ? "two" : "compact";
   if (root.dataset.hostColumns !== layout) {
     root.dataset.hostColumns = layout;
-    recording?.layoutChanged();
+    if (recording) recording.counts.columns_changes++;
   }
   return layout;
 }
@@ -5765,9 +5768,15 @@ function measureCurrentTitle({allowTwoLines, titleHeightSlack}) {
 
 function measurePersistentStage() {
   state.stageMeasureFrame = null;
-  if (state.stageLayoutFrozen) return elements.appShell?.dataset.stageMode;
   const recording = state.performanceRecording;
-  if (recording) recording.counts.measure++;
+  if (state.stageLayoutFrozen) {
+    if (recording) recording.counts.frozen_skips++;
+    return elements.appShell?.dataset.stageMode;
+  }
+  return recording ? recording.measure(fitPersistentStage) : fitPersistentStage();
+}
+
+function fitPersistentStage() {
   if (!elements.appShell || !elements.leftColumn || !elements.playerPanel) {
     return "compact";
   }
@@ -5788,7 +5797,7 @@ function measurePersistentStage() {
     elements.appShell.dataset.stageControlDensity = "compact";
     elements.playerPanel.style.removeProperty("--stage-frame-inline-size");
     elements.playerPanel.style.removeProperty("--stage-frame-block-size");
-    if (recording) { recording.counts.frame_writes++; recording.layoutChanged(); }
+    if (state.performanceRecording) state.performanceRecording.counts.frame_writes++;
     if (changed || !state.stageControlTrayOpen) {
       clearStageControlTrayPosition();
       setStageControlTrayOpen(true, {moveFocus: false});
@@ -5927,7 +5936,7 @@ function measurePersistentStage() {
   elements.playerPanel.style.setProperty("--stage-frame-inline-size", `${Math.floor(frameWidth)}px`);
   elements.playerPanel.style.setProperty("--stage-frame-block-size", `${Math.floor(frameHeight)}px`);
   elements.playerPanel.style.setProperty("--stage-control-region-block-size", `${Math.floor(controlRegionHeight)}px`);
-  if (recording) { recording.counts.frame_writes++; recording.layoutChanged(); }
+  if (state.performanceRecording) state.performanceRecording.counts.frame_writes++;
   if (previousLayout !== controlLayout) {
     if (inlineControls) {
       state.stageControlInlineCollapsed = false;
@@ -5947,16 +5956,18 @@ function measurePersistentStage() {
 }
 
 function schedulePersistentStageMeasurement() {
-  if (state.stageLayoutFrozen || state.stageMeasureFrame !== null) {
+  if (state.stageLayoutFrozen) {
+    if (state.performanceRecording) state.performanceRecording.counts.frozen_skips++;
     return;
   }
+  if (state.stageMeasureFrame !== null) return;
   state.stageMeasureFrame = window.requestAnimationFrame(measurePersistentStage);
 }
 
 function initializePersistentStageFitting() {
   if (typeof ResizeObserver === "function") {
     state.stageResizeObserver?.disconnect?.();
-    state.stageResizeObserver = new ResizeObserver(() => {
+    state.stageResizeObserver = new ResizeObserver(function onStageResize() {
       if (state.performanceRecording) state.performanceRecording.counts.stage_resize++;
       schedulePersistentStageMeasurement();
     });
@@ -5969,7 +5980,7 @@ function initializePersistentStageFitting() {
     state.queueScrollResizeObserver?.disconnect?.();
     queueRowHeights.clear();
     queueCapacityDirty = true;
-    state.queueScrollResizeObserver = new ResizeObserver(entries => {
+    state.queueScrollResizeObserver = new ResizeObserver(function onQueueResize(entries) {
       if (state.performanceRecording) state.performanceRecording.counts.queue_resize++;
       for (const entry of entries) {
         if (!entry.target.classList.contains("song-item") || entry.target.parentElement !== elements.playlist) continue;
@@ -12388,6 +12399,7 @@ function acceptHostStateSnapshot(snapshot) {
   });
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
   state.data = snapshot;
+  state.performanceRecording?.controlsChanged();
   if (snapshot.startup_warning && state.startupWarningSeen !== snapshot.startup_warning) {
     state.startupWarningSeen = snapshot.startup_warning;
     setAppMessage(snapshot.startup_warning, true);
@@ -20828,6 +20840,7 @@ function diagnosticBrowserInfo() {
     playback: diagnosticPlayerInfo(),
     playback_performance: {
       schema_version:1, frozen:state.stageLayoutFrozen, recording:Boolean(state.performanceRecording),
+      media_output:window.BilikaraPerformanceRecording.mediaOutput(state.data?.media_output),
       sample:state.performanceRecording?.snapshot() || state.lastPerformanceRecording,
     },
     browse_layout: window.BilikaraResultPager?.diagnostics?.() || [],
@@ -22842,6 +22855,7 @@ performanceRecordButton?.addEventListener("click", () => {
       frame:elements.playerFrame,
       nativeSnapshot:invoke ? inventory => invoke("performance_environment", {inventory}) : null,
       getFrozen:() => state.stageLayoutFrozen,
+      getMediaOutput:() => state.data?.media_output,
       getDualScreen:() => state.presentationSession?.mode === "localDualScreen"
         && ["active", "activating"].includes(state.presentationSession.phase),
       getLayout:() => ({
@@ -22855,6 +22869,7 @@ performanceRecordButton?.addEventListener("click", () => {
   }
   const key = state.performanceRecording ? "service.stopPerformance" : "service.startPerformance";
   performanceRecordButton.dataset.i18n = key;
+  performanceRecordButton.setAttribute("aria-pressed", String(Boolean(state.performanceRecording)));
   performanceRecordButton.textContent = t(key);
 });
 document.getElementById("performance-freeze")?.addEventListener("change", event => {

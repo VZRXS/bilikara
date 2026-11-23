@@ -9,6 +9,8 @@ pub(crate) struct Environment {
     position: Option<[i32; 2]>,
     size: Option<[u32; 2]>,
     scale: Option<f64>,
+    maximized: Option<bool>,
+    fullscreen: Option<bool>,
     displays: Option<Vec<Display>>,
     webview2_version: Option<String>,
 }
@@ -131,6 +133,8 @@ pub(crate) fn performance_environment(
         position: window.outer_position().ok().map(|p| [p.x, p.y]),
         size: window.inner_size().ok().map(|s| [s.width, s.height]),
         scale: window.scale_factor().ok(),
+        maximized: window.is_maximized().ok(),
+        fullscreen: window.is_fullscreen().ok(),
         displays,
         webview2_version: (cfg!(windows) && inventory)
             .then(tauri::webview_version)
@@ -141,6 +145,23 @@ pub(crate) fn performance_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn performance_window_serializes_known_and_unavailable_states() {
+        let environment = Environment {
+            current_monitor: None,
+            position: None,
+            size: None,
+            scale: None,
+            maximized: Some(false),
+            fullscreen: None,
+            displays: None,
+            webview2_version: None,
+        };
+        let wire = serde_json::to_value(environment).unwrap();
+        assert_eq!(wire["maximized"], false);
+        assert_eq!(wire.get("fullscreen"), Some(&serde_json::Value::Null));
+    }
+
     #[test]
     fn performance_display_serializes_negative_origin_and_unknown_hdr() {
         let display = Display {
