@@ -3404,8 +3404,10 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   const receiverChanged = epochTransition === "restart"
     || (volumeControl?.receiverConnection(previousSnapshot?.media_output) ?? null) !== receiverConnection;
   const localSongChanged = songChanged && receiverConnection === null;
-  const cancelVolumeCommit = state.remoteVolumeCommitTimer && volumeControl?.networkVolumeUnavailable(snapshot.media_output);
-  if (localSongChanged || receiverChanged || cancelVolumeCommit) {
+  const volumeUnavailable = volumeControl?.networkVolumeUnavailable(snapshot.media_output);
+  const receiverSuspended = receiverConnection !== null && volumeUnavailable
+    && !volumeControl.networkVolumeUnavailable(previousSnapshot?.media_output);
+  if (localSongChanged || receiverChanged || receiverSuspended || (state.remoteVolumeCommitTimer && volumeUnavailable)) {
     clearRemoteVolumeCommitTimer();
     state.remoteVolumeSaveSeq += 1;
     state.remoteSettingsEchoSuppressUntil = 0;
@@ -7225,8 +7227,10 @@ function serverRemoteVolumePercent(playerSettings = state.data?.player_settings)
 function currentRemoteVolumePercent(playerSettings = state.data?.player_settings) {
   const output = state.data?.media_output;
   const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.remoteLocalVolumePercent ?? level?.percent ?? null;
+  if (level) return level.percent;
   if (control?.networkVolumeUnavailable(output)) return null;
-  if (control?.receiverMode(output)) return control.receiverLevel(output).percent;
   if (state.remoteLocalVolumePercent !== null && Date.now() < state.remoteSettingsEchoSuppressUntil) {
     return state.remoteLocalVolumePercent;
   }
@@ -7239,8 +7243,11 @@ function serverRemoteMuted(playerSettings = state.data?.player_settings) {
 }
 
 function currentRemoteMuted(playerSettings = state.data?.player_settings) {
-  const level = globalThis.BilikaraVolumeControl?.receiverLevel(state.data?.media_output);
-  if (level) return level.muted;
+  const output = state.data?.media_output;
+  const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.remoteLocalMuted ?? level?.muted ?? false;
+  if (control?.networkVolumeUnavailable(output)) return level?.muted ?? false;
   if (state.remoteLocalMuted !== null && Date.now() < state.remoteSettingsEchoSuppressUntil) {
     return state.remoteLocalMuted;
   }
@@ -7326,7 +7333,7 @@ function renderRemoteVolumeControls(playbackMode, playerSettings) {
   if (volumeControl?.renderAvailability(elements.remoteVolumeSlider, unavailable, output)) {
     setFormMessage(t("mediaOutput.volumeReceiverFailed"), true);
   }
-  volumeControl?.render(elements.remoteVolumeSlider, elements.remoteVolumeValue, volumePercent);
+  volumeControl?.render(elements.remoteVolumeSlider, elements.remoteVolumeValue, volumePercent, output, t);
   const muteLabel = isMuted ? t("player.unmute") : t("player.mute");
   setRemoteIconVisibility(
     elements.remoteVolumeMuteButton,
@@ -8028,7 +8035,14 @@ async function commitRemoteVolumeSettings(payload, requestSeq) {
     if (requestSeq !== state.remoteVolumeSaveSeq) {
       return;
     }
+    if (payload.expected_receiver_connection !== undefined) {
+      state.remoteLocalVolumePercent = null;
+      state.remoteLocalMuted = null;
+    }
     applyStateSnapshot(nextData);
+    if (payload.expected_receiver_connection !== undefined) {
+      renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
+    }
     return true;
   } catch (error) {
     if (requestSeq !== state.remoteVolumeSaveSeq) {
@@ -8064,8 +8078,13 @@ async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options 
     return;
   }
 
-  if (receiver) payload.expected_receiver_connection = volumeControl.receiverConnection(output);
-  const requestSeq = receiver ? ++state.remoteVolumeSaveSeq : markRemoteVolumeWrite(payload);
+  if (receiver) {
+    payload.expected_receiver_connection = volumeControl.receiverConnection(output);
+    if (state.remoteVolumeCommitTimer && payload.volume_percent === undefined && state.remoteLocalVolumePercent !== null) {
+      payload.volume_percent = state.remoteLocalVolumePercent;
+    }
+  }
+  const requestSeq = markRemoteVolumeWrite(payload);
   renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   if (options.debounce) {
     clearRemoteVolumeCommitTimer();

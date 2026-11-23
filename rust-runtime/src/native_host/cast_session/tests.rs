@@ -841,7 +841,11 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
             write(135);
             await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 1).await;
             for level in 36..=48 {
-                write(level);
+                let next = write(level);
+                assert_eq!(
+                    next["media_output"]["receiver_volume"]["requested_level"]["percent"],
+                    level
+                );
             }
             await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 2).await;
             {
@@ -1012,30 +1016,43 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
                 Ok(())
             })
             .unwrap();
-            await_cast_volume(|| {
-                host.snapshot()["media_output"]["volume_error"] == "cast_receiver_volume_failed"
-            })
-            .await;
-            assert!(host.snapshot()["media_output"]["receiver_volume"]["level"].is_null());
+            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
+                .await;
+            let output = host.snapshot()["media_output"].clone();
+            assert!(output["volume_error"].is_null());
+            assert!(output["receiver_volume"]["level"].is_null());
+            assert!(output["receiver_volume"]["requested_level"].is_null());
+            assert_eq!(output["receiver_volume"]["unconfirmed"], true);
             assert_eq!(
-                host.snapshot()["media_output"]["volume_control"],
-                "unavailable"
-            );
-            assert_eq!(
-                host.post("/api/player/volume", json!({"volume_percent":90}))
+                host.post("/api/player/volume", json!({"is_muted":true}))
                     .unwrap_err()
                     .code,
                 "cast_volume_unavailable"
             );
+            assert_eq!(receiver.state.lock().unwrap().volume, 75);
+            let next = write(53);
+            assert_eq!(
+                next["media_output"]["receiver_volume"]["requested_level"]["percent"],
+                53
+            );
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 53).await;
+            let write_only = &host.snapshot()["media_output"]["receiver_volume"];
+            assert!(write_only["level"].is_null());
+            assert_eq!(write_only["requested_level"]["percent"], 53);
+            assert_eq!(write_only["unconfirmed"], true);
 
             receiver.state.lock().unwrap().unsupported = false;
             with_app(|app| {
-                app.native().cast.receiver_volume.recovered();
+                let volume = &mut app.native().cast.receiver_volume;
+                volume.reset_connection(false);
+                volume.connect(renderer_key(&renderer), true);
                 Ok(())
             })
             .unwrap();
-            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
-                .await;
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"] == 53
+            })
+            .await;
             host.post("/api/player/volume", json!({"is_muted":true}))
                 .unwrap();
             await_cast_volume(|| {
@@ -1044,7 +1061,7 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
             .await;
             cancel.cancel();
             task.await.unwrap();
-            assert_eq!(receiver.state.lock().unwrap().volume, 75);
+            assert_eq!(receiver.state.lock().unwrap().volume, 53);
         });
 }
 
@@ -1470,21 +1487,33 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let receiver = Receiver::new();
+    receiver.state.lock().unwrap().volume_service = true;
     let host = Host::new();
     host.use_long_media();
     host.connect(receiver.renderer());
+    host.wait(|s| s["media_output"]["receiver_volume"]["level"]["percent"] == 41);
     receiver.state.lock().unwrap().position = 25;
     host.wait(|s| s["cast"]["position"] == 25.0);
     host.command("pause");
     host.wait(|s| s["cast"]["is_paused"] == true);
     receiver.state.lock().unwrap().offline = true;
-    host.wait(|s| s["cast"]["phase"] == "recovering");
+    host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == true);
+    for percent in [27, 63] {
+        host.post("/api/player/volume", json!({"volume_percent":percent}))
+            .unwrap();
+    }
     let snap = host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
     assert_eq!(snap["cast"]["resume"]["position"], 25.0);
     assert_eq!(snap["cast"]["resume"]["is_paused"], true);
     assert_eq!(snap["cast"]["error_code"], "cast_receiver_unreachable");
+    let volume = &snap["media_output"]["receiver_volume"];
+    assert_eq!(snap["media_output"]["target"], "local");
+    assert_eq!(volume["reconnecting"], true);
+    assert_eq!(volume["level"]["percent"], 41);
+    assert_eq!(volume["requested_level"]["percent"], 63);
     {
         let mut s = receiver.state.lock().unwrap();
+        assert!(s.volume_writes.is_empty());
         s.offline = false;
         s.unsupported = true;
     }
@@ -1506,6 +1535,14 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
             .is_some_and(|p| (p - 25.0).abs() < 1.1)
     });
     assert_eq!(resumed["playback_generation"], snap["playback_generation"]);
+    let restored = host.wait(|s| s["media_output"]["receiver_volume"]["level"]["percent"] == 63);
+    assert_eq!(
+        restored["media_output"]["receiver_volume"]["reconnecting"],
+        false
+    );
+    let state = receiver.state.lock().unwrap();
+    assert_eq!(state.volume, 63);
+    assert_eq!(state.volume_writes.len(), 1);
 }
 
 #[test]

@@ -11,6 +11,7 @@ pub(crate) mod overlay;
 pub(super) mod pipeline;
 mod projection;
 mod receiver_volume;
+pub(crate) use receiver_volume::Level as ReceiverLevel;
 pub(super) mod self_test;
 mod show;
 mod splice;
@@ -267,7 +268,7 @@ impl State {
         self.owns_playback.then(|| {
             if self.volume_host_gain {
                 "host_gain"
-            } else if self.output_enabled && self.receiver_volume.level().is_some() {
+            } else if self.output_enabled && self.receiver_volume.can_write() {
                 "receiver"
             } else {
                 "unavailable"

@@ -501,7 +501,9 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
             state.owns_playback = false;
             state.l1 = false;
             state.volume_host_gain = false;
-            state.receiver_volume.reset_connection(failure.is_some());
+            state
+                .receiver_volume
+                .reset_connection(state.reconnect.is_some());
             state.platform_output_id = None;
             state.connected = false;
             state.connection_id = None;

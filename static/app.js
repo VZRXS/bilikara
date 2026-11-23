@@ -175,6 +175,7 @@ const state = {
   cachePolicyControlRenderSignature: "",
   playerFullscreenButtonRenderSignature: "",
   volumeControlsRenderSignature: "",
+  receiverVolumeDraft: null,
   queueCurrentRenderSignature: "",
   audioVariantBarRenderSignature: "",
   hostPlaybackSession: null,
@@ -12399,6 +12400,11 @@ function acceptHostStateSnapshot(snapshot) {
   });
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
   state.data = snapshot;
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  if (!volumeControl?.receiverMode(snapshot.media_output) ||
+      volumeControl.receiverConnection(snapshot.media_output) !== state.receiverVolumeDraft?.connection) {
+    state.receiverVolumeDraft = null;
+  }
   state.performanceRecording?.controlsChanged();
   if (snapshot.startup_warning && state.startupWarningSeen !== snapshot.startup_warning) {
     state.startupWarningSeen = snapshot.startup_warning;
@@ -15783,12 +15789,20 @@ function applyStoredVolumeToMountedPlayer() {
 function currentHostVolumePercent() {
   const output = state.data?.media_output;
   const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.receiverVolumeDraft?.percent ?? level?.percent ?? null;
+  if (level) return level.percent;
   if (control?.networkVolumeUnavailable(output)) return null;
-  return control?.receiverLevel(output)?.percent ?? Math.round(state.localPlayerVolume * 100);
+  return Math.round(state.localPlayerVolume * 100);
 }
 
 function currentHostMuted() {
-  return globalThis.BilikaraVolumeControl?.receiverLevel(state.data?.media_output)?.muted ?? state.localPlayerMuted;
+  const output = state.data?.media_output;
+  const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.receiverVolumeDraft?.muted ?? level?.muted ?? false;
+  if (control?.networkVolumeUnavailable(output)) return level?.muted ?? false;
+  return state.localPlayerMuted;
 }
 
 function setRangeFillPercent(input, percent) {
@@ -15819,6 +15833,8 @@ function renderVolumeControls(playbackMode) {
     isLocalMode,
     unavailable,
     receiver: volumeControl?.receiverMode(output),
+    reconnecting: volumeControl?.receiverReconnecting(output),
+    unconfirmed: output?.receiver_volume?.unconfirmed,
     volumeError: output?.volume_error,
     volumePercent,
     muteLabel,
@@ -15834,7 +15850,7 @@ function renderVolumeControls(playbackMode) {
   if (volumeControl?.renderAvailability(elements.volumeSlider, unavailable, output)) {
     setAppMessage(t("mediaOutput.volumeReceiverFailed"), true);
   }
-  volumeControl?.render(elements.volumeSlider, elements.volumeValue, volumePercent);
+  volumeControl?.render(elements.volumeSlider, elements.volumeValue, volumePercent, output, t);
   elements.volumeMuteButton.querySelectorAll("[data-volume-icon]").forEach((icon) => {
     icon.classList.toggle("hidden", icon.dataset.volumeIcon !== (muted ? "muted" : "unmuted"));
   });
@@ -16214,16 +16230,26 @@ async function setLocalPlayerVolumeAndMuted(
   const output = state.data?.media_output;
   if (control?.networkVolumeUnavailable(output)) return false;
   if (control?.receiverMode(output)) {
+    const percent = volumeIntent ? Math.max(0, Math.min(100, Math.round(nextVolume * 100))) : currentHostVolumePercent();
+    if (percent === null) return false;
+    const draft = {percent, muted: Boolean(nextMuted), connection: control.receiverConnection(output)};
+    state.receiverVolumeDraft = draft;
+    const renderVolume = () => renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
+    renderVolume();
     try {
       const next = await queueLocalPlayerSettingsWrite("/api/player/volume", {
-        ...(volumeIntent ? {volume_percent: Math.max(0, Math.min(100, Math.round(nextVolume * 100)))} : {}),
-        is_muted: Boolean(nextMuted),
+        ...(volumeIntent ? {volume_percent: percent} : {}),
+        is_muted: draft.muted,
       });
+      if (state.receiverVolumeDraft === draft) state.receiverVolumeDraft = null;
       if (next && acceptHostStateSnapshot(next)) render();
       return Boolean(next);
     } catch (error) {
       if (reportError) setAppMessage(error.message, true);
       throw error;
+    } finally {
+      if (state.receiverVolumeDraft === draft) state.receiverVolumeDraft = null;
+      renderVolume();
     }
   }
   const normalizedVolume = Math.max(0, Math.min(5, Number(nextVolume || 0)));

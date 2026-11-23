@@ -26,34 +26,40 @@ pub(in crate::native_host) struct ReceiverVolume {
     declared: bool,
     pub(super) failed: bool,
     confirmed: Option<Level>,
+    unconfirmed: Option<Level>,
+    read_unavailable: bool,
+    reconnecting: bool,
     pending: Option<Level>,
     in_flight: Option<Level>,
     output_cancel: CancellationToken,
 }
 
 impl ReceiverVolume {
-    pub(super) fn reset_connection(&mut self, retain_confirmed: bool) {
+    pub(super) fn reset_connection(&mut self, reconnect: bool) {
         self.output_cancel.cancel();
-        let confirmed = self
-            .confirmed
-            .filter(|_| retain_confirmed && self.in_flight.is_none());
-        let renderer = self.renderer.take().filter(|_| confirmed.is_some());
-        *self = Self {
-            renderer,
-            confirmed,
-            ..Self::default()
-        };
+        if !reconnect || (!self.declared && !self.reconnecting) {
+            *self = Self::default();
+            return;
+        }
+        // An interrupted write may have reached the receiver. Replay a newer
+        // queued request, or read back before using an older value again.
+        if !self.reconnecting && !self.failed && self.pending.is_none() && self.in_flight.is_none()
+        {
+            self.pending = self.unconfirmed.or(self.confirmed);
+        }
+        self.in_flight = None;
+        self.reconnecting = true;
+        self.declared = false;
+        self.failed = false;
+        self.output_cancel = CancellationToken::new();
     }
 
     pub(super) fn connect(&mut self, renderer: String, declared: bool) {
         if self.renderer.as_ref() != Some(&renderer) || !declared {
-            *self = Self::default();
+            self.reset_connection(false);
         }
         self.renderer = Some(renderer);
         self.declared = declared;
-        // Only automatic reconnection carries a confirmed level through reset.
-        // GetVolume is still required on a fresh, manual connection.
-        self.pending = self.confirmed.take();
     }
 
     pub(super) fn suspend_output(&mut self) {
@@ -62,13 +68,22 @@ impl ReceiverVolume {
         self.pending = None;
         self.in_flight = None;
         self.confirmed = None;
+        self.unconfirmed = None;
+        self.read_unavailable = false;
+        self.reconnecting = false;
         self.failed = false;
     }
 
     pub(super) fn recovered(&mut self) {
-        self.failed = false;
-        if self.pending.is_none() && self.in_flight.is_none() {
-            self.pending = self.confirmed;
+        if std::mem::take(&mut self.failed) && self.pending.is_none() {
+            self.confirmed = None;
+            self.unconfirmed = None;
+        }
+        if !self.reconnecting && self.pending.is_none() && self.in_flight.is_none() {
+            self.pending = self.unconfirmed.or(self.confirmed);
+            if self.pending.is_none() {
+                self.read_unavailable = false;
+            }
         }
     }
 
@@ -77,11 +92,33 @@ impl ReceiverVolume {
     }
 
     pub(super) fn level(&self) -> Option<Level> {
-        self.confirmed.filter(|_| self.declared && !self.failed)
+        self.confirmed
+            .filter(|_| (self.declared || self.reconnecting) && !self.failed)
+    }
+
+    pub(super) fn can_write(&self) -> bool {
+        self.declared
+            && !self.failed
+            && !self.reconnecting
+            && (self.confirmed.is_some() || self.read_unavailable)
+    }
+
+    pub(super) fn reconnecting(&self) -> bool {
+        self.reconnecting
+    }
+
+    pub(super) fn unconfirmed(&self) -> bool {
+        self.read_unavailable
     }
 
     pub(super) fn requested_level(&self) -> Option<Level> {
-        self.pending.or(self.in_flight).or(self.level())
+        if self.failed {
+            return None;
+        }
+        self.pending
+            .or(self.in_flight)
+            .or(self.unconfirmed)
+            .or(self.level())
     }
 
     pub(super) fn enqueue(&mut self, level: Level) -> bool {
@@ -100,19 +137,32 @@ impl ReceiverVolume {
             self.in_flight = Some(level);
             return Some(Command::Write(level));
         }
-        (self.confirmed.is_none() && self.pending.is_none()).then_some(Command::Read)
+        (self.pending.is_none()
+            && (self.reconnecting || (self.confirmed.is_none() && !self.read_unavailable)))
+            .then_some(Command::Read)
     }
 
-    fn complete(&mut self, result: Result<Level, ()>) {
+    fn complete(&mut self, command: Command, result: Result<Level, ()>) {
         self.in_flight = None;
-        match result {
-            Ok(level) => {
-                self.confirmed = Some(level);
+        self.reconnecting = false;
+        match (command, result) {
+            (Command::Write(_), Ok(level)) if self.read_unavailable => {
+                self.unconfirmed = Some(level);
             }
-            Err(()) => {
-                self.failed = true;
-                self.pending = None;
+            (_, Ok(level)) => {
+                self.confirmed = Some(level);
+                self.unconfirmed = None;
+                self.read_unavailable = false;
+            }
+            (Command::Read, Err(())) => {
                 self.confirmed = None;
+                self.unconfirmed = None;
+                self.read_unavailable = true;
+            }
+            (Command::Write(_), Err(())) => {
+                // Stop writing on this transport, but keep newer unsent intent
+                // in case the transport itself is about to reconnect.
+                self.failed = true;
             }
         }
     }
@@ -224,7 +274,7 @@ pub(super) async fn run(operation: u64, client: Arc<ControlClient>, cancel: Canc
                     && !output_cancel.is_cancelled()
                 {
                     let result = result.ok().and_then(Result::ok).ok_or(());
-                    cast.receiver_volume.complete(result);
+                    cast.receiver_volume.complete(command, result);
                     app.native().revision += 1;
                 }
                 Ok(())
@@ -252,7 +302,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cast_volume_reconnect_replays_only_the_same_receivers_confirmed_level() {
+    fn cast_volume_reconnect_keeps_pending_intent_and_last_confirmation() {
         let mut volume = ReceiverVolume::default();
         let initial = Level {
             percent: 41,
@@ -260,23 +310,37 @@ mod tests {
         };
         volume.connect("first".into(), true);
         assert!(matches!(volume.next(true), Some(Command::Read)));
-        volume.complete(Ok(initial));
-        assert!(volume.enqueue(Level {
+        volume.complete(Command::Read, Ok(initial));
+        let requested = Level {
             percent: 90,
-            muted: false
-        }));
+            muted: false,
+        };
+        assert!(volume.enqueue(requested));
+        assert_eq!(volume.level(), Some(initial));
+        assert_eq!(volume.requested_level(), Some(requested));
+
+        volume.reset_connection(true);
+        assert!(volume.reconnecting());
+        assert!(!volume.can_write());
+        assert_eq!(volume.level(), Some(initial));
+        assert_eq!(volume.requested_level(), Some(requested));
+        volume.reset_connection(true); // A failed automatic connection attempt.
+        volume.connect("first".into(), true);
+        assert!(matches!(volume.next(true), Some(Command::Write(level)) if level == requested));
+        volume.complete(Command::Write(requested), Ok(requested));
+        assert_eq!(volume.level(), Some(requested));
+        assert!(!volume.reconnecting());
+        assert!(volume.next(true).is_none());
 
         volume.reset_connection(true);
         volume.connect("first".into(), true);
-        assert!(matches!(volume.next(true), Some(Command::Write(level)) if level == initial));
-        volume.complete(Ok(initial));
-        assert!(volume.next(true).is_none());
+        assert!(matches!(volume.next(true), Some(Command::Write(level)) if level == requested));
 
         // A manual Connect reads the device, even when the same renderer is selected.
         volume.reset_connection(false);
         volume.connect("first".into(), true);
         assert!(matches!(volume.next(true), Some(Command::Read)));
-        volume.complete(Ok(initial));
+        volume.complete(Command::Read, Ok(initial));
 
         assert!(volume.enqueue(Level {
             percent: 72,
@@ -289,7 +353,7 @@ mod tests {
 
         // A cancelled request may have changed the physical volume before its
         // SOAP reply; automatic reconnect must read it instead of replaying 41.
-        volume.complete(Ok(initial));
+        volume.complete(Command::Read, Ok(initial));
         assert!(volume.enqueue(Level {
             percent: 75,
             muted: false
@@ -297,6 +361,37 @@ mod tests {
         assert!(matches!(volume.next(true), Some(Command::Write(_))));
         volume.reset_connection(true);
         volume.connect("replacement".into(), true);
+        assert!(volume.reconnecting());
+        assert_eq!(volume.level(), Some(initial));
         assert!(matches!(volume.next(true), Some(Command::Read)));
+    }
+
+    #[test]
+    fn cast_volume_write_failure_keeps_newer_unsent_intent_for_reconnect() {
+        let mut volume = ReceiverVolume::default();
+        let confirmed = Level {
+            percent: 41,
+            muted: false,
+        };
+        let sending = Level {
+            percent: 25,
+            muted: false,
+        };
+        let pending = Level {
+            percent: 15,
+            muted: false,
+        };
+        volume.connect("receiver".into(), true);
+        volume.complete(Command::Read, Ok(confirmed));
+        volume.enqueue(sending);
+        assert!(matches!(volume.next(true), Some(Command::Write(level)) if level == sending));
+        volume.enqueue(pending);
+        volume.complete(Command::Write(sending), Err(()));
+        assert!(!volume.can_write());
+        assert!(volume.next(true).is_none());
+        volume.reset_connection(true);
+        assert_eq!(volume.level(), Some(confirmed));
+        volume.connect("receiver".into(), true);
+        assert!(matches!(volume.next(true), Some(Command::Write(level)) if level == pending));
     }
 }

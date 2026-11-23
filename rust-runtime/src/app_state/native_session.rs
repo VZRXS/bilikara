@@ -1280,13 +1280,18 @@ impl AppState {
         let Some(data) = self.data.as_ref() else {
             return uninitialized_response();
         };
-        let Some(mut level) = self.native_session.cast.requested_receiver_volume() else {
-            return execute_error_response(rejected(
+        let unavailable = || {
+            execute_error_response(rejected(
                 "cast_volume_unavailable",
                 "Receiver volume control is unavailable",
-            ));
+            ))
         };
-        let value = match request {
+        let cast = &mut self.native_session.cast;
+        if cast.volume_control() != Some("receiver") {
+            return unavailable();
+        }
+        let previous = cast.requested_receiver_volume();
+        let (level, value) = match request {
             AppStateRequest::SetVolume {
                 volume_percent,
                 expected_item_incarnation_id,
@@ -1297,16 +1302,23 @@ impl AppState {
                 {
                     return execute_error_response(error);
                 }
-                level.percent = volume_percent.clamp(0, 100) as u8;
-                json!(level.percent)
+                let percent = volume_percent.clamp(0, 100) as u8;
+                let level = crate::native_host::cast_session::ReceiverLevel {
+                    percent,
+                    muted: previous.is_some_and(|level| level.muted),
+                };
+                (level, json!(percent))
             }
             AppStateRequest::SetMuted { is_muted, .. } => {
+                let Some(mut level) = previous else {
+                    return unavailable();
+                };
                 level.muted = is_muted;
-                json!(level.muted)
+                (level, json!(is_muted))
             }
             _ => unreachable!("only volume and mute commands are routed here"),
         };
-        if self.native_session.cast.enqueue_receiver_volume(level) {
+        if cast.enqueue_receiver_volume(level) {
             self.native_session.revision += 1;
         }
         let mut response = self.execute_inner(AppStateRequest::Snapshot { schema_version: 1 });

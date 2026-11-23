@@ -60,6 +60,19 @@ for (const [client, file, renderName, nextName] of [
       assert.deepEqual(availability, [false, true, false, false, true, false],
         'The Host updates its cached controls when the capability changes');
     }
+    const level = {percent: 35, muted: false};
+    const requested_level = {percent: 15, muted: false};
+    for (const [target, volume_control, receiver_volume, percent, unavailable] of [
+      ['purek', 'receiver', {level, requested_level}, 15, false],
+      ['local', null, {level, requested_level, reconnecting: true}, 35, true],
+      ['purek', 'receiver', {level: null, requested_level: null, unconfirmed: true}, null, false],
+      ['purek', 'receiver', {level: null, requested_level, unconfirmed: true}, 15, false],
+    ]) {
+      expectedPercent = percent;
+      state.data = {media_output: {target, volume_control, receiver_volume}, player_settings: {volume_percent: 60}};
+      renderClient('local');
+      assert.equal(availability.at(-1), unavailable);
+    }
   });
 }
 
@@ -73,7 +86,8 @@ test('Internet Remote preserves the public cast volume capability', () => {
   });
   for (const volume_control of ['host_gain', 'receiver', 'unavailable']) {
     const media_output = {target: 'purek', pipeline_level: 'L1', volume_control,
-      receiver_volume: {connection: 4, level: volume_control === 'receiver' ? {percent: 35, muted: false} : null}};
+      receiver_volume: {connection: 4, level: volume_control === 'receiver' ? {percent: 35, muted: false} : null,
+        requested_level: {percent: 25, muted: false}, reconnecting: false, unconfirmed: false}};
     assert.deepEqual(map({media_output}).media_output, media_output);
   }
 });
