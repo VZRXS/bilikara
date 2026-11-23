@@ -36,12 +36,17 @@ pub(crate) struct Assisted {
     pub generation: u64,
 }
 
+pub(crate) enum PairingRoom {
+    Raw(String),
+    Prepared(crate::dlna::purek::Room),
+}
+
 pub(crate) enum Request {
     Discover(Option<String>),
     Connect {
         output: crate::cast_platform::OutputLease,
         renderer: Option<Box<Renderer>>,
-        qr: Option<String>,
+        qr: Option<PairingRoom>,
         confirmed: bool,
         location: Option<String>,
         assisted: Option<Assisted>,
@@ -151,6 +156,19 @@ pub(crate) struct State {
     pub worker_mutation: bool,
 }
 impl State {
+    pub(super) fn discovered_pairing_location(&self, key: Option<&str>) -> Option<&str> {
+        let key = key.or(self.selected.as_deref());
+        let mut matches = self.renderers.iter().filter(|renderer| {
+            renderer.description.vendor_class == crate::dlna::dlna_policy::VendorClass::Dolphinstar
+                && key.is_none_or(|key| renderer_key(renderer) == key)
+        });
+        let receiver = matches.next()?;
+        matches
+            .next()
+            .is_none()
+            .then_some(receiver.description.location.as_str())
+    }
+
     pub fn visible(&self) -> bool {
         // The R1 link check also runs from next's pipeline test on a Host that
         // has never cast; its progress/result must still reach the Host UI.
@@ -571,7 +589,12 @@ pub(super) fn route(
                 app.native().cast.network_facts = crate::cast_platform::network_facts();
             }
             "/api/cast/connect" => {
-                if app.native().local_output.controller.owns_playback || app.native().cast.room_busy
+                let session = app.native();
+                if session.local_output.controller.owns_playback
+                    || session.cast.room_busy
+                    || (session.cast.connected
+                        && session.cast.room.as_ref().and_then(|room| room.room_kind())
+                            == Some("home"))
                 {
                     return Err(ApiError::new(
                         409,
@@ -583,7 +606,10 @@ pub(super) fn route(
                     let room = if let Some(url) =
                         body["url"].as_str().or(body["description_url"].as_str())
                     {
-                        super::purek::Room::from_input(url)?
+                        super::purek::Room::from_input_at(
+                            url,
+                            app.native().cast.discovered_pairing_location(None),
+                        )?
                     } else {
                         app.native().cast.room.clone().ok_or_else(|| {
                             ApiError::invalid("Prepare or discover a receiver first")
@@ -606,6 +632,18 @@ pub(super) fn route(
                     .get("purek_qr")
                     .map(|_| text(body, "purek_qr"))
                     .transpose()?;
+                let discovered = app
+                    .native()
+                    .cast
+                    .discovered_pairing_location(body["device_key"].as_str());
+                let qr = match (qr, discovered) {
+                    (Some(raw), Some(location)) => {
+                        super::purek::Room::parse_at(&raw, Some(location))?
+                            .authorization
+                            .map(PairingRoom::Prepared)
+                    }
+                    (raw, _) => raw.map(PairingRoom::Raw),
+                };
                 let renderer = if qr.is_some() {
                     None
                 } else {
@@ -851,7 +889,7 @@ pub(crate) fn admit_prepared(
         .unwrap_or(0.0);
     state.paused = local_paused(state, &snapshot);
     state.playback_generation = snapshot["playback_generation"].as_u64().unwrap_or(0);
-    let qr = room.authorization_url().map(str::to_owned);
+    let qr = room.authorization.clone().map(PairingRoom::Prepared);
     let location = qr.is_none().then(|| room.description.to_string());
     state.platform_stop_error = None;
     state.room = Some(room);

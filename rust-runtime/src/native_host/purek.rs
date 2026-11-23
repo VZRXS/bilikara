@@ -63,7 +63,7 @@ pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
     .with_diagnostic(facts)
 }
 
-fn decode(body: &Value) -> Result<String, ApiError> {
+fn decode(discovered_location: Option<&str>, body: &Value) -> Result<String, ApiError> {
     let width = body["width"]
         .as_u64()
         .filter(|v| (32..=576).contains(v))
@@ -99,7 +99,9 @@ fn decode(body: &Value) -> Result<String, ApiError> {
     .unwrap_or_default()
     .into_iter()
     .map(|result| result.getText().to_owned())
-    .filter(|s| Room::parse(s).is_ok() || t9::qr::cast_qr_vendor(s).is_some())
+    .filter(|s| {
+        Room::parse_at(s, discovered_location).is_ok() || t9::qr::cast_qr_vendor(s).is_some()
+    })
     .collect();
     if values.len() != 1 {
         return Err(failure(
@@ -129,21 +131,31 @@ pub(super) fn route(
     if method != Method::POST || !body.is_object() {
         return Err(ApiError::invalid("此接口需要 JSON POST"));
     }
+    let location = with_app(|app| {
+        Ok(app
+            .native()
+            .cast
+            .discovered_pairing_location(None)
+            .map(str::to_owned))
+    })?;
+    let location = location.as_deref();
     let room = if path.ends_with("/decode") {
-        Room::parse(&decode(body)?)?
+        Room::parse_at(&decode(location, body)?, location)?
     } else if let Some(raw) = body.get("url") {
         if body.as_object().is_none_or(|v| v.len() != 1) {
             return Err(ApiError::invalid("url must be the only field"));
         }
-        Room::from_input(
+        Room::from_input_at(
             raw.as_str()
                 .ok_or_else(|| ApiError::invalid("url required"))?,
+            location,
         )?
     } else {
-        Room::parse(
+        Room::parse_at(
             body["qr_url"]
                 .as_str()
                 .ok_or_else(|| ApiError::invalid("qr_url required"))?,
+            location,
         )?
     };
     with_app(|app| {

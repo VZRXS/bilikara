@@ -251,6 +251,16 @@ impl PureKClient {
     ) -> PureKOperation<Session> {
         let since = Instant::now();
         let parsed = Room::parse_on(raw, self.policy);
+        self.connect_parsed(parsed, approval, cancel, since).await
+    }
+
+    pub(crate) async fn connect_parsed(
+        &self,
+        parsed: Result<Room, PureKError>,
+        approval: AddressApproval,
+        cancel: &CancellationToken,
+        since: Instant,
+    ) -> PureKOperation<Session> {
         let mut parse = PhaseResult::new(Phase::Parse, since, &parsed, None);
         parse.facts.qr = parsed.as_ref().ok().map(|room| room.facts.clone());
         let room = match parsed {

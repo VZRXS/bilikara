@@ -140,12 +140,17 @@ fn qr_image_decode_works_without_browser_barcode_detector() {
         }
     }
     assert_eq!(
-        decode(&json!({"width":width,"height":width,"pixels":STANDARD.encode(&pixels)})).unwrap(),
+        decode(
+            None,
+            &json!({"width":width,"height":width,"pixels":STANDARD.encode(&pixels)})
+        )
+        .unwrap(),
         raw
     );
-    assert!(decode(&json!({"width":577,"height":576,"pixels":""})).is_err());
+    assert!(decode(None, &json!({"width":577,"height":576,"pixels":""})).is_err());
     assert!(
         decode(
+            None,
             &json!({"width":width,"height":width,"pixels":STANDARD.encode(vec![255;width*width])})
         )
         .is_err()
@@ -198,7 +203,11 @@ fn dense_room_qr_survives_a_photographed_screen() {
         }
     }
     assert_eq!(
-        decode(&json!({"width":width,"height":height,"pixels":STANDARD.encode(pixels)})).unwrap(),
+        decode(
+            None,
+            &json!({"width":width,"height":height,"pixels":STANDARD.encode(pixels)})
+        )
+        .unwrap(),
         raw
     );
 }
@@ -227,9 +236,12 @@ fn photo_with_multiple_valid_rooms_is_ambiguous() {
         }
     }
     assert_eq!(
-        decode(&json!({"width":width,"height":height,"pixels":STANDARD.encode(pixels)}))
-            .unwrap_err()
-            .code,
+        decode(
+            None,
+            &json!({"width":width,"height":height,"pixels":STANDARD.encode(pixels)})
+        )
+        .unwrap_err()
+        .code,
         "purek_qr_image"
     );
 }

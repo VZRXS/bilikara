@@ -60,7 +60,7 @@ fn home_qr_decodes_synthetic_gbk_and_utf8_names_without_a_venue_wrapper() {
         );
         assert!(!format!("{room:?}").contains("1234abcd"));
     }
-    for token in ["1234abcd-5678", "1234567890123"] {
+    for token in ["1234abcd-5678", "ab09fe01-cdef"] {
         assert!(Room::parse(&home_qr("http://10.1.2.3:80", token)).is_ok());
     }
     assert_eq!(
@@ -68,6 +68,41 @@ fn home_qr_decodes_synthetic_gbk_and_utf8_names_without_a_venue_wrapper() {
             .unwrap()
             .kind(),
         RoomKind::Ktv
+    );
+}
+
+#[test]
+fn standard_qr_prefers_its_address_and_only_fills_a_missing_address_from_discovery() {
+    let discovered = "http://10.2.3.4:50123/upnp/renderer.xml?instance=1";
+    let parse = |raw: &str, location| Room::parse_with_discovery(raw, NetworkPolicy::Lan, location);
+    let omitted = "https://conn.dolphinstar.cn/Remote?token=a0b1c2a3-b4c5";
+    for raw in [omitted.to_owned(), format!("{omitted}&url=")] {
+        let room = parse(&raw, Some(discovered)).unwrap();
+        assert_eq!(room.description.as_str(), discovered);
+        assert_eq!(
+            Room::parse(room.authorization_url())
+                .unwrap()
+                .description
+                .origin(),
+            room.description.origin()
+        );
+        assert!(parse(&raw, None).is_err());
+        assert!(parse(&raw, Some("http://8.8.8.8:49152/description.xml")).is_err());
+    }
+    let supplied = format!("{omitted}&url=http://192.168.2.4:51001");
+    assert_eq!(
+        parse(&supplied, Some(discovered))
+            .unwrap()
+            .description
+            .as_str(),
+        "http://192.168.2.4:51001/description.xml"
+    );
+    assert!(
+        parse(
+            &format!("{omitted}&url=http://8.8.8.8:51001"),
+            Some(discovered)
+        )
+        .is_err()
     );
 }
 
@@ -100,6 +135,12 @@ fn home_qr_rejects_non_private_or_ambiguous_receiver_and_credential_combinations
         "",
         "short",
         "123456789012",
+        "1234567890123",
+        "1234Abcd-5678",
+        "1234abcd-5G78",
+        "12g9abc0-ef91",
+        "1234abcd-5g78",
+        "1234abcd-5_78",
         "12345678901234",
         "1234abc-d5678",
         "1234abcd-5678-1234-9876-0123456789ab",

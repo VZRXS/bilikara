@@ -212,15 +212,13 @@ pub(super) async fn run(
     } else {
         purek::AddressApproval::LanLiteralOnly
     };
-    let purek_client = purek_client(target.as_ref(), request.qr.as_deref());
-    let parsed = request
-        .qr
-        .as_ref()
-        .map(|qr| parse_room(qr, target.as_ref()));
-    if parsed.as_ref().is_some_and(Result::is_err) {
+    let parsed = request.qr;
+    let purek_client =
+        worker::pairing_client(parsed.as_ref().and_then(|result| result.as_ref().ok()));
+    if let Some(Err(error)) = &parsed {
         // T9 supplies only presence/category facts, even for rejected QR input.
         let operation = purek_client
-            .connect(request.qr.as_deref().unwrap(), approval, &cancel)
+            .connect_parsed(Err(error.clone()), approval, &cancel, since)
             .await;
         trace.record_purek_operation(connection, &operation);
     }
@@ -236,18 +234,24 @@ pub(super) async fn run(
         &cancel,
     );
     let since = begin(generation, Stage::S3);
-    if let Some(qr) = request
-        .qr
-        .filter(|_| parsed.as_ref().is_some_and(Result::is_ok))
-    {
-        // connect records parse failures too; all T9 work obeys the same token.
-        let operation = purek_client.connect(&qr, approval, &cancel).await;
+    if let Some(Ok(parsed)) = parsed {
+        let operation = purek_client
+            .connect_parsed(Ok(parsed.clone()), approval, &cancel, since)
+            .await;
         trace.record_purek_operation(connection, &operation);
         let registered = operation.result.is_ok();
+        update(generation, |s| {
+            s.registered = registered;
+            s.registration_attempted = true;
+        });
+        if !registered && parsed.kind() == purek::RoomKind::Home {
+            step(&trace, Stage::S3, since, Outcome::Failed, &cancel);
+            return None;
+        }
         if let Ok(session) = operation.result {
             target = session.renderer().ok().or(target);
             room = Some(session);
-        } else if let Some(Ok(parsed)) = parsed {
+        } else {
             let inspected = purek_client.inspect(parsed, approval, &cancel).await;
             trace.record_purek_operation(connection, &inspected);
             if let Ok(session) = inspected.result {
@@ -255,10 +259,6 @@ pub(super) async fn run(
                 room = Some(session);
             }
         }
-        update(generation, |s| {
-            s.registered = registered;
-            s.registration_attempted = true;
-        });
         after = scan(&trace, connection, timing.scan_after, &cancel).await;
         refresh_android_network(generation, &trace, &mut environment);
         step(
@@ -585,38 +585,6 @@ fn make_control(renderer: Renderer) -> Result<ControlClient, dlna::DlnaError> {
         return dlna::session_fixture::control(renderer);
     }
     ControlClient::new(renderer)
-}
-
-/// Test-only loopback selection. With a chosen device the device decides; with
-/// automatic discovery (P10 review R2) a loopback fixture room decides, so the
-/// "no device + Pure K room" path is reachable without relaxing production parsing.
-#[cfg(test)]
-fn loopback_fixture(target: Option<&Renderer>, qr: Option<&str>) -> bool {
-    match target {
-        Some(renderer) => renderer.local_address.is_loopback(),
-        None => qr
-            .and_then(|qr| purek::diagnostic_fixture::parse(qr).ok())
-            .is_some_and(|room| {
-                room.description_url()
-                    .host_str()
-                    .and_then(|host| host.parse::<std::net::Ipv4Addr>().ok())
-                    .is_some_and(|address| address.is_loopback())
-            }),
-    }
-}
-fn purek_client(_target: Option<&Renderer>, _qr: Option<&str>) -> purek::PureKClient {
-    #[cfg(test)]
-    if loopback_fixture(_target, _qr) {
-        return purek::diagnostic_fixture::client();
-    }
-    purek::PureKClient::new()
-}
-fn parse_room(qr: &str, _target: Option<&Renderer>) -> Result<purek::Room, purek::PureKError> {
-    #[cfg(test)]
-    if loopback_fixture(_target, Some(qr)) {
-        return purek::diagnostic_fixture::parse(qr);
-    }
-    purek::Room::parse(qr)
 }
 
 #[derive(Default)]

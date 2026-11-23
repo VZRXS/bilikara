@@ -48,7 +48,7 @@ pub(super) struct AnswerEnvelope {
 
 struct Request {
     renderer: Option<Renderer>,
-    qr: Option<String>,
+    qr: Option<Result<crate::dlna::purek::Room, crate::dlna::purek::PureKError>>,
     confirmed: bool,
     /// None: no prepared Pure K room; Some(true): prepared but not this device.
     purek_room_unmatched: Option<bool>,
@@ -206,8 +206,8 @@ pub(super) fn route(
                             == Some(&room.description)
                     })
                 })
-                .and_then(super::super::purek::Room::authorization_url)
-                .map(str::to_owned);
+                .and_then(|room| room.authorization.clone())
+                .map(Ok);
             // Never silently drop a prepared room: report it as unmatched.
             let purek_room_unmatched = cast
                 .room

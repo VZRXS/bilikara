@@ -9,6 +9,9 @@ use std::collections::HashMap;
 
 pub const MAX_QR_BYTES: usize = 32_768;
 pub const MAX_TOKEN_BYTES: usize = 4_096;
+static STANDARD_TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}$").expect("fixed standard QR token pattern")
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CastQrVendor {
@@ -148,12 +151,15 @@ impl Room {
         &self.description
     }
 
-    #[cfg(test)]
-    pub(crate) fn parse_fixture(raw: &str) -> Result<Self, PureKError> {
-        Self::parse_on(raw, NetworkPolicy::LoopbackFixture)
+    pub(super) fn parse_on(raw: &str, policy: NetworkPolicy) -> Result<Self, PureKError> {
+        Self::parse_with_discovery(raw, policy, None)
     }
 
-    pub(super) fn parse_on(raw: &str, policy: NetworkPolicy) -> Result<Self, PureKError> {
+    pub(crate) fn parse_with_discovery(
+        raw: &str,
+        policy: NetworkPolicy,
+        discovered_location: Option<&str>,
+    ) -> Result<Self, PureKError> {
         let raw = raw.trim();
         if raw.len() > MAX_QR_BYTES || raw.chars().any(char::is_control) {
             return Err(invalid());
@@ -165,10 +171,10 @@ impl Room {
             ));
         }
         if raw.starts_with("conn.dolphinstar.cn/Remote?") {
-            return Self::parse_home(&format!("https://{raw}"), policy);
+            return Self::parse_home(&format!("https://{raw}"), policy, discovered_location);
         }
         if Url::parse(raw).is_ok_and(|url| url.host_str() == Some("conn.dolphinstar.cn")) {
-            return Self::parse_home(raw, policy);
+            return Self::parse_home(raw, policy, discovered_location);
         }
         let outer = web(raw, "wx.chunk.cn", "/projection/login")?;
         let fields = query(&outer)?;
@@ -241,7 +247,11 @@ impl Room {
         })
     }
 
-    fn parse_home(raw: &str, policy: NetworkPolicy) -> Result<Self, PureKError> {
+    fn parse_home(
+        raw: &str,
+        policy: NetworkPolicy,
+        discovered_location: Option<&str>,
+    ) -> Result<Self, PureKError> {
         let inner = safe_web_on(raw, false)?;
         let (authority, path) = raw
             .split_once("://")
@@ -256,13 +266,26 @@ impl Room {
         {
             return Err(invalid());
         }
-        let fields = query_on(&inner, true)?;
+        let mut fields = query_on(&inner, true)?;
         if fields
             .keys()
             .any(|key| !["url", "token", "name", "appid"].contains(&key.as_str()))
         {
             return Err(invalid());
         }
+        let discovered = if fields.get("url").is_none_or(String::is_empty) {
+            let mut location = safe_web(discovered_location.ok_or_else(invalid)?)?;
+            if location.scheme() != "http" {
+                return Err(invalid());
+            }
+            let host = location.host_str().ok_or_else(invalid)?;
+            let port = location.port_or_known_default().ok_or_else(invalid)?;
+            fields.insert("url".into(), format!("http://{host}:{port}"));
+            location.set_fragment(None);
+            Some(location)
+        } else {
+            None
+        };
         let base = required(&fields, "url")?;
         let mut description = safe_web(base)?;
         let address = match description.host() {
@@ -289,11 +312,7 @@ impl Room {
             return Err(invalid());
         }
         let token = required(&fields, "token")?;
-        if token.len() != 13
-            || !token
-                .bytes()
-                .enumerate()
-                .all(|(i, b)| b.is_ascii_hexdigit() || i == 8 && b == b'-')
+        if !STANDARD_TOKEN.is_match(token)
             || fields
                 .get("appid")
                 .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -304,7 +323,11 @@ impl Room {
         if name.is_some_and(|name| name.chars().count() > 100) {
             return Err(invalid());
         }
-        description.set_path("/description.xml");
+        if let Some(location) = discovered {
+            description = location;
+        } else {
+            description.set_path("/description.xml");
+        }
         // Re-encode the decoded label as UTF-8. The private link can then round
         // trip through prepare/assistance and the registration parser unchanged.
         let mut authorization = inner;

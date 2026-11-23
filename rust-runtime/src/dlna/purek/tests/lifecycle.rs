@@ -3,10 +3,15 @@
 use super::*;
 
 #[test]
-fn home_code_registers_the_host_ip_confirms_identity_and_can_control_then_revoke() {
+fn home_code_pairs_the_routed_host_ip_before_description_then_can_control_and_revoke() {
+    let host = Ipv4Addr::new(127, 0, 0, 2);
+    let mut client = client();
+    if !crate::dlna::test_support::loopback_aliases("home pairing", &[host]) {
+        return;
+    }
+    client.route_lookup = |_| Ok(Ipv4Addr::new(127, 0, 0, 2));
     let fixture = Fixture::start(vec![
-        device("uuid:1234abcd-5678-synthetic", false),
-        authorized(),
+        pairing_reply("<Uuid>uuid:private-pairing-id</Uuid>"),
         device("uuid:1234abcd-5678-synthetic", true),
         Reply::ok(SoapAction::Play),
         authorized(),
@@ -15,17 +20,25 @@ fn home_code_registers_the_host_ip_confirms_identity_and_can_control_then_revoke
         "http://conn.dolphinstar.cn/Remote?url=http://{}&token=1234abcd-5678&name=%B2%E2%CA%D4",
         fixture.address
     );
-    let operation = run(client().connect(
+    let operation = run(client.connect(
         &raw,
         AddressApproval::LanLiteralOnly,
         &CancellationToken::new(),
     ));
-    assert!(
+    let trace = format!("{:?}", operation.stages);
+    assert_eq!(
         operation
             .stages
             .iter()
-            .any(|step| step.phase == Phase::Confirm && step.facts.udn_same == Some(true))
+            .find(|s| s.phase == Phase::Confirm)
+            .unwrap()
+            .facts
+            .udn_same,
+        Some(false)
     );
+    for secret in ["private-pairing-id", "1234abcd-5678", &raw] {
+        assert!(!trace.contains(secret));
+    }
     let mut session = operation.result.unwrap();
     assert!(session.is_registered());
     run(session
@@ -35,17 +48,30 @@ fn home_code_registers_the_host_ip_confirms_identity_and_can_control_then_revoke
     .result
     .unwrap();
     run(session.release()).result.unwrap();
+    assert_ne!(fixture.address.ip(), IpAddr::V4(host));
     let requests = fixture.join();
     assert!(
-        requests[0]
+        requests[1]
             .headers
             .starts_with("GET /description.xml HTTP/1.1\r\n")
     );
-    for (index, enabled) in [(1, "1"), (4, "0")] {
+    for (index, enabled) in [(0, "1"), (3, "0")] {
+        assert!(requests[index].headers.starts_with(
+            "POST /_urn:schemas-upnp-org:service:ConnectionManager_control HTTP/1.1\r\n"
+        ));
+        assert_eq!(
+            requests[index].header("content-type"),
+            Some("text/xml; charset=\"utf-8\"")
+        );
+        assert_eq!(
+            requests[index].header("SOAPAction"),
+            Some("\"urn:schemas-upnp-org:service:ConnectionManager:1#SetDeviceAuthorization\"")
+        );
+        assert_eq!(requests[index].peer.ip(), IpAddr::V4(host));
         assert!(
             requests[index]
                 .body
-                .contains("<DeviceIP>127.0.0.1</DeviceIP>")
+                .contains(&format!("<DeviceIP>{host}</DeviceIP>"))
         );
         assert!(
             requests[index]
@@ -60,11 +86,132 @@ fn home_code_registers_the_host_ip_confirms_identity_and_can_control_then_revoke
     }
 }
 
+fn pairing_reply(fields: &str) -> Reply {
+    let body = format!(
+        "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/'><s:Body><u:SetDeviceAuthorizationResponse xmlns:u='urn:schemas-upnp-org:service:ConnectionManager:1'>{fields}</u:SetDeviceAuthorizationResponse></s:Body></s:Envelope>"
+    );
+    authorization(200, &body)
+}
+
 #[test]
-fn stale_home_token_rejection_is_an_authorization_failure_and_attempts_revoke() {
+fn home_discovered_location_is_preserved_and_route_change_only_releases_the_old_lease() {
+    if !crate::dlna::test_support::loopback_aliases(
+        "home route change",
+        &[Ipv4Addr::new(127, 0, 0, 2)],
+    ) {
+        return;
+    }
     let fixture = Fixture::start(vec![
-        device("uuid:8765abcd-1234-new-synthetic", false),
+        pairing_reply("<Uuid>uuid:FIXTURE</Uuid>"),
+        device("uuid:fixture", true),
+        device("uuid:fixture", true),
+        authorized(),
+    ]);
+    let location = format!("http://{}/upnp/device.xml?instance=2", fixture.address);
+    let room = Room::parse_with_discovery(
+        "https://conn.dolphinstar.cn/Remote?token=1234abcd-5678",
+        NetworkPolicy::LoopbackFixture,
+        Some(&location),
+    );
+    let cancel = CancellationToken::new();
+    let operation = run(client().connect_parsed(
+        room,
+        AddressApproval::LanLiteralOnly,
+        &cancel,
+        Instant::now(),
+    ));
+    let confirm = operation
+        .stages
+        .iter()
+        .find(|s| s.phase == Phase::Confirm)
+        .unwrap();
+    assert_eq!(confirm.facts.udn_same, Some(true));
+    let mut session = operation.result.unwrap();
+    session.client.route_lookup = |_| Ok(Ipv4Addr::new(127, 0, 0, 2));
+    let health = run(session.poll_health(&cancel));
+    assert_eq!(health.result.unwrap(), HealthState::Offline);
+    assert!(
+        health
+            .stages
+            .iter()
+            .any(|s| s.error_code == Some(PureKErrorCode::RouteChanged))
+    );
+    assert!(!session.is_registered());
+    let requests = fixture.join();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[0].headers.starts_with(
+            "POST /_urn:schemas-upnp-org:service:ConnectionManager_control HTTP/1.1\r\n"
+        )
+    );
+    assert!(requests[0].body.contains("<Enable>1</Enable>"));
+    for request in &requests[1..3] {
+        assert!(
+            request
+                .headers
+                .starts_with("GET /upnp/device.xml?instance=2 HTTP/1.1\r\n")
+        );
+    }
+    assert!(requests[3].body.contains("<DeviceIP>127.0.0.1</DeviceIP>"));
+    assert!(requests[3].body.contains("<Enable>0</Enable>"));
+}
+
+#[test]
+fn failed_home_pairing_never_loads_description() {
+    let mut non_ok = pairing_reply("<Uuid>uuid:private-pairing-id</Uuid>");
+    non_ok.status = 503;
+    for rejection in [
         authorization(500, &fault(606)),
+        authorization(200, &fault(606)),
+        authorization(204, ""),
+        authorization(200, ""),
+        pairing_reply(""),
+        pairing_reply("<Uuid> </Uuid>"),
+        pairing_reply("<Uuid>private-pairing-id</Uuid>"),
+        pairing_reply("<Uuid>uuid:</Uuid>"),
+        pairing_reply("<Uuid>uuid: </Uuid>"),
+        authorization(200, "<unrelated><Uuid>private</Uuid></unrelated>"),
+        non_ok,
+    ] {
+        let expected = if matches!(rejection.status, 204 | 503) {
+            PureKErrorCode::Http
+        } else {
+            PureKErrorCode::AuthorizationRejected
+        };
+        let fixture = Fixture::start(vec![rejection]);
+        let raw = format!(
+            "http://conn.dolphinstar.cn/Remote?url=http://{}&token=1234abcd-5678",
+            fixture.address
+        );
+        let operation = run(client().connect(
+            &raw,
+            AddressApproval::LanLiteralOnly,
+            &CancellationToken::new(),
+        ));
+        assert_eq!(operation.result.unwrap_err().code, expected);
+        assert!(
+            operation
+                .stages
+                .iter()
+                .any(|step| step.phase == Phase::Register && step.error_code == Some(expected))
+        );
+        assert!(
+            !operation
+                .stages
+                .iter()
+                .any(|step| matches!(step.phase, Phase::Revoke | Phase::Confirm))
+        );
+        let requests = fixture.join();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].body.contains("<Enable>1</Enable>"));
+    }
+}
+
+#[test]
+fn home_pairing_revokes_a_confirmed_lease_when_description_fails() {
+    let fixture = Fixture::start(vec![
+        pairing_reply("<Uuid>uuid:fixture</Uuid>"),
+        Reply::raw(None, 200, "<root/>"),
         authorized(),
     ]);
     let raw = format!(
@@ -78,22 +225,13 @@ fn stale_home_token_rejection_is_an_authorization_failure_and_attempts_revoke() 
     ));
     assert_eq!(
         operation.result.unwrap_err().code,
-        PureKErrorCode::AuthorizationRejected
+        PureKErrorCode::Description
     );
-    assert!(
-        operation
-            .stages
-            .iter()
-            .any(|step| step.phase == Phase::Register
-                && step.error_code == Some(PureKErrorCode::AuthorizationRejected))
-    );
-    assert!(
-        operation
-            .stages
-            .iter()
-            .any(|step| step.phase == Phase::Revoke)
-    );
-    assert_eq!(fixture.join().len(), 3);
+    let requests = fixture.join();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].body.contains("<Enable>1</Enable>"));
+    assert!(requests[1].headers.starts_with("GET /description.xml "));
+    assert!(requests[2].body.contains("<Enable>0</Enable>"));
 }
 
 #[test]

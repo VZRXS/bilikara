@@ -1022,7 +1022,7 @@ fn stage_candidate(
     if permission(app, connection, binding)?.phase != Phase::Accepted {
         return Err(error("stale"));
     }
-    let room = Room::from_input(url)?;
+    let room = Room::from_input_at(url, app.native().cast.discovered_pairing_location(None))?;
     let candidate_id = random_id()?;
     let state = app.native();
     if state.cast.connected || state.cast.room_busy || state.cast.owns_playback {

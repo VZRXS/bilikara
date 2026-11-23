@@ -31,9 +31,14 @@ pub(super) fn local_address(url: &Url) -> Result<Ipv4Addr, ApiError> {
     Ok(ip)
 }
 impl Room {
+    #[cfg(test)]
     pub fn from_input(raw: &str) -> Result<Self, ApiError> {
+        Self::from_input_at(raw, None)
+    }
+
+    pub fn from_input_at(raw: &str, discovered_location: Option<&str>) -> Result<Self, ApiError> {
         if t9::qr::is_official_qr(raw.trim()) || t9::qr::cast_qr_vendor(raw).is_some() {
-            Self::parse(raw)
+            Self::parse_at(raw, discovered_location)
         } else {
             Self::dlna(raw)
         }
@@ -74,15 +79,27 @@ impl Room {
             .map(crate::dlna::purek::Room::authorization_url)
     }
 
+    #[cfg(test)]
     pub fn parse(raw: &str) -> Result<Self, ApiError> {
-        let parsed = crate::dlna::purek::Room::parse(raw);
+        Self::parse_at(raw, None)
+    }
+
+    pub fn parse_at(raw: &str, discovered_location: Option<&str>) -> Result<Self, ApiError> {
+        use crate::dlna::dlna_policy::NetworkPolicy;
+        let parsed = t9::Room::parse_with_discovery(raw, NetworkPolicy::Lan, discovered_location);
         #[cfg(test)]
-        let parsed = parsed.or_else(|_| crate::dlna::purek::Room::parse_fixture(raw));
+        let parsed = parsed.or_else(|_| {
+            t9::Room::parse_with_discovery(raw, NetworkPolicy::LoopbackFixture, discovered_location)
+        });
         let authorization = parsed.map_err(|error| super::authorization_error(&error))?;
-        Ok(Self {
+        Ok(Self::from_authorization(authorization))
+    }
+
+    pub fn from_authorization(authorization: t9::Room) -> Self {
+        Self {
             name: authorization.name().to_owned(),
             description: authorization.description_url().clone(),
             authorization: Some(authorization),
-        })
+        }
     }
 }

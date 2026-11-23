@@ -12,6 +12,40 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
+fn purek_home_self_test_stops_after_pairing_failure_even_with_a_selected_renderer() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    let raw = format!(
+        "https://conn.dolphinstar.cn/Remote?url=http://{}&token=1234abcd-5678",
+        receiver.address
+    );
+    let (send, receive) = tokio::sync::mpsc::channel(1);
+    let report = runtime().block_on(self_test::tests::run(
+        host.context.clone(),
+        Some(renderer),
+        Some(raw),
+        CancellationToken::new(),
+        send,
+        receive,
+        self_test::runner::Timing {
+            scan_before: Duration::ZERO,
+            scan_after: Duration::ZERO,
+            ..Default::default()
+        },
+    ));
+    assert!(report.json().contains("cast_purek_authorization_rejected"));
+    assert_eq!(
+        receiver.state.lock().unwrap().actions.as_slice(),
+        ["SetDeviceAuthorization"]
+    );
+}
+
+#[test]
 fn self_test_discovery_links_udn_evidence_not_unrelated_salted_keys() {
     let receiver = Receiver::new();
     let target = receiver.renderer();

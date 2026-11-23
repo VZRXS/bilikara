@@ -65,7 +65,9 @@ pub(crate) async fn run(
         1,
         Request {
             renderer,
-            qr,
+            qr: qr
+                .as_deref()
+                .map(crate::dlna::purek::diagnostic_fixture::parse),
             confirmed: false,
             // The double passes its credential directly, not a prepared room.
             purek_room_unmatched: None,

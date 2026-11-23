@@ -158,6 +158,16 @@ impl Session {
                         ),
                     );
                     HealthState::IdentityChanged
+                } else if route_changed && self.room.kind() == RoomKind::Home {
+                    // Release the old routed IP and require an explicit new connection.
+                    register::fail_stage(
+                        &mut stage,
+                        &PureKError::new(
+                            PureKErrorCode::RouteChanged,
+                            DlnaError::new(ErrorCode::RouteUnavailable),
+                        ),
+                    );
+                    HealthState::Offline
                 } else if route_changed {
                     // Reuse confirmation's identity check, single re-registration
                     // and original-IP cleanup. Never re-register a new UDN.

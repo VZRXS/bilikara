@@ -685,6 +685,13 @@ fn check_xml_depth(source: &str) -> Result<(), PolicyError> {
 /// A Fault can be returned with HTTP 200. Keep the UPnP code for diagnostics.
 pub fn validate_soap_response(source: &str, action: SoapAction) -> Result<(), PolicyError> {
     let document = bounded_xml(source, MAX_SOAP_BYTES)?;
+    soap_response(&document, action).map(|_| ())
+}
+
+fn soap_response<'a>(
+    document: &'a Document<'_>,
+    action: SoapAction,
+) -> Result<Node<'a, 'a>, PolicyError> {
     if let Some(fault) = document
         .descendants()
         .find(|node| node.is_element() && node.tag_name().name() == "Fault")
@@ -701,25 +708,44 @@ pub fn validate_soap_response(source: &str, action: SoapAction) -> Result<(), Po
         .children()
         .find(|node| node.is_element() && node.tag_name().name() == "Body");
     let response = format!("{}Response", action.as_str());
-    if document.root_element().tag_name().name() != "Envelope"
-        || !body.is_some_and(|body| {
-            body.children()
-                .any(|node| node.is_element() && node.tag_name().name() == response)
-        })
-    {
+    if document.root_element().tag_name().name() != "Envelope" {
         return Err(PolicyError::InvalidSoap);
     }
-    Ok(())
+    body.and_then(|body| {
+        body.children()
+            .find(|node| node.is_element() && node.tag_name().name() == response)
+    })
+    .ok_or(PolicyError::InvalidSoap)
+}
+
+/// The standard receiver acknowledges pairing with a private UUID. Validate
+/// its presence without copying the value into the session or diagnostics.
+pub fn validate_pairing_response(source: &str) -> Result<(), PolicyError> {
+    pairing_uuid(source).map(drop)
+}
+
+/// Private identity for an in-memory comparison with the subsequent description.
+pub fn pairing_uuid(source: &str) -> Result<String, PolicyError> {
+    let document = bounded_xml(source, MAX_SOAP_BYTES)?;
+    let response = soap_response(&document, SoapAction::SetDeviceAuthorization)?;
+    if response.tag_name().namespace() != Some("urn:schemas-upnp-org:service:ConnectionManager:1") {
+        return Err(PolicyError::InvalidSoap);
+    }
+    response
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "Uuid")
+        .filter_map(|node| node.text().map(str::trim))
+        .find(|uuid| {
+            uuid.strip_prefix("uuid:")
+                .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+        })
+        .map(str::to_owned)
+        .ok_or(PolicyError::InvalidSoap)
 }
 
 fn response_fields(source: &str, action: SoapAction) -> Result<Vec<(String, String)>, PolicyError> {
-    validate_soap_response(source, action)?;
     let document = bounded_xml(source, MAX_SOAP_BYTES)?;
-    let response_name = format!("{}Response", action.as_str());
-    let response = document
-        .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == response_name)
-        .ok_or(PolicyError::InvalidSoap)?;
+    let response = soap_response(&document, action)?;
     Ok(response
         .children()
         .filter(|node| node.is_element())

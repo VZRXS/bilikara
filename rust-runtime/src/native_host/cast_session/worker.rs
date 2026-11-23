@@ -350,7 +350,7 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
 async fn connect(
     admitted: ConnectContext<'_>,
     renderer: Option<Renderer>,
-    qr: Option<String>,
+    qr: Option<PairingRoom>,
     confirmed: bool,
     location: Option<String>,
 ) -> Result<(), ApiError> {
@@ -376,13 +376,23 @@ async fn connect(
     );
     let connection = trace.begin_connection();
     update(id, |s| s.trace = Some(trace.clone()));
-    let prepared = qr
-        .as_deref()
-        .map(super::super::purek::Room::parse)
-        .transpose()?;
+    let qr = match qr {
+        Some(PairingRoom::Raw(raw)) => {
+            super::super::purek::Room::parse_at(&raw, None)?.authorization
+        }
+        Some(PairingRoom::Prepared(parsed)) => Some(parsed),
+        None => None,
+    };
     let mut room = None;
-    let renderer = if let Some(qr) = qr {
-        let operation = connect_room(&qr, confirmed, cancel).await;
+    let renderer = if let Some(parsed) = qr.clone() {
+        let approval = if confirmed {
+            purek::AddressApproval::ConfirmHostname
+        } else {
+            purek::AddressApproval::LanLiteralOnly
+        };
+        let operation = pairing_client(Some(&parsed))
+            .connect_parsed(Ok(parsed), approval, cancel, Instant::now())
+            .await;
         trace.record_purek_operation(connection, &operation);
         if operation.result.is_err() {
             record_room_failure(id, &operation);
@@ -438,8 +448,8 @@ async fn connect(
                 state.room_busy = false;
                 state.connection_cancel = None;
                 state.connection_id = Some(token()?);
-                if let Some(prepared) = prepared {
-                    state.room = Some(prepared);
+                if let Some(parsed) = qr {
+                    state.room = Some(super::super::purek::Room::from_authorization(parsed));
                 }
                 if let Some(room) = state.room.as_mut().filter(|r| r.authorization.is_none()) {
                     room.name = renderer.description.name.chars().take(100).collect();
@@ -2566,38 +2576,12 @@ async fn load_renderer(location: &str, cancel: &CancellationToken) -> Operation<
     discovery::load_renderer(location, cancel).await
 }
 
-async fn connect_room(
-    qr: &str,
-    confirmed: bool,
-    cancel: &CancellationToken,
-) -> purek::PureKOperation<purek::Session> {
+pub(super) fn pairing_client(_room: Option<&purek::Room>) -> purek::PureKClient {
     #[cfg(test)]
-    if purek::diagnostic_fixture::parse(qr)
-        .is_ok_and(|room| room.description_url().host_str() == Some("127.0.0.1"))
-    {
-        return purek::diagnostic_fixture::client()
-            .connect(
-                qr,
-                if confirmed {
-                    purek::AddressApproval::ConfirmHostname
-                } else {
-                    purek::AddressApproval::LanLiteralOnly
-                },
-                cancel,
-            )
-            .await;
+    if _room.is_some_and(|room| matches!(room.description_url().host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())) {
+        return purek::diagnostic_fixture::client();
     }
     purek::PureKClient::new()
-        .connect(
-            qr,
-            if confirmed {
-                purek::AddressApproval::ConfirmHostname
-            } else {
-                purek::AddressApproval::LanLiteralOnly
-            },
-            cancel,
-        )
-        .await
 }
 
 fn media_key(item: &PlaylistItem) -> String {

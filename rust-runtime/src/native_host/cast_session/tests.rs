@@ -8,7 +8,37 @@ use std::{
     time::Instant,
 };
 
+#[test]
+fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receiver() {
+    let fixture = crate::dlna::test_support::Fixture::start(vec![]);
+    let mut receiver = fixture.renderer();
+    fixture.join();
+    let mut state = State::default();
+    state.renderers.push(receiver.clone());
+    assert_eq!(state.discovered_pairing_location(None), None);
+    receiver.description.vendor_class = crate::dlna::dlna_policy::VendorClass::Dolphinstar;
+    receiver.description.id = "uuid:first".into();
+    let key = renderer_key(&receiver);
+    let location = receiver.description.location.clone();
+    state.renderers.push(receiver.clone());
+    assert_eq!(
+        state.discovered_pairing_location(None),
+        Some(location.as_str())
+    );
+    receiver.description.id = "uuid:second".into();
+    receiver.description.location = "http://10.2.3.4:50201/description.xml".into();
+    state.renderers.push(receiver);
+    assert_eq!(state.discovered_pairing_location(None), None);
+    state.selected = Some(key);
+    assert_eq!(
+        state.discovered_pairing_location(None),
+        Some(location.as_str())
+    );
+    assert_eq!(state.discovered_pairing_location(Some("stale")), None);
+}
+
 struct ReceiverState {
+    description_resource: Option<&'static str>,
     fault_on: Option<&'static str>,
     volume_service: bool,
     volume: u8,
@@ -61,6 +91,7 @@ impl Receiver {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(ReceiverState {
+            description_resource: None,
             fault_on: None,
             volume_service: false,
             volume: 41,
@@ -336,7 +367,7 @@ impl Receiver {
                                 }
                                 thread::sleep(Duration::from_millis(200));
                             }
-                            String::new()
+                            "<Uuid>uuid:cast-fixture</Uuid>".into()
                         }
                         _ => String::new(),
                     };
@@ -350,6 +381,8 @@ impl Receiver {
                     } else {
                         let service = if rendering {
                             "RenderingControl"
+                        } else if action == "SetDeviceAuthorization" {
+                            "ConnectionManager"
                         } else {
                             "AVTransport"
                         };
@@ -360,6 +393,11 @@ impl Receiver {
                             ),
                         )
                     }
+                } else if state
+                    .description_resource
+                    .is_some_and(|path| raw.split_ascii_whitespace().nth(1) != Some(path))
+                {
+                    (404, String::new())
                 } else {
                     let rendering = if state.volume_service {
                         "<service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/rendering</controlURL></service>"
@@ -1248,6 +1286,84 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
     host.connect(receiver.renderer());
     thread::sleep(Duration::from_millis(4300));
     assert_eq!(host.snapshot()["cast"]["phase"], "active");
+}
+
+#[test]
+fn purek_connected_home_rejects_all_connect_inputs_without_another_authorization() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    assert!(
+        crate::execute_app_state(AppStateRequest::SetCurrentItem {
+            schema_version: 1,
+            expected_queue_version: None,
+            item_id: None,
+            reset_av_delay: false,
+            now: 5.0,
+        })
+        .error()
+        .is_none()
+    );
+    let raw = format!(
+        "http://conn.dolphinstar.cn/Remote?url=http://{}&token=1234abcd-5678",
+        receiver.address
+    );
+    let mut discovered = receiver.renderer();
+    let resource = "/upnp/room.xml?instance=2";
+    receiver.state.lock().unwrap().description_resource = Some(resource);
+    discovered.description.vendor_class = crate::dlna::dlna_policy::VendorClass::Dolphinstar;
+    discovered.description.location = format!("http://{}{resource}", receiver.address);
+    with_app(|app| {
+        app.native().cast.renderers = vec![discovered];
+        Ok(())
+    })
+    .unwrap();
+    host.post(
+        "/api/purek/prepare",
+        json!({"qr_url":"https://conn.dolphinstar.cn/Remote?token=1234abcd-5678"}),
+    )
+    .unwrap();
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let active = host.wait(|s| s["purek"]["connected"] == true);
+    for body in [
+        json!({}),
+        json!({"url":raw}),
+        json!({"purek_qr":raw}),
+        json!({"device_key":"other"}),
+        json!({"device_key":"other","purek_qr":raw}),
+        json!({"description_url":format!("http://{}/description", receiver.address)}),
+    ] {
+        let err = host.post("/api/cast/connect", body).unwrap_err();
+        assert_eq!((err.status, err.code.as_str()), (409, "cast_busy"));
+    }
+    assert_eq!(
+        host.post("/api/purek/prepare", json!({"qr_url":raw}))
+            .unwrap_err()
+            .status,
+        409
+    );
+    let err = host
+        .post("/api/cast/self-test/start", json!({"generation":0}))
+        .unwrap_err();
+    assert_eq!((err.status, err.code.as_str()), (409, "cast_busy"));
+    assert_eq!(
+        host.snapshot()["cast"]["operation_id"],
+        active["cast"]["operation_id"]
+    );
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    let receiver = receiver.state.lock().unwrap();
+    assert_eq!(receiver.releases, 1);
+    assert_eq!(
+        receiver
+            .actions
+            .iter()
+            .filter(|action| *action == "SetDeviceAuthorization")
+            .count(),
+        2
+    );
 }
 
 #[test]

@@ -6,6 +6,8 @@
 use super::*;
 use dlna_policy::{lan_web_url, soap_envelope, validate_soap_response};
 
+const STANDARD_PAIRING_PATH: &str = "/_urn:schemas-upnp-org:service:ConnectionManager_control";
+
 impl PureKClient {
     pub(super) async fn connect_inner(
         &self,
@@ -15,13 +17,24 @@ impl PureKClient {
         stages: &mut Vec<PhaseResult>,
     ) -> Result<Session, PureKError> {
         let mut session = self.prepare(room, approval, cancel, stages).await?;
-        let (description, stage) = session
-            .read_description(Phase::DescriptionBefore, cancel)
-            .await;
-        stages.push(stage);
-        let description = description?;
-        let manager = description.manager.clone();
-        session.description = Some(description);
+        let manager = if session.room.kind() == RoomKind::Home {
+            let mut control = session.location.clone();
+            control.set_path(STANDARD_PAIRING_PATH);
+            control.set_query(None);
+            Some(ServiceEndpoint {
+                service_type: format!("{}1", dlna_policy::CONNECTION_MANAGER),
+                control_url: control.into(),
+            })
+        } else {
+            let (description, stage) = session
+                .read_description(Phase::DescriptionBefore, cancel)
+                .await;
+            stages.push(stage);
+            let description = description?;
+            let manager = description.manager.clone();
+            session.description = Some(description);
+            manager
+        };
         let result = async {
             let endpoint = manager.ok_or_else(|| {
                 PureKError::new(
@@ -49,8 +62,23 @@ impl PureKClient {
                 .authorization(registration, true, cancel, self.timeout)
                 .await;
             stages.push(stage);
-            result?;
-            session.confirm(cancel, stages).await?;
+            if result.is_err() && session.room.kind() == RoomKind::Home {
+                // DpsPlayer has not confirmed a lease. Do not send a second
+                // credential-bearing request to clean up an unconfirmed pairing.
+                session.registration = None;
+            }
+            let pairing_uuid = result?;
+            if session.room.kind() == RoomKind::Home {
+                let (description, mut stage) =
+                    session.read_description(Phase::Confirm, cancel).await;
+                if let (Some(uuid), Ok(device)) = (pairing_uuid, &description) {
+                    stage.facts.udn_same = Some(uuid.eq_ignore_ascii_case(&device.udn));
+                }
+                stages.push(stage);
+                session.description = Some(description?);
+            } else {
+                session.confirm(cancel, stages).await?;
+            }
             cancelled(cancel)?;
             stages.push(session.announcement(true, cancel).await);
             cancelled(cancel)?;
@@ -201,7 +229,7 @@ impl Session {
         enable: bool,
         cancel: &CancellationToken,
         timeout: Duration,
-    ) -> (Result<(), PureKError>, PhaseResult) {
+    ) -> (Result<Option<String>, PureKError>, PhaseResult) {
         let since = Instant::now();
         let mut status = None;
         let mut nonconforming = None;
@@ -247,7 +275,13 @@ impl Session {
             .await
             .map_err(|cause| PureKError::new(PureKErrorCode::Http, cause))?;
             status = Some(reply.status);
-            let parsed = validate_soap_response(&reply.body, SoapAction::SetDeviceAuthorization);
+            let pairing = enable && self.room.kind() == RoomKind::Home;
+            let parsed = if pairing {
+                dlna_policy::pairing_uuid(&reply.body).map(Some)
+            } else {
+                validate_soap_response(&reply.body, SoapAction::SetDeviceAuthorization)
+                    .map(|()| None)
+            };
             if let Err(PolicyError::SoapFault(code)) = parsed {
                 return Err(PureKError::new(
                     PureKErrorCode::AuthorizationRejected,
@@ -261,6 +295,12 @@ impl Session {
                 ));
             }
             if let Err(error) = parsed {
+                if pairing {
+                    return Err(PureKError::new(
+                        PureKErrorCode::AuthorizationRejected,
+                        DlnaError::from(error).status(reply.status),
+                    ));
+                }
                 if matches!(error, PolicyError::TooDeep | PolicyError::TooLarge) {
                     return Err(PureKError::new(
                         PureKErrorCode::Http,
@@ -271,7 +311,7 @@ impl Session {
                 // subsequent description and actual playback provide evidence.
                 nonconforming = Some(error);
             }
-            Ok(())
+            Ok(parsed.unwrap_or(None))
         }
         .await;
         let mut stage = PhaseResult::new(
