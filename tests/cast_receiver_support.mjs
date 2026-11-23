@@ -42,6 +42,7 @@ export async function fixture(options={}){
       const chunks=[];for await(const b of req)chunks.push(b);const body=Buffer.concat(chunks).toString();
       res.setHeader('Content-Type','text/xml');
       if(req.method==='GET'){
+        if(f.offline){res.destroy();return;}
         assert.equal(req.url,'/description.xml');
         const services=options.avOnly?['AVTransport']:['ConnectionManager','AVTransport'];
         return res.end('<root><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><UDN>uuid:node-cast-fixture</UDN><friendlyName>Controller fixture</friendlyName><serviceList>'+services.map(s=>`<service><serviceType>urn:schemas-upnp-org:service:${s}:1</serviceType><controlURL>/${s}</controlURL></service>`).join('')+'</serviceList></device></root>');

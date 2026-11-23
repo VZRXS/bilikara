@@ -104,7 +104,21 @@ try{
     assert.ok(Date.now()-began>=7500);assert.ok(Date.now()-began<16500);
     assert.equal(s.current_item.id,first);assert.equal(s.media_output.target,'local');assert.equal(s.cast.error_code,'cast_receiver_unreachable');
     assert.equal(s.playback_generation,generation);assert.equal(s.cast.resume.position,119);assert.equal(s.media_output.status,'error');
-    f.refuse=false;await f.connect();await f.status('streaming');
+    assert.equal(s.cast.resume.is_paused,true);
+    assert.equal(s.player_control_command.play_intent,false);
+    assert.deepEqual(s.cast.auto_reconnect,{attempt:1,limit:3});
+    f.offline=true;
+    const attempts=new Set([1]);
+    const exhausted=await waitFor(async()=>{
+      const current=await f.state();
+      if(current.cast.auto_reconnect)attempts.add(current.cast.auto_reconnect.attempt);
+      return current.cast.error_code==='cast_reconnect_exhausted'&&current;
+    },'bounded recovery leaves local playback paused',31000);
+    assert.deepEqual([...attempts],[1,2,3]);
+    assert.equal(exhausted.cast.auto_reconnect,null);assert.equal(exhausted.cast.busy,false);
+    assert.equal(exhausted.playback_generation,generation);assert.equal(exhausted.cast.resume.position,119);
+    assert.equal(exhausted.cast.resume.is_paused,true);
+    f.offline=false;f.refuse=false;await f.connect();await f.status('streaming');
     const resumed=await f.state();
     await f.client.api('/api/playlist/clear',{expected_queue_version:resumed.queue_version});
     f.position=118;await waitFor(async()=>(await f.state()).cast.position===118,'last song near end');

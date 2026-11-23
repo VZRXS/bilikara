@@ -1141,6 +1141,67 @@ fn platform_callback_fences_old_output() {
 }
 
 #[test]
+fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+    let casting = || {
+        with_app(|app| {
+            let state = &mut app.native().cast;
+            state.operation = 12;
+            state.playback_generation = generation;
+            state.owns_playback = true;
+            state.output_enabled = true;
+            state.connected = true;
+            state.selected = Some("receiver".into());
+            state.position = 21.0;
+            state.paused = false;
+            Ok(())
+        })
+        .unwrap()
+    };
+    casting();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    let paused = host.snapshot();
+    assert_eq!(paused["cast"]["auto_reconnect"]["attempt"], 1);
+    assert_eq!(paused["cast"]["resume"]["is_paused"], true);
+    assert_eq!(paused["player_control_command"]["play_intent"], false);
+    assert_eq!(paused["player_control_command"]["target_seconds"], 21.0);
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.pending.take();
+        state.reconnect.as_mut().unwrap().deadline = Instant::now();
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("timeout".into()));
+    let exhausted = host.snapshot();
+    assert_eq!(exhausted["cast"]["error_code"], "cast_reconnect_exhausted");
+    assert_eq!(exhausted["cast"]["busy"], false);
+    assert!(exhausted["cast"]["auto_reconnect"].is_null());
+    assert_eq!(exhausted["cast"]["resume"], paused["cast"]["resume"]);
+
+    casting();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert!(idle["cast"]["auto_reconnect"].is_null());
+    assert_eq!(idle["playback_generation"], generation);
+    with_app(|app| {
+        assert!(app.native().cast.pending.is_none());
+        Ok(())
+    })
+    .unwrap();
+    casting();
+    worker::restore(12, None);
+    let voluntary = host.snapshot();
+    assert!(voluntary["cast"]["auto_reconnect"].is_null());
+    assert_eq!(voluntary["cast"]["resume"]["is_paused"], false);
+}
+
+#[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real T3 mux + loopback receiver"]
 fn receiver_lifecycle_pause_seek_next_natural_end_disconnect_and_cancellation() {
     let _serial = GLOBAL_APP_TEST_LOCK
@@ -1270,22 +1331,41 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
         .unwrap_or_else(|p| p.into_inner());
     let receiver = Receiver::new();
     let host = Host::new();
+    host.use_long_media();
     host.connect(receiver.renderer());
-    receiver.state.lock().unwrap().position = 24;
-    host.wait(|s| s["cast"]["position"] == 24.0);
+    receiver.state.lock().unwrap().position = 25;
+    host.wait(|s| s["cast"]["position"] == 25.0);
+    host.command("pause");
+    host.wait(|s| s["cast"]["is_paused"] == true);
     receiver.state.lock().unwrap().offline = true;
     host.wait(|s| s["cast"]["phase"] == "recovering");
     let snap = host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
-    assert_eq!(snap["cast"]["resume"]["position"], 24.0);
+    assert_eq!(snap["cast"]["resume"]["position"], 25.0);
+    assert_eq!(snap["cast"]["resume"]["is_paused"], true);
     assert_eq!(snap["cast"]["error_code"], "cast_receiver_unreachable");
     {
         let mut s = receiver.state.lock().unwrap();
         s.offline = false;
         s.unsupported = true;
     }
-    host.connect(receiver.renderer());
-    thread::sleep(Duration::from_millis(4300));
-    assert_eq!(host.snapshot()["cast"]["phase"], "active");
+    host.wait(|s| {
+        s["cast"]["phase"] == "active"
+            && s["cast"]["auto_reconnect"].is_null()
+            && s["cast"]["is_paused"] == true
+    });
+    // The recovered TS begins at the 24s keyframe. Seek is relative to the
+    // replacement file; the Host continues to report the song's timeline.
+    let relative = receiver.state.lock().unwrap().position;
+    assert!(
+        relative <= 1,
+        "receiver sought {relative}s into the replacement"
+    );
+    let resumed = host.wait(|s| {
+        s["cast"]["position"]
+            .as_f64()
+            .is_some_and(|p| (p - 25.0).abs() < 1.1)
+    });
+    assert_eq!(resumed["playback_generation"], snap["playback_generation"]);
 }
 
 #[test]

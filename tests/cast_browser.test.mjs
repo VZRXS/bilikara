@@ -59,7 +59,27 @@ test('discovery waits beyond 45 seconds for the authoritative terminal phase and
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
 });
 
-for(const code of ['cast_receiver_unreachable','cast_receiver_stalled'])test(`${code} exposes reconnect and discovery after cleanup`,async t=>{
+test('automatic reconnect shows progress and can be cancelled during backoff',async t=>{
+  const page=await openManage(t);
+  await page.evaluate(()=>fixture.update({
+    cast:{phase:'recovering',connected:false,busy:true,auto_reconnect:{attempt:2,limit:3},operation_id:1},
+    purek:{room_name:'Fixture room',connected:false}
+  }));
+  assert.match(await page.locator('#cast-status').innerText(),/2\/3/);
+  const cancel=page.locator('#cast-cancel-operation');
+  assert.equal(await cancel.isVisible(),true);
+  assert.equal(await cancel.isEnabled(),true);
+  assert.equal(await page.locator('#purek-submit').isEnabled(),false);
+  await cancel.click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/disconnect',payload:{}}]);
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'idle',busy:false,auto_reconnect:null,operation_id:2}});
+    fixture.resolve({accepted:true,operation_id:2},'/api/cast/disconnect');
+  });
+  await idle(page,'#cast-cancel-operation');
+});
+
+for(const code of ['cast_receiver_unreachable','cast_receiver_stalled','cast_reconnect_exhausted'])test(`${code} exposes reconnect and discovery after cleanup`,async t=>{
   const page=await openManage(t);
   await page.evaluate(error_code=>fixture.update({
     purek:{room_name:'Fixture room',connected:false},

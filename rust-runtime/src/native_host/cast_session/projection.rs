@@ -43,9 +43,10 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "http_initialization" => "purek_network",
         "soap_fault" => "purek_receiver_fault",
         "cast_backend_unavailable" => "purek_output_backend_unavailable",
-        "cast_receiver_unreachable" | "cast_receiver_stalled" | "cast_transport_stopped" => {
-            "purek_output_interrupted"
-        }
+        "cast_receiver_unreachable"
+        | "cast_reconnect_exhausted"
+        | "cast_receiver_stalled"
+        | "cast_transport_stopped" => "purek_output_interrupted",
         "cast_busy" => "purek_busy",
         _ => "purek_output_pipeline",
     }
@@ -147,7 +148,7 @@ impl State {
             "requested_target":if self.output_enabled || self.self_test_owns_output() {"purek"} else {"local"},
             "status":self.status(),"available":crate::media_routing::output_companion().is_some(),
             "authorized":self.connected,"can_manage":host,"experimental":true,"qualified":false,
-            "busy":self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output(),
+            "busy":self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output(),
             "desired_playing":self.output_enabled && !self.paused,"position":self.position,"duration":self.duration,
             "transition_remaining_ms":0,"pipeline_level":self.pipeline_level(),
             "volume_control":self.volume_control(),
@@ -209,6 +210,7 @@ impl State {
                             }
                             "cast_purek_unavailable" => "health_check",
                             "cast_receiver_unreachable" => "receiver_lost",
+                            "cast_reconnect_exhausted" => "receiver_lost",
                             "cast_receiver_stalled" => "receiver_stalled",
                             "cast_transport_stopped" => "transport_stopped",
                             _ => "description",

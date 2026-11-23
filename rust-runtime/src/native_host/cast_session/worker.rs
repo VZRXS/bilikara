@@ -101,26 +101,47 @@ pub(super) fn run(context: Arc<HostContext>) {
                 }
                 Ok(s.pending.take().map(|r| {
                     s.mux_stop = Arc::new(AtomicBool::new(false));
-                    (s.operation, r, s.cancel.clone(), s.mux_stop.clone())
+                    let cancel = if s.reconnect.is_some() { s.cancel.child_token() } else { s.cancel.clone() };
+                    (s.operation, r, cancel, s.mux_stop.clone(), s.reconnect.clone())
                 }))
             })
             .ok()
             .flatten();
-            let Some((id, request, cancel, stop)) = pending else {
+            let Some((id, request, cancel, stop, retry)) = pending else {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 continue;
             };
             let watching = context.clone();
             let watch_cancel = cancel.clone();
             let watch_stop = stop.clone();
+            let mut retry_deadline = retry.as_ref().map(|r| r.deadline);
             let watch = tokio::spawn(async move {
                 while !watch_cancel.is_cancelled() && !watching.stop.load(Ordering::Acquire) {
+                    if retry_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        if with_app(|app| Ok(app.native().cast.operation == id && app.native().cast.reconnect.is_some())).unwrap_or(true) {
+                            break;
+                        }
+                        retry_deadline = None;
+                    }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 watch_cancel.cancel();
                 watch_stop.store(true, Ordering::Release);
             });
             match request {
+                Request::Reconnect => {
+                    if let Some(retry) = retry {
+                        let result = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => Err(error("cancelled")),
+                            _ = tokio::time::sleep(Duration::from_secs(RECONNECT_BACKOFF[retry.attempt - 1])) =>
+                                prepare_reconnect(id, &retry),
+                        };
+                        if let Err(e) = result {
+                            restore(id, Some(e.code));
+                        }
+                    }
+                }
                 Request::Disconnect => {
                     restore(id, None);
                 }
@@ -195,6 +216,10 @@ pub(super) fn run(context: Arc<HostContext>) {
                             result = &mut connection => break result,
                             _ = resource_tick.tick(), if resource_failure.is_none() => {
                                 let next = with_app(|app| {
+                                    if let Some(r) = app.native().cast.reconnect.clone()
+                                        && !reconnect_current(app, &r) {
+                                        cancel.cancel();
+                                    }
                                     let cast = &app.native().cast;
                                     Ok((cast.operation == id && cast.platform_output_id == Some(output.id()))
                                         .then_some(!(cast.owns_playback && cast.output_enabled && !cast.paused)))
@@ -246,12 +271,75 @@ pub(super) fn run(context: Arc<HostContext>) {
         if let Ok(id) = with_app(|app| {
             let state = &mut app.native().cast;
             state.pending = None;
+            state.reconnect = None;
             state.worker_started = false;
             Ok(state.operation)
         }) {
             restore(id, None);
         }
     });
+}
+
+fn reconnect_current(app: &mut crate::app_state::AppState, r: &Reconnect) -> bool {
+    app.native_cast_program_matches(r.generation)
+        && app.native().cast.room_generation == r.room_generation
+        && !app.native().local_output.controller.owns_playback
+        && !app.native().cast.self_test.running
+}
+
+fn confirm_takeover(
+    app: &mut crate::app_state::AppState,
+    id: u64,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    if app.native().cast.operation != id || cancel.is_cancelled() {
+        return Err(error("cancelled"));
+    }
+    if let Some(retry) = app.native().cast.reconnect.clone() {
+        if !reconnect_current(app, &retry) {
+            return Err(error("cast_reconnect_superseded"));
+        }
+        app.native_clear_output_controls();
+    }
+    Ok(())
+}
+
+fn prepare_reconnect(id: u64, retry: &Reconnect) -> Result<(), ApiError> {
+    with_app(|app| {
+        let current = reconnect_current(app, retry);
+        let s = &mut app.native().cast;
+        if s.operation != id || s.cancel.is_cancelled() || !current {
+            return Err(error("cast_reconnect_superseded"));
+        }
+        let room = s
+            .room
+            .as_ref()
+            .ok_or_else(|| error("cast_reconnect_superseded"))?;
+        let qr = room
+            .authorization
+            .clone()
+            .map(|room| PairingRoom::Prepared(Box::new(room)));
+        let location = qr.is_none().then(|| room.description.to_string());
+        let output =
+            crate::cast_platform::OutputLease::acquire_retained().map_err(|e| error(e.code()))?;
+        s.platform_output_id = Some(output.id());
+        s.output_enabled = true;
+        s.position = retry.position;
+        s.delivered = false;
+        s.room_failure = None;
+        s.room_error = None;
+        s.room_busy = true;
+        s.pending = Some(Request::Connect {
+            output,
+            renderer: None,
+            qr,
+            location,
+            confirmed: s.address_confirmed,
+            assisted: None,
+        });
+        app.native().revision += 1;
+        Ok(())
+    })
 }
 
 fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), ApiError> {
@@ -269,8 +357,83 @@ fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), 
 
 pub(super) fn restore(id: u64, failure: Option<String>) {
     let _ = with_app(|app| {
+        let generation = app.native_cast_input()?.playback_generation;
+        let local_output_active = app.native().local_output.controller.owns_playback;
         let state = &mut app.native().cast;
-        let hand_back = state.owns_playback || state.resume.is_some();
+        let mut hand_back = state.owns_playback || state.resume.is_some();
+        let mut failure = failure;
+        if state.operation == id && !state.cancel.is_cancelled() {
+            let lost = failure.as_deref() == Some("cast_receiver_unreachable")
+                && state.connected
+                && state.owns_playback
+                && state.output_enabled;
+            let mut retry = state.reconnect.take();
+            if lost
+                && retry.is_none()
+                && state.playback_generation == generation
+                && let Some(device) = state.selected.clone()
+            {
+                retry = Some(Reconnect {
+                    generation,
+                    device,
+                    room_generation: state.room_generation,
+                    position: state.position,
+                    was_paused: state.paused,
+                    attempt: 0,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                });
+            }
+            if let Some(mut r) = retry {
+                if generation == r.generation
+                    && state.room_generation == r.room_generation
+                    && !local_output_active
+                {
+                    state.position = r.position;
+                    state.paused = true;
+                    hand_back = true;
+                    // A new authorization decision or local resource failure needs
+                    // user action. Only transport failures are safe to retry.
+                    let transient = matches!(
+                        failure.as_deref(),
+                        Some(
+                            "cast_receiver_unreachable"
+                                | "cast_receiver_stalled"
+                                | "connect"
+                                | "io"
+                                | "timeout"
+                                | "route_unavailable"
+                                | "http_status"
+                                | "cast_purek_unavailable"
+                                | "cast_purek_resolve"
+                                | "cast_purek_route"
+                                | "cast_purek_description"
+                                | "cast_purek_http"
+                        )
+                    );
+                    if transient
+                        && r.attempt < RECONNECT_BACKOFF.len()
+                        && Instant::now() < r.deadline
+                    {
+                        r.attempt += 1;
+                        state.reconnect = Some(r);
+                        state.pending = Some(Request::Reconnect);
+                        state.cancel = CancellationToken::new();
+                        failure = Some("cast_receiver_unreachable".into());
+                    } else {
+                        failure = Some("cast_reconnect_exhausted".into());
+                    }
+                } else {
+                    // The local program or prepared room changed during backoff.
+                    // Its own playback intent now wins over the saved position.
+                    hand_back = false;
+                    state.resume = None;
+                    failure = None;
+                }
+            } else if lost {
+                state.paused = true;
+                hand_back = generation == state.playback_generation && !local_output_active;
+            }
+        }
         if state.operation == id || matches!(state.pending, Some(Request::Disconnect)) {
             state.owns_playback = false;
             state.l1 = false;
@@ -287,6 +450,7 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
                 state.error_code.as_deref(),
                 Some(
                     "cast_receiver_unreachable"
+                        | "cast_reconnect_exhausted"
                         | "cast_receiver_stalled"
                         | "cast_transport_stopped"
                 )
@@ -334,6 +498,9 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
         let s = &mut app.native().cast;
         if s.operation != id || s.cancel.is_cancelled() {
             return Err(error("cancelled"));
+        }
+        if s.reconnect.is_some() {
+            return Err(failure);
         }
         s.output_failure = Some((failure.code.clone(), stage));
         s.error_code = Some(failure.code);
@@ -387,7 +554,7 @@ async fn connect(
         Some(PairingRoom::Raw(raw)) => {
             super::super::purek::Room::parse_at(&raw, None)?.authorization
         }
-        Some(PairingRoom::Prepared(parsed)) => Some(parsed),
+        Some(PairingRoom::Prepared(parsed)) => Some(*parsed),
         None => None,
     };
     let mut room = None;
@@ -450,7 +617,13 @@ async fn connect(
                         (&grant.request, &grant.epoch),
                     )?;
                 }
+                if let Some(r) = app.native().cast.reconnect.clone()
+                    && (!reconnect_current(app, &r) || r.device != renderer_key(&renderer))
+                {
+                    return Err(error("cast_reconnect_superseded"));
+                }
                 let state = &mut app.native().cast;
+                state.address_confirmed = confirmed;
                 state.connected = true;
                 state.room_busy = false;
                 state.connection_cancel = None;
@@ -558,6 +731,9 @@ pub(super) async fn handoff(
         state.mux_stop = Arc::new(AtomicBool::new(false));
         state.owns_playback = true;
         state.connected = true;
+        // Self-tests use ordinary LAN admission. A previous receiver's
+        // explicit address confirmation does not carry over to this one.
+        state.address_confirmed = false;
         state.room_busy = false;
         state.connection_id = Some(token()?);
         // P10 review N4: the ordinary session now belongs to the device the
@@ -631,6 +807,9 @@ pub(super) async fn handoff(
     restore(id, result.err().map(|error| error.code));
     let _ = with_app(|app| {
         app.native().cast.self_test_handoff_active = false;
+        if app.native().cast.reconnect.is_some() {
+            ensure_worker(app, context)?;
+        }
         Ok(())
     });
 }
@@ -717,7 +896,9 @@ async fn play_session(
         state.learned_live = learned_live;
         state.picture = picture;
         state.composite_refusal = None;
-        state.resume = None;
+        if state.reconnect.is_none() {
+            state.resume = None;
+        }
         Ok(mode)
     })?;
     let client = Arc::new(make_control(renderer.clone()).map_err(|e| error(e.code.as_str()))?);
@@ -1180,7 +1361,7 @@ async fn play_session(
                     pre_stop.clone(),
                     // Next songs usually start with neutral settings; a
                     // mismatch is rendered on demand when the song starts.
-                    media::file(context.clone(), files.clone(), item.clone(), media::Baked::neutral(item), 0.0, pre_stop),
+                    media::file(context.clone(), files.clone(), item.clone(), media::Baked::neutral(item), 0.0, false, pre_stop),
                 ));
             }
             if Instant::now() >= next_poll {
@@ -1641,17 +1822,19 @@ async fn play_show(
                     let input = app.native_cast_input()?;
                     let s = &mut app.native().cast;
                     s.owns_playback = true;
-                    s.resume = None;
-                    s.paused = super::local_paused(s, &snap);
-                    if snap["current_item"].is_object() {
-                        s.position = snap["player_status"]["current_time"].as_f64().unwrap_or(0.0);
+                    s.paused = s.reconnect.as_ref().map(|r|r.was_paused).unwrap_or_else(|| super::local_paused(s, &snap));
+                    if s.reconnect.is_none() {
+                        if snap["current_item"].is_object() {
+                            s.position = super::local_position(s, &snap);
+                        }
+                        s.resume = None;
+                        s.published_resume = None;
                     }
                     s.generation += 1;
                     s.l1 = false;
                     s.composited = None;
                     s.composite_fallback = None;
                     s.delivered = false;
-                    s.published_resume = None;
                     s.playback_generation = input.playback_generation;
                     s.phase = Phase::Connecting;
                     app.native().revision += 1;
@@ -1730,10 +1913,15 @@ async fn play_show(
                     // (file delivery) may still work.
                     return Ok(ShowExit::Refused("receiver_rejected"));
                 }
-                update(id, |s| {
+                with_app(|app| {
+                    confirm_takeover(app, id, cancel)?;
+                    let s = &mut app.native().cast;
                     s.phase = Phase::Active;
                     s.owns_playback = true;
                     s.l1 = true;
+                    s.reconnect = None;
+                    s.resume = None;
+                    s.published_resume = None;
                     s.l1_refusal = None;
                     s.composited = Some(encoder);
                     s.admit_volume_delivery(Mode::Live);
@@ -1741,7 +1929,9 @@ async fn play_show(
                     s.connected = true;
                     s.receiver_state = Some("playing");
                     s.error_code = None;
-                });
+                    app.native().revision += 1;
+                    Ok(())
+                })?;
                 monitor = TransportMonitor::default();
                 poll_failures = 0;
                 last_response = Instant::now();
@@ -2094,6 +2284,9 @@ async fn start_output(
             resources.trace.complete_output(out.id, Default::default());
         }
         resources.endpoint.clear_generation();
+        if with_app(|app| Ok(app.native().cast.reconnect.is_some()))? {
+            return Err(error("cast_reconnect_superseded"));
+        }
         position = 0.0;
     }
 }
@@ -2132,7 +2325,9 @@ async fn start_output_once(
         s.composite_fallback = None;
         s.delivered = false;
         s.track_error = None;
-        s.published_resume = None;
+        if s.reconnect.is_none() {
+            s.published_resume = None;
+        }
         s.playback_generation = snap.playback_generation;
         s.phase = Phase::Connecting;
         // Keep the local handback point until preparation and receiver Play
@@ -2168,9 +2363,8 @@ async fn start_output_once(
     // File delivery: what the published file renders, and why later DSP
     // edits cannot be rendered for this source.
     let mut file_profile: Option<(media::Baked, Option<&'static str>)> = None;
-    // File delivery: source seconds where the published file starts (0 for a
-    // T3 copy, which the receiver then seeks; the keyframe before `position`
-    // for a growing L1 render).
+    // Source seconds at the first keyframe in the published file. Receiver
+    // clocks and Seek targets are relative to this point.
     let mut file_origin = 0.0;
     let mut growing_file = false;
     let mut complete_file = None;
@@ -2213,6 +2407,7 @@ async fn start_output_once(
                 item.clone(),
                 wanted,
                 position,
+                with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
                 stop.clone(),
             )
             .await
@@ -2264,12 +2459,12 @@ async fn start_output_once(
     if started.is_ok()
         && mode == Mode::File
         && !growing_file
-        && position > 0.0
+        && position > file_origin
         && let Err(e) = record(
             trace,
             connection,
             Some(output_id),
-            soap(client.seek(Duration::from_secs_f64(position), cancel)).await,
+            soap(client.seek(Duration::from_secs_f64(position - file_origin), cancel)).await,
         )
     {
         started = Err(e);
@@ -2299,24 +2494,13 @@ async fn start_output_once(
         return Err(error("cancelled"));
     }
     let committed = with_app(|app| {
-        if app.native().cast.operation != id {
-            return Err(error("cancelled"));
-        }
+        confirm_takeover(app, id, cancel)?;
         app.native_execute(AppStateRequest::MarkCurrentItemStarted {
             schema_version: 1,
             item_id: item.id.clone(),
             now: now(),
         })?;
-        Ok(())
-    });
-    if let Err(e) = committed {
-        if let Some(producer) = live {
-            producer.stop().await;
-        }
-        endpoint.clear_generation();
-        return Err(e);
-    }
-    update(id, |s| {
+        let s = &mut app.native().cast;
         s.phase = Phase::Active;
         s.owns_playback = true;
         // L1 means the Host's DSP edits reach the receiver: applied live, or
@@ -2334,11 +2518,29 @@ async fn start_output_once(
         s.connected = true;
         s.admit_volume_delivery(mode);
         s.paused = false;
+        if let Some(retry) = s.reconnect.take() {
+            s.resume = None;
+            s.published_resume = None;
+            if retry.was_paused {
+                s.control = Some(Control::Pause);
+                s.control_busy = true;
+            }
+        }
         s.duration = duration;
         s.position = origin;
         s.receiver_state = Some("playing");
         s.error_code = None;
+        s.observation_sequence = s.observation_sequence.saturating_add(1);
+        app.native().revision += 1;
+        Ok(())
     });
+    if let Err(e) = committed {
+        if let Some(producer) = live {
+            producer.stop().await;
+        }
+        endpoint.clear_generation();
+        return Err(e);
+    }
     Ok(Output {
         id: output_id,
         generation,
@@ -2418,6 +2620,7 @@ async fn replace_file_track(
         item.clone(),
         baked,
         0.0,
+        false,
         resources.stop.clone(),
     )
     .await;
@@ -2447,10 +2650,12 @@ async fn replace_file_track(
         out.duration,
     );
     let file = Arc::new(prepared.file);
+    let previous_origin = out.receiver_origin;
     let changed = play_replacement_file(
         resources,
         out,
         file.clone(),
+        0.0,
         position,
         playback_generation,
         DeliveryPolicy::RollBackTrack,
@@ -2511,6 +2716,7 @@ async fn replace_file_track(
                 resources,
                 out,
                 previous,
+                previous_origin,
                 position,
                 playback_generation,
                 DeliveryPolicy::RestoreTrack,
@@ -2540,6 +2746,7 @@ async fn play_replacement_file(
     resources: &OutputContext<'_>,
     out: &mut Output,
     file: Arc<crate::experimental_libav::cast_mux::CastFile>,
+    file_origin: f64,
     position: f64,
     playback_generation: u64,
     delivery_policy: DeliveryPolicy,
@@ -2582,11 +2789,11 @@ async fn play_replacement_file(
             record(resources.trace, resources.connection, Some(out.id), resources.client.start_with_delivery(StartRequest {
                 uri: &media.uri,
                 title: &out.item.display_title,
-                file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64(out.duration.max(0.0)) }),
+                file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64((out.duration-file_origin).max(0.0)) }),
                 capabilities: CapabilityQuery::Known(known),
             }, resources.cancel, Some((resources.endpoint, generation, delivery_policy))).await)?;
-            if position > 0.0 {
-                record(resources.trace, resources.connection, Some(out.id), soap(resources.client.seek(Duration::from_secs_f64(position), resources.cancel)).await)?;
+            if position > file_origin {
+                record(resources.trace, resources.connection, Some(out.id), soap(resources.client.seek(Duration::from_secs_f64(position-file_origin), resources.cancel)).await)?;
             }
             if out.paused {
                 record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
@@ -2604,7 +2811,7 @@ async fn play_replacement_file(
     out.position_usable = false;
     out.position_advanced = out.began;
     out.seek_settles = out.began + Duration::from_secs(4);
-    out.receiver_origin = 0.0;
+    out.receiver_origin = file_origin;
     update(resources.id, |state| {
         state.position = position;
         state.delivered = true;

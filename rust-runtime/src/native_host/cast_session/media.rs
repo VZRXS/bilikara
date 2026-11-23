@@ -265,19 +265,20 @@ pub(super) fn file(
     item: PlaylistItem,
     wanted: Baked,
     position: f64,
+    reconnect: bool,
     stop: Arc<AtomicBool>,
 ) -> tokio::task::JoinHandle<Result<Prepared, ApiError>> {
     tokio::task::spawn_blocking(move || {
         let input = inputs(&context, &item)?;
         let probe = probe()?;
-        let t3 = |input: &Inputs| {
+        let t3 = |input: &Inputs, start_us| {
             session
                 .mux(
                     &probe,
                     &CastInputs {
                         video: &input.video,
                         audio: &input.audio,
-                        start_us: 0,
+                        start_us,
                     },
                     CastFormat::Ts,
                     &stop,
@@ -288,13 +289,33 @@ pub(super) fn file(
         if refusal.is_some()
             || (wanted.is_neutral() && wanted.track == item.selected_audio_variant_id)
         {
-            let file = t3(&input)?;
+            // A receiver may acknowledge Seek without moving its decoder.
+            // Start a recovery file at the preceding keyframe when the saved
+            // position is on the source timeline.
+            let start_us = if reconnect && position > 0.0 {
+                let target = (position * 1_000_000.0) as i64;
+                probe
+                    .cast_preflight(&input.video, &stop)
+                    .ok()
+                    .filter(|facts| {
+                        target < facts.source_start_us.saturating_add(facts.duration_us)
+                    })
+                    .map_or(0, |_| target)
+            } else {
+                0
+            };
+            let file = t3(&input, start_us)?;
+            let origin = if start_us > 0 {
+                (file.summary.source_start_us as f64 / 1_000_000.0).max(0.0)
+            } else {
+                0.0
+            };
             return Ok(Prepared {
                 file,
                 baked: Baked::neutral(&item),
                 refusal,
                 growth: None,
-                origin: 0.0,
+                origin,
             });
         }
         let facts = probe

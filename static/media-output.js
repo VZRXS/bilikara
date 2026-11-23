@@ -175,6 +175,14 @@
       text(nodes.error,t(errorKey||trackError||specific||"mediaOutput.error")+(failure?` (${t(`mediaOutput.stage.${failure.stage}`)} · ${failure.code})`:""));
       if(errorKey)text(nodes.status,t("mediaOutput.actionFailed"));
       nodes.status.hidden=!errorKey&&options.host&&root.dataset.mediaOutput!=="console"&&["local","authorized"].includes(phase);
+      if (host && data.cast?.auto_reconnect) {
+        nodes.status.hidden=false;
+        nodes.error.hidden=true;
+        text(nodes.status,t("cast.autoReconnect",data.cast.auto_reconnect));
+      } else if (host && data.cast?.error_code==="cast_reconnect_exhausted") {
+        nodes.error.hidden=false;
+        text(nodes.error,t("cast.error.cast_reconnect_exhausted"));
+      }
     }
     return {render,refresh:()=>render(current)};
   }

@@ -120,6 +120,21 @@ test('the connected empty room shows the waiting status after natural EOF',()=>{
   assert.equal(f.node('.media-output-error').hidden,true);
 });
 
+test('local output shows each automatic retry and the exhaustion error',()=>{
+  const f=fixture();
+  f.output({target:'local',authorized:false,status:'error'});
+  f.options.t=(key,values)=>values?.attempt?`${key} ${values.attempt}/${values.limit}`:key;
+  for(const attempt of [1,2,3]){
+    f.sync({cast:{auto_reconnect:{attempt,limit:3}}});
+    assert.equal(f.status(),`cast.autoReconnect ${attempt}/3`);
+    assert.equal(f.node('.media-output-status').hidden,false);
+    assert.equal(f.node('.media-output-error').hidden,true);
+  }
+  f.sync({cast:{auto_reconnect:null,error_code:'cast_reconnect_exhausted'}});
+  assert.equal(f.node('.media-output-error').hidden,false);
+  assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_reconnect_exhausted');
+});
+
 test('R8 14.3 an active standalone pipeline can still return to local without opening device management',async()=>{
   const f=fixture(),requests=[];f.options.request=async(...args)=>requests.push(args);
   f.output({authorized:false,target:'native',status:'streaming'});

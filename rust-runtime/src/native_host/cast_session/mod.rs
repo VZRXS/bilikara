@@ -38,11 +38,12 @@ pub(crate) struct Assisted {
 
 pub(crate) enum PairingRoom {
     Raw(String),
-    Prepared(crate::dlna::purek::Room),
+    Prepared(Box<crate::dlna::purek::Room>),
 }
 
 pub(crate) enum Request {
     Discover(Option<String>),
+    Reconnect,
     Connect {
         output: crate::cast_platform::OutputLease,
         renderer: Option<Box<Renderer>>,
@@ -53,6 +54,19 @@ pub(crate) enum Request {
     },
     Disconnect,
 }
+
+#[derive(Clone)]
+pub(crate) struct Reconnect {
+    generation: u64,
+    room_generation: u64,
+    device: String,
+    position: f64,
+    was_paused: bool,
+    attempt: usize,
+    deadline: std::time::Instant,
+}
+
+const RECONNECT_BACKOFF: [u64; 3] = [1, 2, 4];
 #[derive(Clone, Debug)]
 pub(crate) enum Control {
     Pause,
@@ -89,6 +103,8 @@ pub(crate) struct State {
     /// Nonterminal track-switch result for the current output.
     pub track_error: Option<&'static str>,
     pub connection_id: Option<String>,
+    pub reconnect: Option<Reconnect>,
+    pub(super) address_confirmed: bool,
     pub connection_cancel: Option<CancellationToken>,
     pub offset_mode: bilikara_rust::output_audio::OffsetMode,
     pub observation_sequence: u64,
@@ -189,7 +205,8 @@ impl State {
             })
             .cloned()
             .unwrap_or_default();
-        json!({"self_test":self.self_test.snapshot(),"phase":self.phase,"owns_playback":self.owns_playback,
+        json!({"self_test":self.self_test.snapshot(),"phase":if self.reconnect.is_some() {Phase::Recovering} else {self.phase},"owns_playback":self.owns_playback,
+            "auto_reconnect":self.reconnect.as_ref().map(|r|json!({"attempt":r.attempt,"limit":RECONNECT_BACKOFF.len()})),
             "network_hint":self.network_facts.network_hint(),"network_facts":self.network_facts,
             "connected":self.connected,"output_enabled":self.output_enabled,
             "pipeline_running":self.pipeline_running,"pipeline_result":self.pipeline_result,
@@ -200,9 +217,10 @@ impl State {
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
             "picture":preference.picture,"compositing":crate::cast_compositor::capability(),
-            "busy":self.control_busy || self.pending.is_some() || self.pipeline_running,"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
+            "busy":self.reconnect.is_some() || self.control_busy || self.pending.is_some() || self.pipeline_running,"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
     }
     fn replace(&mut self, request: Request, phase: Phase) {
+        self.reconnect = None;
         if matches!(&request, Request::Connect { .. }) {
             self.duration = 0.0;
             self.receiver_state = None;
@@ -322,18 +340,27 @@ pub(crate) fn disconnect_room(
 /// Host reports a status consistent with this session's own handback, a report
 /// can still describe the session's hold or an unapplied handback seek
 /// (stabilization item 2); the published handback is the intent then.
+fn pending_local_resume<'a>(state: &'a State, snapshot: &Value) -> Option<&'a Value> {
+    state.published_resume.as_ref().filter(|resume| {
+        state.resume_status_pending
+            && resume["playback_generation"] == snapshot["playback_generation"]
+            && resume["item_id"] == snapshot["current_item"]["id"]
+    })
+}
+
+fn local_position(state: &State, snapshot: &Value) -> f64 {
+    pending_local_resume(state, snapshot)
+        .and_then(|resume| resume["position"].as_f64())
+        .or_else(|| snapshot["player_status"]["current_time"].as_f64())
+        .unwrap_or(0.0)
+}
+
 pub(crate) fn local_paused(state: &State, snapshot: &Value) -> bool {
     let observed = snapshot["player_status"]["is_paused"]
         .as_bool()
         .unwrap_or(false);
-    match state.published_resume.as_ref() {
-        Some(resume)
-            if state.resume_status_pending
-                && resume["playback_generation"] == snapshot["playback_generation"]
-                && resume["item_id"] == snapshot["current_item"]["id"] =>
-        {
-            resume["is_paused"].as_bool().unwrap_or(observed)
-        }
+    match pending_local_resume(state, snapshot) {
+        Some(resume) => resume["is_paused"].as_bool().unwrap_or(observed),
         // The observed phase is "paused" during transient split-player holds
         // (for example WebKit waiting for its audio clock); intent is not.
         _ => match &state.local_play_intent {
@@ -644,7 +671,7 @@ pub(super) fn route(
                     (Some(raw), Some(location)) => {
                         super::purek::Room::parse_at(&raw, Some(location))?
                             .authorization
-                            .map(PairingRoom::Prepared)
+                            .map(|room| PairingRoom::Prepared(Box::new(room)))
                     }
                     (raw, _) => raw.map(PairingRoom::Raw),
                 };
@@ -678,9 +705,7 @@ pub(super) fn route(
                     || Some(app.native().cast.playback_generation)
                         != snapshot["playback_generation"].as_u64()
                 {
-                    app.native().cast.position = snapshot["player_status"]["current_time"]
-                        .as_f64()
-                        .unwrap_or(0.0);
+                    app.native().cast.position = local_position(&app.native().cast, &snapshot);
                     app.native().cast.paused = local_paused(&app.native().cast, &snapshot);
                 }
                 app.native().cast.playback_generation =
@@ -891,12 +916,13 @@ pub(crate) fn admit_prepared(
     let has_media = app.native_cast_input()?.current_item.is_some();
     let state = &mut app.native().cast;
     state.platform_output_id = Some(output.id());
-    state.position = snapshot["player_status"]["current_time"]
-        .as_f64()
-        .unwrap_or(0.0);
+    state.position = local_position(state, &snapshot);
     state.paused = local_paused(state, &snapshot);
     state.playback_generation = snapshot["playback_generation"].as_u64().unwrap_or(0);
-    let qr = room.authorization.clone().map(PairingRoom::Prepared);
+    let qr = room
+        .authorization
+        .clone()
+        .map(|room| PairingRoom::Prepared(Box::new(room)));
     let location = qr.is_none().then(|| room.description.to_string());
     state.platform_stop_error = None;
     state.room = Some(room);
