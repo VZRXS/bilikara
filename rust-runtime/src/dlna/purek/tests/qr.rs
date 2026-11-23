@@ -2,6 +2,107 @@
 // ChunK-Helper 3b00533, Qr/PureKQrParser.cs (MIT). See THIRD_PARTY_NOTICES.md.
 use super::*;
 
+fn home_qr(base: &str, token: &str) -> String {
+    format!("http://conn.dolphinstar.cn/Remote?url={base}&token={token}")
+}
+
+#[test]
+fn home_qr_decodes_synthetic_gbk_and_utf8_names_without_a_venue_wrapper() {
+    let gbk = [0xb2_u8, 0xe2, 0xca, 0xd4]; // synthetic label: 测试
+    let encoded: String = gbk.iter().map(|byte| format!("%{byte:02X}")).collect();
+    for name in [encoded.as_str(), "%E6%B5%8B%E8%AF%95", "测试"] {
+        let raw = format!(
+            "{}&name={name}&appid={}",
+            home_qr("http://192.168.1.8:49152", "1234abcd-5678"),
+            "0123456789abcdef".repeat(2)
+        );
+        let room = Room::parse(&raw).unwrap();
+        assert_eq!(room.kind(), RoomKind::Home);
+        assert_eq!(room.name(), "测试");
+        assert_eq!(
+            room.description.as_str(),
+            "http://192.168.1.8:49152/description.xml"
+        );
+        assert!(!room.facts().place_present);
+        assert!(!room.facts().bill_present);
+        assert!(!room.facts().requires_address_confirmation);
+        assert_eq!(
+            Room::parse(room.authorization_url()).unwrap().name(),
+            "测试"
+        );
+        assert!(!format!("{room:?}").contains("1234abcd"));
+    }
+    for token in [
+        "1234abcd-5678",
+        "0123456789abcdef",
+        "1234abcd-5678-1234-9876-0123456789ab",
+    ] {
+        assert!(Room::parse(&home_qr("http://10.1.2.3:80", token)).is_ok());
+    }
+    assert_eq!(
+        Room::parse(&room_qr("http://10.1.2.3", "opaque+token"))
+            .unwrap()
+            .kind(),
+        RoomKind::Ktv
+    );
+}
+
+#[test]
+fn home_qr_rejects_non_private_or_ambiguous_receiver_and_credential_combinations() {
+    for base in [
+        "http://8.8.8.8:49152",
+        "http://127.0.0.1:49152",
+        "http://100.64.1.2:49152",
+        "http://169.254.1.2:49152",
+        "http://receiver.local:49152",
+        "http://[::1]:49152",
+        "https://192.168.1.8:49152",
+        "http://192.168.1.8",
+        "http://192.168.1.8:0",
+        "http://192.168.1.8:65536",
+        "http://192.168.1.8:49152/other",
+        "http://user:pass@192.168.1.8:49152",
+        "http://0xc0a80108:49152",
+        "http://192.168.1.8:49152?x=1",
+        "http://192.168.1.8:49152%23fragment",
+    ] {
+        assert!(
+            Room::parse(&home_qr(base, "1234abcd-5678")).is_err(),
+            "accepted {base}"
+        );
+    }
+    for token in [
+        "",
+        "short",
+        "opaque+token",
+        "1234abcd-5678-extra",
+        "1234abcd%0A",
+        "设备认证",
+    ] {
+        assert!(Room::parse(&home_qr("http://192.168.1.8:49152", token)).is_err());
+    }
+    let valid = home_qr("http://192.168.1.8:49152", "1234abcd-5678");
+    for raw in [
+        valid.replace("conn.dolphinstar.cn", "conn.dolphinstar.cn.evil.test"),
+        valid.replace("http://conn", "ftp://conn"),
+        valid.replace("/Remote", "/Other"),
+        valid.replace("conn.dolphinstar.cn", "conn.dolphinstar.cn:8443"),
+        valid.replace("conn.dolphinstar.cn", "user@conn.dolphinstar.cn"),
+        format!("{valid}#fragment"),
+        format!("{valid}&TOKEN=1234abcd5678"),
+        format!("{valid}&place_code=forged"),
+        format!("{valid}&bill_id=forged"),
+        format!("{valid}&projection_url=forged"),
+        format!("{valid}&unknown=forged"),
+        format!("{valid}&appid=wrong"),
+        format!("{valid}&name=%FF"),
+        format!("{valid}&name=%0A"),
+        format!("{valid}&name={}", "x".repeat(101)),
+    ] {
+        assert!(Room::parse(&raw).is_err());
+    }
+}
+
 #[test]
 fn qr_trims_pasted_surrounding_whitespace_but_rejects_interior_controls() {
     let raw = room_qr("http://10.1.2.3", "opaque+token");

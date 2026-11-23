@@ -32,7 +32,9 @@ pub(super) fn local_address(url: &Url) -> Result<Ipv4Addr, ApiError> {
 }
 impl Room {
     pub fn from_input(raw: &str) -> Result<Self, ApiError> {
-        if Url::parse(raw.trim()).is_ok_and(|url| url.host_str() == Some("wx.chunk.cn")) {
+        if Url::parse(raw.trim())
+            .is_ok_and(|url| matches!(url.host_str(), Some("wx.chunk.cn" | "conn.dolphinstar.cn")))
+        {
             Self::parse(raw)
         } else {
             Self::dlna(raw)
@@ -59,6 +61,13 @@ impl Room {
         } else {
             "dlna"
         }
+    }
+
+    pub fn room_kind(&self) -> Option<&'static str> {
+        self.authorization.as_ref().map(|room| match room.kind() {
+            t9::RoomKind::Ktv => "ktv",
+            t9::RoomKind::Home => "home",
+        })
     }
 
     pub fn authorization_url(&self) -> Option<&str> {

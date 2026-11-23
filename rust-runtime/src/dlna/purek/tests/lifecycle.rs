@@ -3,6 +3,100 @@
 use super::*;
 
 #[test]
+fn home_code_registers_the_host_ip_confirms_identity_and_can_control_then_revoke() {
+    let fixture = Fixture::start(vec![
+        device("uuid:1234abcd-5678-synthetic", false),
+        authorized(),
+        device("uuid:1234abcd-5678-synthetic", true),
+        Reply::ok(SoapAction::Play),
+        authorized(),
+    ]);
+    let raw = format!(
+        "http://conn.dolphinstar.cn/Remote?url=http://{}&token=1234abcd-5678&name=%B2%E2%CA%D4",
+        fixture.address
+    );
+    let operation = run(client().connect(
+        &raw,
+        AddressApproval::LanLiteralOnly,
+        &CancellationToken::new(),
+    ));
+    assert!(
+        operation
+            .stages
+            .iter()
+            .any(|step| step.phase == Phase::Confirm && step.facts.udn_same == Some(true))
+    );
+    let mut session = operation.result.unwrap();
+    assert!(session.is_registered());
+    run(session
+        .control_client()
+        .unwrap()
+        .play(&CancellationToken::new()))
+    .result
+    .unwrap();
+    run(session.release()).result.unwrap();
+    let requests = fixture.join();
+    assert!(
+        requests[0]
+            .headers
+            .starts_with("GET /description.xml HTTP/1.1\r\n")
+    );
+    for (index, enabled) in [(1, "1"), (4, "0")] {
+        assert!(
+            requests[index]
+                .body
+                .contains("<DeviceIP>127.0.0.1</DeviceIP>")
+        );
+        assert!(
+            requests[index]
+                .body
+                .contains("<Token>1234abcd-5678</Token>")
+        );
+        assert!(
+            requests[index]
+                .body
+                .contains(&format!("<Enable>{enabled}</Enable>"))
+        );
+    }
+}
+
+#[test]
+fn stale_home_token_rejection_is_an_authorization_failure_and_attempts_revoke() {
+    let fixture = Fixture::start(vec![
+        device("uuid:8765abcd-1234-new-synthetic", false),
+        authorization(500, &fault(606)),
+        authorized(),
+    ]);
+    let raw = format!(
+        "http://conn.dolphinstar.cn/Remote?url=http://{}&token=1234abcd-5678",
+        fixture.address
+    );
+    let operation = run(client().connect(
+        &raw,
+        AddressApproval::LanLiteralOnly,
+        &CancellationToken::new(),
+    ));
+    assert_eq!(
+        operation.result.unwrap_err().code,
+        PureKErrorCode::AuthorizationRejected
+    );
+    assert!(
+        operation
+            .stages
+            .iter()
+            .any(|step| step.phase == Phase::Register
+                && step.error_code == Some(PureKErrorCode::AuthorizationRejected))
+    );
+    assert!(
+        operation
+            .stages
+            .iter()
+            .any(|step| step.phase == Phase::Revoke)
+    );
+    assert_eq!(fixture.join().len(), 3);
+}
+
+#[test]
 fn confirmation_retries_route_loss_before_recovery_or_five_failure_cleanup() {
     if !crate::dlna::test_support::loopback_aliases(
         "confirmation_retries_route_loss_before_recovery_or_five_failure_cleanup",

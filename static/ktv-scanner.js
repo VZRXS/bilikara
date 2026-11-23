@@ -3,11 +3,24 @@
 (() => {
   "use strict";
   const failure=code=>Object.assign(new Error(code),{code});
+  function decodedText(result){
+    if(typeof result.data==="string"&&result.data&&!result.data.includes("\ufffd"))return result.data;
+    const bytes=Uint8Array.from(result.binaryData||[]);
+    if(!bytes.length)throw failure("qr_encoding");
+    for(const encoding of ["utf-8","gbk"])try{
+      const text=new TextDecoder(encoding,{fatal:true}).decode(bytes);
+      if(text&&!text.includes("\ufffd"))return text;
+    }catch{/* Some older embedded engines lack TextDecoder or its GBK table. */}
+    // Preserve ASCII/UTF-8 scans without TextDecoder. Never invent a lossy GBK
+    // credential: that environment must update its WebView or paste the URL.
+    try{return decodeURIComponent(Array.from(bytes,byte=>`%${byte.toString(16).padStart(2,"0")}`).join(""));}
+    catch{throw failure("qr_encoding");}
+  }
   async function decode(canvas,detector=null){
     if(detector){try{
       const values=await detector.detect(canvas);
       if(values.length>1)throw failure("qr_image");
-      if(values.length===1&&values[0].rawValue)return values[0].rawValue;
+      if(values.length===1&&values[0].rawValue&&!values[0].rawValue.includes("\ufffd"))return values[0].rawValue;
     }catch(error){if(error.code==="qr_image")throw error;/* native API may be incomplete; use the bundled decoder */}}
     const context=canvas.getContext("2d",{willReadFrequently:true});
     const image=context.getImageData(0,0,canvas.width,canvas.height);
@@ -19,7 +32,7 @@
     const right=Math.min(image.width,Math.ceil(Math.max(...xs))+4),bottom=Math.min(image.height,Math.ceil(Math.max(...ys))+4);
     for(let y=top;y<bottom;y++)for(let x=left;x<right;x++)for(let c=0;c<4;c++)image.data[(y*image.width+x)*4+c]=255;
     if(window.jsQR(image.data,image.width,image.height,{inversionAttempts:"attemptBoth"}))throw failure("qr_image");
-    return result.data;
+    return decodedText(result);
   }
   function coverRegion(width, height, targetWidth, targetHeight) {
     if (![width,height,targetWidth,targetHeight].every(value => Number.isFinite(value) && value > 0)) throw failure("qr_image");
@@ -126,7 +139,9 @@
       open(){if(live())return scanner.camera();captureInput.value="";captureInput.click();return Promise.resolve();}
     });
   }
-  function validOfficial(raw){try{const u=new URL(raw);return ["http:","https:"].includes(u.protocol)&&u.hostname==="wx.chunk.cn"&&u.pathname.replace(/\/$/,"")==="/projection/login"&&!u.username&&!u.password&&!u.port&&!u.hash;}catch{return false;}}
+  function validOfficial(raw){try{const u=new URL(raw);return ["http:","https:"].includes(u.protocol)
+    &&(u.hostname==="wx.chunk.cn"&&u.pathname.replace(/\/$/,"")==="/projection/login"||u.hostname==="conn.dolphinstar.cn"&&u.pathname==="/Remote")
+    &&!u.username&&!u.password&&!u.port&&!u.hash;}catch{return false;}}
   function classify(raw) {
     if (typeof raw !== 'string' || !raw.trim() || raw.length > 12000) return {kind:'invalid'};
     const value = raw.trim();

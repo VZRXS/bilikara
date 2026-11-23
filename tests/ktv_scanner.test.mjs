@@ -7,9 +7,11 @@ const require=createRequire(import.meta.url),qr=require('../static/qrcode-genera
 const source=readFileSync(new URL('../static/ktv-scanner.js',import.meta.url),'utf8');
 function pixels(text,scale=5){const code=qr(0,'M');code.addData(text);code.make();const n=code.getModuleCount(),width=(n+8)*scale,data=new Uint8ClampedArray(width*width*4).fill(255);for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(code.isDark(y,x))for(let dy=0;dy<scale;dy++)for(let dx=0;dx<scale;dx++){const p=(((y+4)*scale+dy)*width+(x+4)*scale+dx)*4;data[p]=data[p+1]=data[p+2]=0;}return{width,height:width,data};}
 function canvas(image){return{width:image.width,height:image.height,getContext:()=>({getImageData:()=>({...image,data:new Uint8ClampedArray(image.data)})})};}
-function environment({dataset={},userAgent='',BarcodeDetector,image=null}={}){
+const homePrefix='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678&name=';
+function bytePixels(bytes){const previous=qr.stringToBytes;try{qr.stringToBytes=()=>Array.from(bytes);return pixels('synthetic bytes');}finally{qr.stringToBytes=previous;}}
+function environment({dataset={},userAgent='',BarcodeDetector,image=null,TextDecoder:Decoder=TextDecoder}={}){
  const timers=new Set(),urls=new Set();let cameraResolve,cameraReject;
- const video={hidden:true,srcObject:null,pause(){},async play(){}},context={jsQR,BarcodeDetector,isSecureContext:true,navigator:{userAgent,mediaDevices:{getUserMedia:()=>new Promise((resolve,reject)=>{cameraResolve=resolve;cameraReject=reject;})}},
+ const video={hidden:true,srcObject:null,pause(){},async play(){}},context={jsQR,BarcodeDetector,TextDecoder:Decoder,isSecureContext:true,navigator:{userAgent,mediaDevices:{getUserMedia:()=>new Promise((resolve,reject)=>{cameraResolve=resolve;cameraReject=reject;})}},
   document:{documentElement:{dataset},createElement:()=>image?{...canvas(image),getContext:()=>({fillRect(){},drawImage(){},getImageData:()=>({...image,data:new Uint8ClampedArray(image.data)})})}:{}},performance,requestAnimationFrame:()=>1,cancelAnimationFrame(){},
   URL:class extends URL{static createObjectURL(){urls.add('blob:owned');return'blob:owned';}static revokeObjectURL(url){urls.delete(url);}},
   Image:class{constructor(){this.naturalWidth=image?.width;this.naturalHeight=image?.height;}set src(value){this.value=value;if(value&&image)queueMicrotask(()=>this.onload?.());}},
@@ -196,4 +198,71 @@ test('Host routing isolates Pure K, web destinations, text and unsafe schemes', 
  for(const value of ['intent://host/#Intent;scheme=https;end','file:///tmp/a','content://provider/x','data:text/plain,x','javascript:alert(1)',
    'https://user:secret@example.org','https://@example.org','https:///example.org','https://example.org:0','https://example.org/%0A',
    'https://example.org/%5c','https://exam\tple.org/','https://example.org/'+ 'x'.repeat(4096),'https://example.org/'+ 'x'.repeat(12001)]) assert.equal(classify(value).kind,'invalid',value.slice(0,100));
+});
+
+test('GBK QR bytes reach real Host classification and prepare with the home authorization link retained',async()=>{
+ const bytes=Buffer.concat([Buffer.from(homePrefix),Buffer.from([0xb2,0xe2,0xca,0xd4]),Buffer.from('-home')]);
+ const image=bytePixels(bytes),result=jsQR(image.data,image.width,image.height);
+ assert.equal(result.data,'','the bundled decoder must reproduce the GBK empty-text result');
+ const e=environment(),raw=await e.scanner.decode(canvas(image));
+ assert.equal(raw,homePrefix+'测试-home');assert.equal(e.scanner.classify(raw).kind,'purek');
+ const calls=[],hostSource=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const host={window:{BilikaraKtvScanner:e.scanner},opened:true,mobile:true,snapshot:{connected:false},localLife:1,localPrepare:false,
+  officialOwner:'',officialUrl:'',active:()=>false,paint(){},apply(){},applyAssistance(){},
+  async request(route,body){calls.push({route,body});return{authorization_url:raw,room_kind:'home'};},
+  async readState(){return{purek:{room_kind:'home'},ktv_assistance:{}};}};
+ vm.runInNewContext(hostSource.slice(hostSource.indexOf('  async function handleQr('),hostSource.indexOf('  function position(')),host);
+ await host.handleQr(raw);
+ assert.equal(calls.length,1);assert.equal(calls[0].route,'/api/purek/prepare');assert.equal(calls[0].body.url,raw);
+ assert.equal(host.officialUrl,raw,'Home prepare must retain the official link instead of stalling after scan');
+});
+
+test('byte fallback preserves UTF-8 and KTV text and gives an explicit legacy encoding limitation',async()=>{
+ const text=homePrefix+'合成房间',e=environment(),image=bytePixels(Buffer.from(text));
+ e.context.jsQR=(...args)=>{const result=jsQR(...args);if(result)result.data='';return result;};
+ assert.equal(await e.scanner.decode(canvas(image)),text);
+ const legacy=environment({TextDecoder:null});
+ const plain='https://wx.chunk.cn/projection/login?place_code=synthetic';
+ assert.equal(await legacy.scanner.decode(canvas(pixels(plain))),plain);
+ legacy.context.jsQR=e.context.jsQR;
+ assert.equal(await legacy.scanner.decode(canvas(image)),text,'missing TextDecoder still supports strict UTF-8');
+ const gbk=bytePixels(Buffer.concat([Buffer.from(homePrefix),Buffer.from([0xb2,0xe2,0xca,0xd4])]));
+ await assert.rejects(legacy.scanner.decode(canvas(gbk)),error=>error.code==='qr_encoding');
+});
+
+test('shared authorization link validation admits only the two official URL paths',()=>{
+ const {scanner}=environment();
+ assert.equal(scanner.validOfficial(homePrefix+'Synthetic'),true);
+ for(const raw of [homePrefix.replace('conn.dolphinstar.cn','conn.dolphinstar.cn.evil.test'),homePrefix.replace('/Remote','/other'),
+  homePrefix.replace('conn.dolphinstar.cn','user@conn.dolphinstar.cn'),homePrefix.replace('conn.dolphinstar.cn','conn.dolphinstar.cn:8443'),homePrefix+'Synthetic#fragment'])assert.equal(scanner.validOfficial(raw),false);
+});
+
+test('Host home guidance renders in all locales and returns to the KTV wording without replacing nodes',()=>{
+ const input=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const strings=readFileSync(new URL('../static/i18n.json',import.meta.url),'utf8'),{languages}=JSON.parse(strings);
+ for(const key of ['purek.homeReady','purek.homeHelp','purek.homeAuthorizationFailed','ktv.error.qr_encoding']){
+  assert.equal(strings.split(JSON.stringify(key)+':').length-1,3,`${key}: exactly one entry per locale`);
+ }
+ const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',dataset:{},children:[],classList:{toggle(){}},setAttribute(){},hasAttribute(){return false;},parentElement:{}});return nodes.get(id);};
+ const context={snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
+  officialOwner:'',officialUrl:'',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
+  state:{data:{}},byId:node,cast:()=>({}),paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
+  scanner:{setDisabled(){}},modal:{classList:{toggle(){}}},selfTest:null};
+ vm.runInNewContext(input.slice(input.indexOf('  function paint(){'),input.indexOf('  const errorKey=')),context);
+ vm.runInNewContext(input.slice(input.indexOf('  const errorKey='),input.indexOf('  let actionError='))+';globalThis.errorTextForTest=errorText;',context);
+ const remoteInput=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),remote={room:{room_kind:'home'}};
+ vm.runInNewContext(remoteInput.slice(remoteInput.indexOf('  function message('),remoteInput.indexOf('  function showError(')),remote);
+ const help=node('purek-dialog-acquisition-help');
+ for(const [language,labels]of Object.entries(languages)){
+  context.t=key=>labels[key]||key;context.snapshot.room_kind='home';context.paint();
+  remote.t=context.t;
+  assert.equal(help.textContent,labels['purek.homeHelp'],language);
+  assert.equal(node('ktv-host-room-status').textContent,labels['purek.homeReady']);
+  assert.equal(context.errorTextForTest('purek_authorization'),labels['purek.homeAuthorizationFailed']);
+  assert.equal(context.errorTextForTest('cast_purek_authorization_rejected'),labels['purek.homeAuthorizationFailed']);
+  assert.equal(remote.message('purek_authorization'),labels['purek.homeAuthorizationFailed']);
+  assert.equal(remote.message('qr_encoding'),labels['ktv.error.qr_encoding']);
+  context.snapshot.room_kind='ktv';context.paint();
+  assert.equal(help.textContent,labels['ktv.hostLocalHelp']);assert.equal(node('purek-dialog-acquisition-help'),help);
+ }
 });

@@ -162,6 +162,10 @@ neither converts nor validates them (a native directory copy carries the file
 unchanged). Self-test sample B ships in the desktop resource directory
 (`cast-samples/`, outside the frontend dist) and as Android APK assets unless
 `bilikara.includeCastSamples=false`. See `docs/purek-media-output.md`.
+Home Dolphinstar QR codes use the bare official Remote URL and a strict private
+IPv4/port credential parser, distinct from KTV wrappers. Scanning only prepares
+the room; an explicit connection check registers the Host's own routed IP.
+Preserve UTF-8/GBK byte decoding and the existing assistance grant bindings.
 
 ### LAN ear-monitor authority
 

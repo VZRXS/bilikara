@@ -25,7 +25,7 @@ mod tests;
 
 pub use health::{HealthState, NORMAL_INTERVAL, RETRY_INTERVAL};
 pub use protocol::{ServiceKind, ServiceSummary, ServiceSummaryEntry};
-pub use qr::{AddressClass, QrFacts, Room};
+pub use qr::{AddressClass, QrFacts, Room, RoomKind};
 
 use super::{
     CancellationToken, DeviceContext, DiscoverySource, Disposition, DlnaError, ErrorCode,

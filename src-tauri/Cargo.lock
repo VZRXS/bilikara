@@ -267,6 +267,7 @@ dependencies = [
  "cosmic-text",
  "csv",
  "ebur128",
+ "encoding_rs",
  "flate2",
  "fs2",
  "getrandom 0.3.4",

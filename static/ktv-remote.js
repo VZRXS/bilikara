@@ -17,8 +17,9 @@
   const canScan=()=>view?.capabilities?.scan===true&&room?.connected!==true;
   const ownsCandidate=()=>view?.candidate_owned===true&&["authorization_pending","error"].includes(view?.session?.status);
   function message(code){
+    if(room?.room_kind==="home"&&code==="purek_authorization")return t("purek.homeAuthorizationFailed");
     if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","protocol","renderer"].includes(code.slice(6)))return t(`purek.error.${code.slice(6)}`);
-    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","qr_image","clipboard","receiver_connected"].includes(key)?key:"failed"}`);
+    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","qr_image","qr_encoding","clipboard","receiver_connected"].includes(key)?key:"failed"}`);
   }
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
   function clearPrivate(){officialUrl="";byId("ktv-authorization-url").value="";byId("ktv-open-wechat").removeAttribute("href");byId("ktv-room-url").value="";scanner.stop();}
@@ -26,7 +27,7 @@
   function paint(){
     const s=view?.session,status=s?.status;
     const label=view?.connection_id?` · ${t(view.transport==="internet"||(!view.transport&&view.confidential)?"ktv.internet":"ktv.lan")} · ${view.connection_id.slice(0,6)}`:"";
-    byId("ktv-room-status").textContent=t(view?`ktv.room.${room?.status||"disconnected"}`:"ktv.room.unavailable")+label;
+    byId("ktv-room-status").textContent=t(view?(room?.room_kind==="home"&&room.status==="authorization_pending"?"purek.homeReady":`ktv.room.${room?.status||"disconnected"}`):"ktv.room.unavailable")+label;
     const locked=busy||restoring,owned=ownsCandidate();
     byId("ktv-session-status").textContent=notice?t(notice):(["pending","accepted"].includes(status)?"":s?t(status==="completed"?`ktv.room.${room?.status||"disconnected"}`:status==="approval_pending"&&s.kind==="resume"?"ktv.resumeApprovalPending":`ktv.session.${status}`):"");
     byId("ktv-invitation").hidden=status!=="pending";
@@ -47,6 +48,7 @@
     byId("ktv-camera").hidden=status!=="accepted";
     byId("ktv-camera").disabled=locked||!canScan();
     scanner.setDisabled(locked||!canScan()||status!=="accepted");
+    const authorizationHelp=byId("ktv-wechat-help");authorizationHelp.dataset.i18n=room?.room_kind==="home"?"purek.homeHelp":"ktv.wechatHelp";authorizationHelp.textContent=t(authorizationHelp.dataset.i18n);
     byId("ktv-open-wechat").hidden=!officialUrl||!/MicroMessenger/i.test(navigator.userAgent);
     byId("ktv-share-authorization").hidden=!officialUrl||!window.isSecureContext||typeof navigator.share!=="function";
     for(const id of ["ktv-menu-scan","ktv-menu-resume","ktv-accept","ktv-rescan","ktv-import","ktv-submit-url","ktv-copy-authorization","ktv-load-authorization","ktv-share-authorization","ktv-check"])byId(id).disabled=locked||!canScan();

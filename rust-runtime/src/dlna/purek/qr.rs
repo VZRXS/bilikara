@@ -11,6 +11,12 @@ pub const MAX_QR_BYTES: usize = 32_768;
 pub const MAX_TOKEN_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomKind {
+    Ktv,
+    Home,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddressClass {
     Private,
     Shared,
@@ -72,6 +78,14 @@ impl Room {
         &self.facts
     }
 
+    pub fn kind(&self) -> RoomKind {
+        if self.facts.place_present {
+            RoomKind::Ktv
+        } else {
+            RoomKind::Home
+        }
+    }
+
     /// Sensitive, for explicit local UI use only; never log or persist this URL.
     pub fn authorization_url(&self) -> &str {
         &self.authorization_url
@@ -96,6 +110,9 @@ impl Room {
         let raw = raw.trim();
         if raw.len() > MAX_QR_BYTES || raw.chars().any(char::is_control) {
             return Err(invalid());
+        }
+        if Url::parse(raw).is_ok_and(|url| url.host_str() == Some("conn.dolphinstar.cn")) {
+            return Self::parse_home(raw, policy);
         }
         let outer = web(raw, "wx.chunk.cn", "/projection/login")?;
         let fields = query(&outer)?;
@@ -167,6 +184,102 @@ impl Room {
             facts,
         })
     }
+
+    fn parse_home(raw: &str, policy: NetworkPolicy) -> Result<Self, PureKError> {
+        let inner = safe_web_on(raw, false)?;
+        if inner.host_str() != Some("conn.dolphinstar.cn")
+            || inner.path() != "/Remote"
+            || inner.port().is_some()
+            || inner.fragment().is_some()
+        {
+            return Err(invalid());
+        }
+        let fields = query_on(&inner, true)?;
+        if fields
+            .keys()
+            .any(|key| !["url", "token", "name", "appid"].contains(&key.as_str()))
+        {
+            return Err(invalid());
+        }
+        let base = required(&fields, "url")?;
+        let mut description = safe_web(base)?;
+        let address = match description.host() {
+            Some(url::Host::Ipv4(address))
+                if address.is_private()
+                    || policy == NetworkPolicy::LoopbackFixture && address.is_loopback() =>
+            {
+                address
+            }
+            _ => return Err(invalid()),
+        };
+        let authority = base
+            .split_once("://")
+            .ok_or_else(invalid)?
+            .1
+            .split('/')
+            .next()
+            .ok_or_else(invalid)?;
+        let (host, port) = authority.split_once(':').ok_or_else(invalid)?;
+        if description.scheme() != "http"
+            || description.path() != "/"
+            || description.query().is_some()
+            || description.fragment().is_some()
+            || host != address.to_string()
+            || port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().ok().is_none_or(|port| port == 0)
+        {
+            return Err(invalid());
+        }
+        let token = required(&fields, "token")?;
+        let parts: Vec<_> = token.split('-').collect();
+        let token_shape = match parts.as_slice() {
+            [hex] => (8..=64).contains(&hex.len()),
+            [first, second] => first.len() == 8 && second.len() == 4,
+            [a, b, c, d, e] => [a.len(), b.len(), c.len(), d.len(), e.len()] == [8, 4, 4, 4, 12],
+            _ => false,
+        };
+        if !token_shape
+            || !parts
+                .iter()
+                .all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            || fields
+                .get("appid")
+                .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(invalid());
+        }
+        let name = fields.get("name").filter(|name| !name.trim().is_empty());
+        if name.is_some_and(|name| name.chars().count() > 100) {
+            return Err(invalid());
+        }
+        description.set_path("/description.xml");
+        // Re-encode the decoded label as UTF-8. The private link can then round
+        // trip through prepare/assistance and the registration parser unchanged.
+        let mut authorization = inner;
+        authorization.query_pairs_mut().clear();
+        for key in ["url", "token", "name", "appid"] {
+            if let Some(value) = fields.get(key) {
+                authorization.query_pairs_mut().append_pair(key, value);
+            }
+        }
+        Ok(Self {
+            description,
+            token: token.to_owned(),
+            authorization_url: authorization.into(),
+            name: name.cloned().unwrap_or_else(|| "Dolphinstar".into()),
+            facts: QrFacts {
+                place_present: false,
+                bill_present: false,
+                token_present: true,
+                token_bytes: token.len(),
+                name_present: name.is_some(),
+                appid_present: present(&fields, "appid"),
+                address_class: address_class(address, policy).ok_or_else(invalid)?,
+                requires_address_confirmation: false,
+            },
+        })
+    }
 }
 
 fn invalid() -> PureKError {
@@ -174,6 +287,10 @@ fn invalid() -> PureKError {
 }
 
 pub(super) fn safe_web(raw: &str) -> Result<Url, PureKError> {
+    safe_web_on(raw, true)
+}
+
+fn safe_web_on(raw: &str, utf8_query: bool) -> Result<Url, PureKError> {
     if raw.len() > MAX_QR_BYTES
         || raw.chars().any(char::is_control)
         || raw.contains(['\\', '<', '>', '"', '`'])
@@ -191,7 +308,9 @@ pub(super) fn safe_web(raw: &str) -> Result<Url, PureKError> {
     }
     // URL parsers otherwise normalize away some dangerous encoded characters.
     let path = decode(url.path(), false)?;
-    decode(url.query().unwrap_or_default(), false)?;
+    if utf8_query {
+        decode(url.query().unwrap_or_default(), false)?;
+    }
     if path.chars().any(char::is_control) || path.contains(['\\', '<', '>', '"', '`']) {
         return Err(invalid());
     }
@@ -221,6 +340,10 @@ fn required<'a>(fields: &'a HashMap<String, String>, key: &str) -> Result<&'a st
 }
 
 fn query(url: &Url) -> Result<HashMap<String, String>, PureKError> {
+    query_on(url, false)
+}
+
+fn query_on(url: &Url, gbk_name: bool) -> Result<HashMap<String, String>, PureKError> {
     let mut fields = HashMap::new();
     for pair in url
         .query()
@@ -230,7 +353,23 @@ fn query(url: &Url) -> Result<HashMap<String, String>, PureKError> {
     {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let key = decode(key, false)?.to_ascii_lowercase();
-        let value = decode(value, key == "name")?;
+        let value = if gbk_name && key == "name" {
+            let bytes = decode_bytes(value, true)?;
+            let decoded = std::str::from_utf8(&bytes)
+                .map(std::borrow::Cow::Borrowed)
+                .ok()
+                .or_else(|| {
+                    encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&bytes)
+                })
+                .ok_or_else(invalid)?
+                .into_owned();
+            if decoded.chars().any(char::is_control) {
+                return Err(invalid());
+            }
+            decoded
+        } else {
+            decode(value, key == "name")?
+        };
         if fields.insert(key, value).is_some() {
             return Err(invalid());
         }
@@ -242,6 +381,14 @@ fn query(url: &Url) -> Result<HashMap<String, String>, PureKError> {
 /// Malformed escapes remain errors, unlike ChunK's Uri.UnescapeDataString.
 /// Keep this strict interpretation until actual InvalidQr samples justify it.
 fn decode(value: &str, form: bool) -> Result<String, PureKError> {
+    let decoded = String::from_utf8(decode_bytes(value, form)?).map_err(|_| invalid())?;
+    if decoded.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(decoded)
+}
+
+fn decode_bytes(value: &str, form: bool) -> Result<Vec<u8>, PureKError> {
     let mut bytes = Vec::with_capacity(value.len());
     let mut input = value.bytes();
     while let Some(byte) = input.next() {
@@ -261,9 +408,5 @@ fn decode(value: &str, form: bool) -> Result<String, PureKError> {
             _ => byte,
         });
     }
-    let decoded = String::from_utf8(bytes).map_err(|_| invalid())?;
-    if decoded.chars().any(char::is_control) {
-        return Err(invalid());
-    }
-    Ok(decoded)
+    Ok(bytes)
 }

@@ -19,6 +19,29 @@ fn qr(base: &str, token: &str) -> String {
         .append_pair("place_code", "fixture");
     outer.into()
 }
+
+#[test]
+fn home_code_uses_the_authorized_prepare_adapter_and_sanitized_projection() {
+    let raw = "http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678&name=%B2%E2%CA%D4";
+    let room = Room::from_input(raw).unwrap();
+    assert_eq!(room.connection_type(), "purek");
+    assert_eq!(room.room_kind(), Some("home"));
+    assert_eq!(room.name, "测试");
+    let private_link = room.authorization_url().unwrap().to_owned();
+    assert_eq!(
+        Room::from_input(&private_link).unwrap().room_kind(),
+        Some("home")
+    );
+    let state = RoomState {
+        room: Some(room),
+        ..Default::default()
+    };
+    let snapshot = state.room_snapshot();
+    assert_eq!(snapshot["room_kind"], "home");
+    for secret in ["1234abcd", "192.168", "conn.dolphinstar"] {
+        assert!(!snapshot.to_string().contains(secret));
+    }
+}
 #[test]
 fn qr_uses_t9_bounds_and_keeps_private_authorization_out_of_snapshots() {
     let raw = qr("http://192.168.1.8:1234/render", "a+b/c=&<");

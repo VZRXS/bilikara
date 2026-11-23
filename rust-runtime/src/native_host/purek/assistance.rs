@@ -252,7 +252,8 @@ pub(crate) fn room_status(room: &RoomState, assistance: &Assistance) -> Value {
         "disconnected"
     };
     // Do not project names, addresses, UDNs, raw SOAP errors or authorization URLs.
-    json!({"status":status,"connected":room.connected,"connection_type":room.room.as_ref().map(Room::connection_type)})
+    json!({"status":status,"connected":room.connected,"connection_type":room.room.as_ref().map(Room::connection_type),
+        "room_kind":room.room.as_ref().and_then(Room::room_kind)})
 }
 pub(crate) fn host_snapshot(state: &NativeSession) -> Value {
     let mut value = state.ktv.host_snapshot();
@@ -1266,6 +1267,40 @@ mod tests {
                 );
                 assert!(host_candidate_connection(&mut app, (&request, "host-epoch")).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn home_candidate_supports_lan_and_internet_host_handoff_without_place_code() {
+        for internet in [false, true] {
+            let mut app = setup();
+            let id = if internet {
+                secure(&mut app, "phone")
+            } else {
+                lan(&mut app, "phone", true).1
+            };
+            let raw = "http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678&name=%B2%E2%CA%D4";
+            let request = staged_url(&mut app, &id, raw);
+            assert_eq!(
+                host_candidate_connection(&mut app, (&request, "host-epoch")).unwrap(),
+                id
+            );
+            let state = app.native();
+            assert_eq!(room_status(&state.cast, &state.ktv)["room_kind"], "home");
+            let link = state
+                .cast
+                .room
+                .as_ref()
+                .unwrap()
+                .authorization_url()
+                .unwrap();
+            assert!(!link.contains("place_code"));
+            assert_eq!(Room::from_input(link).unwrap().room_kind(), Some("home"));
+            begin_check(&mut app, &id, (&request, "host-epoch")).unwrap();
+            assert_eq!(
+                app.native().ktv.session.as_ref().unwrap().phase,
+                Phase::Connecting
+            );
         }
     }
     #[test]

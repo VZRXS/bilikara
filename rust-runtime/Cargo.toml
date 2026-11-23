@@ -33,7 +33,7 @@ required-features = ["native-host"]
 name = "bilikara-updater"
 
 [features]
-native-host = ["dep:axum", "dep:tokio-util", "qrcode/svg", "dep:time", "dep:roxmltree", "dep:rxing", "dep:socket2"]
+native-host = ["dep:axum", "dep:tokio-util", "qrcode/svg", "dep:time", "dep:roxmltree", "dep:rxing", "dep:socket2", "dep:encoding_rs"]
 portable-loudness = ["dep:symphonia"]
 
 [dependencies]
@@ -48,6 +48,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 cosmic-text = { version = "0.17", default-features = false, features = ["std", "swash", "fontconfig"] }
 csv = "1.4"
 ebur128 = { version = "=0.1.10", default-features = false }
+encoding_rs = { version = "0.8", optional = true }
 fs2 = "0.4"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }

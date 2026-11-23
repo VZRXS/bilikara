@@ -342,6 +342,7 @@ impl State {
         json!({"auto_discovery":self.auto_discovery,"busy":self.room_busy || self.pending.is_some() || self.control_busy,
             "connected":self.connected,"room_name":self.room.as_ref().map(|r| &r.name),
             "connection_type":self.room.as_ref().map(super::super::purek::Room::connection_type),
+            "room_kind":self.room.as_ref().and_then(super::super::purek::Room::room_kind),
             "discovered":self.renderers.iter().map(|r|r.description.name.chars().take(100).collect::<String>()).collect::<Vec<_>>(),
             "error_code":self.room_error_projection().map(|(code,_)|code),
             "error_stage":self.room_error_projection().map(|(_,stage)|stage),

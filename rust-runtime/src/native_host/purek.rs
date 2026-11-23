@@ -157,7 +157,7 @@ pub(super) fn route(
         session.cast.room_error = None;
         session.cast.error_code = None;
         session.cast.room_failure = None;
-        let value = json!({"room_name":room.name,"connection_type":room.connection_type(),
+        let value = json!({"room_name":room.name,"connection_type":room.connection_type(),"room_kind":room.room_kind(),
                 "authorization_url":room.authorization_url()});
         session.cast.room = Some(room);
         session.revision += 1;

@@ -228,13 +228,13 @@
     byId("purek-output").hidden=!connected;
     byId("purek-output-name").textContent=connected?`${t("purek.title")} · ${snapshot.room_name||""}`:"";
     const recovery=assistance.recovery?.available===true;
-    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
+    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":snapshot?.room_kind==="home"?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
     const entryKey=connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
     byId("purek-open").setAttribute("aria-haspopup",connected&&!mobile?"false":"dialog");
     byId("purek-open").dataset.i18n=entryKey;byId("purek-open").textContent=t(entryKey);byId("purek-open").disabled=pending||snapshot?.busy===true;
     const dialogKey=snapshot?.connected?"purek.manage":mobile?(snapshot?.room_name?"purek.title":"ktv.scan"):"ktv.selectDevice";
     byId("purek-dialog-title").dataset.i18n=dialogKey;byId("purek-dialog-title").textContent=t(dialogKey);
-    const help=byId("purek-dialog-acquisition-help");help.dataset.i18n=mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
+    const help=byId("purek-dialog-acquisition-help");help.dataset.i18n=snapshot?.room_kind==="home"?"purek.homeHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
     byId("purek-authorization-step").hidden=!snapshot?.room_name;
     byId("purek-room-name").textContent=snapshot?.room_name||"";
     const reason={purek_output_no_av_transport:"noAvTransport",purek_output_no_video_format:"noVideoFormat",purek_output_validation_required:"validationRequired",purek_output_context_changed:"contextChanged",purek_output_interrupted:"interrupted",purek_output_not_requested:"notRequested",purek_output_request_rejected:"requestRejected",purek_output_no_delivery:"noDelivery"}[output?.last_error];
@@ -291,11 +291,12 @@
     for(const node of existing.values())node.remove();
     paintReceivers();
   }
-  const errorKey=code=>["camera_secure","camera_permission","qr_image","clipboard"].includes(code)?`ktv.error.${code}`
+  const errorKey=code=>["camera_secure","camera_permission","qr_image","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
       :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","network","http","identity_changed","busy","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // Host-only stage and stable code for support reports; never addresses or URLs.
   const errorText=code=>{
     if(code==="qr_open_failed")return t("qr.openFailed");
+    if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return t("purek.homeAuthorizationFailed");
     const stage=snapshot?.error_code===code&&["route","description","connection_manager","authorization","revalidation","health_check"].includes(snapshot?.error_stage)?snapshot.error_stage:"";
     return code.startsWith("cast_")?castError(code):code.startsWith("purek_")?`${t(errorKey(code))} (${stage?`${t(`purek.stage.${stage}`)} · `:""}${code})`:t(errorKey(code));
   };
@@ -303,7 +304,7 @@
   function showError(error){
     if(error?.name==="AbortError")return;
     const code=String(error?.code||"");
-    if(["camera_secure","camera_permission","qr_image"].includes(code)){scanner.stop();}
+    if(["camera_secure","camera_permission","qr_image","qr_encoding"].includes(code)){scanner.stop();}
     actionError=code;
     byId("purek-error").textContent=errorText(code);byId("purek-error").hidden=false;
   }

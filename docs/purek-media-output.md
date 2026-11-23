@@ -9,10 +9,30 @@
 桌面 Host 提供“请求 Remote 扫码”和现有连接管理/媒体输出。Android、iOS
 Host 使用本机实时相机或图片导入，复用 `ktv-scanner.js`；图片、文件名和像素留在本机。
 纯 K 专用域名交给 Host-only `/api/purek/prepare`，由 Rust `Room::from_input` 验证。
-扫码只暂存候选，用户仍须完成微信官方授权并明确检查连接。已连接设备时，通用扫码仍可用，房台码
+扫码只暂存候选；KTV 外层码仍须完成微信官方授权并明确检查连接，家用码则由检查连接为 Host 自己的 IP 登记。已连接设备时，通用扫码仍可用，房台码
 必须等当前连接或协助结束后才可处理。普通 DLNA 可继续通过手动设备地址明确连接。
 已认证、已登记身份的 Remote 仍使用一次性纯 K 协助许可，并且不能调用 Host-only 接口或在 Host
 设备上打开其他应用。
+
+家用海豚星空接收端使用裸 `http(s)://conn.dolphinstar.cn/Remote` 码，Rust 将其标记为
+`room_kind: home`，KTV 外层码为 `ktv`，普通 DLNA 为 null。家用码仅允许 `url`、`token`、
+可选 `name`/`appid`，拒绝重复键、夹带 `place_code`/`bill_id`/`projection_url` 或未知字段。
+目标必须为 HTTP、标准点分私网 IPv4 和显式非零端口，不允许路径、查询、片段、凭据或主机名。
+token 接受合成测试覆盖的 8-4 十六进制 UUID 前缀、完整 UUID 或 8–64 位十六进制变体；
+appid 如存在须为 32 位十六进制。KTV 外层码的既有 token、地址和字段规则不变。
+没有设备名时使用品牌名 Dolphinstar。Remote 暂存、Host 领取与连接沿用同一个绑定许可，
+家用码不等待不存在的门店 `place_code`。重启后旧 token 若被设备拒绝，错误在登记授权阶段
+报告并尝试撤销；用户须重新扫码，不通过 `GetAuthorization` 自动取新 token。
+
+jsQR 文本为空或含替换字符时，从 `binaryData` 先严格 UTF-8、再严格 GBK 解码；
+Rust 也为家用码的百分号编码 `name` 提供相同顺序的解码，其他凭据字段不做 GBK 宽松解释。
+官方链接返回前将名称规范化为 UTF-8，避免协助领取后再次解析卡住。
+[Encoding Standard](https://encoding.spec.whatwg.org/) 定义 GBK 的 TextDecoder 标签；
+[浏览器兼容数据](https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/TextDecoder.json)
+记录 Chromium 38、Safari 10.1 起支持 TextDecoder，因此目标 Android System WebView（含 83）、
+WKWebView 和 WebView2 按标准具备该入口。缺少 TextDecoder 或 GBK 表的环境仍能扫描 ASCII/UTF-8，
+遇到 GBK 明确提示更新 WebView 或粘贴二维码链接，不返回损坏的凭据。上述是兼容资料与软件测试，
+不是本次实际 WebView/接收端验收；真实扫码、登记、确认 UDN 和出画另由设备验证。
 
 普通 HTTP(S) 码只预览目标站点，点击打开才交给系统处理。Android 让系统通过 `ACTION_VIEW` 选择
 浏览器或已验证的 App Link，iOS 使用系统 URL 打开接口。纯 K 专用域名和含用户凭据的链接不可经过
