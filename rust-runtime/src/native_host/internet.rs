@@ -786,6 +786,52 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::cast::Mode;
+
+    #[test]
+    fn cast_volume_control_follows_active_pipeline_in_all_snapshots() {
+        let (mut app, _) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let composited_encoder = Some("mpeg2_software");
+        let unavailable = Some("unavailable");
+        let host_gain = Some("host_gain");
+        for (owns_playback, mode, l1, composited, level, expected) in [
+            (false, Mode::Live, true, composited_encoder, None, None),
+            (true, Mode::File, false, None, Some("L0"), unavailable),
+            (true, Mode::Live, false, None, Some("L0"), unavailable),
+            (true, Mode::File, true, None, Some("L1"), unavailable),
+            (true, Mode::Auto, true, None, Some("L1"), unavailable),
+            (true, Mode::Live, true, None, Some("L1"), host_gain),
+            (
+                true,
+                Mode::File,
+                true,
+                composited_encoder,
+                Some("L2"),
+                host_gain,
+            ),
+        ] {
+            let cast = &mut app.native().cast;
+            cast.owns_playback = owns_playback;
+            cast.mode = mode;
+            cast.l1 = l1;
+            cast.composited = composited;
+
+            let host = app.native_snapshot(true).unwrap();
+            let lan = app.native_snapshot(false).unwrap();
+            let public = public_state(&mut app).unwrap();
+            for snapshot in [&host, &lan, &public] {
+                assert_eq!(snapshot["media_output"]["pipeline_level"], json!(level));
+                assert_eq!(
+                    snapshot["media_output"]["volume_control"],
+                    json!(expected),
+                    "{mode:?} with pipeline {level:?}"
+                );
+            }
+            assert!(lan.get("cast").is_none());
+            assert!(public.get("cast").is_none());
+        }
+    }
+
     #[test]
     fn public_state_never_projects_ear_monitor_capability_or_anchor() {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();

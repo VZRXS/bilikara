@@ -3396,14 +3396,20 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
   state.data = snapshot;
   syncRemoteEarMonitor(snapshot);
-  globalThis.BilikaraVolumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
-  if (epochTransition === "restart" || previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id) {
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  volumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
+  const songChanged = epochTransition === "restart"
+    || previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id;
+  const cancelVolumeCommit = state.remoteVolumeCommitTimer && volumeControl?.networkVolumeUnavailable(snapshot.media_output);
+  if (songChanged || cancelVolumeCommit) {
     clearRemoteVolumeCommitTimer();
     state.remoteVolumeSaveSeq += 1;
     state.remoteSettingsEchoSuppressUntil = 0;
     state.remoteLocalVolumePercent = null;
     state.remoteLocalMuted = null;
-    globalThis.BilikaraVolumeControl?.resetForSong(elements.remoteVolumeSlider, snapshot.player_settings.volume_percent);
+  }
+  if (songChanged) {
+    volumeControl?.resetForSong(elements.remoteVolumeSlider, snapshot.player_settings.volume_percent);
   }
   const programChanged = Boolean(
     previousSnapshot
@@ -7303,7 +7309,10 @@ function renderRemoteVolumeControls(playbackMode, playerSettings) {
   elements.remoteVolumePanel.classList.toggle("hidden", !isLocalMode);
   const volumePercent = currentRemoteVolumePercent(playerSettings);
   const isMuted = currentRemoteMuted(playerSettings);
-  globalThis.BilikaraVolumeControl?.render(elements.remoteVolumeSlider, elements.remoteVolumeValue, volumePercent);
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  const unavailable = volumeControl?.networkVolumeUnavailable(state.data?.media_output);
+  volumeControl?.renderAvailability(elements.remoteVolumeSlider, unavailable);
+  volumeControl?.render(elements.remoteVolumeSlider, elements.remoteVolumeValue, volumePercent);
   const muteLabel = isMuted ? t("player.unmute") : t("player.mute");
   setRemoteIconVisibility(
     elements.remoteVolumeMuteButton,
@@ -8021,6 +8030,7 @@ async function commitRemoteVolumeSettings(payload, requestSeq) {
 }
 
 async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options = {}) {
+  if (globalThis.BilikaraVolumeControl?.networkVolumeUnavailable(state.data?.media_output)) return false;
   const payload = {};
   if (volumePercent !== undefined) {
     const boundedVolumePercent = boundedRemoteVolumePercent(volumePercent);
@@ -10126,6 +10136,7 @@ elements.remoteAvOffsetInput?.addEventListener("keydown", async (event) => {
 globalThis.BilikaraVolumeControl?.bind({
   slider: elements.remoteVolumeSlider,
   value: elements.remoteVolumeValue,
+  mute: elements.remoteVolumeMuteButton,
   t,
   getValue: () => currentRemoteVolumePercent(),
   getAutomatic: () => state.data?.automatic_volume,

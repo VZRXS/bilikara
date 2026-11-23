@@ -236,7 +236,7 @@ next 原有的快照字段保留名称、取值词汇和隐私边界，但只是
 
 | 快照字段 | 来源与语义 |
 | --- | --- |
-| `media_output` | 目标（`local`／`purek`／`native`）、状态、待播放意图、发送端估计进度、`pipeline_level`、offset 模式、错误与失败阶段。本地 L1 独立管线占用播放时改由该管线投影。公网 Remote 收到同一份脱敏投影 |
+| `media_output` | 目标（`local`／`purek`／`native`）、状态、待播放意图、发送端估计进度、`pipeline_level`、`volume_control`、offset 模式、错误与失败阶段。本地 L1 独立管线占用播放时改由该管线投影。公网 Remote 收到同一份脱敏投影 |
 | `player_control_command` | 投屏接管播放时由会话发布到既有 FIFO 的命令；本地播放器不认领、不发布观测、不 ACK |
 | `purek` | Host 专用：房间连接与下表的 `output` schema 1，附带父级 native session 的 `revision`、`state_epoch` |
 | `ktv_assistance`、`ktv_room` | Remote 协助挂在同一房间状态上，协议与公开字段不变 |
@@ -413,6 +413,8 @@ companion 缺少 L1 时使用 T3。
 - **L0 播放**：变调和延迟控件禁用，继续通过信息气泡显示 `media_output.pipeline_reason`。Host 和 Remote
   音轨按钮采用 `media_output.audio_track_switch`，区分暂时忙、文件重新合流和当前直播不支持换轨。
   L0 直播可切到文件交付或返回本地播放后换轨。
+- **投屏音量**：Host 与 LAN／公网 Remote 使用 `media_output.volume_control`。直播 L1 和 L2 为
+  `host_gain`；L0 和文件 L1 为 `unavailable`。当投屏投影缺少该字段时，音量控件也会禁用。
 - **L0 文件换轨**：Rust 在旧文件仍可播放时，用指定的已缓存音轨准备 T3 文件。发布新 URI、接收端开始读取新
   代次的数据，并恢复歌曲位置和暂停状态后，才提交所选音轨。接收端拒绝新 URI 或未读取时重新发布原文件。
   切换可能因接收端缓冲短暂中断。两次交付均失败时报告恢复失败并使用会话既有的退出路径。

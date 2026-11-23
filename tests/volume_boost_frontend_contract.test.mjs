@@ -3,9 +3,73 @@ import { readSourceText as readFileSync } from './frontend_contract_support.mjs'
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
 import { sourceIndex, concatenate } from './frontend_contract_support.mjs';
+
+for (const [client, file, renderName, nextName] of [
+  ['Host', 'app.js', 'renderVolumeControls', 'networkDspUnavailable'],
+  ['Remote', 'remote.js', 'renderRemoteVolumeControls', 'renderRemoteKeyShiftControls'],
+]) {
+  test(`${client} volume availability follows the public cast capability`, () => {
+    const source = readFileSync(path.join(ROOT, 'static', file), 'utf8');
+    const render = source.slice(sourceIndex(source, `function ${renderName}(`),
+      sourceIndex(source, `function ${nextName}(`));
+    const state = {data: {}, localPlayerVolume: 0.6, localPlayerMuted: false};
+    const elements = {};
+    for (const suffix of ['Panel', 'Slider', 'Value', 'MuteButton']) {
+      const name = (client === 'Host' ? 'volume' : 'remoteVolume') + suffix;
+      elements[name] = {querySelectorAll: () => [], setAttribute() {}, classList: {toggle() {}}};
+    }
+    const context = {
+      state, elements, t: key => key, volumePercentText: () => '60%', setClassToggle() {},
+      currentRemoteVolumePercent: () => 60, currentRemoteMuted: () => false, setRemoteIconVisibility() {},
+    };
+    runInNewContext(readFileSync(path.join(ROOT, 'static/volume-control.js'), 'utf8'), context);
+    const {BilikaraVolumeControl} = context;
+    const availability = [];
+    BilikaraVolumeControl.render = (_slider, _value, percent) => assert.equal(percent, 60);
+    BilikaraVolumeControl.renderAvailability = (slider, unavailable) => {
+      assert.equal(slider, elements.volumeSlider || elements.remoteVolumeSlider);
+      availability.push(unavailable);
+    };
+    const renderClient = runInNewContext(render + '\n' + renderName, context);
+    for (const [target, pipeline_level, volume_control, unavailable] of [
+      ['local', null, null, false],
+      ['purek', 'L0', 'unavailable', true],
+      ['purek', 'L1', 'unavailable', true],
+      ['purek', 'L1', 'host_gain', false],
+      ['purek', 'L2', 'host_gain', false],
+      ['purek', 'L2', undefined, true],
+      ['purek', 'L2', 'unknown', true],
+      ['native', 'L1', null, false],
+    ]) {
+      state.data = {media_output: {target, pipeline_level, volume_control}};
+      renderClient('local');
+      assert.equal(availability.at(-1), unavailable, [target, pipeline_level, volume_control].join('/'));
+    }
+    if (client === 'Host') {
+      assert.deepEqual(availability, [false, true, false, true, false],
+        'The Host updates its cached controls when the capability changes');
+    }
+  });
+}
+
+test('Internet Remote preserves the public cast volume capability', () => {
+  const source = readFileSync(path.join(ROOT, 'static/remote-transport-client.js'), 'utf8');
+  const start = sourceIndex(source, 'function localState(');
+  const map = runInNewContext(source.slice(start, sourceIndex(source, 'function identitySessionId(', start))
+    + '\nlocalState;', {
+    localItem: () => null, localHistoryItem: () => null, identitySessionId: () => 'test',
+    state: {remoteState: null},
+  });
+  for (const volume_control of ['host_gain', 'unavailable']) {
+    const media_output = {target: 'purek', pipeline_level: 'L1', volume_control};
+    assert.deepEqual(map({media_output}).media_output, media_output);
+  }
+});
+
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const VolumeBoostFrontendTest = {
 async setUpClass() {

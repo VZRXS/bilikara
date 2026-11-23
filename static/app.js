@@ -15750,12 +15750,15 @@ function renderVolumeControls(playbackMode) {
   }
 
   const isLocalMode = playbackMode === "local";
-  globalThis.BilikaraVolumeControl?.refreshAutomatic(elements.volumeSlider);
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  const unavailable = volumeControl?.networkVolumeUnavailable(state.data?.media_output);
+  volumeControl?.refreshAutomatic(elements.volumeSlider);
   const volumePercent = Math.round(state.localPlayerVolume * 100);
   const label = volumePercentText();
   const muteLabel = state.localPlayerMuted ? t("player.unmute") : t("player.mute");
   const signature = JSON.stringify({
     isLocalMode,
+    unavailable,
     volumePercent,
     label,
     muteLabel,
@@ -15768,7 +15771,8 @@ function renderVolumeControls(playbackMode) {
   state.volumeControlsRenderSignature = signature;
 
   setClassToggle(elements.volumePanel, "hidden", !isLocalMode);
-  globalThis.BilikaraVolumeControl?.render(elements.volumeSlider, elements.volumeValue, volumePercent);
+  volumeControl?.renderAvailability(elements.volumeSlider, unavailable);
+  volumeControl?.render(elements.volumeSlider, elements.volumeValue, volumePercent);
   elements.volumeMuteButton.querySelectorAll("[data-volume-icon]").forEach((icon) => {
     icon.classList.toggle("hidden", icon.dataset.volumeIcon !== (state.localPlayerMuted ? "muted" : "unmuted"));
   });
@@ -22790,6 +22794,7 @@ elements.avOffsetInput?.addEventListener("keydown", async (event) => {
 globalThis.BilikaraVolumeControl?.bind({
   slider: elements.volumeSlider,
   value: elements.volumeValue,
+  mute: elements.volumeMuteButton,
   t,
   getValue: () => Math.round(state.localPlayerVolume * 100),
   getAutomatic: () => state.data?.automatic_volume,

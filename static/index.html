@@ -823,9 +823,11 @@
                     aria-expanded="false" aria-describedby="host-volume-info"
                     data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span
                       class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                  <span class="cache-advanced-tooltip" id="host-volume-info" role="tooltip"
-                    data-i18n="player.volumeBoostHelp">100% 后再次右滑，可放大至 500%。
-切歌恢复 100% 上限。</span>
+                  <span class="cache-advanced-tooltip" id="host-volume-info" role="tooltip">
+                    <span data-volume-default-help data-i18n="player.volumeBoostHelp">100% 后再次右滑，可放大至 500%。
+切歌恢复 100% 上限。</span><span id="host-volume-network-help" data-volume-network-help
+                      data-i18n="mediaOutput.volumeUnavailable" hidden></span>
+                  </span>
                 </span>
               </div>
             </div>

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import {chromium} from 'playwright';
 import {openManage,idle,dictionary,appSection,read} from './cast_browser_support.mjs';
 
 test('native presentation snapshots keep one renderer owner and reject mismatched or stale counters',()=>{
@@ -197,6 +198,214 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
     assert.deepEqual(geometry.close,[32,32]);assert.deepEqual(geometry.title,['18px','24px']);assert.equal(geometry.inset,20);
     assert.ok(Math.abs(geometry.top-16)<=1&&Math.abs(geometry.right-16)<=1,JSON.stringify(geometry));
   }
+});
+
+test('Host cast volume explains unsupported delivery and keeps its control geometry', async t => {
+  const page = await openManage(t);
+  await page.locator('#purek-close').click();
+  await page.addStyleTag({content: read('volume-control.css')});
+  await page.evaluate(html => {
+    const host = new DOMParser().parseFromString(html, 'text/html');
+    const controls = document.createElement('div');
+    controls.className = 'stage-extended-controls';
+    controls.append(host.getElementById('volume-panel'));
+    document.body.append(controls);
+    window.elements = {
+      volumePanel: document.getElementById('volume-panel'),
+      volumeSlider: document.getElementById('volume-slider'),
+      volumeValue: document.getElementById('volume-value'),
+      volumeMuteButton: document.getElementById('volume-mute-button'),
+    };
+    state.localPlayerVolume = 0.6;
+    state.localPlayerMuted = false;
+    window.setClassToggle = (node, name, active) => node.classList.toggle(name, active);
+  }, read('index.html'));
+  await page.addScriptTag({content: read('volume-control.js')});
+  await page.addScriptTag({content: [
+    appSection('const cacheAdvancedInfoHoverDelayMs', 'function syncVisiblePlaybackContextualTooltipPosition()'),
+    appSection('function resetContextualTooltipPosition(', 'function renderProvidedRemoteQr('),
+    appSection('function bindHostContextualInfo(', 'elements.hostWorkspaceButtons?.forEach'),
+    appSection('function volumePercentText()', 'function networkDspUnavailable()'),
+  ].join('\n')});
+  await page.evaluate(() => {
+    BilikaraVolumeControl.bind({
+      slider: elements.volumeSlider, value: elements.volumeValue, mute: elements.volumeMuteButton,
+      t, getValue: () => 60, onInput() {},
+      onCommit: () => new Promise(resolve => { window.finishVolumeWrite = resolve; }),
+    });
+    window.renderCastVolume = (target, pipeline_level, volume_control) => {
+      state.data.media_output = {target, pipeline_level, volume_control};
+      renderVolumeControls('local');
+    };
+    renderCastVolume('local', null, null);
+  });
+  const trigger = page.locator('button[aria-describedby="host-volume-info"]');
+  const help = page.locator('#host-volume-network-help');
+  const defaultHelp = page.locator('#host-volume-info [data-volume-default-help]');
+  const controls = page.locator('#volume-slider, #volume-mute-button, #volume-value');
+  const sizes = locator => locator.evaluateAll(nodes => nodes.map(node => {
+    const {width, height} = node.getBoundingClientRect();
+    return [width, height];
+  }));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const controlSizes = await sizes(controls);
+  assert.ok(controlSizes.every(([width, height]) => width > 0 && height > 0));
+  await trigger.click();
+  const cases = [
+    ['purek', 'L0', 'unavailable', true],
+    ['purek', 'L1', 'unavailable', true],
+    ['purek', 'L1', null, true],
+    ['purek', 'L1', 'host_gain', false],
+    ['purek', 'L2', 'host_gain', false],
+    ['purek', null, 'unavailable', true],
+    ['local', null, null, false],
+  ];
+  for (const language of ['zh', 'en', 'ja']) {
+    for (const [target, level, capability, blocked] of cases) {
+      await page.evaluate(({language, target, level, capability}) => {
+        fixture.language(language);
+        renderCastVolume(target, level, capability);
+      }, {language, target, level, capability});
+      assert.equal(await trigger.isEnabled(), true);
+      assert.equal(await help.isVisible(), blocked);
+      assert.equal(await defaultHelp.isVisible(), !blocked);
+      assert.equal(await help.textContent(), dictionary[language]['mediaOutput.volumeUnavailable']);
+      assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.disabled)), Array(3).fill(blocked));
+      assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-describedby'))),
+        Array(3).fill(blocked ? 'host-volume-network-help' : null));
+      assert.deepEqual(await sizes(controls), controlSizes);
+    }
+  }
+  await page.evaluate(() => closeCacheAdvancedInfo());
+  await page.locator('#volume-value').click();
+  const editor = page.locator('.volume-adjust-popover');
+  const steps = editor.locator('[data-volume-step]');
+  await editor.evaluate(dialog => Promise.allSettled(dialog.getAnimations().map(animation => animation.finished)));
+  const stepSizes = await sizes(steps);
+  assert.ok(stepSizes.every(([width, height]) => width > 0 && height > 0));
+  await steps.first().click();
+  await page.waitForFunction(() => typeof window.finishVolumeWrite === 'function');
+  await page.evaluate(() => {
+    renderCastVolume('purek', 'L1', 'unavailable');
+    finishVolumeWrite();
+  });
+  await page.waitForFunction(() => !document.querySelector('[data-volume-close]').disabled);
+  assert.deepEqual(await steps.evaluateAll(nodes => nodes.map(node => node.disabled)), [true, true]);
+  assert.deepEqual(await sizes(steps), stepSizes);
+  await page.evaluate(() => renderCastVolume('purek', 'L2', 'host_gain'));
+  assert.deepEqual(await steps.evaluateAll(nodes => nodes.map(node => node.disabled)), [false, false]);
+  assert.deepEqual(await sizes(steps), stepSizes);
+});
+
+test('Remote cast volume reads the projected capability and cancels queued writes', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 393, height: 844}, hasTouch: true, reducedMotion: 'reduce'});
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route => route.abort());
+  await page.setContent(`<main class="playback-sheet is-open"><div class="playback-sheet-panel">
+    <div class="playback-sheet-body"><div class="playback-sheet-secondary"></div></div></div></main>`);
+  for (const file of ['accent-palette.css', 'remote.css', 'volume-control.css', 'ui-surfaces.css']) {
+    await page.addStyleTag({content: read(file)});
+  }
+  await page.evaluate(({html, strings}) => {
+    const markup = new DOMParser().parseFromString(html, 'text/html');
+    const panel = markup.getElementById('remote-volume-panel');
+    document.querySelector('.playback-sheet-secondary').append(panel);
+    for (const node of panel.querySelectorAll('[data-i18n]')) node.textContent = strings[node.dataset.i18n];
+    window.elements = {
+      remoteVolumePanel: panel,
+      remoteVolumeSlider: panel.querySelector('#remote-volume-slider'),
+      remoteVolumeValue: panel.querySelector('#remote-volume-value'),
+      remoteVolumeMuteButton: panel.querySelector('#remote-volume-mute-button'),
+    };
+    window.t = key => strings[key] || key;
+    window.state = {
+      data: {media_output: {target: 'local'}, state_revision: 1, player_settings: {volume_percent: 60}},
+      remoteVolumeSaveSeq: 0, remoteLocalVolumePercent: null, remoteLocalMuted: null,
+    };
+    window.currentStateRevision = snapshot => snapshot.state_revision;
+    window.stateEpochTransition = () => 'same';
+    window.renderSignatureForSnapshot = snapshot => JSON.stringify(snapshot.media_output);
+    window.syncRemoteEarMonitor = () => {};
+    window.currentPlayerStatus = () => null;
+    window.clearCurrentPlaybackClock = () => {};
+    window.syncRemoteIdentityWithSnapshot = () => {};
+    window.scheduleFavlistBrowseReloadFromState = () => {};
+    window.frontendPlaybackMode = () => 'local';
+    window.scheduleRender = () => renderRemoteVolumeControls('local', state.data.player_settings);
+    window.calls = [];
+    window.apiPost = (...args) => { calls.push(args); return state.data; };
+    window.remoteVolumeCommitDebounceMs = 160;
+    window.playerSettingsEchoSuppressMs = 1000;
+  }, {html: read('remote.html'), strings: dictionary.en});
+  const source = read('remote.js').replaceAll('\r\n', '\n');
+  const section = (start, end) => {
+    const from = source.indexOf(start), to = source.indexOf(end, from);
+    assert.ok(from >= 0 && to > from, start);
+    return source.slice(from, to);
+  };
+  await page.addScriptTag({content: read('volume-control.js')});
+  await page.addScriptTag({content: [
+    section('function applyStateSnapshot(', 'function clearEventStreamReconnectTimer('),
+    section('function boundedRemoteVolumePercent(', 'function serverRemoteAvOffsetMs('),
+    section('function serverRemoteVolumePercent(', 'function renderRemoteAvSyncControls('),
+    section('function renderRemoteVolumeControls(', 'function renderRemoteKeyShiftControls('),
+    section('function clearRemoteVolumeCommitTimer(', 'function hasLocalSplitMedia('),
+    section('let remoteContextualInfoPositionFrame', 'elements.playbackSheetSummaryCopy?.addEventListener('),
+    section('document.addEventListener("click", (event) => {\n  if (\n    state.playbackMetadataPopoverField',
+      'document.addEventListener("keydown"'),
+  ].join('\n')});
+  await page.evaluate(() => {
+    BilikaraVolumeControl.bind({
+      slider: elements.remoteVolumeSlider, value: elements.remoteVolumeValue, mute: elements.remoteVolumeMuteButton,
+      t, getValue: () => currentRemoteVolumePercent(),
+      onInput: percent => setRemoteVolumeSettings({volumePercent: percent}, {debounce: true}),
+      onCommit: percent => setRemoteVolumeSettings({volumePercent: percent}),
+    });
+    window.updateVolumeProjection = output => applyStateSnapshot({
+      ...state.data, state_revision: state.data.state_revision + 1, media_output: output,
+    });
+    scheduleRender();
+  });
+  const trigger = page.locator('button[aria-describedby="remote-volume-info"]');
+  const tooltip = page.locator('#remote-volume-info');
+  const notice = page.locator('#remote-volume-network-help');
+  const controls = page.locator('#remote-volume-slider, #remote-volume-value, #remote-volume-mute-button');
+  const measure = () => controls.evaluateAll(nodes => nodes.map(node => [node.offsetWidth, node.offsetHeight]));
+  const initialSizes = await measure();
+  assert.ok(initialSizes.every(([width, height]) => width > 0 && height > 0));
+  await trigger.click();
+  await tooltip.waitFor({state: 'visible'});
+  for (const [target, pipeline_level, volume_control, blocked] of [
+    ['purek', 'L0', 'unavailable', true],
+    ['purek', 'L1', 'unavailable', true],
+    ['purek', 'L1', 'host_gain', false],
+    ['purek', 'L2', 'host_gain', false],
+    ['purek', 'L1', undefined, true],
+    ['local', null, null, false],
+  ]) {
+    await page.evaluate(update => updateVolumeProjection(update), {target, pipeline_level, volume_control});
+    await notice.waitFor({state: blocked ? 'visible' : 'hidden'});
+    assert.equal(await notice.textContent(), dictionary.en['mediaOutput.volumeUnavailable']);
+    assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.disabled)), Array(3).fill(blocked));
+    assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-describedby'))),
+      Array(3).fill(blocked ? 'remote-volume-network-help' : null));
+    assert.deepEqual(await measure(), initialSizes);
+  }
+  await page.clock.install();
+  const queued = await page.evaluate(async () => {
+    await setRemoteVolumeSettings({volumePercent: 72}, {debounce: true});
+    const queuedBefore = Boolean(state.remoteVolumeCommitTimer);
+    updateVolumeProjection({target: 'purek', pipeline_level: 'L1', volume_control: 'unavailable'});
+    return [queuedBefore, state.remoteVolumeCommitTimer, await setRemoteVolumeSettings({isMuted: true})];
+  });
+  assert.deepEqual(queued, [true, null, false]);
+  assert.equal(await page.locator('#remote-volume-value').textContent(), '60%');
+  await page.clock.runFor(200);
+  assert.deepEqual(await page.evaluate(() => calls), []);
+  assert.deepEqual(errors, []);
 });
 
 test('Host DSP controls follow L0/L1 availability without losing pending guards or help access',async t=>{
