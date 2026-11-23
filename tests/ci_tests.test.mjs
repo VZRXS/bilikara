@@ -26,7 +26,7 @@ test('required ear-transcode browser gate runs once after ear-companion in the L
   const gate = desktopChecks.indexOf('name: Verify real libav prerequisite contracts');
   for (const prerequisite of ['echo "BILIKARA_TEST_LIBAV_COMPANION=',
     'npm exec -- playwright install --with-deps chromium webkit',
-    'apt-get install -y g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf ffmpeg']) {
+    'apt-get install -y g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev patchelf ffmpeg']) {
     const index = desktopChecks.indexOf(prerequisite);
     assert.ok(index >= 0 && index < gate, prerequisite);
   }
