@@ -181,9 +181,13 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   assert.deepEqual(streams.map(s=>s.codec_name).sort(),['aac','mpeg2video']);
   assert.deepEqual(streams.filter(s=>s.width).map(s=>[s.width,s.height]),[[320,180]]);
   // One decodable stream: frame times only increase, without holes.
-  const times=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',['-v','error','-select_streams','v:0','-show_entries','frame=best_effort_timestamp_time','-of','csv=p=0',ts],process.env,60000);
+  // Read JSON, not CSV: MPEG-2 frames carry pan-scan and GOP timecode side
+  // data, which ffprobe still emits as empty CSV fields ("1.041711,").
+  const times=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',['-v','error','-select_streams','v:0','-show_entries','frame=best_effort_timestamp_time','-of','json',ts],process.env,60000);
   assert.equal(times.status,0,times.stderr);
-  const pts=times.stdout.split('\n').filter(line=>line.trim()).map(Number);
+  const pts=JSON.parse(times.stdout).frames.map(frame=>Number(frame.best_effort_timestamp_time));
+  assert.ok(pts.length>0,'decoded video frames');
+  pts.forEach((time,i)=>assert.ok(Number.isFinite(time),`frame ${i} has a timestamp: ${time}`));
   for(let i=1;i<pts.length;i++){
     assert.ok(pts[i]>pts[i-1],`frame ${i} time ${pts[i]} after ${pts[i-1]}`);
     assert.ok(pts[i]-pts[i-1]<0.2,`no hole at frame ${i}: ${pts[i-1]} -> ${pts[i]}`);

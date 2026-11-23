@@ -111,8 +111,10 @@ async function openHost(ready) {
   let host=await openHost(ready);let initial=await okay("/api/state");
   assert.equal(initial.current_item.id,"current");
   // The independent scheduler can report the unavailable imported source before
-  // the browser's first snapshot; neither state has a completed artifact.
-  assert.ok(['pending','failed'].includes(initial.current_item.cache_status));assert.match(initial.current_item.cache_message,/unavailable/);
+  // the browser's first snapshot; neither state has a completed artifact. A
+  // disabled imported policy projects its unavailable reason onto every item, so
+  // compare with that projection rather than the deprecation wording.
+  assert.ok(['pending','failed'].includes(initial.current_item.cache_status));assert.ok(initial.current_item.cache_message);assert.equal(initial.current_item.cache_message,initial.cache_policy.unavailable_reason);
   assert.equal(initial.current_item.video_media_url,"");assert.equal(initial.current_item.video_relative_path,"");assert.deepEqual(initial.playlist.map(v=>v.id),["queued","remove-me"]);
   assert.deepEqual(initial.session_users,["Alice","Bob"]);assert.equal(initial.history.length,1);assert.equal(initial.session_played.length,1);
   assert.equal(initial.bbdown.logged_in,true);assert.equal(initial.cache_policy.download_source,"bbdown");assert.equal(initial.cache_policy.enabled,false);

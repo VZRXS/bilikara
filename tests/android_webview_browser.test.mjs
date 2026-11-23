@@ -45,7 +45,9 @@ for (const missingTimeout of [true, false]) test(`Host startup, LAN QR, fixture 
     const active = new Set(), originalSet = window.setTimeout, originalClear = window.clearTimeout;
     window.setTimeout = function (fn, ms, ...args) {
       let id; id = originalSet(() => { active.delete(id); fn(...args); }, ms);
-      if ([10000, 15000].includes(ms)) active.add(id);
+      // Request deadlines only. The ear-monitor Host clock re-arms its 15 s
+      // idle keep-warm timer indefinitely while enabled; it is not a deadline.
+      if ([10000, 15000].includes(ms) && !String(new Error().stack).includes('/host-observation-clock.js:')) active.add(id);
       return id;
     };
     window.clearTimeout = function (id) { active.delete(id); return originalClear(id); };
