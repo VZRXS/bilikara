@@ -117,13 +117,15 @@ struct Candidate {
     recoverable: bool,
 }
 impl Candidate {
-    fn current(&self, epoch: &str, room: &RoomState) -> bool {
+    fn owns_room(&self, epoch: &str, room: &RoomState) -> bool {
         self.origin.host_epoch == epoch
             && self.binding.host_epoch == epoch
             && self.binding.room_generation == room.room_generation
             && room.room.is_some()
             && !room.connected
-            && Instant::now() < self.deadline
+    }
+    fn current(&self, epoch: &str, room: &RoomState) -> bool {
+        self.owns_room(epoch, room) && Instant::now() < self.deadline
     }
     fn owned(&self, session: &Session, epoch: &str, room: &RoomState) -> bool {
         !self.recoverable
@@ -354,12 +356,13 @@ fn retire(app: &mut AppState, phase: Phase) {
 /// unconnected room it is discarded together with that room; returns whether
 /// this happened. Used before a room-generation change (disconnect) so the
 /// Remote's credential can never outlive the candidate that staged it.
+/// Expiry revokes the grant, not ownership of a room awaiting cleanup.
 pub(crate) fn release_staged_room(state: &mut NativeSession) -> bool {
     let staged = state
         .ktv
         .candidate
         .as_ref()
-        .is_some_and(|candidate| candidate.current(&state.state_epoch, &state.cast));
+        .is_some_and(|candidate| candidate.owns_room(&state.state_epoch, &state.cast));
     if staged {
         discard_candidate(state);
         state.revision += 1;
@@ -1762,6 +1765,82 @@ mod tests {
         assert!(app.native().ktv.candidate.is_none());
         assert!(request_resume(&mut app, &id).is_ok() || app.native().ktv.candidate.is_none());
     }
+
+    #[test]
+    fn retain_room_disconnect_releases_an_expired_candidate_before_refresh() {
+        for source in ["lan", "internet", "recovery"] {
+            let mut app = setup();
+            let id = if source == "lan" {
+                lan(&mut app, "phone", true).1
+            } else {
+                secure(&mut app, "phone")
+            };
+            let request = staged_url(&mut app, &id, &purek_qr());
+            if source == "recovery" {
+                retire(&mut app, Phase::Disconnected);
+            }
+            app.native().ktv.candidate.as_mut().unwrap().deadline =
+                Instant::now() - Duration::from_secs(1);
+            // No refresh between expiry and disconnect: the credential still
+            // belongs to this candidate even though its grant is no longer live.
+            crate::native_host::cast_session::disconnect_room(app.native(), true);
+            assert!(
+                app.native().cast.room.is_none(),
+                "{source}: expired credential retained"
+            );
+            assert!(
+                app.native().ktv.candidate.is_none(),
+                "{source}: expired candidate retained"
+            );
+            refresh(&mut app);
+            assert!(host_candidate_connection(&mut app, (&request, "host-epoch")).is_err());
+            assert!(begin_check(&mut app, &id, (&request, "host-epoch")).is_err());
+        }
+    }
+
+    #[test]
+    fn retain_room_disconnect_preserves_a_new_host_room_after_candidate_expiry() {
+        for internet in [false, true] {
+            let mut app = setup();
+            let id = if internet {
+                secure(&mut app, "phone")
+            } else {
+                lan(&mut app, "phone", true).1
+            };
+            let request = staged_url(&mut app, &id, &purek_qr());
+            app.native().ktv.candidate.as_mut().unwrap().deadline =
+                Instant::now() - Duration::from_secs(1);
+            // Host preparation replaces the room in a newer generation. Use
+            // identical credentials to prove ownership is not URL equality.
+            app.native().cast.room_generation += 1;
+            app.native().cast.room = Some(Room::parse(&purek_qr()).unwrap());
+            let host_generation = app.native().cast.room_generation;
+            crate::native_host::cast_session::disconnect_room(app.native(), true);
+            assert_eq!(app.native().cast.room_generation, host_generation + 1);
+            assert!(
+                app.native()
+                    .cast
+                    .room
+                    .as_ref()
+                    .unwrap()
+                    .authorization
+                    .is_some()
+            );
+            refresh(&mut app);
+            assert!(app.native().ktv.candidate.is_none());
+            assert!(
+                app.native()
+                    .cast
+                    .room
+                    .as_ref()
+                    .unwrap()
+                    .authorization
+                    .is_some()
+            );
+            assert!(host_candidate_connection(&mut app, (&request, "host-epoch")).is_err());
+        }
+    }
+
     #[test]
     fn explicit_retry_clears_the_old_failure_without_replacing_candidate_ownership() {
         let mut app = setup();
