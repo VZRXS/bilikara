@@ -103,6 +103,7 @@ pub(crate) struct State {
     pub output_failure: Option<(String, &'static str)>,
     /// Nonterminal track-switch result for the current output.
     pub track_error: Option<&'static str>,
+    pub(super) switching_track: bool,
     pub connection_id: Option<String>,
     pub reconnect: Option<Reconnect>,
     pub(super) address_confirmed: bool,
@@ -242,6 +243,7 @@ impl State {
         self.room_failure = None;
         self.output_failure = None;
         self.track_error = None;
+        self.switching_track = false;
         self.capability_probe_running = false;
         self.protocol_state = None;
         self.protocol_error = None;
@@ -250,6 +252,15 @@ impl State {
         self.published_resume = None;
         self.delivered = false;
         self.l1 = false;
+    }
+
+    pub(crate) fn prefer_local_playback(&mut self) {
+        if self.reconnect.is_some() {
+            // Fence a sleeping retry and a connection already awaiting SOAP.
+            // Keep the user's local command and position when the worker drains.
+            self.replace(Request::Disconnect, Phase::Recovering);
+            self.resume_status_pending = false;
+        }
     }
 
     pub(crate) fn volume_control(&self) -> Option<&'static str> {

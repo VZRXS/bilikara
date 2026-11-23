@@ -170,7 +170,8 @@ impl State {
             "volume_error":(self.owns_playback && !self.volume_host_gain && self.receiver_volume.failed)
                 .then_some("cast_receiver_volume_failed"),
             "pipeline_reason":self.pipeline_reason(),
-            "audio_track_switch":if !self.owns_playback {"local"} else if self.phase != Phase::Active || self.control_busy || !self.delivered {"pending"}
+            "audio_track_switch":if !self.owns_playback {"local"} else if self.switching_track || matches!(self.control, Some(Control::FileTrack { .. })) {"switching"}
+                else if self.phase != Phase::Active || self.control_busy || !self.delivered {"pending"}
                 else if self.l1 {"direct"} else if self.mode == Mode::File {"remux"} else {"file_required"},
             "picture":self.picture,"composite_encoder":self.composited,
             "composite_reason":if self.connected {self.composite_refusal} else {None},

@@ -16,6 +16,66 @@ fn stopped() -> SoapReply {
     )
 }
 
+#[test]
+fn candidate_track_delivery_has_one_seven_second_deadline_across_both_attempts() {
+    run(async {
+        let temp = Temp::new();
+        let path = temp.file("track.ts", &[0x47; 188 * 4]);
+        let endpoint = endpoint().await;
+        let media = fixture_file(&endpoint, 1, &path, false, false);
+        let fixture = Fixture::start(vec![
+            SoapReply::ok(SoapAction::Stop),
+            stopped(),
+            SoapReply::ok(SoapAction::SetAVTransportURI),
+            SoapReply::ok(SoapAction::Play),
+            SoapReply::ok(SoapAction::Stop),
+            stopped(),
+            // Both Play calls succeed, but the receiver never reads the file.
+            // Independent 3s windows plus this SOAP delay would take over 8s.
+            SoapReply::ok(SoapAction::SetAVTransportURI).delayed(Duration::from_secs(2)),
+            SoapReply::ok(SoapAction::Play),
+        ]);
+        let client = ControlClient::with_policy(
+            fixture.renderer(),
+            &[Ipv4Addr::LOCALHOST],
+            NetworkPolicy::LoopbackFixture,
+            HTTP_TIMEOUT,
+        )
+        .unwrap();
+        let cancel = CancellationToken::new();
+        let op = tokio::time::timeout(
+            Duration::from_millis(7300),
+            client.start_with_delivery(
+                StartRequest {
+                    uri: &media.uri,
+                    title: "track",
+                    file: None,
+                    capabilities: CapabilityQuery::Skip,
+                },
+                &cancel,
+                Some((&endpoint, 1, DeliveryPolicy::CandidateTrack)),
+            ),
+        )
+        .await
+        .expect("the second SOAP exchange must use the original 7s budget");
+        assert_eq!(
+            op.result.unwrap_err().code,
+            crate::dlna::ErrorCode::ReceiverStalled
+        );
+        let last = op.stages.last().unwrap();
+        assert_eq!(last.stage, crate::dlna::Stage::DeliveryConfirmation);
+        assert_eq!(last.attempt, 2);
+        assert!(last.elapsed >= Duration::from_secs(7));
+        assert_eq!(
+            tokio::task::spawn_blocking(move || fixture.join())
+                .await
+                .unwrap()
+                .len(),
+            8
+        );
+    });
+}
+
 /// Simulated receiver pull from a plain thread (the fixture hook is sync).
 fn pull(address: std::net::SocketAddr, path: String) {
     std::thread::spawn(move || {

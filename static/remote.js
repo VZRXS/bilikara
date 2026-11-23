@@ -7059,6 +7059,8 @@ if (typeof ResizeObserver === "function" && elements.audioVariantBar) {
 document.fonts?.ready?.then(syncAudioVariantLayout);
 
 function renderAudioVariantBar(currentItem, playbackMode) {
+  const variants = currentItem && playbackMode === "local" ? partOptionsForItem(currentItem) : [];
+  window.BilikaraPartSelector?.renderCastStatus(state.data?.media_output, variants.length > 1);
   if (playbackMode !== "local" || !currentItem) {
     state.audioVariantBarRenderSignature = "";
     setAudioVariantPopoverOpen(false);
@@ -7069,7 +7071,6 @@ function renderAudioVariantBar(currentItem, playbackMode) {
     return;
   }
 
-  const variants = partOptionsForItem(currentItem);
   if (variants.length <= 1) {
     state.audioVariantBarRenderSignature = "";
     setAudioVariantPopoverOpen(false);
@@ -10481,8 +10482,7 @@ async function handleAudioVariantSelection(event) {
       state.audioVariantSwitchUnlockAt = 0;
     }
   } catch (error) {
-    const key = `cast.error.${error.code}`;
-    setFormMessage(t(key) !== key ? t(key) : error.message, true);
+    setFormMessage(window.BilikaraPartSelector.selectionError(error), true);
   } finally {
     state.audioVariantSwitchInFlight = false;
     scheduleAudioVariantSwitchUnlock();

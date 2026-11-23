@@ -36,9 +36,8 @@ pub struct StartRequest<'a> {
 #[derive(Clone, Copy)]
 pub enum DeliveryPolicy {
     RetryOnce,
-    // Track selection rolls back to the original audio if the candidate
-    // never writes media. Preserve its stronger acceptance condition.
-    RollBackTrack,
+    // The selected track is committed only after bytes reach the receiver.
+    CandidateTrack,
     RestoreTrack,
 }
 
@@ -246,9 +245,32 @@ impl ControlClient {
         delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
     ) -> Operation<StartResult> {
         let mut stages = Vec::new();
-        let result = self
-            .start_inner(request, cancel, delivery, &mut stages)
-            .await;
+        let start = self.start_inner(request, cancel, delivery, &mut stages);
+        let result = if matches!(delivery, Some((_, _, DeliveryPolicy::CandidateTrack))) {
+            // Bound both attempts, including the receiver's SOAP response times.
+            let since = Instant::now();
+            match tokio::time::timeout(Duration::from_secs(7), start).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let result = Err(DlnaError::new(ErrorCode::ReceiverStalled));
+                    let mut stage =
+                        StageResult::new(Stage::DeliveryConfirmation, since, None, &result)
+                            .for_device(&self.renderer.context);
+                    stage.attempt = if stages
+                        .iter()
+                        .any(|s| s.stage == Stage::DeliveryConfirmation)
+                    {
+                        2
+                    } else {
+                        1
+                    };
+                    stages.push(stage);
+                    result
+                }
+            }
+        } else {
+            start.await
+        };
         Operation {
             result,
             stages,
@@ -333,10 +355,7 @@ impl ControlClient {
             let mut stage = StageResult::new(Stage::DeliveryConfirmation, since, None, &result)
                 .for_device(&self.renderer.context);
             stage.attempt = attempt;
-            if !accepted
-                && attempt == 1
-                && !matches!(delivery, Some((_, _, DeliveryPolicy::RollBackTrack)))
-            {
+            if !accepted && attempt == 1 {
                 stage.disposition = Disposition::Retrying;
                 stages.push(stage);
                 continue;

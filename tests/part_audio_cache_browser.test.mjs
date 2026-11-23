@@ -19,6 +19,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   await page.setContent('<title>bilikara part cache fixture</title><main id="panel"><video id="media"></video><div id="body"><div id="anchor"><div id="bar"></div><button id="toggle"></button></div></div><div id="popover" hidden></div><div id="backdrop" hidden></div></main>');
   assert.equal(page.url(),'about:blank');assert.equal(await page.title(),'bilikara part cache fixture');
   await page.locator('#toggle').evaluate((n,remote)=>{if(remote)n.remove();else n.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';},remote);
+  await page.locator('#anchor').evaluate(anchor=>anchor.insertAdjacentHTML('afterend','<p id="audio-variant-cast-status" role="status" hidden></p>'));
   for(const file of ['accent-palette.css',remote?'remote.css':'styles.css',...(remote?[]:['host-layout.css']),'ui-surfaces.css'])await page.addStyleTag({content:source(file).replace(/@import[^;]+;/g,'')});
   await page.addStyleTag({content:'body{margin:0;padding:20px}#panel{position:relative;height:740px;max-width:640px;margin:auto}#body{padding-top:250px}#anchor{width:100%}#bar{margin:0}#popover{box-sizing:border-box}#media{display:none}#backdrop{pointer-events:none}'});
   await page.addScriptTag({path:path.join(root,'static/part-selector.js')});
@@ -42,7 +43,10 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
       if(url==='/api/cache/audio'){
         if(window.failCache)throw new Error('fixture failure');
         await new Promise(resolve=>{window.finishCache=resolve;});
-      }else if(url==='/api/player/audio-variant')state.data.current_item.selected_audio_variant_id=body.variant_id;
+      }else if(url==='/api/player/audio-variant'){
+        if(window.rejectSelection)throw Object.assign(new Error("Audio track changes require L1 output"),{status:409,code:"cast_command_unsupported"});
+        state.data.current_item.selected_audio_variant_id=body.variant_id;
+      }
       else throw new Error('Unexpected endpoint');
       return {commandApplied:true,snapshotAccepted:true};
     };
@@ -92,13 +96,49 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     },mode);
     assert.equal(await button.isEnabled(),mode==='remux',`track availability follows ${mode}`);
     assert.equal(await button.getAttribute('aria-description'),mode==='remux'?'cast.trackRemux':`cast.error.cast_track_${mode}`);
+    const status=page.locator('#audio-variant-cast-status');
+    assert.equal(await status.isVisible(),mode!=='remux');
+    if(mode!=='remux')assert.equal(await status.textContent(),`cast.error.cast_track_${mode}`);
     assert.equal(await page.evaluate(()=>state.data.current_item.selected_audio_variant_id),'p1_main');
   }
   await page.locator('#popover [data-page="2"]').click();
   await page.waitForFunction(()=>state.data.current_item.selected_audio_variant_id==='p2_extra');
   assert.equal(await page.evaluate(()=>requests.filter(r=>r.url==='/api/player/audio-variant').length),1);
   assert.deepEqual(await page.evaluate(()=>messages.filter(m=>m.error)),[]);
+  const {languages}=JSON.parse(source('i18n.json'));
+  for(const language of ['zh','en','ja']){
+    const strings=languages[language];
+    await page.evaluate(strings=>{
+      window.t=k=>strings[k]||k;
+      state.data.media_output={target:'purek',audio_track_switch:'switching'};
+      render();
+    },strings);
+    const status=page.locator('#audio-variant-cast-status');
+    assert.equal(await status.isVisible(),true);
+    assert.equal(await status.textContent(),strings['cast.trackSwitching']);
+    assert.equal(await button.isEnabled(),false);
+    await page.evaluate(()=>{
+      state.data.media_output={target:'purek',audio_track_switch:'remux',last_error:'cast_track_no_delivery'};
+      render();
+    });
+    assert.equal(await status.isVisible(),true);
+    assert.equal(await status.textContent(),strings['cast.error.cast_track_no_delivery']);
+    assert.equal(await button.isEnabled(),true);
+    const guidance=languages[language]['cast.error.trackSwitchUnsupported'];
+    assert.ok(guidance);
+    await page.evaluate(guidance=>{
+      window.t=k=>k==='cast.error.trackSwitchUnsupported'?guidance:k;
+      window.rejectSelection=true;
+      state.audioVariantSwitchUnlockAt=0;
+      setAudioVariantPopoverOpen(true);
+    },guidance);
+    await page.locator('#popover [data-page="1"]').click();
+    await page.waitForFunction(text=>messages.some(m=>m.error&&m.message===text),guidance);
+    assert.equal(await page.evaluate(()=>state.data.current_item.selected_audio_variant_id),'p2_extra');
+    assert.equal(await page.evaluate(()=>state.audioVariantSwitchInFlight),false);
+  }
   await page.evaluate(()=>{
+    window.rejectSelection=false;messages.length=0;window.t=k=>k;
     state.data.current_item=structuredClone(originalItem);
     state.data.audio_supplements.song.item_incarnation_id='retired-incarnation';
     render();

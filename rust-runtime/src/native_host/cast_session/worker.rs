@@ -408,7 +408,10 @@ fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), 
 
 pub(super) fn restore(id: u64, failure: Option<String>) {
     let _ = with_app(|app| {
-        let generation = app.native_cast_input()?.playback_generation;
+        let generation = app
+            .native_cast_input()
+            .ok()
+            .map(|input| input.playback_generation);
         let local_output_active = app.native().local_output.controller.owns_playback;
         let state = &mut app.native().cast;
         let mut hand_back = state.owns_playback || state.resume.is_some();
@@ -428,6 +431,7 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
             let mut retry = state.reconnect.take();
             if let Some(cause) = loss
                 && retry.is_none()
+                && let Some(generation) = generation
                 && state.playback_generation == generation
                 && let Some(device) = state.selected.clone()
             {
@@ -443,7 +447,7 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
                 });
             }
             if let Some(mut r) = retry {
-                if generation == r.generation
+                if generation == Some(r.generation)
                     && state.room_generation == r.room_generation
                     && !local_output_active
                 {
@@ -490,7 +494,7 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
                 }
             } else if loss.is_some() {
                 state.paused = true;
-                hand_back = generation == state.playback_generation && !local_output_active;
+                hand_back = generation == Some(state.playback_generation) && !local_output_active;
             }
         }
         if state.operation == id || matches!(state.pending, Some(Request::Disconnect)) {
@@ -529,7 +533,7 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
             state.capability_probe_running = false;
             state.receiver_state = None;
         }
-        if hand_back {
+        if hand_back && generation.is_some() {
             hand_back_local(app, id)?;
         }
         app.native().revision += 1;
@@ -1264,11 +1268,14 @@ async fn play_session(
                 match control {
                     Control::FileTrack { playback_generation, variant } => {
                         failure_stage = "control";
-                        replace_file_track(
+                        update(id, |s| s.switching_track = true);
+                        let result = replace_file_track(
                             &OutputContext { context, id, client: &client, endpoint: &endpoint,
                                 files: files.clone(), trace, connection, cancel, stop },
                             out, playback_generation, &variant,
-                        ).await?;
+                        ).await;
+                        update(id, |s| s.switching_track = false);
+                        result?;
                         last_response = Instant::now();
                     }
                     Control::Probe => { query_capabilities(&client,id,trace,connection,Some(out.id),cancel).await; }
@@ -2817,7 +2824,7 @@ async fn replace_file_track(
         0.0,
         position,
         playback_generation,
-        DeliveryPolicy::RollBackTrack,
+        DeliveryPolicy::CandidateTrack,
     )
     .await;
     let committed = match changed {
@@ -2908,7 +2915,7 @@ async fn play_replacement_file(
     file_origin: f64,
     position: f64,
     playback_generation: u64,
-    delivery_policy: DeliveryPolicy,
+    policy: DeliveryPolicy,
 ) -> Result<(), ApiError> {
     let known = query_capabilities(
         resources.client,
@@ -2940,7 +2947,7 @@ async fn play_replacement_file(
         app.native().revision += 1;
         Ok((generation, media))
     })?;
-    tokio::select! {
+    let position = tokio::select! {
         biased;
         _ = resources.cancel.cancelled() => return Err(error("cancelled")),
         _ = program_superseded(playback_generation) => return Err(error("stale_player")),
@@ -2950,16 +2957,28 @@ async fn play_replacement_file(
                 title: &out.item.display_title,
                 file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64((out.duration-file_origin).max(0.0)) }),
                 capabilities: CapabilityQuery::Known(known),
-            }, resources.cancel, Some((resources.endpoint, generation, delivery_policy))).await)?;
+            }, resources.cancel, Some((resources.endpoint, generation, policy))).await)?;
+            let mut resumed = position;
             if position > file_origin {
-                record(resources.trace, resources.connection, Some(out.id), soap(resources.client.seek(Duration::from_secs_f64(position-file_origin), resources.cancel)).await)?;
+                let mut seek = soap(resources.client.seek(Duration::from_secs_f64(position-file_origin), resources.cancel)).await;
+                if seek.result.as_ref().is_err_and(|e| matches!(e.upnp_code, Some(401 | 710 | 711))) {
+                    // The new URI is already playing. A receiver without REL_TIME
+                    // starts at its file origin; rollback would repeat the same Seek.
+                    for stage in &mut seek.stages {
+                        stage.disposition = crate::dlna::Disposition::Ignored;
+                    }
+                    resources.trace.record_operation(Some(resources.connection), Some(out.id), &seek);
+                    resumed = file_origin;
+                } else {
+                    record(resources.trace, resources.connection, Some(out.id), seek)?;
+                }
             }
             if out.paused {
                 record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
             }
-            Ok::<(), ApiError>(())
+            Ok::<f64, ApiError>(resumed)
         } => result?,
-    }
+    };
     out.generation = generation;
     out.start = position;
     out.began = Instant::now();

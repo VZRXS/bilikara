@@ -3,6 +3,26 @@
   const pending = new Set();
   const paints = new WeakMap();
   let reportedFailure = "";
+  function trackRestriction(mode) {
+    if (mode === "switching") return "cast.trackSwitching";
+    return ["pending", "file_required"].includes(mode) ? `cast.error.cast_track_${mode}` : "";
+  }
+  function renderCastStatus(output, hasChoices) {
+    const message = document.getElementById("audio-variant-cast-status");
+    if (!message) return;
+    const mode = output?.target === "purek" && output.audio_track_switch;
+    const error = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output?.last_error)
+      ? output.last_error : "";
+    const key = error ? `cast.error.${error}` : trackRestriction(mode);
+    const text = hasChoices && key ? t(key) : "";
+    message.hidden = !text;
+    if (message.textContent !== text) message.textContent = text;
+  }
+  function selectionError(error) {
+    const key = error.code === "cast_command_unsupported" ? "cast.error.trackSwitchUnsupported" : `cast.error.${error.code}`;
+    const message = t(key);
+    return message !== key ? message : error.message;
+  }
   function supplement(snapshot, item) {
     const value = snapshot?.audio_supplements?.[item?.id];
     return value?.item_incarnation_id === item?.item_incarnation_id ? value : null;
@@ -31,9 +51,8 @@
       if (button.dataset.itemId !== item?.id) continue;
       const active = busy && (Number(button.dataset.page) === task?.page || pending.has(requestKey + button.dataset.page));
       const bound = button.dataset.bound === "true";
-      const restriction = !bound ? "" : ["pending", "file_required"].includes(castTrack)
-        ? `cast.error.cast_track_${castTrack}`
-        : cachedVariants && !cachedVariants.has(button.dataset.variantId) ? "cast.error.cast_track_not_cached" : "";
+      const restriction = bound && (trackRestriction(castTrack)
+        || (cachedVariants && !cachedVariants.has(button.dataset.variantId) ? "cast.error.cast_track_not_cached" : ""));
       button.disabled = bound ? locked || Boolean(restriction) : busy || item?.cache_status !== "ready";
       if (active) button.setAttribute("aria-busy", "true");
       else button.removeAttribute("aria-busy");
@@ -90,5 +109,5 @@
       label.style.setProperty("--part-scroll-duration", `${Math.max(6, distance / 30 + 3)}s`);
     });
   }
-  window.BilikaraPartSelector = Object.freeze({ syncLabels, supplementVariants, paintProgress, cacheAudio });
+  window.BilikaraPartSelector = Object.freeze({ syncLabels, supplementVariants, paintProgress, cacheAudio, renderCastStatus, selectionError });
 })();

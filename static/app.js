@@ -16433,16 +16433,7 @@ document.fonts?.ready?.then(syncAudioVariantOverflow);
 
 function renderAudioVariantBar(currentItem, playbackMode) {
   const variants = currentItem && playbackMode === "local" ? partOptionsForItem(currentItem) : [];
-  const output = state.data?.media_output;
-  const castTrack = output?.target === "purek" ? output.audio_track_switch : null;
-  const trackMessage = document.getElementById("audio-variant-cast-status");
-  if (trackMessage) {
-    const error = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output?.last_error)
-      ? `cast.error.${output.last_error}` : "";
-    const key = error || (["pending", "file_required"].includes(castTrack) ? `cast.error.cast_track_${castTrack}` : "");
-    trackMessage.hidden = !key || variants.length <= 1;
-    setTextContent(trackMessage, trackMessage.hidden ? "" : t(key));
-  }
+  window.BilikaraPartSelector?.renderCastStatus(state.data?.media_output, variants.length > 1);
   if (playbackMode !== "local" || !currentItem) {
     const signature = JSON.stringify({ hidden: true, playbackMode, itemId: currentItem?.id || "", language: state.language });
     if (signature === state.audioVariantBarRenderSignature) {
@@ -23296,7 +23287,7 @@ async function selectHostAudioVariant(nextVariantId) {
   }
 
   const network = state.data?.media_output?.target === 'purek';
-  if (network && ["pending", "file_required"].includes(state.data.media_output.audio_track_switch)) return;
+  if (network && ["switching", "pending", "file_required"].includes(state.data.media_output.audio_track_switch)) return;
   const playbackSession = state.hostPlaybackSession;
   const video = playbackSession?.video;
   if (
@@ -23337,8 +23328,7 @@ async function selectHostAudioVariant(nextVariantId) {
     if (state.pendingPlaybackRestore === pendingRestore) {
       state.pendingPlaybackRestore = null;
     }
-    const key = `cast.error.${error.code}`;
-    setAppMessage(network && t(key) !== key ? t(key) : error.message, true);
+    setAppMessage(network ? window.BilikaraPartSelector.selectionError(error) : error.message, true);
   } finally {
     state.audioVariantSwitchInFlight = false;
     scheduleAudioVariantSwitchUnlock();
