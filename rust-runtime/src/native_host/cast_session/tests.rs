@@ -2284,3 +2284,117 @@ mod round1;
 
 #[path = "self_test/scenarios.rs"]
 mod self_test_scenarios;
+
+/// The Host's paused scrub reaches Rust only through a status receipt.
+#[test]
+fn review_round2_host_page_paused_seek_during_backoff_keeps_the_new_position() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let snapshot = host.snapshot();
+    let generation = snapshot["playback_generation"].as_u64().unwrap();
+    let item = &snapshot["current_item"];
+    host.post("/api/player/claim-program", json!({"playback_generation":generation,"item_incarnation_id":item["item_incarnation_id"],"artifact_set_id":item["artifact_set_id"]})).unwrap();
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.operation = 12;
+        state.playback_generation = generation;
+        state.owns_playback = true;
+        state.output_enabled = true;
+        state.connected = true;
+        state.selected = Some("receiver".into());
+        state.position = 21.0;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    let report =
+        |sequence, position| {
+            host.post("/api/player/status", json!({
+            "playback_generation":generation,"item_id":item["id"],"status_sequence":sequence,
+            "observed_phase":"paused","is_paused":true,
+            "play_intent":false,"current_time":position,"duration":120
+        })).unwrap()
+        };
+    report(1, 0.0);
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    for _ in 0..2 {
+        let seq = host.snapshot()["player_control_command"]["seq"].clone();
+        host.post("/api/player/control-ack", json!({"seq":seq}))
+            .unwrap();
+    }
+    report(2, 21.0);
+    report(3, 20.0);
+    report(4, 22.0);
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    // The user drags the Host progress bar while paused (app.js local branch of
+    // handlePresentationHostControl / native video controls): no
+    // /api/player/control request, only the new observed position.
+    report(5, 50.0);
+    assert!(host.snapshot()["cast"]["auto_reconnect"].is_null());
+    worker::restore(12, Some("cancelled".into()));
+    let local = host.snapshot();
+    assert_eq!(local["player_status"]["current_time"], 50.0);
+    assert_eq!(local["player_status"]["is_paused"], true);
+    assert!(local["player_control_command"].is_null());
+}
+
+/// Review round 3 (A-F1 follow-up) repro: the Host posts its status and the
+/// handback ACK from the same tick on separate connections, so Rust can accept
+/// a report sampled before the handback seek (the paused-muted position kept
+/// during casting) after the ACK. Without first seeing the Host reach the
+/// handback point, that stale sample reads as a user scrub and ends recovery.
+#[test]
+fn review_round3_stale_pre_handback_report_after_ack_keeps_reconnect() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let snapshot = host.snapshot();
+    let generation = snapshot["playback_generation"].as_u64().unwrap();
+    let item = &snapshot["current_item"];
+    host.post("/api/player/claim-program", json!({"playback_generation":generation,"item_incarnation_id":item["item_incarnation_id"],"artifact_set_id":item["artifact_set_id"]})).unwrap();
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.operation = 12;
+        state.playback_generation = generation;
+        state.owns_playback = true;
+        state.output_enabled = true;
+        state.connected = true;
+        state.selected = Some("receiver".into());
+        state.position = 21.0;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    for _ in 0..2 {
+        let seq = host.snapshot()["player_control_command"]["seq"].clone();
+        host.post("/api/player/control-ack", json!({"seq":seq}))
+            .unwrap();
+    }
+    let report =
+        |sequence, position| {
+            host.post("/api/player/status", json!({
+            "playback_generation":generation,"item_id":item["id"],"status_sequence":sequence,
+            "observed_phase":"paused","is_paused":true,
+            "play_intent":false,"current_time":position,"duration":120
+        }))
+        };
+    // Sampled before the seek was applied, delivered after the ACK.
+    report(1, 3.0).unwrap();
+    assert_eq!(
+        host.snapshot()["cast"]["auto_reconnect"]["attempt"],
+        1,
+        "a pre-handback sample ended automatic recovery"
+    );
+    report(3, 21.0).unwrap();
+    assert_eq!(report(2, 3.0).unwrap_err().code, "stale_status");
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    report(4, 50.0).unwrap();
+    let local = host.snapshot();
+    assert!(local["cast"]["auto_reconnect"].is_null());
+    assert_eq!(local["player_status"]["current_time"], 50.0);
+    assert_eq!(local["player_status"]["is_paused"], true);
+}

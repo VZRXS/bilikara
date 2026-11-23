@@ -41,6 +41,9 @@ pub enum DeliveryPolicy {
     RestoreTrack,
 }
 
+const CANDIDATE_DELIVERY_LIMIT: Duration = Duration::from_secs(7);
+const RETRY_SET_PLAY_AND_BODY: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartResult {
     pub protocol_info: String,
@@ -245,11 +248,12 @@ impl ControlClient {
         delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
     ) -> Operation<StartResult> {
         let mut stages = Vec::new();
-        let start = self.start_inner(request, cancel, delivery, &mut stages);
-        let result = if matches!(delivery, Some((_, _, DeliveryPolicy::CandidateTrack))) {
-            // Bound both attempts, including the receiver's SOAP response times.
-            let since = Instant::now();
-            match tokio::time::timeout(Duration::from_secs(7), start).await {
+        let since = Instant::now();
+        let deadline = matches!(delivery, Some((_, _, DeliveryPolicy::CandidateTrack)))
+            .then(|| tokio::time::Instant::now() + CANDIDATE_DELIVERY_LIMIT);
+        let start = self.start_inner(request, cancel, delivery, deadline, &mut stages);
+        let result = if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(deadline, start).await {
                 Ok(result) => result,
                 Err(_) => {
                     let result = Err(DlnaError::new(ErrorCode::ReceiverStalled));
@@ -283,6 +287,7 @@ impl ControlClient {
         request: StartRequest<'_>,
         cancel: &CancellationToken,
         delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
+        candidate_deadline: Option<tokio::time::Instant>,
         stages: &mut Vec<StageResult>,
     ) -> Result<StartResult, DlnaError> {
         if cancel.is_cancelled() {
@@ -328,7 +333,10 @@ impl ControlClient {
         let protocol_info = choose_mpeg_ts_protocol_info(&entries);
         let metadata = build_didl(request.uri, request.title, &protocol_info, request.file);
         for attempt in 1..=2 {
-            self.stop_for_start(cancel, stages).await?;
+            let confirm_by = candidate_deadline
+                .filter(|_| attempt == 2)
+                .map(|deadline| deadline - RETRY_SET_PLAY_AND_BODY);
+            self.stop_for_start(cancel, stages, confirm_by).await?;
             let receipt = delivery.map(|(endpoint, generation, policy)| {
                 endpoint.expect_get(generation, !matches!(policy, DeliveryPolicy::RetryOnce))
             });
@@ -374,6 +382,7 @@ impl ControlClient {
         &self,
         cancel: &CancellationToken,
         stages: &mut Vec<StageResult>,
+        confirm_by: Option<tokio::time::Instant>,
     ) -> Result<(), DlnaError> {
         let mut stopping = self.stop(cancel).await;
         if let Err(error) = &stopping.result {
@@ -385,6 +394,10 @@ impl ControlClient {
         }
         stages.extend(stopping.stages);
         let since = Instant::now();
+        let full_confirmation = tokio::time::Instant::now() + Duration::from_millis(1500);
+        let deadline = confirm_by
+            .unwrap_or(full_confirmation)
+            .min(full_confirmation);
         let confirm = async {
             loop {
                 let mut poll = self.get_transport_info(cancel).await;
@@ -404,7 +417,7 @@ impl ControlClient {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
-            result = tokio::time::timeout(Duration::from_millis(1500), confirm) => {
+            result = tokio::time::timeout_at(deadline, confirm) => {
                 if result.is_err() {
                     let mut stage = StageResult::new(Stage::StopUnconfirmed, since, None,
                         &Err::<(),_>(DlnaError::new(ErrorCode::Timeout))).for_device(&self.renderer.context);

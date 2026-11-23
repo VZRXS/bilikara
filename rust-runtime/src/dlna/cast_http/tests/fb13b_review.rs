@@ -77,12 +77,74 @@ fn candidate_track_delivery_has_one_seven_second_deadline_across_both_attempts()
 }
 
 /// Simulated receiver pull from a plain thread (the fixture hook is sync).
-fn pull(address: std::net::SocketAddr, path: String) {
+fn pull(address: std::net::SocketAddr, path: String, receiver_delay: Duration) {
     std::thread::spawn(move || {
+        std::thread::sleep(receiver_delay);
         let mut socket = std::net::TcpStream::connect(address).unwrap();
         let _ = write!(socket, "GET {path} HTTP/1.1\r\nHost: fixture\r\n\r\n");
         let mut sink = [0u8; 4096];
         while matches!(socket.read(&mut sink), Ok(n) if n > 0) {}
+    });
+}
+
+#[test]
+fn candidate_retry_leaves_time_for_a_body_when_neither_stop_is_confirmed() {
+    run(async {
+        let temp = Temp::new();
+        let path = temp.file("track.ts", &[0x47; 188 * 4]);
+        let endpoint = endpoint().await;
+        let media = fixture_file(&endpoint, 1, &path, false, false);
+        let address = endpoint.local_addr();
+        let path = target(&media.uri).to_owned();
+        let fixture = Fixture::start_with_request_hook(
+            vec![
+                SoapReply::ok(SoapAction::Stop),
+                stopped().delayed(Duration::from_secs(2)),
+                SoapReply::ok(SoapAction::SetAVTransportURI),
+                SoapReply::ok(SoapAction::Play),
+                SoapReply::ok(SoapAction::Stop),
+                stopped().delayed(Duration::from_secs(2)),
+                SoapReply::ok(SoapAction::SetAVTransportURI),
+                SoapReply::ok(SoapAction::Play),
+            ],
+            move |index, _| {
+                if index == 7 {
+                    pull(address, path.clone(), Duration::from_millis(1500));
+                }
+            },
+        );
+        let client = ControlClient::with_policy(
+            fixture.renderer(),
+            &[Ipv4Addr::LOCALHOST],
+            NetworkPolicy::LoopbackFixture,
+            HTTP_TIMEOUT,
+        )
+        .unwrap();
+        let op = client
+            .start_with_delivery(
+                StartRequest {
+                    uri: &media.uri,
+                    title: "track",
+                    file: None,
+                    capabilities: CapabilityQuery::Skip,
+                },
+                &CancellationToken::new(),
+                Some((&endpoint, 1, DeliveryPolicy::CandidateTrack)),
+            )
+            .await;
+        op.result.unwrap();
+        assert_eq!(
+            op.stages
+                .iter()
+                .filter(|s| s.stage == crate::dlna::Stage::StopUnconfirmed)
+                .count(),
+            2
+        );
+        let requests = tokio::task::spawn_blocking(move || fixture.join())
+            .await
+            .unwrap();
+        assert_eq!(requests.len(), 8);
+        assert_eq!(requests[2].body, requests[6].body);
     });
 }
 
@@ -112,7 +174,7 @@ fn delivery_window_follows_the_retried_play() {
             move |index, _| {
                 // The receiver accepts the retried Play and pulls at once.
                 if index == 4 {
-                    pull(address, target.clone());
+                    pull(address, target.clone(), Duration::ZERO);
                 }
             },
         );

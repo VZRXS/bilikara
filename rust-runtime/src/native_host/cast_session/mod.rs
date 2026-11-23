@@ -63,6 +63,7 @@ pub(crate) struct Reconnect {
     room_generation: u64,
     device: String,
     position: f64,
+    handback_position_observed: bool,
     was_paused: bool,
     attempt: usize,
     deadline: std::time::Instant,
@@ -253,6 +254,23 @@ impl State {
         self.published_resume = None;
         self.delivered = false;
         self.l1 = false;
+    }
+
+    pub(crate) fn observe_paused_handback(&mut self, generation: u64, position: f64) -> bool {
+        let Some(retry) = self
+            .reconnect
+            .as_mut()
+            .filter(|r| r.generation == generation)
+        else {
+            return false;
+        };
+        // ACK and status travel separately. Once the Host reports the seek
+        // target, status_sequence validation fences off all earlier samples.
+        if (position - retry.position).abs() <= 1.0 {
+            retry.handback_position_observed = true;
+            return false;
+        }
+        retry.handback_position_observed
     }
 
     pub(crate) fn prefer_local_playback(&mut self) {

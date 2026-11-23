@@ -441,6 +441,7 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
                     device,
                     room_generation: state.room_generation,
                     position: state.position,
+                    handback_position_observed: false,
                     was_paused: state.paused,
                     attempt: 0,
                     deadline: Instant::now() + Duration::from_secs(30),

@@ -1948,7 +1948,11 @@ impl AppState {
         // can still be that hold or the handback's own seek.
         let drained = self.player_control_head().is_none();
         let cast = &mut self.native_session.cast;
-        if drained && play_intent == Some(true) {
+        if drained
+            && (play_intent == Some(true)
+                || (matches!(phase.as_str(), "paused" | "ready-paused")
+                    && cast.observe_paused_handback(generation, current_time)))
+        {
             cast.prefer_local_playback();
         }
         cast.local_play_intent = play_intent.map(|playing| (generation, reported_item, playing));
