@@ -13,8 +13,7 @@ use crate::experimental_libav::{
     cast_mux::CastStart,
     live_audio::{
         Composite, CompositeSource, CompositeVideo, Control, EncodedUnit, Encoder, Event,
-        TranscodeCodec,
-        composite,
+        TranscodeCodec, composite,
     },
 };
 use bilikara_rust::output_audio::OffsetMode;
@@ -151,7 +150,10 @@ fn probe_transcode(probe: &LibavMetadataProbe, plan: &Plan, stop: &AtomicBool) -
             0,
             stop,
             &mut |event| {
-                if let Event::Data { key: true, bytes, .. } = event {
+                if let Event::Data {
+                    key: true, bytes, ..
+                } = event
+                {
                     keyframe |= !bytes.is_empty();
                 }
                 !stop.load(Ordering::Acquire)
@@ -308,17 +310,18 @@ pub(super) async fn start(
                 // Exercise the registered-but-unusable H.264 path against
                 // the real software companion on the Linux receiver fixture.
                 #[cfg(all(test, target_os = "linux"))]
-                let kinds = if std::env::var_os("BILIKARA_TEST_CAST_SHOW_H264_UNAVAILABLE").is_some() {
-                    kinds | composite::KIND_H264
-                } else {
-                    kinds
-                };
+                let kinds =
+                    if std::env::var_os("BILIKARA_TEST_CAST_SHOW_H264_UNAVAILABLE").is_some() {
+                        kinds | composite::KIND_H264
+                    } else {
+                        kinds
+                    };
                 let plan = plan(kinds, cast_compositor::installed())
                     .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 let stop = stream.cancellation();
-                let plan = confirm_plan(plan, kinds, permits_mpeg2, &stop, |plan| {
+                let plan = confirm_plan(plan, kinds, permits_mpeg2, stop, |plan| {
                     matches!(
-                        probe_transcode(&probe, plan, &stop),
+                        probe_transcode(&probe, plan, stop),
                         Some(
                             Encoder::VideoToolbox
                                 | Encoder::MediaFoundationHardware

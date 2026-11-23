@@ -87,8 +87,13 @@ fn playing_room_without_cast_backend_keeps_connection_and_local_output() {
             let host = Host::new();
             assert_eq!(host.snapshot()["current_item"]["id"], "song-one");
             let capabilities = api::dispatch(
-                &host.context, &host.identity, true, &Method::GET,
-                "/api/cast/capabilities", "", json!({}),
+                &host.context,
+                &host.identity,
+                true,
+                &Method::GET,
+                "/api/cast/capabilities",
+                "",
+                json!({}),
             )
             .unwrap();
             assert_eq!(

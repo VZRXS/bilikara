@@ -2060,7 +2060,8 @@ async fn start_output_once(
             }
             None => {
                 let file = Arc::new(prepared.file);
-                let published = endpoint.publish_shared_file(generation, file.clone(), TsMime::Mp2t);
+                let published =
+                    endpoint.publish_shared_file(generation, file.clone(), TsMime::Mp2t);
                 complete_file = Some(file);
                 published
             }
@@ -2201,7 +2202,9 @@ async fn replace_file_track(
 ) -> Result<(), ApiError> {
     let id = resources.id;
     let Some(previous) = out.complete_file.clone() else {
-        update(id, |state| state.track_error = Some("cast_track_file_required"));
+        update(id, |state| {
+            state.track_error = Some("cast_track_file_required")
+        });
         return Ok(());
     };
     if out.l1 || out.playback_generation != playback_generation {
@@ -2214,7 +2217,12 @@ async fn replace_file_track(
             if state.operation != id || state.cancel.is_cancelled() {
                 return Err(error("cancelled"));
             }
-            app.native_cast_file_candidate(&out.item.id, &out.item.item_incarnation_id, variant, playback_generation)
+            app.native_cast_file_candidate(
+                &out.item.id,
+                &out.item.item_incarnation_id,
+                variant,
+                playback_generation,
+            )
         })
     };
     let Ok(item) = candidate() else {
@@ -2228,27 +2236,49 @@ async fn replace_file_track(
         baked,
         0.0,
         resources.stop.clone(),
-    ).await;
+    )
+    .await;
     let Ok(Ok(prepared)) = prepared else {
-        update(id, |state| state.track_error = Some("cast_track_prepare_failed"));
+        update(id, |state| {
+            state.track_error = Some("cast_track_prepare_failed")
+        });
         return Ok(());
     };
     match candidate() {
         Ok(current) if current.artifact_set_id == item.artifact_set_id => {}
         Err(error) if error.code == "cancelled" => return Ok(()),
         _ => {
-            update(id, |state| state.track_error = Some("cast_track_prepare_failed"));
+            update(id, |state| {
+                state.track_error = Some("cast_track_prepare_failed")
+            });
             return Ok(());
         }
     }
-    let position = bounded_position(out.start + if out.clock_running { out.began.elapsed().as_secs_f64() } else { 0.0 }, out.duration);
+    let position = bounded_position(
+        out.start
+            + if out.clock_running {
+                out.began.elapsed().as_secs_f64()
+            } else {
+                0.0
+            },
+        out.duration,
+    );
     let file = Arc::new(prepared.file);
-    let changed = play_replacement_file(resources, out, file.clone(), position, playback_generation).await;
+    let changed =
+        play_replacement_file(resources, out, file.clone(), position, playback_generation).await;
     let committed = match changed {
         Ok(()) => with_app(|app| {
-            let current = app.native_cast_file_candidate(&item.id, &item.item_incarnation_id, variant, playback_generation)?;
+            let current = app.native_cast_file_candidate(
+                &item.id,
+                &item.item_incarnation_id,
+                variant,
+                playback_generation,
+            )?;
             let state = &mut app.native().cast;
-            if state.operation != id || state.cancel.is_cancelled() || current.artifact_set_id != item.artifact_set_id {
+            if state.operation != id
+                || state.cancel.is_cancelled()
+                || current.artifact_set_id != item.artifact_set_id
+            {
                 return Err(error("stale_player"));
             }
             state.worker_mutation = true;
@@ -2287,7 +2317,9 @@ async fn replace_file_track(
                 resources.endpoint.clear_generation();
                 return Ok(());
             }
-            match play_replacement_file(resources, out, previous, position, playback_generation).await {
+            match play_replacement_file(resources, out, previous, position, playback_generation)
+                .await
+            {
                 Ok(()) => {
                     let code = if failure.code == "cast_track_no_delivery" {
                         "cast_track_no_delivery"
@@ -2312,7 +2344,15 @@ async fn play_replacement_file(
     position: f64,
     playback_generation: u64,
 ) -> Result<(), ApiError> {
-    let known = query_capabilities(resources.client, resources.id, resources.trace, resources.connection, Some(out.id), resources.cancel).await;
+    let known = query_capabilities(
+        resources.client,
+        resources.id,
+        resources.trace,
+        resources.connection,
+        Some(out.id),
+        resources.cancel,
+    )
+    .await;
     let (generation, media) = with_app(|app| {
         // Capability negotiation awaits the receiver. The original program
         // must still own this operation when its replacement URI is published.
@@ -2325,7 +2365,9 @@ async fn play_replacement_file(
             return Err(error("stale_player"));
         }
         let generation = state.generation + 1;
-        let media = resources.endpoint.publish_shared_file(generation, file, TsMime::Mp2t)
+        let media = resources
+            .endpoint
+            .publish_shared_file(generation, file, TsMime::Mp2t)
             .map_err(|_| error("cast_publish_failed"))?;
         state.generation = generation;
         state.delivered = false;
@@ -2381,8 +2423,7 @@ async fn play_replacement_file(
 }
 
 async fn file_track_superseded(playback_generation: u64) {
-    while with_app(|app| Ok(app.native_cast_program_matches(playback_generation)))
-        .unwrap_or(false)
+    while with_app(|app| Ok(app.native_cast_program_matches(playback_generation))).unwrap_or(false)
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

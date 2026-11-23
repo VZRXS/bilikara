@@ -162,9 +162,10 @@ impl Receiver {
                     if reject_set {
                         state.reject_next_sets -= 1;
                     }
-                    if reject_set || state.fault_on == Some(action.as_str())
-                        && !(action == "SetDeviceAuthorization"
-                            && field(&raw, "Enable") == Some("0"))
+                    if reject_set
+                        || state.fault_on == Some(action.as_str())
+                            && !(action == "SetDeviceAuthorization"
+                                && field(&raw, "Enable") == Some("0"))
                         || (action == "SetAVTransportURI" && state.reject_files && state.file_uri)
                     {
                         let body = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError><errorCode>714</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>";
@@ -201,7 +202,8 @@ impl Receiver {
                         "Play" => {
                             state.state = "PLAYING";
                             let skip = std::mem::take(&mut state.skip_next_pull);
-                            if let Some(uri) = state.uri.clone().filter(|_| !state.no_pull && !skip) {
+                            if let Some(uri) = state.uri.clone().filter(|_| !state.no_pull && !skip)
+                            {
                                 let client = reqwest::blocking::Client::builder()
                                     .no_proxy()
                                     .local_address(state.different_peer.then_some(
@@ -526,12 +528,15 @@ impl Host {
             .unwrap();
         }
         let relative = &r.artifact_relative_directory;
-        let mut variants = vec![json!({"id":"p1","page":1,"label":"P1","audio_url":format!("/media/{relative}/audio.m4a")})];
+        let mut variants = vec![
+            json!({"id":"p1","page":1,"label":"P1","audio_url":format!("/media/{relative}/audio.m4a")}),
+        ];
         if alternate {
             std::fs::copy(
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/bbdown/audio.m4a"),
                 dir.join("alternate.m4a"),
-            ).unwrap();
+            )
+            .unwrap();
             variants.push(json!({"id":"alternate","page":2,"label":"Alternate","audio_url":format!("/media/{relative}/alternate.m4a")}));
         }
         let event=serde_json::from_value(json!({"kind":"ready","message":"ready","video_relative_path":format!("{relative}/video.mp4"),"video_media_url":format!("/media/{relative}/video.mp4"),"audio_variants":variants,"selected_audio_variant_id":"p1","item_incarnation_id":r.item_incarnation_id,"artifact_set_id":r.artifact_set_id,"artifact_relative_directory":relative})).unwrap();
@@ -781,10 +786,23 @@ fn receiver_lifecycle_pause_seek_next_natural_end_disconnect_and_cancellation() 
     receiver.state.lock().unwrap().position = 37;
     host.wait(|s| s["cast"]["position"] == 37.0);
     let active_report = api::dispatch(
-        &host.context, &host.identity, true, &Method::GET, "/api/cast/report", "", json!({}),
-    ).unwrap();
-    assert_eq!(active_report["delivery"]["generation"], third["cast"]["generation"]);
-    assert!(matches!(active_report["delivery"]["pipeline_level"].as_str(), Some("L0" | "L1")));
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(
+        active_report["delivery"]["generation"],
+        third["cast"]["generation"]
+    );
+    assert!(matches!(
+        active_report["delivery"]["pipeline_level"].as_str(),
+        Some("L0" | "L1")
+    ));
     assert_eq!(active_report["delivery"]["first_get_written"], true);
     let began = Instant::now();
     host.post("/api/cast/disconnect", json!({})).unwrap();
@@ -1076,7 +1094,8 @@ fn long_gop_live_keeps_l1_dsp_and_keyframe_seeks() {
     assert_eq!(snap["media_output"]["pipeline_level"], "L1");
     assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
     let uri = receiver.state.lock().unwrap().uri.clone();
-    host.post("/api/player/key-shift", json!({"key_shift":2})).unwrap();
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
     // Playback must remain in the same generation beyond the old cutoff at
     // four media seconds. The producer leads the receiver by at most 1.9 s.
     thread::sleep(Duration::from_secs(5));
@@ -1242,51 +1261,106 @@ fn file_mode_without_l1_keeps_t3_and_rejects_dsp_edits() {
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
 fn l0_file_track_commit_requires_receiver_delivery_and_rejected_uri_restores_old_track() {
-    let _serial = GLOBAL_APP_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let _without_l1 = WithoutL1::new();
     let receiver = Receiver::new();
     let host = Host::with_initial_storage(30, None, true);
     host.use_video("long-gop-12s.mp4");
     let renderer = receiver.renderer();
-    with_app(|app| { app.native().cast.renderers.push(renderer.clone()); Ok(()) }).unwrap();
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
     host.connect(renderer);
     let before = host.wait(|s| s["media_output"]["audio_track_switch"] == "remux");
     let receiver_uri = || receiver.state.lock().unwrap().uri.clone().unwrap();
-    let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(4)).build().unwrap();
-    let read_file = |uri: &str| client.get(uri).send().unwrap().error_for_status().unwrap().bytes().unwrap();
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let read_file = |uri: &str| {
+        client
+            .get(uri)
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .unwrap()
+    };
     let original = receiver_uri();
     let original_bytes = read_file(&original);
     let item = &before["current_item"];
-    let select = |variant| host.post("/api/player/audio-variant", json!({
+    let select = |variant| {
+        host.post("/api/player/audio-variant", json!({
         "item_id":item["id"], "expected_item_incarnation_id":item["item_incarnation_id"], "variant_id":variant,
-    }));
+    }))
+    };
     assert_eq!(select("missing").unwrap_err().code, "cast_track_not_cached");
-    assert_eq!(host.snapshot()["playback_generation"], before["playback_generation"]);
+    assert_eq!(
+        host.snapshot()["playback_generation"],
+        before["playback_generation"]
+    );
     receiver.state.lock().unwrap().reject_next_sets = 2;
     select("alternate").unwrap();
-    let rolled_back = host.wait(|s| s["cast"]["error_code"] == "cast_track_rejected" && s["cast"]["busy"] == false);
-    assert_eq!(rolled_back["current_item"]["selected_audio_variant_id"], "p1");
-    assert_eq!(rolled_back["playback_generation"], before["playback_generation"]);
-    assert_eq!(rolled_back["media_output"]["last_error"], "cast_track_rejected");
+    let rolled_back = host
+        .wait(|s| s["cast"]["error_code"] == "cast_track_rejected" && s["cast"]["busy"] == false);
+    assert_eq!(
+        rolled_back["current_item"]["selected_audio_variant_id"],
+        "p1"
+    );
+    assert_eq!(
+        rolled_back["playback_generation"],
+        before["playback_generation"]
+    );
+    assert_eq!(
+        rolled_back["media_output"]["last_error"],
+        "cast_track_rejected"
+    );
     assert_ne!(receiver_uri(), original);
     assert_eq!(read_file(&receiver_uri()), original_bytes);
-    assert!(receiver.state.lock().unwrap().actions.iter().any(|a| a == "Seek"));
+    assert!(
+        receiver
+            .state
+            .lock()
+            .unwrap()
+            .actions
+            .iter()
+            .any(|a| a == "Seek")
+    );
     host.command("pause");
-    host.wait(|s| s["media_output"]["status"] == "paused" && s["media_output"]["audio_track_switch"] == "remux");
+    host.wait(|s| {
+        s["media_output"]["status"] == "paused"
+            && s["media_output"]["audio_track_switch"] == "remux"
+    });
     receiver.state.lock().unwrap().skip_next_pull = true;
     select("alternate").unwrap();
     host.wait(|s| s["cast"]["busy"] == true);
     assert_eq!(select("alternate").unwrap_err().code, "cast_track_pending");
-    let restored = host.wait(|s| s["media_output"]["last_error"] == "cast_track_no_delivery" && s["cast"]["busy"] == false);
+    let restored = host.wait(|s| {
+        s["media_output"]["last_error"] == "cast_track_no_delivery" && s["cast"]["busy"] == false
+    });
     assert_eq!(restored["media_output"]["status"], "paused");
     assert_eq!(restored["current_item"]["selected_audio_variant_id"], "p1");
-    assert_eq!(restored["playback_generation"], before["playback_generation"]);
+    assert_eq!(
+        restored["playback_generation"],
+        before["playback_generation"]
+    );
     assert_eq!(read_file(&receiver_uri()), original_bytes);
     assert_eq!(receiver.state.lock().unwrap().state, "PAUSED_PLAYBACK");
     select("alternate").unwrap();
-    let after = host.wait(|s| s["current_item"]["selected_audio_variant_id"] == "alternate" && s["cast"]["busy"] == false);
+    let after = host.wait(|s| {
+        s["current_item"]["selected_audio_variant_id"] == "alternate" && s["cast"]["busy"] == false
+    });
     assert_eq!(after["current_item"]["id"], item["id"]);
-    assert_eq!(after["playback_generation"].as_u64().unwrap(), before["playback_generation"].as_u64().unwrap() + 1);
+    assert_eq!(
+        after["playback_generation"].as_u64().unwrap(),
+        before["playback_generation"].as_u64().unwrap() + 1
+    );
     assert_eq!(after["media_output"]["pipeline_level"], "L0");
     assert_eq!(after["media_output"]["status"], "paused");
     assert_eq!(receiver.state.lock().unwrap().state, "PAUSED_PLAYBACK");
@@ -1298,32 +1372,55 @@ fn l0_file_track_commit_requires_receiver_delivery_and_rejected_uri_restores_old
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real T3 and a held SOAP query"]
 fn l0_file_track_does_not_publish_after_current_is_replaced_during_capability_query() {
-    let _serial = GLOBAL_APP_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let _without_l1 = WithoutL1::new();
     let host = Host::with_initial_storage(30, None, true);
     let receiver = Receiver::new();
     let renderer = receiver.renderer();
-    with_app(|app| { app.native().cast.renderers.push(renderer.clone()); Ok(()) }).unwrap();
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
     host.connect(renderer);
     let before = host.wait(|s| s["media_output"]["audio_track_switch"] == "remux");
     let sets = set_count(&receiver);
     receiver.query_hold.store(true, Ordering::Release);
-    host.post("/api/player/audio-variant", json!({
-        "item_id":before["current_item"]["id"],
-        "expected_item_incarnation_id":before["current_item"]["item_incarnation_id"],
-        "variant_id":"alternate",
-    })).unwrap();
-    let negotiating = host.wait(|_| with_app(|app| Ok(app.native().cast.capability_probe_running)).unwrap());
-    assert_eq!(negotiating["cast"]["generation"], before["cast"]["generation"], "the original file is still published");
-    host.post("/api/playlist/remove", json!({"item_id":before["current_item"]["id"]})).unwrap();
+    host.post(
+        "/api/player/audio-variant",
+        json!({
+            "item_id":before["current_item"]["id"],
+            "expected_item_incarnation_id":before["current_item"]["item_incarnation_id"],
+            "variant_id":"alternate",
+        }),
+    )
+    .unwrap();
+    let negotiating =
+        host.wait(|_| with_app(|app| Ok(app.native().cast.capability_probe_running)).unwrap());
+    assert_eq!(
+        negotiating["cast"]["generation"], before["cast"]["generation"],
+        "the original file is still published"
+    );
+    host.post(
+        "/api/playlist/remove",
+        json!({"item_id":before["current_item"]["id"]}),
+    )
+    .unwrap();
     receiver.query_hold.store(false, Ordering::Release);
     let next = host.wait(|s| {
-        s["current_item"]["id"] == "song-two"
-            && s["media_output"]["audio_track_switch"] == "remux"
+        s["current_item"]["id"] == "song-two" && s["media_output"]["audio_track_switch"] == "remux"
     });
     assert_eq!(set_count(&receiver), sets + 1, "only the new song was sent");
-    assert_eq!(next["cast"]["generation"].as_u64().unwrap(), before["cast"]["generation"].as_u64().unwrap() + 1);
-    assert_eq!(next["playback_generation"].as_u64().unwrap(), before["playback_generation"].as_u64().unwrap() + 1);
+    assert_eq!(
+        next["cast"]["generation"].as_u64().unwrap(),
+        before["cast"]["generation"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        next["playback_generation"].as_u64().unwrap(),
+        before["playback_generation"].as_u64().unwrap() + 1
+    );
 }
 
 #[path = "platform_tests.rs"]

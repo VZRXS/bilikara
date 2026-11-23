@@ -285,7 +285,9 @@ pub(super) fn file(
                 .map_err(|e| prepare_error(e, "Cannot prepare cast media"))
         };
         let refusal = l1_refusal(&probe);
-        if refusal.is_some() || (wanted.is_neutral() && wanted.track == item.selected_audio_variant_id) {
+        if refusal.is_some()
+            || (wanted.is_neutral() && wanted.track == item.selected_audio_variant_id)
+        {
             let file = t3(&input)?;
             return Ok(Prepared {
                 file,

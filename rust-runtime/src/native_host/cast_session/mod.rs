@@ -55,7 +55,10 @@ pub(crate) enum Control {
     Seek(f64),
     Restart,
     ProgramChanged,
-    FileTrack { playback_generation: u64, variant: String },
+    FileTrack {
+        playback_generation: u64,
+        variant: String,
+    },
     Probe,
 }
 

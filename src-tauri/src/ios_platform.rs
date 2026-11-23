@@ -1,6 +1,8 @@
 //! Narrow UIKit operations from this process's Host main WKWebView. No Tauri
 //! remote IPC permission, arbitrary URL opener or parallel business authority.
-use crate::ios_bridge_policy::{DocumentSession, HostFramePolicy, Request, login_url, qr_web_url, video_url};
+use crate::ios_bridge_policy::{
+    DocumentSession, HostFramePolicy, Request, login_url, qr_web_url, video_url,
+};
 use block2::RcBlock;
 use objc2::{
     DeclaredClass, MainThreadOnly, define_class, extern_class, extern_conformance, extern_methods,

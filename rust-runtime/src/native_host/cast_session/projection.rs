@@ -11,7 +11,10 @@ pub(super) fn legacy_error(code: &str) -> &str {
         }
         "cast_purek_cancelled" | "cancelled" | "purek_cancelled" => "purek_stopped",
         code if code.starts_with("purek_") => code,
-        "cast_track_prepare_failed" | "cast_track_rejected" | "cast_track_no_delivery" | "cast_track_restore_failed" => code,
+        "cast_track_prepare_failed"
+        | "cast_track_rejected"
+        | "cast_track_no_delivery"
+        | "cast_track_restore_failed" => code,
         "cast_purek_qr_invalid" | "cast_purek_address_not_allowed" => "purek_qr_invalid",
         "cast_purek_authorization_rejected" => "purek_authorization",
         "cast_purek_identity_changed" | "cast_purek_route_changed" => "purek_identity_changed",
@@ -201,7 +204,9 @@ impl State {
         if let Some((code, _)) = &self.output_failure {
             return Some(legacy_error(code));
         }
-        if self.owns_playback && let Some(code) = self.track_error {
+        if self.owns_playback
+            && let Some(code) = self.track_error
+        {
             return Some(code);
         }
         match self.status() {

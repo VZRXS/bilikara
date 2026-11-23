@@ -241,5 +241,9 @@ pub(super) fn selection_candidate(
         return None;
     }
     let candidate = supplement.candidate(item);
-    candidate.audio_variants.iter().any(|v| v["id"] == variant).then_some(candidate)
+    candidate
+        .audio_variants
+        .iter()
+        .any(|v| v["id"] == variant)
+        .then_some(candidate)
 }
