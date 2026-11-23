@@ -275,10 +275,20 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
     });
     const turn=async action=>{await pager.locator(`[data-page-action="${action}"]`).click();await ready();};
     const initialApi=requests.filter(url=>url.startsWith('/api/')).length;
-    await turn('next');const imageCount=requests.filter(url=>url.startsWith('/test-covers/')).length;
+    await turn('next');
+    const cachedImageRequests=requests.filter(url=>url.startsWith('/test-covers/')),cachedImageUrls=new Set(cachedImageRequests);
+    const pageSize=Number(await pager.getAttribute('data-page-size'));
+    const neighbourImageUrls=new Set(rows.slice(2*pageSize,3*pageSize).map(row=>row.cover_url));
     await turn('previous');
     assert.equal(await results.evaluate(n=>[...n.children].every((node,index)=>node===firstPaintRows[index])&&[...n.querySelectorAll('img')].every((image,index)=>image===firstPaintImages[index])),true);
-    assert.equal(requests.filter(url=>url.startsWith('/test-covers/')).length,imageCount,'a reverse cache hit reuses the image nodes');
+    // Since 96a0a13 the pager warms cached neighbours off-DOM while idle.
+    // Page 3 may start loading after this reverse turn; pages 1/2 must reuse
+    // their existing nodes and images rather than requesting those URLs again.
+    const imageRequests=requests.filter(url=>url.startsWith('/test-covers/'));
+    assert.deepEqual(imageRequests.filter(url=>cachedImageUrls.has(url)),cachedImageRequests,'a reverse cache hit reuses already requested images');
+    const lateImageRequests=imageRequests.slice(cachedImageRequests.length);
+    assert.ok(lateImageRequests.every(url=>neighbourImageUrls.has(url))&&new Set(lateImageRequests).size===lateImageRequests.length,
+      `only previously unseen third-page images may be warmed: ${JSON.stringify({before:cachedImageRequests,after:imageRequests})}`);
     assert.equal(requests.filter(url=>url.startsWith('/api/')).length,initialApi,'cached turns do not repeat a business read');
     hold=true;holdOffset=39*Number(await pager.getAttribute('data-page-size'));
     const editor=pager.locator('input[data-page-input]');await editor.fill('40');await editor.press('Enter');
