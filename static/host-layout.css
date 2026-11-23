@@ -890,9 +890,25 @@ html[data-host-layout="portrait"] .queue-subview-actions { width: auto; flex: 0 
 html[data-host-layout="portrait"] #cache-usage-row > div:first-child { min-width: 0; }
 html[data-host-layout="portrait"] #cache-usage-row .cache-panel-label { display: none; }
 html[data-host-layout="portrait"] #cache-usage-detail { display: block; margin: 0; }
-html[data-host-layout="portrait"] #cache-usage-detail > span { white-space: nowrap; }
-html[data-host-layout="portrait"] #cache-usage-row { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; }
+html[data-host-layout="portrait"] #cache-usage-detail > span {
+  /* Preserve both complete DOM strings while yielding width to compact tools. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-host-layout="portrait"] #cache-usage-row {
+  display: grid;
+  /* The sidebar owns its full translated button width; usage may shrink. */
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+}
 html[data-host-layout="portrait"] #cache-usage-row .cache-panel-side { min-width: 0; }
+@media (max-width: 359px) {
+  /* At 320px, the full Japanese usage line and 30px compact tool fit with a
+     6px gutter. Override the slot's generic row gap without changing row-gap,
+     tool padding or any other cache row. */
+  html[data-host-layout="portrait"] #android-settings-slot #cache-usage-row { column-gap: 6px; }
+}
 html[data-host-layout="portrait"] .bbdown-login-hover-label { display: none; }
 html[data-host-layout="portrait"] .bbdown-login-badge.is-logged:focus-visible .bbdown-login-label { opacity: 1; }
 
