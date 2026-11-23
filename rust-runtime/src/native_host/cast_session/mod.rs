@@ -10,6 +10,7 @@ mod media;
 pub(crate) mod overlay;
 pub(super) mod pipeline;
 mod projection;
+mod receiver_volume;
 pub(super) mod self_test;
 mod show;
 mod splice;
@@ -97,6 +98,9 @@ pub(crate) struct State {
     pub platform_stop_error: Option<&'static str>,
     pub phase: Phase,
     pub owns_playback: bool,
+    /// Admitted gain path, retained while the same connection redelivers media.
+    pub(super) volume_host_gain: bool,
+    pub(super) receiver_volume: receiver_volume::ReceiverVolume,
     /// Actual admitted live L1 pipeline; never inferred from receiver metadata.
     pub l1: bool,
     /// Why the admitted output cannot apply L1 audio processing.
@@ -186,6 +190,9 @@ impl State {
         self.cancel = CancellationToken::new();
         self.mux_stop.store(true, Ordering::Release);
         self.operation += 1;
+        self.volume_host_gain = false;
+        self.receiver_volume
+            .reset_connection(matches!(&request, Request::Connect { .. }));
         self.pending = Some(request);
         self.phase = phase;
         self.control = None;
@@ -203,6 +210,41 @@ impl State {
         self.published_resume = None;
         self.delivered = false;
         self.l1 = false;
+    }
+
+    pub(crate) fn volume_control(&self) -> Option<&'static str> {
+        self.owns_playback.then(|| {
+            if self.volume_host_gain {
+                "host_gain"
+            } else if self.receiver_volume.level().is_some() {
+                "receiver"
+            } else {
+                "unavailable"
+            }
+        })
+    }
+
+    pub(crate) fn admit_volume_delivery(&mut self, mode: Mode) {
+        self.volume_host_gain = self.composited.is_some() || (self.l1 && mode == Mode::Live);
+    }
+
+    pub(crate) fn receiver_volume_level(&self) -> Option<receiver_volume::Level> {
+        (self.volume_control() == Some("receiver"))
+            .then(|| self.receiver_volume.level())
+            .flatten()
+    }
+
+    pub(crate) fn enqueue_receiver_volume(
+        &mut self,
+        program: u64,
+        percent: u8,
+        muted: bool,
+    ) -> bool {
+        self.receiver_volume.enqueue(
+            self.generation,
+            program,
+            receiver_volume::Level { percent, muted },
+        )
     }
 }
 

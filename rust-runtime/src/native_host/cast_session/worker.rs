@@ -272,6 +272,8 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
         if state.operation == id || matches!(state.pending, Some(Request::Disconnect)) {
             state.owns_playback = false;
             state.l1 = false;
+            state.volume_host_gain = false;
+            state.receiver_volume.reset_connection(failure.is_some());
             state.platform_output_id = None;
             state.connected = false;
             state.connection_id = None;
@@ -331,6 +333,8 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
         s.output_enabled = false;
         s.owns_playback = false;
         s.l1 = false;
+        s.volume_host_gain = false;
+        s.receiver_volume.start_delivery();
         s.composited = None;
         s.composite_fallback = None;
         s.phase = Phase::Active;
@@ -695,7 +699,7 @@ async fn play_session(
         state.resume = None;
         Ok(mode)
     })?;
-    let client = make_control(renderer.clone()).map_err(|e| error(e.code.as_str()))?;
+    let client = Arc::new(make_control(renderer.clone()).map_err(|e| error(e.code.as_str()))?);
     let address = url::Url::parse(&renderer.description.location)
         .ok()
         .and_then(|u| u.host_str()?.parse().ok())
@@ -731,6 +735,20 @@ async fn play_session(
     let mut output_ids = std::collections::BTreeMap::new();
     let mut prefetched: Option<Prefetch> = None;
     let mut attempted_output = false;
+    let cancel_volume = cancel.child_token();
+    let declares_volume = renderer.description.rendering_control.is_some();
+    update(id, |state| {
+        state
+            .receiver_volume
+            .connect(renderer_key(&renderer), declares_volume)
+    });
+    let volume_worker = declares_volume.then(|| {
+        tokio::spawn(receiver_volume::run(
+            id,
+            client.clone(),
+            cancel_volume.clone(),
+        ))
+    });
     let result = loop {
         let mut failure_stage = "media_preparation";
         // The continuous composited cast runs its own loop; it returns here
@@ -852,7 +870,10 @@ async fn play_session(
                         Ok(())
                     })?;
                 }
-                update(id, |s| {s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None; s.control_busy = false;});
+                update(id, |s| {
+                    s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None; s.control_busy = false;
+                    s.volume_host_gain = false; s.receiver_volume.start_delivery();
+                });
                 // Keep the connection/room lease, but do not monitor the receiver
                 // while output is off. Restart detects a receiver that went away.
                 tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1274,10 +1295,13 @@ async fn play_session(
                     }
                 } else if poll_failures == 0 && stopped == 0
                 {
-                    recovery = None;
+                    let reconnected = recovery.take().is_some();
                     update(id, |s| {
                         s.phase = Phase::Active;
                         s.error_code = None;
+                        if reconnected {
+                            s.receiver_volume.recovered();
+                        }
                     });
                 }
                 if let Err(error) = with_app(|app| app.native_cast_observation(id, out.playback_generation))
@@ -1339,6 +1363,10 @@ async fn play_session(
         }
         break result;
     };
+    cancel_volume.cancel();
+    if let Some(worker) = volume_worker {
+        let _ = worker.await;
+    }
     stop.store(true, Ordering::Release);
     if let Some((_, stop, _)) = &prefetched {
         stop.store(true, Ordering::Release);
@@ -1532,6 +1560,8 @@ async fn play_show(
                     s.phase = Phase::Active;
                     s.owns_playback = false;
                     s.l1 = false;
+                    s.volume_host_gain = false;
+                    s.receiver_volume.start_delivery();
                     s.composited = None;
                     s.composite_fallback = None;
                     s.control_busy = false;
@@ -1552,6 +1582,7 @@ async fn play_show(
                         s.position = snap["player_status"]["current_time"].as_f64().unwrap_or(0.0);
                     }
                     s.generation += 1;
+                    s.receiver_volume.start_delivery();
                     s.l1 = false;
                     s.composited = None;
                     s.composite_fallback = None;
@@ -1636,6 +1667,7 @@ async fn play_show(
                     s.l1 = true;
                     s.l1_refusal = None;
                     s.composited = Some(encoder);
+                    s.admit_volume_delivery(Mode::Live);
                     s.composite_fallback = fallback;
                     s.connected = true;
                     s.receiver_state = Some("playing");
@@ -1961,6 +1993,7 @@ async fn start_output_once(
     }
     let generation = update(id, |s| {
         s.generation += 1;
+        s.receiver_volume.start_delivery();
         s.l1 = false;
         s.composited = None;
         s.composite_fallback = None;
@@ -2152,6 +2185,7 @@ async fn start_output_once(
         s.composited = None;
         s.composite_fallback = None;
         s.connected = true;
+        s.admit_volume_delivery(mode);
         s.paused = false;
         s.duration = duration;
         s.position = origin;

@@ -613,11 +613,13 @@ pub(super) fn dispatch(
                         now,
                     })?;
                 }
-                app.native_execute(AppStateRequest::SetMuted {
-                    schema_version: 1,
-                    is_muted: muted,
-                    now,
-                })?;
+                if body.get("is_muted").is_some() {
+                    app.native_execute(AppStateRequest::SetMuted {
+                        schema_version: 1,
+                        is_muted: muted,
+                        now,
+                    })?;
+                }
                 return app.native_snapshot(host);
             }
             "/api/player/advance-delay" => {

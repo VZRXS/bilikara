@@ -39,6 +39,7 @@ for (const [client, file, renderName, nextName] of [
       ['local', null, null, false],
       ['purek', 'L0', 'unavailable', true],
       ['purek', 'L1', 'unavailable', true],
+      ['purek', 'L1', 'receiver', false],
       ['purek', 'L1', 'host_gain', false],
       ['purek', 'L2', 'host_gain', false],
       ['purek', 'L2', undefined, true],
@@ -50,7 +51,7 @@ for (const [client, file, renderName, nextName] of [
       assert.equal(availability.at(-1), unavailable, [target, pipeline_level, volume_control].join('/'));
     }
     if (client === 'Host') {
-      assert.deepEqual(availability, [false, true, false, true, false],
+      assert.deepEqual(availability, [false, true, false, false, true, false],
         'The Host updates its cached controls when the capability changes');
     }
   });
@@ -64,7 +65,7 @@ test('Internet Remote preserves the public cast volume capability', () => {
     localItem: () => null, localHistoryItem: () => null, identitySessionId: () => 'test',
     state: {remoteState: null},
   });
-  for (const volume_control of ['host_gain', 'unavailable']) {
+  for (const volume_control of ['host_gain', 'receiver', 'unavailable']) {
     const media_output = {target: 'purek', pipeline_level: 'L1', volume_control};
     assert.deepEqual(map({media_output}).media_output, media_output);
   }

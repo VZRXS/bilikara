@@ -133,13 +133,6 @@ impl State {
     }
 
     pub(crate) fn output_projection(&self, host: bool) -> Value {
-        let volume_control = self.owns_playback.then(|| {
-            if self.composited.is_some() || self.live_l1() {
-                "host_gain"
-            } else {
-                "unavailable"
-            }
-        });
         json!({"schema_version":1,
             "target":if self.owns_playback {"purek"} else {"local"},
             "requested_target":if self.output_enabled || self.self_test_owns_output() {"purek"} else {"local"},
@@ -148,7 +141,9 @@ impl State {
             "busy":self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output(),
             "desired_playing":self.output_enabled && !self.paused,"position":self.position,"duration":self.duration,
             "transition_remaining_ms":0,"pipeline_level":self.pipeline_level(),
-            "volume_control":volume_control,
+            "volume_control":self.volume_control(),
+            "volume_error":(self.owns_playback && !self.volume_host_gain && self.receiver_volume.failed)
+                .then_some("cast_receiver_volume_failed"),
             "pipeline_reason":self.pipeline_reason(),
             "audio_track_switch":if !self.owns_playback {"local"} else if self.phase != Phase::Active || self.control_busy || !self.delivered {"pending"}
                 else if self.l1 {"direct"} else if self.mode == Mode::File {"remux"} else {"file_required"},

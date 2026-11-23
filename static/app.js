@@ -6186,16 +6186,20 @@ function markLocalVolumeWrite() {
 
 function queueLocalPlayerSettingsWrite(path, body, options) {
   const item = state.data?.current_item?.item_incarnation_id || "";
+  const receiverGeneration = path === "/api/player/volume"
+    ? globalThis.BilikaraVolumeControl?.receiverGeneration(state.data?.media_output)
+    : null;
   if (!state.playerSettingsWrites) state.playerSettingsWrites = [];
   return new Promise((resolve, reject) => {
     const tail = state.playerSettingsWrites.at(-1);
-    if (["/api/player/volume", "/api/player/key-shift"].includes(path) && tail?.path === path && tail.item === item) {
+    if (["/api/player/volume", "/api/player/key-shift"].includes(path) && tail?.path === path
+      && tail.item === item && tail.receiverGeneration === receiverGeneration) {
       // Keep the final slider value, including any earlier explicit volume
       // intent when the last operation only changes mute.
       Object.assign(tail.body, body);
       tail.waiters.push({resolve, reject});
     } else {
-      state.playerSettingsWrites.push({path, body: {...body}, options, item, waiters: [{resolve, reject}]});
+      state.playerSettingsWrites.push({path, body: {...body}, options, item, receiverGeneration, waiters: [{resolve, reject}]});
     }
     if (!state.playerSettingsWriteActive) void drainLocalPlayerSettingsWrites();
   });
@@ -6206,12 +6210,14 @@ async function drainLocalPlayerSettingsWrites() {
     const write = state.playerSettingsWrites.shift();
     state.playerSettingsWriteActive = write;
     try {
-      const currentItem = () => state.data?.current_item?.item_incarnation_id || "";
-      // Never dispatch an old song's queued settings into the replacement.
-      const result = write.item === currentItem()
+      const isCurrent = () => write.item === (state.data?.current_item?.item_incarnation_id || "")
+        && (write.path !== "/api/player/volume"
+          || write.receiverGeneration === globalThis.BilikaraVolumeControl?.receiverGeneration(state.data?.media_output));
+      // Retire queued settings when their song or receiver delivery is replaced.
+      const result = isCurrent()
         ? await apiPost(write.path, {...write.body, expected_item_incarnation_id: write.item}, write.options)
         : null;
-      write.waiters.forEach(waiter => waiter.resolve(write.item === currentItem() ? result : null));
+      write.waiters.forEach(waiter => waiter.resolve(isCurrent() ? result : null));
     } catch (error) {
       write.waiters.forEach(waiter => waiter.reject(error));
     } finally {
@@ -15751,7 +15757,8 @@ function renderVolumeControls(playbackMode) {
 
   const isLocalMode = playbackMode === "local";
   const volumeControl = globalThis.BilikaraVolumeControl;
-  const unavailable = volumeControl?.networkVolumeUnavailable(state.data?.media_output);
+  const output = state.data?.media_output;
+  const unavailable = volumeControl?.networkVolumeUnavailable(output);
   volumeControl?.refreshAutomatic(elements.volumeSlider);
   const volumePercent = Math.round(state.localPlayerVolume * 100);
   const label = volumePercentText();
@@ -15759,6 +15766,8 @@ function renderVolumeControls(playbackMode) {
   const signature = JSON.stringify({
     isLocalMode,
     unavailable,
+    receiver: volumeControl?.receiverMode(output),
+    volumeError: output?.volume_error,
     volumePercent,
     label,
     muteLabel,
@@ -15771,7 +15780,9 @@ function renderVolumeControls(playbackMode) {
   state.volumeControlsRenderSignature = signature;
 
   setClassToggle(elements.volumePanel, "hidden", !isLocalMode);
-  volumeControl?.renderAvailability(elements.volumeSlider, unavailable);
+  if (volumeControl?.renderAvailability(elements.volumeSlider, unavailable, output)) {
+    setAppMessage(t("mediaOutput.volumeReceiverFailed"), true);
+  }
   volumeControl?.render(elements.volumeSlider, elements.volumeValue, volumePercent);
   elements.volumeMuteButton.querySelectorAll("[data-volume-icon]").forEach((icon) => {
     icon.classList.toggle("hidden", icon.dataset.volumeIcon !== (state.localPlayerMuted ? "muted" : "unmuted"));
@@ -16139,6 +16150,7 @@ function applyKeyShiftToAudio(audio, overrideKeyShift = null) {
 }
 
 function persistLocalVolumePreferences() {
+  if (globalThis.BilikaraVolumeControl?.receiverMode(state.data?.media_output)) return;
   writeLocalPreference(storageKeys.playerVolume, state.localPlayerVolume);
   writeLocalPreference(storageKeys.playerMuted, state.localPlayerMuted);
 }
@@ -16148,7 +16160,8 @@ async function setLocalPlayerVolumeAndMuted(
   nextMuted,
   { reportError = true, volumeIntent = true, origin = "ui" } = {},
 ) {
-  const normalizedVolume = Math.max(0, Math.min(5, Number(nextVolume || 0)));
+  const maxVolume = globalThis.BilikaraVolumeControl?.receiverMode(state.data?.media_output) ? 1 : 5;
+  const normalizedVolume = Math.max(0, Math.min(maxVolume, Number(nextVolume || 0)));
   const normalizedMuted = Boolean(nextMuted);
   const previousVolume = state.localPlayerVolume;
   const previousMuted = state.localPlayerMuted;
@@ -16164,7 +16177,13 @@ async function setLocalPlayerVolumeAndMuted(
       ...(volumeIntent ? { volume_percent: Math.round(normalizedVolume * 100) } : {}),
       is_muted: state.localPlayerMuted,
     });
-    if (!nextData) return;
+    if (!nextData) {
+      if (requestSeq === state.volumeSaveSeq) {
+        syncLocalPlayerSettingsFromSnapshot(state.data?.player_settings);
+        renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
+      }
+      return;
+    }
     const accepted = acceptHostStateSnapshot(nextData);
     if (requestSeq !== state.volumeSaveSeq) {
       return;

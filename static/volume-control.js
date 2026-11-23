@@ -25,10 +25,20 @@
   const availabilityRenderers = new WeakMap();
   const automaticEvents = [];
   function refreshAutomatic(slider) { automaticRenderers.get(slider)?.(); }
-  function renderAvailability(slider, unavailable) { availabilityRenderers.get(slider)?.(unavailable); }
+  function renderAvailability(slider, unavailable, output) {
+    return availabilityRenderers.get(slider)?.(unavailable, output);
+  }
 
   function networkVolumeUnavailable(output) {
-    return output?.target === "purek" && output.volume_control !== "host_gain";
+    return output?.target === "purek" && !["host_gain", "receiver"].includes(output.volume_control);
+  }
+
+  function receiverMode(output) {
+    return output?.target === "purek" && output.volume_control === "receiver";
+  }
+
+  function receiverGeneration(output) {
+    return receiverMode(output) ? output.stream_generation : null;
   }
 
   function setText(node, text) {
@@ -62,6 +72,8 @@
     const defaultHelp = panel?.querySelector("[data-volume-default-help]");
     const networkHelp = panel?.querySelector("[data-volume-network-help]");
     let unavailable = false;
+    let receiver = false;
+    let receiverFailed = false;
     control.classList.add("volume-control");
     const wrap = document.createElement("div");
     wrap.className = "volume-range-wrap";
@@ -89,6 +101,7 @@
     // on the end thumb while the existing setting is exactly 100%.
     let gesture = null;
     function beginGesture(x, y) {
+      if (receiver || unavailable) return;
       const box = slider.getBoundingClientRect();
       gesture = bounded(getValue()) === 100 && x >= box.right - 24
         ? { x, y, ready: false } : null;
@@ -197,6 +210,7 @@
     reset.dataset.i18n = "common.resetShort";
     if (isRemote) close.autofocus = true;
     const errorMessage = dialog.querySelector(".volume-adjust-error");
+    const automaticSection = dialog.querySelector('.automatic-volume-section');
     const autoSwitch = dialog.querySelector('[data-auto-switch]');
     const autoToggle = dialog.querySelector('.automatic-volume-toggle');
     const reference = dialog.querySelector('[data-auto-reference]');
@@ -360,9 +374,10 @@
     form.addEventListener("submit", (event) => { event.preventDefault(); applyInput(); });
     async function applyValue(percent, activeControl) {
       if (unavailable || busy || closing) return;
+      if (receiver) percent = Math.min(100, percent);
       input.value = String(percent);
       errorMessage.hidden = true;
-      if (percent === bounded(getValue()) && !(getAutomatic?.()?.enabled && getAutomatic?.()?.calibrated)) {
+      if (percent === bounded(getValue()) && (receiver || !(getAutomatic?.()?.enabled && getAutomatic?.()?.calibrated))) {
         reset.disabled = manualResetDisabled(percent);
         return;
       }
@@ -405,10 +420,11 @@
     }
     function manualResetDisabled(percent) {
       const automatic = getAutomatic?.();
-      return unavailable || (percent === 100 && !(automatic?.enabled && automatic?.calibrated));
+      return unavailable || (percent === 100 && (receiver || !(automatic?.enabled && automatic?.calibrated)));
     }
     function renderAutomatic() {
       if (dialog.open && !busy && !draftDirty) input.value = String(bounded(getValue()));
+      automaticSection.hidden = receiver;
       const automatic = getAutomatic?.() || { status: 'off', enabled: false, scanner_available: false };
       const host = automatic.host_controls === true && typeof onAutomatic === 'function';
       setText(dialog.querySelector('[data-auto-label]'), t('automaticVolume.title'));
@@ -448,12 +464,35 @@
       if (dialog.open) position();
     }
     automaticRenderers.set(slider, renderAutomatic);
-    availabilityRenderers.set(slider, (nextUnavailable) => {
-      if (unavailable === nextUnavailable) return;
+    availabilityRenderers.set(slider, (nextUnavailable, output) => {
+      const nextReceiver = receiverMode(output);
+      const nextFailed = output?.volume_error === "cast_receiver_volume_failed";
+      if (unavailable === nextUnavailable && receiver === nextReceiver && receiverFailed === nextFailed) return;
+      const newFailure = nextFailed && !receiverFailed;
+      const faultHelp = "mediaOutput.volumeReceiverFailed";
+      if (newFailure && dialog.open) {
+        errorMessage.dataset.i18n = faultHelp;
+        setText(errorMessage, t(faultHelp));
+        errorMessage.hidden = false;
+      } else if (!nextFailed && errorMessage.dataset.i18n === faultHelp) {
+        errorMessage.hidden = true;
+        delete errorMessage.dataset.i18n;
+      }
       unavailable = nextUnavailable;
+      receiver = nextReceiver;
+      receiverFailed = nextFailed;
+      input.max = receiver ? "100" : "500";
       gesture = null;
-      if (defaultHelp) defaultHelp.hidden = unavailable;
-      if (networkHelp) networkHelp.hidden = !unavailable;
+      if (defaultHelp) {
+        defaultHelp.hidden = unavailable;
+        defaultHelp.dataset.i18n = receiver ? "mediaOutput.volumeReceiverHelp" : "player.volumeBoostHelp";
+        setText(defaultHelp, t(defaultHelp.dataset.i18n));
+      }
+      if (networkHelp) {
+        networkHelp.hidden = !unavailable;
+        networkHelp.dataset.i18n = receiverFailed ? faultHelp : "mediaOutput.volumeUnavailable";
+        setText(networkHelp, t(networkHelp.dataset.i18n));
+      }
       for (const element of [slider, value, mute, ...manualControls].filter(Boolean)) {
         element.disabled = unavailable || (dialog.contains(element) && busy);
         if (!networkHelp) continue;
@@ -465,6 +504,7 @@
       }
       reset.disabled = busy || manualResetDisabled(bounded(getValue()));
       renderAutomatic();
+      return newFailure && !dialog.open;
     });
     async function automaticAction(action, control) {
       if (autoBusy || busy || closing || control.disabled) return;
@@ -540,6 +580,7 @@
   }
 
   globalThis.BilikaraVolumeControl = {
-    bind, render, renderAvailability, networkVolumeUnavailable, resetForSong, refreshAutomatic, toPosition, toPercent,
+    bind, render, renderAvailability, networkVolumeUnavailable, receiverMode, receiverGeneration,
+    resetForSong, refreshAutomatic, toPosition, toPercent,
     getDiagnostics: () => automaticEvents.map(event => ({ ...event })) };
 })();

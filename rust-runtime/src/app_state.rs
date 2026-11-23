@@ -3635,20 +3635,7 @@ fn apply_mutation(
             expected_item_incarnation_id,
             ..
         } => {
-            if let Some(expected) = expected_item_incarnation_id {
-                let actual = data
-                    .current_item
-                    .as_ref()
-                    .map(|item| item.item_incarnation_id.as_str())
-                    .unwrap_or("");
-                if expected != actual {
-                    return Err(rejected_with_details(
-                        "item_incarnation_mismatch",
-                        "current song changed before volume adjustment",
-                        json!({"expected_item_incarnation_id": expected, "actual_item_incarnation_id": actual}),
-                    ));
-                }
-            }
+            validate_volume_item(data, expected_item_incarnation_id.as_deref())?;
             let value = volume_percent.clamp(0, MAX_VOLUME_PERCENT);
             if value == data.player_settings.volume_percent && !data.automatic_volume.enabled {
                 return Ok(MutationResult::unchanged(json!({"value": value})));
@@ -5226,6 +5213,16 @@ impl AppState {
         }
         #[cfg(feature = "native-host")]
         if self.native_session.cast.owns_playback
+            && self.native_session.cast.volume_control() != Some("host_gain")
+            && matches!(
+                &request,
+                AppStateRequest::SetVolume { .. } | AppStateRequest::SetMuted { .. }
+            )
+        {
+            return self.execute_receiver_volume(request);
+        }
+        #[cfg(feature = "native-host")]
+        if self.native_session.cast.owns_playback
             && !self.native_session.cast.l1
             && matches!(
                 &request,
@@ -6187,6 +6184,24 @@ fn internet_remote_error_response(error: InternetRemoteError) -> AppStateRespons
             details: None,
         },
     })
+}
+
+fn validate_volume_item(data: &AppStateData, expected: Option<&str>) -> Result<(), ExecuteError> {
+    if let Some(expected) = expected {
+        let actual = data
+            .current_item
+            .as_ref()
+            .map(|item| item.item_incarnation_id.as_str())
+            .unwrap_or("");
+        if expected != actual {
+            return Err(rejected_with_details(
+                "item_incarnation_mismatch",
+                "current song changed before volume adjustment",
+                json!({"expected_item_incarnation_id": expected, "actual_item_incarnation_id": actual}),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn uninitialized_response() -> AppStateResponse {

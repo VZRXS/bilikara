@@ -3400,8 +3400,10 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   volumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
   const songChanged = epochTransition === "restart"
     || previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id;
+  const receiverChanged = volumeControl?.receiverGeneration(previousSnapshot?.media_output)
+    !== volumeControl?.receiverGeneration(snapshot.media_output);
   const cancelVolumeCommit = state.remoteVolumeCommitTimer && volumeControl?.networkVolumeUnavailable(snapshot.media_output);
-  if (songChanged || cancelVolumeCommit) {
+  if (songChanged || receiverChanged || cancelVolumeCommit) {
     clearRemoteVolumeCommitTimer();
     state.remoteVolumeSaveSeq += 1;
     state.remoteSettingsEchoSuppressUntil = 0;
@@ -7310,8 +7312,11 @@ function renderRemoteVolumeControls(playbackMode, playerSettings) {
   const volumePercent = currentRemoteVolumePercent(playerSettings);
   const isMuted = currentRemoteMuted(playerSettings);
   const volumeControl = globalThis.BilikaraVolumeControl;
-  const unavailable = volumeControl?.networkVolumeUnavailable(state.data?.media_output);
-  volumeControl?.renderAvailability(elements.remoteVolumeSlider, unavailable);
+  const output = state.data?.media_output;
+  const unavailable = volumeControl?.networkVolumeUnavailable(output);
+  if (volumeControl?.renderAvailability(elements.remoteVolumeSlider, unavailable, output)) {
+    setFormMessage(t("mediaOutput.volumeReceiverFailed"), true);
+  }
   volumeControl?.render(elements.remoteVolumeSlider, elements.remoteVolumeValue, volumePercent);
   const muteLabel = isMuted ? t("player.unmute") : t("player.mute");
   setRemoteIconVisibility(
@@ -8030,14 +8035,16 @@ async function commitRemoteVolumeSettings(payload, requestSeq) {
 }
 
 async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options = {}) {
-  if (globalThis.BilikaraVolumeControl?.networkVolumeUnavailable(state.data?.media_output)) return false;
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  const output = state.data?.media_output;
+  if (volumeControl?.networkVolumeUnavailable(output)) return false;
   const payload = {};
   if (volumePercent !== undefined) {
     const boundedVolumePercent = boundedRemoteVolumePercent(volumePercent);
     if (boundedVolumePercent === null) {
       return;
     }
-    payload.volume_percent = boundedVolumePercent;
+    payload.volume_percent = volumeControl?.receiverMode(output) ? Math.min(100, boundedVolumePercent) : boundedVolumePercent;
     payload.expected_item_incarnation_id = state.data?.current_item?.item_incarnation_id || "";
   }
   if (isMuted !== undefined) {

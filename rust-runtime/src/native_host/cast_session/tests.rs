@@ -10,6 +10,9 @@ use std::{
 
 struct ReceiverState {
     fault_on: Option<&'static str>,
+    volume_service: bool,
+    volume: u8,
+    volume_writes: Vec<(Instant, u8)>,
     http_error_on: Option<&'static str>,
     hang_on: Option<&'static str>,
     no_pull: bool,
@@ -59,6 +62,9 @@ impl Receiver {
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(ReceiverState {
             fault_on: None,
+            volume_service: false,
+            volume: 41,
+            volume_writes: Vec::new(),
             http_error_on: None,
             hang_on: None,
             no_pull: false,
@@ -145,6 +151,19 @@ impl Receiver {
                 let completed_action = action.clone();
                 let (status, body) = if let Some(action) = action {
                     state.actions.push(action.clone());
+                    let rendering = matches!(action.as_str(), "GetVolume" | "SetVolume");
+                    if rendering {
+                        assert!(state.volume_service);
+                        assert!(raw.starts_with("POST /rendering HTTP/1.1\r\n"));
+                        assert!(raw.lines().any(|line| {
+                            line.to_ascii_lowercase().starts_with("soapaction:")
+                                && line.ends_with(&format!(
+                                    "\"urn:schemas-upnp-org:service:RenderingControl:1#{action}\""
+                                ))
+                        }));
+                        assert_eq!(field(&raw, "InstanceID"), Some("0"));
+                        assert_eq!(field(&raw, "Channel"), Some("Master"));
+                    }
                     while action == "GetProtocolInfo"
                         && holding_query.load(Ordering::Acquire)
                         && !stopping.load(Ordering::Acquire)
@@ -191,6 +210,14 @@ impl Receiver {
                         continue;
                     }
                     let fields = match action.as_str() {
+                        "GetVolume" => format!("<CurrentVolume>{}</CurrentVolume>", state.volume),
+                        "SetVolume" => {
+                            let volume: u8 = field(&raw, "DesiredVolume").unwrap().parse().unwrap();
+                            assert!(volume <= 100);
+                            state.volume = volume;
+                            state.volume_writes.push((Instant::now(), volume));
+                            String::new()
+                        }
                         "GetProtocolInfo" => {
                             "<Source></Source><Sink>http-get:*:video/MP2T:*</Sink>".to_owned()
                         }
@@ -318,15 +345,30 @@ impl Receiver {
                     {
                         (500,"<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>401</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>".to_owned())
                     } else {
+                        let service = if rendering {
+                            "RenderingControl"
+                        } else {
+                            "AVTransport"
+                        };
                         (
                             200,
                             format!(
-                                "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:{action}Response xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">{fields}</u:{action}Response></s:Body></s:Envelope>"
+                                "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:{action}Response xmlns:u=\"urn:schemas-upnp-org:service:{service}:1\">{fields}</u:{action}Response></s:Body></s:Envelope>"
                             ),
                         )
                     }
                 } else {
-                    (200,"<root><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>Fixture TV</friendlyName><UDN>uuid:cast-fixture</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service><service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/cm</controlURL></service></serviceList></device></root>".to_owned())
+                    let rendering = if state.volume_service {
+                        "<service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/rendering</controlURL></service>"
+                    } else {
+                        ""
+                    };
+                    (
+                        200,
+                        format!(
+                            "<root><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>Fixture TV</friendlyName><UDN>uuid:cast-fixture</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service><service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/cm</controlURL></service>{rendering}</serviceList></device></root>"
+                        ),
+                    )
                 };
                 drop(state);
                 let response = format!(
@@ -637,6 +679,229 @@ impl Drop for Host {
         crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
         std::fs::remove_dir_all(&self.context.directory).unwrap();
     }
+}
+
+#[test]
+fn cast_volume_rendering_control_coalesces_and_fences_writes() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().volume_service = true;
+    let renderer = receiver.renderer();
+    let client = Arc::new(crate::dlna::session_fixture::control(renderer.clone()).unwrap());
+    let host = Host::new();
+    let initial_host_volume =
+        with_app(|app| Ok(app.native_core_snapshot()?.player_settings.volume_percent)).unwrap();
+    let program = with_app(|app| {
+        let program = app.native_cast_input()?.playback_generation;
+        let cast = &mut app.native().cast;
+        cast.operation = 1;
+        cast.generation = 1;
+        cast.playback_generation = program;
+        cast.owns_playback = true;
+        cast.output_enabled = true;
+        cast.connected = true;
+        cast.phase = Phase::Active;
+        cast.mode = Mode::File;
+        cast.l1 = true;
+        cast.admit_volume_delivery(Mode::File);
+        cast.receiver_volume.connect(renderer_key(&renderer), true);
+        Ok(program)
+    })
+    .unwrap();
+
+    async fn await_cast_volume(mut predicate: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while !predicate() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("volume state did not arrive");
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let cancel = CancellationToken::new();
+            let task = tokio::spawn(receiver_volume::run(1, client, cancel.clone()));
+            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
+                .await;
+            assert_eq!(host.snapshot()["player_settings"]["volume_percent"], 41);
+            let lan = with_app(|app| app.native_snapshot(false)).unwrap();
+            assert_eq!(lan["player_settings"]["volume_percent"], 41);
+            assert_eq!(host.snapshot()["media_output"]["pipeline_level"], "L1");
+            assert_eq!(
+                host.post(
+                    "/api/player/volume",
+                    json!({"volume_percent":50,"expected_item_incarnation_id":"old"})
+                )
+                .unwrap_err()
+                .code,
+                "stale_item"
+            );
+            let stale = with_app(|app| {
+                Ok(app
+                    .native_execute(AppStateRequest::SetVolume {
+                        schema_version: 1,
+                        volume_percent: 50,
+                        expected_item_incarnation_id: Some("old".into()),
+                        now: 2.0,
+                    })
+                    .unwrap_err()
+                    .code)
+            })
+            .unwrap();
+            assert_eq!(stale, "item_incarnation_mismatch");
+
+            let write = |level: u8| {
+                host.post("/api/player/volume", json!({"volume_percent": level}))
+                    .unwrap()
+            };
+            write(135);
+            await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 1).await;
+            for level in 36..=48 {
+                write(level);
+            }
+            await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 2).await;
+            {
+                let state = receiver.state.lock().unwrap();
+                let writes = &state.volume_writes;
+                assert_eq!([writes[0].1, writes[1].1], [100, 48]);
+                assert!(writes[1].0.duration_since(writes[0].0) >= Duration::from_millis(150));
+            }
+            host.post("/api/player/volume", json!({"is_muted":true}))
+                .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 0).await;
+            host.post("/api/player/volume", json!({"is_muted":false}))
+                .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 48).await;
+            await_cast_volume(|| {
+                with_app(|app| {
+                    Ok(app.native().cast.receiver_volume.confirmed_level()
+                        == Some(receiver_volume::Level {
+                            percent: 48,
+                            muted: false,
+                        }))
+                })
+                .unwrap()
+            })
+            .await;
+
+            // The old generation's pending value must not become the reconnect value.
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                assert!(cast.enqueue_receiver_volume(program, 75, false));
+                cast.generation += 1;
+                cast.receiver_volume.start_delivery();
+                cast.receiver_volume.recovered();
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 5).await;
+            assert_eq!(receiver.state.lock().unwrap().volume, 48);
+
+            receiver.state.lock().unwrap().fault_on = Some("SetVolume");
+            write(66);
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["volume_error"] == "cast_receiver_volume_failed"
+            })
+            .await;
+            let failed = host.snapshot();
+            assert_eq!(failed["media_output"]["volume_control"], "unavailable");
+            assert_eq!(failed["cast"]["phase"], "active");
+            assert_eq!(
+                host.post("/api/player/volume", json!({"volume_percent":67}))
+                    .unwrap_err()
+                    .code,
+                "cast_volume_unavailable"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                receiver
+                    .state
+                    .lock()
+                    .unwrap()
+                    .actions
+                    .iter()
+                    .filter(|name| *name == "SetVolume")
+                    .count(),
+                6
+            );
+            assert_eq!(
+                with_app(|app| Ok(app.native_core_snapshot()?.player_settings.volume_percent))
+                    .unwrap(),
+                initial_host_volume
+            );
+
+            {
+                let mut state = receiver.state.lock().unwrap();
+                state.fault_on = None;
+                state.hang_on = Some("SetVolume");
+            }
+            with_app(|app| {
+                app.native().cast.receiver_volume.recovered();
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["volume_error"] == "cast_receiver_volume_failed"
+            })
+            .await;
+            assert_eq!(
+                host.snapshot()["media_output"]["volume_control"],
+                "unavailable"
+            );
+            assert_eq!(
+                receiver
+                    .state
+                    .lock()
+                    .unwrap()
+                    .actions
+                    .iter()
+                    .filter(|name| *name == "SetVolume")
+                    .count(),
+                7
+            );
+
+            cancel.cancel();
+            task.await.unwrap();
+        });
+}
+
+#[test]
+fn cast_volume_without_rendering_control_rejects_writes() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    assert!(renderer.description.rendering_control.is_none());
+    let host = Host::new();
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.owns_playback = true;
+        cast.output_enabled = true;
+        cast.connected = true;
+        cast.phase = Phase::Active;
+        cast.receiver_volume.connect(renderer_key(&renderer), false);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        host.snapshot()["media_output"]["volume_control"],
+        "unavailable"
+    );
+    assert_eq!(
+        host.post("/api/player/volume", json!({"volume_percent":35}))
+            .unwrap_err()
+            .code,
+        "cast_volume_unavailable"
+    );
+    assert!(receiver.state.lock().unwrap().actions.is_empty());
 }
 
 #[test]

@@ -1269,6 +1269,51 @@ impl AppState {
             .is_some_and(|data| data.playback_generation == generation)
     }
 
+    pub(super) fn execute_receiver_volume(&mut self, request: AppStateRequest) -> AppStateResponse {
+        let Some(data) = self.data.as_ref() else {
+            return uninitialized_response();
+        };
+        let Some(mut level) = self.native_session.cast.receiver_volume_level() else {
+            return execute_error_response(rejected(
+                "cast_volume_unavailable",
+                "Receiver volume control is unavailable",
+            ));
+        };
+        let value = match request {
+            AppStateRequest::SetVolume {
+                volume_percent,
+                expected_item_incarnation_id,
+                ..
+            } => {
+                if let Err(error) =
+                    validate_volume_item(data, expected_item_incarnation_id.as_deref())
+                {
+                    return execute_error_response(error);
+                }
+                level.percent = volume_percent.clamp(0, 100) as u8;
+                json!(level.percent)
+            }
+            AppStateRequest::SetMuted { is_muted, .. } => {
+                level.muted = is_muted;
+                json!(level.muted)
+            }
+            _ => unreachable!("only volume and mute commands are routed here"),
+        };
+        let generation = data.playback_generation;
+        if self
+            .native_session
+            .cast
+            .enqueue_receiver_volume(generation, level.percent, level.muted)
+        {
+            self.native_session.revision += 1;
+        }
+        let mut response = self.execute_inner(AppStateRequest::Snapshot { schema_version: 1 });
+        if let AppStateResponse::Success(success) = &mut response {
+            success.result = json!({"value": value});
+        }
+        response
+    }
+
     pub(crate) fn native_cast_file_candidate(
         &self,
         item_id: &str,
@@ -1496,6 +1541,10 @@ impl AppState {
         }
         if !session.local_output.controller.owns_playback {
             value["media_output"] = session.cast.output_projection(host);
+            if let Some(level) = session.cast.receiver_volume_level() {
+                value["player_settings"]["volume_percent"] = json!(level.percent);
+                value["player_settings"]["is_muted"] = json!(level.muted);
+            }
         }
         if session.cast.owns_playback {
             value["player_status"] = snapshot

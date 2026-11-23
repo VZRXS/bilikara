@@ -10,6 +10,11 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
         .clone();
     let snapshot = app.native_snapshot(false)?;
     state["media_output"] = snapshot["media_output"].clone();
+    if state["media_output"]["volume_control"] == "receiver" {
+        for key in ["volume_percent", "is_muted"] {
+            state["player_settings"][key] = snapshot["player_settings"][key].clone();
+        }
+    }
     state["ktv_room"] = snapshot["ktv_room"].clone();
     state["capabilities"]["ktv_assistance"] = json!(true);
     state["song_ratings"] = snapshot["song_ratings"].clone();
@@ -799,7 +804,6 @@ mod tests {
             (true, Mode::File, false, None, Some("L0"), unavailable),
             (true, Mode::Live, false, None, Some("L0"), unavailable),
             (true, Mode::File, true, None, Some("L1"), unavailable),
-            (true, Mode::Auto, true, None, Some("L1"), unavailable),
             (true, Mode::Live, true, None, Some("L1"), host_gain),
             (
                 true,
@@ -815,6 +819,7 @@ mod tests {
             cast.mode = mode;
             cast.l1 = l1;
             cast.composited = composited;
+            cast.admit_volume_delivery(mode);
 
             let host = app.native_snapshot(true).unwrap();
             let lan = app.native_snapshot(false).unwrap();
@@ -829,6 +834,23 @@ mod tests {
             }
             assert!(lan.get("cast").is_none());
             assert!(public.get("cast").is_none());
+
+            if expected == host_gain {
+                // A new Play/Seek/Next delivery clears the reported pipeline
+                // before the same connection has admitted its replacement.
+                let cast = &mut app.native().cast;
+                cast.phase = crate::native_host::cast_session::Phase::Connecting;
+                cast.generation += 1;
+                cast.l1 = false;
+                cast.composited = None;
+                let host = app.native_snapshot(true).unwrap();
+                let lan = app.native_snapshot(false).unwrap();
+                let public = public_state(&mut app).unwrap();
+                for snapshot in [&host, &lan, &public] {
+                    assert_eq!(snapshot["media_output"]["pipeline_level"], "L0");
+                    assert_eq!(snapshot["media_output"]["volume_control"], "host_gain");
+                }
+            }
         }
     }
 

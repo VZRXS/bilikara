@@ -8,7 +8,7 @@ use dlna_policy::{
     AV_TRANSPORT, CONNECTION_MANAGER, FileMetadata, PositionInfo, RENDERING_CONTROL,
     ServiceEndpoint, TransportState, build_didl, choose_mpeg_ts_protocol_info, format_upnp_time,
     lan_url, lan_web_url, parse_position_info, parse_sink_protocol_info, parse_transport_info,
-    service_version, soap_envelope, validate_route_source, validate_soap_response,
+    parse_volume, service_version, soap_envelope, validate_route_source, validate_soap_response,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,12 +141,17 @@ impl ControlClient {
                 return Err(DlnaError::new(ErrorCode::Cancelled));
             }
             let endpoint = endpoint.ok_or_else(|| DlnaError::new(ErrorCode::Unavailable))?;
-            let body = soap_envelope(&endpoint.service_type, action, args)?;
+            let service_type = if matches!(action, SoapAction::GetVolume | SoapAction::SetVolume) {
+                "urn:schemas-upnp-org:service:RenderingControl:1"
+            } else {
+                &endpoint.service_type
+            };
+            let body = soap_envelope(service_type, action, args)?;
             let (url, _) = lan_web_url(&endpoint.control_url, self.policy)?;
             let reply = http_request(
                 &self.client,
                 url,
-                Some((&endpoint.service_type, action.as_str(), body)),
+                Some((service_type, action.as_str(), body)),
                 dlna_policy::MAX_SOAP_BYTES,
                 cancel,
             )
@@ -165,6 +170,8 @@ impl ControlClient {
                     SoapAction::GetProtocolInfo
                         | SoapAction::GetTransportInfo
                         | SoapAction::GetPositionInfo
+                        | SoapAction::GetVolume
+                        | SoapAction::SetVolume
                 ) {
                     return Err(DlnaError::from(error).status(reply.status));
                 }
@@ -432,6 +439,35 @@ impl ControlClient {
             self.transport(SoapAction::GetPositionInfo, &[("InstanceID", "0")], cancel)
                 .await,
             parse_position_info,
+        )
+    }
+
+    pub async fn get_volume(&self, cancel: &CancellationToken) -> Operation<u8> {
+        parsed(
+            self.invoke(
+                self.renderer.description.rendering_control.as_ref(),
+                SoapAction::GetVolume,
+                &[("InstanceID", "0"), ("Channel", "Master")],
+                cancel,
+            )
+            .await,
+            parse_volume,
+        )
+    }
+
+    pub async fn set_volume(&self, volume: u8, cancel: &CancellationToken) -> Operation<()> {
+        unit(
+            self.invoke(
+                self.renderer.description.rendering_control.as_ref(),
+                SoapAction::SetVolume,
+                &[
+                    ("InstanceID", "0"),
+                    ("Channel", "Master"),
+                    ("DesiredVolume", &volume.min(100).to_string()),
+                ],
+                cancel,
+            )
+            .await,
         )
     }
 }

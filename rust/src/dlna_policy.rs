@@ -544,6 +544,7 @@ pub enum SoapAction {
     GetTransportInfo,
     GetPositionInfo,
     SetNextAVTransportURI,
+    GetVolume,
     SetVolume,
 }
 
@@ -560,6 +561,7 @@ impl SoapAction {
             Self::GetTransportInfo => "GetTransportInfo",
             Self::GetPositionInfo => "GetPositionInfo",
             Self::SetNextAVTransportURI => "SetNextAVTransportURI",
+            Self::GetVolume => "GetVolume",
             Self::SetVolume => "SetVolume",
         }
     }
@@ -744,6 +746,15 @@ pub fn parse_sink_protocol_info(source: &str) -> Result<Vec<String>, PolicyError
                 .collect()
         })
         .unwrap_or_default())
+}
+
+pub fn parse_volume(source: &str) -> Result<u8, PolicyError> {
+    response_fields(source, SoapAction::GetVolume)?
+        .into_iter()
+        .find(|(name, _)| name == "CurrentVolume")
+        .and_then(|(_, value)| value.parse::<u8>().ok())
+        .filter(|value| *value <= 100)
+        .ok_or(PolicyError::InvalidSoap)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
