@@ -168,6 +168,16 @@
       else await prepareLocal(result.value);
       return;
     }
+    if (result.kind === 'web' || result.kind === 'unsupported') {
+      setQrResult(null);
+      const ticket = localLife;
+      const origin = result.preview || result.value.split(':', 1)[0] + ':';
+      const classification = await request('/api/cast/classify-qr', {origin});
+      if (ticket !== localLife || !opened) return;
+      if (window.BilikaraKtvScanner.vendorHint(classification.code)) {
+        throw Object.assign(new Error(), {code:classification.code});
+      }
+    }
     setQrResult(result);
   }
   function stopScan(){localLife++;scanner.stop();setQrResult(null);paint();}
@@ -295,6 +305,8 @@
       :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","network","http","identity_changed","busy","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // Host-only stage and stable code for support reports; never addresses or URLs.
   const errorText=code=>{
+    const hint=window.BilikaraKtvScanner.vendorHint(code);
+    if(hint)return t(hint);
     if(code==="qr_open_failed")return t("qr.openFailed");
     if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return t("purek.homeAuthorizationFailed");
     const stage=snapshot?.error_code===code&&["route","description","connection_manager","authorization","revalidation","health_check"].includes(snapshot?.error_stage)?snapshot.error_stage:"";

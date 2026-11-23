@@ -21,6 +21,22 @@ fn qr(base: &str, token: &str) -> String {
 }
 
 #[test]
+fn third_party_cast_codes_return_the_same_actionable_error_for_prepare_and_assistance() {
+    for (url, code) in [
+        ("https://tv.hpplay.cn/cast?token=synthetic", "purek_qr_lebo"),
+        ("youzicast://pair?token=synthetic", "purek_qr_youzi"),
+        (
+            "https://qr.dangbei.com/cast?token=synthetic",
+            "purek_qr_dangbei",
+        ),
+    ] {
+        let error = Room::from_input(url).err().unwrap();
+        assert_eq!(error.code, code);
+        assert!(!error.message.contains("synthetic"));
+    }
+}
+
+#[test]
 fn home_code_uses_the_authorized_prepare_adapter_and_sanitized_projection() {
     let raw = "http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678&name=%B2%E2%CA%D4";
     let room = Room::from_input(raw).unwrap();

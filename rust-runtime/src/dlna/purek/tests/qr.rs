@@ -1,11 +1,39 @@
 // Adapted from bilikara-next 7750dca, native_host/purek/tests.rs (MIT), and
 // ChunK-Helper 3b00533, Qr/PureKQrParser.cs (MIT). See THIRD_PARTY_NOTICES.md.
 use super::*;
+use crate::dlna::purek::qr::CastQrVendor;
 
 fn home_qr(base: &str, token: &str) -> String {
     format!("http://conn.dolphinstar.cn/Remote?url={base}&token={token}")
 }
 
+#[test]
+fn official_host_without_scheme_and_third_party_cast_codes() {
+    let raw = home_qr("http://10.1.2.3:80", "1234abcd-5678");
+    let room = Room::parse(raw.strip_prefix("http://").unwrap()).unwrap();
+    assert_eq!(room.description.as_str(), "http://10.1.2.3/description.xml");
+    for (qr, vendor) in [
+        (
+            "https://qr.hpplay.com.cn/pair?token=private",
+            CastQrVendor::Lebo,
+        ),
+        ("lelink://pair", CastQrVendor::Lebo),
+        ("youzicast://pair", CastQrVendor::Youzi),
+        ("https://tv.dangbei.com/pair", CastQrVendor::Dangbei),
+    ] {
+        let error = Room::parse(qr).unwrap_err();
+        assert_eq!(error.code, PureKErrorCode::ThirdPartyQr(vendor));
+        assert!(!format!("{error:?}").contains(qr));
+    }
+    for qr in [
+        "https://nothpplay.cn/",
+        "https://hpplay.cn.example.org/",
+        "https://example.org/?url=https://dangbei.com/",
+        "conn.dolphinstar.cn.evil.test/Remote?token=1234abcd-5678",
+    ] {
+        assert_eq!(Room::parse(qr).unwrap_err().code, PureKErrorCode::InvalidQr);
+    }
+}
 #[test]
 fn home_qr_decodes_synthetic_gbk_and_utf8_names_without_a_venue_wrapper() {
     let gbk = [0xb2_u8, 0xe2, 0xca, 0xd4]; // synthetic label: 测试
@@ -32,11 +60,7 @@ fn home_qr_decodes_synthetic_gbk_and_utf8_names_without_a_venue_wrapper() {
         );
         assert!(!format!("{room:?}").contains("1234abcd"));
     }
-    for token in [
-        "1234abcd-5678",
-        "0123456789abcdef",
-        "1234abcd-5678-1234-9876-0123456789ab",
-    ] {
+    for token in ["1234abcd-5678", "1234567890123"] {
         assert!(Room::parse(&home_qr("http://10.1.2.3:80", token)).is_ok());
     }
     assert_eq!(
@@ -61,6 +85,7 @@ fn home_qr_rejects_non_private_or_ambiguous_receiver_and_credential_combinations
         "http://192.168.1.8:0",
         "http://192.168.1.8:65536",
         "http://192.168.1.8:49152/other",
+        "http://192.168.1.8:49152/other/..",
         "http://user:pass@192.168.1.8:49152",
         "http://0xc0a80108:49152",
         "http://192.168.1.8:49152?x=1",
@@ -74,6 +99,10 @@ fn home_qr_rejects_non_private_or_ambiguous_receiver_and_credential_combinations
     for token in [
         "",
         "short",
+        "123456789012",
+        "12345678901234",
+        "1234abc-d5678",
+        "1234abcd-5678-1234-9876-0123456789ab",
         "opaque+token",
         "1234abcd-5678-extra",
         "1234abcd%0A",
@@ -86,6 +115,8 @@ fn home_qr_rejects_non_private_or_ambiguous_receiver_and_credential_combinations
         valid.replace("conn.dolphinstar.cn", "conn.dolphinstar.cn.evil.test"),
         valid.replace("http://conn", "ftp://conn"),
         valid.replace("/Remote", "/Other"),
+        valid.replace("/Remote", "/other/../Remote"),
+        valid.replace("conn.dolphinstar.cn", "@conn.dolphinstar.cn"),
         valid.replace("conn.dolphinstar.cn", "conn.dolphinstar.cn:8443"),
         valid.replace("conn.dolphinstar.cn", "user@conn.dolphinstar.cn"),
         format!("{valid}#fragment"),

@@ -68,6 +68,16 @@ pub(super) fn dispatch(
         with_app(|app| app.native_authorize(identity, true))?;
         return purek::route(context, method, path, &body);
     }
+    if path == "/api/cast/classify-qr" && method == Method::POST {
+        with_app(|app| app.native_authorize(identity, true))?;
+        let origin = body["origin"]
+            .as_str()
+            .filter(|s| s.len() <= 4096)
+            .ok_or_else(|| ApiError::invalid("QR origin required"))?;
+        return Ok(
+            json!({"code": crate::dlna::purek::qr::cast_qr_vendor(origin).map(|v| v.error_code())}),
+        );
+    }
     if path.starts_with("/api/cast/") {
         return cast_session::route(context, identity, method, path, &body);
     }

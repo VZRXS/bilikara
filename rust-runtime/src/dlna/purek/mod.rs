@@ -45,6 +45,7 @@ pub const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PureKErrorCode {
     InvalidQr,
+    ThirdPartyQr(qr::CastQrVendor),
     AddressConfirmationRequired,
     AddressNotAllowed,
     Resolve,
@@ -63,6 +64,7 @@ impl PureKErrorCode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InvalidQr => "cast_purek_qr_invalid",
+            Self::ThirdPartyQr(vendor) => vendor.error_code(),
             Self::AddressConfirmationRequired => "cast_purek_address_confirmation_required",
             Self::AddressNotAllowed => "cast_purek_address_not_allowed",
             Self::Resolve => "cast_purek_resolve",

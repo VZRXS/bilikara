@@ -18,6 +18,9 @@ pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
     use crate::dlna::ErrorCode as Cause;
     use t9::PureKErrorCode as Code;
     let (status, code) = match error.code {
+        Code::ThirdPartyQr(vendor) => {
+            return ApiError::new(400, vendor.error_code(), "请扫描纯 K 接收端的标准二维码");
+        }
         Code::InvalidQr | Code::AddressNotAllowed => (400, "qr_invalid"),
         Code::AddressConfirmationRequired => (409, "address_confirmation_required"),
         Code::IdentityChanged | Code::RouteChanged => (409, "identity_changed"),
@@ -96,7 +99,7 @@ fn decode(body: &Value) -> Result<String, ApiError> {
     .unwrap_or_default()
     .into_iter()
     .map(|result| result.getText().to_owned())
-    .filter(|s| Room::parse(s).is_ok())
+    .filter(|s| Room::parse(s).is_ok() || t9::qr::cast_qr_vendor(s).is_some())
     .collect();
     if values.len() != 1 {
         return Err(failure(

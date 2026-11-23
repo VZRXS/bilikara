@@ -17,6 +17,8 @@
   const canScan=()=>view?.capabilities?.scan===true&&room?.connected!==true;
   const ownsCandidate=()=>view?.candidate_owned===true&&["authorization_pending","error"].includes(view?.session?.status);
   function message(code){
+    const hint=window.BilikaraKtvScanner.vendorHint(code);
+    if(hint)return t(hint);
     if(room?.room_kind==="home"&&code==="purek_authorization")return t("purek.homeAuthorizationFailed");
     if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","protocol","renderer"].includes(code.slice(6)))return t(`purek.error.${code.slice(6)}`);
     const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","qr_image","qr_encoding","clipboard","receiver_connected"].includes(key)?key:"failed"}`);

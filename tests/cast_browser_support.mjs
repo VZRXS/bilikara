@@ -34,7 +34,10 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     window.render=sync;window.closeCacheAdvancedInfo=()=>{};window.syncPresentationPanelVisibility=()=>{};
     window.setRemoteQrPinned=()=>{};window.bindHostContextualInfo=()=>{};window.renderPresentationHostSurface=()=>{};
     window.BilikaraKtvScanner={surface:({onDecode})=>(window.fixtureDecode=onDecode,{gallery:document.createElement('button'),stop(){},setDisabled(){},open:async()=>{},waitingForAndroidPermission:()=>false}),validOfficial:url=>/^https?:\/\/wx\.chunk\.cn(?::\d+)?\//i.test(url)};
-    window.apiPost=(path,payload)=>{calls.push({path,payload});return new Promise((resolve,reject)=>waiting.push({path,resolve,reject}));};
+    window.apiPost=(path,payload)=>{
+      if(path==='/api/cast/classify-qr')return Promise.resolve({code:fixture.qrCodes[payload.origin]??null});
+      calls.push({path,payload});return new Promise((resolve,reject)=>waiting.push({path,resolve,reject}));
+    };
     window.acceptHostStateSnapshot=value=>{if(value.state_revision<state.data.state_revision)return false;state.data=value;return true;};
     window.fetch=async path=>{
       if(path==='/api/state'){
@@ -48,7 +51,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     window.deactivateLocalPresentation=async()=>{calls.push({native:'closePhysical'});state.presentationSession.phase='recovering';};
     window.saveTauriBackendDownload=()=>apiPost('/fixture/save',{});
     window.BilikaraDiagnosticsCopy={copyText:value=>apiPost('/fixture/copy',{text:value})};
-    window.fixture={state,calls,messages,refreshes:()=>refreshes,
+    window.fixture={state,calls,messages,qrCodes:{},refreshes:()=>refreshes,
       update(patch){for(const key of ['cast','purek','media_output'])if(patch[key])patch[key]={...state.data[key],...patch[key]};Object.assign(state.data,patch);sync();},
       resolve(value,path){const at=path?waiting.findIndex(p=>p.path===path):0;if(at<0||!waiting.length)throw Error('No pending request '+path);waiting.splice(at,1)[0].resolve(value);},
       reject(code,path){const at=path?waiting.findIndex(p=>p.path===path):0;waiting.splice(at,1)[0].reject({code});},
@@ -60,8 +63,9 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   await page.addScriptTag({content:read('media-output.js')});
   await page.addScriptTag({content:read('cast-self-test.js')});
   await page.addScriptTag({content:appSection('function syncMediaOutputComponents()', 'function holdLocalPlaybackForNetworkOutput()')+'\nwindow.syncOutput=syncMediaOutputComponents;'});
-  const scanner=read('ktv-scanner.js');
-  await page.addScriptTag({content:scanner.replace('window.BilikaraKtvScanner=Object.freeze({create,surface,decode,validOfficial,coverRegion,classify});','window.BilikaraKtvScanner.classify=classify;')});
+  await page.evaluate(()=>{window.fixtureScannerSurface=BilikaraKtvScanner.surface;});
+  await page.addScriptTag({content:read('ktv-scanner.js')});
+  await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
   await page.addScriptTag({content:read('purek-room.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
   await page.locator('#purek-open').click();

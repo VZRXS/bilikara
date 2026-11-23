@@ -639,6 +639,20 @@ test('Host can confirm a scanned web handoff while casting without calling Pure 
 });
 
 
+test('third-party cast QR shows localized guidance and clears the previous web action', async t => {
+  const page=await openManage(t,{platform:'android',width:390,language:'zh'});
+  await page.evaluate(async()=>{
+    await fixtureDecode('https://example.org/pair');
+    fixture.qrCodes['https://qr.hpplay.cn']='purek_qr_lebo';
+    await fixtureDecode('https://qr.hpplay.cn/pair?token=qr-private');
+  });
+  assert.equal(await page.locator('#purek-error').isVisible(),true);
+  assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['purek.error.qr_lebo']);
+  assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),false);
+  assert.equal(await page.locator('#ktv-host-qr-copy').isVisible(),false);
+  assert.equal(await page.locator('#purek-modal').innerText().then(text=>text.includes('qr-private')),false);
+});
+
 test('a failed native web QR handoff leaves the result available for retry without touching the receiver', async t => {
   const page=await openManage(t,{platform:'android',width:390,language:'en'});
   await page.evaluate(async()=>{

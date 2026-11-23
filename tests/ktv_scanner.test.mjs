@@ -217,6 +217,21 @@ test('GBK QR bytes reach real Host classification and prepare with the home auth
  assert.equal(host.officialUrl,raw,'Home prepare must retain the official link instead of stalling after scan');
 });
 
+test('Host routes schemeless and percent-encoded GBK home codes to Rust and classifies external origins privately',async()=>{
+ const {scanner}=environment();
+ const encoded=homePrefix.replace('http://','')+'%B2%E2%CA%D4';
+ assert.equal(scanner.classify(encoded).kind,'purek');
+ const input=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const requests=[],results=[];
+ const host={window:{BilikaraKtvScanner:scanner},opened:true,mobile:true,localLife:1,
+  request:async(path,body)=>{requests.push([path,body.origin]);return{code:'purek_qr_lebo'};},
+  setQrResult:result=>results.push(result)};
+ vm.runInNewContext(input.slice(input.indexOf('  async function handleQr('),input.indexOf('  function stopScan(')),host);
+ await assert.rejects(host.handleQr('https://qr.hpplay.cn/pair?token=private'),e=>e.code==='purek_qr_lebo');
+ assert.deepEqual(requests,[['/api/cast/classify-qr','https://qr.hpplay.cn']]);
+ assert.deepEqual(results,[null]);
+});
+
 test('byte fallback preserves UTF-8 and KTV text and gives an explicit legacy encoding limitation',async()=>{
  const text=homePrefix+'合成房间',e=environment(),image=bytePixels(Buffer.from(text));
  e.context.jsQR=(...args)=>{const result=jsQR(...args);if(result)result.data='';return result;};
@@ -244,13 +259,14 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
   assert.equal(strings.split(JSON.stringify(key)+':').length-1,3,`${key}: exactly one entry per locale`);
  }
  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',dataset:{},children:[],classList:{toggle(){}},setAttribute(){},hasAttribute(){return false;},parentElement:{}});return nodes.get(id);};
- const context={snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
+ const {scanner}=environment();
+ const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
   officialOwner:'',officialUrl:'',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
   state:{data:{}},byId:node,cast:()=>({}),paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
   scanner:{setDisabled(){}},modal:{classList:{toggle(){}}},selfTest:null};
  vm.runInNewContext(input.slice(input.indexOf('  function paint(){'),input.indexOf('  const errorKey=')),context);
  vm.runInNewContext(input.slice(input.indexOf('  const errorKey='),input.indexOf('  let actionError='))+';globalThis.errorTextForTest=errorText;',context);
- const remoteInput=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),remote={room:{room_kind:'home'}};
+ const remoteInput=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),remote={window:context.window,room:{room_kind:'home'}};
  vm.runInNewContext(remoteInput.slice(remoteInput.indexOf('  function message('),remoteInput.indexOf('  function showError(')),remote);
  const help=node('purek-dialog-acquisition-help');
  for(const [language,labels]of Object.entries(languages)){
@@ -262,6 +278,12 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
   assert.equal(context.errorTextForTest('cast_purek_authorization_rejected'),labels['purek.homeAuthorizationFailed']);
   assert.equal(remote.message('purek_authorization'),labels['purek.homeAuthorizationFailed']);
   assert.equal(remote.message('qr_encoding'),labels['ktv.error.qr_encoding']);
+  for(const vendor of ['lebo','youzi','dangbei']){
+   const key='purek.error.qr_'+vendor,code='purek_qr_'+vendor;
+   assert.ok(labels[key],language);
+   assert.equal(context.errorTextForTest(code),labels[key]);
+   assert.equal(remote.message(code),labels[key]);
+  }
   context.snapshot.room_kind='ktv';context.paint();
   assert.equal(help.textContent,labels['ktv.hostLocalHelp']);assert.equal(node('purek-dialog-acquisition-help'),help);
  }

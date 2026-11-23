@@ -11,6 +11,53 @@ pub const MAX_QR_BYTES: usize = 32_768;
 pub const MAX_TOKEN_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastQrVendor {
+    Lebo,
+    Youzi,
+    Dangbei,
+}
+
+impl CastQrVendor {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Lebo => "purek_qr_lebo",
+            Self::Youzi => "purek_qr_youzi",
+            Self::Dangbei => "purek_qr_dangbei",
+        }
+    }
+}
+
+pub(crate) fn cast_qr_vendor(raw: &str) -> Option<CastQrVendor> {
+    let url = Url::parse(raw.trim()).ok()?;
+    match url.scheme() {
+        "lelink" | "hpplay" => Some(CastQrVendor::Lebo),
+        "youzi" | "youzicast" => Some(CastQrVendor::Youzi),
+        "dangbei" => Some(CastQrVendor::Dangbei),
+        "http" | "https" => {
+            let host = url.domain()?.trim_end_matches('.');
+            [
+                ("hpplay.cn", CastQrVendor::Lebo),
+                ("hpplay.com.cn", CastQrVendor::Lebo),
+                ("youzicast.com", CastQrVendor::Youzi),
+                ("dangbei.com", CastQrVendor::Dangbei),
+            ]
+            .into_iter()
+            .find_map(|(domain, vendor)| {
+                let prefix = host.strip_suffix(domain)?;
+                (prefix.is_empty() || prefix.ends_with('.')).then_some(vendor)
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_official_qr(raw: &str) -> bool {
+    raw.starts_with("conn.dolphinstar.cn/Remote?")
+        || Url::parse(raw)
+            .is_ok_and(|url| matches!(url.host_str(), Some("wx.chunk.cn" | "conn.dolphinstar.cn")))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomKind {
     Ktv,
     Home,
@@ -111,6 +158,15 @@ impl Room {
         if raw.len() > MAX_QR_BYTES || raw.chars().any(char::is_control) {
             return Err(invalid());
         }
+        if let Some(vendor) = cast_qr_vendor(raw) {
+            return Err(PureKError::new(
+                PureKErrorCode::ThirdPartyQr(vendor),
+                PolicyError::InvalidUrl.into(),
+            ));
+        }
+        if raw.starts_with("conn.dolphinstar.cn/Remote?") {
+            return Self::parse_home(&format!("https://{raw}"), policy);
+        }
         if Url::parse(raw).is_ok_and(|url| url.host_str() == Some("conn.dolphinstar.cn")) {
             return Self::parse_home(raw, policy);
         }
@@ -187,7 +243,13 @@ impl Room {
 
     fn parse_home(raw: &str, policy: NetworkPolicy) -> Result<Self, PureKError> {
         let inner = safe_web_on(raw, false)?;
-        if inner.host_str() != Some("conn.dolphinstar.cn")
+        let (authority, path) = raw
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split_once('/'))
+            .ok_or_else(invalid)?;
+        if !authority.eq_ignore_ascii_case("conn.dolphinstar.cn")
+            || !path.starts_with("Remote?")
+            || inner.host_str() != Some("conn.dolphinstar.cn")
             || inner.path() != "/Remote"
             || inner.port().is_some()
             || inner.fragment().is_some()
@@ -212,13 +274,8 @@ impl Room {
             }
             _ => return Err(invalid()),
         };
-        let authority = base
-            .split_once("://")
-            .ok_or_else(invalid)?
-            .1
-            .split('/')
-            .next()
-            .ok_or_else(invalid)?;
+        let base_authority = base.split_once("://").ok_or_else(invalid)?.1;
+        let authority = base_authority.strip_suffix('/').unwrap_or(base_authority);
         let (host, port) = authority.split_once(':').ok_or_else(invalid)?;
         if description.scheme() != "http"
             || description.path() != "/"
@@ -232,17 +289,11 @@ impl Room {
             return Err(invalid());
         }
         let token = required(&fields, "token")?;
-        let parts: Vec<_> = token.split('-').collect();
-        let token_shape = match parts.as_slice() {
-            [hex] => (8..=64).contains(&hex.len()),
-            [first, second] => first.len() == 8 && second.len() == 4,
-            [a, b, c, d, e] => [a.len(), b.len(), c.len(), d.len(), e.len()] == [8, 4, 4, 4, 12],
-            _ => false,
-        };
-        if !token_shape
-            || !parts
-                .iter()
-                .all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        if token.len() != 13
+            || !token
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_hexdigit() || i == 8 && b == b'-')
             || fields
                 .get("appid")
                 .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))

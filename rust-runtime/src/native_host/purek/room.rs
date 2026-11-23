@@ -32,9 +32,7 @@ pub(super) fn local_address(url: &Url) -> Result<Ipv4Addr, ApiError> {
 }
 impl Room {
     pub fn from_input(raw: &str) -> Result<Self, ApiError> {
-        if Url::parse(raw.trim())
-            .is_ok_and(|url| matches!(url.host_str(), Some("wx.chunk.cn" | "conn.dolphinstar.cn")))
-        {
+        if t9::qr::is_official_qr(raw.trim()) || t9::qr::cast_qr_vendor(raw).is_some() {
             Self::parse(raw)
         } else {
             Self::dlna(raw)

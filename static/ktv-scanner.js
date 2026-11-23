@@ -144,7 +144,8 @@
     &&!u.username&&!u.password&&!u.port&&!u.hash;}catch{return false;}}
   function classify(raw) {
     if (typeof raw !== 'string' || !raw.trim() || raw.length > 12000) return {kind:'invalid'};
-    const value = raw.trim();
+    const trimmed = raw.trim();
+    const value = trimmed.startsWith('conn.dolphinstar.cn/Remote?') ? 'https://' + trimmed : trimmed;
     const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(value)?.[1]?.toLowerCase();
     if (!scheme) return {kind:'text', value};
     if (!['http', 'https'].includes(scheme)) {
@@ -156,12 +157,17 @@
     let url;
     try {
       url = new URL(value);
-      if (/[\u0000-\u001f\u007f\\]/.test(decodeURIComponent(url.pathname + url.search + url.hash))) return {kind:'invalid'};
     } catch { return {kind:'invalid'}; }
     if (!url.hostname || url.port === '0' || url.username || url.password || /^https?:\/\/[^/?#]*@/i.test(value)) return {kind:'invalid'};
     const host = url.hostname.replace(/\.+$/, '');
     if (host === 'wx.chunk.cn' || host === 'conn.dolphinstar.cn') return {kind:'purek', value};
+    try {
+      if (/[\u0000-\u001f\u007f\\]/.test(decodeURIComponent(url.pathname + url.search + url.hash))) return {kind:'invalid'};
+    } catch { return {kind:'invalid'}; }
     return {kind:'web', value:url.href, preview:url.origin};
   }
-  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,validOfficial,coverRegion,classify});
+  function vendorHint(code) {
+    return ['purek_qr_lebo','purek_qr_youzi','purek_qr_dangbei'].includes(code) ? 'purek.error.'+code.slice(6) : '';
+  }
+  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,validOfficial,coverRegion,classify,vendorHint});
 })();
