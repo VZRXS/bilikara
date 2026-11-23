@@ -467,6 +467,13 @@ impl CastEndpoint {
     pub fn subscribe(&self) -> broadcast::Receiver<HttpStageResult> {
         self.shared.diag.events.subscribe()
     }
+    pub(super) fn expect_get(
+        &self,
+        generation: u64,
+        require_body: bool,
+    ) -> tokio::sync::oneshot::Receiver<tokio::time::Instant> {
+        self.shared.diag.expect_get(generation, require_body)
+    }
     pub fn diagnostics(&self) -> HttpDiagnostics {
         self.shared.diag.snapshot()
     }
@@ -769,6 +776,9 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         },
     };
     writer.status = Some(status);
+    if !head && matches!(status, 200 | 206) {
+        shared.diag.accepted_get(media.id);
+    }
     if head || matches!(media.body, Body::File(_)) {
         writer.event(
             if head {

@@ -32,6 +32,13 @@ fn fixture_client(fixture: &Fixture, timeout: Duration) -> ControlClient {
     .unwrap()
 }
 
+fn stopped_reply() -> Reply {
+    Reply::fields(
+        SoapAction::GetTransportInfo,
+        "<CurrentTransportState>STOPPED</CurrentTransportState>",
+    )
+}
+
 fn request(uri: &str, capabilities: CapabilityQuery) -> StartRequest<'_> {
     StartRequest {
         uri,
@@ -95,6 +102,7 @@ fn no_value_actions_accept_2xx_nonconforming_bodies() {
 fn empty_success_bodies_start_without_metadata_or_play_retries() {
     let fixture = Fixture::start(vec![
         Reply::ok(SoapAction::Stop),
+        stopped_reply(),
         Reply::raw(Some(SoapAction::SetAVTransportURI), 200, ""),
         Reply::raw(Some(SoapAction::Play), 200, ""),
     ]);
@@ -105,13 +113,13 @@ fn empty_success_bodies_start_without_metadata_or_play_retries() {
         &CancellationToken::new(),
     ));
     assert!(operation.result.is_ok());
-    assert_eq!(operation.stages.len(), 3);
+    assert_eq!(operation.stages.len(), 4);
     assert!(
-        operation.stages[1..]
+        operation.stages[2..]
             .iter()
             .all(|stage| stage.attempt == 1 && stage.nonconforming_body.is_some())
     );
-    assert_eq!(fixture.join().len(), 3);
+    assert_eq!(fixture.join().len(), 4);
 }
 
 #[test]
@@ -166,6 +174,7 @@ fn every_stop_error_is_ignored_and_set_uri_is_sent() {
         let nonconforming = reply.status == 200 && !reply.reset;
         let fixture = Fixture::start(vec![
             reply,
+            stopped_reply(),
             Reply::ok(SoapAction::SetAVTransportURI),
             Reply::ok(SoapAction::Play),
         ]);
@@ -183,8 +192,65 @@ fn every_stop_error_is_ignored_and_set_uri_is_sent() {
             assert!(result.stages[0].result.is_err());
             assert_eq!(result.stages[0].disposition, Disposition::Ignored);
         }
-        assert_eq!(fixture.join().len(), 3);
+        assert_eq!(fixture.join().len(), 4);
     }
+}
+
+#[test]
+fn stop_timeout_is_advisory_and_no_media_confirms_stop_in_one_poll() {
+    assert!(HTTP_TIMEOUT >= Duration::from_secs(3));
+    let fixture = Fixture::start(vec![
+        Reply::ok(SoapAction::Stop).delayed(Duration::from_millis(300)),
+        Reply::fields(
+            SoapAction::GetTransportInfo,
+            "<CurrentTransportState>NO_MEDIA_PRESENT</CurrentTransportState>",
+        ),
+        Reply::ok(SoapAction::SetAVTransportURI),
+        Reply::ok(SoapAction::Play),
+    ]);
+    let client = fixture_client(&fixture, Duration::from_millis(100));
+    let uri = format!("http://{}/cast.ts", fixture.address);
+    let operation = run(client.start(
+        request(&uri, CapabilityQuery::Skip),
+        &CancellationToken::new(),
+    ));
+    operation.result.unwrap();
+    assert_eq!(
+        operation.stages[0].result.as_ref().unwrap_err().code,
+        ErrorCode::Timeout
+    );
+    assert_eq!(operation.stages[0].disposition, Disposition::Ignored);
+    assert_eq!(
+        operation.stages[1].stage,
+        Stage::Action(SoapAction::GetTransportInfo)
+    );
+    assert_eq!(fixture.join().len(), 4);
+}
+
+#[test]
+fn unresponsive_stop_confirmation_releases_set_uri_at_1500_ms() {
+    let fixture = Fixture::start(vec![
+        Reply::ok(SoapAction::Stop),
+        stopped_reply().delayed(Duration::from_secs(2)),
+        Reply::ok(SoapAction::SetAVTransportURI),
+        Reply::ok(SoapAction::Play),
+    ]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let uri = format!("http://{}/cast.ts", fixture.address);
+    let operation = run(client.start(
+        request(&uri, CapabilityQuery::Skip),
+        &CancellationToken::new(),
+    ));
+    operation.result.unwrap();
+    assert_eq!(operation.stages[1].stage, Stage::StopUnconfirmed);
+    assert_eq!(operation.stages[1].disposition, Disposition::Ignored);
+    let requests = fixture.join();
+    let elapsed = requests[2].at.duration_since(requests[1].at);
+    // Allow for socket dispatch and scheduler resolution around the deadline.
+    assert!(
+        (Duration::from_millis(1450)..Duration::from_millis(1650)).contains(&elapsed),
+        "{elapsed:?}"
+    );
 }
 
 #[test]
@@ -197,6 +263,7 @@ fn actual_http_soap_retries_metadata_and_preserves_xml_arguments() {
     ] {
         let fixture = Fixture::start(vec![
             Reply::ok(SoapAction::Stop),
+            stopped_reply(),
             Reply::raw(Some(SoapAction::SetAVTransportURI), status, body),
             Reply::ok(SoapAction::SetAVTransportURI),
             Reply::ok(SoapAction::Play),
@@ -208,9 +275,9 @@ fn actual_http_soap_retries_metadata_and_preserves_xml_arguments() {
             &CancellationToken::new(),
         ));
         result.result.unwrap();
-        assert_eq!(result.stages[1].disposition, Disposition::Retrying);
-        assert_eq!(result.stages[1].http_status, Some(status));
-        assert_eq!(result.stages[2].attempt, 2);
+        assert_eq!(result.stages[2].disposition, Disposition::Retrying);
+        assert_eq!(result.stages[2].http_status, Some(status));
+        assert_eq!(result.stages[3].attempt, 2);
         let requests = fixture.join();
         for request in &requests {
             assert_eq!(
@@ -239,9 +306,9 @@ fn actual_http_soap_retries_metadata_and_preserves_xml_arguments() {
             );
             assert_eq!(request.peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         }
-        assert_eq!(text(&requests[1].body, "CurrentURI"), uri);
-        assert_eq!(text(&requests[2].body, "CurrentURIMetaData"), "");
-        let metadata = text(&requests[1].body, "CurrentURIMetaData");
+        assert_eq!(text(&requests[2].body, "CurrentURI"), uri);
+        assert_eq!(text(&requests[3].body, "CurrentURIMetaData"), "");
+        let metadata = text(&requests[2].body, "CurrentURIMetaData");
         assert_eq!(text(&metadata, "title"), "歌曲 <一> & \"二\"");
         assert!(metadata.contains("parentID=\"0\""));
         // Literal expected wire bytes, independent of the production builder.
@@ -249,9 +316,9 @@ fn actual_http_soap_retries_metadata_and_preserves_xml_arguments() {
         let expected = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData></u:SetAVTransportURI></s:Body></s:Envelope>"
         );
-        assert_eq!(requests[2].body.as_bytes(), expected.as_bytes());
+        assert_eq!(requests[3].body.as_bytes(), expected.as_bytes());
         assert_eq!(
-            requests[2].header("soapaction"),
+            requests[3].header("soapaction"),
             Some("\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"")
         );
     }
@@ -261,7 +328,7 @@ fn actual_http_soap_retries_metadata_and_preserves_xml_arguments() {
 fn metadata_retry_is_bounded_and_does_not_retry_transport_errors() {
     {
         let reply = Reply::reset(SoapAction::SetAVTransportURI);
-        let fixture = Fixture::start(vec![Reply::ok(SoapAction::Stop), reply]);
+        let fixture = Fixture::start(vec![Reply::ok(SoapAction::Stop), stopped_reply(), reply]);
         let client = fixture_client(&fixture, HTTP_TIMEOUT);
         let uri = format!("http://{}/cast.ts", fixture.address);
         assert!(
@@ -272,10 +339,11 @@ fn metadata_retry_is_bounded_and_does_not_retry_transport_errors() {
             .result
             .is_err()
         );
-        assert_eq!(fixture.join().len(), 2);
+        assert_eq!(fixture.join().len(), 3);
     }
     let fixture = Fixture::start(vec![
         Reply::ok(SoapAction::Stop),
+        stopped_reply(),
         Reply::raw(Some(SoapAction::SetAVTransportURI), 500, fault(714)),
         Reply::raw(Some(SoapAction::SetAVTransportURI), 500, fault(714)),
     ]);
@@ -286,7 +354,7 @@ fn metadata_retry_is_bounded_and_does_not_retry_transport_errors() {
         &CancellationToken::new(),
     ));
     assert_eq!(operation.result.unwrap_err().upnp_code, Some(714));
-    assert_eq!(fixture.join().len(), 3);
+    assert_eq!(fixture.join().len(), 4);
 }
 
 #[test]
@@ -317,6 +385,7 @@ fn protocol_info_failure_timeout_empty_or_unchecked_never_blocks_play() {
         let fixture = Fixture::start(vec![
             reply,
             Reply::ok(SoapAction::Stop),
+            stopped_reply(),
             Reply::ok(SoapAction::SetAVTransportURI),
             Reply::ok(SoapAction::Play),
         ]);
@@ -329,7 +398,7 @@ fn protocol_info_failure_timeout_empty_or_unchecked_never_blocks_play() {
         let started = operation.result.unwrap();
         assert_eq!(started.protocol_info_state, state);
         assert_eq!(started.protocol_info, dlna_policy::DEFAULT_PROTOCOL_INFO);
-        assert_eq!(fixture.join().len(), 4);
+        assert_eq!(fixture.join().len(), 5);
     }
     for capabilities in [
         CapabilityQuery::Skip,
@@ -338,6 +407,7 @@ fn protocol_info_failure_timeout_empty_or_unchecked_never_blocks_play() {
     ] {
         let fixture = Fixture::start(vec![
             Reply::ok(SoapAction::Stop),
+            stopped_reply(),
             Reply::ok(SoapAction::SetAVTransportURI),
             Reply::ok(SoapAction::Play),
         ]);
@@ -356,6 +426,7 @@ fn protocol_info_failure_timeout_empty_or_unchecked_never_blocks_play() {
 fn missing_connection_manager_is_advisory_and_reported_mime_is_used() {
     let fixture = Fixture::start(vec![
         Reply::ok(SoapAction::Stop),
+        stopped_reply(),
         Reply::ok(SoapAction::SetAVTransportURI),
         Reply::ok(SoapAction::Play),
     ]);
@@ -389,6 +460,7 @@ fn missing_connection_manager_is_advisory_and_reported_mime_is_used() {
             "<Sink>http-get:*:video/mpeg:DLNA.ORG_PN=MPEG_TS</Sink>",
         ),
         Reply::ok(SoapAction::Stop),
+        stopped_reply(),
         Reply::ok(SoapAction::SetAVTransportURI),
         Reply::ok(SoapAction::Play),
     ]);
@@ -405,7 +477,7 @@ fn missing_connection_manager_is_advisory_and_reported_mime_is_used() {
         "http-get:*:video/mpeg:*"
     );
     assert!(
-        text(&fixture.join()[2].body, "CurrentURIMetaData").contains("http-get:*:video/mpeg:*")
+        text(&fixture.join()[3].body, "CurrentURIMetaData").contains("http-get:*:video/mpeg:*")
     );
 }
 
@@ -413,6 +485,7 @@ fn missing_connection_manager_is_advisory_and_reported_mime_is_used() {
 fn play_failure_retries_once_after_one_second() {
     let fixture = Fixture::start(vec![
         Reply::ok(SoapAction::Stop),
+        stopped_reply(),
         Reply::ok(SoapAction::SetAVTransportURI),
         Reply::raw(Some(SoapAction::Play), 500, fault(701)),
         Reply::ok(SoapAction::Play),
@@ -424,16 +497,17 @@ fn play_failure_retries_once_after_one_second() {
         &CancellationToken::new(),
     ));
     operation.result.unwrap();
-    assert_eq!(operation.stages[2].disposition, Disposition::Retrying);
-    assert_eq!(operation.stages[3].attempt, 2);
+    assert_eq!(operation.stages[3].disposition, Disposition::Retrying);
+    assert_eq!(operation.stages[4].attempt, 2);
     let requests = fixture.join();
-    assert!(requests[3].at.duration_since(requests[2].at) >= Duration::from_secs(1));
+    assert!(requests[4].at.duration_since(requests[3].at) >= Duration::from_secs(1));
 }
 
 #[test]
 fn cancelling_during_play_retry_does_not_wait_for_the_one_second_delay() {
     let fixture = Fixture::start(vec![
         Reply::ok(SoapAction::Stop),
+        stopped_reply(),
         Reply::ok(SoapAction::SetAVTransportURI),
         Reply::raw(Some(SoapAction::Play), 500, fault(701)),
     ]);
@@ -447,11 +521,11 @@ fn cancelling_during_play_retry_does_not_wait_for_the_one_second_delay() {
                 .start(request(&uri, CapabilityQuery::Skip), &trigger)
                 .await
         });
-        // Synchronize on all three actual requests, rather than a fixed timer.
+        // Synchronize on all four actual requests, rather than a fixed timer.
         let requests = tokio::task::spawn_blocking(move || fixture.join())
             .await
             .unwrap();
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 4);
         cancel.cancel();
         assert!(
             tokio::time::timeout(Duration::from_millis(100), worker)
@@ -638,6 +712,7 @@ fn soap_is_bounded_and_redirects_are_never_followed() {
 fn lebo_uses_the_same_control_sequence_and_untrusted_routes_are_rejected() {
     let fixture = Fixture::start(vec![
         Reply::ok(SoapAction::Stop),
+        stopped_reply(),
         Reply::ok(SoapAction::SetAVTransportURI),
         Reply::ok(SoapAction::Play),
     ]);

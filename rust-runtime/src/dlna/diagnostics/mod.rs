@@ -1018,6 +1018,8 @@ fn stage_code(stage: Stage, error: &super::DlnaError) -> Option<&'static str> {
         return Some("cast_cancelled");
     }
     Some(match stage {
+        Stage::StopUnconfirmed => "stop_unconfirmed",
+        Stage::DeliveryConfirmation => "cast_receiver_stalled",
         Stage::Action(SoapAction::GetProtocolInfo) => "cast_capability_unavailable",
         Stage::Action(_) => {
             if error.is_network() {

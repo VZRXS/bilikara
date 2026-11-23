@@ -4,8 +4,8 @@ use crate::dlna::{
     Operation,
     cast_http::{CastEndpoint, HttpStageResult, ServerIdentity, TsMime},
     control::{
-        CapabilityQuery, ControlClient, MonitorDecision, MonitorSample, StartRequest,
-        TransportMonitor,
+        CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
+        StartRequest, TransportMonitor,
     },
     diagnostics::{self, OutputConfig},
     discovery,
@@ -285,7 +285,11 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
             state.error_code = state.platform_stop_error.map(str::to_owned).or(failure);
             state.phase = if matches!(
                 state.error_code.as_deref(),
-                Some("cast_receiver_unreachable" | "cast_transport_stopped")
+                Some(
+                    "cast_receiver_unreachable"
+                        | "cast_receiver_stalled"
+                        | "cast_transport_stopped"
+                )
             ) {
                 Phase::Recovering
             } else {
@@ -1432,6 +1436,9 @@ async fn play_session(
                 Some("cast_transport_stopped") => {
                     trace.receiver_end(out.id, diagnostics::ReceiverEnd::EarlyStop)
                 }
+                Some("cast_receiver_stalled") => {
+                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::Stalled)
+                }
                 _ => trace.complete_output(out.id, Default::default()),
             }
         }
@@ -1562,6 +1569,7 @@ async fn play_show(
         show: show::Show,
         output: u64,
         generation: u64,
+        uri: String,
         began: Instant,
         seen_playing: bool,
         restarted: bool,
@@ -1683,7 +1691,8 @@ async fn play_show(
                 let published = match endpoint.publish_live(generation, show.stream.clone(), TsMime::Mp2t) {
                     Ok(p) => p,
                     Err(_) => {
-                        teardown(Some(Running { show, output, generation, began: Instant::now(), seen_playing: false, restarted: false, bytes_before: 0 })).await;
+                        show.stop().await;
+                        trace.complete_output(output, Default::default());
                         return Err(error("cast_publish_failed"));
                     }
                 };
@@ -1693,7 +1702,7 @@ async fn play_show(
                     connection,
                     Some(output),
                     client
-                        .start(
+                        .start_with_delivery(
                             StartRequest {
                                 uri: &published.uri,
                                 title: "bilikara",
@@ -1701,16 +1710,20 @@ async fn play_show(
                                 capabilities: CapabilityQuery::Known(sinks),
                             },
                             cancel,
+                            Some((endpoint, generation, DeliveryPolicy::RetryOnce)),
                         )
                         .await,
                 );
                 let encoder = show.encoder;
                 let fallback = show.fallback;
-                running = Some(Running { show, output, generation, began: Instant::now(), seen_playing: false, restarted: false, bytes_before });
+                running = Some(Running { show, output, generation, uri: published.uri, began: Instant::now(), seen_playing: false, restarted: false, bytes_before });
                 if let Err(e) = started {
                     endpoint.clear_generation();
                     teardown(running.take()).await;
-                    if cancel.is_cancelled() {
+                    if cancel.is_cancelled() || e.code == "cast_receiver_stalled" {
+                        if e.code == "cast_receiver_stalled" {
+                            trace.receiver_end(output, diagnostics::ReceiverEnd::Stalled);
+                        }
                         return Err(e);
                     }
                     // The receiver refused a live MPEG-TS URI: pure media
@@ -1868,28 +1881,29 @@ async fn play_show(
                     if !r.restarted {
                         r.restarted = true;
                         stopped = 0;
-                        let uri = endpoint.publish_live(r.generation, r.show.stream.clone(), TsMime::Mp2t);
-                        let started = match uri {
-                            Ok(published) => record(
-                                trace,
-                                connection,
-                                Some(r.output),
-                                client
-                                    .start(
-                                        StartRequest {
-                                            uri: &published.uri,
-                                            title: "bilikara",
-                                            file: None,
-                                            capabilities: CapabilityQuery::Skip,
-                                        },
-                                        cancel,
-                                    )
-                                    .await,
-                            ),
-                            Err(_) => Err(error("cast_publish_failed")),
-                        };
+                        let started = record(
+                            trace,
+                            connection,
+                            Some(r.output),
+                            client
+                                .start_with_delivery(
+                                    StartRequest {
+                                        uri: &r.uri,
+                                        title: "bilikara",
+                                        file: None,
+                                        capabilities: CapabilityQuery::Skip,
+                                    },
+                                    cancel,
+                                    Some((endpoint, r.generation, DeliveryPolicy::RetryOnce)),
+                                )
+                                .await,
+                        );
                         if started.is_ok() {
                             continue;
+                        }
+                        if let Err(e) = started && e.code == "cast_receiver_stalled" {
+                            trace.receiver_end(r.output, diagnostics::ReceiverEnd::Stalled);
+                            return Err(e);
                         }
                     }
                     return Err(error("cast_receiver_unreachable"));
@@ -2232,7 +2246,7 @@ async fn start_output_once(
         connection,
         Some(output_id),
         client
-            .start(
+            .start_with_delivery(
                 StartRequest {
                     uri: &published.uri,
                     title: &item.display_title,
@@ -2243,6 +2257,7 @@ async fn start_output_once(
                     capabilities: CapabilityQuery::Known(sinks),
                 },
                 cancel,
+                Some((endpoint, generation, DeliveryPolicy::RetryOnce)),
             )
             .await,
     );
@@ -2264,16 +2279,18 @@ async fn start_output_once(
             producer.stop().await;
         }
         endpoint.clear_generation();
-        return Err(
-            if !cancel.is_cancelled() && matches!(e.code.as_str(), "connect" | "io" | "timeout") {
-                trace.receiver_end(output_id, diagnostics::ReceiverEnd::Unreachable);
-                error("cast_receiver_unreachable")
-            } else if mode == Mode::File && !cancel.is_cancelled() {
-                error("cast_retry_live")
-            } else {
-                e
-            },
-        );
+        return Err(if e.code == "cast_receiver_stalled" {
+            trace.receiver_end(output_id, diagnostics::ReceiverEnd::Stalled);
+            e
+        } else if !cancel.is_cancelled() && matches!(e.code.as_str(), "connect" | "io" | "timeout")
+        {
+            trace.receiver_end(output_id, diagnostics::ReceiverEnd::Unreachable);
+            error("cast_receiver_unreachable")
+        } else if mode == Mode::File && !cancel.is_cancelled() {
+            error("cast_retry_live")
+        } else {
+            e
+        });
     }
     if cancel.is_cancelled() {
         if let Some(producer) = live {
@@ -2430,8 +2447,15 @@ async fn replace_file_track(
         out.duration,
     );
     let file = Arc::new(prepared.file);
-    let changed =
-        play_replacement_file(resources, out, file.clone(), position, playback_generation).await;
+    let changed = play_replacement_file(
+        resources,
+        out,
+        file.clone(),
+        position,
+        playback_generation,
+        DeliveryPolicy::RollBackTrack,
+    )
+    .await;
     let committed = match changed {
         Ok(()) => with_app(|app| {
             let current = app.native_cast_file_candidate(
@@ -2483,11 +2507,18 @@ async fn replace_file_track(
                 resources.endpoint.clear_generation();
                 return Ok(());
             }
-            match play_replacement_file(resources, out, previous, position, playback_generation)
-                .await
+            match play_replacement_file(
+                resources,
+                out,
+                previous,
+                position,
+                playback_generation,
+                DeliveryPolicy::RestoreTrack,
+            )
+            .await
             {
                 Ok(()) => {
-                    let code = if failure.code == "cast_track_no_delivery" {
+                    let code = if failure.code == "cast_receiver_stalled" {
                         "cast_track_no_delivery"
                     } else {
                         "cast_track_rejected"
@@ -2495,7 +2526,9 @@ async fn replace_file_track(
                     update(id, |state| state.track_error = Some(code));
                 }
                 Err(e) if e.code == "stale_player" => resources.endpoint.clear_generation(),
-                Err(e) if e.code == "cancelled" => return Err(e),
+                Err(e) if matches!(e.code.as_str(), "cancelled" | "cast_receiver_stalled") => {
+                    return Err(e);
+                }
                 Err(_) => return Err(error("cast_track_restore_failed")),
             }
         }
@@ -2509,6 +2542,7 @@ async fn play_replacement_file(
     file: Arc<crate::experimental_libav::cast_mux::CastFile>,
     position: f64,
     playback_generation: u64,
+    delivery_policy: DeliveryPolicy,
 ) -> Result<(), ApiError> {
     let known = query_capabilities(
         resources.client,
@@ -2545,28 +2579,15 @@ async fn play_replacement_file(
         _ = resources.cancel.cancelled() => return Err(error("cancelled")),
         _ = file_track_superseded(playback_generation) => return Err(error("stale_player")),
         result = async {
-            record(resources.trace, resources.connection, Some(out.id), resources.client.start(StartRequest {
+            record(resources.trace, resources.connection, Some(out.id), resources.client.start_with_delivery(StartRequest {
                 uri: &media.uri,
                 title: &out.item.display_title,
                 file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64(out.duration.max(0.0)) }),
                 capabilities: CapabilityQuery::Known(known),
-            }, resources.cancel).await)?;
+            }, resources.cancel, Some((resources.endpoint, generation, delivery_policy))).await)?;
             if position > 0.0 {
                 record(resources.trace, resources.connection, Some(out.id), soap(resources.client.seek(Duration::from_secs_f64(position), resources.cancel)).await)?;
             }
-            let received = tokio::time::timeout(Duration::from_secs(7), async {
-                loop {
-                    let delivery = resources.endpoint.diagnostics();
-                    if delivery.generation == Some(generation) && delivery.first_get_written {
-                        return Ok(());
-                    }
-                    tokio::select! {
-                        _ = resources.cancel.cancelled() => return Err(error("cancelled")),
-                        _ = tokio::time::sleep(Duration::from_millis(60)) => {}
-                    }
-                }
-            }).await.map_err(|_| error("cast_track_no_delivery"))?;
-            received?;
             if out.paused {
                 record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
             }

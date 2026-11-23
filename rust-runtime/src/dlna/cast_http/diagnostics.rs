@@ -5,7 +5,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpStage {
@@ -78,6 +78,8 @@ struct Records {
     mismatches: u64,
     rejected: u64,
     first: bool,
+    // Armed immediately before SetURI, including on a retry of the same URI.
+    pending_get: Option<(bool, oneshot::Sender<tokio::time::Instant>)>,
     complete: bool,
     // Merged half-open ranges. A tail probe or repeated Range GET alone
     // cannot certify that this generation's whole file was delivered.
@@ -103,6 +105,7 @@ impl Diagnostics {
                 mismatches: 0,
                 rejected: 0,
                 first: false,
+                pending_get: None,
                 complete: false,
                 ranges: Vec::new(),
                 generation: None,
@@ -118,6 +121,7 @@ impl Diagnostics {
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
         r.generation = Some(generation);
         r.first = false;
+        r.pending_get = None;
         r.complete = false;
         r.ranges.clear();
     }
@@ -150,11 +154,39 @@ impl Diagnostics {
         }
     }
 
+    pub(super) fn expect_get(
+        &self,
+        generation: u64,
+        require_body: bool,
+    ) -> oneshot::Receiver<tokio::time::Instant> {
+        let (tx, rx) = oneshot::channel();
+        let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if r.generation == Some(generation) {
+            r.pending_get = Some((require_body, tx));
+        }
+        rx
+    }
+
+    pub(super) fn accepted_get(&self, generation: u64) {
+        let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if r.generation == Some(generation)
+            && matches!(r.pending_get, Some((false, _)))
+            && let Some((_, tx)) = r.pending_get.take()
+        {
+            let _ = tx.send(tokio::time::Instant::now());
+        }
+    }
+
     pub(super) fn written(&self, bytes: usize, generation: u64) {
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
         r.bytes = r.bytes.saturating_add(bytes as u64);
         if r.generation == Some(generation) {
             r.first = true;
+            if let Some((true, _)) = r.pending_get.as_ref()
+                && let Some((_, tx)) = r.pending_get.take()
+            {
+                let _ = tx.send(tokio::time::Instant::now());
+            }
         }
     }
 

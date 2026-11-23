@@ -673,6 +673,10 @@ fn loopback_discovery_registration_control_delivery_and_report_schema_v1() {
             "<Sink>http-get:*:video/MP2T:*</Sink>",
         ),
         Reply::raw(Some(SoapAction::Stop), 500, fault(701)),
+        Reply::fields(
+            SoapAction::GetTransportInfo,
+            "<CurrentTransportState>STOPPED</CurrentTransportState>",
+        ),
         Reply::ok(SoapAction::SetAVTransportURI),
         Reply::ok(SoapAction::Play),
         Reply::ok(SoapAction::SetDeviceAuthorization),

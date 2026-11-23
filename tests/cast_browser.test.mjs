@@ -59,14 +59,14 @@ test('discovery waits beyond 45 seconds for the authoritative terminal phase and
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
 });
 
-test('lost receiver exposes reconnect and discovery after cleanup',async t=>{
+for(const code of ['cast_receiver_unreachable','cast_receiver_stalled'])test(`${code} exposes reconnect and discovery after cleanup`,async t=>{
   const page=await openManage(t);
-  await page.evaluate(()=>fixture.update({
+  await page.evaluate(error_code=>fixture.update({
     purek:{room_name:'Fixture room',connected:false},
-    cast:{phase:'recovering',connected:false,error_code:'cast_receiver_unreachable',busy:false},
+    cast:{phase:'recovering',connected:false,error_code,busy:false},
     media_output:{status:'error',last_error:'purek_output_interrupted'}
-  }));
-  assert.equal(await page.locator('#cast-status').innerText(),dictionary.zh['cast.error.cast_receiver_unreachable']);
+  }),code);
+  assert.equal(await page.locator('#cast-status').innerText(),dictionary.zh[`cast.error.${code}`]);
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
   const retry=page.locator('#purek-submit');
   assert.equal(await retry.isVisible(),true);

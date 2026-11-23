@@ -12,7 +12,7 @@
   const rows=new Map(),waiters=new Set(),actions=new Set();
   const cast=()=>state.data?.cast||{};
   const canReconnect=()=>cast().phase==="recovering"&&!cast().connected&&!cast().busy
-    &&["cast_receiver_unreachable","cast_transport_stopped"].includes(cast().error_code);
+    &&["cast_receiver_unreachable","cast_receiver_stalled","cast_transport_stopped"].includes(cast().error_code);
   const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnect());
   const castError=code=>{const key=`cast.error.${code||"unknown"}`,value=t(key);return value===key?t("cast.error.unknown"):value;};
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};

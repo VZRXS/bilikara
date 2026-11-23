@@ -33,6 +33,15 @@ pub struct StartRequest<'a> {
     pub capabilities: CapabilityQuery,
 }
 
+#[derive(Clone, Copy)]
+pub enum DeliveryPolicy {
+    RetryOnce,
+    // Track selection rolls back to the original audio if the candidate
+    // never writes media. Preserve its stronger acceptance condition.
+    RollBackTrack,
+    RestoreTrack,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartResult {
     pub protocol_info: String,
@@ -227,8 +236,19 @@ impl ControlClient {
         request: StartRequest<'_>,
         cancel: &CancellationToken,
     ) -> Operation<StartResult> {
+        self.start_with_delivery(request, cancel, None).await
+    }
+
+    pub async fn start_with_delivery(
+        &self,
+        request: StartRequest<'_>,
+        cancel: &CancellationToken,
+        delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
+    ) -> Operation<StartResult> {
         let mut stages = Vec::new();
-        let result = self.start_inner(request, cancel, &mut stages).await;
+        let result = self
+            .start_inner(request, cancel, delivery, &mut stages)
+            .await;
         Operation {
             result,
             stages,
@@ -240,6 +260,7 @@ impl ControlClient {
         &self,
         request: StartRequest<'_>,
         cancel: &CancellationToken,
+        delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
         stages: &mut Vec<StageResult>,
     ) -> Result<StartResult, DlnaError> {
         if cancel.is_cancelled() {
@@ -283,6 +304,58 @@ impl ControlClient {
             }
         };
         let protocol_info = choose_mpeg_ts_protocol_info(&entries);
+        let metadata = build_didl(request.uri, request.title, &protocol_info, request.file);
+        for attempt in 1..=2 {
+            self.stop_for_start(cancel, stages).await?;
+            let receipt = delivery.map(|(endpoint, generation, policy)| {
+                endpoint.expect_get(generation, !matches!(policy, DeliveryPolicy::RetryOnce))
+            });
+            // A receiver can pull as soon as SetURI arrives, or wait for Play.
+            // A slow SetURI acknowledgement must not consume the latter's window.
+            let play_sent = self
+                .set_and_play(request.uri, &metadata, cancel, stages)
+                .await?;
+            let deadline = play_sent + Duration::from_secs(3);
+            let Some(receipt) = receipt else { break };
+            let since = Instant::now();
+            let accepted = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
+                result = tokio::time::timeout_at(deadline, receipt) => {
+                    matches!(result, Ok(Ok(at)) if at <= deadline)
+                }
+            };
+            let result = if accepted {
+                Ok(())
+            } else {
+                Err(DlnaError::new(ErrorCode::ReceiverStalled))
+            };
+            let mut stage = StageResult::new(Stage::DeliveryConfirmation, since, None, &result)
+                .for_device(&self.renderer.context);
+            stage.attempt = attempt;
+            if !accepted
+                && attempt == 1
+                && !matches!(delivery, Some((_, _, DeliveryPolicy::RollBackTrack)))
+            {
+                stage.disposition = Disposition::Retrying;
+                stages.push(stage);
+                continue;
+            }
+            stages.push(stage);
+            result?;
+            break;
+        }
+        Ok(StartResult {
+            protocol_info,
+            protocol_info_state,
+        })
+    }
+
+    async fn stop_for_start(
+        &self,
+        cancel: &CancellationToken,
+        stages: &mut Vec<StageResult>,
+    ) -> Result<(), DlnaError> {
         let mut stopping = self.stop(cancel).await;
         if let Err(error) = &stopping.result {
             if error.is_cancelled() {
@@ -292,8 +365,44 @@ impl ControlClient {
             stopping.stages[0].disposition = Disposition::Ignored;
         }
         stages.extend(stopping.stages);
-        let metadata = build_didl(request.uri, request.title, &protocol_info, request.file);
-        let mut setting = self.set_uri(request.uri, &metadata, cancel).await;
+        let since = Instant::now();
+        let confirm = async {
+            loop {
+                let mut poll = self.get_transport_info(cancel).await;
+                if matches!(
+                    poll.result,
+                    Ok(TransportState::Stopped | TransportState::NoMedia)
+                ) {
+                    poll.stages[0].elapsed = since.elapsed();
+                    stages.extend(poll.stages);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
+            result = tokio::time::timeout(Duration::from_millis(1500), confirm) => {
+                if result.is_err() {
+                    let mut stage = StageResult::new(Stage::StopUnconfirmed, since, None,
+                        &Err::<(),_>(DlnaError::new(ErrorCode::Timeout))).for_device(&self.renderer.context);
+                    stage.disposition = Disposition::Ignored;
+                    stages.push(stage);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn set_and_play(
+        &self,
+        uri: &str,
+        metadata: &str,
+        cancel: &CancellationToken,
+        stages: &mut Vec<StageResult>,
+    ) -> Result<tokio::time::Instant, DlnaError> {
+        let mut setting = self.set_uri(uri, metadata, cancel).await;
         let retry = setting
             .result
             .as_ref()
@@ -304,13 +413,14 @@ impl ControlClient {
         let set_result = setting.result;
         stages.extend(setting.stages);
         if retry {
-            let mut fallback = self.set_uri(request.uri, "", cancel).await;
+            let mut fallback = self.set_uri(uri, "", cancel).await;
             fallback.stages[0].attempt = 2;
             stages.extend(fallback.stages);
             fallback.result?;
         } else {
             set_result?;
         }
+        let play_sent = tokio::time::Instant::now();
         let mut playing = self.play(cancel).await;
         let retry = playing
             .result
@@ -334,10 +444,7 @@ impl ControlClient {
         } else {
             play_result?;
         }
-        Ok(StartResult {
-            protocol_info,
-            protocol_info_state,
-        })
+        Ok(play_sent)
     }
 
     pub async fn set_uri(

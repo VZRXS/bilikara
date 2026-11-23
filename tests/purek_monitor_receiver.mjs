@@ -5,6 +5,38 @@ import {fixture} from './cast_receiver_support.mjs';
 import {waitFor} from './native_host_support.mjs';
 const eof=process.env.BILIKARA_TEST_PUREK_EOF==='1';
 const f=await fixture({vendor:process.env.BILIKARA_TEST_PUREK_DLNA!=='1'});
+
+async function verifyStartupDelivery(){
+  const before=await f.state();
+  const run=async missed=>{
+    const start=f.actions.length;
+    f.options.silentPlays=missed;
+    await f.connect();
+    const state=missed===2
+      ?await waitFor(async()=>{const s=await f.state();return !s.cast.connected&&s.cast.phase==='recovering'&&s;},'two missing GETs require reconnect')
+      :await f.status('streaming');
+    const actions=f.actions.slice(start);
+    const sets=actions.flatMap((action,i)=>action==='SetAVTransportURI'?[i]:[]);
+    assert.equal(sets.length,2);
+    assert.equal(f.bodies[start+sets[0]],f.bodies[start+sets[1]],'retry the same URI and metadata');
+    for(const i of sets)assert.deepEqual(actions.slice(i-2,i+2),['Stop','GetTransportInfo','SetAVTransportURI','Play']);
+    assert.deepEqual(actions.slice(sets[0]+2,sets[1]-2),[],'pre-delivery STOPPED cannot enter the playback monitor');
+    assert.equal(state.current_item.id,before.current_item.id);
+    assert.equal(state.playback_generation,before.playback_generation);
+    return state;
+  };
+  const stalled=await run(2);
+  assert.equal(stalled.cast.error_code,'cast_receiver_stalled');
+  assert.equal(stalled.media_output.status,'error');
+  const report=await f.client.api('/api/cast/report');
+  assert.equal(report.diagnostics.cast.output.stage,'receiver_stalled');
+  assert.equal(report.diagnostics.cast.output.code,'cast_receiver_stalled');
+  const recovered=await run(1);
+  assert.equal(recovered.cast.error_code,null);
+  assert.equal(recovered.cast.connected,true);
+  await f.disconnect();
+}
+
 try{
   let release;
   if(eof){
@@ -12,13 +44,17 @@ try{
     assert.equal((await f.client.api('/api/player/claim-program',{playback_generation:s.playback_generation,item_incarnation_id:item.item_incarnation_id,artifact_set_id:item.artifact_set_id},headers)).claimed,true);
     await f.client.api('/api/player/status',{playback_generation:s.playback_generation,item_id:item.id,status_sequence:1,observed_phase:'playing',is_paused:false,current_time:92,duration:120},headers);
     f.options.ignoreSeek=true;
+    // Model the receiver's reply and GET latencies. The test waits on observed
+    // SOAP/media events, including a receiver that only pulls after Play.
+    f.options.setResponseMs=3500;f.options.getDelayMs=1000;
     f.options.positionGate=new Promise(resolve=>{release=resolve;});
-  }
+  }else await verifyStartupDelivery();
   // DpsPlayer initially reports an invalid time and later starts providing
   // normal RelTime. A single parse failure must leave position polling live.
+  const startup=f.actions.length;
   f.duration='invalid';await f.connect();
   await waitFor(async()=>{
-    if(f.actions.includes('GetPositionInfo'))return true;
+    if(f.actions.slice(startup).includes('GetPositionInfo'))return true;
     const s=await f.state();
     assert.equal(s.cast.error_code,null,`receiver startup failed in ${s.cast.phase}: ${s.cast.error_code}`);
     return false;
@@ -26,11 +62,13 @@ try{
   if(eof){
     try{
       assert.ok(f.actions.includes('Seek'));
+      assert.equal(f.actions.filter(a=>a==='SetAVTransportURI').length,1,'slow SetURI plus GET after Play needs no retransmission');
+      delete f.options.setResponseMs;delete f.options.getDelayMs;
       const starting=await f.state();
       assert.equal(starting.cast.position,0,'unapplied resume Seek cannot move the clock to 92s');
     }finally{release();delete f.options.positionGate;}
   }
-  await f.status('streaming');await waitFor(()=>f.media.length===1,'complete real body');
+  await f.status('streaming');await waitFor(()=>f.media.some(media=>media.uri===f.uri),'complete current body');
   f.duration=120;f.position=7;
   await waitFor(async()=>(await f.state()).cast.position===7,'position polls recover after invalid time');
   const first=(await f.state()).current_item.id;
@@ -38,8 +76,13 @@ try{
     await delay(2500);assert.equal((await f.state()).current_item.id,first,'sender EOF with PLAYING cannot advance');
     f.position=119;await waitFor(async()=>(await f.state()).cast.position===119,'near-end observation');
     const previousUri=f.uri;
+    const atEnd=f.actions.length;
+    f.options.silentPlays=1;
     f.transport='STOPPED';f.position='0';f.duration='0';
     let s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-1'&&f.uri!==previousUri&&s.media_output.status==='streaming'&&!s.cast.busy&&s;},'receiver-confirmed finish and next delivery');
+    const successorSets=f.actions.flatMap((action,i)=>i>=atEnd&&action==='SetAVTransportURI'?[f.bodies[i]]:[]);
+    assert.equal(successorSets.length,2,'the new song waits for delivery and retries once');
+    assert.equal(successorSets[0],successorSets[1]);
     f.duration=120;
     const second=s.playback_generation;f.position=1;
     s=await waitFor(async()=>{const s=await f.state();return s.cast.position===1&&s;},'new receiver timeline');

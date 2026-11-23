@@ -99,6 +99,7 @@ pub enum ErrorCode {
     Timeout,
     Io,
     HttpStatus,
+    ReceiverStalled,
     InvalidUtf8,
     Unavailable,
     Policy(PolicyError),
@@ -119,6 +120,7 @@ impl ErrorCode {
             Self::Timeout => "timeout",
             Self::Io => "io",
             Self::HttpStatus => "http_status",
+            Self::ReceiverStalled => "cast_receiver_stalled",
             Self::InvalidUtf8 => "invalid_utf8",
             Self::Unavailable => "unavailable",
             Self::Policy(policy) => match policy {
@@ -210,6 +212,8 @@ pub enum Stage {
     Advertisement,
     Route,
     Description,
+    StopUnconfirmed,
+    DeliveryConfirmation,
     Action(SoapAction),
 }
 
@@ -224,6 +228,8 @@ impl Stage {
             Self::Advertisement => "advertisement",
             Self::Route => "route",
             Self::Description => "description",
+            Self::StopUnconfirmed => "stop_unconfirmed",
+            Self::DeliveryConfirmation => "delivery_confirmation",
             Self::Action(action) => action.as_str(),
         }
     }

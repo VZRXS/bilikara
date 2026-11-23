@@ -805,9 +805,15 @@ fn first_body_byte_event_once_per_generation_and_no_head_false_positive() {
         let media = endpoint
             .publish_live(4, stream.clone(), TsMime::Mp2t)
             .unwrap();
+        let mut receipt = endpoint.expect_get(4, false);
         let head = request(&endpoint, "HEAD", &media.uri, "").await;
         assert!(head.body().await.is_empty());
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
         let mut a = request(&endpoint, "GET", &media.uri, "").await;
+        receipt.try_recv().expect("accepted GET before first byte");
         let mut b = request(&endpoint, "GET", &media.uri, "").await;
         assert!(!endpoint.diagnostics().first_get_written);
         push(&stream, 0, 2, true);
@@ -839,10 +845,18 @@ fn first_body_byte_event_once_per_generation_and_no_head_false_positive() {
             1
         );
         let next = live(LiveOptions::default());
+        let previous_uri = media.uri;
         let media = endpoint
             .publish_live(5, next.clone(), TsMime::Mp2t)
             .unwrap();
         assert!(!endpoint.diagnostics().first_get_written);
+        let mut receipt = endpoint.expect_get(5, false);
+        let stale = request(&endpoint, "GET", &previous_uri, "").await;
+        assert_eq!(stale.status, 404);
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
         push(&next, 0, 3, true);
         next.finish(true);
         assert_eq!(
@@ -854,6 +868,7 @@ fn first_body_byte_event_once_per_generation_and_no_head_false_positive() {
             188
         );
         let diag = endpoint.shutdown().await;
+        receipt.try_recv().expect("GET of the new URI");
         assert!(diag.first_get_written);
         assert!(diag.delivery_complete);
         assert_eq!(

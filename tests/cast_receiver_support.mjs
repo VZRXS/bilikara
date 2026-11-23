@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
+import {setTimeout as delay} from 'node:timers/promises';
 import {HttpClient,waitFor} from './native_host_support.mjs';
 
 export const soap=(action,fields='',service='AVTransport')=>`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:${action}Response xmlns:u="urn:schemas-upnp-org:service:${service}:1">${fields}</u:${action}Response></s:Body></s:Envelope>`;
@@ -69,11 +70,18 @@ export async function fixture(options={}){
         }
         if(options.rejectMetadata&&f.actions.filter(a=>a==='SetAVTransportURI').length===2)assert.equal(metadata,'');
         else assert.match(metadata,/DIDL-Lite/);
-        f.uri=decode(body.match(/<CurrentURI>([\s\S]*?)<\/CurrentURI>/)[1]);f.position=0;return res.end(soap(action));
+        f.uri=decode(body.match(/<CurrentURI>([\s\S]*?)<\/CurrentURI>/)[1]);f.position=0;
+        if(options.setResponseMs)await delay(options.setResponseMs);
+        return res.end(soap(action));
       }
       if(action==='Play'){
         if(options.playGate)await options.playGate;
+        if(options.silentPlays>0){
+          options.silentPlays--;f.transport='STOPPED';f.position=119;
+          return res.end(soap(action));
+        }
         f.transport='PLAYING';res.end(soap(action));
+        if(options.getDelayMs)await delay(options.getDelayMs);
         if(options.pull!==false){const uri=f.uri,received=[];f.received.set(uri,received);f.pulls.push(transfer(uri,{received,maxBytes:options.maxMediaBytes}).then(r=>{assert.equal(r.status,200);f.media.push({...r,uri});}).catch(e=>f.errors.push(e)));}return;
       }
       if(action==='Pause'){f.transport='PAUSED_PLAYBACK';return res.end(soap(action));}

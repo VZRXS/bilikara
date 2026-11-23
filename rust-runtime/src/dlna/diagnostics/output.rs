@@ -224,6 +224,9 @@ impl Output {
     pub fn classification(&self, now: u64) -> (&'static str, Option<&'static str>) {
         match self.receiver_end {
             Some(ReceiverEnd::NaturalEnd) => return ("natural_end", None),
+            Some(ReceiverEnd::Stalled) => {
+                return ("receiver_stalled", Some("cast_receiver_stalled"));
+            }
             Some(ReceiverEnd::Unreachable) => {
                 return ("receiver_lost", Some("cast_receiver_unreachable"));
             }

@@ -120,6 +120,7 @@ choices!(Failure {
 choices!(ReceiverEnd {
     NaturalEnd,
     Unreachable,
+    Stalled,
     EarlyStop
 });
 choices!(SkipReason {

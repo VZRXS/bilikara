@@ -43,7 +43,9 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "http_initialization" => "purek_network",
         "soap_fault" => "purek_receiver_fault",
         "cast_backend_unavailable" => "purek_output_backend_unavailable",
-        "cast_receiver_unreachable" | "cast_transport_stopped" => "purek_output_interrupted",
+        "cast_receiver_unreachable" | "cast_receiver_stalled" | "cast_transport_stopped" => {
+            "purek_output_interrupted"
+        }
         "cast_busy" => "purek_busy",
         _ => "purek_output_pipeline",
     }
@@ -207,6 +209,7 @@ impl State {
                             }
                             "cast_purek_unavailable" => "health_check",
                             "cast_receiver_unreachable" => "receiver_lost",
+                            "cast_receiver_stalled" => "receiver_stalled",
                             "cast_transport_stopped" => "transport_stopped",
                             _ => "description",
                         },
