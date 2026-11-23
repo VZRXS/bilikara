@@ -18611,7 +18611,10 @@ function syncQueueScrollOwnership() {
     const gap = parseFloat(getComputedStyle(stage).rowGap) || 0;
     const style = getComputedStyle(playlist);
     const stageStyle = getComputedStyle(stage);
-    const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    // Portrait lists use an in-flow tail instead of end padding on WebKit.
+    // Reserve that same scroll boundary when deciding whether a full row fits.
+    const trailing = Math.max(parseFloat(style.paddingBottom) || 0, parseFloat(style.scrollPaddingBottom) || 0);
+    const padding = (parseFloat(style.paddingTop) || 0) + trailing
       + (parseFloat(stageStyle.paddingTop) || 0) + (parseFloat(stageStyle.paddingBottom) || 0);
     let rowHeight = 0;
     for (const height of queueRowHeights.values()) rowHeight = Math.max(rowHeight, height);

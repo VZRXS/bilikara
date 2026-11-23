@@ -243,6 +243,43 @@ test('phone pending list uses one track without a hidden or absent current song 
   assert.match(stage || '', /gap: 10px/);
 });
 
+test('short enlarged-text Queue admission reserves trailing scroll space before choosing its owner [IOS-09-08]', () => {
+  const source = load('app.js');
+  const start = source.indexOf('function syncQueueScrollOwnership() {');
+  const end = source.indexOf('\nfunction scheduleQueueScrollOwnershipSync()', start);
+  assert.ok(start >= 0 && end > start);
+  const stageClasses = new Set(), listClasses = new Set(), attributes = new Map();
+  const classList = classes => ({ contains: name => classes.has(name), toggle(name, enabled) {
+    if (enabled) classes.add(name); else classes.delete(name);
+  } });
+  // IOS-09-08 failure: 198px stage, 87px current card, 10px inter-track gap,
+  // 98.78px final pending card and a 14px in-flow tail/scroll-padding boundary.
+  const stage = { clientHeight: 198, scrollTop: 0, classList: classList(stageClasses),
+    setAttribute: (name, value) => attributes.set(name, value), removeAttribute: name => attributes.delete(name) };
+  const playlist = { scrollTop: 1210, scrollHeight: 1321, classList: classList(listClasses),
+    get clientHeight() { return stageClasses.has('is-whole-list-scrollable') ? this.scrollHeight : stage.clientHeight - 87 - 10; } };
+  let portrait = true;
+  const listStyle = { paddingTop: '2px', paddingBottom: '0px', scrollPaddingBottom: '14px' };
+  const stageStyle = { rowGap: '10px', paddingTop: '0px', paddingBottom: '0px' };
+  const context = vm.createContext({ state: {queueScrollMeasureFrame: 1}, elements: {playlist, listStage: stage, queueCurrent: {offsetHeight: 87}},
+    BilikaraHostLayout: {isPortrait: () => portrait}, getComputedStyle: node => node === playlist ? listStyle : stageStyle, t: () => 'Queue' });
+  vm.runInContext('let queueCapacityDirty = true; const queueRowHeights = new Map([["last", 98.78125]]);\n'
+    + source.slice(start, end) + '\nglobalThis.measure = () => { queueCapacityDirty = true; return syncQueueScrollOwnership(); };', context);
+  context.measure();
+  assert.ok(stageClasses.has('is-whole-list-scrollable'), 'a row without room for its trailing boundary uses the whole stage');
+  assert.equal(stage.scrollTop, 1307, 'changing owners retains the pending-list offset');
+  assert.equal(attributes.get('role'), 'region');
+  stage.clientHeight = 400; context.measure();
+  assert.ok(!stageClasses.has('is-whole-list-scrollable'), 'a taller stage restores the stationary current card');
+  assert.equal(playlist.scrollTop, 1210); assert.equal(stage.scrollTop, 0);
+  stage.clientHeight = 198; listStyle.paddingBottom = '14px'; context.measure();
+  assert.ok(stageClasses.has('is-whole-list-scrollable'), 'the original padded-tail policy is preserved');
+  stage.clientHeight = 220; context.measure();
+  assert.ok(!stageClasses.has('is-whole-list-scrollable'), 'padding and scroll-padding reserve the same boundary, not two tails');
+  stage.clientHeight = 198; portrait = false; context.measure();
+  assert.ok(!stageClasses.has('is-whole-list-scrollable'), 'narrow desktop retains its own policy');
+});
+
 
 test('source dragging uses the whole-panel owner only in compact overlay flow [B2-G9]', () => {
   let panelFlow=false;

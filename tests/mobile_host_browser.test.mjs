@@ -940,8 +940,11 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
   {skip:unavailable,timeout:90000},async t=>{
     const {page}=await open(t,platform,{media:true,nativeDock});
     await page.waitForFunction(()=>state.hostPlaybackSession?.readyCommitted);
+    await page.evaluate(()=>{fetchState=async()=>{};state.eventSource?.close();});
+    // Replacing fetchState only stops future reads. Drain the active poll so
+    // its response cannot replace the 12-row fixture with the Host's one row.
+    await page.waitForFunction(()=>!state.statePollInFlight,null,{timeout:15000});
     await page.evaluate(()=>{
-      fetchState=async()=>{};state.eventSource?.close();
       const session=state.hostPlaybackSession;setSplitPlaybackIntent(session.video,session.audio,false);
       window.queueCapacityMedia={session,video:session.video,audio:session.audio};
       state.data.playlist=Array.from({length:12},(_,i)=>({id:`capacity-${i}`,display_title:`歌曲 ${i+1}：保持自然高度的两行标题与点歌信息`,requester_name:'Fixture singer',cache_status:'pending'}));
@@ -962,14 +965,15 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const sample=await page.evaluate(()=>{
         const rect=n=>{const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,height:r.height,width:r.width};};
         const q=s=>rect(document.querySelector(s)),list=document.getElementById('playlist'),port=rect(list);
-        const cards=[...list.querySelectorAll('.song-item')].map(rect),style=getComputedStyle(list),dock=q('#android-host-dock');
+        const nodes=[...list.querySelectorAll('.song-item')],cards=nodes.map(rect),style=getComputedStyle(list),dock=q('#android-host-dock');
         return {width:innerWidth,height:innerHeight,heading:q('.topbar'),tabs:q('.android-page-tools'),stage:q('#host-workspace-queue .list-stage'),current:q('#queue-current'),port,
-          firstTwo:cards.slice(0,2),complete:1+cards.filter(r=>r.top>=port.top-.5&&r.bottom<=Math.min(port.bottom,dock.top)+.5).length,
+          rowIds:nodes.map(n=>n.dataset.id),firstTwo:cards.slice(0,2),complete:1+cards.filter(r=>r.top>=port.top-.5&&r.bottom<=Math.min(port.bottom,dock.top)+.5).length,
           currentToPending:cards[0].top-document.getElementById('queue-current').getBoundingClientRect().bottom,
           gap:parseFloat(style.rowGap),scrollRange:list.scrollHeight-list.clientHeight,scrollable:list.classList.contains('is-scrollable'),dock:q('#android-host-dock')};
       });
       samples.push(sample);
       if(evidence){mkdirSync(evidence,{recursive:true});writeFileSync(path.join(evidence,`queue-capacity-${platform}-${nativeDock?'native':'web'}.json`),JSON.stringify(samples,null,2));}
+      assert.deepEqual(sample.rowIds,Array.from({length:12},(_,i)=>`capacity-${i}`),'capacity fixture remains intact: '+JSON.stringify(sample));
       assert.ok(sample.current.top>=sample.tabs.bottom-.5,'the first song clears the tabs');
       assert.ok(sample.complete>=previousCount,'more available height cannot reduce complete row capacity');previousCount=sample.complete;
       const required=sample.current.height+sample.currentToPending+sample.firstTwo[0].height+sample.gap+sample.firstTwo[1].height;
