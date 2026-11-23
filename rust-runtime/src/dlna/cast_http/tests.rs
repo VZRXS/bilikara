@@ -398,6 +398,37 @@ fn common(reply: &Reply, mime: &str, file: bool, converted: bool) {
 }
 
 #[test]
+fn file_delivery_requires_coverage_of_one_generation() {
+    run(async {
+        let temp = Temp::new();
+        let path = temp.file("test.ts", b"0123456789");
+        let endpoint = endpoint().await;
+        let media = fixture_file(&endpoint, 1, &path, false, false);
+        for (method, headers, complete) in [
+            ("HEAD", "", false),
+            ("GET", "Range: bytes=-3\r\n", false),
+            ("GET", "Range: bytes=0-4\r\n", false),
+            ("GET", "Range: bytes=0-4\r\n", false),
+            ("GET", "Range: bytes=4-7\r\n", true),
+        ] {
+            request(&endpoint, method, &media.uri, headers)
+                .await
+                .body()
+                .await;
+            assert_eq!(endpoint.diagnostics().delivery_complete, complete);
+        }
+        let next = fixture_file(&endpoint, 2, &path, false, false);
+        endpoint.shared.diag.file_written(1, 0, 10, 10);
+        assert!(!endpoint.diagnostics().delivery_complete);
+        assert_eq!(
+            request(&endpoint, "GET", &next.uri, "").await.body().await,
+            b"0123456789"
+        );
+        assert!(endpoint.shutdown().await.delivery_complete);
+    });
+}
+
+#[test]
 fn file_range_boundaries_head_and_common_headers() {
     run(async {
         let temp = Temp::new();
@@ -824,6 +855,7 @@ fn first_body_byte_event_once_per_generation_and_no_head_false_positive() {
         );
         let diag = endpoint.shutdown().await;
         assert!(diag.first_get_written);
+        assert!(diag.delivery_complete);
         assert_eq!(
             diag.stages
                 .iter()

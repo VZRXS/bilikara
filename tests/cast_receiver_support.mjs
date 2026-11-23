@@ -79,13 +79,17 @@ export async function fixture(options={}){
       if(action==='Pause'){f.transport='PAUSED_PLAYBACK';return res.end(soap(action));}
       if(action==='Seek'){
         assert.match(body,/<Unit>REL_TIME<\/Unit>/);
-        const time=body.match(/<Target>(.*?)<\/Target>/)[1].split(':').map(Number);f.position=time[0]*3600+time[1]*60+time[2];return res.end(soap(action));
+        const time=body.match(/<Target>(.*?)<\/Target>/)[1].split(':').map(Number);
+        if(!options.ignoreSeek)f.position=time[0]*3600+time[1]*60+time[2];
+        return res.end(soap(action));
       }
       if(action==='GetTransportInfo'||action==='GetPositionInfo'){
         if(f.refuse){res.destroy();return;}
         if(f.unsupported){res.statusCode=500;return res.end(fault);}
-        const time=n=>[Math.floor(n/3600),Math.floor(n/60)%60,Math.floor(n)%60].map(v=>String(v).padStart(2,'0')).join(':');
-        return res.end(soap(action,action==='GetTransportInfo'?`<CurrentTransportState>${f.transport}</CurrentTransportState>`:`<TrackDuration>${time(f.duration)}</TrackDuration><RelTime>${time(f.position)}</RelTime>`));
+        const time=n=>typeof n==='string'?n:[Math.floor(n/3600),Math.floor(n/60)%60,Math.floor(n)%60].map(v=>String(v).padStart(2,'0')).join(':');
+        const fields=action==='GetTransportInfo'?`<CurrentTransportState>${f.transport}</CurrentTransportState>`:`<TrackDuration>${time(f.duration)}</TrackDuration><RelTime>${time(f.position)}</RelTime>`;
+        if(action==='GetPositionInfo'&&options.positionGate)await options.positionGate;
+        return res.end(soap(action,fields));
       }
       assert.fail(`Unexpected SOAP action ${action}`);
     }catch(e){f.errors.push(e);res.destroy();}

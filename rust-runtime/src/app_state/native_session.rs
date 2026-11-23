@@ -468,15 +468,16 @@ pub(crate) mod ear_monitor_tests {
         let (mut app, host) = setup();
         let report = status(&app);
         app.native_player_status(&host, &report, 4.0).unwrap();
+        let generation = app.native_core_snapshot().unwrap().playback_generation;
         let cast = &mut app.native().cast;
         cast.owns_playback = true;
         cast.operation = 7;
+        cast.playback_generation = generation;
         cast.observation_sequence = 100;
         cast.phase = crate::native_host::cast_session::Phase::Active;
         cast.delivered = true;
         cast.position = 40.0;
         cast.duration = 120.0;
-        let generation = app.native_core_snapshot().unwrap().playback_generation;
         app.native_cast_observation(7, generation).unwrap();
         let view = app.native_snapshot(false).unwrap();
         let anchor = &view["player_status"]["anchor"];

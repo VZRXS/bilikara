@@ -1,7 +1,6 @@
 // P6 mapping: real R1 SOAP Pause/Seek replaces the previous L1 rebuild policy.
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
-import {setTimeout as delay} from 'node:timers/promises';
 import {fixture} from './cast_receiver_support.mjs';
 import {waitFor} from './native_host_support.mjs';
 import {inspectTs} from './purek_ts_observer.mjs';
@@ -18,14 +17,14 @@ try{
   const publicState=await f.remote.api('/api/state');assert.equal(publicState.media_output.can_manage,false);assert.equal(publicState.purek,undefined);assert.equal(publicState.cast,undefined);
   assert.ok(!JSON.stringify(publicState.media_output).includes('Controller fixture'));
   assert.deepEqual(Object.keys(s.media_output).sort(),['schema_version','target','requested_target','status','available','authorized','can_manage','experimental','qualified','busy','desired_playing','position','duration','transition_remaining_ms','pipeline_level','volume_control','receiver_volume','volume_error','pipeline_reason','audio_track_switch','picture','composite_encoder','composite_reason','receiver_capabilities','stream_generation','producer_eof','preview_tail_sequence','offset_mode','last_error','measured_adjust_latency_ms','position_source','thermal_status','thermal_headroom','failure'].sort());
-  // Exact next 3057fb7 wire fields: the adapter may not leak the new authority.
+  // Check the exact projected fields so the adapter cannot leak internal cast state.
   const keys=(value,expected)=>assert.deepEqual(Object.keys(value).sort(),expected.split(' ').sort());
-  keys(s.purek,'auto_discovery busy connected room_name connection_type discovered error_code error_stage capabilities output revision state_epoch');
+  keys(s.purek,'auto_discovery busy connected room_name room_kind connection_type discovered error_code error_stage capabilities output revision state_epoch');
   keys(s.purek.output,'schema_version target_room_id generation status capabilities pipeline_level offset_mode last_error measured_adjust_latency_ms');
   keys(s.purek.output.capabilities,'has_av_transport has_rendering_control has_connection_manager protocol_info_state protocol_info_error supports_play supports_pause supports_seek supports_live_stream supports_midstream_param_change supports_runtime_av_offset supports_track_switch supports_pitch_shift sink_formats');
   keys(s.ktv_assistance,'devices session recovery host_epoch revision candidate_owned authorization_link_available');
   keys(s.ktv_assistance.recovery,'available source_label remaining_seconds');
-  keys(publicState.ktv_room,'status connected connection_type');
+  keys(publicState.ktv_room,'status connected connection_type room_kind');
   assert.equal(typeof s.purek.output.target_room_id,'string');
   assert.equal(s.purek.state_epoch,s.state_epoch);
   assert.equal((await f.remote.request('/api/player/control',{action:'pause',playback_generation:s.playback_generation})).status,400);
@@ -50,9 +49,10 @@ try{
   assert.equal(s.player_control_command.play_intent,true);
   f.refuse=false;await f.connect();await f.status('streaming');await waitFor(()=>f.media.length>=3,'real reconnected bytes');
   f.position=119;await waitFor(async()=>(await f.state()).cast.position===119,'near-end observation');f.transport='STOPPED';
-  s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-2'&&s.cast.phase==='idle'&&s;},'receiver natural finish advances once');
-  assert.equal(s.media_output.target,'local');assert.equal(s.cast.error_code,'cast_media_unavailable','uncached next item produces the R1 explicit error');
-  await delay(500);assert.equal((await f.state()).current_item.id,'purek-fixture-2');
+  s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-2'&&s.media_output.status==='waiting'&&s;},'receiver natural finish advances once and waits for cache');
+  assert.equal(s.cast.connected,true);assert.equal(s.cast.owns_playback,false);assert.equal(s.cast.error_code,null);
+  assert.equal(s.media_output.position,0);assert.equal(s.media_output.failure,null);
+  assert.equal((await f.state()).playback_generation,s.playback_generation);
   const full=f.media[0];inspectTs(full.bytes,{profile:'cast-file'});assert.ok(s.session_played.some(x=>x.item_id==='purek-fixture-1'&&x.threshold_reached));
   await f.disconnect();const counts=Object.fromEntries([...new Set(f.actions)].map(a=>[a,f.actions.filter(v=>v===a).length]));
   assert.equal(f.registrations>0,!dlna);assert.equal(f.releases>0,!dlna);

@@ -141,7 +141,7 @@
         if(noDevice)nodes.addDevice.setAttribute("data-media-output-add-device","");
         else nodes.addDevice.removeAttribute("data-media-output-add-device");
       }
-      const phase = network || ["unsupported","error","probing","unverified"].includes(output.status) ? output.status : noDevice ? "notConnected" : "authorized";
+      const phase = network || ["unsupported","error","probing","unverified","waiting"].includes(output.status) ? output.status : noDevice ? "notConnected" : "authorized";
       text(nodes.heading, t("mediaOutput.title"));
       text(nodes.experimental,t("purek.experimental"));
       nodes.help.setAttribute("aria-label",t("common.moreInfo"));

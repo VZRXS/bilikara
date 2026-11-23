@@ -117,6 +117,11 @@ choices!(Failure {
     PipelineFailed,
     Interrupted
 });
+choices!(ReceiverEnd {
+    NaturalEnd,
+    Unreachable,
+    EarlyStop
+});
 choices!(SkipReason {
     NoCachedSong,
     SamplePreparationFailed,

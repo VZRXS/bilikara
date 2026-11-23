@@ -799,6 +799,17 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
     if !head && matches!(media.body, Body::Live(_)) && writer.media.is_none() {
         writer.event(HttpStage::Get, result);
     }
+    if !head && writer.bytes > 0 {
+        match &media.body {
+            Body::File(file) => {
+                shared
+                    .diag
+                    .file_written(media.id, offset, writer.bytes, file.length)
+            }
+            Body::Live(_) if result.is_ok() => shared.diag.live_completed(media.id),
+            _ => {}
+        }
+    }
     writer.event(HttpStage::BytesWritten, Ok(()));
     writer.event(HttpStage::Disconnect, result);
 }

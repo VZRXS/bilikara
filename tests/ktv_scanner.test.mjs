@@ -262,7 +262,7 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
  const {scanner}=environment();
  const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
   officialOwner:'',officialUrl:'',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
-  state:{data:{}},byId:node,cast:()=>({}),paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
+  state:{data:{}},byId:node,cast:()=>({}),canReconnect:()=>false,paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
   scanner:{setDisabled(){}},modal:{classList:{toggle(){}}},selfTest:null};
  vm.runInNewContext(input.slice(input.indexOf('  function paint(){'),input.indexOf('  const errorKey=')),context);
  vm.runInNewContext(input.slice(input.indexOf('  const errorKey='),input.indexOf('  let actionError='))+';globalThis.errorTextForTest=errorText;',context);

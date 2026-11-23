@@ -166,6 +166,37 @@ fn output_stage_separates_preparation_control_request_and_delivery() {
 }
 
 #[test]
+fn confirmed_receiver_outcome_survives_partial_request_closes() {
+    let trace = trace(32);
+    for (end, stage, code) in [
+        (ReceiverEnd::NaturalEnd, "natural_end", None),
+        (
+            ReceiverEnd::Unreachable,
+            "receiver_lost",
+            Some("cast_receiver_unreachable"),
+        ),
+        (
+            ReceiverEnd::EarlyStop,
+            "transport_stopped",
+            Some("cast_interrupted"),
+        ),
+    ] {
+        let id = trace.begin_output(&context(), config(None));
+        let mut close = http(cast_http::HttpStage::Disconnect);
+        close.disconnect_reason = Some(Reason::PeerClosed);
+        trace.http_at(id, Duration::ZERO, &close);
+        trace.receiver_end(id, end);
+        trace.http_at(id, Duration::ZERO, &close);
+        let report = trace.report();
+        let result = output(&report, "output");
+        assert_eq!(result["stage"], stage);
+        assert_eq!(result["code"].as_str(), code);
+        assert_eq!(result["failure"].is_null(), end == ReceiverEnd::NaturalEnd);
+        assert_eq!(result["terminal"], true);
+    }
+}
+
+#[test]
 fn export_redacts_all_untrusted_text_and_resalts_every_identifier() {
     let forbidden = [
         "capability-0123456789abcdef",

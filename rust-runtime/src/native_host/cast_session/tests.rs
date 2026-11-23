@@ -1275,7 +1275,7 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
     host.wait(|s| s["cast"]["position"] == 24.0);
     receiver.state.lock().unwrap().offline = true;
     host.wait(|s| s["cast"]["phase"] == "recovering");
-    let snap = host.wait(|s| s["cast"]["phase"] == "idle");
+    let snap = host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
     assert_eq!(snap["cast"]["resume"]["position"], 24.0);
     assert_eq!(snap["cast"]["error_code"], "cast_receiver_unreachable");
     {

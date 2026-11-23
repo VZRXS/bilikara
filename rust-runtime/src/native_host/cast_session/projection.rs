@@ -43,6 +43,7 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "http_initialization" => "purek_network",
         "soap_fault" => "purek_receiver_fault",
         "cast_backend_unavailable" => "purek_output_backend_unavailable",
+        "cast_receiver_unreachable" | "cast_transport_stopped" => "purek_output_interrupted",
         "cast_busy" => "purek_busy",
         _ => "purek_output_pipeline",
     }
@@ -81,6 +82,12 @@ impl State {
             "starting"
         } else if self.control_busy {
             if self.paused { "starting" } else { "pausing" }
+        } else if self.connected
+            && self.output_enabled
+            && self.receiver_state == Some("stopped")
+            && !self.delivered
+        {
+            "waiting"
         } else if self.owns_playback {
             if self.paused {
                 "paused"
@@ -199,6 +206,8 @@ impl State {
                                 "revalidation"
                             }
                             "cast_purek_unavailable" => "health_check",
+                            "cast_receiver_unreachable" => "receiver_lost",
+                            "cast_transport_stopped" => "transport_stopped",
                             _ => "description",
                         },
                     )
@@ -371,7 +380,10 @@ impl State {
     }
 
     pub(crate) fn observation(&self, item: &str, generation: u64) -> Value {
-        let phase = if self.error_code.is_some() {
+        let current = self.playback_generation == generation;
+        let phase = if !current {
+            "starting"
+        } else if self.error_code.is_some() {
             "failed"
         } else if self.paused {
             "paused"
@@ -381,7 +393,7 @@ impl State {
             "starting"
         };
         json!({"item_id":item,"playback_generation":generation,"status_sequence":self.observation_sequence.max(1),
-            "observed_phase":phase,"is_paused":phase!="playing","current_time":self.position,"duration":self.duration,
+            "observed_phase":phase,"is_paused":phase!="playing","current_time":if current {self.position} else {0.0},"duration":if current {self.duration} else {0.0},
             "position_source":"sender_estimate"})
     }
 

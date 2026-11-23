@@ -550,6 +550,19 @@ fn soap_status_position_and_faults_remain_structured() {
     .unwrap();
     assert_eq!(position.position, Some(Duration::from_millis(62_250)));
     assert_eq!(position.duration, None);
+    for (relative, duration, expected_position, expected_duration) in [
+        ("0", "0", 0, 0),
+        ("0", "00:04:06", 0, 246),
+        ("00:04:05", "0", 245, 0),
+    ] {
+        let info = parse_position_info(&response(
+            "GetPositionInfo",
+            &format!("<RelTime>{relative}</RelTime><TrackDuration>{duration}</TrackDuration>"),
+        ))
+        .unwrap();
+        assert_eq!(info.position, Some(Duration::from_secs(expected_position)));
+        assert_eq!(info.duration, Some(Duration::from_secs(expected_duration)));
+    }
 }
 
 #[test]

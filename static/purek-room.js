@@ -11,7 +11,9 @@
   // authoritative operation completion and one bounded preference retry.
   const rows=new Map(),waiters=new Set(),actions=new Set();
   const cast=()=>state.data?.cast||{};
-  const castWorking=()=>Boolean(cast().busy||["connecting","recovering","discovering"].includes(cast().phase));
+  const canReconnect=()=>cast().phase==="recovering"&&!cast().connected&&!cast().busy
+    &&["cast_receiver_unreachable","cast_transport_stopped"].includes(cast().error_code);
+  const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnect());
   const castError=code=>{const key=`cast.error.${code||"unknown"}`,value=t(key);return value===key?t("cast.error.unknown"):value;};
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
   let selfTest=null,nativeTransition=null,networkRequestPending=false;
@@ -93,14 +95,14 @@
     discover.disabled=Boolean(blocked||snapshot?.connected);
     text(discover,t(discover.hasAttribute("aria-busy")?"purek.working":"cast.discover"));
     const cancel=byId("cast-cancel-operation");
-    cancel.hidden=!["discovering","connecting","recovering"].includes(value.phase);
+    cancel.hidden=canReconnect()||!["discovering","connecting","recovering"].includes(value.phase);
     cancel.disabled=actions.has(cancel)||value.phase==="recovering";
     text(cancel,t(actions.has(cancel)?"purek.working":"common.cancel"));
     const hint=["cellular_default","wifi_unvalidated","vpn_active","multicast_unavailable","battery_restricted"].includes(value.network_hint)?t(`cast.network.${value.network_hint}`):"";
     const status=byId("cast-status");
     // An active connection can stay authorized while next plays locally.
     const casting=state.data?.media_output?.target==="purek"&&value.output_enabled!==false;
-    const phaseKey=value.phase==="active"&&!casting?"purek.connected":`cast.phase.${value.phase}`;
+    const phaseKey=state.data?.media_output?.status==="waiting"?"mediaOutput.status.waiting":value.phase==="active"&&!casting?"purek.connected":`cast.phase.${value.phase}`;
     text(status,[value.error_code?castError(value.error_code):value.phase&&value.phase!=="idle"?t(phaseKey):"",hint].filter(Boolean).join(" · "));
     status.hidden=!status.textContent;
     const keys=new Set(devices.map(device=>device.device_key));
@@ -239,7 +241,7 @@
     byId("purek-output-name").textContent=connected?`${t("purek.title")} · ${snapshot.room_name||""}`:"";
     const recovery=assistance.recovery?.available===true;
     byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":snapshot?.room_kind==="home"?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
-    const entryKey=connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
+    const entryKey=canReconnect()?"cast.reconnect":connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
     byId("purek-open").setAttribute("aria-haspopup",connected&&!mobile?"false":"dialog");
     byId("purek-open").dataset.i18n=entryKey;byId("purek-open").textContent=t(entryKey);byId("purek-open").disabled=pending||snapshot?.busy===true;
     const dialogKey=snapshot?.connected?"purek.manage":mobile?(snapshot?.room_name?"purek.title":"ktv.scan"):"ktv.selectDevice";
@@ -259,7 +261,7 @@
     const probe=byId("purek-probe");probe.hidden=!connected;probe.disabled=pending||snapshot?.busy===true||output?.pipeline_level!=null;
     probe.textContent=t(probe.hasAttribute("aria-busy")?"purek.working":"purek.output.probe");
     const submit=byId("purek-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery);submit.disabled=pending||snapshot?.busy===true||assistance.session?.status==="connecting"||!connected&&active()&&assistance.candidate_owned!==true;
-    submit.textContent=t(pending?"purek.working":connected?"purek.disconnect":officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
+    submit.textContent=t(pending?"purek.working":canReconnect()?"cast.reconnect":connected?"purek.disconnect":officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
     byId("purek-cancel").hidden=submit.hidden;
     byId("purek-cancel").parentElement.hidden=submit.hidden;
     modal.classList.toggle("is-actions-empty",submit.hidden);

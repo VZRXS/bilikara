@@ -727,6 +727,16 @@ impl SessionTrace {
             o.position_advanced = position_advanced.or(o.position_advanced);
         }
     }
+    /// The worker has resolved per-request failures against the receiver and
+    /// this publication's complete delivery. Late HTTP closes remain in the log.
+    pub fn receiver_end(&self, output: u64, reason: ReceiverEnd) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.receiver_end = Some(reason);
+            o.failure = (reason != ReceiverEnd::NaturalEnd).then_some(Failure::Interrupted);
+            o.terminal = true;
+            o.ended_ms = Some(ms(self.elapsed()));
+        }
+    }
     /// Freeze one matrix cell before starting the next. At most five unique cells.
     pub fn complete_output(&self, output: u64, answers: UserAnswers) {
         let mut s = self.lock();

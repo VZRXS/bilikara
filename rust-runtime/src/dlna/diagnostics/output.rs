@@ -35,6 +35,7 @@ pub(super) struct Output {
     pub listener_ready: bool,
     pub first_ts_packet_ms: Option<u64>,
     pub failure: Option<Failure>,
+    pub receiver_end: Option<ReceiverEnd>,
     pub terminal: bool,
     pub ended_ms: Option<u64>,
     pub play_ms: Option<u64>,
@@ -83,6 +84,7 @@ impl Output {
             listener_ready: false,
             first_ts_packet_ms: None,
             failure: None,
+            receiver_end: None,
             terminal: false,
             ended_ms: None,
             play_ms: None,
@@ -197,10 +199,12 @@ impl Output {
                     }
                     // Normal EOF, generation replacement and session cancellation
                     // are lifecycle events, not evidence of a receiver failure.
-                    if matches!(
-                        reason,
-                        R::WriteStall | R::PeerClosed | R::WriteError | R::ReadError
-                    ) {
+                    if self.receiver_end.is_none()
+                        && matches!(
+                            reason,
+                            R::WriteStall | R::PeerClosed | R::WriteError | R::ReadError
+                        )
+                    {
                         self.failure.get_or_insert(Failure::Interrupted);
                     }
                 }
@@ -218,6 +222,14 @@ impl Output {
     }
 
     pub fn classification(&self, now: u64) -> (&'static str, Option<&'static str>) {
+        match self.receiver_end {
+            Some(ReceiverEnd::NaturalEnd) => return ("natural_end", None),
+            Some(ReceiverEnd::Unreachable) => {
+                return ("receiver_lost", Some("cast_receiver_unreachable"));
+            }
+            Some(ReceiverEnd::EarlyStop) => return ("transport_stopped", Some("cast_interrupted")),
+            None => {}
+        }
         if self.skip_reason.is_some() {
             return ("skipped", None);
         }

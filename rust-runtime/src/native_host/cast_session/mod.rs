@@ -203,6 +203,10 @@ impl State {
             "busy":self.control_busy || self.pending.is_some() || self.pipeline_running,"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
     }
     fn replace(&mut self, request: Request, phase: Phase) {
+        if matches!(&request, Request::Connect { .. }) {
+            self.duration = 0.0;
+            self.receiver_state = None;
+        }
         self.self_test.cancel.cancel();
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
@@ -670,7 +674,10 @@ pub(super) fn route(
                 app.native().cast.platform_output_id = Some(output.id());
                 app.native().cast.platform_stop_error = None;
                 app.native().cast.network_facts = crate::cast_platform::network_facts();
-                if !app.native().cast.owns_playback {
+                if !app.native().cast.owns_playback
+                    || Some(app.native().cast.playback_generation)
+                        != snapshot["playback_generation"].as_u64()
+                {
                     app.native().cast.position = snapshot["player_status"]["current_time"]
                         .as_f64()
                         .unwrap_or(0.0);

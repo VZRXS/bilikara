@@ -112,6 +112,14 @@ test('R8 14.3 connected devices retain their original action and explicit output
   assert.deepEqual(f.scans,[]);
 });
 
+test('the connected empty room shows the waiting status after natural EOF',()=>{
+  const f=fixture();
+  f.output({target:'local',requested_target:'purek',authorized:true,status:'waiting',last_error:null});
+  assert.equal(f.status(),'mediaOutput.status.waiting');
+  assert.equal(f.node('.media-output-status').hidden,false);
+  assert.equal(f.node('.media-output-error').hidden,true);
+});
+
 test('R8 14.3 an active standalone pipeline can still return to local without opening device management',async()=>{
   const f=fixture(),requests=[];f.options.request=async(...args)=>requests.push(args);
   f.output({authorized:false,target:'native',status:'streaming'});

@@ -254,21 +254,23 @@ pub(super) fn run(context: Arc<HostContext>) {
     });
 }
 
+fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), ApiError> {
+    let snap = app.native_cast_input()?;
+    let state = &mut app.native().cast;
+    if state.playback_generation != snap.playback_generation {
+        state.position = 0.0;
+        state.paused = false;
+    }
+    state.resume = Some(
+        json!({"playback_generation":snap.playback_generation,"item_id":snap.current_item.as_ref().map(|i|&i.id),"position":state.position,"is_paused":state.paused,"operation_id":id}),
+    );
+    projection::resume_local(app)
+}
+
 pub(super) fn restore(id: u64, failure: Option<String>) {
     let _ = with_app(|app| {
-        let snap = app.native_cast_input()?;
         let state = &mut app.native().cast;
-        // Even a superseding disconnect must receive the last receiver position.
-        // A new connection will capture this resume before taking ownership.
-        if state.owns_playback || state.resume.is_some() {
-            if state.playback_generation != snap.playback_generation {
-                state.position = 0.0;
-                state.paused = false;
-            }
-            state.resume = Some(
-                json!({"playback_generation":snap.playback_generation,"item_id":snap.current_item.as_ref().map(|i|&i.id),"position":state.position,"is_paused":state.paused,"operation_id":id}),
-            );
-        }
+        let hand_back = state.owns_playback || state.resume.is_some();
         if state.operation == id || matches!(state.pending, Some(Request::Disconnect)) {
             state.owns_playback = false;
             state.l1 = false;
@@ -280,8 +282,15 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
             state.room_busy = false;
             state.output_enabled = false;
             state.pipeline_running = false;
-            state.phase = Phase::Idle;
             state.error_code = state.platform_stop_error.map(str::to_owned).or(failure);
+            state.phase = if matches!(
+                state.error_code.as_deref(),
+                Some("cast_receiver_unreachable" | "cast_transport_stopped")
+            ) {
+                Phase::Recovering
+            } else {
+                Phase::Idle
+            };
             state.room_error = state.error_code.clone();
             state.output_failure = None;
             // A superseded worker drains before the queued disconnect. Keep
@@ -293,7 +302,9 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
             state.capability_probe_running = false;
             state.receiver_state = None;
         }
-        projection::resume_local(app)?;
+        if hand_back {
+            hand_back_local(app, id)?;
+        }
         app.native().revision += 1;
         Ok(())
     });
@@ -316,18 +327,10 @@ fn is_local_pipeline_failure(error: &ApiError) -> bool {
 
 fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Result<(), ApiError> {
     with_app(|app| {
-        let snap = app.native_cast_input()?;
         let s = &mut app.native().cast;
         if s.operation != id || s.cancel.is_cancelled() {
             return Err(error("cancelled"));
         }
-        if s.playback_generation != snap.playback_generation {
-            s.position = 0.0;
-            s.paused = false;
-        }
-        s.resume = Some(json!({"playback_generation":snap.playback_generation,
-            "item_id":snap.current_item.as_ref().map(|i|&i.id),"position":s.position,
-            "is_paused":s.paused,"operation_id":id}));
         s.output_failure = Some((failure.code.clone(), stage));
         s.error_code = Some(failure.code);
         s.output_enabled = false;
@@ -342,7 +345,7 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
         s.control_busy = false;
         s.delivered = false;
         s.receiver_state = None;
-        projection::resume_local(app)?;
+        hand_back_local(app, id)?;
         app.native().revision += 1;
         Ok(())
     })
@@ -518,6 +521,10 @@ struct Output {
     seen_playing: bool,
     seek_settles: Instant,
     last_position: Option<f64>,
+    // Source position measured by the receiver, retained across a STOPPED reset. Never
+    // update from a Seek target, elapsed sender time or HTTP byte watermark.
+    receiver_position: Option<f64>,
+    receiver_duration: Option<f64>,
     position_advanced: Instant,
     position_usable: bool,
     clock_running: bool,
@@ -864,7 +871,6 @@ async fn play_session(
                     if let Some((_, stopping, _)) = &prefetched { stopping.store(true, Ordering::Release); }
                     let _ = take_prefetch(&mut prefetched, cancel).await;
                     with_app(|app| {
-                        let snap = app.native_cast_input()?;
                         let s = &mut app.native().cast;
                         s.owns_playback = false;
                         s.l1 = false;
@@ -872,10 +878,7 @@ async fn play_session(
                         s.composite_fallback = None;
                         s.control = None;
                         s.control_busy = false;
-                        s.resume = Some(json!({"playback_generation":snap.playback_generation,
-                            "item_id":snap.current_item.as_ref().map(|i|&i.id),"position":s.position,
-                            "is_paused":s.paused,"operation_id":id}));
-                        projection::resume_local(app)?;
+                        hand_back_local(app, id)?;
                         app.native().revision += 1;
                         Ok(())
                     })?;
@@ -890,29 +893,47 @@ async fn play_session(
                 continue;
             }
             if output.is_none() {
-                if with_app(|app|Ok(app.native_cast_input()?.current_item.as_ref().is_none_or(|i|i.cache_status!="ready")))? {
-                    update(id,|s|{s.phase=Phase::Active;s.owns_playback=false;s.control_busy=false;});
-                    tokio::time::sleep(Duration::from_millis(30)).await;continue;
+                drain_http(trace, &mut events, &output_ids, None);
+                let ready = with_app(|app| {
+                    let ready = app.native_cast_input()?.current_item.is_some_and(|item| item.cache_status == "ready");
+                    let s = &mut app.native().cast;
+                    if s.operation != id { return Err(error("cancelled")); }
+                    if !ready && (s.phase != Phase::Active || s.owns_playback || s.control_busy) {
+                        s.phase = Phase::Active;
+                        s.owns_playback = false;
+                        s.control = None;
+                        s.control_busy = false;
+                        app.native().revision += 1;
+                    }
+                    Ok(ready)
+                })?;
+                if !ready {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    continue;
                 }
                 let (position, mode, paused) = with_app(|app| {
                     let snap = app.native_snapshot(true)?;
                     let s = &mut app.native().cast;
+                    let take_local_position = !s.owns_playback;
                     s.owns_playback = true; s.resume = None;
-                    s.paused = super::local_paused(s, &snap);
-                    s.position = snap["player_status"]["current_time"].as_f64().unwrap_or(0.0);
+                    s.paused = take_local_position && super::local_paused(s, &snap);
+                    s.position = if take_local_position { snap["player_status"]["current_time"].as_f64().unwrap_or(0.0) } else { 0.0 };
                     app.native().revision += 1;
                     Ok((app.native().cast.position, app.native().cast.mode, app.native().cast.paused))
                 })?;
                 attempted_output = true;
                 failure_stage = "media_preparation";
+                let cached = take_prefetch(&mut prefetched, cancel).await;
                 output = Some(start_output(OutputContext { context, id, client: &client,
                     endpoint: &endpoint, files: files.clone(), trace, connection, cancel, stop },
-                    mode, position, None).await?);
+                    mode, position, cached).await?);
                 update(id, |s| {
                     s.control = paused.then_some(Control::Pause);
                     s.control_busy = paused;
                 });
                 monitor = TransportMonitor::default(); poll_failures = 0;
+                position_enabled = true;
+                next_poll = Instant::now();
                 last_response = Instant::now(); stopped = 0; recovery = None;
             }
             if receiver_silent(last_response, poll_failures, Instant::now()) {
@@ -1070,6 +1091,7 @@ async fn play_session(
                                 poll_failures = 0;
                                 out.seek_settles = Instant::now() + Duration::from_secs(4);
                                 out.last_position = None;
+                                out.receiver_position = None;
                                 out.position_advanced = Instant::now();
                                 out.start = position;
                                 out.began = Instant::now();
@@ -1098,6 +1120,7 @@ async fn play_session(
                         }
                         trace.complete_output(out.id, Default::default());
                         endpoint.clear_generation();
+                        output = None;
                         if let Some((key, stopping, _)) = &prefetched
                             && (!next || (matches!(control, Control::ProgramChanged) && snap.current_item.as_ref().is_none_or(|item| media_key(item) != *key))) {
                             stopping.store(true, Ordering::Release);
@@ -1205,27 +1228,31 @@ async fn play_session(
                                 Ok(info) => {
                                     if let Some(d) = info.duration.filter(|d| !d.is_zero()) {
                                         let duration = d.as_secs_f64() + out.receiver_origin;
+                                        out.receiver_duration = Some(duration);
                                         update(id, |s| s.duration = duration);
                                     }
                                     let position = info.position.map(|p| p.as_secs_f64());
+                                    let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
+                                    let measured = measured_position(position, out.receiver_origin, out.receiver_duration.unwrap_or(out.duration), terminal, out.receiver_position);
+                                    if measured.is_some() { out.receiver_position = measured; }
                                     let advances = position.zip(out.last_position).is_none_or(|(p, old)| p > old);
                                     if advances { out.position_advanced = Instant::now(); }
-                                    let usable = position.is_some_and(|p| p > 0.0 || info.duration.is_some_and(|d| !d.is_zero()))
+                                    let usable = measured.is_some() && position.is_some_and(|p| p > 0.0 || info.duration.is_some_and(|d| !d.is_zero()))
                                         && (out.paused || out.position_advanced.elapsed() < Duration::from_secs(4));
                                     out.last_position = position;
                                     out.position_usable = usable;
-                                    if usable {
-                                        let p = position.unwrap() + out.receiver_origin;
-                                        // STOPPED often resets RelTime to zero: retain the
-                                        // last credible position for recovery, never fake EOF.
-                                        if p > 0.0 || !matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia)) {
-                                            update(id, |s| s.position = bounded_position(p, s.duration));
-                                            if advances { out.start = p; out.began = Instant::now(); }
-                                        }
+                                    if (usable || terminal) && let Some(p) = measured {
+                                        update(id, |s| s.position = bounded_position(p, s.duration));
+                                        if advances { out.start = p; out.began = Instant::now(); }
                                     }
                                 }
                                 Err(e) if e.is_network() => position_failed = true,
-                                Err(e) if !e.is_cancelled() => { position_enabled = false; out.position_usable = false; },
+                                Err(e) if !e.is_cancelled() => {
+                                    // Invalid times during startup are transient. Only a
+                                    // receiver explicitly rejecting this action disables it.
+                                    position_enabled = e.upnp_code != Some(401);
+                                    out.position_usable = false;
+                                },
                                 _ => {},
                             }
                         }
@@ -1275,19 +1302,29 @@ async fn play_session(
                     if !out.intentional_stop
                         && matches!(state, TransportState::Stopped | TransportState::NoMedia)
                     {
-                        let (position, duration) = with_app(|app| {
-                            Ok((app.native().cast.position, app.native().cast.duration))
-                        })?;
-                        if !out.paused && out.seen_playing
+                        if sample.decision == MonitorDecision::Observed && !position_failed
+                            && !out.paused && out.seen_playing
                             && Instant::now() >= out.seek_settles
-                            && duration > 0.0
-                            && position.max(old_position) >= duration - 3.0
+                            && receiver_at_end(out.receiver_position, out.receiver_duration.unwrap_or(out.duration))
                         {
-                            update(id, |s| {
-                                s.control = Some(Control::Next);
-                                s.control_busy = true;
-                            });
-                            continue;
+                            let delivery = endpoint.diagnostics();
+                            if delivery.generation == Some(out.generation) && delivery.delivery_complete
+                                && finish_song(id, out.playback_generation)?
+                            {
+                                trace.receiver_end(out.id, diagnostics::ReceiverEnd::NaturalEnd);
+                                if let Some(live) = out.live.take() { live.stop().await; }
+                                endpoint.clear_generation();
+                                output = None;
+                                attempted_output = false;
+                                if let Some((key, stopping, _)) = &prefetched
+                                    && !with_app(|app| Ok(app.native_cast_input()?.current_item
+                                        .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
+                                {
+                                    stopping.store(true, Ordering::Release);
+                                    let _ = take_prefetch(&mut prefetched, cancel).await;
+                                }
+                                continue;
+                            }
                         }
                         stopped = stopped.saturating_add(1);
                     }
@@ -1295,13 +1332,14 @@ async fn play_session(
                 let silent = receiver_silent(last_response, poll_failures, Instant::now());
                 let failed = silent || stopped >= 3;
                 if failed {
+                    let code = if silent { "cast_receiver_unreachable" } else { "cast_transport_stopped" };
                     let since = recovery.get_or_insert(if silent { last_response + RECEIVER_SILENCE } else { Instant::now() });
                     update(id, |s| {
                         s.phase = Phase::Recovering;
-                        s.error_code = Some("cast_receiver_unreachable".into());
+                        s.error_code = Some(code.into());
                     });
                     if since.elapsed() >= RECOVERY_WINDOW {
-                        return Err(error("cast_receiver_unreachable"));
+                        return Err(error(code));
                     }
                 } else if poll_failures == 0 && stopped == 0
                 {
@@ -1387,7 +1425,15 @@ async fn play_session(
             if let Some(live) = out.live.take() {
                 live.stop().await;
             }
-            trace.complete_output(out.id, Default::default());
+            match result.as_ref().err().map(|e| e.code.as_str()) {
+                Some("cast_receiver_unreachable") => {
+                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::Unreachable)
+                }
+                Some("cast_transport_stopped") => {
+                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::EarlyStop)
+                }
+                _ => trace.complete_output(out.id, Default::default()),
+            }
         }
         endpoint.clear_generation();
         // A cancelled operation cannot leave a long SOAP Stop behind. Release has
@@ -1470,7 +1516,13 @@ async fn room_health(
             };
             s.room_failure = Some((code, "health_check"));
         });
-        return Err(error("cast_purek_unavailable"));
+        return Err(error(
+            if matches!(health.result, Ok(purek::HealthState::Offline)) {
+                "cast_receiver_unreachable"
+            } else {
+                "cast_purek_unavailable"
+            },
+        ));
     }
     Ok(())
 }
@@ -1550,7 +1602,6 @@ async fn play_show(
                     endpoint.clear_generation();
                     teardown(Some(r)).await;
                     with_app(|app| {
-                        let snap = app.native_cast_input()?;
                         let s = &mut app.native().cast;
                         s.owns_playback = false;
                         s.l1 = false;
@@ -1558,10 +1609,7 @@ async fn play_show(
                         s.composite_fallback = None;
                         s.control = None;
                         s.control_busy = false;
-                        s.resume = Some(json!({"playback_generation":snap.playback_generation,
-                            "item_id":snap.current_item.as_ref().map(|i|&i.id),"position":s.position,
-                            "is_paused":s.paused,"operation_id":id}));
-                        projection::resume_local(app)?;
+                        hand_back_local(app, id)?;
                         app.native().revision += 1;
                         Ok(())
                     })?;
@@ -1919,16 +1967,80 @@ pub(super) fn advance(id: u64, generation: u64) -> Result<(), ApiError> {
         if app.native().cast.operation != id {
             return Err(error("cancelled"));
         }
-        app.native().cast.worker_mutation = true;
-        let result = app.native_execute(AppStateRequest::AdvanceToNext {
-            schema_version: 1,
-            expected_queue_version: None,
-            expected_playback_generation: generation,
-            reset_av_delay: false,
-            now: now(),
-        });
-        app.native().cast.worker_mutation = false;
-        result.map(|_| ())
+        advance_locked(app, generation)
+    })
+}
+
+fn advance_locked(app: &mut crate::app_state::AppState, generation: u64) -> Result<(), ApiError> {
+    app.native().cast.worker_mutation = true;
+    let result = app.native_execute(AppStateRequest::AdvanceToNext {
+        schema_version: 1,
+        expected_queue_version: None,
+        expected_playback_generation: generation,
+        reset_av_delay: false,
+        now: now(),
+    });
+    app.native().cast.worker_mutation = false;
+    result.map(|_| ())
+}
+
+fn receiver_at_end(position: Option<f64>, duration: f64) -> bool {
+    duration > 0.0 && position.is_some_and(|p| p > 0.0 && (duration - p).abs() <= 3.0)
+}
+
+fn measured_position(
+    relative: Option<f64>,
+    origin: f64,
+    duration: f64,
+    stopped: bool,
+    previous: Option<f64>,
+) -> Option<f64> {
+    let relative = relative?;
+    if stopped && relative == 0.0 {
+        return previous;
+    }
+    let measured = origin + relative;
+    if duration > 0.0 && measured > duration + 3.0 {
+        return None;
+    }
+    Some(if stopped {
+        measured.max(previous.unwrap_or(0.0))
+    } else {
+        measured
+    })
+}
+
+pub(super) fn finish_song(id: u64, generation: u64) -> Result<bool, ApiError> {
+    with_app(|app| {
+        let s = &app.native().cast;
+        if s.operation != id
+            || s.cancel.is_cancelled()
+            || !s.connected
+            || !s.output_enabled
+            || !s.owns_playback
+            || s.playback_generation != generation
+            || s.control.is_some()
+            || !app.native_cast_program_matches(generation)
+        {
+            return Ok(false);
+        }
+        advance_locked(app, generation)?;
+        let next = app.native_cast_input()?;
+        let s = &mut app.native().cast;
+        s.phase = Phase::Active;
+        s.playback_generation = next.playback_generation;
+        // Reserve a ready successor before releasing the lock. An empty or
+        // uncached head uses the same waiting state as an idle connection.
+        s.owns_playback = next
+            .current_item
+            .is_some_and(|item| item.cache_status == "ready");
+        s.receiver_state = Some("stopped");
+        s.error_code = None;
+        s.position = 0.0;
+        s.duration = 0.0;
+        s.l1 = false;
+        s.delivered = false;
+        Ok(true)
     })
 }
 
@@ -2009,7 +2121,11 @@ async fn start_output_once(
         s.published_resume = None;
         s.playback_generation = snap.playback_generation;
         s.phase = Phase::Connecting;
+        // Keep the local handback point until preparation and receiver Play
+        // succeed. A failed preparation never acquired a receiver position.
         s.position = position;
+        s.duration = 0.0;
+        s.receiver_state = None;
         s.generation
     })
     .ok_or_else(|| error("cancelled"))?;
@@ -2045,7 +2161,7 @@ async fn start_output_once(
     let mut growing_file = false;
     let mut complete_file = None;
     let duration;
-    let mut origin = position;
+    let origin;
     let published = if mode == Mode::Live {
         let producer = media::live(
             context.clone(),
@@ -2092,10 +2208,12 @@ async fn start_output_once(
             + prepared.file.summary.source_start_us as f64 / 1_000_000.0;
         file_profile = Some((prepared.baked, prepared.refusal));
         file_origin = prepared.origin;
+        // SetURI starts the file here. A successful Seek SOAP response alone
+        // does not mean the receiver applied it; RelTime corrects the clock.
+        origin = file_origin;
         match prepared.growth {
             Some(growth) => {
                 growing_file = true;
-                origin = file_origin;
                 endpoint.publish_growing_file(generation, prepared.file, growth, TsMime::Mp2t)
             }
             None => {
@@ -2146,11 +2264,16 @@ async fn start_output_once(
             producer.stop().await;
         }
         endpoint.clear_generation();
-        return Err(if mode == Mode::File && !cancel.is_cancelled() {
-            error("cast_retry_live")
-        } else {
-            e
-        });
+        return Err(
+            if !cancel.is_cancelled() && matches!(e.code.as_str(), "connect" | "io" | "timeout") {
+                trace.receiver_end(output_id, diagnostics::ReceiverEnd::Unreachable);
+                error("cast_receiver_unreachable")
+            } else if mode == Mode::File && !cancel.is_cancelled() {
+                error("cast_retry_live")
+            } else {
+                e
+            },
+        );
     }
     if cancel.is_cancelled() {
         if let Some(producer) = live {
@@ -2226,6 +2349,8 @@ async fn start_output_once(
         seen_playing: false,
         seek_settles: Instant::now(),
         last_position: None,
+        receiver_position: None,
+        receiver_duration: None,
         position_advanced: Instant::now(),
         position_usable: false,
         clock_running: true,
@@ -2452,6 +2577,9 @@ async fn play_replacement_file(
     out.start = position;
     out.began = Instant::now();
     out.last_position = None;
+    out.receiver_position = None;
+    out.receiver_duration = None;
+    out.seen_playing = false;
     out.position_usable = false;
     out.position_advanced = out.began;
     out.seek_settles = out.began + Duration::from_secs(4);
@@ -2685,6 +2813,26 @@ fn presentation_elapsed(start: crate::experimental_libav::cast_mux::CastStart, d
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_position_retains_only_this_receivers_observation() {
+        let duration = 193.0;
+        // A whole file always has origin zero, even on resuming at 92s.
+        let first = measured_position(Some(1.0), 0.0, duration, false, None);
+        assert_eq!(first, Some(1.0));
+        assert!(!receiver_at_end(first, duration));
+        assert_eq!(
+            measured_position(Some(224.0), 0.0, duration, false, first),
+            None
+        );
+        let early = measured_position(Some(0.0), 0.0, duration, true, Some(189.0));
+        assert_eq!(early, Some(189.0));
+        assert!(!receiver_at_end(early, duration));
+        let end = measured_position(Some(0.0), 92.0, duration, true, Some(191.0));
+        assert_eq!(end, Some(191.0));
+        assert!(receiver_at_end(end, duration));
+        assert!(!receiver_at_end(None, duration));
+        assert!(!receiver_at_end(end, 0.0));
+    }
     #[test]
     fn receiver_liveness_uses_success_clock_not_failure_count() {
         let start = Instant::now();

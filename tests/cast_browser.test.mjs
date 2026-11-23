@@ -59,6 +59,28 @@ test('discovery waits beyond 45 seconds for the authoritative terminal phase and
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
 });
 
+test('lost receiver exposes reconnect and discovery after cleanup',async t=>{
+  const page=await openManage(t);
+  await page.evaluate(()=>fixture.update({
+    purek:{room_name:'Fixture room',connected:false},
+    cast:{phase:'recovering',connected:false,error_code:'cast_receiver_unreachable',busy:false},
+    media_output:{status:'error',last_error:'purek_output_interrupted'}
+  }));
+  assert.equal(await page.locator('#cast-status').innerText(),dictionary.zh['cast.error.cast_receiver_unreachable']);
+  assert.equal(await page.locator('#cast-discover').isEnabled(),true);
+  const retry=page.locator('#purek-submit');
+  assert.equal(await retry.isVisible(),true);
+  assert.equal(await retry.innerText(),dictionary.zh['cast.reconnect']);
+  await retry.click();await retry.dispatchEvent('click');
+  assert.equal(await retry.getAttribute('aria-busy'),'true');
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/connect',payload:{address_confirmed:false}}]);
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'active',connected:true,error_code:null,operation_id:1},purek:{connected:true}});
+    fixture.resolve({accepted:true,operation_id:1});
+  });
+  await idle(page,'#purek-submit');assert.equal(await retry.innerText(),dictionary.zh['purek.disconnect']);
+});
+
 test('manual acquisition uses next prepare and preserves QR variants and the draft through snapshots',async t=>{
   const page=await openManage(t);await page.locator('#purek-dlna-entry summary').click();
   for(const raw of ['https://WX.CHUNK.CN:8443/Projection/Login/?projection_url=fixture#room','http://wx.chunk.cn/projection/login?projection_url=a+b','http://192.168.1.2:8080/description.xml']){

@@ -67,6 +67,7 @@ pub struct HttpDiagnostics {
     /// Retained independently of the bounded stage log so subscribers can
     /// recover after broadcast lag. Reset on publishing a new generation.
     pub first_get_written: bool,
+    pub delivery_complete: bool,
     pub generation: Option<u64>,
 }
 
@@ -77,6 +78,10 @@ struct Records {
     mismatches: u64,
     rejected: u64,
     first: bool,
+    complete: bool,
+    // Merged half-open ranges. A tail probe or repeated Range GET alone
+    // cannot certify that this generation's whole file was delivered.
+    ranges: Vec<(u64, u64)>,
     generation: Option<u64>,
 }
 
@@ -98,6 +103,8 @@ impl Diagnostics {
                 mismatches: 0,
                 rejected: 0,
                 first: false,
+                complete: false,
+                ranges: Vec::new(),
                 generation: None,
             }),
             capacity,
@@ -111,6 +118,36 @@ impl Diagnostics {
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
         r.generation = Some(generation);
         r.first = false;
+        r.complete = false;
+        r.ranges.clear();
+    }
+
+    pub(super) fn file_written(&self, generation: u64, start: u64, bytes: u64, length: u64) {
+        let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if r.generation != Some(generation) || bytes == 0 || r.complete {
+            return;
+        }
+        let mut span = (start, start + bytes);
+        r.ranges.retain(|&(lo, hi)| {
+            if hi < span.0 || lo > span.1 {
+                return true;
+            }
+            span = (lo.min(span.0), hi.max(span.1));
+            false
+        });
+        r.complete = span == (0, length);
+        // Bound memory on fragmented reads. Forgetting coverage can only
+        // defer confirmation, never certify unwritten bytes.
+        if r.ranges.len() < 64 {
+            r.ranges.push(span);
+        }
+    }
+
+    pub(super) fn live_completed(&self, generation: u64) {
+        let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if r.generation == Some(generation) {
+            r.complete = true;
+        }
     }
 
     pub(super) fn written(&self, bytes: usize, generation: u64) {
@@ -147,6 +184,7 @@ impl Diagnostics {
             peer_mismatches: r.mismatches,
             rejected: r.rejected,
             first_get_written: r.first,
+            delivery_complete: r.complete,
             generation: r.generation,
         }
     }

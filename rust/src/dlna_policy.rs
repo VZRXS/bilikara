@@ -821,7 +821,14 @@ pub fn parse_position_info(source: &str) -> Result<PositionInfo, PolicyError> {
         fields
             .iter()
             .find(|(name, _)| name == key)
-            .map(|(_, value)| parse_upnp_time(value))
+            // DpsPlayer reports a bare zero before playback and after EOF.
+            .map(|(_, value)| {
+                if value == "0" {
+                    Ok(Some(Duration::ZERO))
+                } else {
+                    parse_upnp_time(value)
+                }
+            })
             .unwrap_or(Ok(None))
     };
     Ok(PositionInfo {

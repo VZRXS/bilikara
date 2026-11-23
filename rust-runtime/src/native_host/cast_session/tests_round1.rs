@@ -1,5 +1,48 @@
 use super::*;
 
+#[test]
+fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    with_app(|app| {
+        let input = app.native_cast_input()?;
+        let s = &mut app.native().cast;
+        s.phase = Phase::Active;
+        s.connected = true;
+        s.owns_playback = true;
+        s.output_enabled = true;
+        s.operation = 4;
+        s.playback_generation = input.playback_generation;
+        Ok(())
+    })
+    .unwrap();
+    for (before, after) in [
+        ("song-one", Some("song-two")),
+        ("song-two", Some("song-three")),
+        ("song-three", None),
+    ] {
+        let snap = host.snapshot();
+        assert_eq!(snap["current_item"]["id"], before);
+        let generation = snap["playback_generation"].as_u64().unwrap();
+        assert!(!worker::finish_song(3, generation).unwrap());
+        assert!(worker::finish_song(4, generation).unwrap());
+        assert!(!worker::finish_song(4, generation).unwrap());
+        let snap = host.snapshot();
+        assert_eq!(snap["current_item"]["id"].as_str(), after);
+        assert_eq!(snap["playback_generation"], generation + 1);
+        assert_eq!(snap["cast"]["phase"], "active");
+        assert_eq!(snap["cast"]["receiver_state"], "stopped");
+        assert_eq!(snap["cast"]["connected"], true);
+        assert_eq!(snap["cast"]["owns_playback"], after.is_some());
+        assert_eq!(snap["cast"]["position"], 0.0);
+        assert_eq!(snap["media_output"]["status"], "waiting");
+        assert_eq!(snap["media_output"]["last_error"], Value::Null);
+        assert_eq!(snap["media_output"]["failure"], Value::Null);
+    }
+}
+
 fn start_local_playback(host: &Host) {
     let s = host.snapshot();
     assert_eq!(
@@ -573,7 +616,8 @@ fn stopped_mid_song_after_pause_and_during_seek_never_advances() {
                 );
                 s["cast"]["phase"] == "recovering"
             });
-            let snap = host.wait(|s| s["cast"]["phase"] == "idle");
+            let snap = host
+                .wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
             assert_eq!(snap["current_item"]["id"], "song-one");
             assert_eq!(snap["cast"]["owns_playback"], false);
             assert_eq!(
@@ -627,7 +671,7 @@ fn hung_poll_is_interrupted_by_command_and_recovers_within_deadline() {
     host.wait(|s| s["cast"]["phase"] == "recovering");
     // The in-flight command can now consume 4s before the next monitor reply.
     assert!(began.elapsed() < Duration::from_secs(12));
-    host.wait(|s| s["cast"]["phase"] == "idle");
+    host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
     assert!(began.elapsed() < Duration::from_secs(15));
     assert_eq!(
         host.snapshot()["cast"]["error_code"],
