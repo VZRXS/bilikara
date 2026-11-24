@@ -17,5 +17,15 @@ Verify its npm SHA-512 integrity before extracting the two named files:
 
 `ktv-scanner.js` bounds image size and decode dimensions, checks for ambiguous
 multiple codes, retires pending reads/camera acquisition, and stops tracks on
-exit. Browser/native camera behavior and real KTV photographs require separate
+exit. Imports accept at most 25 MB and 50 MP, are decoded to a 1600px working
+frame (`createImageBitmap` resizing where available) and run in a same-origin
+worker that loads this file; the page terminates it after a 4 s budget plus
+grace. Without a worker the same ladder runs on the page with the same budget,
+yielding between steps. The ladder retries area-averaged scales, an
+edge-density focus crop, a center crop and 3x3 smoothing against screen moire;
+the live camera keeps one 1024px pass per frame. Every found code is masked
+and the view re-read; the primary view, its overlapping quadrants and the
+working frame are checked the same way, so only a second code with a different
+payload counts as ambiguous. Too large, unreadable, not found, multiple and
+timeout each have their own message. Browser/native camera behavior and real KTV photographs require separate
 device verification; a successful synthetic QR decode does not qualify them.

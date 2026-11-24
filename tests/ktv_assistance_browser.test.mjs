@@ -391,7 +391,10 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await remote.evaluate(()=>{window.__cameraTrack=document.querySelector('#ktv-camera-preview').srcObject.getVideoTracks()[0];});
   const code=qrcode(0,'M');code.addData(roomQr(tv.base));code.make();const svg=Buffer.from(code.createSvgTag({cellSize:4,margin:24,scalable:false}));
   // No BarcodeDetector: the actual pinned fallback must decode these pixels.
-  await remote.evaluate(()=>{window.__qrReads=0;const decode=window.jsQR;window.jsQR=(...args)=>{__qrReads++;return decode(...args);};});
+  // Imports decode in a worker running ktv-scanner.js with the pinned decoder,
+  // so count that worker's decoded replies rather than page-level jsQR calls.
+  await remote.evaluate(()=>{window.__qrReads=0;const Native=window.Worker;window.Worker=class extends Native{constructor(url,...rest){super(url,...rest);
+    if(new URL(String(url),location.href).pathname.endsWith('/ktv-scanner.js'))this.addEventListener('message',({data})=>{if(typeof data?.text==='string'&&data.text)__qrReads++;});}};});
   await remote.locator('#ktv-image-input').setInputFiles({name:'room.svg',mimeType:'image/svg+xml',buffer:svg});
   await remote.waitForFunction(()=>!document.querySelector('#ktv-authorization').hidden||!document.querySelector('#ktv-remote-error').hidden);
   assert.equal(await remote.locator('#ktv-remote-error').isVisible(),false,await remote.locator('#ktv-remote-error').textContent());

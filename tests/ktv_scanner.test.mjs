@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import vm from 'node:vm';
+import {screenPhoto} from './qr_photo_fixture.mjs';
 const require=createRequire(import.meta.url),qr=require('../static/qrcode-generator.js'),jsQR=require('../static/qr-decoder.js');
 const source=readFileSync(new URL('../static/ktv-scanner.js',import.meta.url),'utf8');
 function pixels(text,scale=5){const code=qr(0,'M');code.addData(text);code.make();const n=code.getModuleCount(),width=(n+8)*scale,data=new Uint8ClampedArray(width*width*4).fill(255);for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(code.isDark(y,x))for(let dy=0;dy<scale;dy++)for(let dx=0;dx<scale;dx++){const p=(((y+4)*scale+dy)*width+(x+4)*scale+dx)*4;data[p]=data[p+1]=data[p+2]=0;}return{width,height:width,data};}
@@ -74,7 +75,7 @@ test('the real bundled fallback reads QR pixels, rejects blank/multiple codes an
  const image=pixels('one'),other=pixels('https://example.invalid/second-room',3),w=image.width+other.width+30,h=Math.max(image.height,other.height),data=new Uint8ClampedArray(w*h*4).fill(255);
  for(const [item,offset]of[[image,0],[other,image.width+30]])for(let y=0;y<item.height;y++)data.set(item.data.subarray(y*item.width*4,(y+1)*item.width*4),(y*w+offset)*4);
  assert.ok(jsQR(new Uint8ClampedArray(data),w,h),'the multi-code fixture must contain a readable first code');
- await assert.rejects(e.scanner.decode(canvas({width:w,height:h,data})),error=>error.code==='qr_image');
+ await assert.rejects(e.scanner.decode(canvas({width:w,height:h,data})),error=>error.code==='qr_multiple');
  assert.equal(await e.scanner.decode(canvas({width:64,height:64,data:new Uint8ClampedArray(64*64*4).fill(255)})),null);
 });
 
@@ -93,11 +94,11 @@ test('Android Host and embedded Remote read real QR pixels without binding an un
 
 test('other browsers construct the optional detector only on decoding and reuse it across acquisitions',async()=>{
  let constructed=0,detected=0;const decoded=[];
- const e=environment({image:pixels('fallback'),BarcodeDetector:class{constructor(){constructed++;}async detect(){detected++;return[{rawValue:'native fixture result'}];}}});
+ const e=environment({image:pixels('fallback'),BarcodeDetector:class{constructor(){constructed++;}async detect(){detected++;return[{rawValue:'fallback'}];}}});
  const scanner=e.scanner.create({video:e.video,onDecode:raw=>decoded.push(raw),onError:error=>assert.fail(error)});
  assert.equal(constructed,0);
  for(let i=0;i<2;i++)await scanner.file({size:100,type:'image/png'});
- assert.equal(constructed,1);assert.equal(detected,2);assert.deepEqual(decoded,['native fixture result','native fixture result']);
+ assert.equal(constructed,1);assert.equal(detected,2);assert.deepEqual(decoded,['fallback','fallback'],'a native result is verified against the same pixels');
 });
 test('Host and Remote share the same narrow official authorization URL output validation',()=>{
   const {scanner}=environment();
@@ -182,7 +183,7 @@ test('V7 cover preview decodes exactly the visible centered region in both orien
   assert.deepEqual(plain(scanner.coverRegion(640, 480, 300, 300)), {x:80,y:0,width:480,height:480});
   assert.deepEqual(plain(scanner.coverRegion(480, 640, 300, 300)), {x:0,y:80,width:480,height:480});
   assert.deepEqual(plain(scanner.coverRegion(640, 480, 320, 240)), {x:0,y:0,width:640,height:480});
-  assert.throws(() => scanner.coverRegion(0,480,300,300), error => error.code === 'qr_image');
+  assert.throws(() => scanner.coverRegion(0,480,300,300), error => error.code === 'qr_read');
 });
 
 test('Host routing isolates Pure K, web destinations, text and unsafe schemes', () => {
@@ -287,4 +288,96 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
   context.snapshot.room_kind='ktv';context.paint();
   assert.equal(help.textContent,labels['ktv.hostLocalHelp']);assert.equal(node('purek-dialog-acquisition-help'),help);
  }
+});
+const photoText='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=0123abcd-4567-89ef-0123-456789abcdef&name=synthetic-receiver-0123456789-abcdefghijklmnopq';
+test('a moiré screen photo fails the single camera-frame pass but decodes through the imported-image ladder',async()=>{
+ const photo=screenPhoto({width:1200,height:1600,codes:[{text:photoText,center:[0.47,0.42],fraction:0.4}],moire:0.14,seed:1});
+ assert.ok(photo.version>=9,'the fixture is a dense, high-version code');
+ const e=environment();
+ assert.equal(await e.scanner.decode(canvas(photo)),null,'fixture must defeat the former single 1024px pass');
+ assert.equal(await e.scanner.decode(canvas(photo),null,{thorough:true}),photoText);
+ // The real import path: a full-resolution capture above the former 12 MB cap.
+ const imported=environment({image:photo}),decoded=[];
+ const scanner=imported.scanner.create({video:imported.video,onDecode:raw=>decoded.push(raw),onError:error=>assert.fail(error)});
+ await scanner.file({size:20*1024*1024,type:'image/jpeg'});
+ assert.deepEqual(decoded,[photoText]);assert.equal(imported.urls.size,0);
+ await assert.rejects(scanner.file({size:26*1024*1024,type:'image/jpeg'}),error=>error.code==='qr_too_large');
+});
+test('the ladder keeps uniqueness: different codes are ambiguous, the same payload twice is one code',async()=>{
+ const e=environment(),other='https://example.invalid/second-room-0123456789-abcdefghijklmnopqrstuvwxyz';
+ const two=screenPhoto({width:1200,height:1600,codes:[{text:photoText,center:[0.3,0.25],fraction:0.42},{text:other,center:[0.68,0.72],fraction:0.42}],moire:0,seed:2});
+ assert.ok(jsQR(new Uint8ClampedArray(two.data),two.width,two.height),'the two-code fixture must contain a readable code');
+ await assert.rejects(e.scanner.decode(canvas(two),null,{thorough:true}),error=>error.code==='qr_multiple');
+ const twice=screenPhoto({width:1200,height:1600,codes:[{text:photoText,center:[0.3,0.25],fraction:0.42},{text:photoText,center:[0.68,0.72],fraction:0.42}],moire:0,seed:2});
+ assert.equal(await e.scanner.decode(canvas(twice),null,{thorough:true}),photoText);
+ const blank={width:900,height:1200,data:new Uint8ClampedArray(900*1200*4).fill(255)};
+ assert.equal(await e.scanner.decode(canvas(blank),null,{thorough:true}),null);
+});
+test('native detector duplicates of one payload are accepted; different payloads stay ambiguous',async()=>{
+ const e=environment(),blank=canvas({width:8,height:8,data:new Uint8ClampedArray(256).fill(255)});
+ assert.equal(await e.scanner.decode(blank,{detect:async()=>[{rawValue:photoText},{rawValue:photoText}]}),photoText);
+ await assert.rejects(e.scanner.decode(blank,{detect:async()=>[{rawValue:photoText},{rawValue:'https://example.invalid/other'}]}),error=>error.code==='qr_multiple');
+});
+// Review round 1: reviewer layouts (synthetic payloads, white ground, module
+// grid origin at x,y with `scale` pixels per module).
+function placed(width,height,codes){
+ const data=new Uint8ClampedArray(width*height*4).fill(255);
+ for(const {text,x,y,scale}of codes){const code=qr(0,'M');code.addData(text);code.make();const n=code.getModuleCount();
+  for(let my=0;my<n;my++)for(let mx=0;mx<n;mx++)if(code.isDark(my,mx))for(let dy=0;dy<scale;dy++)for(let dx=0;dx<scale;dx++){const p=((y+my*scale+dy)*width+x+mx*scale+dx)*4;data[p]=data[p+1]=data[p+2]=0;}}
+ return {width,height,data};
+}
+const codeA='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=aaaaaaaa';
+const codeB='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.9:49152&token=bbbbbbbb';
+test('a different small code beside a large one is ambiguous even when only the full frame can read it',async()=>{
+ const e=environment(),frame=placed(2048,2048,[{text:codeA,x:97,y:125,scale:7},{text:codeB,x:1681,y:1703,scale:1}]);
+ const alone=placed(2048,2048,[{text:codeB,x:1681,y:1703,scale:1}]);
+ assert.equal(jsQR(new Uint8ClampedArray(alone.data),2048,2048)?.data,codeB,'the small code is readable on its own at frame scale');
+ await assert.rejects(e.scanner.decode(canvas(frame),null,{thorough:true,budgetMs:30000}),error=>error.code==='qr_multiple');
+});
+test('copies of one payload are one code; a third, different code is still ambiguous in import and camera modes',async()=>{
+ const e=environment();
+ const three=placed(900,700,[{text:codeA,x:80,y:80,scale:5},{text:codeA,x:555,y:95,scale:5},{text:codeB,x:555,y:470,scale:4}]);
+ await assert.rejects(e.scanner.decode(canvas(three),null,{thorough:true,budgetMs:30000}),error=>error.code==='qr_multiple');
+ // The live camera reads one view per frame: it may see nothing (and keep
+ // scanning) but must never settle on one of several different codes.
+ assert.ok([null,'qr_multiple'].includes(await e.scanner.decode(canvas(three)).then(value=>value,error=>error.code)));
+ const copies=placed(900,700,[{text:codeA,x:80,y:80,scale:5},{text:codeA,x:555,y:95,scale:5}]);
+ assert.equal(await e.scanner.decode(canvas(copies),null,{thorough:true,budgetMs:30000}),codeA);
+ assert.ok([null,codeA].includes(await e.scanner.decode(canvas(copies))),'the camera never reports copies of one code as ambiguous');
+});
+test('a single native result is verified: a different bundled-decoder code is ambiguous, the same pixels are not',async()=>{
+ const e=environment(),both=placed(900,700,[{text:codeA,x:80,y:80,scale:5},{text:codeB,x:555,y:400,scale:4}]);
+ const n=(()=>{const c=qr(0,'M');c.addData(codeA);c.make();return c.getModuleCount();})();
+ const nativeA={detect:async()=>[{rawValue:codeA,boundingBox:{x:80,y:80,width:n*5,height:n*5}}]};
+ await assert.rejects(e.scanner.decode(canvas(both),nativeA,{thorough:true,budgetMs:30000}),error=>error.code==='qr_multiple');
+ await assert.rejects(e.scanner.decode(canvas(both),nativeA),error=>error.code==='qr_multiple');
+ const only=placed(900,700,[{text:codeA,x:80,y:80,scale:5}]);
+ assert.equal(await e.scanner.decode(canvas(only),nativeA,{thorough:true,budgetMs:30000}),codeA);
+ // A detector that never settles cannot hold the scan.
+ const hung={detect:()=>new Promise(()=>{})},started=Date.now();
+ assert.equal(await e.scanner.decode(canvas(only),hung),codeA);assert.ok(Date.now()-started<4000);
+});
+test('the import ladder has a wall-clock budget and yields to the event loop between steps',async()=>{
+ let calls=0;
+ const slow=()=>{calls++;const until=Date.now()+150;while(Date.now()<until){/* simulated decoder cost */}return null;};
+ const context={jsQR:slow,TextDecoder,setTimeout,clearTimeout,performance,document:{documentElement:{dataset:{}}},navigator:{userAgent:''}};
+ context.window=context;vm.runInNewContext(source,context);
+ const frame={width:800,height:600,data:new Uint8ClampedArray(800*600*4).fill(255),scale:1,x:0,y:0};
+ let ticks=0;const interval=setInterval(()=>{ticks++;},1);
+ const started=Date.now();
+ await assert.rejects(context.BilikaraKtvScanner.search(frame,{thorough:true,budgetMs:1000}),error=>error.code==='qr_timeout');
+ const elapsed=Date.now()-started;clearInterval(interval);
+ // The ladder stops at 60% of the budget; one decoder step may overrun it.
+ assert.ok(elapsed<1000*0.6+150+250,`budget enforced (${elapsed} ms)`);
+ assert.ok(calls>=2&&ticks>=calls-1,`event loop ran between steps (calls ${calls}, ticks ${ticks})`);
+ assert.deepEqual({...context.BilikaraKtvScanner.limits},{MAX_IMAGE_BYTES:25*1024*1024,MAX_IMAGE_PIXELS:50000000,WORK_EDGE:1600,BUDGET_MS:4000});
+});
+test('imports report too-large, unreadable and not-found images with separate codes',async()=>{
+ const big=environment({image:{width:9000,height:6000,data:new Uint8ClampedArray(4)}});
+ const huge=big.scanner.create({video:big.video,onDecode:()=>assert.fail('decoded'),onError:error=>assert.fail(error)});
+ await assert.rejects(huge.file({size:1024,type:'image/jpeg'}),error=>error.code==='qr_too_large');assert.equal(big.urls.size,0);
+ await assert.rejects(huge.file({size:1024,type:'text/plain'}),error=>error.code==='qr_read');
+ const blank=environment({image:{width:640,height:480,data:new Uint8ClampedArray(640*480*4).fill(255)}});
+ const none=blank.scanner.create({video:blank.video,onDecode:()=>assert.fail('decoded'),onError:error=>assert.fail(error)});
+ await assert.rejects(none.file({size:1024,type:'image/png'}),error=>error.code==='qr_not_found');assert.equal(blank.urls.size,0);
 });
