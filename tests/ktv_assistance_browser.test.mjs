@@ -271,6 +271,21 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     assert.deepEqual(errors,[]);
   });
 
+// Messages actually handed to RTCDataChannel.send: each raw __chunk frame as
+// sent (so a transfer abandoned before its last chunk is still inspected) and
+// every message with its chunks reassembled (a marker may straddle two).
+async function channelMessages(page){
+  const frames=await page.evaluate(()=>window.__channelFrames.slice());
+  const messages=[],chunks=new Map();
+  for(const {label,data}of frames){
+    const frame=JSON.parse(data);
+    if(frame?.type!=='__chunk'){messages.push({label,message:frame,text:data});continue;}
+    messages.push({label,message:{type:'__chunk'},text:data});
+    const parts=chunks.get(frame.transfer_id)||[];parts[frame.index]=frame.data;chunks.set(frame.transfer_id,parts);
+    if(parts.filter(part=>part!==undefined).length===frame.total){const text=parts.join('');messages.push({label,message:JSON.parse(text),text});}
+  }
+  return messages;
+}
 test('actual authenticated encrypted DataChannels carry local QR results, never photos or signaling credentials', {skip:process.platform!=='linux',timeout:180000},async t=>{
   const {server}=await startHost(t,desktop),tv=await receiver(t);
   let releaseHostRead;
@@ -280,6 +295,9 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   const errors=[],wire=[],httpBodies=[];
   for(const [context,host]of[[hc,true],[rc,false]]){
     await context.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
+    // Observe every frame either side actually sends over any DataChannel.
+    await context.addInitScript(()=>{window.__channelFrames=[];const send=RTCDataChannel.prototype.send;
+      RTCDataChannel.prototype.send=function(data){window.__channelFrames.push({label:this.label,data:String(data)});return send.call(this,data);};});
     await context.route('**/*',async route=>{
       const u=new URL(route.request().url());if(u.origin!==server.base){if(route.request().method()==='DELETE')return route.fulfill({status:204});return route.abort();}
       if(host&&u.pathname==='/internet-remote-host.js')return route.fulfill({contentType:'text/javascript',body:read('internet-remote-host.js').replace(/\}\)\(\);\s*$/,'window.__ktvHost={state,peers,createPeer,publishState};})();')});
@@ -400,6 +418,21 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   assert.equal(await remote.locator('#ktv-remote-error').isVisible(),false,await remote.locator('#ktv-remote-error').textContent());
   await remote.locator('#ktv-authorization:not([hidden])').waitFor();assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),roomQr(tv.base));
   assert.ok(await remote.evaluate(()=>__qrReads)>=1);
+  // What actually crossed the channels: the Remote submits only the binding and
+  // the decoded text; no side sends the photo or a signaling credential, and
+  // the shared password appears only in the channel's own authentication.
+  const remoteSent=await channelMessages(remote),hostSent=await channelMessages(host);
+  const submits=remoteSent.filter(({message})=>message?.type==='request'&&message.envelope?.kind==='ktv.scan.submit');
+  assert.equal(submits.length,1,'one scan submission crossed the DataChannel');
+  assert.deepEqual(Object.keys(submits[0].message.envelope.body).sort(),['host_epoch','request_id','url']);
+  assert.equal(submits[0].message.envelope.body.url,roomQr(tv.base));
+  const photoMarkers=['room.svg','<svg','image/svg','data:image','blob:','"pixels"',svg.toString('base64').slice(0,48)];
+  const credentials=['J'.repeat(43),'H'.repeat(43)];
+  for(const {label,message,text}of[...remoteSent,...hostSent]){
+    for(const marker of[...photoMarkers,...credentials])assert.ok(!text.includes(marker),`${label} DataChannel message carries ${marker.slice(0,24)}`);
+    if(text.includes('fixture-password'))assert.equal(message?.type,'auth',`${label} DataChannel password outside authentication`);
+  }
+  assert.ok(remoteSent.some(({message})=>message?.type==='auth'),'the observed channel is the authenticated one');
   assert.equal(await remote.evaluate(()=>__cameraTrack.readyState),'ended','image import stops the actual synthetic camera track');
   assert.equal(await remote.locator('#ktv-open-wechat').isVisible(),false);assert.match(await remote.locator('#ktv-wechat-help').innerText(),/微信|WeChat/);
   await shot(remote,'official-authorization-instructions','#ktv-remote-modal');
