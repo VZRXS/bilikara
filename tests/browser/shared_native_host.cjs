@@ -3,6 +3,7 @@
 // metadata/media/login fixture in run_desktop_rust_host.mjs. OS bridges are
 // fixtures; this is browser evidence, not Android device or OS update evidence.
 const assert=require("node:assert/strict"),fs=require("node:fs/promises"),path=require("node:path"),os=require("node:os");
+const {releaseAll} = require("../release_all.cjs");
 const {spawn}=require("node:child_process"),{once}=require("node:events"),{createInterface}=require("node:readline");
 const {chromium,firefox,webkit}=require("playwright");
 // Use a codec-capable installed browser; neither path changes the served CSP
@@ -376,8 +377,8 @@ const token="shared-ui-private-fixture";
    summaries.push({platform,passed:true,counts,consoleErrors,browserWarnings,osBridge:"fixture",renderedLayouts:true,componentViews,sharedUserActions:true,sharedNavigation:true,persistentMedia:true,pitchOwnerPreserved:true,pitchPhase,persistentSession:true,countdownPauseResume:true,closeStartsNew:true,timeoutAndRetry:true});
    await fs.writeFile(path.join(evidence,platform+'-completed.json'),JSON.stringify(summaries.at(-1),null,2));
   } catch(error){if(page){await screenshot("failed").catch(()=>{});console.error(JSON.stringify(await page.evaluate(()=>({phase:state.hostPlaybackSession?.phase,start:state.localPlaybackStartState,bootstrap:state.hostPlaybackBootstrapRestartPending,pageHidden:state.pageHidePlaybackRestartRequired,generation:state.data.playback_generation,program:JSON.stringify(state.data.playback_program),current:state.data.current_item&&{id:state.data.current_item.id,status:state.data.current_item.cache_status,artifact:state.data.current_item.artifact_set_id,url:state.data.current_item.video_media_url},savedMedia:window.sharedOwnership&&{time:sharedOwnership.video.currentTime,duration:sharedOwnership.video.duration,error:sharedOwnership.video.error?.code,connected:sharedOwnership.video.isConnected,generation:sharedOwnership.generation,program:sharedOwnership.program},media:Array.from(document.querySelectorAll("video,audio")).map(m=>({type:m.tagName,time:m.currentTime,duration:m.duration,ready:m.readyState,paused:m.paused,error:m.error?.code}))})).catch(()=>({}))),JSON.stringify({platform,errors,consoleErrors,httpErrors,counts}));}throw error;}
-  finally {await context.close();if(child?.exitCode===null)await stop();}
- }} finally {await browser.close();await fs.rm(temporary,{recursive:true,force:true});}
+  finally {await releaseAll([()=>context.close(),async()=>{if(child?.exitCode===null)await stop();}]);}
+ }} finally {await releaseAll([()=>browser.close(),()=>fs.rm(temporary,{recursive:true,force:true})]);}
  assert.deepEqual(summaries[0].componentViews.filter(view=>view.width>=800),summaries[1].componentViews.filter(view=>view.width>=800),'At the same desktop widths native desktop and Android profiles reuse user component structure and base colors');
  await fs.writeFile(path.join(evidence,"shared-ui-summary.json"),JSON.stringify(summaries,null,2));
  console.log("PASS shared desktop/Android native Host UI, layout, media ownership, login, requests, settings, updates and persisted session");

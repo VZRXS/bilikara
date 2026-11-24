@@ -9,13 +9,14 @@ import {root,runNative} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
+import {releaseAll} from './release_all.cjs';
 let binary;
 before(async()=>{binary=await buildNativeAlpha();},{timeout:300000});
 for(const engine of [chromium,webkit])for(const platform of ['ios','android'])test(`${engine.name()} ${platform} detail/rating video tap and keyboard handoff [BILIBILI-EXTERNAL-LINK]`,{timeout:90000},async t=>{
   let page,browser;const errors=[],consoleErrors=[],httpErrors=[];
   const evidence=process.env.BILIKARA_IOS_PLAYBACK_EVIDENCE;
-  // Register before teardown so failed CI cases retain the live page too.
-  t.after(async()=>{
+  // Captured before teardown so failed CI cases retain the live page too.
+  const captureEvidence=async()=>{
     if(!evidence||!page||page.isClosed())return;
     mkdirSync(evidence,{recursive:true});const name=`bilibili-link-${engine.name()}-${platform}`;
     await page.screenshot({path:path.join(evidence,name+'.png'),fullPage:true});
@@ -29,8 +30,12 @@ for(const engine of [chromium,webkit])for(const platform of ['ios','android'])te
       fixture:'native-alpha-authoritative-history-live-SSE',nativeLaunch:'fixture; DEVICE-UNVERIFIED',
       evidenceClass:'BROWSER-TESTED',observation,errors,consoleErrors,httpErrors};
     writeFileSync(path.join(evidence,name+'.json'),JSON.stringify(metadata,null,2)+'\n');
-  });
-  const home=ownedDirectory('Bilibili video browser');t.after(()=>rmSync(home,{recursive:true,force:true}));
+  };
+  // One hook, every step attempted: a failing evidence capture or close must
+  // not skip stopping the Host (a skipped close kept this file from exiting),
+  // and the home is removed only after the Host stopped writing there.
+  const home=ownedDirectory('Bilibili video browser');let host;
+  t.after(()=>releaseAll([captureEvidence,()=>browser?.close(),()=>host?.close(),()=>rmSync(home,{recursive:true,force:true})]));
   const files=[];
   for(const [source,name]of [['video-reordered-start.mp4','video.mp4'],['audio.m4a','audio.m4a']]){
     const file=path.join(home,name);files.push(file);
@@ -38,8 +43,8 @@ for(const engine of [chromium,webkit])for(const platform of ['ios','android'])te
     assert.equal(result.status,0,result.stderr);
   }
   const environment={...isolatedEnvironment(home),BILIKARA_NATIVE_FIXTURE_EXTERNAL_LINKS:'1'};
-  const host=await RunningHost.start(binary,home,[home,path.join(root,'static'),...files,'3'],environment,true);t.after(()=>host.close());
-  browser=await engine.launch(engine===chromium?{args:['--autoplay-policy=no-user-gesture-required']}:{});t.after(()=>browser.close());
+  host=await RunningHost.start(binary,home,[home,path.join(root,'static'),...files,'3'],environment,true);
+  browser=await engine.launch(engine===chromium?{args:['--autoplay-policy=no-user-gesture-required']}:{});
   const context=await browser.newContext({viewport:{width:393,height:844},hasTouch:true});
   await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
   await context.addInitScript(()=>{

@@ -5,7 +5,10 @@ import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {groups, selectTests} from '../scripts/ci_tests.mjs';
+import {groups, selectTests, runFiles, processTree, parseProcesses, quietLimitMs, identify, sameProcess} from '../scripts/ci_tests.mjs';
+import {lifecycleCounter} from '../scripts/ci_test_progress.mjs';
+import v8 from 'node:v8';
+import {releaseAll} from './release_all.cjs';
 
 const {scripts} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 test('required ear-transcode browser gate runs once after ear-companion in the Linux companion step', () => {
@@ -169,4 +172,187 @@ test('Linux C cache saves only after real prerequisites pass and before unrelate
   assert.match(saving, /actions\/cache\/save@v5/);
   assert.match(saving, /steps\.test-libav-key\.outputs\.key/);
   assert.doesNotMatch(saving, /always\(\)|continue-on-error/);
+});
+
+// Node streams only the earliest unfinished file and buffers later ones until it
+// exits, so a file that never exits used to silence CI until the job limit.
+const posixOnly = process.platform === 'win32' && 'POSIX process listing and signals; CI runs the shared group on Linux';
+function cleanEnvironment() {const env = {...process.env}; delete env.NODE_TEST_CONTEXT; return env;}
+async function gone(pid) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {process.kill(pid, 0);} catch {return true;}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return false;
+}
+const slowFile = label => [
+  "import test from 'node:test';",
+  // Six tests of 700 ms each: never 2 s without an event, 4.2 s in total.
+  `for (let index = 1; index <= 6; index++) test('${label} step ' + index, async () => {await new Promise(resolve => setTimeout(resolve, 700));});`,
+].join('\n');
+
+test('only a file that stops progressing is killed; slow files that keep progressing finish and report', {skip: posixOnly, timeout: 60000}, async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'bilikara ci watchdog 中文 '));
+  try {
+    const owned = path.join(directory, 'owned.pid');
+    // a_slow streams live as the earliest file; c_slow is buffered behind the
+    // stuck b until b ends. Both keep progressing and must not be killed.
+    writeFileSync(path.join(directory, 'a_slow.test.mjs'), slowFile('A'));
+    writeFileSync(path.join(directory, 'c_slow.test.mjs'), slowFile('C'));
+    // Like a Host whose close hook never ran: its own process group, and a
+    // teardown that never settles keeps the file alive. It keeps logging every
+    // 200 ms, which is output but not test progress.
+    writeFileSync(path.join(directory, 'b_stuck.test.mjs'), [
+      "import test from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import {spawn} from 'node:child_process';",
+      "import {writeFileSync} from 'node:fs';",
+      "test('B failure detail', () => assert.equal(1, 2));",
+      "test('B passes, then its teardown never settles', t => {",
+      `  const host = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'pipe', detached: true});`,
+      `  writeFileSync(${JSON.stringify(owned)}, String(host.pid));`,
+      "  t.after(() => new Promise(() => {setInterval(() => console.log('still tearing down'), 200);}));",
+      '});',
+    ].join('\n'));
+    let out = '';
+    const started = Date.now();
+    const code = await runFiles(['a_slow.test.mjs', 'b_stuck.test.mjs', 'c_slow.test.mjs'], {cwd: directory, env: cleanEnvironment(), label: 'CI fixture',
+      quietMs: 2000, pollMs: 100, stdout: chunk => {out += chunk;}, stderr: chunk => {out += chunk;}});
+    assert.notEqual(code, 0);
+    assert.ok(Date.now() - started < 40000, 'the run ends instead of waiting for a job limit');
+    assert.match(out, /CI fixture: b_stuck\.test\.mjs \(pid (\d+)\) reported no test progress for 0\.0 minutes; killing its processes, the run continues\.\nProcesses under b_stuck\.test\.mjs \(pid \1\):\n\d+ \S+ .*setInterval/);
+    assert.doesNotMatch(out, /(a_slow|c_slow)\.test\.mjs \(pid \d+\) reported no test progress/);
+    for (const label of ['A', 'C']) for (let index = 1; index <= 6; index++) assert.match(out, new RegExp(`✔ ${label} step ${index} `));
+    // The stuck file's earlier result and failure detail are not lost. Node adds
+    // no failure of its own for the killed file; the run fails through the
+    // watchdog (non-zero exit above) and the kill line names it.
+    assert.match(out, /ℹ pass 12\nℹ fail 1/);
+    assert.match(out, /✖ failing tests:[\s\S]*test at b_stuck\.test\.mjs:5:1\n✖ B failure detail[\s\S]*AssertionError/);
+    assert.ok(await gone(Number(readFileSync(owned, 'utf8'))), 'the stuck file’s detached process does not outlive it');
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('a file whose tests finished exits despite a leaked handle, without waiting for the watchdog', {timeout: 60000}, async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'bilikara ci force exit 中文 '));
+  try {
+    writeFileSync(path.join(directory, 'leak.test.mjs'),
+      "import test from 'node:test';\ntest('passes but leaves a handle open', () => {setInterval(() => {}, 1000);});\n");
+    let out = '';
+    const started = Date.now();
+    const code = await runFiles(['leak.test.mjs'], {cwd: directory, env: cleanEnvironment(), quietMs: 60000,
+      stdout: chunk => {out += chunk;}, stderr: chunk => {out += chunk;}});
+    assert.equal(code, 0, out);
+    assert.ok(Date.now() - started < 20000, 'no hang until the silence limit');
+    assert.match(out, /✔ passes but leaves a handle open/);
+    assert.doesNotMatch(out, /reported no test progress/);
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('progress counts test starts and results, not other output', () => {
+  const frame = item => {const payload = v8.serialize(item), size = Buffer.alloc(4); size.writeUInt32BE(payload.length); return Buffer.concat([Buffer.from([0xff, 0x0f]), size, payload]);};
+  const count = lifecycleCounter();
+  assert.equal(count('still tearing down\n'), 0, 'console output is not progress');
+  assert.equal(count(frame({type: 'test:diagnostic', data: {message: 'note'}})), 0);
+  assert.equal(count(Buffer.concat([frame({type: 'test:start', data: {}}), frame({type: 'test:stdout', data: {}})])), 1);
+  // A frame split across two writes counts once, when complete.
+  const pass = frame({type: 'test:pass', data: {name: 'x'}});
+  assert.equal(count(pass.subarray(0, 9)), 0);
+  assert.equal(count(Buffer.concat([pass.subarray(9), frame({type: 'test:fail', data: {}})])), 2);
+});
+
+test('only this runner’s own test file process, still the same process, is a kill target', () => {
+  const rows = parseProcesses(() => ['  200     1    05:00 node --test a.test.mjs b.test.mjs',
+    '  340   200    02:00 node --import preload.mjs tests/b_stuck.test.mjs',
+    '  341   340    01:59 native_host_alpha /tmp/home',
+    '  350    55    02:00 node tests/b_stuck.test.mjs'].join('\n'));
+  const now = 1_000_000;
+  const original = identify(rows, 340, 200, '/repo/tests/b_stuck.test.mjs', now);
+  assert.deepEqual(original, {start: 1000 - 120, args: 'node --import preload.mjs tests/b_stuck.test.mjs'});
+  assert.equal(identify(rows, 350, 200, '/repo/tests/b_stuck.test.mjs', now), null, 'not a child of this runner');
+  assert.equal(identify(rows, 340, 200, '/repo/tests/other.test.mjs', now), null, 'a different test file');
+  assert.equal(identify(rows, 999, 200, '/repo/tests/b_stuck.test.mjs', now), null, 'gone');
+  // 20 minutes later the same process is 20 minutes older; a reused PID is not.
+  const later = now + 1_200_000;
+  const aged = parseProcesses(() => '  340   200    22:00 node --import preload.mjs tests/b_stuck.test.mjs');
+  assert.equal(sameProcess(identify(aged, 340, 200, '/repo/tests/b_stuck.test.mjs', later), original), true);
+  const reused = parseProcesses(() => '  340   200    00:05 node --import preload.mjs tests/b_stuck.test.mjs');
+  assert.equal(sameProcess(identify(reused, 340, 200, '/repo/tests/b_stuck.test.mjs', later), original), false);
+  const foreign = parseProcesses(() => '  340    55    22:00 /usr/bin/python3 -m http.server');
+  assert.equal(sameProcess(identify(foreign, 340, 200, '/repo/tests/b_stuck.test.mjs', later), original), false);
+});
+
+test('the silence limit and process listing are explicit and bounded', () => {
+  assert.equal(quietLimitMs({}), 20 * 60_000);
+  assert.equal(quietLimitMs({BILIKARA_CI_QUIET_MINUTES: '1.5'}), 90_000);
+  for (const value of ['0', '-1', 'soon']) assert.throws(() => quietLimitMs({BILIKARA_CI_QUIET_MINUTES: value}));
+  const listing = ['  10     1    01:00 node scripts/ci_tests.mjs shared', '  11    10    00:59 node --test a.test.mjs',
+    '  12    11 1-00:52:10 node tests/mobile.test.mjs', '  13    12    52:00 native_host_alpha /tmp/home', '  14     1    00:01 unrelated'].join('\n');
+  assert.deepEqual(parseProcesses(() => listing).map(row => row.seconds), [60, 59, 86400 + 3130, 3120, 1]);
+  assert.equal(processTree(11, () => listing),
+    'Processes under the test runner (pid 11):\n12 1-00:52:10 node tests/mobile.test.mjs\n  13 52:00 native_host_alpha /tmp/home');
+  assert.equal(processTree(12, () => listing, 'tests/mobile.test.mjs (pid 12)'),
+    'Processes under tests/mobile.test.mjs (pid 12):\n13 52:00 native_host_alpha /tmp/home');
+  assert.equal(processTree(11, () => ''), 'Process tree unavailable on this platform.');
+  assert.equal(processTree(11, () => {throw new Error('ps missing');}), 'Process tree unavailable on this platform.');
+});
+
+test('a Host left running by a passing test is reaped at exit and fails its file', {skip: posixOnly, timeout: 60000}, async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'bilikara host exit guard 中文 '));
+  try {
+    const owned = path.join(directory, 'host.pid');
+    const support = new URL('./native_host_support.mjs', import.meta.url).href;
+    // A real RunningHost (a Node stand-in that prints readiness) whose test
+    // passes without closing it; no other failure exists in the file.
+    writeFileSync(path.join(directory, 'leak.test.mjs'), [
+      "import test from 'node:test';",
+      "import {createServer} from 'node:http';",
+      "import {writeFileSync} from 'node:fs';",
+      `import {RunningHost} from ${JSON.stringify(support)};`,
+      "test('starts a Host and forgets to close it', async t => {",
+      "  const server = createServer((request, response) => response.end('ok'));",
+      "  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));",
+      "  t.after(() => server.close());",
+      "  const url = `http://127.0.0.1:${server.address().port}/bootstrap`;",
+      `  const script = ${JSON.stringify("process.stdout.write(JSON.stringify({bootstrap_url: process.argv[1]}) + '\\n'); setInterval(() => {}, 1000);")};`,
+      `  const host = await RunningHost.start(process.execPath, ${JSON.stringify(directory)}, ['-e', script, url], process.env, true);`,
+      `  writeFileSync(${JSON.stringify(owned)}, String(host.process.pid));`,
+      "});",
+    ].join('\n'));
+    const result = spawnSync(process.execPath, ['--test', '--test-force-exit', 'leak.test.mjs'],
+      {cwd: directory, env: cleanEnvironment(), encoding: 'utf8', timeout: 30000});
+    const out = result.stdout + result.stderr;
+    assert.equal(result.signal, null, 'the file exits instead of hanging');
+    assert.equal(result.status, 1, out);
+    assert.match(out, /✔ starts a Host and forgets to close it/);
+    // The only failure is the file itself, caused by the reaper.
+    assert.match(out, /ℹ pass 1\nℹ fail 1/);
+    assert.match(out, /✖ failing tests:\n\ntest at leak\.test\.mjs:1:1\n✖ leak\.test\.mjs/);
+    assert.match(out, /RunningHost pid \d+ \(\S+\) was still running at exit; killed it\./);
+    assert.ok(await gone(Number(readFileSync(owned, 'utf8'))), 'the detached Host does not outlive the test process');
+  } finally {
+    rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('teardown runs every step even when evidence capture or a close fails, then reports the failures', async () => {
+  const run = async failing => {
+    const calls = [];
+    const step = name => async () => {calls.push(name); if (failing.includes(name)) throw new Error(`${name} failed`);};
+    let error = null;
+    try {await releaseAll([step('evidence'), null, step('browser'), step('host'), step('remove')]);} catch (caught) {error = caught;}
+    return {calls, error};
+  };
+  const all = ['evidence', 'browser', 'host', 'remove'];
+  assert.deepEqual(await run([]), {calls: all, error: null});
+  const evidence = await run(['evidence']);
+  assert.deepEqual(evidence.calls, all);
+  assert.equal(evidence.error.message, 'evidence failed');
+  const closes = await run(['evidence', 'browser']);
+  assert.deepEqual(closes.calls, all);
+  assert.ok(closes.error instanceof AggregateError);
+  assert.deepEqual(closes.error.errors.map(error => error.message), ['evidence failed', 'browser failed']);
 });

@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
 const {once} = require("node:events");
+const {releaseAll} = require("./release_all.cjs");
 const {createInterface} = require("node:readline");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -187,4 +188,4 @@ async function openHost(ready) {
     await fs.cp(path.join(directory,"logs"),path.join(evidence,"failure-cache-logs"),{recursive:true}).catch(()=>{});
     const fixtureRoot=process.env.BILIKARA_BBDOWN_FIXTURE_ROOT;
     if(fixtureRoot)for(const file of await fs.readdir(fixtureRoot))if(file.endsWith(".started"))await fs.copyFile(path.join(fixtureRoot,file),path.join(evidence,file));
-  }if(page)await capture("failure.png",page).catch(()=>{});process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server?.exitCode===null){server.kill("SIGTERM");await once(server,"exit");}if(proxy)proxy.close();if(temporary)await fs.rm(temporary,{recursive:true,force:true});});
+  }if(page)await capture("failure.png",page).catch(()=>{});process.exitCode=1;}).finally(()=>releaseAll([()=>browser?.close(),async()=>{if(server?.exitCode===null){server.kill("SIGTERM");await once(server,"exit");}},()=>proxy?.close(),()=>temporary&&fs.rm(temporary,{recursive:true,force:true})]));

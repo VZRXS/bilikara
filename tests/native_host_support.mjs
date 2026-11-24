@@ -47,11 +47,28 @@ export async function waitFor(read, description, timeout = 12000) {
   assert.fail(description);
 }
 
+// Hosts run in their own process group, so nothing reaps one whose close hook
+// never ran (a throwing earlier t.after skips the later ones). Kill survivors
+// when the test process exits and fail it, naming them, instead of orphaning.
+const liveHosts = new Set();
+let exitGuard = false;
+export function reapLiveHosts(report = message => process.stderr.write(message)) {
+  const survivors = [...liveHosts];
+  for (const host of survivors) {
+    liveHosts.delete(host);
+    try { host.kill(); } catch {}
+    report(`RunningHost pid ${host.process.pid} (${path.basename(host.process.spawnfile)}) was still running at exit; killed it. A cleanup hook before its close() failed or was skipped.\n`);
+  }
+  return survivors.length;
+}
+
 export class RunningHost extends HttpClient {
   static async start(executable, home, args, env = isolatedEnvironment(home), alpha = false) {
     const host = new RunningHost('');
     host.alpha = alpha;
     const child = spawn(executable, args, { cwd: home, env, windowsHide: true, detached: process.platform !== 'win32' }); host.process = child;
+    if (child.pid) { liveHosts.add(host); child.once('close', () => liveHosts.delete(host)); }
+    if (!exitGuard) { exitGuard = true; process.on('exit', () => { if (reapLiveHosts()) process.exitCode = 1; }); }
     let output = '', diagnostics = '', size = 0;
     host.finished = new Promise((resolve, reject) => { child.on('error', reject); child.on('close', (status, signal) => resolve({ status, signal })); });
     child.stdout.on('data', data => { size += data.length; if (size < 1024 * 1024) output += data.toString(); else host.kill(); });
