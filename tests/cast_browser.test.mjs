@@ -34,6 +34,43 @@ test('Manage rows retain identity, preference conflicts retry once, and pending 
   assert.equal(await page.locator('#purek-error').isVisible(),false);
 });
 
+test('receivers needing scan authorization are listed, open the scan path and send no authorization',async t=>{
+  const gated={device_key:'gated',address:'192.168.31.183:49152',reason:'authorization_required'};
+  for(const platform of['desktop','android']){
+    const page=await openManage(t,{platform});
+    await page.evaluate(gated=>fixture.update({cast:{renderers:[],authorization_required:[gated]}}),gated);
+    const row=page.locator('[data-cast-gated="gated"]');
+    assert.equal(await row.locator('h4').innerText(),dictionary.zh['cast.gated.title']);
+    assert.equal(await row.locator('.cast-gated-address').innerText(),gated.address);
+    assert.equal(await page.locator('#cast-empty').isVisible(),false);
+    assert.equal(await page.locator('[data-cast-gated] [data-cast-connect]').count(),0,'a gated receiver is never connectable from discovery');
+    const before=await page.evaluate(()=>fixture.calls.length);
+    await row.locator('[data-cast-gated-scan]').click();
+    if(platform==='desktop'){
+      assert.equal(await page.evaluate(()=>document.activeElement?.id),'ktv-host-pair','desktop opens the Remote assistance chooser');
+      assert.equal(await row.locator('.cast-gated-hint').innerText(),dictionary.zh['cast.gated.hint']);
+    }else{
+      await page.waitForFunction(()=>window.fixtureScanOpens>=1);
+      assert.equal(await row.locator('.cast-gated-hint').isVisible(),false);
+    }
+    assert.equal(await page.evaluate(()=>fixture.calls.length),before,'opening the scan path sends no request');
+    await page.evaluate(()=>fixture.update({cast:{room_target:'192.168.31.50:49152'}}));
+    assert.equal(await page.locator('#cast-gated-mismatch').innerText(),dictionary.zh['cast.gated.mismatch'].replace('{address}','192.168.31.50:49152'));
+    for(const language of['en','ja']){
+      await page.evaluate(language=>{fixture.language(language);render();},language);
+      assert.equal(await row.locator('h4').innerText(),dictionary[language]['cast.gated.title']);
+      assert.equal(await row.locator('[data-cast-gated-scan]').innerText(),dictionary[language]['cast.gated.scan']);
+    }
+    await page.evaluate(()=>fixture.update({cast:{room_target:null,authorization_required:[]}}));
+    assert.equal(await row.count(),0);assert.equal(await page.locator('#cast-gated-mismatch').isVisible(),false);
+  }
+  const page=await openManage(t);
+  await page.evaluate(gated=>fixture.update({cast:{renderers:[],authorization_required:[gated]}}),gated);
+  await page.locator('[data-cast-gated-scan]').click();
+  await page.evaluate(()=>fixture.update({cast:{room_target:'192.168.31.183:49152'}}));
+  assert.equal(await page.locator('#cast-gated-mismatch').isVisible(),false,'the scanned receiver matches the chosen row');
+});
+
 test('Manage mode retry rechecks receiver existence and preserves a successful preference',async t=>{
   const page=await openManage(t),mode=page.locator('[data-cast-device="one"] [data-cast-mode="live"]');
   await mode.click();await page.evaluate(()=>fixture.reject('cast_revision_conflict'));await page.waitForFunction(()=>fixture.calls.length===2);

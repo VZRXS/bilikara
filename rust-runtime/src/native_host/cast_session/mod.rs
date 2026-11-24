@@ -148,6 +148,9 @@ pub(crate) struct State {
     pub generation: u64,
     pub playback_generation: u64,
     pub renderers: Vec<Renderer>,
+    /// Receivers that refused their description to this unpaired Host. Host-
+    /// only; they open the scan flow and never pair or connect from here.
+    pub authorization_required: Vec<crate::dlna::GatedReceiver>,
     pub selected: Option<String>,
     pub session_devices: std::collections::BTreeMap<String, crate::app_state::cast::Device>,
     pub receiver_state: Option<&'static str>,
@@ -216,6 +219,10 @@ impl State {
             "pipeline_running":self.pipeline_running,"pipeline_result":self.pipeline_result,
             "operation_id":self.operation,"generation":self.generation,
             "renderers":self.renderers.iter().map(|r| json!({"device_key":renderer_key(r),"preferences_persisted":preference_key(r).is_some(),"label":r.description.name.chars().take(100).collect::<String>()})).collect::<Vec<_>>(),
+            "authorization_required":self.authorization_required.iter().map(|r| json!({"device_key":r.device_key,"address":r.authority,"reason":"authorization_required"})).collect::<Vec<_>>(),
+            // Host-only: the scanned code's receiver, compared in the Host page
+            // with a listed receiver that asked for scan authorization.
+            "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
             "devices":preferences.devices.iter().chain(self.session_devices.iter()).map(|(key,d)|(key.clone(),json!({"mode":d.mode,"learned_mode":d.learned_mode,"picture":d.picture}))).collect::<serde_json::Map<_,_>>(),
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,

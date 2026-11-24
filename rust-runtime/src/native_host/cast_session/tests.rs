@@ -9,6 +9,29 @@ use std::{
 };
 
 #[test]
+fn receivers_needing_scan_authorization_are_projected_without_names_or_connect_targets() {
+    let mut state = State::default();
+    state
+        .authorization_required
+        .push(crate::dlna::GatedReceiver {
+            authority: "192.168.31.183:49152".into(),
+            udn: "uuid:b73f7bba".into(),
+            server: "Portable SDK for UPnP devices/17.1.8".into(),
+            local_address: std::net::Ipv4Addr::new(192, 168, 31, 156),
+            device_key: "gated-key".into(),
+        });
+    let snapshot = state.snapshot(&crate::app_state::cast::Preferences::default());
+    assert_eq!(
+        snapshot["authorization_required"],
+        serde_json::json!([{"device_key":"gated-key","address":"192.168.31.183:49152","reason":"authorization_required"}])
+    );
+    // Not a renderer: it can neither be connected nor named from discovery.
+    assert_eq!(snapshot["renderers"], serde_json::json!([]));
+    assert!(state.discovered_pairing_location(None).is_none());
+    assert_eq!(snapshot["room_target"], serde_json::Value::Null);
+}
+
+#[test]
 fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receiver() {
     let fixture = crate::dlna::test_support::Fixture::start(vec![]);
     let mut receiver = fixture.renderer();
@@ -1620,6 +1643,107 @@ fn purek_connected_home_rejects_all_connect_inputs_without_another_authorization
             .filter(|action| *action == "SetDeviceAuthorization")
             .count(),
         2
+    );
+}
+
+#[test]
+fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairing() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    let gated = |authority: String, udn: &str, key: &str| crate::dlna::GatedReceiver {
+        authority,
+        udn: udn.into(),
+        server: String::new(),
+        local_address: std::net::Ipv4Addr::LOCALHOST,
+        device_key: key.into(),
+    };
+    let mut discovered = receiver.renderer();
+    let resource = "/upnp/room.xml?instance=2";
+    receiver.state.lock().unwrap().description_resource = Some(resource);
+    discovered.description.vendor_class = crate::dlna::dlna_policy::VendorClass::Dolphinstar;
+    discovered.description.location = format!("http://{}{resource}", receiver.address);
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.renderers = vec![discovered];
+        // Seen before pairing without a UDN: matched by host:port.
+        cast.authorization_required = vec![
+            gated(receiver.address.to_string(), "", "gated-same"),
+            gated("192.168.1.250:49152".into(), "uuid:other", "gated-other"),
+        ];
+        Ok(())
+    })
+    .unwrap();
+    // Authoritative Rust state (the projection is covered separately).
+    let keys = |_: &Value| -> Vec<String> {
+        with_app(|app| {
+            Ok(app
+                .native()
+                .cast
+                .authorization_required
+                .iter()
+                .map(|row| row.device_key.clone())
+                .collect())
+        })
+        .unwrap()
+    };
+    let prepare = || {
+        host.post(
+            "/api/purek/prepare",
+            json!({"qr_url":"https://conn.dolphinstar.cn/Remote?token=1234abcd-5678"}),
+        )
+        .unwrap();
+    };
+    prepare();
+    assert_eq!(
+        keys(&host.snapshot()),
+        ["gated-same", "gated-other"],
+        "preparing sends nothing and keeps rows"
+    );
+    receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let failed = host.wait(|s| {
+        s["cast"]["busy"] == false
+            && s["cast"]["phase"] != "connecting"
+            && s["purek"]["connected"] != true
+            && s["cast"]["operation_id"] != 0
+    });
+    assert_ne!(failed["purek"]["connected"], true);
+    assert_eq!(
+        keys(&failed),
+        ["gated-same", "gated-other"],
+        "a failed pairing keeps the row"
+    );
+    receiver.state.lock().unwrap().fault_on = None;
+    if host.snapshot()["purek"]["room_name"].is_null() {
+        prepare();
+    }
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let paired = host.wait(|s| s["purek"]["connected"] == true);
+    assert_eq!(
+        keys(&paired),
+        ["gated-other"],
+        "the paired receiver is a normal device now"
+    );
+    assert_eq!(
+        paired["cast"]["authorization_required"],
+        json!([{"device_key":"gated-other","address":"192.168.1.250:49152","reason":"authorization_required"}])
+    );
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert_eq!(keys(&idle), ["gated-other"]);
+    let receiver = receiver.state.lock().unwrap();
+    assert!(
+        receiver
+            .actions
+            .iter()
+            .filter(|a| *a == "SetDeviceAuthorization")
+            .count()
+            >= 3,
+        "failed attempt, successful pairing and release all reached the receiver: {:?}",
+        receiver.actions
     );
 }
 

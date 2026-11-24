@@ -852,6 +852,274 @@ fn repeated_terminal_or_single_transient_advertisements_do_not_refetch() {
     }
 }
 
+/// Announce `location` every 150 ms (9 times), then optionally withdraw it.
+async fn announce(address: SocketAddr, location: String, byebye: bool) {
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let usn =
+        "uuid:B73F7BBA-0000-0000-0000-000000000001::urn:schemas-upnp-org:device:MediaRenderer:1";
+    for _ in 0..9 {
+        sender
+            .send_to(
+                format!(
+                    "NOTIFY * HTTP/1.1\r\nNTS: ssdp:alive\r\nLOCATION: {location}\r\nUSN: {usn}\r\nSERVER: UPnP/1.0, Portable SDK for UPnP devices/17.1.8\r\n\r\n"
+                )
+                .as_bytes(),
+                address,
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    if byebye {
+        sender
+            .send_to(
+                format!("NOTIFY * HTTP/1.1\r\nNTS: ssdp:byebye\r\nUSN: {usn}\r\n\r\n").as_bytes(),
+                address,
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[test]
+fn empty_204_description_is_listed_for_scan_authorization_fetched_once_and_withdrawn() {
+    let fixture = CountingFixture::start(Reply::raw(None, 204, ""));
+    let location = format!("http://{}/description.xml", fixture.address);
+    let authority = fixture.address.to_string();
+    let mut updates = Vec::new();
+    let mut stages = StageLog::default();
+    let renderers = run(async {
+        let (notify, _notify_guard) = reserved_notify();
+        let address = notify.local_addr().unwrap();
+        let announcer = tokio::spawn(announce(address, location, true));
+        let renderers = collect_renderers(
+            &[Ipv4Addr::LOCALHOST],
+            NetworkPolicy::LoopbackFixture,
+            options(address, Duration::from_millis(2200)),
+            Sockets {
+                search: Vec::new(),
+                notify: Some(notify),
+            },
+            &CancellationToken::new(),
+            &mut |update| updates.push(update),
+            &mut stages,
+        )
+        .await
+        .unwrap();
+        announcer.await.unwrap();
+        renderers
+    });
+    assert!(
+        renderers.is_empty(),
+        "a gated receiver is never a connectable renderer"
+    );
+    // Repeated announcements do not turn the gate into a fetch loop.
+    assert_eq!(fixture.count(), 1);
+    let gated: Vec<_> = updates
+        .iter()
+        .filter_map(|update| match update {
+            DiscoveryUpdate::AuthorizationRequired(list) => Some(list.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        gated.len(),
+        3,
+        "listed once, withdrawn by byebye, then the scan's final list: {gated:?}"
+    );
+    assert_eq!(gated[0].len(), 1);
+    let receiver = &gated[0][0];
+    assert_eq!(receiver.authority, authority);
+    assert_eq!(receiver.udn, "uuid:b73f7bba-0000-0000-0000-000000000001");
+    assert!(receiver.server.contains("Portable SDK for UPnP devices"));
+    assert_eq!(receiver.local_address, Ipv4Addr::LOCALHOST);
+    assert!(!receiver.device_key.is_empty());
+    assert!(gated[1].is_empty());
+    assert!(gated[2].is_empty());
+    let description: Vec<_> = stages
+        .iter()
+        .filter(|stage| stage.stage == Stage::Description)
+        .collect();
+    assert_eq!(description.len(), 1);
+    let error = description[0].result.as_ref().unwrap_err();
+    assert_eq!(error.code, ErrorCode::AuthorizationRequired);
+    assert_eq!(error.http_status, Some(204));
+}
+
+#[test]
+fn other_description_failures_stay_hidden_and_are_not_gated() {
+    // A 204 head that declares a payload is malformed, not an authorization gate.
+    for (status, body) in [
+        (200, ""),
+        (403, ""),
+        (503, "busy"),
+        (200, "<root>broken"),
+        (204, "illegal content"),
+    ] {
+        let fixture = CountingFixture::start(Reply::raw(None, status, body));
+        let location = format!("http://{}/description.xml", fixture.address);
+        let mut updates = Vec::new();
+        let mut stages = StageLog::default();
+        let renderers = run(async {
+            let (notify, _notify_guard) = reserved_notify();
+            let address = notify.local_addr().unwrap();
+            let announcer = tokio::spawn(announce(address, location, false));
+            let renderers = collect_renderers(
+                &[Ipv4Addr::LOCALHOST],
+                NetworkPolicy::LoopbackFixture,
+                options(address, Duration::from_millis(1500)),
+                Sockets {
+                    search: Vec::new(),
+                    notify: Some(notify),
+                },
+                &CancellationToken::new(),
+                &mut |update| updates.push(update),
+                &mut stages,
+            )
+            .await
+            .unwrap();
+            announcer.await.unwrap();
+            renderers
+        });
+        assert!(renderers.is_empty(), "{status} {body:?}");
+        assert!(
+            !updates.iter().any(|update| matches!(
+                update,
+                DiscoveryUpdate::AuthorizationRequired(list) if !list.is_empty()
+            )),
+            "{status} {body:?} must not be listed for scan authorization"
+        );
+        assert!(stages.iter().any(|stage| {
+            stage.stage == Stage::Description
+                && stage
+                    .result
+                    .as_ref()
+                    .is_err_and(|error| error.code != ErrorCode::AuthorizationRequired)
+        }));
+    }
+}
+
+/// Announce each (LOCATION, USN) pair every 150 ms, nine times.
+async fn announce_all(address: SocketAddr, adverts: Vec<(String, String)>) {
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    for _ in 0..9 {
+        for (location, usn) in &adverts {
+            sender
+                .send_to(
+                    format!("NOTIFY * HTTP/1.1\r\nNTS: ssdp:alive\r\nLOCATION: {location}\r\nUSN: {usn}\r\n\r\n")
+                        .as_bytes(),
+                    address,
+                )
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+fn gated_lists(updates: &[DiscoveryUpdate]) -> Vec<Vec<GatedReceiver>> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            DiscoveryUpdate::AuthorizationRequired(list) => Some(list.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn gated_receivers_are_one_row_per_device_identity_and_the_final_list_is_published() {
+    let fixture = CountingFixture::start(Reply::raw(None, 204, ""));
+    let base = format!("http://{}", fixture.address);
+    let mut updates = Vec::new();
+    run(async {
+        let (notify, _notify_guard) = reserved_notify();
+        let address = notify.local_addr().unwrap();
+        let announcer = tokio::spawn(announce_all(
+            address,
+            vec![
+                (format!("{base}/a.xml"), "uuid:one::upnp:rootdevice".into()),
+                (
+                    format!("{base}/b.xml"),
+                    "uuid:ONE::urn:schemas-upnp-org:device:MediaRenderer:1".into(),
+                ),
+                (format!("{base}/c.xml"), "uuid:two".into()),
+            ],
+        ));
+        collect_renderers(
+            &[Ipv4Addr::LOCALHOST],
+            NetworkPolicy::LoopbackFixture,
+            options(address, Duration::from_millis(1800)),
+            Sockets {
+                search: Vec::new(),
+                notify: Some(notify),
+            },
+            &CancellationToken::new(),
+            &mut |update| updates.push(update),
+            &mut StageLog::default(),
+        )
+        .await
+        .unwrap();
+        announcer.await.unwrap();
+    });
+    let lists = gated_lists(&updates);
+    let last = lists
+        .last()
+        .expect("the scan publishes its final gated list");
+    let mut identities: Vec<_> = last.iter().map(|g| g.identity().to_owned()).collect();
+    identities.sort();
+    assert_eq!(identities, ["uuid:one", "uuid:two"], "{last:?}");
+    assert!(lists.iter().all(|list| {
+        let mut seen = HashSet::new();
+        list.iter().all(|g| seen.insert(g.identity().to_owned()))
+    }));
+}
+
+#[test]
+fn a_gated_row_disappears_when_another_location_describes_the_same_device() {
+    let gated = CountingFixture::start(Reply::raw(None, 204, ""));
+    // test_support descriptions carry UDN uuid:fixture.
+    let open = CountingFixture::start(Reply::raw(None, 200, description("Open", "")));
+    let mut updates = Vec::new();
+    let renderers = run(async {
+        let (notify, _notify_guard) = reserved_notify();
+        let address = notify.local_addr().unwrap();
+        let announcer = tokio::spawn(announce_all(
+            address,
+            vec![
+                (
+                    format!("http://{}/gated.xml", gated.address),
+                    "uuid:fixture".into(),
+                ),
+                (
+                    format!("http://{}/open.xml", open.address),
+                    "uuid:fixture".into(),
+                ),
+            ],
+        ));
+        let renderers = collect_renderers(
+            &[Ipv4Addr::LOCALHOST],
+            NetworkPolicy::LoopbackFixture,
+            options(address, Duration::from_millis(1800)),
+            Sockets {
+                search: Vec::new(),
+                notify: Some(notify),
+            },
+            &CancellationToken::new(),
+            &mut |update| updates.push(update),
+            &mut StageLog::default(),
+        )
+        .await
+        .unwrap();
+        announcer.await.unwrap();
+        renderers
+    });
+    assert_eq!(renderers.len(), 1);
+    assert_eq!(gated.count(), 1);
+    assert!(gated_lists(&updates).last().unwrap().is_empty());
+}
+
 #[test]
 fn reserved_notify_port_stays_bound_after_the_collector_drops_its_socket() {
     run(async {
@@ -913,6 +1181,7 @@ fn failed_candidate_backoff_is_bounded_and_negative_entries_expire() {
             helper: None,
             local: Ipv4Addr::LOCALHOST,
             renderer: None,
+            gated: false,
             context: DeviceContext::new(DiscoverySource::Notify, "unused", "", ""),
             attempt: 1,
             last_seen: 1,

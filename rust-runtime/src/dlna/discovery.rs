@@ -44,6 +44,9 @@ const SEARCH_TARGETS: [&str; 6] = [
 #[derive(Clone, Debug)]
 pub enum DiscoveryUpdate {
     Renderers(Vec<Renderer>),
+    /// Advertised receivers that answered their description with an empty
+    /// HTTP 204: listed for scan authorization, never connected from here.
+    AuthorizationRequired(Vec<GatedReceiver>),
     Stage(StageResult),
     /// Cumulative number omitted from the returned bounded stage buffer.
     StagesDropped(usize),
@@ -220,6 +223,11 @@ async fn load_description(
         )
         .await?;
         status = Some(reply.status);
+        // Dolphinstar home receivers withhold everything from an unpaired
+        // source with an empty 204. That is a gate, not malformed XML.
+        if reply.status == 204 && reply.body.is_empty() && reply.framed_empty {
+            return Err(DlnaError::new(ErrorCode::AuthorizationRequired).status(204));
+        }
         if !(200..300).contains(&reply.status) {
             return Err(DlnaError::new(ErrorCode::HttpStatus).status(reply.status));
         }
@@ -406,6 +414,8 @@ struct Candidate {
     helper: Option<Ipv4Addr>,
     local: Ipv4Addr,
     renderer: Option<Renderer>,
+    /// Description refused with an empty 204; kept without re-fetching.
+    gated: bool,
     context: DeviceContext,
     attempt: u8,
     last_seen: u64,
@@ -495,6 +505,39 @@ fn receive_packets(socket: &UdpSocket, reply_on: Option<Ipv4Addr>, events: &mut 
     }
 }
 
+/// One entry per device identity (UDN, else host:port); none for a device
+/// that another LOCATION already described as a renderer.
+fn gated_snapshot(candidates: &HashMap<String, Candidate>) -> Vec<GatedReceiver> {
+    let renderers: Vec<_> = candidates
+        .values()
+        .filter_map(|c| c.renderer.as_ref())
+        .collect();
+    let mut gated: Vec<_> = candidates
+        .iter()
+        .filter(|(_, c)| c.gated && c.renderer.is_none())
+        .filter_map(|(location, c)| {
+            Some(GatedReceiver {
+                authority: url_authority(location)?,
+                udn: if c.usn.is_empty() {
+                    String::new()
+                } else {
+                    canonical_usn(&c.usn)
+                },
+                server: c.server.chars().take(256).collect(),
+                local_address: c.local,
+                device_key: c.context.device_key.clone(),
+            })
+        })
+        .collect();
+    gated.retain(|g| !renderers.iter().any(|r| g.same_device(r)));
+    gated.sort_by(|a, b| {
+        (a.authority.as_str(), a.identity()).cmp(&(b.authority.as_str(), b.identity()))
+    });
+    let mut seen = HashSet::new();
+    gated.retain(|g| seen.insert(g.identity().to_owned()));
+    gated
+}
+
 fn snapshot(candidates: &HashMap<String, Candidate>) -> Vec<Renderer> {
     let mut renderers: Vec<_> = candidates
         .values()
@@ -573,6 +616,7 @@ async fn collect_renderers(
     let mut events = Vec::new();
     let mut load_id = 0;
     let mut seen_id = 0;
+    let mut gated = Vec::new();
     loop {
         tokio::select! {
             biased;
@@ -738,6 +782,7 @@ async fn collect_renderers(
                     helper: accepted.helper,
                     local,
                     renderer: None,
+                    gated: false,
                     context,
                     attempt,
                     last_seen: seen_id,
@@ -778,6 +823,13 @@ async fn collect_renderers(
                 failures.remove(&location);
                 changed = true;
             } else if let Err(error) = operation.result {
+                if error.code == ErrorCode::AuthorizationRequired {
+                    let candidate = candidates.get_mut(&location).expect("matched load id");
+                    candidate.loading = None;
+                    candidate.gated = true;
+                    failures.remove(&location);
+                    continue;
+                }
                 let candidate = candidates.remove(&location).expect("matched load id");
                 if failures.len() >= MAX_FAILURES
                     && let Some(oldest) = failures
@@ -797,7 +849,7 @@ async fn collect_renderers(
         // first. Old queued junk must not delay a newly received real renderer.
         let mut queued: Vec<_> = candidates
             .iter()
-            .filter(|(_, c)| c.renderer.is_none() && c.loading.is_none())
+            .filter(|(_, c)| c.renderer.is_none() && c.loading.is_none() && !c.gated)
             .map(|(location, c)| (c.last_seen, location.clone()))
             .collect();
         queued.sort_unstable_by(|a, b| b.cmp(a));
@@ -830,7 +882,16 @@ async fn collect_renderers(
         if changed {
             publish(DiscoveryUpdate::Renderers(snapshot(&candidates)));
         }
+        let current = gated_snapshot(&candidates);
+        if current != gated {
+            gated = current;
+            publish(DiscoveryUpdate::AuthorizationRequired(gated.clone()));
+        }
     }
+    // Like renderers, the Host keeps the scan's final list until the next scan.
+    publish(DiscoveryUpdate::AuthorizationRequired(gated_snapshot(
+        &candidates,
+    )));
     // JoinSet drop aborts requests, including header/body stalls, without waiting.
     Ok(snapshot(&candidates))
 }

@@ -10,6 +10,9 @@
   // R1 T6 (695e9917, retained through b49e1ae): keyed receiver rows,
   // authoritative operation completion and one bounded preference retry.
   const rows=new Map(),waiters=new Set(),actions=new Set();
+  // Receivers that refused their description to this unpaired Host. Scanning
+  // their code is the only way forward; nothing here sends authorization.
+  const gatedRows=new Map();let gatedTarget="";
   const cast=()=>state.data?.cast||{};
   const canReconnect=()=>cast().phase==="recovering"&&!cast().connected&&!cast().busy
     &&["cast_receiver_unreachable","cast_reconnect_exhausted","cast_receiver_stalled","cast_transport_stopped"].includes(cast().error_code);
@@ -147,7 +150,30 @@
       const hintText=refused||(lacking.length?t("cast.capability.missingComposited").replace("{list}",lacking.map(key=>t(`cast.capability.${key}`)).join(" / ")):"");
       text(hint,hintText);hint.hidden=!hintText;
     }
-    byId("cast-empty").hidden=devices.length>0;text(byId("cast-empty"),t("cast.empty"));
+    const gated=Array.isArray(value.authorization_required)?value.authorization_required:[];
+    const gatedKeys=new Set(gated.map(device=>device.device_key));
+    for(const [key,row]of gatedRows)if(!gatedKeys.has(key)){row.remove();gatedRows.delete(key);}
+    for(const device of gated){
+      let row=gatedRows.get(device.device_key);
+      if(!row){
+        row=document.createElement("section");row.className="purek-device cast-gated";row.dataset.castGated=device.device_key;
+        row.innerHTML='<div class="purek-room-line"><h4></h4><button type="button" class="toolbar-button purek-action" data-cast-gated-scan></button></div><p class="cast-mode-label cast-gated-address"></p><p class="cast-mode-label cast-gated-hint" hidden></p>';
+        row.querySelector("[data-cast-gated-scan]").addEventListener("click",()=>scanGated(row.dataset.address));
+        gatedRows.set(device.device_key,row);byId("cast-devices").append(row);
+      }
+      row.dataset.address=device.address;
+      text(row.querySelector("h4"),t("cast.gated.title"));
+      text(row.querySelector(".cast-gated-address"),device.address);
+      const scan=row.querySelector("[data-cast-gated-scan]");
+      scan.disabled=Boolean(blocked||snapshot?.connected);text(scan,t("cast.gated.scan"));
+      const hint=row.querySelector(".cast-gated-hint"),hintText=!mobile&&gatedTarget===device.address&&!value.room_target?t("cast.gated.hint"):"";
+      text(hint,hintText);hint.hidden=!hintText;
+    }
+    // The scanned code decides the receiver; say so when it is not the row chosen.
+    const mismatch=byId("cast-gated-mismatch"),other=gatedTarget&&value.room_target&&value.room_target!==gatedTarget?value.room_target:"";
+    text(mismatch,other?t("cast.gated.mismatch").replace("{address}",other):"");mismatch.hidden=!other;
+    if(value.room_target&&value.room_target===gatedTarget)gatedTarget="";
+    byId("cast-empty").hidden=devices.length>0||gated.length>0;text(byId("cast-empty"),t("cast.empty"));
     selfTest?.render();wake();
   }
   const mobile = ["android","ios"].includes(document.documentElement.dataset.hostPlatform);
@@ -347,7 +373,15 @@
       .flatMap(n=>n===shell?[...n.children].filter(child=>child!==banner):[n]).map(n=>[n,n.inert]);inert.forEach(([n])=>{n.inert=true;});
     modal.classList.remove("hidden");paint();byId("purek-close").focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-open");
   }
-  function close({force=false}={}){if(!opened||(localPrepare||selfTest?.busy()||cast().self_test?.running)&&!force)return;stopScan();officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("purek-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];previousFocus?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-close");}
+  function close({force=false}={}){if(!opened||(localPrepare||selfTest?.busy()||cast().self_test?.running)&&!force)return;stopScan();gatedTarget="";officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("purek-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];previousFocus?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-close");}
+  // Opens the existing acquisition: the local scanner on a mobile Host, the
+  // Remote assistance chooser on desktop. Pairing still waits for a scan.
+  function scanGated(address){
+    gatedTarget=address||"";paint();
+    if(mobile){void openScanner();return;}
+    const chooser=byId("ktv-host-devices");chooser.scrollIntoView?.({block:"nearest"});
+    (chooser.querySelector("button:not([disabled])")||byId("ktv-host-pair"))?.focus({preventScroll:true});
+  }
   async function openScanner(){
     if(!opened||!mobile||pending)return;
     setQrResult(null);

@@ -462,6 +462,9 @@ impl SessionTrace {
                     }
                 }
             }
+            // The description stage already records each refusal; the gated
+            // list itself carries addresses and is never retained here.
+            DiscoveryUpdate::AuthorizationRequired(_) => {}
             DiscoveryUpdate::StagesDropped(count) => {
                 let mut s = self.lock();
                 // T2 sends a cumulative count, not a delta. Live stages still
@@ -1034,7 +1037,9 @@ fn stage_code(stage: Stage, error: &super::DlnaError) -> Option<&'static str> {
             }
         }
         Stage::Description => {
-            if error.is_network() {
+            if error.code == ErrorCode::AuthorizationRequired {
+                "cast_authorization_required"
+            } else if error.is_network() {
                 "cast_description_unreachable"
             } else {
                 "cast_description_invalid"

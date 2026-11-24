@@ -79,6 +79,25 @@ fn output<'a>(r: &'a Report, name: &str) -> &'a Value {
 }
 
 #[test]
+fn empty_204_description_has_its_own_code_and_other_failures_keep_theirs() {
+    let gate = DlnaError::new(ErrorCode::AuthorizationRequired).status(204);
+    assert_eq!(gate.code.as_str(), "authorization_required");
+    assert_eq!(
+        stage_code(Stage::Description, &gate),
+        Some("cast_authorization_required")
+    );
+    let invalid = DlnaError::from(PolicyError::InvalidXml).status(200);
+    assert_eq!(
+        stage_code(Stage::Description, &invalid),
+        Some("cast_description_invalid")
+    );
+    assert_eq!(
+        stage_code(Stage::Description, &DlnaError::new(ErrorCode::Timeout)),
+        Some("cast_description_unreachable")
+    );
+}
+
+#[test]
 fn output_stage_separates_preparation_control_request_and_delivery() {
     use cast_http::HttpStage as H;
     let t = trace(512);

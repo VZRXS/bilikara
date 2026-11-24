@@ -173,8 +173,14 @@ pub(super) fn run(context: Arc<HostContext>) {
                         } else {
                             let result = discovery::discover(&cancel, |event| {
                                 trace.discovery(connection, &event);
-                                if let discovery::DiscoveryUpdate::Renderers(renderers) = event {
-                                    update(id, |s| s.renderers = renderers);
+                                match event {
+                                    discovery::DiscoveryUpdate::Renderers(renderers) => {
+                                        update(id, |s| s.renderers = renderers);
+                                    }
+                                    discovery::DiscoveryUpdate::AuthorizationRequired(gated) => {
+                                        update(id, |s| s.authorization_required = gated);
+                                    }
+                                    _ => {}
                                 }
                             })
                             .await;
@@ -951,6 +957,10 @@ async fn play_session(
             return Err(error("cancelled"));
         }
         state.selected = Some(renderer_key(&renderer));
+        // A paired receiver is a normal device now; drop its scan-authorization row.
+        state
+            .authorization_required
+            .retain(|gated| !gated.same_device(&renderer));
         if !state
             .renderers
             .iter()

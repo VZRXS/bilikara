@@ -22,6 +22,49 @@ use url::Url;
 
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// An advertised receiver that refused its description (empty HTTP 204) to
+/// this unauthorized Host. It cannot be connected from discovery; only a
+/// scanned receiver code can pair it. No name is invented for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatedReceiver {
+    /// Literal `host:port` of the advertised LOCATION.
+    pub authority: String,
+    /// Canonical `uuid:...` from the USN, or empty when none was advertised.
+    pub udn: String,
+    pub server: String,
+    pub local_address: Ipv4Addr,
+    pub device_key: String,
+}
+
+/// `host:port` of a description or control URL, as used for gated receivers.
+pub(crate) fn url_authority(location: &str) -> Option<String> {
+    let url = Url::parse(location).ok()?;
+    Some(format!(
+        "{}:{}",
+        url.host_str()?,
+        url.port_or_known_default()?
+    ))
+}
+
+impl GatedReceiver {
+    /// Device identity: the canonical UDN when advertised, else `host:port`.
+    pub fn identity(&self) -> &str {
+        if self.udn.is_empty() {
+            &self.authority
+        } else {
+            &self.udn
+        }
+    }
+
+    /// The same receiver once its description is available (after pairing or
+    /// from another LOCATION): same UDN, or same address when no UDN was seen.
+    pub fn same_device(&self, renderer: &Renderer) -> bool {
+        let udn = dlna_policy::canonical_usn(&renderer.description.id);
+        (!self.udn.is_empty() && self.udn == udn)
+            || url_authority(&renderer.description.location).as_deref() == Some(&self.authority)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Renderer {
     pub description: RendererDescription,
@@ -102,6 +145,9 @@ pub enum ErrorCode {
     ReceiverStalled,
     InvalidUtf8,
     Unavailable,
+    /// The receiver answered its description request with an empty HTTP 204:
+    /// it serves nothing to an unauthorized source until it is paired.
+    AuthorizationRequired,
     Policy(PolicyError),
 }
 
@@ -123,6 +169,7 @@ impl ErrorCode {
             Self::ReceiverStalled => "cast_receiver_stalled",
             Self::InvalidUtf8 => "invalid_utf8",
             Self::Unavailable => "unavailable",
+            Self::AuthorizationRequired => "authorization_required",
             Self::Policy(policy) => match policy {
                 PolicyError::InvalidUrl => "invalid_url",
                 PolicyError::AddressNotAllowed => "address_not_allowed",
@@ -328,6 +375,10 @@ fn request_error(error: reqwest::Error) -> DlnaError {
 struct HttpReply {
     status: u16,
     body: String,
+    /// The response declared no payload: no Transfer-Encoding and either no
+    /// Content-Length or Content-Length 0. HTTP clients drop any bytes sent
+    /// after a 204 head, so the head is the only evidence of a malformed one.
+    framed_empty: bool,
 }
 
 async fn http_request(
@@ -352,6 +403,11 @@ async fn http_request(
             };
             let mut response = request.send().await.map_err(request_error)?;
             let status = response.status().as_u16();
+            let headers = response.headers();
+            let framed_empty = !headers.contains_key(reqwest::header::TRANSFER_ENCODING)
+                && headers
+                    .get(reqwest::header::CONTENT_LENGTH)
+                    .is_none_or(|value| value.to_str().is_ok_and(|text| text.trim() == "0"));
             if response.content_length().is_some_and(|size| size > limit as u64) {
                 return Err(DlnaError::from(PolicyError::TooLarge).status(status));
             }
@@ -363,7 +419,7 @@ async fn http_request(
                 bytes.extend_from_slice(&chunk);
             }
             let body = String::from_utf8(bytes).map_err(|_| DlnaError::new(ErrorCode::InvalidUtf8).status(status))?;
-            Ok(HttpReply { status, body })
+            Ok(HttpReply { status, body, framed_empty })
         } => result,
     }
 }
