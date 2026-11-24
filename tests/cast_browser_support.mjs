@@ -11,10 +11,43 @@ const settings=html.slice(html.indexOf('<section class="settings-section setting
 const modal=html.slice(html.indexOf('<div class="selection-modal hidden" id="purek-modal"'),html.indexOf('<script src="/part-selector.js"'));
 export function appSection(start,end){const app=read('app.js'),a=app.indexOf(start),b=app.indexOf(end,a);assert.ok(a>=0&&b>a,start);return app.slice(a,b);}
 
-export async function openManage(t,{width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true}={}){
+// Camera APIs need a secure context; about:blank is not one, localhost is.
+export async function secureFixtureOrigin(page){
+  await page.route('http://localhost/fixture',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html></html>'}));
+  await page.goto('http://localhost/fixture');
+}
+
+// Loads the bundled QR reader/generator and replaces getUserMedia with a canvas
+// stream; fixtureQrFile(text) builds a PNG File for the import inputs.
+export async function installCameraFixture(page,cameraQr=''){
+  await page.addScriptTag({content:read('qr-decoder.js')});
+  await page.addScriptTag({content:read('qrcode-generator.js')});
+  await page.evaluate(cameraQr=>{
+    const draw=text=>{
+      const canvas=document.createElement('canvas'),scale=6;let n=21,code=null;
+      if(text){code=qrcode(0,'M');code.addData(text);code.make();n=code.getModuleCount();}
+      canvas.width=canvas.height=(n+8)*scale;const context=canvas.getContext('2d');
+      context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);context.fillStyle='#000';
+      if(code)for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(code.isDark(y,x))context.fillRect((x+4)*scale,(y+4)*scale,scale,scale);
+      return canvas;
+    };
+    window.fixtureQrFile=text=>new Promise(resolve=>draw(text).toBlob(blob=>resolve(new File([blob],'qr.png',{type:'image/png'}))));
+    window.fixtureCameraCalls=0;
+    navigator.mediaDevices.getUserMedia=async()=>{
+      fixtureCameraCalls++;const canvas=draw(cameraQr),context=canvas.getContext('2d'),image=context.getImageData(0,0,canvas.width,canvas.height);
+      const stream=canvas.captureStream(10);
+      // Keep producing frames so the video element advances.
+      const timer=setInterval(()=>context.putImageData(image,0,0),100);stream.getTracks()[0].addEventListener('ended',()=>clearInterval(timer));
+      return stream;
+    };
+  },cameraQr);
+}
+
+export async function openManage(t,{width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true,realScanner=false,cameraQr=''}={}){
   const browser=await chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required']});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width,height},hasTouch});
+  if(realScanner)await secureFixtureOrigin(page);
   const errors=[];page.on('pageerror',error=>errors.push(error.message));t.after(()=>assert.deepEqual(errors,[]));
   await page.setContent(`<html data-host-platform="${platform}"><head><style>${['accent-palette.css','styles.css','request-tabs.css','song-detail.css','ui-surfaces.css','media-output.css','purek-room.css'].map(read).join('\n')}
     body{margin:0;min-width:0;}#settings{padding:14px;max-width:440px;}#settings .purek-settings{display:block;}
@@ -64,8 +97,11 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   await page.addScriptTag({content:read('cast-self-test.js')});
   await page.addScriptTag({content:appSection('function syncMediaOutputComponents()', 'function holdLocalPlaybackForNetworkOutput()')+'\nwindow.syncOutput=syncMediaOutputComponents;'});
   await page.evaluate(()=>{window.fixtureScannerSurface=BilikaraKtvScanner.surface;});
+  // realScanner: the production camera/import surface and QR reader; the
+  // camera is a canvas stream showing cameraQr (blank when absent).
+  if(realScanner)await installCameraFixture(page,cameraQr);
   await page.addScriptTag({content:read('ktv-scanner.js')});
-  await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
+  if(!realScanner)await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
   await page.addScriptTag({content:read('purek-room.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
   await page.locator('#purek-open').click();

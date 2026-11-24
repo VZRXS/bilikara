@@ -27,6 +27,14 @@
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
   function clearPrivate(){officialUrl="";byId("ktv-authorization-url").value="";byId("ktv-open-wechat").removeAttribute("href");byId("ktv-room-url").value="";scanner.stop();}
   const validOfficial = window.BilikaraKtvScanner.validOfficial;
+  // A recognized casting web page (LeBo's H5 page) opens on this phone and is
+  // never sent to the Host; every other input keeps Rust's validation.
+  let webResult=null;
+  function showWeb(result){
+    webResult=result;byId("ktv-qr-web").hidden=!result;byId("ktv-qr-web-hint").hidden=result?.vendor!=="lebo";
+    byId("ktv-qr-web-preview").textContent=result?t("qr.web",{preview:result.preview}):"";
+    if(result)byId("ktv-qr-web-open").href=result.value;else byId("ktv-qr-web-open").removeAttribute("href");
+  }
   function paint(){
     const s=view?.session,status=s?.status;
     const label=view?.connection_id?` · ${t(view.transport==="internet"||(!view.transport&&view.confidential)?"ktv.internet":"ktv.lan")} · ${view.connection_id.slice(0,6)}`:"";
@@ -69,7 +77,7 @@
     closeRemoteContextualInfo();
     clearTimeout(expiry);expiry=null;life++;wantScanner=false;busy=false;requesting=false;notice="";
     for(const node of [byId("ktv-menu-scan"),byId("ktv-menu-resume"),...dialog.querySelectorAll("button")])if(node.__ktvAction){delete node.__ktvAction;node.removeAttribute("aria-busy");}
-    for(const controller of controllers)controller.abort();controllers.clear();clearPrivate();
+    for(const controller of controllers)controller.abort();controllers.clear();clearPrivate();showWeb(null);
     document.documentElement.classList.remove("ktv-modal-open");
     if(restore){window.scrollTo({top:scrollY,behavior:"instant"});const target=previousFocus?.getClientRects().length&&!previousFocus.closest("[inert]")?previousFocus:byId("remote-menu-toggle");target?.focus({preventScroll:true});}paint();
   }
@@ -141,7 +149,7 @@
     const replaced=connectionChanged&&reconnecting&&lan()&&next.host_epoch===view?.host_epoch&&active(view?.session?.status)?view.connection_id:null;
     if(fromStream||connectionChanged)reconnecting=false;
     if(connectionChanged){remember(retiredConnections,view.connection_id);if(dialog.open)exit(false);else cleanupModal(false);}
-    else if(changed){clearPrivate();if(view&&!requesting){if(dialog.open)exit(false);else cleanupModal(false);}}
+    else if(changed){clearPrivate();showWeb(null);if(view&&!requesting){if(dialog.open)exit(false);else cleanupModal(false);}}
     if(changed||view?.session?.status!==next.session?.status){notice="";byId("ktv-remote-error").hidden=true;}
     const {authorization_url,...safe}=next;view=safe;room=next.room||room;restoring=false;
     clearTimeout(expiry);expiry=null;
@@ -165,9 +173,28 @@
   }
   async function submit(raw){
     scanner.stop();
+    const web=window.BilikaraKtvScanner.webHandoff(raw);
+    showWeb(null);
     if(view?.session?.status!=="accepted")throw Object.assign(new Error(),{code:"ktv_stale"});
     if(!canScan()||view?.capabilities?.submit!==true){scanner.stop();byId("ktv-room-url").value="";throw Object.assign(new Error(),{code:"ktv_stale"});}
     const ticket=life,bound=binding();
+    if(web){
+      byId("ktv-room-url").value="";showWeb(web);
+      // The scan-stage handoff ends this assistance (bound cancel, no URL) so
+      // the Host can use Find devices once the LeBo page has connected the TV.
+      // Only Rust's confirmed end closes the request; a failed cancel keeps
+      // following its later states and says how to end it on the Host.
+      try{
+        const result=await post("ktv.scan.cancel",bound);
+        if(ticket!==life||binding()?.request_id!==bound.request_id)return;
+        presence(result);
+        if(binding()?.request_id===bound.request_id&&!active(view.session.status))remember(closedRequests,bound.request_id);
+      }catch(error){
+        if(error?.name==="AbortError"||ticket!==life||binding()?.request_id!==bound.request_id)return;
+        byId("ktv-remote-error").textContent=t("ktv.error.handoff_cancel");byId("ktv-remote-error").hidden=false;
+      }
+      return;
+    }
     // Never call the transport with pixels, filenames, blobs or image data.
     const result=await post("ktv.scan.submit",{...bound,url:raw});
     if(ticket!==life||binding()?.request_id!==bound.request_id)return;presence(result);
@@ -228,7 +255,7 @@
   }));
   byId("ktv-share-authorization").addEventListener("click",()=>void action(byId("ktv-share-authorization"),async()=>{if(officialUrl)await navigator.share({url:officialUrl});}));
   new MutationObserver(()=>{if(byId("remote-menu-panel").classList.contains("hidden")){byId("ktv-menu-toggle").setAttribute("aria-expanded","false");byId("ktv-menu-toggle").classList.remove("is-expanded");byId("ktv-menu-content").classList.add("hidden");}}).observe(byId("remote-menu-panel"),{attributes:true,attributeFilter:["class"]});
-  document.addEventListener("bilikara:i18n",paint);
+  document.addEventListener("bilikara:i18n",()=>{if(webResult)showWeb(webResult);paint();});
   window.addEventListener("bilikara:ktv-disconnected",()=>disconnected());
   async function refreshView(){
     if(!view&&window.BilikaraRemoteTransport?.mode!=="internet")return;

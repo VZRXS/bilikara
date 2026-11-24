@@ -228,8 +228,27 @@ test('Host routes schemeless and percent-encoded GBK home codes to Rust and clas
   request:async(path,body)=>{requests.push([path,body.origin]);return{code:'purek_qr_lebo'};},
   setQrResult:result=>results.push(result)};
  vm.runInNewContext(input.slice(input.indexOf('  async function handleQr('),input.indexOf('  function stopScan(')),host);
- await assert.rejects(host.handleQr('https://qr.hpplay.cn/pair?token=private'),e=>e.code==='purek_qr_lebo');
- assert.deepEqual(requests,[['/api/cast/classify-qr','https://qr.hpplay.cn']]);
+ // LeBo's H5 casting page is an ordinary web handoff, as before 8cc1099.
+ const lebo='https://h5.hpplay.com.cn/webapps/h5/mapp/#/qrCode?L=1&from=lebo&wr=1&scene=fixtureScene0';
+ assert.equal(scanner.classify(lebo).kind,'web');
+ assert.equal(scanner.classify(lebo).vendor,'lebo');
+ assert.equal(scanner.webHandoff(lebo).value,lebo);
+ // Boundary: only LeBo's casting H5 route; other hpplay pages stay ordinary links.
+ for(const same of ['http://h5.hpplay.com.cn/webapps/h5/mapp/#/qrCode?scene=fixture','https://H5.hpplay.com.cn./webapps/h5/mapp#/qrCode'])
+  assert.equal(scanner.webHandoff(same)?.vendor,'lebo',same);
+ for(const other of ['https://example.org/pair','https://wx.chunk.cn.example.com/projection/login','lelink://pair',homePrefix+'x','http://192.168.1.20:8200/description.xml',
+  'https://www.hpplay.com.cn/help','https://hpplay.cn/','http://h5.hpplay.com.cn:8080/webapps/h5/mapp/#/qrCode?scene=fixture',
+  'https://h5.hpplay.com.cn/webapps/h5/other/#/qrCode','https://h5.hpplay.com.cn/webapps/h5/mapp/#/home','https://h5.hpplay.com.cn/webapps/h5/mapp/?qrCode=1',
+  'https://h5.hpplay.com.cn.evil.com/webapps/h5/mapp/#/qrCode','https://user@h5.hpplay.com.cn/webapps/h5/mapp/#/qrCode']){
+  assert.equal(scanner.webHandoff(other),null,other);
+  assert.equal(scanner.classify(other).vendor,undefined,other);
+ }
+ await host.handleQr(lebo);
+ assert.deepEqual(requests,[]);
+ assert.equal(results.length,1);assert.equal(results[0].kind,'web');assert.equal(results[0].value,lebo);
+ results.length=0;
+ await assert.rejects(host.handleQr('lelink://pair?token=private'),e=>e.code==='purek_qr_lebo');
+ assert.deepEqual(requests,[['/api/cast/classify-qr','lelink:']]);
  assert.deepEqual(results,[null]);
 });
 

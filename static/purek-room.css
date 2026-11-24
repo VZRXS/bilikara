@@ -72,6 +72,7 @@
 .purek-settings-controls :is(.media-output-status,.media-output-retry) {grid-column:1/-1;}
 #purek-modal.is-actions-empty .purek-card {grid-template-rows:auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;margin-block:0 12px;}
+#ktv-host-qr-result:not([hidden]) {display:grid;gap:12px;margin-block:0 12px;}
 #ktv-host-authorization {display:grid;gap:8px;}
 #ktv-host-authorization-url {box-sizing:border-box;width:100%;min-width:0;height:44px;border:1px solid var(--muted);border-radius:14px;padding-inline:12px;background:var(--input-bg);color:var(--ink);}
 .purek-dlna-entry {margin-block:12px;min-width:0;}

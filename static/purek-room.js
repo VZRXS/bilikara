@@ -188,6 +188,7 @@
     byId('ktv-host-qr-result').hidden = result === null;
     byId('ktv-host-qr-open').hidden = result?.kind !== 'web';
     byId('ktv-host-qr-copy').hidden = !['text','unsupported'].includes(result?.kind);
+    byId('ktv-host-qr-hint').hidden = result?.vendor !== 'lebo';
     const preview = result?.preview ?? result?.value?.replace(/[\u202a-\u202e\u2066-\u2069]/g, '').slice(0,240) ?? '';
     byId('ktv-host-qr-preview').textContent = result ? t(`qr.${result.kind}`, {preview}) : '';
   }
@@ -199,7 +200,10 @@
       else await prepareLocal(result.value);
       return;
     }
-    if (result.kind === 'web' || result.kind === 'unsupported') {
+    // Ordinary http(s) links, including LeBo's H5 casting page, keep the
+    // open-link result. Vendor guidance is only for codes neither the Pure K
+    // pairing nor the web handoff can use (third-party app schemes).
+    if (result.kind === 'unsupported') {
       setQrResult(null);
       const ticket = localLife;
       const origin = result.preview || result.value.split(':', 1)[0] + ':';
@@ -418,7 +422,10 @@
     const url = qrResult.value;
     scanner.stop();
     try {
-      if (document.documentElement.dataset.nativeHost === 'true') {
+      if (document.documentElement.dataset.hostPlatform === 'desktop' && window.BilikaraDesktopPlatform) {
+        // Desktop shell's validated system-browser boundary (http(s) only).
+        await window.BilikaraDesktopPlatform.openExternal(url);
+      } else if (document.documentElement.dataset.nativeHost === 'true') {
         const bridge = document.documentElement.dataset.hostPlatform === 'android'
           ? window.BilikaraAndroidPlatform : window.BilikaraIosPlatform;
         if ((await bridge?.openQrWebLink?.(url))?.opened !== true) throw new Error();
@@ -455,8 +462,12 @@
     if(pending||!opened||snapshot?.connected||active())return;
     void action(byId("purek-dlna-connect"),async()=>{
       stopScan();
-      const ticket=localLife;
-      const prepared=await prepareLocal(byId("purek-dlna-url").value.trim(),{manual:true});
+      const ticket=localLife,raw=byId("purek-dlna-url").value.trim();
+      // A recognized casting web page (LeBo's H5 page) opens in the browser;
+      // every other input keeps Rust's Pure K / DLNA validation.
+      const web=window.BilikaraKtvScanner.webHandoff(raw);
+      if(web){setQrResult(web);return;}
+      const prepared=await prepareLocal(raw,{manual:true});
       // Rust classifies and validates the address; official Pure K flows keep
       // their existing authorization step and never take this direct path.
       if(ticket===localLife&&opened&&prepared?.connection_type==="dlna")await castAction("connect");

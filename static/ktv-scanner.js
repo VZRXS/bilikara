@@ -674,10 +674,21 @@
     try {
       if (/[\u0000-\u001f\u007f\\]/.test(decodeURIComponent(url.pathname + url.search + url.hash))) return {kind:'invalid'};
     } catch { return {kind:'invalid'}; }
-    return {kind:'web', value:url.href, preview:url.origin};
+    // Only LeBo's casting H5 page (host, default port, path and #/qrCode route)
+    // is a cast handoff; any other hpplay page is an ordinary web link.
+    const vendor = host === 'h5.hpplay.com.cn' && !url.port && url.pathname.replace(/\/+$/, '') === '/webapps/h5/mapp'
+      && /^#\/qrCode(\?|$)/.test(url.hash) ? 'lebo' : undefined;
+    return {kind:'web', value:url.href, preview:url.origin, ...(vendor ? {vendor} : {})};
+  }
+  // A recognized third-party casting web page (LeBo's H5 page) that neither
+  // Pure K pairing nor a direct DLNA address can use opens in the browser
+  // instead of being submitted to the Host. Other links keep Rust validation.
+  function webHandoff(raw) {
+    const result = classify(raw);
+    return result.kind === 'web' && result.vendor ? result : null;
   }
   function vendorHint(code) {
     return ['purek_qr_lebo','purek_qr_youzi','purek_qr_dangbei'].includes(code) ? 'purek.error.'+code.slice(6) : '';
   }
-  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,hotspots,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,vendorHint});
+  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,hotspots,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,webHandoff,vendorHint});
 })();

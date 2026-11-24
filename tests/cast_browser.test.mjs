@@ -797,18 +797,52 @@ test('Host can confirm a scanned web handoff while casting without calling Pure 
 });
 
 
-test('third-party cast QR shows localized guidance and clears the previous web action', async t => {
+test('LeBo H5 casting QR keeps the open-link handoff instead of third-party guidance', async t => {
+  const page=await openManage(t,{platform:'android',width:390,language:'zh'});
+  // Synthetic code with the real LeBo structure; the scene value is fake.
+  const lebo='https://h5.hpplay.com.cn/webapps/h5/mapp/#/qrCode?L=1&from=lebo&wr=1&scene=fixtureScene0';
+  await page.evaluate(async lebo=>{
+    document.documentElement.dataset.nativeHost='true';
+    window.BilikaraAndroidPlatform={openQrWebLink:async url=>{fixture.calls.push({openQr:url});return{opened:true};}};
+    // A vendor classification must not be consulted for an http(s) link.
+    fixture.qrCodes['https://h5.hpplay.com.cn']='purek_qr_lebo';
+    await fixtureDecode(lebo);
+  },lebo);
+  assert.equal(await page.locator('#purek-error').isVisible(),false);
+  assert.equal(await page.locator('#ktv-host-qr-preview').textContent(),dictionary.zh['qr.web'].replace('{preview}','https://h5.hpplay.com.cn'));
+  assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),true);
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[]);
+  await page.locator('#ktv-host-qr-open').click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{openQr:lebo}]);
+  assert.equal(await page.locator('#ktv-host-qr-result').isVisible(),false);
+});
+
+test('third-party cast app scheme shows localized guidance and clears the previous web action', async t => {
   const page=await openManage(t,{platform:'android',width:390,language:'zh'});
   await page.evaluate(async()=>{
     await fixtureDecode('https://example.org/pair');
-    fixture.qrCodes['https://qr.hpplay.cn']='purek_qr_lebo';
-    await fixtureDecode('https://qr.hpplay.cn/pair?token=qr-private');
+    fixture.qrCodes['lelink:']='purek_qr_lebo';
+    await fixtureDecode('lelink://pair?token=qr-private');
   });
   assert.equal(await page.locator('#purek-error').isVisible(),true);
   assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['purek.error.qr_lebo']);
   assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),false);
   assert.equal(await page.locator('#ktv-host-qr-copy').isVisible(),false);
   assert.equal(await page.locator('#purek-modal').innerText().then(text=>text.includes('qr-private')),false);
+});
+
+test('unknown QR scheme keeps the copy guidance and a Pure K standard code still prepares pairing', async t => {
+  const page=await openManage(t,{platform:'android',width:390,language:'zh'});
+  await page.evaluate(()=>fixtureDecode('example-app://pair?fixture=1'));
+  assert.equal(await page.locator('#purek-error').isVisible(),false);
+  assert.equal(await page.locator('#ktv-host-qr-copy').isVisible(),true);
+  assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),false);
+  assert.match(await page.locator('#ktv-host-qr-preview').textContent(),/example-app:\/\/pair/);
+  const home='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678';
+  await page.evaluate(home=>{void fixtureDecode(home);},home);
+  await page.waitForFunction(()=>fixture.calls.some(call=>call.path==='/api/purek/prepare'));
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.map(call=>call.path)),['/api/purek/prepare']);
+  assert.equal(await page.evaluate(()=>fixture.calls[0].payload.url),home);
 });
 
 test('a failed native web QR handoff leaves the result available for retry without touching the receiver', async t => {
