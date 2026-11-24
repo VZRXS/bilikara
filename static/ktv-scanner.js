@@ -5,12 +5,15 @@
   "use strict";
   const global=typeof window!=="undefined"?window:self;
   const failure=code=>Object.assign(new Error(code),{code});
-  // Imports: a 50 MP / 25 MB capture is decoded to a 1600px working frame; the
-  // whole ladder has one wall-clock budget, enforced again by terminating the
-  // worker. Larger inputs get an explicit "too large" error instead of risking
-  // a WebView out-of-memory.
+  // Imports: at most 25 MB / 50 MP, decoded in a worker to a 1600px working
+  // frame plus a finer view for small codes. Larger inputs get an explicit
+  // "too large" error instead of risking a WebView out-of-memory.
   const MAX_IMAGE_BYTES=25*1024*1024,MAX_IMAGE_PIXELS=50000000,WORK_EDGE=1600;
-  const BUDGET_MS=4000,LOAD_MS=10000,DETECT_MS=1500;
+  // One deadline covers the whole import (load, bitmap, detection, decoding);
+  // decoding itself gets at most BUDGET_MS of it. The source is decoded once,
+  // to at most FINE_EDGE; without engine-side resizing only sources up to
+  // FULL_DECODE_PIXELS are expanded at full size.
+  const BUDGET_MS=4000,IMPORT_MS=8000,DETECT_MS=1500,FINE_EDGE=3200,FULL_DECODE_PIXELS=24000000;
   function decodedText(result){
     if(typeof result.data==="string"&&result.data&&!result.data.includes("�"))return result.data;
     const bytes=Uint8Array.from(result.binaryData||[]);
@@ -32,6 +35,14 @@
     const scale=Math.min(1,max/Math.max(region.width,region.height));
     if(scale===1&&!region.x&&!region.y&&region.width===source.width&&region.height===source.height)return source;
     const width=Math.max(1,Math.round(region.width*scale)),height=Math.max(1,Math.round(region.height*scale));
+    if(scale===1){
+      const data=new Uint8ClampedArray(width*height*4);
+      for(let y=0;y<height;y++){
+        const offset=((region.y+y)*source.width+region.x)*4;
+        data.set(source.data.subarray(offset,offset+width*4),y*width*4);
+      }
+      return view({width,height,data},source.scale,source.x+region.x/source.scale,source.y+region.y/source.scale);
+    }
     const sums=new Float32Array(width*height*3),counts=new Uint32Array(width*height),data=new Uint8ClampedArray(width*height*4);
     for(let sy=region.y;sy<region.y+region.height;sy++){
       const ty=Math.min(height-1,Math.floor((sy-region.y)*height/region.height));
@@ -84,8 +95,10 @@
   const wholeOf=frame=>({x:0,y:0,width:frame.width,height:frame.height});
   // Cheap first, then the progressively more expensive recoveries; the
   // camera loop keeps only the first attempt to preserve its frame cadence.
-  function* attempts(frame,thorough){
-    const primary=resample(frame,wholeOf(frame),1024);
+  function* attempts(frame,primary,thorough,smoothFirst){
+    // Large screen photos frequently need smoothing. A hit here still has to
+    // pass verification in the original primary view and the fine source.
+    if(smoothFirst)yield {image:smooth(primary),inversion:"attemptBoth"};
     yield {image:primary,inversion:"attemptBoth"};
     if(!thorough)return;
     const focus=focusRegion(primary);
@@ -94,7 +107,7 @@
       height:Math.min(frame.height-Math.floor(region.y/primary.scale),Math.ceil(region.height/primary.scale))});
     const focused=toFrame(focus);
     // Ordered by measured recovery rate per cost on synthetic screen photos.
-    yield {image:smooth(primary)};
+    if(!smoothFirst)yield {image:smooth(primary)};
     if(focused){yield {image:resample(frame,focused,1400)};yield {image:resample(frame,focused,720)};yield {image:smooth(resample(frame,focused,1024))};}
     yield {image:resample(frame,centerRegion(frame,0.6),1400)};
     yield {image:resample(frame,wholeOf(frame),768)};
@@ -118,76 +131,201 @@
     }
     return data;
   }
-  // Reads every code visible in one view: each found code is masked before the
-  // next pass. Copies of one payload are one code; a different one is ambiguous.
-  function scanView(image,found,inversion="attemptBoth",limit=4){
-    for(let pass=0;pass<limit;pass++){
-      const result=global.jsQR(masked(image,found.map(code=>code.box)),image.width,image.height,{inversionAttempts:inversion});
-      if(!result)return;
-      const text=decodedText(result);
-      if(found.some(code=>code.text!==text))throw failure("qr_multiple");
-      found.push({text,box:boxOf(result,image)});
+  // Native-scale tiles of the finer view (each at most `size` px). Codes that
+  // need this pass are small, so a narrow `overlap` keeps any of them whole.
+  function* tiles(source,size=1024,overlap=160){
+    const starts=length=>{
+      if(length<=size)return [0];
+      const count=Math.ceil((length-size)/(size-overlap))+1;
+      return Array.from({length:count},(_,index)=>Math.round(index*(length-size)/(count-1)));
+    };
+    for(const y of starts(source.height))for(const x of starts(source.width))
+      yield resample(source,{x,y,width:Math.min(size,source.width),height:Math.min(size,source.height)},Infinity);
+  }
+  // The live camera uses a cheaper per-frame check and can retry on its next
+  // frame. Imported photos must verify even weak contrast with jsQR.
+  function structured(image,found,minimum=120){
+    const keep=masked(image,found.map(code=>code.box)),width=image.width,luma=index=>keep[index]*0.299+keep[index+1]*0.587+keep[index+2]*0.114;
+    let edges=0;
+    for(let y=0;y+1<image.height;y++)for(let x=0;x+1<width;x++){
+      const index=(y*width+x)*4,here=luma(index);
+      if(Math.abs(here-luma(index+4))>64||Math.abs(here-luma(index+width*4))>64){if(++edges>=minimum)return true;}
     }
+    return false;
   }
   // One macrotask yield; the handle is released once it fires.
   const tick=()=>new Promise(resolve=>{const id=setTimeout(()=>{clearTimeout(id);resolve();},0);});
-  const clock=()=>global.performance?.now?.()??Date.now();
-  // Shared by the worker and the main-thread fallback. Imports stop the ladder
-  // at 60% of the budget so the full-frame ambiguity check still has time.
-  async function search(frame,{thorough=false,known=[],budgetMs=BUDGET_MS,now=clock,pause=tick,alive=()=>true}={}){
-    // A view is verified only if it was scanned with every code found so far
-    // masked: several unmasked codes can stop jsQR reading any of them.
-    const start=now(),found=known.map(code=>({...code})),scanned=new Map();
-    const due=share=>{if(thorough&&now()-start>budgetMs*share)throw failure("qr_timeout");};
-    let primary=null;
-    if(!found.length){
-      for(const attempt of attempts(frame,thorough)){
-        if(!alive())return null;
-        primary??=attempt.image;due(0.6);
-        scanView(attempt.image,found,attempt.inversion||"dontInvert");scanned.set(attempt.image,found.length);
-        if(found.length)break;
-        if(thorough)await pause();
-      }
-      if(!found.length)return null;
-    }
-    primary??=resample(frame,wholeOf(frame),1024);
-    // Verify uniqueness cheapest first: the primary view, its overlapping
-    // quadrants (several codes in one view can hide each other), then for
-    // imports the full working frame, where a small code may only resolve.
-    function* checks(){
-      yield primary;
-      for(const [fx,fy] of [[0,0],[0.4,0],[0,0.4],[0.4,0.4]])
-        yield resample(primary,{x:Math.floor(primary.width*fx),y:Math.floor(primary.height*fy),width:Math.round(primary.width*0.6),height:Math.round(primary.height*0.6)},Infinity);
-      if(thorough)yield frame;
-    }
-    for(const image of checks()){
-      if(scanned.get(image)===found.length)continue;
-      if(!alive())return null;
-      if(thorough){due(1);await pause();}
-      scanView(image,found,"dontInvert");scanned.set(image,found.length);
-    }
-    return found[0].text;
+  const clock=()=>{const performance=global.performance;return performance&&performance.now?performance.now():Date.now();};
+  function checkDeadline(deadline,at=clock()){
+    if(at>=deadline)throw failure("qr_timeout");
   }
-  // Worker mode: decode one imported frame off the main thread. The page
-  // terminates this worker on timeout or when the scanner closes.
+  const CANCELLED={};
+  // Shared by the worker and the main-thread fallback. The ladder gets 60%
+  // of the remaining budget. Serial decoding reserves its longest observed
+  // step before starting another synchronous read on the page.
+  // `fine` is an optional higher-resolution view of the same picture (frame
+  // coordinates via its scale): after a hit it is re-read in native-scale
+  // tiles so a code too small for the working frame cannot hide.
+  async function search(frame,{thorough=false,known=[],fine=null,readers=[],budgetMs=BUDGET_MS,now=clock,deadline=now()+budgetMs,pause=tick,alive=()=>true}={}){
+    const start=now(),found=known.map(code=>Object.assign({},code)),scanned=new WeakMap();
+    const ladderDeadline=start+(deadline-start)*0.6;
+    let longest=0;
+    async function scanView(image,inversion,until,codes,reader){
+      for(let pass=0;pass<4;pass++){
+        if(!alive())throw CANCELLED;
+        const estimate=readers.length?0:longest;
+        if(thorough){
+          checkDeadline(until,now()+estimate);
+          await pause();
+          if(!alive())throw CANCELLED;
+        }
+        const at=now();
+        if(thorough)checkDeadline(until,at+estimate);
+        const boxes=codes.map(code=>code.box);
+        let pixels=masked(image,boxes);
+        if(thorough)checkDeadline(until,now()+estimate);
+        let result;
+        if(reader){
+          result=await reader(image,pixels);
+          // A failed helper may have already taken ownership of the pixels.
+          if(result===undefined&&!pixels.byteLength)pixels=masked(image,boxes);
+          checkDeadline(deadline,now());
+        }
+        if(result===undefined){
+          result=global.jsQR(pixels,image.width,image.height,{inversionAttempts:inversion});
+        }
+        if(thorough){
+          const finished=now();
+          checkDeadline(deadline,finished);
+          longest=Math.max(longest,finished-at);
+        }
+        if(!result)return;
+        const text=decodedText(result);
+        if(codes.length&&codes[0].text!==text)throw failure("qr_multiple");
+        codes.push({text,box:boxOf(result,image)});
+      }
+    }
+    try{
+      const primary=resample(frame,wholeOf(frame),1024);
+      if(!found.length){
+        for(const attempt of attempts(frame,primary,thorough,thorough&&Boolean(fine))){
+          await scanView(attempt.image,attempt.inversion||"dontInvert",ladderDeadline,found);
+          scanned.set(attempt.image,found.length);
+          if(found.length)break;
+        }
+        if(!found.length){
+          if(thorough)checkDeadline(deadline,now());
+          return null;
+        }
+      }
+      // A view is verified only if it was scanned with every code found so far
+      // masked: several unmasked codes can stop jsQR reading any of them.
+      // Start the full working frame early so other workers can verify
+      // quadrants and native-scale tiles while that larger view is decoding.
+      function* checks(){
+        yield primary;
+        if(thorough)yield frame;
+        for(const [fx,fy] of [[0,0],[0.4,0],[0,0.4],[0.4,0.4]])
+          yield resample(primary,{x:Math.floor(primary.width*fx),y:Math.floor(primary.height*fy),width:Math.round(primary.width*0.6),height:Math.round(primary.height*0.6)},Infinity);
+        if(thorough&&fine)yield* tiles(fine);
+      }
+      if(readers.length){
+        // Each parallel sweep starts with identical masks. A newly found copy
+        // may reveal another payload in a previously unreadable view.
+        for(;;){
+          const remaining=checks(),additional=[];
+          await Promise.all(readers.map(async reader=>{
+            for(const image of remaining){
+              if(scanned.get(image)===found.length)continue;
+              const local=found.slice();
+              await scanView(image,"dontInvert",deadline,local,reader);
+              if(local.length===found.length)scanned.set(image,found.length);
+              else additional.push(...local.slice(found.length));
+            }
+          }));
+          if(!additional.length)break;
+          found.push(...additional);
+        }
+      }else{
+        for(const image of checks()){
+          if(scanned.get(image)===found.length)continue;
+          if(!thorough&&!structured(image,found))continue;
+          await scanView(image,"dontInvert",deadline,found);
+          scanned.set(image,found.length);
+        }
+      }
+      if(thorough)checkDeadline(deadline,now());
+      return found[0].text;
+    }catch(error){
+      if(error===CANCELLED)return null;
+      if(thorough)checkDeadline(deadline,now());
+      throw error;
+    }
+  }
+  // Worker mode: decode one imported picture off the main thread. The page
+  // terminates this worker at its deadline or when the scanner closes.
   if(typeof document==="undefined"&&typeof importScripts==="function"){
     importScripts("qr-decoder.js");
+    function verificationReader(worker){
+      let failed=false,pending=null;
+      const finish=value=>{if(pending)pending(value);pending=null;};
+      worker.onmessage=event=>finish(event.data.result);
+      worker.onerror=event=>{event.preventDefault();failed=true;finish(undefined);};
+      return (image,pixels)=>{
+        if(failed)return undefined;
+        return new Promise(resolve=>{
+          pending=resolve;
+          try{worker.postMessage({tile:true,buffer:pixels.buffer,width:image.width,height:image.height},[pixels.buffer]);}
+          catch{failed=true;finish(undefined);}
+        });
+      };
+    }
     self.onmessage=async({data})=>{
+      if(data.tile){
+        try{
+          const result=global.jsQR(new Uint8ClampedArray(data.buffer),data.width,data.height,{inversionAttempts:"dontInvert"});
+          self.postMessage({result});
+        }catch{self.postMessage({});}
+        return;
+      }
+      const helpers=[];
       try{
         const frame=view({width:data.width,height:data.height,data:new Uint8ClampedArray(data.buffer)});
-        self.postMessage({text:await search(frame,{thorough:true,known:data.known||[],budgetMs:data.budgetMs,pause:async()=>{}})});
+        const fine=data.fine?view({width:data.fine.width,height:data.fine.height,data:new Uint8ClampedArray(data.fine.buffer)},data.fine.width/data.width):null;
+        // performance.now() has a different zero in each worker. Translate
+        // the page deadline so script loading and message transit count too.
+        const origin=global.performance.timeOrigin;
+        const deadline=Number.isFinite(origin)&&Number.isFinite(data.deadlineEpoch)?
+          data.deadlineEpoch-origin:clock()+data.budgetMs;
+        checkDeadline(deadline);
+        const readers=[];
+        if(fine&&typeof global.Worker==="function"){
+          // At most four views in flight. Engines without nested workers
+          // use the identical serial checks in the import worker.
+          const cores=global.navigator.hardwareConcurrency||1;
+          for(let i=0;i<Math.min(4,cores-1);i++){
+            let worker;
+            try{worker=new global.Worker(global.location.href);}catch{break;}
+            helpers.push(worker);
+            readers.push(verificationReader(worker));
+          }
+        }
+        self.postMessage({text:await search(frame,{thorough:true,known:data.known||[],fine,readers,deadline,pause:async()=>{}})});
       }catch(error){self.postMessage({code:error.code||"qr_read"});}
+      finally{for(const helper of helpers)helper.terminate();}
     };
     return;
   }
-  const workerUrl=global.document?.currentScript?.src||"";
+  const workerUrl=global.document&&global.document.currentScript&&global.document.currentScript.src||"";
   const nativeBox=value=>{const b=value.boundingBox;return b?{left:b.x-4,top:b.y-4,right:b.x+b.width+4,bottom:b.y+b.height+4}:{left:0,top:0,right:0,bottom:0};};
   async function detectNative(detector,source){
     if(!detector)return [];
+    let timer=null;
     try{
-      const values=await Promise.race([detector.detect(source),new Promise(resolve=>setTimeout(()=>resolve(null),DETECT_MS))]);
+      const values=await Promise.race([detector.detect(source),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),DETECT_MS);})]);
       return Array.isArray(values)?values.filter(value=>typeof value.rawValue==="string"&&value.rawValue&&!value.rawValue.includes("�")):[];
     }catch{return [];/* native API may be incomplete; use the bundled decoder */}
+    finally{clearTimeout(timer);}
   }
   // A native single result is still verified by the bundled decoder, which
   // masks it and looks for a different code.
@@ -199,7 +337,7 @@
   async function decode(canvas,detector=null,options={}){
     const known=await nativeKnown(detector,canvas);
     const context=canvas.getContext("2d",{willReadFrequently:true});
-    return search(view(context.getImageData(0,0,canvas.width,canvas.height)),{...options,known});
+    return search(view(context.getImageData(0,0,canvas.width,canvas.height)),Object.assign({},options,{known}));
   }
   function coverRegion(width, height, targetWidth, targetHeight) {
     if (![width,height,targetWidth,targetHeight].every(value => Number.isFinite(value) && value > 0)) throw failure("qr_read");
@@ -207,15 +345,20 @@
     const visibleWidth = targetWidth/scale, visibleHeight = targetHeight/scale;
     return {x:(width-visibleWidth)/2, y:(height-visibleHeight)/2, width:visibleWidth, height:visibleHeight};
   }
+  const fit=(width,height,edge)=>{const scale=Math.min(1,edge/Math.max(width,height));return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};};
+  const aborted=()=>Object.assign(new Error("Scanner closed"),{name:"AbortError"});
   function create({video,onDecode,onError}){
-    let generation=0,stream=null,frame=null,reader=null,objectUrl=null,lastFrame=0,cancelRead=null,cancelCamera=null,cancelWork=null;
+    let generation=0,stream=null,frame=null,reader=null,objectUrl=null,lastFrame=0,cancelCamera=null;
+    // Pending import steps of the current generation; closing or a new import
+    // settles every one of them (AbortError) so no caller waits forever.
+    const pending=new Set();
     const canvas=document.createElement("canvas");
     let detector=null,detectorRead=false;
     function nativeDetector(){
       if(detectorRead)return detector;detectorRead=true;
-      const data=document.documentElement?.dataset;
+      const data=document.documentElement&&document.documentElement.dataset;
       const userAgent=String(navigator.userAgent||"");
-      const embeddedAndroid=(data?.nativeHost==="true"&&data?.hostPlatform==="android")
+      const embeddedAndroid=(data&&data.nativeHost==="true"&&data.hostPlatform==="android")
         || (/Android/i.test(userAgent)&&/\bwv\b/i.test(userAgent));
       // Some Android WebViews expose BarcodeDetector but its JNI provider
       // crashes the process when the embedding app has no GMS metadata. A JS
@@ -225,15 +368,37 @@
       return detector;
     }
     const current=ticket=>ticket===generation;
-    const waitingForAndroidPermission=()=>document.documentElement?.dataset?.nativeHost==="true"
-      &&document.documentElement.dataset.hostPlatform==="android"&&cancelCamera!==null&&stream===null;
+    const waitingForAndroidPermission=()=>{const data=document.documentElement&&document.documentElement.dataset;
+      return Boolean(data&&data.nativeHost==="true"&&data.hostPlatform==="android"&&cancelCamera!==null&&stream===null);};
     function stop(){
       generation++;if(frame!==null)cancelAnimationFrame(frame);frame=null;
-      const canceled=Object.assign(new Error("Scanner closed"),{name:"AbortError"});
-      cancelRead?.(canceled);cancelRead=null;cancelCamera?.(canceled);cancelCamera=null;cancelWork?.();cancelWork=null;
-      stream?.getTracks().forEach(track=>track.stop());stream=null;video.pause();video.srcObject=null;video.hidden=true;
+      const canceled=aborted();
+      if(cancelCamera)cancelCamera(canceled);cancelCamera=null;
+      for(const cancel of Array.from(pending))cancel();pending.clear();
+      if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;video.pause();video.srcObject=null;video.hidden=true;
       if(reader){reader.onload=null;reader.onerror=null;reader.src="";reader=null;}
       if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null;
+    }
+    // Awaits one import step for `ticket` until the import deadline. Closing or
+    // a newer import settles it with AbortError; a value arriving afterwards is
+    // handed to `late` (e.g. to close a bitmap) and never used.
+    function guard(ticket,promise,deadline,late){
+      return new Promise((resolve,reject)=>{
+        let settled=false,timer=null;
+        const finish=(settle,value)=>{if(settled)return;settled=true;clearTimeout(timer);pending.delete(cancel);settle(value);};
+        const cancel=()=>finish(reject,aborted());
+        const timeout=()=>finish(reject,failure("qr_timeout"));
+        Promise.resolve(promise).then(value=>{
+          if(!settled&&current(ticket)&&clock()<deadline){finish(resolve,value);return;}
+          if(late)late(value);
+          if(!current(ticket))cancel();else timeout();
+        },error=>{if(clock()>=deadline)timeout();else finish(reject,error);});
+        if(!current(ticket)){cancel();return;}
+        const remaining=deadline-clock();
+        if(remaining<=0){timeout();return;}
+        pending.add(cancel);
+        timer=setTimeout(timeout,remaining);
+      });
     }
     function paint(source,width,height,region={x:0,y:0,width,height},max=1024){
       if(!width||!height)throw failure("qr_read");
@@ -248,12 +413,12 @@
     }
     async function camera(){
       stop();const ticket=generation;
-      if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw failure("camera_secure");
+      if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw failure("camera_secure");
       let timer;
-      const pending=navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
-      pending.then(value=>{if(!current(ticket))value.getTracks().forEach(t=>t.stop());},()=>{});
+      const request=navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
+      request.then(value=>{if(!current(ticket))value.getTracks().forEach(t=>t.stop());},()=>{});
       try{
-        const value=await Promise.race([pending,new Promise((_,reject)=>{cancelCamera=reject;timer=setTimeout(()=>reject(failure("camera_permission")),30000);})]);
+        const value=await Promise.race([request,new Promise((_,reject)=>{cancelCamera=reject;timer=setTimeout(()=>reject(failure("camera_permission")),30000);})]);
         if(!current(ticket)){value.getTracks().forEach(t=>t.stop());return;}
         // A permission Activity may hide Android's WebView. Preserve its pending
         // result, but never attach or retain a camera after a real background exit.
@@ -270,62 +435,86 @@
       }catch(error){if(current(ticket)){stop();throw failure(error.code||"camera_permission");}}
       finally{clearTimeout(timer);if(current(ticket))cancelCamera=null;}
     }
-    // Decode at the working size where supported so a large capture is not
-    // expanded at full resolution a second time for the canvas.
-    async function paintImport(file,image,width,height){
-      const scale=Math.min(1,WORK_EDGE/Math.max(width,height)),w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
-      let bitmap=null;
-      if(typeof global.createImageBitmap==="function")try{bitmap=await global.createImageBitmap(file,{resizeWidth:w,resizeHeight:h,resizeQuality:"high"});}catch{bitmap=null;}
-      try{if(bitmap)paint(bitmap,w,h,undefined,WORK_EDGE);else paint(image,width,height,undefined,WORK_EDGE);}finally{bitmap?.close?.();}
+    // Each import paints on its own canvas, so a late step of an older import
+    // can never write into a newer one.
+    function pixels(source,width,height){
+      const surface=document.createElement("canvas");surface.width=width;surface.height=height;
+      const context=surface.getContext("2d",{willReadFrequently:true});context.imageSmoothingEnabled=true;context.imageSmoothingQuality="high";
+      context.fillStyle="#fff";context.fillRect(0,0,width,height);context.drawImage(source,0,0,width,height);
+      return {surface,image:context.getImageData(0,0,width,height)};
     }
     // Resolves to the text, null when nothing was found, or undefined when no
     // worker could start (the caller then decodes on the main thread).
-    function inWorker(image,known){
+    function inWorker(ticket,work,fine,known,deadline){
       if(!workerUrl||typeof global.Worker!=="function")return Promise.resolve(undefined);
       let instance;try{instance=new global.Worker(workerUrl);}catch{return Promise.resolve(undefined);}
-      return new Promise((resolve,reject)=>{
-        let timer=null;
-        const finish=(settle,value)=>{clearTimeout(timer);instance.terminate();cancelWork=null;settle(value);};
-        cancelWork=()=>finish(resolve,null);
-        timer=setTimeout(()=>finish(reject,failure("qr_timeout")),BUDGET_MS+1000);
-        instance.onmessage=({data})=>data.code?finish(reject,failure(data.code)):finish(resolve,data.text??null);
-        instance.onerror=event=>{event.preventDefault?.();finish(resolve,undefined);};
-        instance.postMessage({width:image.width,height:image.height,buffer:image.data.buffer,known,budgetMs:BUDGET_MS},[image.data.buffer]);
+      const started=new Promise((resolve,reject)=>{
+        const at=clock();
+        checkDeadline(deadline,at);
+        instance.onmessage=({data})=>data.code?reject(failure(data.code)):resolve(data.text===undefined?null:data.text);
+        instance.onerror=event=>{if(event.preventDefault)event.preventDefault();resolve(undefined);};
+        const transfer=[work.data.buffer];if(fine)transfer.push(fine.data.buffer);
+        const origin=global.performance&&global.performance.timeOrigin;
+        instance.postMessage({width:work.width,height:work.height,buffer:work.data.buffer,
+          fine:fine?{width:fine.width,height:fine.height,buffer:fine.data.buffer}:null,known,budgetMs:deadline-at,
+          deadlineEpoch:Number.isFinite(origin)?origin+deadline:null},transfer);
       });
-    }
-    async function decodeImport(ticket){
-      const known=await nativeKnown(nativeDetector(),canvas);
-      if(!current(ticket))return null;
-      const read=()=>canvas.getContext("2d",{willReadFrequently:true}).getImageData(0,0,canvas.width,canvas.height);
-      const result=await inWorker(read(),known);
-      if(result!==undefined)return result;
-      return search(view(read()),{thorough:true,known,alive:()=>current(ticket)});
+      // The import deadline (or close) terminates the worker even inside a
+      // decoder call that never returns.
+      return guard(ticket,started,deadline).finally(()=>{
+        instance.onmessage=null;instance.onerror=null;instance.terminate();
+      });
     }
     async function file(file){
       stop();const ticket=generation;
+      let deadline=clock()+IMPORT_MS;
       if(!file||(file.type&&!file.type.startsWith("image/")))throw failure("qr_read");
       if(file.size>MAX_IMAGE_BYTES)throw failure("qr_too_large");
       const image=new Image();reader=image;objectUrl=URL.createObjectURL(file);
+      let bitmap=null;
       try{
-        await new Promise((resolve,reject)=>{
-          const timer=setTimeout(()=>{cancelRead=null;reject(failure("qr_read"));},LOAD_MS);
-          cancelRead=error=>{clearTimeout(timer);reject(error);};
-          image.onload=()=>{clearTimeout(timer);cancelRead=null;resolve();};
-          image.onerror=()=>{clearTimeout(timer);cancelRead=null;reject(failure("qr_read"));};
-          image.src=objectUrl;
-        });
-        if(!current(ticket))return;
+        await guard(ticket,new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(failure("qr_read"));image.src=objectUrl;}),deadline);
         const width=image.naturalWidth,height=image.naturalHeight;
         if(!width||!height)throw failure("qr_read");
         if(width*height>MAX_IMAGE_PIXELS)throw failure("qr_too_large");
-        await paintImport(file,image,width,height);
+        const fineSize=fit(width,height,FINE_EDGE),workSize=fit(width,height,WORK_EDGE);
+        // Decode the source once, at most FINE_EDGE, where the engine can
+        // resize while decoding. Without that, only moderate sources are drawn
+        // at full size; larger ones are refused instead of risking OOM.
+        if(fineSize.width<width&&typeof global.createImageBitmap==="function"){
+          try{bitmap=await guard(ticket,global.createImageBitmap(file,{resizeWidth:fineSize.width,resizeHeight:fineSize.height,resizeQuality:"high"}),deadline,late=>{if(late&&late.close)late.close();});}
+          catch(error){if(error.name==="AbortError"||error.code==="qr_timeout")throw error;bitmap=null;}
+        }
+        if(!bitmap&&width*height>FULL_DECODE_PIXELS)throw failure("qr_too_large");
+        const source=bitmap||image;
+        const work=pixels(source,workSize.width,workSize.height);
+        const fine=fineSize.width>workSize.width?pixels(source,fineSize.width,fineSize.height):null;
+        if(bitmap){bitmap.close();bitmap=null;}
+        const known=await guard(ticket,nativeKnown(nativeDetector(),work.surface),deadline);
+        const at=clock();
+        deadline=Math.min(at+BUDGET_MS,deadline-250);
+        checkDeadline(deadline,at);
+        let raw=await inWorker(ticket,work.image,fine&&fine.image,known,deadline);
+        if(raw===undefined){
+          checkDeadline(deadline);
+          // No worker: decode on the page. Buffers may already have been
+          // transferred, so read them again from this import's canvases.
+          const reread=entry=>entry.surface.getContext("2d",{willReadFrequently:true}).getImageData(0,0,entry.surface.width,entry.surface.height);
+          const fineView=fine?view(reread(fine),fineSize.width/workSize.width):null;
+          raw=await guard(ticket,search(view(reread(work)),{thorough:true,known,fine:fineView,deadline,alive:()=>current(ticket)}),deadline);
+        }
         if(!current(ticket))return;
-        const raw=await decodeImport(ticket);
-        if(!current(ticket))return;
+        checkDeadline(deadline);
         if(!raw)throw failure("qr_not_found");
         if(raw.length>12000)throw failure("qr_read");
-        stop();await onDecode(raw);
-      }finally{if(current(ticket))stop();}
+        stop();checkDeadline(deadline);await onDecode(raw);
+      }catch(error){
+        if(current(ticket))checkDeadline(deadline);
+        throw error;
+      }finally{
+        if(bitmap&&bitmap.close)bitmap.close();
+        if(current(ticket))stop();
+      }
     }
     return Object.freeze({camera,file,stop,waitingForAndroidPermission});
   }
@@ -341,12 +530,12 @@
     const video=root.querySelector("video"),gallery=root.querySelector(".ktv-scan-gallery"),capture=root.querySelector(".ktv-scan-capture");
     const imageInput=root.querySelector(`#${prefix}-image-input`),captureInput=root.querySelector(`#${prefix}-capture-input`);
     const scanner=create({video,onDecode,onError});
-    const live=()=>window.isSecureContext&&typeof navigator.mediaDevices?.getUserMedia==="function";
+    const live=()=>window.isSecureContext&&Boolean(navigator.mediaDevices)&&typeof navigator.mediaDevices.getUserMedia==="function";
     const localize=()=>{gallery.setAttribute("aria-label",translate("purek.import"));capture.setAttribute("aria-label",translate("ktv.camera"));};
     localize();document.addEventListener("bilikara:i18n",localize);
     gallery.addEventListener("click",()=>{imageInput.value="";imageInput.click();});
     capture.addEventListener("click",onCamera);
-    for(const input of[imageInput,captureInput])input.addEventListener("change",()=>{const file=input.files?.[0];if(file)onFile(file,input);});
+    for(const input of[imageInput,captureInput])input.addEventListener("change",()=>{const file=input.files&&input.files[0];if(file)onFile(file,input);});
     return Object.freeze({...scanner,gallery,video,imageInput,captureInput,
       setDisabled(value){gallery.disabled=value;capture.disabled=value;},
       stop(){scanner.stop();imageInput.value="";captureInput.value="";},
@@ -360,7 +549,7 @@
     if (typeof raw !== 'string' || !raw.trim() || raw.length > 12000) return {kind:'invalid'};
     const trimmed = raw.trim();
     const value = trimmed.startsWith('conn.dolphinstar.cn/Remote?') ? 'https://' + trimmed : trimmed;
-    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(value)?.[1]?.toLowerCase();
+    const match = /^([a-z][a-z0-9+.-]*):/i.exec(value), scheme = match ? match[1].toLowerCase() : undefined;
     if (!scheme) return {kind:'text', value};
     if (!['http', 'https'].includes(scheme)) {
       return ['javascript', 'data', 'file', 'content', 'intent', 'blob'].includes(scheme)
@@ -383,5 +572,5 @@
   function vendorHint(code) {
     return ['purek_qr_lebo','purek_qr_youzi','purek_qr_dangbei'].includes(code) ? 'purek.error.'+code.slice(6) : '';
   }
-  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,BUDGET_MS}),validOfficial,coverRegion,classify,vendorHint});
+  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,vendorHint});
 })();

@@ -34,11 +34,11 @@ async function open(t){
 
 // Draws one code on a large noisy photo and imports it while a 10 ms interval
 // measures the longest main-thread stall.
-async function importPhoto(page,text){
-  return page.evaluate(async text=>{
+async function importPhoto(page,text,{spread=128,base=96}={}){
+  return page.evaluate(async({text,spread,base})=>{
     const width=3000,height=2200,canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
     const context=canvas.getContext('2d'),image=context.createImageData(width,height);
-    let state=1;for(let i=0;i<image.data.length;i+=4){state=(Math.imul(state,1664525)+1013904223)>>>0;const v=96+(state>>>25);image.data[i]=image.data[i+1]=image.data[i+2]=v;image.data[i+3]=255;}
+    let state=1;for(let i=0;i<image.data.length;i+=4){state=(Math.imul(state,1664525)+1013904223)>>>0;const v=base+Math.floor((state>>>24)*spread/256);image.data[i]=image.data[i+1]=image.data[i+2]=v;image.data[i+3]=255;}
     context.putImageData(image,0,0);
     const code=qrcode(0,'M');code.addData(text);code.make();const n=code.getModuleCount(),scale=18,x=900,y=500;
     context.fillStyle='#fff';context.fillRect(x-4*scale,y-4*scale,(n+8)*scale,(n+8)*scale);context.fillStyle='#000';
@@ -51,17 +51,27 @@ async function importPhoto(page,text){
     const started=performance.now();let failed=null;
     try{await scanner.file(file);}catch(error){failed=error.code||String(error);}
     clearInterval(interval);
-    return {decoded,code:failed,elapsed:performance.now()-started,maxGap,workers:window.__workers,budget:BilikaraKtvScanner.limits.BUDGET_MS};
-  },text);
+    return {decoded,code:failed,elapsed:performance.now()-started,maxGap,workers:window.__workers,budget:BilikaraKtvScanner.limits.BUDGET_MS,deadline:BilikaraKtvScanner.limits.IMPORT_MS};
+  },{text,spread,base});
 }
 
 test('an imported photo decodes in a worker while the page keeps running',async t=>{
   const {page}=await open(t),text='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=0123abcd-4567-89ef-0123-456789abcdef&name=worker';
-  const result=await importPhoto(page,text);
+  // A light screen-like background with sensor noise, as in a real capture.
+  const result=await importPhoto(page,text,{base:200,spread:40});
   assert.equal(result.code,null);assert.equal(result.decoded,text);
   assert.ok(result.workers>=1,'decoding ran in a worker');
   assert.ok(result.elapsed<result.budget+1500,`within the budget (${Math.round(result.elapsed)} ms)`);
   // Image decode and canvas painting remain on the page; jsQR does not.
+  assert.ok(result.maxGap<400,`main thread stayed responsive (longest stall ${Math.round(result.maxGap)} ms)`);
+});
+
+test('a pure-noise worst case settles by the import deadline without blocking the page',async t=>{
+  const {page}=await open(t);
+  const result=await importPhoto(page,'http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=noise');
+  assert.ok(result.code===null||result.code==='qr_timeout',String(result.code));
+  assert.ok(result.workers>=1);
+  assert.ok(result.elapsed<result.deadline+500,`settled by the deadline (${Math.round(result.elapsed)} ms)`);
   assert.ok(result.maxGap<400,`main thread stayed responsive (longest stall ${Math.round(result.maxGap)} ms)`);
 });
 
@@ -72,4 +82,79 @@ test('a decoder that never returns is terminated at the hard deadline with an ex
   assert.ok(result.workers>=1);
   assert.ok(result.elapsed<result.budget+1000+1500,`terminated on time (${Math.round(result.elapsed)} ms)`);
   assert.ok(result.maxGap<400,`page never blocked by the hung decoder (longest stall ${Math.round(result.maxGap)} ms)`);
+});
+
+// Production entry: real image Blobs through scanner.file(). Codes are drawn
+// at `scale` px per module with their grid origin at x,y on white.
+async function importDrawn(page,{width,height,codes,type='image/png',background='#fff'}){
+  return page.evaluate(async({width,height,codes,type,background})=>{
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    const context=canvas.getContext('2d');context.fillStyle=background;context.fillRect(0,0,width,height);
+    for(const {text,x,y,scale,ink='#000'}of codes){const code=qrcode(0,'M');code.addData(text);code.make();const n=code.getModuleCount();
+      context.fillStyle=ink;
+      for(let my=0;my<n;my++)for(let mx=0;mx<n;mx++)if(code.isDark(my,mx))context.fillRect(x+mx*scale,y+my*scale,scale,scale);}
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,type,0.95));
+    let decoded=null;const scanner=BilikaraKtvScanner.create({video:document.createElement('video'),onDecode:value=>{decoded=value;},onError:()=>{}});
+    try{await scanner.file(new File([blob],'photo',{type}));return {decoded};}catch(error){return {decoded,code:error.code||error.name};}
+  },{width,height,codes,type,background});
+}
+const A='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=aaaaaaaa';
+const B='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.9:49152&token=bbbbbbbb';
+
+test('through file(), a small second code that the working frame cannot resolve is still ambiguous',async t=>{
+  const {page}=await open(t);
+  assert.deepEqual(await importDrawn(page,{width:2048,height:2048,codes:[{text:A,x:97,y:125,scale:7},{text:B,x:1681,y:1703,scale:1}]}),{decoded:null,code:'qr_multiple'});
+  assert.deepEqual(await importDrawn(page,{width:2048,height:2048,codes:[{text:A,x:97,y:125,scale:7}]}),{decoded:A},'the large code alone still decodes');
+  assert.deepEqual(await importDrawn(page,{width:900,height:700,codes:[{text:A,x:80,y:80,scale:5},{text:A,x:555,y:95,scale:5},{text:B,x:555,y:470,scale:4}]}),{decoded:null,code:'qr_multiple'});
+  assert.deepEqual(await importDrawn(page,{width:900,height:700,codes:[{text:A,x:80,y:80,scale:5},{text:A,x:555,y:95,scale:5}]}),{decoded:A});
+});
+
+test('large photos keep identical copies and reject a low-contrast small third code',async t=>{
+  const {page}=await open(t);
+  const copies=[{text:A,x:97,y:125,scale:7},{text:A,x:1150,y:240,scale:6}];
+  const photo={width:2048,height:2048,background:'#e6e6e6'};
+  assert.deepEqual(await importDrawn(page,{...photo,codes:copies}),{decoded:A});
+  // Bundled jsQR reads these gray modules at native scale in the bottom-right
+  // 1024px tile. The 1px/module black-on-white layout is covered above.
+  const weak={text:B,x:1685,y:1703,scale:4,ink:'#a8a8a8'};
+  assert.deepEqual(await importDrawn(page,{...photo,codes:[...copies,weak]}),{decoded:null,code:'qr_multiple'});
+});
+
+test('a newer import or closing retires a pending bitmap step and its late result',async t=>{
+  const {page}=await open(t);
+  const result=await page.evaluate(async({A,B})=>{
+    // Sources above FINE_EDGE take the resizing bitmap path.
+    const photo=async text=>{const canvas=document.createElement('canvas');canvas.width=4000;canvas.height=3000;const context=canvas.getContext('2d');
+      context.fillStyle='#fff';context.fillRect(0,0,4000,3000);context.fillStyle='#000';const code=qrcode(0,'M');code.addData(text);code.make();const n=code.getModuleCount();
+      for(let my=0;my<n;my++)for(let mx=0;mx<n;mx++)if(code.isDark(my,mx))context.fillRect(800+mx*24,600+my*24,24,24);
+      return new File([await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.9))],'photo.jpg',{type:'image/jpeg'});};
+    const [fileA,fileB]=[await photo(A),await photo(B)];
+    const real=window.createImageBitmap.bind(window),held=[];let closed=0;
+    // The first bitmap request of each round is held until released.
+    window.createImageBitmap=(...args)=>{if(held.length&&held.every(h=>h.released))return real(...args);
+      return new Promise(resolve=>held.push({released:false,release:async()=>{const bitmap=await real(...args);const close=bitmap.close.bind(bitmap);bitmap.close=()=>{closed++;close();};resolve(bitmap);}}));};
+    const delivered=[];const scanner=BilikaraKtvScanner.create({video:document.createElement('video'),onDecode:value=>{delivered.push(value);},onError:()=>{}});
+    const outcome=promise=>promise.then(()=>'ok',error=>error.name||error.code);
+    const first=outcome(scanner.file(fileA));
+    await new Promise(resolve=>{const wait=()=>held.length?resolve():setTimeout(wait,10);wait();});
+    held[0].released=true;
+    const second=outcome(scanner.file(fileB));
+    const firstResult=await first;
+    const secondResult=await second;
+    await held[0].release();await new Promise(resolve=>setTimeout(resolve,200));
+    // Closing while the bitmap step is pending settles at once.
+    held.length=0;
+    const third=outcome(scanner.file(fileA));
+    await new Promise(resolve=>{const wait=()=>held.length?resolve():setTimeout(wait,10);wait();});
+    const closedAt=performance.now();scanner.stop();
+    const thirdResult=await third,settle=performance.now()-closedAt;
+    await held[0].release();await new Promise(resolve=>setTimeout(resolve,200));
+    return {firstResult,secondResult,thirdResult,settle,delivered,closed};
+  },{A,B});
+  assert.equal(result.firstResult,'AbortError','the older import is retired');
+  assert.equal(result.secondResult,'ok');
+  assert.equal(result.thirdResult,'AbortError');
+  assert.ok(result.settle<100,`closing settles the pending import (${Math.round(result.settle)} ms)`);
+  assert.deepEqual(result.delivered,[B],'only the newer import delivers; late bitmaps never do');
+  assert.equal(result.closed,2,'both late bitmaps are closed');
 });

@@ -17,15 +17,19 @@ Verify its npm SHA-512 integrity before extracting the two named files:
 
 `ktv-scanner.js` bounds image size and decode dimensions, checks for ambiguous
 multiple codes, retires pending reads/camera acquisition, and stops tracks on
-exit. Imports accept at most 25 MB and 50 MP, are decoded to a 1600px working
-frame (`createImageBitmap` resizing where available) and run in a same-origin
-worker that loads this file; the page terminates it after a 4 s budget plus
-grace. Without a worker the same ladder runs on the page with the same budget,
-yielding between steps. The ladder retries area-averaged scales, an
-edge-density focus crop, a center crop and 3x3 smoothing against screen moire;
-the live camera keeps one 1024px pass per frame. Every found code is masked
-and the view re-read; the primary view, its overlapping quadrants and the
-working frame are checked the same way, so only a second code with a different
-payload counts as ambiguous. Too large, unreadable, not found, multiple and
-timeout each have their own message. Browser/native camera behavior and real KTV photographs require separate
+exit. Imports accept at most 25 MB and 50 MP. The source is decoded once, to at
+most 3200px (`createImageBitmap` resizing; without it only sources up to 24 MP
+are drawn at full size), giving a 1600px working frame and a finer view. One
+8 s deadline covers loading, the bitmap, native detection and decoding; the
+decoder itself gets at most 4 s and checks before every call that it can still
+finish. Each import paints on its own canvas; closing or a newer import settles
+its pending steps (AbortError) and discards late results. Decoding runs in a
+same-origin worker that loads this file and is terminated at the deadline;
+without a worker the page runs the same steps and yields between them. Every
+found code is masked and the view read again; the primary view, its
+overlapping quadrants, the working frame and native-scale tiles of the finer
+view are checked the same way (views without strong edges outside known codes
+are skipped), so only a second code with a different payload counts as
+ambiguous. Too large, unreadable, not found, multiple and timeout each have
+their own message. The script needs no syntax beyond Chromium 83. Browser/native camera behavior and real KTV photographs require separate
 device verification; a successful synthetic QR decode does not qualify them.

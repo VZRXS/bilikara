@@ -10,10 +10,10 @@ function pixels(text,scale=5){const code=qr(0,'M');code.addData(text);code.make(
 function canvas(image){return{width:image.width,height:image.height,getContext:()=>({getImageData:()=>({...image,data:new Uint8ClampedArray(image.data)})})};}
 const homePrefix='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678&name=';
 function bytePixels(bytes){const previous=qr.stringToBytes;try{qr.stringToBytes=()=>Array.from(bytes);return pixels('synthetic bytes');}finally{qr.stringToBytes=previous;}}
-function environment({dataset={},userAgent='',BarcodeDetector,image=null,TextDecoder:Decoder=TextDecoder}={}){
+function environment({dataset={},userAgent='',BarcodeDetector,image=null,workerUrl='',TextDecoder:Decoder=TextDecoder}={}){
  const timers=new Set(),urls=new Set();let cameraResolve,cameraReject;
  const video={hidden:true,srcObject:null,pause(){},async play(){}},context={jsQR,BarcodeDetector,TextDecoder:Decoder,isSecureContext:true,navigator:{userAgent,mediaDevices:{getUserMedia:()=>new Promise((resolve,reject)=>{cameraResolve=resolve;cameraReject=reject;})}},
-  document:{documentElement:{dataset},createElement:()=>image?{...canvas(image),getContext:()=>({fillRect(){},drawImage(){},getImageData:()=>({...image,data:new Uint8ClampedArray(image.data)})})}:{}},performance,requestAnimationFrame:()=>1,cancelAnimationFrame(){},
+  document:{documentElement:{dataset},currentScript:{src:workerUrl},createElement:()=>image?{...canvas(image),getContext:()=>({fillRect(){},drawImage(){},getImageData:()=>({...image,data:new Uint8ClampedArray(image.data)})})}:{}},performance,requestAnimationFrame:()=>1,cancelAnimationFrame(){},
   URL:class extends URL{static createObjectURL(){urls.add('blob:owned');return'blob:owned';}static revokeObjectURL(url){urls.delete(url);}},
   Image:class{constructor(){this.naturalWidth=image?.width;this.naturalHeight=image?.height;}set src(value){this.value=value;if(value&&image)queueMicrotask(()=>this.onload?.());}},
   setTimeout(fn,ms){const id=setTimeout(fn,ms);timers.add(id);return id;},clearTimeout(id){timers.delete(id);clearTimeout(id);}};
@@ -320,14 +320,30 @@ test('native detector duplicates of one payload are accepted; different payloads
 });
 // Review round 1: reviewer layouts (synthetic payloads, white ground, module
 // grid origin at x,y with `scale` pixels per module).
-function placed(width,height,codes){
+function placed(width,height,codes,background=255){
  const data=new Uint8ClampedArray(width*height*4).fill(255);
- for(const {text,x,y,scale}of codes){const code=qr(0,'M');code.addData(text);code.make();const n=code.getModuleCount();
-  for(let my=0;my<n;my++)for(let mx=0;mx<n;mx++)if(code.isDark(my,mx))for(let dy=0;dy<scale;dy++)for(let dx=0;dx<scale;dx++){const p=((y+my*scale+dy)*width+x+mx*scale+dx)*4;data[p]=data[p+1]=data[p+2]=0;}}
+ if(background!==255)for(let p=0;p<data.length;p+=4)data[p]=data[p+1]=data[p+2]=background;
+ for(const {text,x,y,scale,ink=0}of codes){const code=qr(0,'M');code.addData(text);code.make();const n=code.getModuleCount();
+  for(let my=0;my<n;my++)for(let mx=0;mx<n;mx++)if(code.isDark(my,mx))for(let dy=0;dy<scale;dy++)for(let dx=0;dx<scale;dx++){const p=((y+my*scale+dy)*width+x+mx*scale+dx)*4;data[p]=data[p+1]=data[p+2]=ink;}}
  return {width,height,data};
 }
 const codeA='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=aaaaaaaa';
 const codeB='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.9:49152&token=bbbbbbbb';
+test('file() rejects a jsQR-readable low-contrast second code after the native hit is masked',async()=>{
+ const a={text:codeA,x:320,y:320,scale:2},b={text:codeB,x:67,y:71,scale:6,ink:168};
+ const image=placed(420,420,[a,b],230);
+ const masked=new Uint8ClampedArray(image.data);
+ for(let y=316;y<398;y++)masked.fill(255,(y*420+316)*4,(y*420+398)*4);
+ assert.equal(jsQR(masked,420,420)?.data,codeB);
+ const e=environment({image,BarcodeDetector:class{
+  async detect(){return [{rawValue:codeA,boundingBox:{x:a.x,y:a.y,width:74,height:74}}];}
+ }});
+ e.context.performance={now:()=>0};
+ const delivered=[];
+ const scanner=e.scanner.create({video:e.video,onDecode:text=>delivered.push(text)});
+ await assert.rejects(scanner.file({size:1024,type:'image/png'}),{code:'qr_multiple'});
+ assert.deepEqual(delivered,[]);
+});
 test('a different small code beside a large one is ambiguous even when only the full frame can read it',async()=>{
  const e=environment(),frame=placed(2048,2048,[{text:codeA,x:97,y:125,scale:7},{text:codeB,x:1681,y:1703,scale:1}]);
  const alone=placed(2048,2048,[{text:codeB,x:1681,y:1703,scale:1}]);
@@ -370,7 +386,7 @@ test('the import ladder has a wall-clock budget and yields to the event loop bet
  // The ladder stops at 60% of the budget; one decoder step may overrun it.
  assert.ok(elapsed<1000*0.6+150+250,`budget enforced (${elapsed} ms)`);
  assert.ok(calls>=2&&ticks>=calls-1,`event loop ran between steps (calls ${calls}, ticks ${ticks})`);
- assert.deepEqual({...context.BilikaraKtvScanner.limits},{MAX_IMAGE_BYTES:25*1024*1024,MAX_IMAGE_PIXELS:50000000,WORK_EDGE:1600,BUDGET_MS:4000});
+ assert.deepEqual({...context.BilikaraKtvScanner.limits},{MAX_IMAGE_BYTES:25*1024*1024,MAX_IMAGE_PIXELS:50000000,WORK_EDGE:1600,FINE_EDGE:3200,FULL_DECODE_PIXELS:24000000,BUDGET_MS:4000,IMPORT_MS:8000});
 });
 test('imports report too-large, unreadable and not-found images with separate codes',async()=>{
  const big=environment({image:{width:9000,height:6000,data:new Uint8ClampedArray(4)}});
@@ -380,4 +396,131 @@ test('imports report too-large, unreadable and not-found images with separate co
  const blank=environment({image:{width:640,height:480,data:new Uint8ClampedArray(640*480*4).fill(255)}});
  const none=blank.scanner.create({video:blank.video,onDecode:()=>assert.fail('decoded'),onError:error=>assert.fail(error)});
  await assert.rejects(none.file({size:1024,type:'image/png'}),error=>error.code==='qr_not_found');assert.equal(blank.urls.size,0);
+});
+test('without a worker no decoder step starts that cannot finish in the budget, and a late result is not returned',async()=>{
+ const frame={...pixels('https://example.invalid/budget'),scale:1,x:0,y:0};
+ for(const cost of [700,1500]){
+  let time=0;const context={jsQR:(...args)=>{time+=cost;return jsQR(...args);},TextDecoder,setTimeout,clearTimeout,document:{documentElement:{dataset:{}}},navigator:{userAgent:''}};
+  context.window=context;vm.runInNewContext(source,context);
+  await assert.rejects(context.BilikaraKtvScanner.search(frame,{thorough:true,budgetMs:1000,now:()=>time}),error=>error.code==='qr_timeout',`decoder cost ${cost} ms`);
+  assert.ok(time<=1000+cost,`stopped before overrunning by more than one started step (${time} ms)`);
+ }
+});
+test('an empty final decoder call that crosses four seconds is a timeout',async()=>{
+ const e=environment(),frame={...placed(64,64,[]),scale:1,x:0,y:0};
+ let calls=0,time=0;
+ const options={thorough:true,now:()=>time,pause:async()=>{}};
+ e.context.jsQR=()=>{calls++;return null;};
+ assert.equal(await e.scanner.search(frame,options),null);
+ const lastCall=calls;
+ calls=0;
+ e.context.jsQR=()=>{if(++calls===lastCall)time=4100;return null;};
+ await assert.rejects(e.scanner.search(frame,options),{code:'qr_timeout'});
+ assert.equal(calls,lastCall);
+});
+for(const [start,received,reply] of [[0,4200,{text:codeA}],[6000,8200,{text:codeA}],[0,4000,{text:null}]]){
+ test(`file() discards a Worker reply received at ${received} ms before the timer runs`,async()=>{
+  let time=0,terminated=0,send;
+  const e=environment({image:placed(64,64,[]),workerUrl:'ktv-scanner.js',BarcodeDetector:class{
+   async detect(){time=start;return [];}
+  }});
+  e.context.performance={now:()=>time};
+  e.context.Worker=class{
+   postMessage(){
+    send=this.onmessage.bind(this);
+    queueMicrotask(()=>{time=received;send({data:reply});});
+   }
+   terminate(){terminated++;}
+  };
+  const delivered=[];
+  const scanner=e.scanner.create({video:e.video,onDecode:text=>delivered.push(text)});
+  await assert.rejects(scanner.file({size:1024,type:'image/png'}),{code:'qr_timeout'});
+  assert.equal(terminated,1);
+  send({data:{text:codeB}});
+  await Promise.resolve();
+  assert.deepEqual(delivered,[]);
+  assert.equal(e.timers.size,0);
+ });
+}
+test('the page terminates a silent Worker at four seconds and ignores its queued message',async()=>{
+ const e=environment({image:placed(64,64,[]),workerUrl:'ktv-scanner.js'});
+ const timers=new Map(),delivered=[];
+ let time=0,instance,late,ready,terminated=0;
+ const started=new Promise(resolve=>{ready=resolve;});
+ e.context.performance={now:()=>time};
+ e.context.setTimeout=(callback,ms)=>{timers.set(callback,ms);return callback;};
+ e.context.clearTimeout=callback=>timers.delete(callback);
+ e.context.Worker=class{
+  postMessage(){instance=this;late=this.onmessage;ready();}
+  terminate(){terminated++;}
+ };
+ const scanner=e.scanner.create({video:e.video,onDecode:text=>delivered.push(text)});
+ const outcome=scanner.file({size:1024,type:'image/png'});
+ await started;
+ assert.deepEqual([...timers.values()],[4000]);
+ time=4000;
+ for(const fire of timers.keys())fire();
+ await assert.rejects(outcome,{code:'qr_timeout'});
+ assert.equal(terminated,1);
+ assert.equal(instance.onmessage,null);
+ late({data:{text:codeA}});
+ await Promise.resolve();
+ assert.deepEqual(delivered,[]);
+ assert.equal(timers.size,0);
+});
+test('a Worker startup failure leaves only the unspent decode budget for the page',async()=>{
+ const e=environment({image:placed(64,64,[]),workerUrl:'ktv-scanner.js'});
+ let time=0,calls=0,terminated=0;
+ e.context.performance={now:()=>time};
+ e.context.Worker=class{
+  postMessage(){time=3500;this.onerror({preventDefault(){}});}
+  terminate(){terminated++;}
+ };
+ e.context.jsQR=()=>{calls++;time+=600;return null;};
+ const scanner=e.scanner.create({video:e.video,onDecode:()=>assert.fail('delivered a late result')});
+ await assert.rejects(scanner.file({size:1024,type:'image/png'}),{code:'qr_timeout'});
+ assert.equal(calls,1);
+ assert.equal(terminated,1);
+});
+test('a result arriving after the overall deadline during native detection is a timeout',async()=>{
+ let time=0;
+ const e=environment({image:placed(64,64,[]),BarcodeDetector:class{
+  async detect(){time=8200;return [{rawValue:codeA},{rawValue:codeB}];}
+ }});
+ e.context.performance={now:()=>time};
+ const scanner=e.scanner.create({video:e.video,onDecode:()=>assert.fail('delivered a late result')});
+ await assert.rejects(scanner.file({size:1024,type:'image/png'}),{code:'qr_timeout'});
+ assert.equal(e.urls.size,0);
+});
+test('closing the scanner settles a pending import and a stale import never delivers',async()=>{
+ const loads=[];
+ const context={jsQR,TextDecoder,setTimeout,clearTimeout,performance,
+  document:{documentElement:{dataset:{}},createElement:()=>({getContext:()=>({fillRect(){},drawImage(){},getImageData:()=>({...code,data:new Uint8ClampedArray(code.data)})})})},
+  navigator:{userAgent:''},URL:class extends URL{static createObjectURL(){return 'blob:owned';}static revokeObjectURL(){}},
+  Image:class{constructor(){this.naturalWidth=code.width;this.naturalHeight=code.height;loads.push(this);}set src(value){this.value=value;}},requestAnimationFrame:()=>1,cancelAnimationFrame(){}};
+ const code=pixels('https://example.invalid/second-import');
+ context.window=context;vm.runInNewContext(source,context);
+ const decoded=[],video={pause(){},hidden:true,srcObject:null};
+ const scanner=context.BilikaraKtvScanner.create({video,onDecode:raw=>decoded.push(raw),onError:error=>assert.fail(error)});
+ const first=scanner.file({size:1024,type:'image/png'});
+ scanner.stop();
+ await assert.rejects(first,error=>error.name==='AbortError','closing settles the pending load');
+ const older=scanner.file({size:1024,type:'image/png'}),newer=scanner.file({size:1024,type:'image/png'});
+ await assert.rejects(older,error=>error.name==='AbortError','a newer import retires the older one');
+ loads[1].onload?.();loads[2].onload();
+ await newer;
+ assert.deepEqual(decoded,['https://example.invalid/second-import'],'only the newer import delivers');
+});
+test('the scanner scripts parse unchanged for the Android WebView 83 compatibility baseline',async()=>{
+ const {transformSync}=await import('esbuild');
+ const {readdirSync}=await import('node:fs');
+ const scripts=readdirSync(new URL('../static/',import.meta.url)).filter(name=>/^ktv-scanner.*\.js$/.test(name));
+ assert.ok(scripts.includes('ktv-scanner.js'));
+ for(const name of scripts){
+  const code=readFileSync(new URL(`../static/${name}`,import.meta.url),'utf8');
+  // esbuild lowers any syntax newer than the target; identical output means
+  // the file needs no lowering for Chromium 83.
+  const lowered=transformSync(code,{loader:'js',target:'chrome83'}).code,modern=transformSync(code,{loader:'js',target:'esnext'}).code;
+  assert.equal(lowered,modern,`${name} uses syntax newer than Chromium 83`);
+ }
 });
