@@ -5,11 +5,17 @@ use crate::app_state::AppState;
 use crate::app_state::native_session::NativeSession;
 use bilikara_rust::KtvRequestV1;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 const MAX_CONNECTIONS: usize = 128;
 const INVITATION_TTL: Duration = Duration::from_secs(60);
 const ASSISTANCE_TTL: Duration = Duration::from_secs(300);
+/// A resumable LAN page that loses its event stream (a phone browser moved to
+/// another App freezes or drops it) keeps its presence this long. The session's
+/// own deadline still bounds the grant; the grace never renews it.
+pub(crate) const AWAY_GRACE: Duration = Duration::from_secs(180);
+const RESUME_KEY_MAX: usize = 128;
+const ENDED_MEMORY: usize = 16;
 pub(crate) type RegisteredRemote = (String, String, u64);
 pub(crate) type InternetPresence = (String, String, Option<RegisteredRemote>);
 
@@ -23,6 +29,25 @@ struct Presence {
     id: String,
     owner: Owner,
     identity: Option<(String, String, u64)>,
+    // Per-tab key a returning LAN page presents with the same device token.
+    // Empty means the presence can never be rebound and closes with its stream.
+    resume_key: String,
+    streams: usize,
+    // The page reported that it is hidden while its stream is still open.
+    hidden: bool,
+    // The page's visibility sequence last applied. It only increases; odd
+    // values are foreground and even values background, so any delivery order
+    // of streams, requests and beacons converges on the newest page state.
+    seq: u64,
+    // The document reported that it is unloading; it can never rebind.
+    leaving: bool,
+    // Set when the last stream closed; reaching it retires the presence.
+    away_deadline: Option<Instant>,
+}
+impl Presence {
+    fn away(&self) -> bool {
+        self.hidden || self.away_deadline.is_some()
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -79,6 +104,8 @@ struct Session {
     resume_candidate: Option<String>,
     // Survives presence removal: only Internet candidates support recovery.
     confidential: bool,
+    // Why a Disconnected session ended, when that is more specific.
+    end_reason: Option<&'static str>,
 }
 #[derive(Clone)]
 struct CandidateBinding {
@@ -140,6 +167,16 @@ pub(crate) struct Assistance {
     session: Option<Session>,
     candidate: Option<Candidate>,
     pub(crate) connecting: Option<(u64, String)>,
+    // One scheduled expiry check at a time for all away presences.
+    away_timer: bool,
+    // Recently ended away presences, so their own page learns the real reason.
+    ended: VecDeque<Ended>,
+}
+struct Ended {
+    id: String,
+    token: String,
+    key: String,
+    reason: &'static str,
 }
 fn error(code: &str) -> ApiError {
     ApiError::new(
@@ -154,7 +191,7 @@ fn random_id() -> Result<String, ApiError> {
     Ok(bytes.iter().map(|v| format!("{v:02x}")).collect())
 }
 impl Assistance {
-    fn add(&mut self, owner: Owner) -> Result<String, ApiError> {
+    fn add(&mut self, owner: Owner, resume_key: &str) -> Result<String, ApiError> {
         if self.connections.len() >= MAX_CONNECTIONS {
             return Err(error("connection_limit"));
         }
@@ -165,22 +202,54 @@ impl Assistance {
                 id: id.clone(),
                 owner,
                 identity: None,
+                resume_key: resume_key.into(),
+                streams: 1,
+                hidden: false,
+                seq: 0,
+                leaving: false,
+                away_deadline: None,
             },
         );
         Ok(id)
+    }
+    fn presence_label(&self, connection: &str) -> &'static str {
+        match self.connections.get(connection) {
+            Some(p) if p.away() => "away",
+            Some(_) => "connected",
+            None => "gone",
+        }
     }
     fn session_view(&self) -> Value {
         self.session.as_ref().map(|s|json!({"request_id":s.id,"connection_id":s.connection,
             "status":s.phase.label(),"kind":if s.resume_candidate.is_some(){"resume"}else{"scan"},"remaining_seconds":s.deadline.saturating_duration_since(Instant::now()).as_secs(),"error_code":s.error})).unwrap_or(Value::Null)
     }
+    /// Host-only: the LAN away grace is projected for LAN sessions alone. The
+    /// Remote's own private frames and Internet sessions keep their fields.
+    fn host_session_view(&self) -> Value {
+        let mut value = self.session_view();
+        if let Some(s) = self.session.as_ref().filter(|s| !s.confidential) {
+            value["remote_presence"] = json!(self.presence_label(&s.connection));
+            if let Some(reason) = s.end_reason {
+                value["end_reason"] = json!(reason);
+            }
+        }
+        value
+    }
+    fn session_active_on(&self, connection: &str) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.connection == connection && s.phase.active())
+    }
     pub(crate) fn host_snapshot(&self) -> Value {
-        let devices:Vec<_>=self.connections.values().filter_map(|p|p.identity.as_ref().map(|(name,_,_)|
+        // An away page cannot answer an invitation; its own session reports
+        // remote_presence instead of keeping it in the chooser.
+        let devices:Vec<_>=self.connections.values().filter(|p|!p.away()).filter_map(|p|p.identity.as_ref().map(|(name,_,_)|
             json!({"connection_id":p.id,"name":name,"transport":if matches!(p.owner,Owner::Lan(_)){"lan"}else{"internet"},"label":&p.id[..6],"scan_eligible":true}))).collect();
         let recovery = self
             .candidate
             .as_ref()
             .filter(|c| c.recoverable && Instant::now() < c.deadline);
-        json!({"devices":devices,"session":self.session_view(),"recovery":{"available":recovery.is_some(),"source_label":recovery.map(|c|&c.origin.connection[..6]),"remaining_seconds":recovery.map(|c|c.deadline.saturating_duration_since(Instant::now()).as_secs())}})
+        json!({"devices":devices,"session":self.host_session_view(),"recovery":{"available":recovery.is_some(),"source_label":recovery.map(|c|&c.origin.connection[..6]),"remaining_seconds":recovery.map(|c|c.deadline.saturating_duration_since(Instant::now()).as_secs())}})
     }
     fn private_snapshot(
         &self,
@@ -282,15 +351,239 @@ pub(crate) fn host_snapshot(state: &NativeSession) -> Value {
     );
     value
 }
+/// An unresumable presence, as for a stream without a page key.
+#[cfg(test)]
 pub(crate) fn open_lan(app: &mut AppState, identity: &Identity) -> Result<String, ApiError> {
+    open_lan_stream(app, identity, "", 0)
+}
+/// A page key is only a rebinding hint: it never grants anything by itself.
+/// The returning stream must carry the same device token as the presence.
+pub(crate) fn valid_resume_key(key: &str) -> bool {
+    (8..=RESUME_KEY_MAX).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+/// Applies a page visibility report if it is newer than the last one. Zero
+/// means no report (older clients); parity carries the visibility.
+fn apply_seq(p: &mut Presence, seq: u64) -> bool {
+    if seq == 0 || seq <= p.seq {
+        return false;
+    }
+    p.seq = seq;
+    let hidden = seq.is_multiple_of(2);
+    let changed = p.hidden != hidden;
+    p.hidden = hidden;
+    changed
+}
+/// Same-page proof for a LAN presence: the device cookie and, for a resumable
+/// presence, the page key it was opened with. Knowing a connection ID alone, or
+/// sharing the device cookie from another tab, is not enough.
+fn same_page(p: &Presence, identity: &Identity, page_key: &str) -> bool {
+    matches!(&p.owner, Owner::Lan(owner) if owner.token == identity.token)
+        && (p.resume_key.is_empty() || p.resume_key == page_key)
+}
+/// Retires away presences whose grace passed, or that no longer carry an
+/// active assistance session (only such a session is worth resuming).
+fn expire_away(app: &mut AppState) {
+    let now = Instant::now();
+    let assistance = &app.native().ktv;
+    let expired: Vec<_> = assistance
+        .connections
+        .values()
+        .filter_map(|p| {
+            let deadline = p.away_deadline?;
+            if now >= deadline {
+                Some((p.id.clone(), Some("remote_away_timeout")))
+            } else if !assistance.session_active_on(&p.id) {
+                Some((p.id.clone(), None))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (id, reason) in expired {
+        close_with(app, &id, reason);
+    }
+}
+/// Opens a LAN event stream presence. A stream returning with the same device
+/// token and page key while its presence is still kept (including the away
+/// grace) rebinds to it, so an active assistance session continues unchanged.
+pub(crate) fn open_lan_stream(
+    app: &mut AppState,
+    identity: &Identity,
+    resume_key: &str,
+    seq: u64,
+) -> Result<String, ApiError> {
     if app.native_authorize(identity, false)? {
         return Err(error("remote_only"));
     }
-    let id = app.native().ktv.add(Owner::Lan(identity.clone()))?;
+    let resume_key = if valid_resume_key(resume_key) {
+        resume_key
+    } else {
+        ""
+    };
+    // Admission never counts presences whose grace already ended.
+    expire_away(app);
+    if !resume_key.is_empty() {
+        let state = app.native();
+        if let Some(p) = state.ktv.connections.values_mut().find(|p| {
+            !p.leaving && p.resume_key == resume_key && same_page(p, identity, resume_key)
+        }) {
+            let was_away = p.away();
+            p.streams += 1;
+            p.away_deadline = None;
+            apply_seq(p, seq);
+            let id = p.id.clone();
+            if was_away != p.away() {
+                state.revision += 1;
+            }
+            refresh(app);
+            return Ok(id);
+        }
+    }
+    let id = app
+        .native()
+        .ktv
+        .add(Owner::Lan(identity.clone()), resume_key)?;
+    apply_seq(app.native().ktv.connections.get_mut(&id).unwrap(), seq);
     refresh(app);
     Ok(id)
 }
+/// One event stream of a LAN presence ended. A resumable page with an active
+/// assistance session becomes away; everything else closes at once as before.
+/// Returns a delay only when the caller must schedule the single expiry check.
+pub(crate) fn detach_lan(app: &mut AppState, id: &str) -> Option<Duration> {
+    let state = app.native();
+    let p = state.ktv.connections.get_mut(id)?;
+    p.streams = p.streams.saturating_sub(1);
+    if p.streams > 0 {
+        return None;
+    }
+    let keep = !p.resume_key.is_empty() && !p.leaving;
+    if !keep || !state.ktv.session_active_on(id) {
+        close(app, id);
+        return None;
+    }
+    let p = state.ktv.connections.get_mut(id).unwrap();
+    p.away_deadline = Some(Instant::now() + AWAY_GRACE);
+    state.revision += 1;
+    if state.ktv.away_timer {
+        return None;
+    }
+    state.ktv.away_timer = true;
+    Some(AWAY_GRACE)
+}
+/// The scheduled expiry check. Retires expired presences and returns the delay
+/// to the next away deadline, if any, so only one check is ever pending.
+pub(crate) fn away_tick(app: &mut AppState) -> Option<Duration> {
+    app.native().ktv.away_timer = false;
+    refresh(app);
+    let now = Instant::now();
+    let state = app.native();
+    let next = state
+        .ktv
+        .connections
+        .values()
+        .filter_map(|p| p.away_deadline)
+        .min()?;
+    state.ktv.away_timer = true;
+    Some(next.saturating_duration_since(now))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AwayRequest {
+    connection_id: String,
+    // The page key; sendBeacon cannot carry the client header.
+    #[serde(default)]
+    client_id: String,
+    seq: u64,
+    // The document is being unloaded (non-persisted pagehide). Its per-document
+    // key can never return, so the presence closes with its stream as before.
+    #[serde(default)]
+    leaving: bool,
+}
+/// The page reports it is being hidden (pagehide/background). This is not a
+/// disconnect: nothing is revoked, the Host only shows the Remote as away.
+pub(crate) fn report_away(
+    app: &mut AppState,
+    identity: &Identity,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let request: AwayRequest = serde_json::from_value(body.clone())
+        .map_err(|_| ApiError::invalid("Invalid KTV presence report"))?;
+    let state = app.native();
+    let p = state
+        .ktv
+        .connections
+        .get_mut(&request.connection_id)
+        .filter(|p| same_page(p, identity, &request.client_id))
+        .ok_or_else(|| error("offline"))?;
+    if request.leaving {
+        p.leaving = true;
+        if p.streams == 0 {
+            close(app, &request.connection_id);
+            return Ok(json!({}));
+        }
+    }
+    if apply_seq(p, request.seq) {
+        state.revision += 1;
+    }
+    Ok(json!({}))
+}
+/// A same-page request carries the page's current visibility sequence.
+fn mark_present(app: &mut AppState, id: &str, seq: Option<u64>) {
+    let state = app.native();
+    if let Some(p) = state.ktv.connections.get_mut(id)
+        && apply_seq(p, seq.unwrap_or(0))
+    {
+        state.revision += 1;
+    }
+}
+/// The error for a same-page request naming a connection that no longer
+/// exists. Only that page (cookie and key) learns why its away record ended.
+fn ended_error(app: &mut AppState, id: &str, identity: &Identity) -> ApiError {
+    let reason = app
+        .native()
+        .ktv
+        .ended
+        .iter()
+        .rev()
+        .find(|e| e.id == id && e.token == identity.token && e.key == identity.client)
+        .map(|e| e.reason);
+    match reason {
+        Some("remote_away_timeout") => error("away_expired"),
+        Some("host_cancelled") => error("host_cancelled"),
+        _ => error("offline"),
+    }
+}
 pub(crate) fn close(app: &mut AppState, id: &str) {
+    close_with(app, id, None);
+}
+fn close_with(app: &mut AppState, id: &str, reason: Option<&'static str>) {
+    let state = app.native();
+    if let Some(p) = state.ktv.connections.get(id)
+        && p.away_deadline.is_some()
+        && let Owner::Lan(owner) = &p.owner
+    {
+        // Remember why this away page's record ended for its own return.
+        let ended = reason.unwrap_or_else(|| {
+            match state.ktv.session.as_ref().filter(|s| s.connection == id) {
+                Some(s) if matches!(s.phase, Phase::Canceled | Phase::Declined) => "host_cancelled",
+                _ => "session_ended",
+            }
+        });
+        let record = Ended {
+            id: id.into(),
+            token: owner.token.clone(),
+            key: p.resume_key.clone(),
+            reason: ended,
+        };
+        state.ktv.ended.push_back(record);
+        while state.ktv.ended.len() > ENDED_MEMORY {
+            state.ktv.ended.pop_front();
+        }
+    }
     if app.native().ktv.connections.remove(id).is_some() {
         if app
             .native()
@@ -300,6 +593,9 @@ pub(crate) fn close(app: &mut AppState, id: &str) {
             .is_some_and(|s| s.connection == id && s.phase.active())
         {
             retire(app, Phase::Disconnected);
+            if let Some(s) = app.native().ktv.session.as_mut() {
+                s.end_reason = reason;
+            }
         }
         app.native().revision += 1;
     }
@@ -398,6 +694,7 @@ fn discard_candidate(state: &mut NativeSession) {
     // Never release busy/connecting here: a retired worker owns its rollback.
 }
 pub(crate) fn refresh(app: &mut AppState) {
+    expire_away(app);
     let peers = app.native_ktv_internet();
     let old: Vec<_> = app.native().ktv.connections.values().cloned().collect();
     for p in old {
@@ -430,7 +727,7 @@ pub(crate) fn refresh(app: &mut AppState) {
             .connections
             .values()
             .any(|p| matches!(&p.owner,Owner::Internet(id,e) if *id==peer&&*e==epoch))
-            && let Ok(id) = app.native().ktv.add(Owner::Internet(peer, epoch))
+            && let Ok(id) = app.native().ktv.add(Owner::Internet(peer, epoch), "")
         {
             app.native().ktv.connections.get_mut(&id).unwrap().identity = identity;
             app.native().revision += 1;
@@ -525,6 +822,7 @@ fn start(app: &mut AppState, connection: &str, phase: Phase) -> Result<(), ApiEr
         .ktv
         .connections
         .get(connection)
+        .filter(|p| !p.away())
         .ok_or_else(|| error("offline"))?;
     let confidential = matches!(presence.owner, Owner::Internet(..));
     if phase == Phase::PendingRemote && state.cast.room_busy {
@@ -548,6 +846,7 @@ fn start(app: &mut AppState, connection: &str, phase: Phase) -> Result<(), ApiEr
         replacing: false,
         resume_candidate: None,
         confidential,
+        end_reason: None,
     });
     state.revision += 1;
     Ok(())
@@ -901,6 +1200,9 @@ fn host_candidate_connection(
 pub(crate) struct LanRequest {
     connection_id: String,
     request: KtvRequestV1,
+    // The page's visibility sequence; absent for clients without the grace.
+    #[serde(default)]
+    presence_seq: Option<u64>,
 }
 pub(crate) fn lan_route(
     context: &Arc<HostContext>,
@@ -916,10 +1218,11 @@ pub(crate) fn lan_route(
             .ktv
             .connections
             .get(&request.connection_id)
-            .is_some_and(|p| matches!(&p.owner,Owner::Lan(owner) if owner.token==identity.token))
+            .is_some_and(|p| same_page(p, identity, &identity.client))
         {
-            return Err(error("offline"));
+            return Err(ended_error(app, &request.connection_id, identity));
         }
+        mark_present(app, &request.connection_id, request.presence_seq);
         Ok(())
     })?;
     remote(context, &request.connection_id, request.request, false)
@@ -1302,6 +1605,317 @@ mod tests {
                 Phase::Connecting
             );
         }
+    }
+    fn resumable(app: &mut AppState, token: &str, key: &str) -> (Identity, String) {
+        let (identity, _) = lan(app, token, true);
+        let id = open_lan_stream(app, &identity, key, 1).unwrap();
+        // The page itself sends its key as the client header.
+        let page = Identity {
+            client: key.into(),
+            ..identity
+        };
+        (page, id)
+    }
+    fn away_body(id: &str, key: &str, seq: u64) -> Value {
+        json!({"connection_id":id,"client_id":key,"seq":seq})
+    }
+    #[test]
+    fn background_stream_loss_keeps_the_session_and_the_same_page_rebinds() {
+        let mut app = setup();
+        let (page, id) = resumable(&mut app, "phone", "page-key-0001");
+        let request = staged(&mut app, &id);
+        let session_deadline = app.native().ktv.session.as_ref().unwrap().deadline;
+        let candidate_deadline = app.native().ktv.candidate.as_ref().unwrap().deadline;
+        assert_eq!(detach_lan(&mut app, &id), Some(AWAY_GRACE));
+        refresh(&mut app);
+        let view = host_snapshot(app.native());
+        assert_eq!(view["session"]["status"], "authorization_pending");
+        assert_eq!(view["session"]["remote_presence"], "away");
+        assert!(view["session"]["end_reason"].is_null());
+        assert!(
+            view["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["connection_id"] != id.as_str()),
+            "an away page is not offered for new invitations"
+        );
+        // The Remote's own private frame keeps its original fields.
+        let private = connection_frame(&mut app, &id);
+        assert!(private["session"].get("remote_presence").is_none());
+        assert!(private["session"].get("end_reason").is_none());
+        // Another device token or another page key cannot take the presence.
+        let (stranger, _) = lan(&mut app, "other", true);
+        assert_ne!(
+            open_lan_stream(&mut app, &stranger, "page-key-0001", 3).unwrap(),
+            id
+        );
+        assert_ne!(
+            open_lan_stream(&mut app, &page, "page-key-0002", 3).unwrap(),
+            id
+        );
+        assert_eq!(
+            open_lan_stream(&mut app, &page, "page-key-0001", 3).unwrap(),
+            id
+        );
+        let view = host_snapshot(app.native());
+        assert_eq!(view["session"]["remote_presence"], "connected");
+        assert_eq!(view["candidate_owned"], true);
+        validate_check(&mut app, &id, (&request, "host-epoch")).unwrap();
+        // Rebinding never renews the grant.
+        assert_eq!(
+            app.native().ktv.session.as_ref().unwrap().deadline,
+            session_deadline
+        );
+        assert_eq!(
+            app.native().ktv.candidate.as_ref().unwrap().deadline,
+            candidate_deadline
+        );
+        begin_check(&mut app, &id, (&request, "host-epoch")).unwrap();
+    }
+    #[test]
+    fn overlapping_streams_only_go_away_after_the_last_one_ends() {
+        let mut app = setup();
+        let (page, id) = resumable(&mut app, "phone", "page-key-0001");
+        staged(&mut app, &id);
+        // A watchdog reconnect can open the new stream before the old one ends.
+        assert_eq!(
+            open_lan_stream(&mut app, &page, "page-key-0001", 1).unwrap(),
+            id
+        );
+        assert_eq!(detach_lan(&mut app, &id), None);
+        assert_eq!(app.native().ktv.presence_label(&id), "connected");
+        assert_eq!(detach_lan(&mut app, &id), Some(AWAY_GRACE));
+        assert_eq!(app.native().ktv.presence_label(&id), "away");
+    }
+    #[test]
+    fn same_page_proof_is_required_for_commands_and_away_reports() {
+        let mut app = setup();
+        let (page, id) = resumable(&mut app, "phone", "page-key-0001");
+        staged(&mut app, &id);
+        detach_lan(&mut app, &id).unwrap();
+        // Another tab of the same device (same cookie, its own key) knows the
+        // connection ID but is not the page that owns it.
+        let other_tab = Identity {
+            client: "page-key-0002".into(),
+            ..page.clone()
+        };
+        let owned = |app: &mut AppState, identity: &Identity, key: &str| {
+            app.native()
+                .ktv
+                .connections
+                .get(&id)
+                .is_some_and(|p| same_page(p, identity, key))
+        };
+        assert!(owned(&mut app, &page, "page-key-0001"));
+        assert!(!owned(&mut app, &other_tab, "page-key-0002"));
+        assert!(
+            !owned(&mut app, &page, ""),
+            "a connection ID alone is not enough"
+        );
+        let (stranger, _) = lan(&mut app, "other", true);
+        assert!(!owned(&mut app, &stranger, "page-key-0001"));
+        for (identity, key) in [(&other_tab, "page-key-0002"), (&stranger, "page-key-0001")] {
+            let mut body = away_body(&id, key, 9);
+            body["leaving"] = json!(true);
+            assert_eq!(
+                report_away(&mut app, identity, &body).unwrap_err().code,
+                "ktv_offline"
+            );
+        }
+        assert!(app.native().ktv.connections.contains_key(&id));
+        assert!(app.native().ktv.session.as_ref().unwrap().phase.active());
+        // The owning page's own unload report retires the zero-stream presence.
+        let mut body = away_body(&id, "page-key-0001", 2);
+        body["leaving"] = json!(true);
+        report_away(&mut app, &page, &body).unwrap();
+        assert!(!app.native().ktv.connections.contains_key(&id));
+        assert_eq!(
+            app.native().ktv.session.as_ref().unwrap().phase,
+            Phase::Disconnected
+        );
+    }
+    #[test]
+    fn late_away_reports_never_override_a_newer_foreground() {
+        let mut app = setup();
+        let (page, id) = resumable(&mut app, "phone", "page-key-0001");
+        report_away(&mut app, &page, &away_body(&id, "page-key-0001", 2)).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "away");
+        assert_eq!(
+            start(&mut app, &id, Phase::PendingRemote).unwrap_err().code,
+            "ktv_offline",
+            "a stale chooser cannot invite an away page"
+        );
+        mark_present(&mut app, &id, Some(2));
+        assert_eq!(app.native().ktv.presence_label(&id), "away", "same epoch");
+        mark_present(&mut app, &id, Some(3));
+        assert_eq!(app.native().ktv.presence_label(&id), "connected");
+        // The beacon from the earlier hide arrives late.
+        report_away(&mut app, &page, &away_body(&id, "page-key-0001", 2)).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "connected");
+        start(&mut app, &id, Phase::PendingRemote).unwrap();
+        // A stream reopened while still hidden keeps the newer hidden report;
+        // one opened after the page returned clears it.
+        report_away(&mut app, &page, &away_body(&id, "page-key-0001", 4)).unwrap();
+        open_lan_stream(&mut app, &page, "page-key-0001", 4).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "away");
+        open_lan_stream(&mut app, &page, "page-key-0001", 5).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "connected");
+        // Hidden with a live stream never expires by itself.
+        report_away(&mut app, &page, &away_body(&id, "page-key-0001", 6)).unwrap();
+        refresh(&mut app);
+        assert!(app.native().ktv.connections.contains_key(&id));
+    }
+    #[test]
+    fn visibility_follows_the_newest_sequence_in_any_delivery_order() {
+        let mut app = setup();
+        let (page, id) = resumable(&mut app, "phone", "page-key-0001");
+        staged(&mut app, &id);
+        detach_lan(&mut app, &id).unwrap();
+        // Still hidden: a background stream retry (seq 2) arrives before the
+        // hide beacon of the same sequence. Both say hidden.
+        open_lan_stream(&mut app, &page, "page-key-0001", 2).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "away");
+        report_away(&mut app, &page, &away_body(&id, "page-key-0001", 2)).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "away");
+        // The page returns (3): a foreground stream marks it present even if
+        // its first status read failed and never arrived.
+        open_lan_stream(&mut app, &page, "page-key-0001", 3).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "connected");
+        // Late reports from older epochs, and requests without a sequence,
+        // change nothing.
+        report_away(&mut app, &page, &away_body(&id, "page-key-0001", 2)).unwrap();
+        mark_present(&mut app, &id, Some(2));
+        mark_present(&mut app, &id, None);
+        assert_eq!(app.native().ktv.presence_label(&id), "connected");
+        // A newer hide wins over an older foreground stream reopened later.
+        report_away(&mut app, &page, &away_body(&id, "page-key-0001", 4)).unwrap();
+        open_lan_stream(&mut app, &page, "page-key-0001", 3).unwrap();
+        assert_eq!(app.native().ktv.presence_label(&id), "away");
+        mark_present(&mut app, &id, Some(5));
+        assert_eq!(app.native().ktv.presence_label(&id), "connected");
+    }
+    #[test]
+    fn a_returning_page_learns_why_its_away_record_ended() {
+        for cause in ["timeout", "host_cancel", "other_tab"] {
+            let mut app = setup();
+            let (page, id) = resumable(&mut app, "phone", "page-key-0001");
+            staged(&mut app, &id);
+            detach_lan(&mut app, &id).unwrap();
+            match cause {
+                "timeout" | "other_tab" => {
+                    app.native()
+                        .ktv
+                        .connections
+                        .get_mut(&id)
+                        .unwrap()
+                        .away_deadline = Some(Instant::now() - Duration::from_secs(1));
+                }
+                _ => {
+                    let request = app.native().ktv.session.as_ref().unwrap().id.clone();
+                    permission(&mut app, &id, (&request, "host-epoch")).unwrap();
+                    retire(&mut app, Phase::Canceled);
+                }
+            }
+            refresh(&mut app);
+            assert!(!app.native().ktv.connections.contains_key(&id));
+            let asker = if cause == "other_tab" {
+                Identity {
+                    client: "page-key-0002".into(),
+                    ..page.clone()
+                }
+            } else {
+                page.clone()
+            };
+            let code = ended_error(&mut app, &id, &asker).code;
+            let expected = match cause {
+                "timeout" => "ktv_away_expired",
+                "host_cancel" => "ktv_host_cancelled",
+                _ => "ktv_offline",
+            };
+            assert_eq!(code, expected, "{cause}");
+            let session = app.native().ktv.session.as_ref().unwrap();
+            if cause == "host_cancel" {
+                assert_eq!(session.phase, Phase::Canceled);
+                assert_eq!(session.end_reason, None);
+            } else {
+                assert_eq!(session.end_reason, Some("remote_away_timeout"));
+            }
+        }
+    }
+    #[test]
+    fn only_an_active_assistance_keeps_an_away_presence() {
+        let mut app = setup();
+        let (identity, _) = lan(&mut app, "phone", true);
+        // Closed pages without assistance never occupy the shared table.
+        for n in 0..MAX_CONNECTIONS * 2 {
+            let key = format!("page-key-{n:04}");
+            let id = open_lan_stream(&mut app, &identity, &key, 1).unwrap();
+            assert_eq!(detach_lan(&mut app, &id), None);
+            assert!(!app.native().ktv.connections.contains_key(&id));
+        }
+        let (page, id) = resumable(&mut app, "phone-2", "page-key-active");
+        staged(&mut app, &id);
+        assert_eq!(detach_lan(&mut app, &id), Some(AWAY_GRACE));
+        // One pending expiry check at a time, however often the page drops.
+        open_lan_stream(&mut app, &page, "page-key-active", 3).unwrap();
+        assert_eq!(detach_lan(&mut app, &id), None);
+        assert!(app.native().ktv.away_timer);
+        let next = away_tick(&mut app).unwrap();
+        assert!(next <= AWAY_GRACE && app.native().ktv.away_timer);
+        // When the Host ends the session, the away record is released at once.
+        let request = app.native().ktv.session.as_ref().unwrap().id.clone();
+        permission(&mut app, &id, (&request, "host-epoch")).unwrap();
+        retire(&mut app, Phase::Canceled);
+        assert_eq!(away_tick(&mut app), None);
+        assert!(!app.native().ktv.connections.contains_key(&id));
+        assert!(!app.native().ktv.away_timer);
+    }
+    #[test]
+    fn away_grace_expiry_disconnects_with_a_reason_and_revokes_lan_staging() {
+        let mut app = setup();
+        let (page, id) = resumable(&mut app, "phone", "page-key-0001");
+        let request = staged(&mut app, &id);
+        detach_lan(&mut app, &id).unwrap();
+        app.native()
+            .ktv
+            .connections
+            .get_mut(&id)
+            .unwrap()
+            .away_deadline = Some(Instant::now() - Duration::from_secs(1));
+        // Admission cleans up first: the expired presence cannot be revived.
+        let fresh = open_lan_stream(&mut app, &page, "page-key-0001", 2).unwrap();
+        assert_ne!(fresh, id);
+        let session = app.native().ktv.session.as_ref().unwrap();
+        assert_eq!(session.phase, Phase::Disconnected);
+        assert_eq!(session.end_reason, Some("remote_away_timeout"));
+        assert_eq!(
+            host_snapshot(app.native())["session"]["end_reason"],
+            "remote_away_timeout"
+        );
+        assert!(app.native().ktv.candidate.is_none());
+        assert!(app.native().cast.room.is_none());
+        assert!(validate_check(&mut app, &id, (&request, "host-epoch")).is_err());
+        assert!(connection_frame(&mut app, &fresh)["session"].is_null());
+    }
+    #[test]
+    fn unresumable_streams_and_internet_sessions_keep_their_rules() {
+        let mut app = setup();
+        let (_, id) = lan(&mut app, "phone", true);
+        start(&mut app, &id, Phase::PendingHost).unwrap();
+        assert_eq!(detach_lan(&mut app, &id), None);
+        let session = app.native().ktv.session.as_ref().unwrap();
+        assert_eq!(session.phase, Phase::Disconnected);
+        assert_eq!(session.end_reason, None);
+        // Internet: no LAN presence projection and no away handling.
+        let internet = secure(&mut app, "internet-phone");
+        start(&mut app, &internet, Phase::PendingHost).unwrap();
+        let view = host_snapshot(app.native());
+        assert!(view["session"].get("remote_presence").is_none());
+        assert!(view["session"].get("end_reason").is_none());
+        assert!(!valid_resume_key("short"));
+        assert!(!valid_resume_key("page key with spaces"));
+        assert!(valid_resume_key("123e4567-e89b-42d3-a456-426614174000"));
     }
     #[test]
     fn same_device_tabs_and_same_username_have_distinct_targeted_presence() {

@@ -152,22 +152,60 @@ Internet Remote 无 I/O 的安全暂存候选在断线时可转为 Host 拥有�
 approve_resume；批准后绑定新的请求/连接并推进房间代次，不延长原始期限。
 同名用户、重复标签页或普通扫描批准都不授予恢复权限。检查中的断线、
 取消、过期、身份/场次变化、房间替换及 Host 重启不能恢复该候选。
-本地局域网不提供跨断线恢复：LAN 断线清除其未连接候选，界面不显示
+本地局域网不提供跨文档恢复：LAN 断线清除其未连接候选，界面不显示
 恢复入口；必须重新请求、获得 Host 批准并扫描。新连接不能接管旧许可。
+
+**同一页面的暂离宽限。** 手机把 Remote 页面切到其他 App（如微信授权）时
+页面隐藏、事件流常被冻结或断开，这不是离开。LAN 事件流带上本页面的
+`client_id`（每个文档一份，不持久化）；同一设备 cookie 且同一 `client_id`
+的页面在 `AWAY_GRACE`（180 秒）内重新打开事件流时重绑原连接 ID，会话、
+候选和期限都不变，宽限也不延长会话或候选自身的期限。只有承载活动协助
+会话的连接会在最后一条流结束后保留为 away；其余照旧立即关闭。会话一旦
+终止（Host 取消、拒绝或完成），away 记录在下一次刷新、准入或到期检查时
+释放，因此暂离记录不占用共享连接名额。准入新连接前先清理已到期记录；
+全部 away 记录共用一个到期检查。away 期间 Host 会话投影
+`remote_presence: "away"`（仅 LAN 会话；Remote 私有帧与 Internet 字段不变）
+并显示“Remote 暂时离开”，该连接不出现在邀请列表，`invite` 也拒绝它。
+宽限到期由 Rust 判为 `disconnected`，`end_reason` 为 `remote_away_timeout`，
+Host 显示原因。
+
+Remote 保留对话框并显示正在重连、禁用操作，只有当前私有流的帧才结束重连态。
+LAN 状态读取的网络错误、503 或无效回复无论与私有流以何种顺序到达都不退役
+连接；只有 Rust 对同页查询给出的明确终态才退役：`ktv_away_expired`（宽限
+到期）、`ktv_host_cancelled`（away 期间 Host 取消或拒绝）、`ktv_offline`
+（其他）。Rust 为最近结束的 away 连接保留有界的原因记录，只向同一设备
+cookie 加页面 key 的请求说明原因；当前流送来新连接 ID 时，Remote 以旧 ID
+做一次同页查询，按返回的实际原因提示，不再自行推断“离开过久”。
+
+可重绑连接的同页证明是设备 cookie 加页面 key：`/api/ktv/remote` 用
+`X-Bilikara-Client` 头，`/api/ktv/away` 在请求体带 `client_id`；只知道连接 ID
+或共用同一设备 cookie 的其他标签页都不能操作它。页面 key 使用密码学随机数；
+没有 Web Crypto 的环境不发送页面 key，保持不可重绑、随流立即撤销。
+页面维护只增不减的可见性序号，奇数表示前台、偶数表示后台：暂离报告带 `seq`，
+协助请求带 `presence_seq`，事件流带 `ktv_seq`。Rust 只接受严格大于已应用值的
+序号并按奇偶设定可见性，因此后台重连与同序号 beacon、前台重连与迟到报告的
+任意送达顺序都收敛到最新状态；缺少序号（0）不改变可见性。页面在 `window`
+捕获阶段先推进序号，前台重连与首次读取已携带新序号；BFCache 返回先推进序号
+再重连。页面隐藏或 persisted `pagehide` 时以 `POST /api/ktv/away` 报告暂离，
+只改变显示、不撤销任何东西；非 persisted `pagehide`（文档确实卸载）带
+`leaving`，这是终态，先于序号校验生效，其流结束即按原规则立即撤销。不带
+`client_id` 的流不可重绑，按设备 cookie 校验并立即撤销。Internet Remote 的
+断线与恢复规则不变。
 
 授权生命周期的受控对照如下；微信和真实房台均须另做设备验收，浏览器后台事件夹具不等于系统后台策略。
 
 | 对照 | 软件回归观察 | 物理验收 |
 | --- | --- | --- |
 | 扫码后保持 Remote 连接 | 当前 request/connection 不变；Host 显式取链、检查成功/失败及重试 | 微信/真实房台未验 |
-| 暂时后台或 BFCache 后返回 | 连接仍有效时保留原请求；不自动复开相机、不自动登记 | Safari/微信 WebView 卸载和网络策略未验 |
+| 暂时后台或 BFCache 后返回 | 同一页面在 180 秒暂离宽限内重绑原连接并保留原请求；不自动复开相机、不自动登记 | Safari/微信 WebView 卸载和网络策略未验 |
 | 电脑版微信授权，手机 Remote 保持连接 | Host 主动读取链接，Desktop 检查使用原候选绑定；没有自动续期 | 电脑版微信官方授权未验 |
-| 真正断线后重连 | LAN 撤销，旧请求/Host 取链均拒绝；Internet 只能经单独 Host 恢复批准重绑，不延长期限 | 两类实际网络断线待验 |
+| 真正断线后重连 | LAN 超过暂离宽限或文档已替换时撤销，旧请求/Host 取链均拒绝；Internet 只能经单独 Host 恢复批准重绑，不延长期限 | 两类实际网络断线待验 |
 
 | 接口/操作 | 权限与内容 |
 | --- | --- |
 | GET/POST /api/ktv/host | Host 独占；在线连接、invite/approve/approve_resume/decline/cancel；authorization_link/check 必须携带当前 request_id 与 host_epoch，并重验当前候选；替换已连接房间须显式 replace_connected，先执行现有安全 disconnect |
-| POST /api/ktv/remote | 本地局域网窄协助封套；按认证 cookie 再校验准确 SSE 连接和登记身份，支持下列普通协助操作，不支持跨断线恢复 |
+| POST /api/ktv/remote | 本地局域网窄协助封套；按认证 cookie 再校验准确 SSE 连接和登记身份，支持下列普通协助操作；只有同一页面在暂离宽限内可重绑 |
+| POST /api/ktv/away | 本地局域网页面隐藏/`pagehide` 的暂离报告（sendBeacon）；须同一设备 cookie 与页面 key（`client_id`），按 `seq` 丢弃迟到报告；不撤销许可，`leaving` 表示文档卸载 |
 | GET /api/ktv/internet-events | Host 独占的每 peer 私有事件；Host 仅转发至对应已认证 DataChannel，不进入公共 state 或信令 |
 | ktv.status.get / ktv.scan.request | 读取本连接的许可状态，或请求 Host 批准；无房间凭据 |
 | ktv.scan.accept / decline / cancel | 绑定请求 ID、Host epoch 与连接；不能选用户名或代替其他连接操作 |
@@ -176,7 +214,7 @@ approve_resume；批准后绑定新的请求/连接并推进房间代次，不�
 | ktv.authorization.resume.request | 安全公网连接单独申请恢复限时候选，必须经 Host approve_resume，不按用户名继承 |
 | ktv.authorization.link.get | 当前候选所有者在其已认证连接中显式获取官方链接；结果不进入事件或公共状态，LAN HTTP 响应仍是明文 |
 
-LAN 的每条 SSE 流获得独立服务端连接 ID，私有 ktv 事件不进入共享缓存帧；
+LAN 的每个页面获得独立服务端连接 ID（同一页面在暂离宽限内重开的流沿用它），私有 ktv 事件不进入共享缓存帧；
 原有设备计数仍合并多标签页。公网 endpoint ID 改为每个页面独立，重连的
 peer epoch 也参与撤销；Viewer 不进入扫描设备列表，也无协助写权限。
 公共 LAN/Internet state 的 ktv_room 只含固定状态与连接类型，不含接收器

@@ -818,3 +818,136 @@ for(const engine of[chromium,webkit])test(`${engine.name()} non-loopback HTTP LA
   assert.equal(await page.evaluate(()=>[localStorage,sessionStorage].some(storage=>Object.keys(storage).some(key=>/synthetic-ktv-private|projection_url/.test(storage.getItem(key)||'')))),false);
   assert.equal(await page.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null);assert.deepEqual(errors,[]);
 });
+
+// A phone browser that moves the Remote page to another App (WeChat for the
+// official authorization) hides the page and loses its event stream. Rust keeps
+// the presence and session through a bounded away grace; the same live page
+// rebinds on return and reports its check. Expiry is covered by Rust unit tests.
+async function awayAssistance(t){
+  const {server}=await startHost(t,desktop),tv=await receiver(t);
+  const hc=await browserContext(t,chromium,server,{host:true}),host=await hc.newPage(),errors=[];
+  host.on('pageerror',e=>errors.push(e.message));await host.goto(server.base);await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
+  await host.evaluate(()=>setLanguage('zh'));
+  const client=new HttpClient(server.base);await client.request('/remote');await client.api('/api/remote-identity/register',{name:'Phone'});
+  const rc=await browserContext(t,chromium,server);await rc.addCookies([...client.cookies].map(([name,value])=>({name,value,url:server.base})));
+  const remote=await rc.newPage();remote.on('pageerror',e=>errors.push(e.message));
+  await remote.addInitScript(()=>{window.__toasts=[];new MutationObserver(()=>{const n=document.getElementById('app-toast');if(n&&!n.classList.contains('hidden')&&n.textContent)__toasts.push(n.textContent);}).observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});});
+  await remote.goto(server.base+'/remote');await remote.waitForFunction(()=>state.data&&state.eventStreamHealthy&&window.BilikaraKtvRemote);
+  await remote.evaluate(()=>setLanguage('zh'));
+  const connection=await waitFor(async()=>(await server.api('/api/ktv/host')).devices[0]?.connection_id,'Remote presence');
+  await server.api('/api/ktv/host',{operation:'invite',connection_id:connection});
+  await remote.locator('#ktv-accept').click();await remote.locator('#ktv-scanner:not([hidden])').waitFor();
+  await remote.locator('#ktv-advanced summary').click();await remote.locator('#ktv-room-url').fill(roomQr(tv.base));await remote.locator('#ktv-submit-url').click();
+  await remote.locator('#ktv-authorization:not([hidden])').waitFor();
+  const request=(await server.api('/api/ktv/host')).session.request_id;
+  await host.locator('#work-rail-settings').click();await host.locator('#purek-open').click();await host.locator('#ktv-host-session').waitFor({state:'visible'});
+  return {server,tv,host,remote,connection,request,errors};
+}
+// Leave for another App: hide the page, cut its stream and keep it from
+// reconnecting while the browser is in the background.
+async function leave(server,remote,{beacon=true}={}){
+  if(!beacon)await remote.route('**/api/ktv/away',route=>route.abort());
+  await remote.route('**/api/events**',route=>route.abort());
+  await remote.evaluate(()=>{
+    Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'hidden'});
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    const source=state.eventSource;source.close();source.dispatchEvent(new Event('error'));
+  });
+  await waitFor(async()=>(await server.api('/api/state')).remote_access?.connected_count===0,'Host observed the lost Remote stream');
+}
+// Return: visible again; a stream frozen in the background is dead and
+// reconnects at once with the new foreground sequence.
+async function returnToPage(remote){
+  await remote.evaluate(()=>{
+    const source=state.eventSource;if(source&&source.readyState!==2){source.close();source.dispatchEvent(new Event('error'));}
+    delete document.visibilityState;delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
+const reconnectingText=remote=>remote.evaluate(()=>t('ktv.session.reconnecting'));
+
+test('chromium LAN Remote moved to another App keeps its assistance and reports the check after returning',{skip:process.platform!=='linux',timeout:150000},async t=>{
+  const {server,tv,host,remote,connection,request,errors}=await awayAssistance(t);
+  // The hide beacon is lost: the Host learns from the stream alone.
+  await leave(server,remote,{beacon:false});
+  // Formerly the session became "disconnected" within seconds of this point.
+  await new Promise(resolve=>setTimeout(resolve,8000));
+  const away=await server.api('/api/ktv/host');
+  assert.equal(away.session.request_id,request);assert.equal(away.session.status,'authorization_pending');
+  assert.equal(away.session.remote_presence,'away');assert.equal(away.session.end_reason,undefined,'no end reason while the session is kept');
+  assert.equal(away.candidate_owned,true,'the staged candidate survives the away grace');
+  assert.deepEqual(away.devices,[],'an away page is not offered for new invitations');
+  assert.ok((await roomState(server)).room_name,'the staged room is kept');
+  await host.waitForFunction(()=>document.querySelector('#ktv-host-session').textContent===t('ktv.session.remoteAway'));
+  assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),true,'the Remote keeps its assistance dialog');
+  assert.equal(await remote.locator('#ktv-session-status').textContent(),await reconnectingText(remote));
+  assert.equal(await remote.locator('#ktv-check').isDisabled(),true,'no request is sent while the stream is lost');
+  // Still hidden, the browser's own retry reconnects the stream in the
+  // background: its background sequence keeps the page away.
+  await remote.unroute('**/api/events**');
+  await waitFor(async()=>(await server.api('/api/state')).remote_access?.connected_count===1,'background stream retry',30000);
+  const background=await server.api('/api/ktv/host');
+  assert.equal(background.session.connection_id,connection);assert.equal(background.session.remote_presence,'away','a background stream does not mark the page visible');
+  assert.deepEqual(background.devices,[]);
+  // Return while every status read fails: the reconnecting foreground stream
+  // alone carries the visible sequence, and the page keeps its connection.
+  let failedReads=0;
+  await remote.route('**/api/ktv/remote',route=>{failedReads++;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,code:'unavailable',error:'fixture'})});});
+  await returnToPage(remote);
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session?.remote_presence==='connected','the foreground stream rebinds',15000);
+  await waitFor(()=>failedReads>0,'a failed foreground status read');
+  const back=await server.api('/api/ktv/host');
+  assert.equal(back.session.request_id,request);assert.equal(back.session.connection_id,connection,'the same presence, not a new connection');
+  await remote.waitForFunction(()=>!document.querySelector('#ktv-check').disabled&&!document.querySelector('#ktv-check').hidden);
+  assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),true,'failed reads do not close the assistance');
+  await host.waitForFunction(()=>document.querySelector('#ktv-host-session').textContent===t('ktv.session.authorization_pending'));
+  await remote.unroute('**/api/ktv/remote');
+  await remote.locator('#ktv-check').click();
+  await waitFor(async()=>(await roomState(server)).connected,'the returned Remote reports its check');
+  assert.equal(tv.state.authorized,true);
+  assert.equal((await server.api('/api/ktv/host')).session.status,'completed');
+  assert.deepEqual(errors,[]);
+});
+
+test('chromium LAN Remote keeps a rebound connection when a status read fails after the stream returns',{skip:process.platform!=='linux',timeout:150000},async t=>{
+  const {server,tv,remote,connection,request,errors}=await awayAssistance(t);
+  await leave(server,remote);
+  assert.equal((await server.api('/api/ktv/host')).session.remote_presence,'away');
+  // Hold the first foreground status read; let the stream rebind first.
+  let release,held=false;const gate=new Promise(resolve=>{release=resolve;});
+  await remote.route('**/api/ktv/remote',async route=>{if(held)return route.continue();held=true;await gate;
+    return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,code:'unavailable',error:'fixture'})});});
+  await remote.unroute('**/api/events**');
+  await returnToPage(remote);
+  await waitFor(()=>held,'the foreground status read is held');
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session?.remote_presence==='connected','the stream rebinds first',15000);
+  await remote.waitForFunction(()=>!document.querySelector('#ktv-check').disabled&&!document.querySelector('#ktv-check').hidden);
+  // The late failure arrives after the rebind.
+  release();await new Promise(resolve=>setTimeout(resolve,1500));
+  assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),true,'a late failed read does not retire the rebound connection');
+  assert.equal(await remote.locator('#ktv-check').isDisabled(),false);
+  assert.equal((await server.api('/api/ktv/host')).session.connection_id,connection);
+  await remote.unroute('**/api/ktv/remote');
+  // Later frames for the same connection are still accepted.
+  await remote.locator('#ktv-check').click();
+  await waitFor(async()=>(await roomState(server)).connected,'the Remote reports its check after the late failure');
+  assert.equal((await server.api('/api/ktv/host')).session.request_id,request);
+  await remote.waitForFunction(()=>document.querySelector('#ktv-session-status').textContent!==t('ktv.session.reconnecting'));
+  assert.equal(tv.state.authorized,true);assert.deepEqual(errors,[]);
+});
+
+test('chromium LAN Remote names a Host cancellation during its away grace instead of an expiry',{skip:process.platform!=='linux',timeout:150000},async t=>{
+  const {server,host,remote,connection,request,errors}=await awayAssistance(t);
+  await leave(server,remote);
+  const snapshot=await server.api('/api/ktv/host');
+  await server.api('/api/ktv/host',{operation:'cancel',request_id:request,host_epoch:snapshot.host_epoch});
+  await host.waitForFunction(()=>document.querySelector('#ktv-host-session').textContent===t('ktv.session.canceled'));
+  await remote.unroute('**/api/events**');
+  await returnToPage(remote);
+  const [cancelled,expired]=await remote.evaluate(()=>[t('ktv.error.host_cancelled'),t('ktv.error.away_expired')]);
+  await remote.waitForFunction(text=>__toasts.includes(text),cancelled,{timeout:15000});
+  assert.ok(!(await remote.evaluate(()=>__toasts)).includes(expired),'a Host cancellation is not reported as an expiry');
+  assert.notEqual((await server.api('/api/ktv/host')).devices[0]?.connection_id,connection,'the returning page has a new connection');
+  assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),false);
+  assert.deepEqual(errors,[]);
+});

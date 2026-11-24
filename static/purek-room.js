@@ -316,7 +316,12 @@
     byId("purek-dlna-connect").disabled=pending||active();
     byId("purek-address-confirmed").disabled=pending||active();
     const s=assistance.session;
-    byId("ktv-host-session").textContent=s?t(s.kind==="resume"&&s.status==="approval_pending"?"ktv.resumeApprovalPending":`ktv.session.${s.status}`):recovery?t("ktv.recoveryAvailable"):"";
+    // Rust keeps a backgrounded Remote's session through a bounded grace; say so
+    // instead of reporting a disconnect, and name the reason when it expires.
+    const sessionKey=s?.kind==="resume"&&s.status==="approval_pending"?"ktv.resumeApprovalPending"
+      :s?.status==="disconnected"&&s.end_reason==="remote_away_timeout"?"ktv.session.awayExpired"
+      :active()&&s?.remote_presence==="away"?"ktv.session.remoteAway":`ktv.session.${s?.status}`;
+    byId("ktv-host-session").textContent=s?t(sessionKey):recovery?t("ktv.recoveryAvailable"):"";
     for(const [id,visible]of[["ktv-host-approve",s?.status==="approval_pending"],["ktv-host-reject",s?.status==="approval_pending"],["ktv-host-cancel",active()&&s?.status!=="approval_pending"]]){byId(id).hidden=!visible;byId(id).disabled=pending;}
     byId("ktv-host-approve").textContent=t(s?.kind==="resume"?"ktv.approveResume":connected||state.data?.media_output?.target==="purek"?"ktv.approveReplace":"ktv.approve");
     byId("ktv-host-empty").hidden=mobile||assistance.devices.some(device=>device.scan_eligible===true)||active();

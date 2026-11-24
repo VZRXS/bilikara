@@ -3,7 +3,7 @@
 (() => {
   "use strict";
   const byId=id=>document.getElementById(id),dialog=byId("ktv-remote-modal");if(!dialog)return;
-  let view=null,room={status:"disconnected"},officialUrl="",notice="",wantScanner=false,busy=false,requesting=false,restoring=false,life=0,expiry=null,previousFocus=null,scrollY=0,closing=false,ignoredCloses=0;
+  let view=null,room={status:"disconnected"},officialUrl="",notice="",wantScanner=false,busy=false,requesting=false,restoring=false,reconnecting=false,presenceSeq=document.hidden?2:1,life=0,expiry=null,previousFocus=null,scrollY=0,closing=false,ignoredCloses=0;
   const retiredEpochs=new Set(),retiredConnections=new Set(),closedRequests=new Set(),controllers=new Set();
   function remember(set,key,limit=32){set.add(key);while(set.size>limit)set.delete(set.values().next().value);}
   const active=status=>["pending","approval_pending","accepted","authorization_pending","connecting","error"].includes(status);
@@ -13,6 +13,7 @@
     onCamera:()=>void startScanner(),
     onFile:(file,input)=>{const ticket=life;void action(scanner.gallery,()=>scanner.file(file)).finally(()=>{if(ticket===life)input.value="";});},
     onDecode:raw=>busy?submit(raw):action(byId("ktv-camera"),()=>submit(raw)),onError:showError});
+  const lan=()=>window.BilikaraRemoteTransport?.mode!=="internet";
   function binding(){return view?.session?{request_id:view.session.request_id,host_epoch:view.host_epoch}:null;}
   const canScan=()=>view?.capabilities?.scan===true&&room?.connected!==true;
   const ownsCandidate=()=>view?.candidate_owned===true&&["authorization_pending","error"].includes(view?.session?.status);
@@ -21,7 +22,7 @@
     if(hint)return t(hint);
     if(room?.room_kind==="home"&&code==="purek_authorization")return t("purek.homeAuthorizationFailed");
     if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","protocol","renderer"].includes(code.slice(6)))return t(`purek.error.${code.slice(6)}`);
-    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected"].includes(key)?key:"failed"}`);
+    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected","away_expired","host_cancelled","session_ended"].includes(key)?key:"failed"}`);
   }
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
   function clearPrivate(){officialUrl="";byId("ktv-authorization-url").value="";byId("ktv-open-wechat").removeAttribute("href");byId("ktv-room-url").value="";scanner.stop();}
@@ -30,8 +31,8 @@
     const s=view?.session,status=s?.status;
     const label=view?.connection_id?` · ${t(view.transport==="internet"||(!view.transport&&view.confidential)?"ktv.internet":"ktv.lan")} · ${view.connection_id.slice(0,6)}`:"";
     byId("ktv-room-status").textContent=t(view?(room?.room_kind==="home"&&room.status==="authorization_pending"?"purek.homeReady":`ktv.room.${room?.status||"disconnected"}`):"ktv.room.unavailable")+label;
-    const locked=busy||restoring,owned=ownsCandidate();
-    byId("ktv-session-status").textContent=notice?t(notice):(["pending","accepted"].includes(status)?"":s?t(status==="completed"?`ktv.room.${room?.status||"disconnected"}`:status==="approval_pending"&&s.kind==="resume"?"ktv.resumeApprovalPending":`ktv.session.${status}`):"");
+    const locked=busy||restoring||reconnecting,owned=ownsCandidate();
+    byId("ktv-session-status").textContent=notice?t(notice):reconnecting&&active(status)?t("ktv.session.reconnecting"):(["pending","accepted"].includes(status)?"":s?t(status==="completed"?`ktv.room.${room?.status||"disconnected"}`:status==="approval_pending"&&s.kind==="resume"?"ktv.resumeApprovalPending":`ktv.session.${status}`):"");
     byId("ktv-invitation").hidden=status!=="pending";
     byId("ktv-scanner").hidden=status!=="accepted"||!canScan();
     byId("ktv-authorization").hidden=!owned||room?.connection_type!=="purek";
@@ -72,12 +73,12 @@
     document.documentElement.classList.remove("ktv-modal-open");
     if(restore){window.scrollTo({top:scrollY,behavior:"instant"});const target=previousFocus?.getClientRects().length&&!previousFocus.closest("[inert]")?previousFocus:byId("remote-menu-toggle");target?.focus({preventScroll:true});}paint();
   }
-  async function post(operation,fields={},signal){
+  async function post(operation,fields={},signal,connection=view?.connection_id){
     const controller=signal?null:new AbortController();if(controller)controllers.add(controller);
     const timer=controller?setTimeout(()=>controller.abort(),25000):null;
     try{
       const response=await fetch("/api/ktv/remote",{method:"POST",credentials:"same-origin",cache:"no-store",headers:clientHeaders({"Content-Type":"application/json"}),
-        body:JSON.stringify({connection_id:view?.connection_id||"",request:{operation,...fields}}),signal:signal||controller.signal});
+        body:JSON.stringify({connection_id:connection||"",request:{operation,...fields},...(lan()?{presence_seq:presenceSeq}:{})}),signal:signal||controller.signal});
       const payload=await response.json();if(!response.ok||!payload.ok)throw Object.assign(new Error("KTV request failed"),{code:payload.code});
       return payload.data;
     }finally{if(controller)controllers.delete(controller);clearTimeout(timer);}
@@ -89,13 +90,44 @@
     const wasOpen=dialog.open;if(wasOpen){ignoredCloses++;dialog.close();}cleanupModal(wasOpen);closing=false;
     if(notify&&bound&&active(status))void post(status==="pending"?"ktv.scan.decline":"ktv.scan.cancel",bound).then(presence).catch(()=>{});
   }
-  function disconnected(){
+  // Rust's explicit answers that a LAN page's connection is gone, and the
+  // reason shown for an active assistance. Nothing else retires a LAN view.
+  const endings={ktv_away_expired:"ktv_away_expired",ktv_host_cancelled:"ktv_host_cancelled",ktv_offline:"ktv_session_ended"};
+  function disconnected(code=null){
     if(view?.connection_id)remember(retiredConnections,view.connection_id);
-    restoring=false;
+    const lost=Boolean(endings[code])&&active(view?.session?.status);
+    restoring=false;reconnecting=false;
     view=null;if(dialog.open)exit(false);else cleanupModal(false);
     paint();
+    if(lost)showError({code:endings[code]});
   }
-  function presence(next){
+  // A new connection replaced the one this page lost while away. Ask Rust, as
+  // the same page, why the old one ended instead of guessing.
+  function explainReplaced(connection){
+    const signal=typeof AbortSignal?.timeout==="function"?AbortSignal.timeout(25000):new AbortController().signal;
+    void post("ktv.status.get",{},signal,connection).catch(error=>{if(endings[error?.code])showError({code:endings[error.code]});});
+  }
+  // The event stream dropped (typically a phone moving the page to another App).
+  // Rust keeps this presence and its session through a bounded grace; keep the
+  // view, dialog and private link until the stream rebinds or the grace expires.
+  function away(){
+    if(!view)return;
+    reconnecting=true;scanner.stop();paint();
+  }
+  // Tell Rust the page is leaving the foreground. This is not a disconnect and
+  // revokes nothing; the Host only shows the Remote as temporarily away.
+  // An unloading document (non-persisted pagehide) can never rebind: leaving.
+  // The page key and visibility sequence prove the same page and order the
+  // report against a newer return; sendBeacon cannot carry the client header.
+  function reportAway(leaving=false){
+    if(!view?.connection_id||!lan())return;
+    const body=JSON.stringify({connection_id:view.connection_id,client_id:state.clientId,seq:presenceSeq,...(leaving?{leaving:true}:{})});
+    try{if(navigator.sendBeacon?.("/api/ktv/away",new Blob([body],{type:"application/json"})))return;}catch{/* fall back */}
+    fetch("/api/ktv/away",{method:"POST",credentials:"same-origin",keepalive:true,headers:clientHeaders({"Content-Type":"application/json"}),body}).catch(()=>{});
+  }
+  // fromStream: a frame of the current private stream (SSE or DataChannel).
+  // Only such a frame ends the reconnecting state; an HTTP reply does not.
+  function presence(next,fromStream=false){
     if(!next||!(/^[a-f0-9]{64}$/).test(next.connection_id)||!(/^[a-zA-Z0-9_-]{1,128}$/).test(next.host_epoch)||!Number.isSafeInteger(next.revision)||next.revision<0||!roomStates.has(next.room?.status))return;
     if(next.session&&(!(/^[a-f0-9]{64}$/).test(next.session.request_id)||next.session.connection_id!==next.connection_id||!phases.has(next.session.status)||!Number.isInteger(next.session.remaining_seconds)||next.session.remaining_seconds<0||next.session.remaining_seconds>300))return;
     if(retiredEpochs.has(next.host_epoch)||retiredConnections.has(next.connection_id))return;
@@ -104,6 +136,10 @@
     const connectionChanged=view&&(view.connection_id!==next.connection_id||view.host_epoch!==next.host_epoch);
     if(view&&next.host_epoch!==view.host_epoch)remember(retiredEpochs,view.host_epoch,16);
     const changed=view?.session?.request_id!==next.session?.request_id||connectionChanged;
+    // A Host restart or Internet reset needs no explanation; a LAN page that
+    // lost an active assistance asks Rust for the actual reason.
+    const replaced=connectionChanged&&reconnecting&&lan()&&next.host_epoch===view?.host_epoch&&active(view?.session?.status)?view.connection_id:null;
+    if(fromStream||connectionChanged)reconnecting=false;
     if(connectionChanged){remember(retiredConnections,view.connection_id);if(dialog.open)exit(false);else cleanupModal(false);}
     else if(changed){clearPrivate();if(view&&!requesting){if(dialog.open)exit(false);else cleanupModal(false);}}
     if(changed||view?.session?.status!==next.session?.status){notice="";byId("ktv-remote-error").hidden=true;}
@@ -116,6 +152,7 @@
     if(next.session?.status==="pending")open();
     else if(wantScanner&&next.session?.status==="accepted")openScanner();
     paint();
+    if(replaced)explainReplaced(replaced);
   }
   function openScanner(){wantScanner=false;byId("ktv-remote-error").hidden=true;open();paint();}
   async function action(button,work){
@@ -192,18 +229,33 @@
   byId("ktv-share-authorization").addEventListener("click",()=>void action(byId("ktv-share-authorization"),async()=>{if(officialUrl)await navigator.share({url:officialUrl});}));
   new MutationObserver(()=>{if(byId("remote-menu-panel").classList.contains("hidden")){byId("ktv-menu-toggle").setAttribute("aria-expanded","false");byId("ktv-menu-toggle").classList.remove("is-expanded");byId("ktv-menu-content").classList.add("hidden");}}).observe(byId("remote-menu-panel"),{attributes:true,attributeFilter:["class"]});
   document.addEventListener("bilikara:i18n",paint);
-  window.addEventListener("bilikara:ktv-disconnected",disconnected);
+  window.addEventListener("bilikara:ktv-disconnected",()=>disconnected());
   async function refreshView(){
     if(!view&&window.BilikaraRemoteTransport?.mode!=="internet")return;
     const ticket=life,connection=view?.connection_id;
     try{const next=await post("ktv.status.get");if(ticket===life)presence(next);}
-    catch(error){if(error?.name!=="AbortError"&&ticket===life&&view?.connection_id===connection)disconnected();}
+    catch(error){
+      if(error?.name==="AbortError"||ticket!==life||view?.connection_id!==connection)return;
+      if(!lan()){disconnected();return;}
+      // LAN: a network error, 503 or bad reply never retires the connection, in
+      // any order with the stream; the private stream remains the authority.
+      // Only Rust's explicit answer that this page's connection is gone does.
+      if(!endings[error?.code])return;
+      disconnected(error.code==="ktv_offline"&&!reconnecting?null:error.code);
+    }
   }
-  function suspendPage(){
+  function suspendPage(persisted=true){
+    advance(true);reportAway(!persisted);
     restoring=true;
     const wasOpen=dialog.open;if(wasOpen){ignoredCloses++;dialog.close();}
     cleanupModal(wasOpen);
   }
+  // Odd sequences are foreground, even ones background, and they only grow.
+  // The window capture listener runs before any document listener, so the
+  // reconnecting stream and the first read already carry the new sequence.
+  function advance(hidden){presenceSeq++;if((presenceSeq%2===0)!==hidden)presenceSeq++;}
+  window.addEventListener("visibilitychange",()=>{advance(document.hidden);if(document.hidden)reportAway();},true);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)scanner.stop();else void refreshView();});
-  window.BilikaraKtvRemote=Object.freeze({presence,disconnected,suspendPage,restorePage:refreshView,room(value){if(roomStates.has(value?.status))room=value;paint();}});paint();
+  function restorePage(){advance(false);return refreshView();}
+  window.BilikaraKtvRemote=Object.freeze({presence:next=>presence(next,true),disconnected:()=>disconnected(),away,suspendPage,restorePage,presenceSeq:()=>presenceSeq,room(value){if(roomStates.has(value?.status))room=value;paint();}});paint();
 })();

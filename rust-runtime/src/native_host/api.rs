@@ -48,6 +48,16 @@ pub(super) fn dispatch(
         with_app(|app| app.native_authorize(identity, true))?;
         return purek::assistance::host_route(context, identity, method, &body);
     }
+    if path == "/api/ktv/away" && method == Method::POST {
+        if host {
+            return Err(ApiError::new(
+                403,
+                "ktv_remote_only",
+                "Use a Remote connection",
+            ));
+        }
+        return with_app(|app| purek::assistance::report_away(app, identity, &body));
+    }
     if path == "/api/ktv/remote" && method == Method::POST {
         if host {
             return Err(ApiError::new(

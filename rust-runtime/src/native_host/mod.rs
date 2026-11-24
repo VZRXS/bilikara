@@ -958,7 +958,26 @@ async fn handle_inner(
     let request_identity = identity.clone();
     let host = state_task(move |app| app.native_authorize(&request_identity, false)).await?;
     if path == "/api/events" && method == Method::GET {
-        return event_stream(context, identity, host).await;
+        // The page's own per-tab key lets a stream that returns from the
+        // background rebind to its KTV presence. It carries no authority.
+        let parameter = |name: &str| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+        let resume_key = if host {
+            String::new()
+        } else {
+            parameter("client_id")
+                .filter(|value| purek::assistance::valid_resume_key(value))
+                .unwrap_or_default()
+        };
+        // The page's visibility sequence orders this stream against its
+        // away reports; an absent or invalid value never clears a report.
+        let seq = parameter("ktv_seq")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        return event_stream(context, identity, host, resume_key, seq).await;
     }
     if path == "/api/cast/self-test/download" && method == Method::GET {
         return cast_session::self_test::download(&identity);
@@ -1171,17 +1190,40 @@ fn session_entry(page: EntryPage, token: &str) -> Response {
     response
 }
 
+/// The single pending expiry check for away KTV presences. It retires what
+/// expired and reschedules itself for the next deadline, so repeated
+/// disconnects never accumulate timers and the Host sees expiry without polling.
+fn schedule_away_expiry(delay: Duration) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            tokio::time::sleep(delay + Duration::from_millis(250)).await;
+            retire_state(|app| {
+                if let Some(next) = purek::assistance::away_tick(app) {
+                    schedule_away_expiry(next);
+                }
+                Ok(())
+            });
+        });
+    }
+}
+
 async fn event_stream(
     context: Arc<HostContext>,
     identity: Identity,
     host: bool,
+    resume_key: String,
+    seq: u64,
 ) -> Result<Response, ApiError> {
     struct LanConnection(Option<String>, Option<String>);
     impl Drop for LanConnection {
         fn drop(&mut self) {
             if let Some(id) = self.1.take() {
                 retire_state(move |app| {
-                    purek::assistance::close(app, &id);
+                    // Losing a stream is not leaving: a resumable page keeps its
+                    // presence and session through the bounded away grace.
+                    if let Some(grace) = purek::assistance::detach_lan(app, &id) {
+                        schedule_away_expiry(grace);
+                    }
                     Ok(())
                 });
             }
@@ -1200,7 +1242,12 @@ async fn event_stream(
         let key = app.native_open_lan_connection(&connection_identity)?;
         let mut connection = LanConnection(key, None);
         if connection.0.is_some() {
-            connection.1 = Some(purek::assistance::open_lan(app, &connection_identity)?);
+            connection.1 = Some(purek::assistance::open_lan_stream(
+                app,
+                &connection_identity,
+                &resume_key,
+                seq,
+            )?);
         }
         Ok(connection)
     })

@@ -591,10 +591,19 @@ const historyExportGuard = window.BilikaraExportGuard.createExportGuard([
 ]);
 
 function createClientId() {
+  // One key per document. A stream that this same live page reopens after the
+  // background rebinds to its KTV presence; a replaced document never does.
+  // It is also a same-page proof, so it must be cryptographically random;
+  // randomUUID is unavailable on plain LAN HTTP, getRandomValues is not.
   if (window.crypto && typeof window.crypto.randomUUID === "function") {
     return window.crypto.randomUUID();
   }
-  return `remote-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    return `remote-${Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")}`;
+  }
+  // Not cryptographically random: never offered as a rebinding key.
+  return `weak-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function clientHeaders(extraHeaders = {}) {
@@ -3484,6 +3493,8 @@ function armNativeEventStreamWatchdog(source) {
   state.eventStreamWatchdog = window.setTimeout(() => {
     if (state.eventSource !== source) return;
     reportNativeRemoteConnection("stale");
+    // A silently stalled stream is lost like an erroring one.
+    window.BilikaraKtvRemote?.away();
     closeEventStream();
     setRemoteConnectionPhase("reconnecting");
     // Read-only local Host snapshot; never trigger a media/library refresh.
@@ -3558,7 +3569,10 @@ function connectStateStream() {
   if (typeof setRemoteConnectionPhase === "function") {
     setRemoteConnectionPhase(recoveryPhase);
   }
-  const source = new window.EventSource(`/api/events?client_id=${encodeURIComponent(state.clientId)}`);
+  const ktvSeq = Number(window.BilikaraKtvRemote?.presenceSeq?.()) || 0;
+  // A weak page key keeps the immediate-retirement mode: no rebinding.
+  const pageKey = state.clientId.startsWith("weak-") ? "" : state.clientId;
+  const source = new window.EventSource(`/api/events?client_id=${encodeURIComponent(pageKey)}&ktv_seq=${ktvSeq}`);
   state.eventSource = source;
   source.addEventListener("ktv", event => {
     if (state.eventSource!==source) return;
@@ -3608,7 +3622,9 @@ function connectStateStream() {
     if (state.eventSource !== source) {
       return;
     }
-    window.BilikaraKtvRemote?.disconnected();
+    // A dropped stream is not leaving: Rust keeps the KTV presence through a
+    // bounded grace and the reconnecting stream rebinds to it.
+    window.BilikaraKtvRemote?.away();
     const nextPhase = remoteConnectionRecoveryPhase();
     closeEventStream();
     if (typeof setRemoteConnectionPhase === "function") {
@@ -10783,6 +10799,13 @@ document.addEventListener("visibilitychange", () => {
     blurActiveEditableElement();
     return;
   }
+  // Returning from another App: a stream lost in the background reconnects now
+  // instead of waiting out its backoff, so the KTV presence rebinds in its grace.
+  if (state.eventStreamReconnectTimer && (!state.eventSource || state.eventSource.readyState === 2)) {
+    clearEventStreamReconnectTimer();
+    state.eventStreamRetryMs = eventStreamInitialRetryMs;
+    connectStateStream();
+  }
   scheduleViewportScaleReset();
 });
 
@@ -10792,11 +10815,12 @@ window.addEventListener("pageshow", event => {
     // live connections, otherwise let the existing transport authenticate again.
     // KTV restoration reads current permission only; it never resumes receiver I/O.
     state.disconnectSent = false;
+    // Advance the KTV visibility sequence before the stream reconnects with it.
+    void window.BilikaraKtvRemote?.restorePage();
     void fetchRemoteIdentity();
     void fetchState().catch(error => setFormMessage(error.message, true));
     if(!state.eventSource||state.eventSource.readyState===2)connectStateStream();
     else{armNativeEventStreamWatchdog(state.eventSource);scheduleStateFallbackRefresh();}
-    void window.BilikaraKtvRemote?.restorePage();
   }
   window.requestAnimationFrame(() => {
     blurActiveEditableElement();
@@ -10820,7 +10844,7 @@ if (window.visualViewport) {
 window.addEventListener("pagehide", blurActiveEditableElement);
 window.addEventListener("pagehide", clearViewportScaleResetTimers);
 window.addEventListener("pagehide", event => {
-  window.BilikaraKtvRemote?.suspendPage();
+  window.BilikaraKtvRemote?.suspendPage(event?.persisted !== false);
   if(event?.persisted){
     flushClientPendingRatings();
     clearStateFallbackTimer();
