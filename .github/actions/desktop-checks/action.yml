@@ -205,6 +205,10 @@ runs:
         npm run test:purek-output
         npm run test:purek-l1
         npm run test:purek-controller
+        # Whole native Host + production pages + Playwright: Find devices lists
+        # a receiver that refuses its description (pupnp 204) for scan
+        # authorization, and its scan action sends nothing. Same test binary.
+        npm run test:cast-scan
         # R1 T5/T8 cast session and self-test cases against the exported test
         # companion. Same flags as buildPurekTests, so its binary is reused.
         # The Linux selection must equal the checked-in name list (platform-

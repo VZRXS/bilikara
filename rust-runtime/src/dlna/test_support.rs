@@ -98,6 +98,8 @@ pub struct Reply {
     pub delay: Option<Duration>,
     pub headers: String,
     pub chunked: bool,
+    /// Exact response bytes, for receivers whose framing matters.
+    pub verbatim: Option<String>,
 }
 
 impl Reply {
@@ -110,6 +112,13 @@ impl Reply {
             delay: None,
             headers: String::new(),
             chunked: false,
+            verbatim: None,
+        }
+    }
+    pub fn verbatim(status: u16, bytes: impl Into<String>) -> Self {
+        Self {
+            verbatim: Some(bytes.into()),
+            ..Self::raw(None, status, "")
         }
     }
     pub fn ok(action: SoapAction) -> Self {
@@ -192,7 +201,9 @@ pub fn write_reply(mut stream: TcpStream, reply: Reply) {
     }
     // A cancelled request may already be closed. The fixture must still accept
     // subsequent requests, rather than serializing behind the timed-out reply.
-    if reply.chunked {
+    if let Some(bytes) = &reply.verbatim {
+        let _ = stream.write_all(bytes.as_bytes());
+    } else if reply.chunked {
         let _ = write!(
             stream,
             "HTTP/1.1 {} Fixture\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n",
@@ -296,6 +307,10 @@ impl Fixture {
 
 /// Counts every actual HTTP fetch, including unexpected duplicate requests.
 /// Drop stops and joins the bounded listener; tests never detach a server.
+/// DpsPlayer 5.2.0.2's exact answer to an unpaired source's description GET:
+/// pupnp declares and sends its built-in 49-byte `text/html` status page.
+pub const DPSPLAYER_UNPAIRED_204: &str = "HTTP/1.1 204 No Content\r\nSERVER: UPnP/1.0, Portable SDK for UPnP devices/17.1.8on windows\r\nCONNECTION: close\r\nAccess-Control-Allow-Origin: http://conn.dolphinstar.cn\r\nAccess-Control-Allow-Methods: POST,GET,OPTIONS\r\nAccess-Control-Allow-Headers: content-type,soapaction,DPS-DST\r\nCONTENT-LENGTH: 49\r\nAccept-Ranges: bytes\r\nCONTENT-TYPE: text/html\r\n\r\n<html><body><h1>204 No Content</h1></body></html>";
+
 pub struct CountingFixture {
     pub address: SocketAddr,
     requests: Arc<AtomicUsize>,

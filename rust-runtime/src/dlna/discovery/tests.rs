@@ -882,9 +882,42 @@ async fn announce(address: SocketAddr, location: String, byebye: bool) {
     }
 }
 
+/// A 204 head declaring `body` with an optional Content-Type.
+fn declared_204(content_type: Option<&str>, body: &str) -> Reply {
+    let length = body.len();
+    let content_type = content_type
+        .map(|value| format!("CONTENT-TYPE: {value}\r\n"))
+        .unwrap_or_default();
+    Reply::verbatim(
+        204,
+        format!(
+            "HTTP/1.1 204 No Content\r\nCONNECTION: close\r\nCONTENT-LENGTH: {length}\r\n{content_type}\r\n{body}"
+        ),
+    )
+}
+
+const DESCRIPTION_XML: &str = "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType></device></root>";
+
+#[test]
+fn dpsplayer_unpaired_204_is_listed_for_scan_authorization() {
+    gated_204_is_listed_fetched_once_and_withdrawn(Reply::verbatim(204, DPSPLAYER_UNPAIRED_204));
+}
+
 #[test]
 fn empty_204_description_is_listed_for_scan_authorization_fetched_once_and_withdrawn() {
-    let fixture = CountingFixture::start(Reply::raw(None, 204, ""));
+    gated_204_is_listed_fetched_once_and_withdrawn(Reply::raw(None, 204, ""));
+}
+
+#[test]
+fn short_html_204_from_another_receiver_is_listed_for_scan_authorization() {
+    gated_204_is_listed_fetched_once_and_withdrawn(declared_204(
+        Some("text/html; charset=utf-8"),
+        "<html><body>Pairing required</body></html>",
+    ));
+}
+
+fn gated_204_is_listed_fetched_once_and_withdrawn(reply: Reply) {
+    let fixture = CountingFixture::start(reply);
     let location = format!("http://{}/description.xml", fixture.address);
     let authority = fixture.address.to_string();
     let mut updates = Vec::new();
@@ -949,15 +982,39 @@ fn empty_204_description_is_listed_for_scan_authorization_fetched_once_and_withd
 
 #[test]
 fn other_description_failures_stay_hidden_and_are_not_gated() {
-    // A 204 head that declares a payload is malformed, not an authorization gate.
-    for (status, body) in [
+    // A 204 is a gate only when it declares nothing, or a short non-XML page.
+    let near_misses = [
+        (
+            "204 with xml",
+            declared_204(Some("text/xml"), DESCRIPTION_XML),
+        ),
+        (
+            "204 with application xml",
+            declared_204(Some("application/xml; charset=\"utf-8\""), DESCRIPTION_XML),
+        ),
+        ("204 untyped body", declared_204(None, DESCRIPTION_XML)),
+        (
+            "204 oversized html",
+            declared_204(Some("text/html"), &"x".repeat(513)),
+        ),
+    ];
+    let plain = [
         (200, ""),
         (403, ""),
         (503, "busy"),
         (200, "<root>broken"),
         (204, "illegal content"),
-    ] {
-        let fixture = CountingFixture::start(Reply::raw(None, status, body));
+    ]
+    .map(|(status, body)| (body, Reply::raw(None, status, body)));
+    let mut chunked = Reply::raw(None, 204, "");
+    chunked.chunked = true;
+    for (label, reply) in plain
+        .into_iter()
+        .chain(near_misses)
+        .chain([("chunked 204", chunked)])
+    {
+        let (status, body) = (reply.status, label);
+        let fixture = CountingFixture::start(reply);
         let location = format!("http://{}/description.xml", fixture.address);
         let mut updates = Vec::new();
         let mut stages = StageLog::default();

@@ -58,6 +58,7 @@
     "test:purek-output": "node --test tests/purek_output.test.mjs tests/purek_monitor.test.mjs",
     "test:media-output": "node --test tests/media_output.test.mjs tests/media_output_browser.test.mjs tests/media_output_transport.test.mjs",
     "test:cast-ui": "node --test tests/cast_browser.test.mjs tests/cast_full_host_browser.test.mjs tests/cast_self_test_browser.test.mjs",
+    "test:cast-scan": "node --test tests/cast_scan_gate.test.mjs",
     "test:purek-controller": "node --test tests/purek_controller.test.mjs tests/purek_compatibility.test.mjs",
     "test:dlna": "node --test --test-name-pattern=\"ordinary DLNA\" tests/purek_controller.test.mjs",
     "test:purek-l1": "node --test tests/purek_l1.test.mjs tests/native_output_hls.test.mjs tests/native_output_browser.test.mjs",

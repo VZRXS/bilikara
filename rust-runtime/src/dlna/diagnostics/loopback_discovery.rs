@@ -1,5 +1,38 @@
 //! Test-only access to the existing private loopback transport; no production API change.
 use super::*;
+use std::sync::Mutex;
+
+static HOST_SCANS: Mutex<Option<(SocketAddr, Duration)>> = Mutex::new(None);
+
+/// Restores ordinary discovery when dropped.
+pub(crate) struct HostScans(());
+impl Drop for HostScans {
+    fn drop(&mut self) {
+        *HOST_SCANS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Send every `discover()` in this process to a loopback SSDP fixture. Whole
+/// Host tests need this: the cast worker scans on its own thread, outside the
+/// thread-local lease-test setup. Sockets, collection and publication are real.
+pub(crate) fn route_host_scans(destination: SocketAddr, window: Duration) -> HostScans {
+    *HOST_SCANS.lock().unwrap_or_else(|e| e.into_inner()) = Some((destination, window));
+    HostScans(())
+}
+
+pub(super) fn host_scan_setup() -> Option<(Vec<Ipv4Addr>, NetworkPolicy, Options)> {
+    let (destination, window) = (*HOST_SCANS.lock().unwrap_or_else(|e| e.into_inner()))?;
+    Some((
+        vec![Ipv4Addr::LOCALHOST],
+        NetworkPolicy::LoopbackFixture,
+        Options {
+            window,
+            destination,
+            notify_port: 0,
+            route_lookup: |_| Ok(Ipv4Addr::LOCALHOST),
+        },
+    ))
+}
 
 pub(crate) async fn discover(
     location: String,

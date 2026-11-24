@@ -31,6 +31,8 @@ pub(crate) use library::{LibraryDiagnostic, SourceQueue};
 mod login;
 pub(crate) use login::LoginDiagnostic;
 mod admin;
+#[cfg(test)]
+mod cast_scan_gate_tests;
 mod maintenance;
 pub mod mobile;
 mod monthly;

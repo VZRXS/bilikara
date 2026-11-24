@@ -65,7 +65,7 @@ pub async fn discover(
 
 fn discovery_setup() -> (Vec<Ipv4Addr>, NetworkPolicy, Options) {
     #[cfg(test)]
-    if let Some(setup) = lease_tests::setup() {
+    if let Some(setup) = lease_tests::setup().or_else(diagnostic_fixture::host_scan_setup) {
         return setup;
     }
     (
@@ -224,8 +224,9 @@ async fn load_description(
         .await?;
         status = Some(reply.status);
         // Dolphinstar home receivers withhold everything from an unpaired
-        // source with an empty 204. That is a gate, not malformed XML.
-        if reply.status == 204 && reply.body.is_empty() && reply.framed_empty {
+        // source with a 204, possibly carrying a short non-XML status page
+        // (see `no_content_head`). That is a gate, not malformed XML.
+        if reply.status == 204 && reply.body.is_empty() && reply.no_content_head {
             return Err(DlnaError::new(ErrorCode::AuthorizationRequired).status(204));
         }
         if !(200..300).contains(&reply.status) {

@@ -375,10 +375,46 @@ fn request_error(error: reqwest::Error) -> DlnaError {
 struct HttpReply {
     status: u16,
     body: String,
-    /// The response declared no payload: no Transfer-Encoding and either no
-    /// Content-Length or Content-Length 0. HTTP clients drop any bytes sent
-    /// after a 204 head, so the head is the only evidence of a malformed one.
-    framed_empty: bool,
+    /// The head declared no description: no Transfer-Encoding and either no
+    /// Content-Length, Content-Length 0, or a short (at most
+    /// `MAX_REFUSAL_PAGE_BYTES`) body explicitly typed as something other than
+    /// XML, such as pupnp's built-in `text/html` 204 status page. HTTP clients
+    /// discard any bytes sent after a 204 head, so the head is the only
+    /// evidence of what was sent.
+    no_content_head: bool,
+}
+
+/// Receivers such as Dolphinstar's pupnp-based DpsPlayer refuse an unpaired
+/// source with a 204 plus a small HTML status page (49 bytes in 5.2.0.2).
+const MAX_REFUSAL_PAGE_BYTES: u64 = 512;
+
+fn no_content_head(headers: &reqwest::header::HeaderMap) -> bool {
+    use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING};
+    if headers.contains_key(TRANSFER_ENCODING) {
+        return false;
+    }
+    let Some(length) = headers.get(CONTENT_LENGTH) else {
+        return true;
+    };
+    let Some(length) = length
+        .to_str()
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+    else {
+        return false;
+    };
+    if length == 0 {
+        return true;
+    }
+    // A declared body must be short and declared as something other than XML;
+    // an untyped body could be a description and stays a failure.
+    length <= MAX_REFUSAL_PAGE_BYTES
+        && headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(|mime| mime.trim().to_ascii_lowercase())
+            .is_some_and(|mime| !mime.is_empty() && !mime.contains("xml"))
 }
 
 async fn http_request(
@@ -403,11 +439,7 @@ async fn http_request(
             };
             let mut response = request.send().await.map_err(request_error)?;
             let status = response.status().as_u16();
-            let headers = response.headers();
-            let framed_empty = !headers.contains_key(reqwest::header::TRANSFER_ENCODING)
-                && headers
-                    .get(reqwest::header::CONTENT_LENGTH)
-                    .is_none_or(|value| value.to_str().is_ok_and(|text| text.trim() == "0"));
+            let no_content_head = no_content_head(response.headers());
             if response.content_length().is_some_and(|size| size > limit as u64) {
                 return Err(DlnaError::from(PolicyError::TooLarge).status(status));
             }
@@ -419,7 +451,7 @@ async fn http_request(
                 bytes.extend_from_slice(&chunk);
             }
             let body = String::from_utf8(bytes).map_err(|_| DlnaError::new(ErrorCode::InvalidUtf8).status(status))?;
-            Ok(HttpReply { status, body, framed_empty })
+            Ok(HttpReply { status, body, no_content_head })
         } => result,
     }
 }

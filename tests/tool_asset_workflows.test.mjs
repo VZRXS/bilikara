@@ -499,6 +499,12 @@ test('Linux desktop Checks run every R1 cast session/self-test real-companion ca
     'cast_count=$(wc -l < "$cast_cases")', 'test "$cast_count" -gt 0',
     'grep -Eq "^test result: ok\\. ${cast_count} passed; 0 failed; 0 ignored;" "$cast_log"']);
   excludes(linux, ['35 passed']);
+  // The whole-Host scan case needs Node/Playwright, not the companion: it has
+  // its own entry after Playwright is installed, outside the pinned prefix.
+  includes(linux, ['npm run test:cast-scan']);
+  assert.ok(desktopChecks.indexOf('- name: Prepare shared browser fixtures') < desktopChecks.indexOf('- name: Verify real libav prerequisite contracts'));
+  assert.match(read('package.json'), /"test:cast-scan": "node --test tests\/cast_scan_gate\.test\.mjs"/);
+  assert.match(read('tests/cast_scan_gate.test.mjs'), /'native_host::cast_scan_gate_tests::[a-z0-9_]+'/);
   const companion = step(desktopChecks, 'Build libav prerequisite for packaged media tests');
   includes(companion, ['libav-companion --prefix "$BILIKARA_LIBAV_PREFIX" --out "$BILIKARA_LIBAV_PREFIX/bin" --test',
     'BILIKARA_TEST_CAST_COMPANION=$BILIKARA_LIBAV_PREFIX/bin/libbilikara_media_libav_test.so" >> "$GITHUB_ENV"']);
