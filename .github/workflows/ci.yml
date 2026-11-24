@@ -118,11 +118,12 @@ jobs:
       - name: Build shared Linux Host fixtures
         # The browser suites still select their current compiler-artifact outputs.
         run: cargo build --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --features native-host --bin bilikara-desktop-host --example native_host_alpha --example update_preferences_fixture
-      - name: Prepare shared browser and media fixtures
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          npm exec -- playwright install --with-deps chromium webkit
+      - name: Install FFmpeg for shared media fixtures
+        uses: ./.github/actions/apt-dependencies
+        with:
+          packages: ffmpeg
+      - name: Prepare shared browser fixtures
+        run: npm exec -- playwright install --with-deps chromium webkit
       - name: Validate shared frontend once
         env:
           BILIKARA_IOS_PLAYBACK_EVIDENCE: ${{ runner.temp }}/bilikara-shared-playback

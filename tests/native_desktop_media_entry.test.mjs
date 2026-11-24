@@ -114,7 +114,8 @@ test('Linux desktop checks install the GStreamer development files before the fi
   const install=job.split(/^      - name:/m).find(block=>block.includes('Install Tauri system dependencies'));
   assert.ok(install,'missing Linux system dependency step');
   assert.match(install,/if: runner.os == 'Linux'/);
-  const packages=install.split('\n').find(line=>line.includes('apt-get install -y'));
+  assert.match(install,/uses: \.\/\.github\/actions\/apt-dependencies/);
+  const packages=install.split('\n').find(line=>line.trimStart().startsWith('packages:'));
   for (const name of ['libgstreamer1.0-dev','libgstreamer-plugins-base1.0-dev','libwebkit2gtk-4.1-dev'])
     assert.ok(packages?.split(/\s+/).includes(name),`${name} must be installed with the shell's system dependencies`);
   assert.ok(job.indexOf('Install Tauri system dependencies')<job.indexOf('cd ../src-tauri'));

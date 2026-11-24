@@ -31,13 +31,17 @@ runs:
       with:
         packages: platform-tools
 
+    - name: Install Android system dependencies
+      if: inputs.platform == 'Android'
+      uses: ./.github/actions/apt-dependencies
+      with:
+        packages: make gnupg gpgv libclang-dev
+
     - name: Install pinned Android signing and media tools
       if: inputs.platform == 'Android'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
         sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
-        sudo apt-get update
-        sudo apt-get install -y make gnupg gpgv libclang-dev
         # Target compiler for the Android cross-clippy below (R2 A7).
         ndk="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64"
         echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"

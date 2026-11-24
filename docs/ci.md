@@ -93,6 +93,17 @@ so a later unrelated frontend or Python failure does not discard that build.
 CI also saves Cargo compiler artifacts after a later test failure; Cargo still
 validates every selected artifact and no successful test result is cached.
 
+Desktop/Linux checks, the frontend job and Android checks and bundles share
+the Ubuntu package installer. It refreshes apt indexes before each of up to
+three attempts, with 10 and 20 second backoffs and a five-minute limit per
+attempt. Before refreshing indexes on attempts two and three, it runs
+`dpkg --configure -a` to resume interrupted configuration. If dpkg returns
+an error, the installer logs its exit code and still runs apt. Apt uses five
+acquisition retries and 60-second HTTP/HTTPS timeouts.
+The official Actions cache stores only downloaded `.deb` archives, keyed by
+runner OS, architecture, image version and package-list hash. Apt reuses valid
+archives and downloads missing versions. The final failure fails the job.
+
 iOS puts `--standalone-icon-behavior all` in the generated Xcode project's
 `ASSETCATALOG_OTHER_FLAGS` before building, retaining
 both primary icon PNG scales alongside `Assets.car` for

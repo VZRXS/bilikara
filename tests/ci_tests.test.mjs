@@ -1,4 +1,4 @@
-import {desktopChecks, desktopWorkflow} from './ci_workflow_support.mjs';
+import {desktopChecks, desktopWorkflow, mobileChecks, mobilePackages, workflowJob} from './ci_workflow_support.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs';
@@ -26,7 +26,7 @@ test('required ear-transcode browser gate runs once after ear-companion in the L
   const gate = desktopChecks.indexOf('name: Verify real libav prerequisite contracts');
   for (const prerequisite of ['echo "BILIKARA_TEST_LIBAV_COMPANION=',
     'npm exec -- playwright install --with-deps chromium webkit',
-    'apt-get install -y g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev patchelf ffmpeg']) {
+    'packages: g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev patchelf ffmpeg']) {
     const index = desktopChecks.indexOf(prerequisite);
     assert.ok(index >= 0 && index < gate, prerequisite);
   }
@@ -34,6 +34,46 @@ test('required ear-transcode browser gate runs once after ear-companion in the L
   for (const suites of [groups.frontend, groups.shared]) {
     assert.ok(!selectTests(suites, scripts).files.includes(file));
   }
+});
+
+test('Ubuntu package steps share bounded apt retries and a pinned archive cache', () => {
+  const action = readFileSync(new URL('../.github/actions/apt-dependencies/action.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const frontend = workflowJob('ci', 'frontend');
+  for (const [workflow, name, packages] of [
+    [desktopChecks, 'Install Tauri system dependencies',
+      'g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev patchelf ffmpeg'],
+    [frontend, 'Install FFmpeg for shared media fixtures', 'ffmpeg'],
+    [mobileChecks, 'Install Android system dependencies', 'make gnupg gpgv libclang-dev'],
+    [mobilePackages, 'Prepare native YouTube binding generator', 'make gnupg gpgv libclang-dev'],
+  ]) {
+    const step = workflow.split('\n      - name: ').find(block => block.startsWith(`${name}\n`));
+    assert.ok(step, name);
+    assert.match(step, /^        uses: \.\/\.github\/actions\/apt-dependencies$/m);
+    assert.ok(step.split('\n').includes(`          packages: ${packages}`), name);
+  }
+  const restore = action.indexOf('name: Restore apt archives');
+  const install = action.indexOf('name: Install apt packages with retries');
+  const save = action.indexOf('name: Save apt archives');
+  assert.ok(restore >= 0 && restore < install && install < save);
+  for (const cacheStep of [action.slice(restore, install), action.slice(save)]) {
+    assert.match(cacheStep, /uses: actions\/cache\/(?:restore|save)@[0-9a-f]{40} # v5\./);
+    assert.ok(cacheStep.includes('path: /var/cache/apt/archives/*.deb'));
+    assert.ok(cacheStep.includes('key: ${{ steps.apt-cache-key.outputs.key }}'));
+  }
+  assert.match(action.slice(save), /if: steps\.apt-cache\.outputs\.cache-hit != 'true'/);
+  assert.match(action, /package_hash=.*sha256sum/);
+  assert.ok(action.includes('${{ runner.os }}-${{ runner.arch }}-$ImageOS-$ImageVersion-${package_hash%% *}'));
+  const retry = action.slice(install, save);
+  assert.match(retry, /for attempt in 1 2 3; do/);
+  assert.match(retry, /timeout --kill-after=15s 300s/);
+  assert.match(retry, /attempt=\$1\n\s+shift\n\s+if \(\( attempt > 1 \)\); then\n\s+echo .*\n\s+dpkg --configure -a \|\| \{/);
+  assert.match(retry, /dpkg_status=\$\?\n\s+echo "apt attempt \$attempt\/3: dpkg --configure -a failed \(exit \$dpkg_status\); continuing with apt" >&2\n\s+\}\n\s+fi\n\s+options=/);
+  assert.match(retry, /' bash "\$attempt" "\$\{packages\[@\]\}"; then/);
+  assert.match(retry, /Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60/);
+  assert.match(retry, /apt-get .* update\n\s+apt-get .* install -y/);
+  assert.ok(retry.includes('sleep "$((10 * 2 ** (attempt - 1)))"'));
+  assert.match(retry, /if \(\( attempt == 3 \)\); then\n\s+exit "\$status"/);
+  assert.doesNotMatch(retry, /continue-on-error|\|\|\s*true/);
 });
 
 test('required ear gate follows companion export and fails missing inputs before Cargo', () => {

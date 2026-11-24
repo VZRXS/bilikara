@@ -14,7 +14,7 @@ test('ear companion source, fixtures and required gate retain the full native CI
     assert.equal(changeKind([file]), 'full', file);
   }
 });
-const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url), AsyncFunction = (async () => {}).constructor;
 const script = job => workflow.split(`\n  ${job}:\n`)[1].split('          script: |\n')[1]

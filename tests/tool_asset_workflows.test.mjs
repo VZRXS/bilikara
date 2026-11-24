@@ -453,8 +453,10 @@ test('Android media checker, APK gates and separate source kit run before signat
 // Ported from R2 A7 (bilikara 98329496, fa199fc2): PR-level CI compiles Android cfg code.
 test('Android Checks cross-clippy both Runtime feature groups and the shell with the pinned NDK', () => {
   const checks = mobileChecks;
+  includes(step(checks, 'Install Android system dependencies'), ["if: inputs.platform == 'Android'",
+    'uses: ./.github/actions/apt-dependencies', 'packages: make gnupg gpgv libclang-dev']);
   const install = step(checks, 'Install pinned Android signing and media tools');
-  includes(install, ['sudo apt-get install -y make gnupg gpgv libclang-dev', 'NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973',
+  includes(install, ['NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973',
     'CC_aarch64_linux_android=$ndk/bin/aarch64-linux-android24-clang', 'CXX_aarch64_linux_android=', 'AR_aarch64_linux_android=$ndk/bin/llvm-ar',
     'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ndk/bin/aarch64-linux-android24-clang',
     'BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--target=aarch64-linux-android24 --sysroot=$ndk/sysroot -resource-dir=$ndk/lib/clang/18']);
@@ -464,7 +466,7 @@ test('Android Checks cross-clippy both Runtime feature groups and the shell with
     'cargo clippy --manifest-path rust-runtime/Cargo.toml --target aarch64-linux-android --lib --locked -- -D warnings',
     'cargo clippy --manifest-path rust-runtime/Cargo.toml --target aarch64-linux-android --lib --features native-host --locked -- -D warnings',
     'cargo clippy --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib --locked -- -D warnings']);
-  for (const name of ['Install pinned Android signing and media tools', 'Setup repository Rust toolchain', 'Install Android Rust target']) {
+  for (const name of ['Install Android system dependencies', 'Install pinned Android signing and media tools', 'Setup repository Rust toolchain', 'Install Android Rust target']) {
     assert.ok(checks.indexOf(`- name: ${name}`) < checks.indexOf('- name: Compile Android Runtime feature groups and shell with clippy'), name);
   }
   includes(step(checks, 'Use runner CPU count for Cargo'), ["if: inputs.platform == 'Android'", 'CARGO_BUILD_JOBS=$(nproc)', '>> "$GITHUB_ENV"']);
