@@ -50,8 +50,9 @@ async function importPhoto(page,text,{spread=128,base=96}={}){
     const scanner=BilikaraKtvScanner.create({video:document.createElement('video'),onDecode:value=>{decoded=value;},onError:()=>{}});
     const started=performance.now();let failed=null;
     try{await scanner.file(file);}catch(error){failed=error.code||String(error);}
-    clearInterval(interval);
-    return {decoded,code:failed,elapsed:performance.now()-started,maxGap,workers:window.__workers,budget:BilikaraKtvScanner.limits.BUDGET_MS,deadline:BilikaraKtvScanner.limits.IMPORT_MS};
+    // Include the stretch from the last tick to settlement.
+    clearInterval(interval);maxGap=Math.max(maxGap,performance.now()-last);
+    return {decoded,code:failed,elapsed:performance.now()-started,maxGap,workers:window.__workers,deadline:BilikaraKtvScanner.limits.IMPORT_MS};
   },{text,spread,base});
 }
 
@@ -61,7 +62,10 @@ test('an imported photo decodes in a worker while the page keeps running',async 
   const result=await importPhoto(page,text,{base:200,spread:40});
   assert.equal(result.code,null);assert.equal(result.decoded,text);
   assert.ok(result.workers>=1,'decoding ran in a worker');
-  assert.ok(result.elapsed<result.budget+1500,`within the budget (${Math.round(result.elapsed)} ms)`);
+  // Imports no longer have a separate 4 s decode cap (CI-7: a 4 vCPU runner
+  // could not finish the uniqueness checks in it); the import deadline is
+  // their single cutoff, measured here from the import call.
+  assert.ok(result.elapsed<result.deadline,`within the budget (${Math.round(result.elapsed)} ms)`);
   // Image decode and canvas painting remain on the page; jsQR does not.
   assert.ok(result.maxGap<400,`main thread stayed responsive (longest stall ${Math.round(result.maxGap)} ms)`);
 });
@@ -80,7 +84,9 @@ test('a decoder that never returns is terminated at the hard deadline with an ex
   const result=await importPhoto(page,'https://example.invalid/never-decoded');
   assert.equal(result.decoded,null);assert.equal(result.code,'qr_timeout');
   assert.ok(result.workers>=1);
-  assert.ok(result.elapsed<result.budget+1000+1500,`terminated on time (${Math.round(result.elapsed)} ms)`);
+  // Import decoding now ends at the import deadline rather than a separate
+  // 4 s cap, so the hung worker is terminated there (500 ms for scheduling).
+  assert.ok(result.elapsed<result.deadline+500,`terminated on time (${Math.round(result.elapsed)} ms)`);
   assert.ok(result.maxGap<400,`page never blocked by the hung decoder (longest stall ${Math.round(result.maxGap)} ms)`);
 });
 
@@ -107,6 +113,32 @@ test('through file(), a small second code that the working frame cannot resolve 
   assert.deepEqual(await importDrawn(page,{width:2048,height:2048,codes:[{text:A,x:97,y:125,scale:7}]}),{decoded:A},'the large code alone still decodes');
   assert.deepEqual(await importDrawn(page,{width:900,height:700,codes:[{text:A,x:80,y:80,scale:5},{text:A,x:555,y:95,scale:5},{text:B,x:555,y:470,scale:4}]}),{decoded:null,code:'qr_multiple'});
   assert.deepEqual(await importDrawn(page,{width:900,height:700,codes:[{text:A,x:80,y:80,scale:5},{text:A,x:555,y:95,scale:5}]}),{decoded:A});
+});
+
+// The fine view is capped at 2048px, where a 1 px/module code in a 3200px
+// photo is no longer readable. Small isolated regions are re-read from the
+// source at full resolution, so that code alone decodes and beside another is
+// ambiguous (review round 1 of the CI-7 fix).
+// Review round 2 adds a low-contrast variant. The bundled jsQR reads a 1
+// px/module code in gray 120 on 230 at native scale but not after the 2048px
+// downscale; gray 188 on 230 it reads at no scale (candidate selection for
+// that case is covered in ktv_scanner.test.mjs), so 120 is the variant where
+// a second code could otherwise go unnoticed.
+for(const [variant,background,ink] of [['black on white','#fff','#000'],['low contrast','#e6e6e6','#787878']])
+test(`a 3200px photo keeps a 1 px/module code that the 2048px fine view cannot resolve (${variant})`,async t=>{
+  const {page}=await open(t);
+  const large={text:A,x:100,y:125,scale:9},small={text:B,x:2798,y:2788,scale:1,ink},photo={width:3200,height:3200,background};
+  // Positive control: at native scale the small code is readable on its own.
+  assert.equal(await page.evaluate(({text,background,ink})=>{
+    const code=qrcode(0,'M');code.addData(text);code.make();const n=code.getModuleCount(),size=n+2*8;
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=size;const context=canvas.getContext('2d');
+    context.fillStyle=background;context.fillRect(0,0,size,size);context.fillStyle=ink;
+    for(let my=0;my<n;my++)for(let mx=0;mx<n;mx++)if(code.isDark(my,mx))context.fillRect(8+mx,8+my,1,1);
+    return jsQR(context.getImageData(0,0,size,size).data,size,size)?.data??null;
+  },{text:B,background,ink}),B);
+  assert.deepEqual(await importDrawn(page,{...photo,codes:[large,small]}),{decoded:null,code:'qr_multiple'});
+  assert.deepEqual(await importDrawn(page,{...photo,codes:[large]}),{decoded:A});
+  if(ink==='#000')assert.deepEqual(await importDrawn(page,{...photo,codes:[small]}),{decoded:B},'the small code decodes on its own');
 });
 
 test('large photos keep identical copies and reject a low-contrast small third code',async t=>{

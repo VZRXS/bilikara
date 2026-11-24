@@ -10,10 +10,25 @@
   // "too large" error instead of risking a WebView out-of-memory.
   const MAX_IMAGE_BYTES=25*1024*1024,MAX_IMAGE_PIXELS=50000000,WORK_EDGE=1600;
   // One deadline covers the whole import (load, bitmap, detection, decoding);
-  // decoding itself gets at most BUDGET_MS of it. The source is decoded once,
-  // to at most FINE_EDGE; without engine-side resizing only sources up to
+  // decoding may use what remains of it, so slower devices still finish the
+  // uniqueness checks; no result is accepted at or after it. BUDGET_MS bounds
+  // other decodes (camera frames). The source is decoded once, to at most
+  // FINE_EDGE (its native-scale tiles are the costliest checks on noisy
+  // photos); without engine-side resizing only sources up to
   // FULL_DECODE_PIXELS are expanded at full size.
-  const BUDGET_MS=4000,IMPORT_MS=8000,DETECT_MS=1500,FINE_EDGE=3200,FULL_DECODE_PIXELS=24000000;
+  const BUDGET_MS=4000,IMPORT_MS=8000,DETECT_MS=1500,FINE_EDGE=2048,FULL_DECODE_PIXELS=24000000;
+  // A source larger than FINE_EDGE can hold a code too small for the fine view.
+  // Small, isolated clusters of luma steps above the photo's own noise level
+  // there are read again from the source at full resolution: at most
+  // SPOT_LIMIT crops of SPOT_MIN..SPOT_MAX px, densest first. Further
+  // candidates are not read (a documented limit).
+  const SPOT_LIMIT=4,SPOT_MIN=256,SPOT_MAX=768,SPOT_PAD=32;
+  // Synchronous decoder steps cannot be interrupted, so a serial step starts
+  // only if a conservative estimate fits: at least STEP_FLOOR_MS; before any
+  // step is measured, the worst case seen on noisy photos (about 1 s per
+  // megapixel); afterwards STEP_SAFETY times the slowest measured rate for
+  // the view's size and the longest step so far.
+  const STEP_FLOOR_MS=250,STEP_MS_PER_MEGAPIXEL=1000,STEP_SAFETY=1.5;
   function decodedText(result){
     if(typeof result.data==="string"&&result.data&&!result.data.includes("�"))return result.data;
     const bytes=Uint8Array.from(result.binaryData||[]);
@@ -153,6 +168,57 @@
     }
     return false;
   }
+  // The photo's own noise level: five times the median luma step between
+  // horizontal neighbours (about 3.4 standard deviations of sensor-noise
+  // steps), never below 24, the least contrast the decoder separates. A clean
+  // picture keeps 24, so a low-contrast code still counts; noise does not.
+  function noiseThreshold(image){
+    const data=image.data,width=image.width,histogram=new Uint32Array(256),luma=index=>data[index]*0.299+data[index+1]*0.587+data[index+2]*0.114;
+    let total=0;
+    for(let y=0;y<image.height;y++)for(let x=0;x+1<width;x++){const index=(y*width+x)*4;histogram[Math.min(255,Math.round(Math.abs(luma(index)-luma(index+4))))]++;total++;}
+    let seen=0,median=0;
+    while(median<255&&(seen+=histogram[median])*2<total)median++;
+    return Math.max(24,5*median);
+  }
+  // Small, isolated clusters of luma steps above the noise level (32px cells
+  // with enough of them): candidates for a code too small to read at this
+  // scale, including low-contrast ones. Clusters wider than maxSide cells are
+  // codes readable here, not candidates. Densest first, at most `limit`, in
+  // this image's pixels.
+  function hotspots(image,{cell=32,threshold=noiseThreshold(image),minimum=8,maxSide=6,limit=SPOT_LIMIT}={}){
+    const width=image.width,height=image.height,columns=Math.ceil(width/cell),rows=Math.ceil(height/cell),data=image.data;
+    const counts=new Uint32Array(columns*rows),luma=index=>data[index]*0.299+data[index+1]*0.587+data[index+2]*0.114;
+    for(let y=0;y+1<height;y++){
+      const row=Math.floor(y/cell)*columns;
+      for(let x=0;x+1<width;x++){
+        const index=(y*width+x)*4,here=luma(index);
+        if(Math.abs(here-luma(index+4))>threshold||Math.abs(here-luma(index+width*4))>threshold)counts[row+Math.floor(x/cell)]++;
+      }
+    }
+    const seen=new Uint8Array(counts.length),spots=[];
+    for(let start=0;start<counts.length;start++){
+      if(seen[start]||counts[start]<minimum)continue;
+      seen[start]=1;
+      let left=columns,top=rows,right=-1,bottom=-1,edges=0,cells=0;const stack=[start];
+      while(stack.length){
+        const at=stack.pop(),cx=at%columns,cy=Math.floor(at/columns);
+        edges+=counts[at];cells++;left=Math.min(left,cx);right=Math.max(right,cx);top=Math.min(top,cy);bottom=Math.max(bottom,cy);
+        for(const [nx,ny] of [[cx-1,cy],[cx+1,cy],[cx,cy-1],[cx,cy+1]]){
+          const next=ny*columns+nx;
+          if(nx>=0&&ny>=0&&nx<columns&&ny<rows&&!seen[next]&&counts[next]>=minimum){seen[next]=1;stack.push(next);}
+        }
+      }
+      if(right-left+1>maxSide||bottom-top+1>maxSide)continue;
+      spots.push({x:left*cell,y:top*cell,width:Math.min(width,(right+1)*cell)-left*cell,height:Math.min(height,(bottom+1)*cell)-top*cell,density:edges/cells});
+    }
+    return spots.sort((a,b)=>b.density-a.density).slice(0,limit).map(({x,y,width,height})=>({x,y,width,height}));
+  }
+  // Conservative duration of the next synchronous decoder step on `image`,
+  // given the slowest measured rate (ms per pixel) and longest step so far.
+  const stepEstimate=(image,rate,longest)=>{
+    const pixels=image.width*image.height;
+    return Math.max(STEP_FLOOR_MS,STEP_SAFETY*longest,rate?STEP_SAFETY*rate*pixels:pixels*STEP_MS_PER_MEGAPIXEL/1e6);
+  };
   // One macrotask yield; the handle is released once it fires.
   const tick=()=>new Promise(resolve=>{const id=setTimeout(()=>{clearTimeout(id);resolve();},0);});
   const clock=()=>{const performance=global.performance;return performance&&performance.now?performance.now():Date.now();};
@@ -161,19 +227,21 @@
   }
   const CANCELLED={};
   // Shared by the worker and the main-thread fallback. The ladder gets 60%
-  // of the remaining budget. Serial decoding reserves its longest observed
-  // step before starting another synchronous read on the page.
+  // of the remaining budget. Serial decoding starts a synchronous read only
+  // if its estimate fits: the prior worst case until a step has been measured,
+  // then the slowest measured rate for this view's size (at least the longest
+  // step so far).
   // `fine` is an optional higher-resolution view of the same picture (frame
   // coordinates via its scale): after a hit it is re-read in native-scale
   // tiles so a code too small for the working frame cannot hide.
-  async function search(frame,{thorough=false,known=[],fine=null,readers=[],budgetMs=BUDGET_MS,now=clock,deadline=now()+budgetMs,pause=tick,alive=()=>true}={}){
+  async function search(frame,{thorough=false,known=[],fine=null,extra=[],readers=[],budgetMs=BUDGET_MS,now=clock,deadline=now()+budgetMs,pause=tick,alive=()=>true}={}){
     const start=now(),found=known.map(code=>Object.assign({},code)),scanned=new WeakMap();
     const ladderDeadline=start+(deadline-start)*0.6;
-    let longest=0;
+    let longest=0,rate=0;
     async function scanView(image,inversion,until,codes,reader){
       for(let pass=0;pass<4;pass++){
         if(!alive())throw CANCELLED;
-        const estimate=readers.length?0:longest;
+        const estimate=readers.length?0:stepEstimate(image,rate,longest);
         if(thorough){
           checkDeadline(until,now()+estimate);
           await pause();
@@ -197,7 +265,7 @@
         if(thorough){
           const finished=now();
           checkDeadline(deadline,finished);
-          longest=Math.max(longest,finished-at);
+          longest=Math.max(longest,finished-at);rate=Math.max(rate,(finished-at)/(image.width*image.height));
         }
         if(!result)return;
         const text=decodedText(result);
@@ -213,6 +281,13 @@
           scanned.set(attempt.image,found.length);
           if(found.length)break;
         }
+        // A code too small for every ladder view may still be readable in a
+        // full-resolution source crop.
+        if(!found.length&&thorough)for(const image of extra){
+          await scanView(image,"dontInvert",deadline,found);
+          scanned.set(image,found.length);
+          if(found.length)break;
+        }
         if(!found.length){
           if(thorough)checkDeadline(deadline,now());
           return null;
@@ -220,14 +295,18 @@
       }
       // A view is verified only if it was scanned with every code found so far
       // masked: several unmasked codes can stop jsQR reading any of them.
-      // Start the full working frame early so other workers can verify
-      // quadrants and native-scale tiles while that larger view is decoding.
+      // With parallel readers the working frame is read as overlapping tiles
+      // rather than one large view: on a noisy photo that single call outlasted
+      // all other checks. A code too large to lie within one tile is still
+      // read in primary. Serial reading keeps the one view (less total work).
+      // `extra` are full-resolution source crops of small suspicious regions.
       function* checks(){
         yield primary;
-        if(thorough)yield frame;
+        if(thorough)yield* readers.length?tiles(frame):[frame];
         for(const [fx,fy] of [[0,0],[0.4,0],[0,0.4],[0.4,0.4]])
           yield resample(primary,{x:Math.floor(primary.width*fx),y:Math.floor(primary.height*fy),width:Math.round(primary.width*0.6),height:Math.round(primary.height*0.6)},Infinity);
         if(thorough&&fine)yield* tiles(fine);
+        if(thorough)yield* extra;
       }
       if(readers.length){
         // Each parallel sweep starts with identical masks. A newly found copy
@@ -292,6 +371,7 @@
       try{
         const frame=view({width:data.width,height:data.height,data:new Uint8ClampedArray(data.buffer)});
         const fine=data.fine?view({width:data.fine.width,height:data.fine.height,data:new Uint8ClampedArray(data.fine.buffer)},data.fine.width/data.width):null;
+        const extra=(data.spots||[]).map(spot=>view({width:spot.width,height:spot.height,data:new Uint8ClampedArray(spot.buffer)},spot.scale,spot.x,spot.y));
         // performance.now() has a different zero in each worker. Translate
         // the page deadline so script loading and message transit count too.
         const origin=global.performance.timeOrigin;
@@ -310,7 +390,7 @@
             readers.push(verificationReader(worker));
           }
         }
-        self.postMessage({text:await search(frame,{thorough:true,known:data.known||[],fine,readers,deadline,pause:async()=>{}})});
+        self.postMessage({text:await search(frame,{thorough:true,known:data.known||[],fine,extra,readers,deadline,pause:async()=>{}})});
       }catch(error){self.postMessage({code:error.code||"qr_read"});}
       finally{for(const helper of helpers)helper.terminate();}
     };
@@ -443,9 +523,33 @@
       context.fillStyle="#fff";context.fillRect(0,0,width,height);context.drawImage(source,0,0,width,height);
       return {surface,image:context.getImageData(0,0,width,height)};
     }
+    // Full-resolution crops of the source around fine-view hotspots, as views
+    // of the working frame (view px per frame px = source/frame width).
+    async function sourceSpots(ticket,file,image,size,fine,fineSize,workSize,deadline){
+      const {width,height}=size;
+      if(!fine||fineSize.width>=width)return [];
+      const ratio=width/fineSize.width,frameScale=width/workSize.width,spots=[];
+      for(const spot of hotspots(fine.image)){
+        checkDeadline(deadline);
+        const edge=Math.min(SPOT_MAX,width,height,Math.max(SPOT_MIN,Math.ceil(Math.max(spot.width,spot.height)*ratio)+2*SPOT_PAD));
+        const sx=Math.max(0,Math.min(width-edge,Math.round((spot.x+spot.width/2)*ratio-edge/2)));
+        const sy=Math.max(0,Math.min(height-edge,Math.round((spot.y+spot.height/2)*ratio-edge/2)));
+        const surface=document.createElement("canvas");surface.width=edge;surface.height=edge;
+        const context=surface.getContext("2d",{willReadFrequently:true});context.fillStyle="#fff";context.fillRect(0,0,edge,edge);
+        if(width*height<=FULL_DECODE_PIXELS)context.drawImage(image,sx,sy,edge,edge,0,0,edge,edge);
+        else{
+          // Never expand a very large source: decode only the cropped region.
+          if(typeof global.createImageBitmap!=="function")break;
+          const crop=await guard(ticket,global.createImageBitmap(file,sx,sy,edge,edge),deadline,late=>{if(late&&late.close)late.close();});
+          try{context.drawImage(crop,0,0);}finally{if(crop.close)crop.close();}
+        }
+        spots.push({surface,image:context.getImageData(0,0,edge,edge),scale:frameScale,x:sx/frameScale,y:sy/frameScale});
+      }
+      return spots;
+    }
     // Resolves to the text, null when nothing was found, or undefined when no
     // worker could start (the caller then decodes on the main thread).
-    function inWorker(ticket,work,fine,known,deadline){
+    function inWorker(ticket,work,fine,spots,known,deadline){
       if(!workerUrl||typeof global.Worker!=="function")return Promise.resolve(undefined);
       let instance;try{instance=new global.Worker(workerUrl);}catch{return Promise.resolve(undefined);}
       const started=new Promise((resolve,reject)=>{
@@ -454,9 +558,11 @@
         instance.onmessage=({data})=>data.code?reject(failure(data.code)):resolve(data.text===undefined?null:data.text);
         instance.onerror=event=>{if(event.preventDefault)event.preventDefault();resolve(undefined);};
         const transfer=[work.data.buffer];if(fine)transfer.push(fine.data.buffer);
+        for(const spot of spots)transfer.push(spot.image.data.buffer);
         const origin=global.performance&&global.performance.timeOrigin;
         instance.postMessage({width:work.width,height:work.height,buffer:work.data.buffer,
-          fine:fine?{width:fine.width,height:fine.height,buffer:fine.data.buffer}:null,known,budgetMs:deadline-at,
+          fine:fine?{width:fine.width,height:fine.height,buffer:fine.data.buffer}:null,
+          spots:spots.map(({image,scale,x,y})=>({width:image.width,height:image.height,buffer:image.data.buffer,scale,x,y})),known,budgetMs:deadline-at,
           deadlineEpoch:Number.isFinite(origin)?origin+deadline:null},transfer);
       });
       // The import deadline (or close) terminates the worker even inside a
@@ -490,18 +596,19 @@
         const work=pixels(source,workSize.width,workSize.height);
         const fine=fineSize.width>workSize.width?pixels(source,fineSize.width,fineSize.height):null;
         if(bitmap){bitmap.close();bitmap=null;}
+        const spots=await sourceSpots(ticket,file,image,{width,height},fine,fineSize,workSize,deadline);
         const known=await guard(ticket,nativeKnown(nativeDetector(),work.surface),deadline);
-        const at=clock();
-        deadline=Math.min(at+BUDGET_MS,deadline-250);
-        checkDeadline(deadline,at);
-        let raw=await inWorker(ticket,work.image,fine&&fine.image,known,deadline);
+        // The import deadline is the only cutoff: decoding may use all of it.
+        checkDeadline(deadline);
+        let raw=await inWorker(ticket,work.image,fine&&fine.image,spots,known,deadline);
         if(raw===undefined){
           checkDeadline(deadline);
           // No worker: decode on the page. Buffers may already have been
           // transferred, so read them again from this import's canvases.
           const reread=entry=>entry.surface.getContext("2d",{willReadFrequently:true}).getImageData(0,0,entry.surface.width,entry.surface.height);
           const fineView=fine?view(reread(fine),fineSize.width/workSize.width):null;
-          raw=await guard(ticket,search(view(reread(work)),{thorough:true,known,fine:fineView,deadline,alive:()=>current(ticket)}),deadline);
+          const extra=spots.map(spot=>view(reread(spot),spot.scale,spot.x,spot.y));
+          raw=await guard(ticket,search(view(reread(work)),{thorough:true,known,fine:fineView,extra,deadline,alive:()=>current(ticket)}),deadline);
         }
         if(!current(ticket))return;
         checkDeadline(deadline);
@@ -572,5 +679,5 @@
   function vendorHint(code) {
     return ['purek_qr_lebo','purek_qr_youzi','purek_qr_dangbei'].includes(code) ? 'purek.error.'+code.slice(6) : '';
   }
-  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,vendorHint});
+  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,hotspots,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,vendorHint});
 })();

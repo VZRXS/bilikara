@@ -329,6 +329,29 @@ function placed(width,height,codes,background=255){
 }
 const codeA='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=aaaaaaaa';
 const codeB='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.9:49152&token=bbbbbbbb';
+// Sources above FINE_EDGE: regions re-read from the full-resolution source.
+test('hotspots pick small isolated codes, not large readable ones or sensor noise, and are capped',()=>{
+ const e=environment(),find=image=>e.scanner.hotspots(image);
+ // A large code (8 px/module) and a small one (1 px/module) far apart.
+ const both=placed(1024,1024,[{text:codeA,x:40,y:40,scale:8},{text:codeB,x:800,y:820,scale:1}]);
+ const spots=find(both);
+ assert.equal(spots.length,1,JSON.stringify(spots));
+ const [spot]=spots;
+ assert.ok(spot.x<=800&&spot.y<=820&&spot.x+spot.width>=833&&spot.y+spot.height>=853,'the region covers the small code');
+ assert.ok(spot.width<=6*32&&spot.height<=6*32);
+ assert.equal(find(placed(1024,1024,[{text:codeA,x:40,y:40,scale:8}])).length,0,'a large code is read in the fine view itself');
+ // Bright sensor noise (spread 40) has no strong luma steps.
+ const noise=placed(1024,1024,[]);let state=1;
+ for(let p=0;p<noise.data.length;p+=4){state=(Math.imul(state,1664525)+1013904223)>>>0;noise.data[p]=noise.data[p+1]=noise.data[p+2]=196+Math.floor((state>>>24)*40/256);}
+ assert.equal(find(noise).length,0,'sensor noise is not a candidate');
+ // Low contrast (gray 188 on 230; steps of 42, below the former fixed 64) is
+ // still a candidate on a clean picture: the threshold follows the noise.
+ const faint=find(placed(1024,1024,[{text:codeA,x:40,y:40,scale:8},{text:codeB,x:800,y:820,scale:1,ink:188}],230));
+ assert.equal(faint.length,1,JSON.stringify(faint));
+ assert.ok(faint[0].x<=800&&faint[0].y<=820&&faint[0].x+faint[0].width>=833&&faint[0].y+faint[0].height>=853);
+ const many=placed(1024,1024,[0,1,2,3,4,5].map(index=>({text:codeB,x:60+index*150,y:500,scale:1})));
+ assert.equal(find(many).length,4,'at most four regions per import');
+});
 test('file() rejects a jsQR-readable low-contrast second code after the native hit is masked',async()=>{
  const a={text:codeA,x:320,y:320,scale:2},b={text:codeB,x:67,y:71,scale:6,ink:168};
  const image=placed(420,420,[a,b],230);
@@ -378,7 +401,9 @@ test('the import ladder has a wall-clock budget and yields to the event loop bet
  const slow=()=>{calls++;const until=Date.now()+150;while(Date.now()<until){/* simulated decoder cost */}return null;};
  const context={jsQR:slow,TextDecoder,setTimeout,clearTimeout,performance,document:{documentElement:{dataset:{}}},navigator:{userAgent:''}};
  context.window=context;vm.runInNewContext(source,context);
- const frame={width:800,height:600,data:new Uint8ClampedArray(800*600*4).fill(255),scale:1,x:0,y:0};
+ // 400x300 (was 800x600): serial steps now reserve their worst-case estimate
+ // (170 ms here), so this frame still leaves room for several 150 ms steps.
+ const frame={width:400,height:300,data:new Uint8ClampedArray(400*300*4).fill(255),scale:1,x:0,y:0};
  let ticks=0;const interval=setInterval(()=>{ticks++;},1);
  const started=Date.now();
  await assert.rejects(context.BilikaraKtvScanner.search(frame,{thorough:true,budgetMs:1000}),error=>error.code==='qr_timeout');
@@ -386,7 +411,9 @@ test('the import ladder has a wall-clock budget and yields to the event loop bet
  // The ladder stops at 60% of the budget; one decoder step may overrun it.
  assert.ok(elapsed<1000*0.6+150+250,`budget enforced (${elapsed} ms)`);
  assert.ok(calls>=2&&ticks>=calls-1,`event loop ran between steps (calls ${calls}, ticks ${ticks})`);
- assert.deepEqual({...context.BilikaraKtvScanner.limits},{MAX_IMAGE_BYTES:25*1024*1024,MAX_IMAGE_PIXELS:50000000,WORK_EDGE:1600,FINE_EDGE:3200,FULL_DECODE_PIXELS:24000000,BUDGET_MS:4000,IMPORT_MS:8000});
+ // FINE_EDGE 2048 (was 3200): its native-scale tiles dominated the import
+ // checks on noisy photos (CI-7); the reviewed 2048px guard layouts are unchanged.
+ assert.deepEqual({...context.BilikaraKtvScanner.limits},{MAX_IMAGE_BYTES:25*1024*1024,MAX_IMAGE_PIXELS:50000000,WORK_EDGE:1600,FINE_EDGE:2048,FULL_DECODE_PIXELS:24000000,BUDGET_MS:4000,IMPORT_MS:8000});
 });
 test('imports report too-large, unreadable and not-found images with separate codes',async()=>{
  const big=environment({image:{width:9000,height:6000,data:new Uint8ClampedArray(4)}});
@@ -418,7 +445,10 @@ test('an empty final decoder call that crosses four seconds is a timeout',async(
  await assert.rejects(e.scanner.search(frame,options),{code:'qr_timeout'});
  assert.equal(calls,lastCall);
 });
-for(const [start,received,reply] of [[0,4200,{text:codeA}],[6000,8200,{text:codeA}],[0,4000,{text:null}]]){
+// Import decoding may use the whole import deadline: one 8000 ms cutoff for
+// every step and result (was a separate 4000 ms decode cap).
+const DECODE_DEADLINE=8000;
+for(const [start,received,reply] of [[0,DECODE_DEADLINE+50,{text:codeA}],[6000,8200,{text:codeA}],[0,DECODE_DEADLINE,{text:null}]]){
  test(`file() discards a Worker reply received at ${received} ms before the timer runs`,async()=>{
   let time=0,terminated=0,send;
   const e=environment({image:placed(64,64,[]),workerUrl:'ktv-scanner.js',BarcodeDetector:class{
@@ -442,7 +472,7 @@ for(const [start,received,reply] of [[0,4200,{text:codeA}],[6000,8200,{text:code
   assert.equal(e.timers.size,0);
  });
 }
-test('the page terminates a silent Worker at four seconds and ignores its queued message',async()=>{
+test('the page terminates a silent Worker at the decode deadline and ignores its queued message',async()=>{
  const e=environment({image:placed(64,64,[]),workerUrl:'ktv-scanner.js'});
  const timers=new Map(),delivered=[];
  let time=0,instance,late,ready,terminated=0;
@@ -457,8 +487,8 @@ test('the page terminates a silent Worker at four seconds and ignores its queued
  const scanner=e.scanner.create({video:e.video,onDecode:text=>delivered.push(text)});
  const outcome=scanner.file({size:1024,type:'image/png'});
  await started;
- assert.deepEqual([...timers.values()],[4000]);
- time=4000;
+ assert.deepEqual([...timers.values()],[DECODE_DEADLINE]);
+ time=DECODE_DEADLINE;
  for(const fire of timers.keys())fire();
  await assert.rejects(outcome,{code:'qr_timeout'});
  assert.equal(terminated,1);
@@ -468,20 +498,30 @@ test('the page terminates a silent Worker at four seconds and ignores its queued
  assert.deepEqual(delivered,[]);
  assert.equal(timers.size,0);
 });
-test('a Worker startup failure leaves only the unspent decode budget for the page',async()=>{
- const e=environment({image:placed(64,64,[]),workerUrl:'ktv-scanner.js'});
- let time=0,calls=0,terminated=0;
- e.context.performance={now:()=>time};
- e.context.Worker=class{
-  postMessage(){time=3500;this.onerror({preventDefault(){}});}
-  terminate(){terminated++;}
- };
- e.context.jsQR=()=>{calls++;time+=600;return null;};
- const scanner=e.scanner.create({video:e.video,onDecode:()=>assert.fail('delivered a late result')});
- await assert.rejects(scanner.file({size:1024,type:'image/png'}),{code:'qr_timeout'});
- assert.equal(calls,1);
- assert.equal(terminated,1);
-});
+// Synchronous page steps cannot be interrupted, so after a Worker startup
+// failure a step starts only if its conservative estimate fits before the
+// deadline, and the import settles before it instead of after an overrunning
+// step. Before any step is measured: 1 s per megapixel, at least 250 ms
+// (786 ms for this 1024x768 frame; 250 ms for 64x64, which would otherwise
+// start a 600 ms step with 200 ms left). With 1500 ms left the first step
+// fits; afterwards 1.5x the measured rate no longer fits the 60% ladder.
+for(const [size,remaining,steps] of [[1024,500,0],[1024,1500,1],[64,200,0]]){
+ test(`a Worker startup failure with ${remaining} ms left runs only page steps that fit (${size}px)`,async()=>{
+  const e=environment({image:placed(size,size*3/4,[]),workerUrl:'ktv-scanner.js'});
+  let time=0,calls=0,terminated=0;
+  e.context.performance={now:()=>time};
+  e.context.Worker=class{
+   postMessage(){time=DECODE_DEADLINE-remaining;this.onerror({preventDefault(){}});}
+   terminate(){terminated++;}
+  };
+  e.context.jsQR=()=>{calls++;time+=600;return null;};
+  const scanner=e.scanner.create({video:e.video,onDecode:()=>assert.fail('delivered a late result')});
+  await assert.rejects(scanner.file({size:1024,type:'image/png'}),{code:'qr_timeout'});
+  assert.equal(calls,steps);
+  assert.ok(time<DECODE_DEADLINE,`settled before the deadline (${time} ms)`);
+  assert.equal(terminated,1);
+ });
+}
 test('a result arriving after the overall deadline during native detection is a timeout',async()=>{
  let time=0;
  const e=environment({image:placed(64,64,[]),BarcodeDetector:class{
