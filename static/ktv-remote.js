@@ -27,14 +27,14 @@
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
   function clearPrivate(){officialUrl="";byId("ktv-authorization-url").value="";byId("ktv-open-wechat").removeAttribute("href");byId("ktv-room-url").value="";scanner.stop();}
   const validOfficial = window.BilikaraKtvScanner.validOfficial;
-  // Scanned web pages open on this phone. Keep explicit LAN description
-  // addresses on the existing Host path, where Rust validates the receiver.
+  // Match the Room::dlna wire shape after classify() has validated the HTTP(S)
+  // URL: RFC 1918 IPv4, optional port, and no credentials, query or fragment.
   function isLanDescription(raw, normalized){
-    const address=/^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):\d+(?=[/?#]|$)/i.exec(raw.trim())?.[1];
-    if(!address||address!==new URL(normalized).hostname)return false;
+    const address=new URL(normalized).hostname;
+    if(!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(address)||/[?#]/.test(normalized))return false;
     const [a,b]=address.split('.').map(Number);
-    return a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)
-      ||(a===169&&b===254)||(a===100&&b>=64&&b<=127);
+    const privateAddress=a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168);
+    return privateAddress&&!/[\u0000-\u001f\u007f-\u009f]/.test(raw)&&new TextEncoder().encode(raw).length<=4096;
   }
   let webResult=null;
   function showWeb(result){

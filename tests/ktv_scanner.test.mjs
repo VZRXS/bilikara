@@ -589,7 +589,7 @@ test('the scanner scripts parse unchanged for the Android WebView 83 compatibili
  }
 });
 
-function remoteScanFixture(t) {
+function remoteScanFixture(t, reply=(_request,view)=>({ok:true,data:view})) {
  const {context,scanner}=environment();
  const nodes=new Map(),requests=[];
  const node=id=>{
@@ -607,11 +607,13 @@ function remoteScanFixture(t) {
  context.BilikaraKtvScanner={...scanner,surface({onDecode}){decode=onDecode;return {stop(){},setDisabled(){}};}};
  Object.assign(context.document,{getElementById:node,addEventListener(){}});
  context.document.documentElement.classList={remove(){}};
- Object.assign(context,{t:key=>key,addEventListener(){},MutationObserver:class{observe(){}},AbortController,
-  clientHeaders:value=>value,closeRemoteContextualInfo(){},
+ Object.assign(context,{t:key=>key,addEventListener(){},MutationObserver:class{observe(){}},AbortController,TextEncoder,
+  clientHeaders:value=>value,closeRemoteContextualInfo(){},setFormMessage(){},
   async fetch(path,{body}){
-   requests.push({path,...JSON.parse(body).request});
-   return {ok:true,json:async()=>({ok:true,data:view})};
+   const request=JSON.parse(body).request;
+   requests.push({path,...request});
+   const payload=reply(request,view);
+   return {ok:payload.ok,json:async()=>payload};
   }});
  vm.runInNewContext(readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),context);
  context.BilikaraKtvRemote.presence(view);
@@ -629,21 +631,44 @@ test('Remote home pairing only offers a connection check',t=>{
  assert.equal(f.node('ktv-menu-scan').textContent,'purek.continuePairing');
 });
 
-test('Remote scan opens ordinary web links locally and passes explicit LAN DLNA URLs to the Host',async t=>{
+test('Remote scan opens ordinary web links locally and passes LAN DLNA URLs to the Host',async t=>{
  const f=remoteScanFixture(t);
  const html=readFileSync(new URL('../static/remote.html',import.meta.url),'utf8');
  assert.ok(/id="ktv-qr-web-open"[^>]*target="_blank" rel="noopener noreferrer"/.test(html));
- for(const url of ['https://example.invalid/scan?q=example','http://192.168.1.8/control','http://8.8.8.8:8080/description.xml','https://www.hpplay.cn/cast']){
+ for(const url of ['https://example.invalid/scan?q=example','http://192.168.1.8/control?ui=1','http://8.8.8.8:8080/description.xml','https://www.hpplay.cn/cast','http://169.254.1.2:8200/description.xml','http://100.64.0.2:8200/description.xml']){
   await f.decode(url);
   assert.equal(f.node('ktv-qr-web').hidden,false,url);
   assert.equal(f.node('ktv-qr-web-open').href,url);
-  assert.equal(f.node('ktv-qr-web-hint').hidden,!url.includes('hpplay.cn'));
+  assert.equal(f.node('ktv-qr-web-hint').hidden,true,'ordinary pages do not show LeBo casting guidance');
  }
  assert.deepEqual(f.requests,[]);
- for(const url of ['http://192.168.1.8:80/description.xml','http://10.0.0.2:8080/description.xml','http://172.31.0.2:81/description.xml','http://169.254.1.2:8200/description.xml','http://100.64.0.2:8200/description.xml',homePrefix+'fixture']){
+ for(const url of ['http://192.168.1.8:80/description.xml','http://10.0.0.2:8080/description.xml','http://172.31.0.2:81/description.xml','http://192.168.1.8/description.xml','https://192.168.1.8:8443/description.xml',homePrefix+'fixture']){
   await f.decode(url);
   assert.equal(f.node('ktv-qr-web').hidden,true,url);
   assert.equal(f.requests.at(-1).operation,'ktv.scan.submit');
   assert.equal(f.requests.at(-1).url,url);
  }
+});
+
+test('Remote only retires a LeBo scan with Host confirmation and ignores a late LeBo scan in authorization',async t=>{
+ const lebo='https://h5.hpplay.com.cn/webapps/h5/mapp/#/qrCode?scene=fixture';
+ const home=view=>({...view,revision:3,candidate_owned:true,session:{...view.session,status:'authorization_pending'},
+  room:{status:'authorization_pending',room_kind:'home',connection_type:'purek'}});
+ const failed=remoteScanFixture(t,()=>({ok:false,code:'ktv_busy'}));
+ await failed.decode(lebo);
+ assert.deepEqual(failed.requests,[{path:'/api/ktv/remote',operation:'ktv.scan.cancel',request_id:failed.view.session.request_id,host_epoch:'fixture'}]);
+ assert.equal(failed.node('ktv-qr-web-open').href,lebo);
+ assert.equal(failed.node('ktv-qr-web-hint').hidden,false);
+ assert.equal(failed.node('ktv-remote-error').textContent,'ktv.error.handoff_cancel');
+ failed.presence(home(failed.view));
+ assert.equal(failed.node('ktv-check').hidden,false,'failed cancellation keeps later authorization states');
+ await failed.decode(lebo);
+ assert.equal(failed.requests.length,1,'a late scan never cancels a staged authorization');
+ assert.equal(failed.node('ktv-check').hidden,false);
+ const confirmed=remoteScanFixture(t,(_request,view)=>({ok:true,data:{...view,revision:2,session:{...view.session,status:'canceled'}}}));
+ await confirmed.decode(lebo);
+ assert.equal(confirmed.node('ktv-qr-web-open').href,lebo);
+ assert.equal(confirmed.node('ktv-cancel-session').hidden,true);
+ confirmed.presence(home(confirmed.view));
+ assert.equal(confirmed.node('ktv-check').hidden,true,'confirmed cancellation ignores late active frames');
 });

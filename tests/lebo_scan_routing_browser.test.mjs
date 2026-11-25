@@ -267,6 +267,12 @@ test(`Remote assistance: a ${scheme}: app code shows the neutral app guidance fr
 // Cancel confirmation and scan-stage guards for the LeBo handoff.
 const pureK='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678';
 const authorizing=revision=>({...frame(revision,'authorization_pending'),candidate_owned:true,room:{status:'authorization_pending',connection_type:'purek',room_kind:'home'}});
+async function homeConnectionCheck(page){
+  const check=page.locator('#ktv-check');
+  await check.waitFor({state:'visible'});
+  assert.equal(await check.innerText(),dictionary.zh['purek.check']);
+  assert.equal(await page.locator('#ktv-authorization').isVisible(),false,'home pairing omits WeChat authorization');
+}
 for(const mode of ['lan','internet'])
 test(`${mode==='lan'?'LAN':'public'} Remote: a failed handoff cancel is visible and later Pure K states of the request still apply`, async t => {
   const page=await openRemote(t,{mode,hostReply:request=>request.operation==='ktv.scan.cancel'?{ok:false,code:'ktv_busy'}
@@ -282,7 +288,7 @@ test(`${mode==='lan'?'LAN':'public'} Remote: a failed handoff cancel is visible 
   // Continuing with a Pure K code: the reply and later pushes are not swallowed.
   await page.locator('#ktv-room-url').fill(pureK);
   await page.locator('#ktv-submit-url').click();
-  await page.waitForFunction(()=>!document.getElementById('ktv-authorization').hidden);
+  await homeConnectionCheck(page);
   assert.deepEqual(await page.evaluate(()=>fixturePosts),['ktv.scan.cancel','ktv.scan.submit']);
   assert.equal(await page.locator('#ktv-qr-web').isVisible(),false);
   await page.evaluate(value=>BilikaraKtvRemote.presence(value),{...authorizing(4),session:{...authorizing(4).session,status:'error',error_code:'purek_authorization'}});
@@ -311,11 +317,11 @@ test('Remote: retrying the handoff after a failed cancel ends the assistance, an
 test('Remote: a late LeBo scan callback after the request entered authorization never cancels it', async t => {
   const page=await openRemote(t,{hostReply:()=>({ok:false,code:'ktv_stale'})});
   await page.evaluate(value=>BilikaraKtvRemote.presence(value),authorizing(3));
-  await page.waitForFunction(()=>!document.getElementById('ktv-authorization').hidden);
+  await homeConnectionCheck(page);
   // The scanner UI is hidden now; deliver the late callback through the same submit path.
   await page.evaluate(lebo=>{document.getElementById('ktv-room-url').value=lebo;document.getElementById('ktv-submit-url').click();},LEBO);
   await page.waitForFunction(()=>!document.querySelector('#ktv-remote-modal [aria-busy="true"]'));
   assert.deepEqual(await page.evaluate(()=>fixturePosts),[],'no cancel and no submit');
   assert.equal(await page.locator('#ktv-qr-web').isVisible(),false);
-  assert.equal(await page.locator('#ktv-authorization').isVisible(),true,'authorization stays in place');
+  await homeConnectionCheck(page);
 });
