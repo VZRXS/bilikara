@@ -82,7 +82,11 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   const assistanceReads=[];host.on('request',r=>{if(new URL(r.url()).pathname==='/api/ktv/host')assistanceReads.push(r.method());});
   host.on('pageerror',e=>errors.push(e.message));await host.goto(server.base);await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
   await host.locator(platform==='desktop'?'#work-rail-settings':'[data-android-page="my"]').click();
-  if(platform!=='desktop')await host.setViewportSize({width:320,height:844});
+  if(platform==='desktop'){
+    // The tool transition includes ancestors outside the scan card's layout scope.
+    await host.locator('#host-workspace-settings:not(.is-tool-transition-in):not(.is-tool-transition-resume)').waitFor({state:'visible'});
+    await settleLayout(host,'#host-workspace-region');
+  }else await host.setViewportSize({width:320,height:844});
   const toolStyle=node=>{const s=getComputedStyle(node);return [s.height,s.minHeight,s.fontSize,s.fontWeight,s.borderRadius,s.paddingLeft,s.paddingRight,s.backgroundColor,s.color];};
   for(const [language,theme] of [['zh','light'],['en','dark'],['ja','blue']]){
     await host.evaluate(({language,theme})=>{setLanguage(language);applyTheme(theme);},{language,theme});

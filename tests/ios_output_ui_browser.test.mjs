@@ -74,12 +74,13 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.locator(platform==='desktop'?'#work-rail-settings':'[data-android-page="my"]').click();
     await page.locator('#purek-settings').scrollIntoViewIfNeeded();
     const toggle=page.locator('[data-media-output="settings"] .media-output-toggle');
+    const targets=page.locator('[data-media-output="settings"] .media-output-targets');
     // B5b (R8 §14.3, user decision): with no device connected the switch stays off and disabled. It neither opens
     // acquisition nor starts the standalone pipeline; the separate add-device entry (#purek-open) owns scanning.
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.isChecked(),false);
     // Tap the label itself: Playwright otherwise waits for its intentionally
     // disabled associated input to become enabled before sending any input.
-    await page.locator('[data-media-output="settings"] .media-output-targets').click({force:true});
+    await targets.click({force:true});
     assert.equal(await page.locator('#purek-modal').isVisible(),false,'DLNA only changes output; it never opens acquisition');
     assert.deepEqual(outputPosts,[],'the disabled switch sends no output request');
     await page.locator('#purek-open').click();
@@ -102,12 +103,25 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // Connection admission is published before the Rust operation guard is
     // released. Keep the switch disabled during that real pending operation;
     // assert availability only after its terminal snapshot, not an SSE race.
-    await page.waitForFunction(()=>state.data?.media_output?.authorized===true&&!state.data.media_output.available
-      && !state.data.media_output.busy && !BilikaraMediaOutput.busy());
+    await page.waitForFunction(()=>{
+      const output=state.data?.media_output;
+      if(output?.authorized!==true||output.available||output.busy||BilikaraMediaOutput.busy())return false;
+      const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
+      return output.target==='local'&&!state.data.cast?.busy&&control&&!control.checked
+        &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#purek-dlna-connect[aria-busy="true"]');
+    });
     assert.equal(await toggle.isEnabled(),true);
-    await page.locator('[data-media-output="settings"] .media-output-targets').click({force:true});
+    // Use an actionable label and observe the first POST from this click,
+    // including an incorrect local request if the switch toggles the wrong way.
+    const readyTargets=targets.filter({has:page.locator('.media-output-toggle:enabled:not(:checked):not([aria-busy="true"])')});
+    const [request]=await Promise.all([
+      page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/player/output'),
+      readyTargets.click(),
+    ]);
+    assert.deepEqual(request.postDataJSON(),{target:'purek',experimental:true});
     assert.equal(await page.locator('#purek-modal').isVisible(),false,'a missing backend cannot turn the mode switch into a scanner launcher');
-    await page.waitForFunction(()=>!BilikaraMediaOutput.busy());
+    await page.waitForFunction(()=>!BilikaraMediaOutput.busy()&&state.data?.media_output?.target==='local'
+      &&!state.data.media_output.busy&&!document.querySelector('[data-media-output="settings"] .media-output-toggle[aria-busy="true"]'));
     if(platform==='desktop')await page.evaluate(()=>document.getElementById('purek-output-manage').click());
     else await page.locator('#purek-open').click();
     await page.locator('#purek-modal').waitFor({state:'visible'});
@@ -213,14 +227,23 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     if(!mobile){
       // Desktop keeps its disconnect shortcut; disconnecting restores the add-device role.
       await entry.click();
-      await page.waitForFunction(()=>state.data?.purek?.connected===false&&state.data.media_output?.authorized===false);
-      await page.waitForFunction(()=>document.querySelector('#purek-open').hasAttribute('data-media-output-add-device'));
+      await page.waitForFunction(()=>{
+        const {purek,media_output:output,cast}=state.data||{};
+        const button=document.getElementById('purek-open');
+        const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
+        return purek?.connected===false&&output?.authorized===false&&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()
+          &&button?.hasAttribute('data-media-output-add-device')&&!button.matches(':disabled,[aria-busy="true"]')
+          &&control&&!control.hasAttribute('aria-busy');
+      });
       assert.equal(await page.locator('#purek-modal').isVisible(),false,'disconnect does not open a dialog');
       assert.equal(await toggle.isDisabled(),true);
+      // Drain a real poll that could otherwise overwrite the fixture's native output.
+      await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+      await page.waitForFunction(()=>!state.statePollInFlight);
     }
     // An already running standalone (native) pipeline can still be switched back to local.
-    await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};state.data.state_revision++;
-      Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();});
+    await page.evaluate(mobile=>{if(mobile){state.eventSource?.close();fetchState=async()=>{};}state.data.state_revision++;
+      Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();},mobile);
     assert.equal(await toggle.isChecked(),true);assert.equal(await toggle.isEnabled(),true,'native output keeps its way back to local');
     await targets.click();await page.waitForFunction(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy());
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
