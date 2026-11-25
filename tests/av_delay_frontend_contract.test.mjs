@@ -74,7 +74,8 @@ assert.deepEqual(countOccurrences(playback_sheet, "data-i18n-aria-label=\"common
 assert.deepEqual(countOccurrences(playback_sheet, "aria-describedby=\"remote-"), 3);
 assert.deepEqual(countOccurrences(playback_sheet, "role=\"tooltip\""), 5);
 // Ear monitor reuses the same accessible, click/focus-only info bubble owner.
-const earPanel = playback_sheet.slice(sourceIndex(playback_sheet, 'id="remote-ear-monitor"'), sourceIndex(playback_sheet, 'id="remote-av-sync-panel"'));
+const earStart = sourceIndex(playback_sheet, 'id="remote-ear-monitor"');
+const earPanel = playback_sheet.slice(earStart, playback_sheet.indexOf('</section>', earStart));
 for (const markup of ['remote-contextual-info-region', 'class="info-trigger-wrap"', 'class="remote-info-button"',
   'aria-expanded="false"', 'aria-describedby="ear-monitor-info"', 'data-i18n-aria-label="common.moreInfo"',
   'class="contextual-info-glyph" aria-hidden="true">i</span>',

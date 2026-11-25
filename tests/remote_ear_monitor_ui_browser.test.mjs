@@ -135,6 +135,60 @@ const text = (page, selector) => page.locator(selector).evaluate(node => node.te
 const tr = (page, key, values) => page.evaluate(([key, values]) => t(key, values), [key, values]);
 const engines = [chromium, webkit];
 
+// ---------- enabled-only details at the end of the settings card ----------
+for (const engine of engines) {
+  test(`${engine.name()} ear details show only when enabled, follow ordinary settings and retain values [D2]`, {skip: !linux, timeout: 180000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    for (const language of ['zh', 'en', 'ja']) {
+      const {page, errors} = await openRemote(t, browser, {viewport: [360, 740], language});
+      await page.waitForFunction(() => __ear.mounts.length === 1);
+      await openSheet(page);
+      const toggle = page.locator('#ear-monitor-toggle');
+      const details = ['.ear-monitor-delay', '.ear-monitor-track-field', '.ear-monitor-status', '#ear-monitor-resume'];
+      for (const selector of details) assert.equal(await page.locator(selector).first().isVisible(), false, `${language}: off hides ${selector}`);
+      assert.equal(await toggle.isVisible(), true);
+      // A rejected enable still reports its error beside the visible toggle.
+      await page.evaluate(() => { __ear.mode = 'fail'; });
+      await toggle.click();
+      await page.locator('#ear-monitor-error').waitFor({state: 'visible'});
+      assert.equal(await page.locator('#ear-monitor-settings').isVisible(), false);
+      await page.evaluate(() => { __ear.mode = 'ok'; });
+      await toggle.click();
+      await page.locator('#ear-monitor-settings').waitFor({state: 'visible'});
+      await drive(page, {tracks: [{id: 'inst', label: 'Instrumental'}], selectedTrackId: 'inst'});
+      const lead = page.locator('#ear-monitor-lead');
+      await lead.fill('470'); await lead.dispatchEvent('change');
+      await page.waitForFunction(() => !remoteEarMonitorBusy);
+      await page.evaluate(() => { window.__leadNode = document.getElementById('ear-monitor-lead'); });
+      for (const viewport of [{width: 360, height: 740}, {width: 812, height: 375}]) {
+        await page.setViewportSize(viewport);
+        const layout = await page.locator(panel).evaluate(root => {
+          const before = document.getElementById('remote-key-shift-panel').getBoundingClientRect();
+          const box = root.getBoundingClientRect(), card = root.parentElement;
+          return {last: card.lastElementChild === root, after: box.top >= before.bottom,
+            heights: ['ear-monitor-toggle', 'ear-monitor-lead', 'ear-monitor-track'].map(id => document.getElementById(id).getBoundingClientRect().height),
+            overflow: document.documentElement.scrollWidth - innerWidth};
+        });
+        assert.equal(layout.last, true, `${language}: DOM/tab order ends with ear monitor`);
+        assert.equal(layout.after, true, `${language}: rendered below ordinary controls`);
+        assert.ok(layout.heights.every(height => height >= 43.5), JSON.stringify(layout));
+        assert.ok(layout.overflow <= 1, JSON.stringify(layout));
+      }
+      await toggle.click();
+      await page.locator('#ear-monitor-settings').waitFor({state: 'hidden'});
+      assert.equal(await toggle.isVisible(), true);
+      assert.equal(await lead.inputValue(), '470');
+      await toggle.click();
+      await page.locator('#ear-monitor-settings').waitFor({state: 'visible'});
+      assert.equal(await lead.inputValue(), '470');
+      assert.equal(await page.locator('#ear-monitor-track').inputValue(), 'inst');
+      assert.equal(await lead.evaluate(node => node === window.__leadNode), true);
+      assert.equal(await page.evaluate(() => __ear.mounts.length), 1);
+      assert.deepEqual(errors, []);
+    }
+  });
+}
+
 // ---------- entry gating ----------
 for (const engine of engines) {
   test(`${engine.name()} ear monitor mounts only for a LAN Remote with capabilities.ear_monitor [R2]`, {skip: !linux, timeout: 180000}, async t => {
@@ -293,7 +347,7 @@ for (const engine of engines) {
     for (const language of ['zh', 'en', 'ja']) {
       await page.evaluate(language => setLanguage(language), language);
       for (const [status, key] of Object.entries(statuses)) {
-        await drive(page, {status});
+        await drive(page, {status, enabled: status !== 'off'});
         assert.equal(await text(page, '#ear-monitor-status'), await tr(page, key), `${language} ${status}`);
         assert.equal(await page.locator('#ear-monitor-resume').isVisible(), status === 'resume_required', `resume action only for resume_required (${status})`);
       }
@@ -331,6 +385,7 @@ for (const engine of engines) {
     await page.waitForFunction(() => __ear.mounts.length === 1);
     await openSheet(page);
     const lead = page.locator('#ear-monitor-lead');
+    await page.locator('#ear-monitor-toggle').click();
     assert.equal(await lead.inputValue(), '200');
     for (const [step, expected] of [['10', 210], ['50', 260], ['-10', 250], ['-50', 200]]) {
       await page.locator(`[data-ear-lead-step="${step}"]`).click();
@@ -372,7 +427,7 @@ for (const engine of engines) {
     const select = page.locator('#ear-monitor-track');
     assert.equal(await select.isDisabled(), true, 'no tracks: disabled');
     assert.deepEqual(await select.evaluate(n => [...n.options].map(o => [o.value, o.textContent])), [['', await tr(page, 'earMonitor.noTracks')]]);
-    await drive(page, {tracks: [{id: 'orig', label: '原唱'}, {id: 'inst', label: '伴奏'}], selectedTrackId: 'orig'});
+    await drive(page, {enabled: true, tracks: [{id: 'orig', label: '原唱'}, {id: 'inst', label: '伴奏'}], selectedTrackId: 'orig'});
     assert.deepEqual(await select.evaluate(n => [...n.options].map(o => [o.value, o.textContent])), [['orig', '原唱'], ['inst', '伴奏']]);
     assert.equal(await select.inputValue(), 'orig');
     await select.selectOption('inst');

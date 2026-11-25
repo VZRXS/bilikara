@@ -980,44 +980,6 @@
           <section class="playback-sheet-secondary" aria-label="设置" data-i18n-aria-label="settings.title">
             <div class="playback-sheet-settings-card">
               <section class="remote-setting-panel" data-media-output="remote" hidden></section>
-              <section id="remote-ear-monitor" class="remote-setting-panel remote-ear-monitor-panel" aria-labelledby="ear-monitor-title" hidden>
-                <div class="remote-setting-header remote-contextual-info-region">
-                  <p id="ear-monitor-title" class="panel-tag" data-i18n="earMonitor.title">耳返</p>
-                  <span class="info-trigger-wrap">
-                    <button type="button" class="remote-info-button" aria-expanded="false"
-                      aria-describedby="ear-monitor-info" data-i18n-aria-label="common.moreInfo"
-                      aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                    <span id="ear-monitor-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.help">仅限局域网。用耳机收听，自选音轨，不跟随 Host 变调。正数使耳返提前；蓝牙延迟请手动调整。保持页面在前台，锁屏或来电后可能需要点一下继续。</span>
-                  </span>
-                </div>
-                <button type="button" id="ear-monitor-toggle" class="primary-button" aria-pressed="false" data-i18n="earMonitor.enable" disabled>开启耳返</button>
-                <div class="ear-monitor-delay">
-                  <label for="ear-monitor-lead" data-i18n="earMonitor.delay">耳机延迟补偿</label>
-                  <div class="ear-monitor-steps" role="group" aria-label="调整耳机延迟" data-i18n-aria-label="earMonitor.adjustDelay">
-                    <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-50" aria-label="耳返延后 50 毫秒" disabled>−50</button>
-                    <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-10" aria-label="耳返延后 10 毫秒" disabled>−10</button>
-                    <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="10" aria-label="耳返提前 10 毫秒" disabled>+10</button>
-                    <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="50" aria-label="耳返提前 50 毫秒" disabled>+50</button>
-                  </div>
-                  <div class="remote-input-wrap ear-monitor-lead-wrap">
-                    <input id="ear-monitor-lead" type="number" min="-5000" max="5000" step="10" value="200" aria-label="耳机延迟补偿" data-i18n-aria-label="earMonitor.delay" disabled />
-                    <span data-i18n="player.ms">ms</span>
-                  </div>
-                </div>
-                <label class="ear-monitor-track-field" for="ear-monitor-track">
-                  <span data-i18n="earMonitor.track">耳返音轨</span>
-                  <span class="runtime-settings-select-shell">
-                    <select id="ear-monitor-track" disabled><option value="" data-i18n="earMonitor.noTracks">本歌无可用音轨</option></select>
-                  </span>
-                </label>
-                <div class="ear-monitor-status" role="status" aria-live="polite" aria-atomic="true">
-                  <p id="ear-monitor-status" data-i18n="earMonitor.off">耳返已关闭</p>
-                  <p id="ear-monitor-fallback" data-i18n="earMonitor.fallback" hidden>未转码，延迟可能不同</p>
-                  <p id="ear-monitor-key-shift" hidden></p>
-                  <p id="ear-monitor-error" data-i18n="earMonitor.actionFailed" hidden>操作失败，请重试。</p>
-                </div>
-                <button type="button" id="ear-monitor-resume" class="primary-button" data-i18n="earMonitor.resume" hidden>点一下继续</button>
-              </section>
               <section id="remote-av-sync-panel" class="remote-setting-panel">
                 <div class="remote-setting-copy">
                   <div class="remote-setting-header remote-contextual-info-region">
@@ -1115,6 +1077,46 @@
                   </label>
                   <button type="button" id="remote-key-shift-inc-button" class="ghost-button remote-step-button">+1</button>
                 </div>
+              </section>
+              <section id="remote-ear-monitor" class="remote-setting-panel remote-ear-monitor-panel" aria-labelledby="ear-monitor-title" hidden>
+                <div class="remote-setting-header remote-contextual-info-region">
+                  <p id="ear-monitor-title" class="panel-tag" data-i18n="earMonitor.title">耳返</p>
+                  <span class="info-trigger-wrap">
+                    <button type="button" class="remote-info-button" aria-expanded="false"
+                      aria-describedby="ear-monitor-info" data-i18n-aria-label="common.moreInfo"
+                      aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                    <span id="ear-monitor-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.help">仅限局域网。用耳机收听，自选音轨，不跟随 Host 变调。正数使耳返提前；蓝牙延迟请手动调整。保持页面在前台，锁屏或来电后可能需要点一下继续。</span>
+                  </span>
+                </div>
+                <button type="button" id="ear-monitor-toggle" class="primary-button" aria-pressed="false" aria-controls="ear-monitor-settings" data-i18n="earMonitor.enable" disabled>开启耳返</button>
+                <div id="ear-monitor-settings" class="ear-monitor-settings" hidden>
+                  <div class="ear-monitor-delay">
+                    <label for="ear-monitor-lead" data-i18n="earMonitor.delay">耳机延迟补偿</label>
+                    <div class="ear-monitor-steps" role="group" aria-label="调整耳机延迟" data-i18n-aria-label="earMonitor.adjustDelay">
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-50" aria-label="耳返延后 50 毫秒" disabled>−50</button>
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-10" aria-label="耳返延后 10 毫秒" disabled>−10</button>
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="10" aria-label="耳返提前 10 毫秒" disabled>+10</button>
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="50" aria-label="耳返提前 50 毫秒" disabled>+50</button>
+                    </div>
+                    <div class="remote-input-wrap ear-monitor-lead-wrap">
+                      <input id="ear-monitor-lead" type="number" min="-5000" max="5000" step="10" value="200" aria-label="耳机延迟补偿" data-i18n-aria-label="earMonitor.delay" disabled />
+                      <span data-i18n="player.ms">ms</span>
+                    </div>
+                  </div>
+                  <label class="ear-monitor-track-field" for="ear-monitor-track">
+                    <span data-i18n="earMonitor.track">耳返音轨</span>
+                    <span class="runtime-settings-select-shell">
+                      <select id="ear-monitor-track" disabled><option value="" data-i18n="earMonitor.noTracks">本歌无可用音轨</option></select>
+                    </span>
+                  </label>
+                  <div class="ear-monitor-status" role="status" aria-live="polite" aria-atomic="true">
+                    <p id="ear-monitor-status" data-i18n="earMonitor.off">耳返已关闭</p>
+                    <p id="ear-monitor-fallback" data-i18n="earMonitor.fallback" hidden>未转码，延迟可能不同</p>
+                    <p id="ear-monitor-key-shift" hidden></p>
+                  </div>
+                  <button type="button" id="ear-monitor-resume" class="primary-button" data-i18n="earMonitor.resume" hidden>点一下继续</button>
+                </div>
+                <p id="ear-monitor-error" class="ear-monitor-status" role="status" aria-live="polite" aria-atomic="true" data-i18n="earMonitor.actionFailed" hidden>操作失败，请重试。</p>
               </section>
             </div>
           </section>

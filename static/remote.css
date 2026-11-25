@@ -4746,6 +4746,12 @@ body.remote-identity-modal-open {
   display: none;
 }
 
+.ear-monitor-settings {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
 .ear-monitor-delay,
 .ear-monitor-track-field {
   display: grid;
@@ -4778,7 +4784,7 @@ body.remote-identity-modal-open {
   font-size: 16px;
 }
 
-#remote-ear-monitor > button,
+#remote-ear-monitor button.primary-button,
 #remote-ear-monitor .runtime-settings-select-shell,
 #remote-ear-monitor select {
   width: 100%;

@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const read = file => readFileSync(new URL(`../static/${file}`, import.meta.url), 'utf8');
+const html = read('remote.html'), css = read('remote.css'), js = read('remote.js');
+const render = js.slice(js.indexOf('function renderRemoteEarMonitor()'), js.indexOf('async function runRemoteEarMonitorAction('));
+
+test('Remote ear details start hidden after all ordinary settings, with the toggle and live errors outside', () => {
+  const section = html.match(/<section id="remote-ear-monitor"[\s\S]*?<\/section>/)[0];
+  assert.ok(html.indexOf('id="remote-key-shift-panel"') < html.indexOf(section));
+  assert.match(html.slice(html.indexOf(section) + section.length), /^\s*<\/div>\s*<\/section>/, 'ear monitor is the last settings card child');
+  assert.match(section, /id="ear-monitor-settings" class="ear-monitor-settings" hidden/);
+  const details = section.slice(section.indexOf('<div id="ear-monitor-settings"'), section.lastIndexOf('</div>'));
+  for (const id of ['ear-monitor-lead', 'ear-monitor-track', 'ear-monitor-status', 'ear-monitor-resume']) assert.ok(details.includes(`id="${id}"`), id);
+  assert.ok(section.indexOf('id="ear-monitor-toggle"') < section.indexOf(details));
+  assert.match(section, /id="ear-monitor-toggle"[^>]*aria-controls="ear-monitor-settings"/);
+  assert.ok(section.indexOf('id="ear-monitor-error"') > section.indexOf(details) + details.length);
+  assert.match(section, /id="ear-monitor-error"[^>]*role="status"[^>]*aria-live="polite"/);
+  assert.match(css, /#remote-ear-monitor\[hidden\],\s*#remote-ear-monitor \[hidden\]\s*{\s*display: none;/);
+  assert.match(css, /\.ear-monitor-settings\s*{\s*display: grid;\s*min-width: 0;\s*gap: 10px;/);
+  assert.match(css, /#remote-ear-monitor button\.primary-button,[\s\S]*?width: 100%;/);
+});
+
+function ui() {
+  const document = {activeElement: null, createElement: () => ({})};
+  const nodes = new Map();
+  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'fallback', 'key-shift', 'error']) {
+    nodes.set(`#ear-monitor-${id}`, {
+      hidden: false, disabled: false, textContent: '', value: '', dataset: {}, attributes: new Map(),
+      hasAttribute(name) { return this.attributes.has(name); },
+      setAttribute(name, value) { this.attributes.set(name, value); },
+      replaceChildren(...options) { this.options = options; },
+      focus() { document.activeElement = this; },
+    });
+  }
+  const lead = nodes.get('#ear-monitor-lead'), select = nodes.get('#ear-monitor-track');
+  nodes.get('#ear-monitor-settings').contains = node => [lead, select].includes(node);
+  const steps = [-50, -10, 10, 50].map(delta => ({dataset: {earLeadStep: String(delta)}}));
+  const root = {hidden: false, querySelector: selector => nodes.get(selector), querySelectorAll: () => steps};
+  const model = {enabled: false, leadMs: 470, selectedTrackId: 'inst', tracks: [{id: 'inst', label: 'Instrumental'}], status: 'off', keyShift: 0};
+  const context = vm.createContext({document, remoteEarMonitorRoot: root, remoteEarMonitorModel: model,
+    remoteEarMonitorController: {}, remoteEarMonitorBusy: false, remoteEarMonitorBusyKey: '',
+    remoteEarMonitorTracksSignature: '', remoteEarMonitorActionFailed: false, state: {language: 'zh'},
+    t: key => `${context.state.language}:${key}`});
+  vm.runInContext(render, context);
+  return {context, document, model, nodes, lead, select, paint: () => context.renderRemoteEarMonitor()};
+}
+
+test('Remote toggles only detail visibility, retaining compensation, track nodes and translated entry', () => {
+  const {context, model, nodes, lead, select, paint} = ui();
+  const settings = nodes.get('#ear-monitor-settings'), toggle = nodes.get('#ear-monitor-toggle');
+  for (const language of ['zh', 'en', 'ja']) {
+    context.state.language = language;
+    paint();
+    assert.equal(settings.hidden, true);
+    assert.equal(toggle.hidden, false);
+    assert.equal(toggle.disabled, false);
+    assert.equal(toggle.textContent, `${language}:earMonitor.enable`);
+    const option = select.options[0];
+    model.enabled = true; model.status = 'aligned'; paint();
+    assert.equal(settings.hidden, false);
+    assert.equal(toggle.attributes.get('aria-pressed'), 'true');
+    model.enabled = false; model.status = 'off'; paint();
+    assert.equal(settings.hidden, true);
+    assert.equal(lead.value, '470');
+    assert.equal(select.value, 'inst');
+    assert.equal(select.options[0], option, 'visibility changes retain the option node');
+    assert.equal(model.leadMs, 470, 'render never resets the persisted model value');
+  }
+});
+
+test('Remote hides focused details safely and retains enable failures outside them', () => {
+  const {context, document, nodes, lead, paint} = ui();
+  document.activeElement = lead;
+  context.remoteEarMonitorActionFailed = true;
+  paint();
+  assert.equal(document.activeElement, nodes.get('#ear-monitor-toggle'));
+  assert.equal(nodes.get('#ear-monitor-settings').hidden, true);
+  assert.equal(nodes.get('#ear-monitor-error').hidden, false);
+});

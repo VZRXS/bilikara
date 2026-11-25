@@ -248,24 +248,33 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         await remote.setViewportSize({width:320,height:780});
         await remote.evaluate(()=>{state.data.media_output.target='local';render();});
         assert.equal(await card.isVisible(),false);
-        // AGENTS §5.7: rules separate visible sections only. The LAN ear-monitor section precedes av-sync, so av-sync
-        // keeps its rule exactly while an earlier section is visible, and the first visible section never has one.
+        // AGENTS §5.7: rules separate visible sections only. With output hidden, AV sync stays first and rule-free.
+        // D2 keeps ordinary settings in order and moves the LAN ear-monitor section to the end, with its own rule.
         const dividers=()=>remote.evaluate(()=>{
           const visible=[...document.querySelectorAll('.playback-sheet-secondary .remote-setting-panel')].filter(n=>!n.hidden&&!n.classList.contains('hidden')&&n.getClientRects().length);
           return {ear:visible.some(n=>n.id==='remote-ear-monitor'),first:visible[0]?.id,firstRule:visible[0]&&getComputedStyle(visible[0]).borderTopWidth,
+            order:visible.map(n=>n.id),
+            ordinaryRules:['remote-volume-panel','remote-key-shift-panel'].map(id=>getComputedStyle(document.getElementById(id)).borderTopWidth),
+            earRule:getComputedStyle(document.getElementById('remote-ear-monitor')).borderTopWidth,
             avSync:getComputedStyle(document.getElementById('remote-av-sync-panel')).borderTopWidth};
         });
         let rules=await dividers();
         // The LAN snapshot publishes the ear-monitor capability (Q5 on by default); the public projection never does.
         assert.equal(rules.ear,source==='local','ear-monitor section visibility follows the snapshot: '+JSON.stringify(rules));
         assert.equal(rules.firstRule,'0px','no divider before the first visible section: '+JSON.stringify(rules));
-        assert.equal(rules.avSync,rules.ear?'1px':'0px','hidden output leaves no divider; a visible ear-monitor section is separated from av-sync: '+JSON.stringify(rules));
+        const ordinaryOrder=['remote-av-sync-panel','remote-volume-panel','remote-key-shift-panel'];
+        assert.deepEqual(rules.order,[...ordinaryOrder,...(source==='local'?['remote-ear-monitor']:[])],'ordinary settings retain their order and ear monitor is last: '+JSON.stringify(rules));
+        assert.equal(rules.avSync,'0px','hidden output leaves AV sync first without a divider: '+JSON.stringify(rules));
+        assert.deepEqual(rules.ordinaryRules,['1px','1px'],'volume and key shift retain their section dividers: '+JSON.stringify(rules));
+        if(rules.ear)assert.equal(rules.earRule,'1px','the final visible ear-monitor section has its divider: '+JSON.stringify(rules));
         if(source==='local'){
-          // Host Q5 off withdraws the capability: the ear-monitor section hides and av-sync becomes the first rule-free section.
+          // Host Q5 off withdraws the capability: the final ear-monitor section hides; ordinary settings stay in place.
           await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision=(next.revision||0)+1;
             next.capabilities={...next.capabilities,ear_monitor:false};applyStateSnapshot(next);render();});
           rules=await dividers();
           assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.avSync],[false,'remote-av-sync-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
+          assert.deepEqual(rules.order,ordinaryOrder,'withdrawing ear-monitor capability preserves ordinary settings order');
+          assert.deepEqual(rules.ordinaryRules,['1px','1px'],'withdrawing ear-monitor capability preserves the remaining dividers');
         }
         await remote.waitForFunction(()=>!state.playbackMetadataLayoutFrame&&!playbackSheetGesture?.active&&JSON.parse(state.playbackMetadataLayoutSignature||'{}').viewportHeight===780);
         await remote.locator('#playback-sheet-collapse').click();

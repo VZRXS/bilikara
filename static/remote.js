@@ -5865,6 +5865,11 @@ function renderRemoteEarMonitor() {
   setText(toggle, t(toggleKey));
   toggle.setAttribute("aria-pressed", String(Boolean(model.enabled)));
   toggle.disabled = busy || !remoteEarMonitorController;
+  const settings = root.querySelector("#ear-monitor-settings");
+  // Keep the device's values and nodes resident while the monitor is off.
+  // If the model turns off during editing, leave focus on the visible entry.
+  if (!model.enabled && settings.contains(document.activeElement) && !toggle.disabled) toggle.focus();
+  settings.hidden = !model.enabled;
   resume.hidden = model.status !== "resume_required";
   resume.disabled = busy || !remoteEarMonitorController;
   resume.dataset.i18n = resume.hasAttribute("aria-busy") ? "earMonitor.resuming" : "earMonitor.resume";
