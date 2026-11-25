@@ -9,8 +9,8 @@ const root=path.resolve(import.meta.dirname,'..');
 const source=name=>readFileSync(path.join(root,'static',name),'utf8');
 const slice=(s,start,end)=>{const a=s.indexOf(start),b=s.indexOf(end,a);assert.ok(a>=0&&b>a);return s.slice(a,b);};
 
-for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',1000],['android',393],['ios',393],['remote',393]])test(`${engine.name()} ${platform} part cache keeps labels and nodes until verified ready`,{timeout:30000,skip:process.platform!=='linux'},async t=>{
-  const remote=platform==='remote',code=source(remote?'remote.js':'app.js');
+for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',1000],['android',393],['ios',393],['remote',393],['internet',393]])test(`${engine.name()} ${platform} part cache keeps labels and nodes until verified ready`,{timeout:30000,skip:process.platform!=='linux'&&!(platform==='internet'&&process.platform==='win32'&&engine===chromium)},async t=>{
+  const remote=platform==='remote'||platform==='internet',code=source(remote?'remote.js':'app.js');
   const browser=await engine.launch(engine===chromium?{args:['--disable-gpu']}:{});t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:platform!=='desktop',reducedMotion:'reduce'}),errors=[];
   page.setDefaultTimeout(5000);
@@ -23,6 +23,9 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   for(const file of ['accent-palette.css',remote?'remote.css':'styles.css',...(remote?[]:['host-layout.css']),'ui-surfaces.css'])await page.addStyleTag({content:source(file).replace(/@import[^;]+;/g,'')});
   await page.addStyleTag({content:'body{margin:0;padding:20px}#panel{position:relative;height:740px;max-width:640px;margin:auto}#body{padding-top:250px}#anchor{width:100%}#bar{margin:0}#popover{box-sizing:border-box}#media{display:none}#backdrop{pointer-events:none}'});
   await page.addScriptTag({path:path.join(root,'static/part-selector.js')});
+  if(platform==='internet'){
+    await page.addScriptTag({content:slice(source('remote-transport-client.js'),'  function itemUrl(','  function identitySessionId(')+'\nfunction identitySessionId(){return "fixture";}'});
+  }
   await page.evaluate(({platform,remote})=>{
     document.documentElement.dataset.hostPlatform=platform;
     document.documentElement.dataset.hostLayout=['android','ios'].includes(platform)?'portrait':'landscape';
@@ -78,11 +81,17 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   assert.equal(await page.evaluate(()=>state.audioVariantBarExpanded),true);
   const evidence=process.env.BILIKARA_PART_CACHE_EVIDENCE;
   if(evidence){mkdirSync(evidence,{recursive:true});await page.screenshot({path:path.join(evidence,`${platform}-${engine.name()}-progress.png`)});await page.locator('#bar').screenshot({path:path.join(evidence,`${platform}-${engine.name()}-bar-progress.png`)});}
-  await page.evaluate(()=>{
+  await page.evaluate(platform=>{
     state.data.audio_supplements.song.status='ready';state.data.audio_supplements.song.progress=100;
     state.data.audio_supplements.song.ready={audio_variants:[...state.data.current_item.audio_variants,{id:'p2_extra',label:'P2 伴奏',page:2,audio_url:'/media/candidate/audio2.m4a'}]};
+    if(platform==='internet'){
+      const wire=structuredClone(state.data);
+      delete wire.current_item.video_media_url;
+      for(const variant of [...wire.current_item.audio_variants,...wire.audio_supplements.song.ready.audio_variants])delete variant.audio_url;
+      state.data=localState(wire);
+    }
     finishCache();render();
-  });
+  },platform);
   await button.waitFor({state:'visible'});await page.waitForFunction(()=>!document.querySelector('#bar [data-page="2"]').disabled);
   assert.equal(await button.textContent(),'P2 伴奏');assert.equal(await button.evaluate(n=>getComputedStyle(n).borderStyle),'solid');
   if(evidence){await page.screenshot({path:path.join(evidence,`${platform}-${engine.name()}-ready.png`)});await page.locator('#bar').screenshot({path:path.join(evidence,`${platform}-${engine.name()}-bar-ready.png`)});}

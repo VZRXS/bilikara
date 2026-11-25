@@ -706,6 +706,19 @@
     return item?.bvid ? `https://www.bilibili.com/video/${item.bvid}${page > 1 ? `?p=${page}` : ""}` : "";
   }
 
+  function localAudioVariant(variant, ready) {
+    return {
+      ...variant,
+      audio_url: ready ? `internet-remote://audio/${encodeURIComponent(variant.id || "main")}` : "",
+    };
+  }
+
+  function localAudioSupplement(task) {
+    if (!Array.isArray(task?.ready?.audio_variants)) return task;
+    const variants = task.ready.audio_variants.map(variant => localAudioVariant(variant, true));
+    return {...task, ready: {...task.ready, audio_variants: variants}};
+  }
+
   function localItem(item) {
     if (!item || typeof item !== "object") return null;
     const projectedVariants = Array.isArray(item.audio_variants) ? item.audio_variants : [];
@@ -741,11 +754,7 @@
       available_pages: availablePages.length ? availablePages : [Number(item.page || 1)],
       available_durations: Array.isArray(item.available_durations) ? item.available_durations.map(Number) : [],
       available_parts: availableParts,
-      audio_variants: variants.map((variant) => ({
-        ...variant,
-        audio_url: item.cache_status === "ready"
-          ? `internet-remote://audio/${encodeURIComponent(variant.id || "main")}` : "",
-      })),
+      audio_variants: variants.map(variant => localAudioVariant(variant, item.cache_status === "ready")),
     };
   }
 
@@ -791,7 +800,8 @@
       session_users_version: String(remoteState.session_users_version || ""),
       remote_session_id: identitySessionId(),
       automatic_volume: remoteState.automatic_volume || null,
-      audio_supplements: remoteState.audio_supplements || {},
+      audio_supplements: Object.fromEntries(Object.entries(remoteState.audio_supplements || {})
+        .map(([id, task]) => [id, localAudioSupplement(task)])),
       media_output: remoteState.media_output || null,
       ktv_room: remoteState.ktv_room || null,
       player_settings: {
