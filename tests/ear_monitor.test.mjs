@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../static/remote-ear-monitor.js', import.meta.url), 'utf8');
 const scope = {};
 vm.runInNewContext(source, scope);
-const { ClockEstimator, clockSample, projectAnchor, correctionFor, preferences } = scope.BilikaraEarMonitor;
+const { ClockEstimator, clockSample, projectAnchor, correctionFor, alignmentEvent, preferences } = scope.BilikaraEarMonitor;
 
 function snapshot({ at = 1000, position = 10, paused = false, intent = true, source = 'web', generation = 1, phase = paused ? 'paused' : 'playing' } = {}) {
   return {
@@ -30,7 +30,9 @@ test('clock synchronization chooses minimum RTT and rejects malformed samples', 
   assert.equal(clock.hostNow(1000), 1050);
 });
 
-test('sliding heartbeat floor keeps either 50 ppm clock drift below 20 ms for three hours', () => {
+// D3 is an intentional user-requested change: calibration is event driven.
+// These former drift-chasing tests now prohibit heartbeat recalibration.
+test('either 50 ppm clock drift leaves event calibration unchanged for three hours', () => {
   for (const ppm of [-50, 50]) {
     const clock = new ClockEstimator();
     const local = host => 137 + host * (1 + ppm / 1e6);
@@ -39,14 +41,16 @@ test('sliding heartbeat floor keeps either 50 ppm clock drift below 20 ms for th
       return clockSample(local(at - rtt / 2), local(at + rtt / 2), at);
     }));
     synchronize(0);
+    const offset = clock.offset;
     let maximum = 0, rounds = 1;
     for (let host = 1000; host <= 3 * 60 * 60 * 1000; host += 1000) {
       const arrival = host + 1 + (host / 1000 % 7);
       if (clock.heartbeat(host, local(arrival))) { synchronize(arrival); rounds++; }
       maximum = Math.max(maximum, Math.abs(clock.hostNow(local(arrival)) - arrival));
     }
-    assert.ok(maximum < 20, `${ppm} ppm: ${maximum} ms`);
-    assert.ok(rounds > 20, 'drift is actually measured and resynchronized');
+    assert.ok(maximum > 500, 'the test exercises real drift rather than a matching clock');
+    assert.equal(clock.offset, offset);
+    assert.equal(rounds, 1, 'heartbeats never request another calibration');
   }
 });
 
@@ -63,14 +67,14 @@ test('delayed first heartbeats do not repeatedly resynchronize an otherwise stab
   }
 });
 
-test('heartbeat resynchronization requires three sustained same-sign floor changes', () => {
+test('even sustained heartbeat floor changes never request playback resynchronization', () => {
   for (const direction of [-1, 1]) {
     const clock = new ClockEstimator(); clock.synchronize([clockSample(0, 2, 1)]);
     for (let i = 1; i <= 4; i++) assert.equal(clock.heartbeat(i * 1000, i * 1000 + 2), false);
-    // Let the old minimum leave the window, then present a persistent new floor.
+    // Long gaps and sustained changes used to trigger drift recalibration.
     for (let i = 0; i < 3; i++) {
       const host = 40000 + i * 1000;
-      assert.equal(clock.heartbeat(host, host + 2 + direction * 20), i === 2);
+      assert.equal(clock.heartbeat(host, host + 2 + direction * 20), false);
     }
   }
   const clock = new ClockEstimator(); clock.synchronize([clockSample(0, 2, 1)]);
@@ -79,7 +83,7 @@ test('heartbeat resynchronization requires three sustained same-sign floor chang
   assert.equal(clock.heartbeat(41000, 41002), false, 'returning in band cancels the pending change');
   assert.equal(clock.heartbeat(80000, 80030), false);
   assert.equal(clock.heartbeat(81000, 81030), false);
-  assert.equal(clock.heartbeat(82000, 82030), true, 'a new change must establish its own evidence');
+  assert.equal(clock.heartbeat(82000, 82030), false, 'D3 ignores drift as well as jitter');
 });
 
 test('random 50–400 ms startup delays are removed without changing the user lead', () => {
@@ -142,17 +146,16 @@ test('stale item/generation, missing anchors and invalid numbers cannot drive pl
   }
 });
 
-test('steady correction preserves pitch rate bounds and avoids seeks for matching heartbeats', () => {
+test('steady playback stays at rate one and only a >=500ms discontinuity permits a fallback seek', () => {
   assert.equal(correctionFor(10.01, 10).action, 'none');
-  assert.equal(correctionFor(10.05, 10).action, 'rate');
-  assert.ok(correctionFor(10.05, 10).playbackRate < 1);
-  assert.ok(correctionFor(9.95, 10).playbackRate > 1);
-  for (let error = -.08; error <= .08; error += .001) {
+  for (let error = -.499; error <= .499; error += .001) {
     const correction = correctionFor(10 + error, 10);
-    assert.ok(correction.playbackRate >= .98 && correction.playbackRate <= 1.02);
+    assert.equal(correction.action, 'none');
+    assert.equal(correction.playbackRate, 1);
   }
-  assert.equal(correctionFor(10.081, 10).action, 'seek');
-  assert.equal(correctionFor(9.919, 10).action, 'seek');
+  assert.equal(correctionFor(10.5, 10).action, 'seek');
+  assert.equal(correctionFor(9.5, 10).action, 'seek');
+  assert.equal(correctionFor(10.001, 10, { force: true }).action, 'seek', 'manual/event alignment also applies small changes');
   assert.equal(correctionFor(NaN, 10), null);
 });
 
@@ -162,6 +165,27 @@ test('preferences default to 200 ms and clamp the shared UI range', () => {
   assert.equal(preferences({ leadMs: 10000 }).leadMs, 5000);
   assert.equal(preferences({ leadMs: -10000 }).leadMs, -5000);
   assert.equal(preferences({ leadMs: 250.4 }).leadMs, 250);
+});
+
+test('only playback events and large Host trajectory jumps request alignment [D3]', () => {
+  const before = snapshot(), progress = snapshot({ at: 6000, position: 15 });
+  progress.state_revision++; progress.player_status.status_sequence++;
+  assert.equal(alignmentEvent(before, progress), null, 'fresh timestamps and sequences are ordinary observations');
+  progress.player_status.anchor.audio_time += .1;
+  assert.equal(alignmentEvent(before, progress), null, 'small observation jitter never seeks the Remote');
+  progress.player_status.anchor.audio_time = 15.5;
+  assert.equal(alignmentEvent(before, progress), 'host_jump');
+  for (const [mutate, reason] of [
+    [data => { data.playback_generation++; data.player_status.playback_generation++; }, 'program'],
+    [data => { data.player_status.anchor.paused = true; data.player_status.anchor.play_intent = false; }, 'playback'],
+    [data => { data.player_status.observed_phase = 'starting'; }, 'playback'],
+    [data => { data.player_settings.av_delay.effective_delay_ms = 275; }, 'av_delay'],
+  ]) {
+    const data = structuredClone(before); mutate(data);
+    assert.equal(alignmentEvent(before, data), reason);
+  }
+  const keyShift = structuredClone(before); keyShift.player_settings.key_shift = 2;
+  assert.equal(alignmentEvent(before, keyShift), null, 'Host pitch is still not copied to Remote audio');
 });
 
 async function flush() { for (let i = 0; i < 100; i++) await Promise.resolve(); }
@@ -189,7 +213,7 @@ class SimulatedAudio extends EventTarget {
   constructor(clock, delay) {
     super(); this.clock = clock; this.delay = delay; this.paused = true; this.duration = 180;
     this.readyState = 0; this.seeking = false; this.ended = false; this.plays = []; this.seeks = [];
-    this.unlockEvents = [];
+    this.unlockEvents = []; this.rateWrites = [];
     this._time = 0; this._at = clock.now(); this._rate = 1; this.advancing = false; this.serial = 0;
   }
   set src(value) { this._src = value; this._time = 0; this._at = this.clock.now(); this.readyState = 1; this.error = null; }
@@ -197,7 +221,7 @@ class SimulatedAudio extends EventTarget {
   get currentTime() { return this._time + (this.advancing ? (this.clock.now() - this._at) * this._rate / 1000 : 0); }
   set currentTime(value) { this._time = value; this._at = this.clock.now(); this.seeks.push(value); }
   get playbackRate() { return this._rate; }
-  set playbackRate(value) { this._time = this.currentTime; this._at = this.clock.now(); this._rate = value; }
+  set playbackRate(value) { this._time = this.currentTime; this._at = this.clock.now(); this._rate = value; this.rateWrites.push(value); }
   canPlayType(type) { return type.includes('ec-3') ? '' : 'probably'; }
   play() {
     this.plays.push({ at: this.clock.now(), src: this.src, muted: this.muted });
@@ -320,6 +344,125 @@ test('actual playing events cancel 50–400 ms startup latency at the fixed 200 
     assert.equal(f.controller.getState().leadMs, 200);
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8, `${delay} ms startup`);
   }
+});
+
+test('20–499ms steady errors never stretch playback, seek periodically or flash aligning [D3]', async t => {
+  for (const error of [.020, .050, .100, .300, .499]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    f.audio._time += error; // Independent media-clock drift, not an engine seek.
+    const seeks = f.audio.seeks.length, models = f.models.length;
+    await f.clock.advance(8000);
+    f.audio.dispatchEvent(new Event('seeked')); f.audio.dispatchEvent(new Event('playing'));
+    assert.equal(f.audio.seeks.length, seeks, `${error}s never causes a periodic correction`);
+    assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+    assert.equal(f.controller.getState().status, 'aligned');
+    assert.ok(f.models.slice(models).every(model => model.status !== 'aligning'));
+    assert.equal(f.controller.getState().diagnostics.largeRealignments, 0);
+  }
+});
+
+test('ordinary new progress anchors leave the running media clock untouched [D3]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  f.audio._time += .2;
+  const seeks = f.audio.seeks.length;
+  for (let i = 1; i <= 20; i++) {
+    await f.clock.advance(1000);
+    const data = snapshot({ at: f.clock.now(), position: 10 + (f.clock.now() - 1000) / 1000 + (i % 2 ? .02 : -.02) });
+    data.state_revision = i + 1; data.player_status.status_sequence = i + 1;
+    f.setSnapshot(data);
+  }
+  assert.equal(f.audio.seeks.length, seeks, 'new observation packets are not alignment triggers');
+  assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+  assert.equal(f.controller.getState().status, 'aligned');
+});
+
+test('old clock calibration refreshes only on a song event, with no steady or rapid-Next sampling [D3]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  const clockCalls = () => f.calls.filter(call => call.url.includes('/clock')).length;
+  await f.clock.advance(61000);
+  assert.equal(clockCalls(), 8, 'time passing during playback never starts a calibration');
+  for (const generation of [2, 3]) {
+    const next = snapshot({ at: f.clock.now(), position: 1, generation }); next.state_revision = generation;
+    f.setSnapshot(next); await flush(); await f.clock.advance(200);
+    assert.equal(clockCalls(), 16, 'the first new song refreshes once; the rapid next song reuses it');
+    assert.equal(f.controller.getState().status, 'aligned');
+    assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
+  }
+});
+
+test('a large unexpected jump gets one logged fallback and cannot become a seek loop [D3]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  f.audio._time += .75;
+  const descriptor = Object.getOwnPropertyDescriptor(SimulatedAudio.prototype, 'currentTime');
+  Object.defineProperty(f.audio, 'currentTime', { configurable: true,
+    get() { return descriptor.get.call(this); }, set(value) { this.seeks.push(value); } });
+  const seeks = f.audio.seeks.length;
+  await f.clock.advance(6000);
+  assert.equal(f.audio.seeks.length, seeks + 1, 'an ineffective seek is not retried every second');
+  assert.equal(f.controller.getState().diagnostics.largeRealignments, 1);
+  assert.equal(f.controller.getState().diagnostics.lastLargeRealignment.reason, 'unannounced_jump');
+  assert.equal(f.controller.getState().diagnostics.lastLargeRealignment.errorMs, 750);
+  delete f.audio.currentTime;
+  f.controller.setLeadMs(225); await f.clock.advance(2000);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8);
+  f.audio._time -= .8; await f.clock.advance(1000);
+  assert.equal(f.controller.getState().diagnostics.largeRealignments, 2, 'a later distinct jump can recover after returning in band');
+  assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+});
+
+test('a Host trajectory jump aligns once on the new anchor without waiting for the local timer [D3]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  const seeks = f.audio.seeks.length, data = snapshot({ at: f.clock.now(), position: 30 }); data.state_revision++;
+  f.setSnapshot(data);
+  assert.equal(f.audio.seeks.length, seeks + 1);
+  assert.ok(Math.abs(f.audio.currentTime - 30.2) < 1e-8);
+  assert.equal(f.controller.getState().diagnostics.lastLargeRealignment.reason, 'host_jump');
+  await f.clock.advance(8000);
+  assert.equal(f.audio.seeks.length, seeks + 1);
+});
+
+test('a small manual lead change seeks immediately and persists unchanged across songs [D3]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  const seeks = f.audio.seeks.length;
+  f.controller.setLeadMs(225);
+  assert.equal(f.audio.seeks.length, seeks + 1);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8);
+  f.controller.setLeadMs(225); await f.clock.advance(3000);
+  assert.equal(f.audio.seeks.length, seeks + 1, 'same compensation and later ticks do not seek again');
+  const next = snapshot({ at: f.clock.now(), position: 1, generation: 2 });
+  next.state_revision = 2; f.setSnapshot(next); await flush(); await f.clock.advance(200);
+  assert.equal(f.controller.getState().leadMs, 225);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
+  assert.equal(JSON.parse([...f.storage.values()][0]).leadMs, 225);
+});
+
+test('startup measures once using a lead change received while play is pending [D3]', async t => {
+  const f = fixture({ delay: 400 }); t.after(() => f.controller.destroy());
+  await f.controller.setEnabled(true); await f.clock.advance(100); f.controller.setLeadMs(225);
+  await f.clock.advance(300);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8);
+  assert.equal(f.audio.seeks.length, 2, 'one initial seek plus one measured-start correction');
+  f.audio.dispatchEvent(new Event('seeked')); f.audio.dispatchEvent(new Event('playing')); await f.clock.advance(8000);
+  assert.equal(f.audio.seeks.length, 2, 'seeked and repeated playing cannot spend another startup correction');
+});
+
+test('an asynchronous event seek settles once and then keeps aligned without chasing drift [D3]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  const descriptor = Object.getOwnPropertyDescriptor(SimulatedAudio.prototype, 'currentTime');
+  Object.defineProperty(f.audio, 'currentTime', { configurable: true,
+    get() { return descriptor.get.call(this); },
+    set(value) {
+      descriptor.set.call(this, value); this.seeking = true;
+      f.clock.setTimeout(() => { this.seeking = false; this.dispatchEvent(new Event('seeked')); }, 50);
+    } });
+  const seeks = f.audio.seeks.length;
+  f.controller.setLeadMs(225);
+  assert.equal(f.controller.getState().status, 'aligning', 'a real pending event seek has an alignment notice');
+  await f.clock.advance(50);
+  assert.equal(f.controller.getState().status, 'aligned');
+  f.audio._time += .1; await f.clock.advance(5000);
+  assert.equal(f.audio.seeks.length, seeks + 1, 'seeked consumes the event without periodic follow-up seeks');
+  assert.ok(f.audio.rateWrites.every(rate => rate === 1));
 });
 
 test('pause/resume, seek, AV delay, output changes and generation changes retain the same audio', async t => {
@@ -495,7 +638,7 @@ test('internet and absent capability never unlock or fetch ear monitor endpoints
   }
 });
 
-test('SSE reconnect removes old heartbeat/error listeners and resynchronizes on the new connection', async t => {
+test('SSE reconnect removes old error listeners and calibrates on the new connection', async t => {
   const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
   const old = f.eventSource; f.eventSource = new EventTarget(); f.controller.update(f.snapshot());
   old.dispatchEvent(new Event('error'));
@@ -687,16 +830,21 @@ test('a late catalog from the previous generation never replaces the new song', 
   assert.ok(f.audio.plays.every(play => !play.src.includes('/song/')));
 });
 
-test('heartbeat drift is consumed from the existing stream without creating another connection', async t => {
+test('existing heartbeats neither recalibrate nor seek or change playback rate [D3]', async t => {
   const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  const seeks = f.audio.seeks.length, models = f.models.length;
   const heartbeat = value => { const event = new Event('heartbeat'); event.data = JSON.stringify({ host_mono_ms: value }); f.eventSource.dispatchEvent(event); };
   for (let i = 0; i < 4; i++) { heartbeat(f.clock.now() - 1); await f.clock.advance(1000); }
   for (let i = 0; i < 3; i++) {
     heartbeat(f.clock.now() + 30); await flush();
-    assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, i === 2 ? 16 : 8);
+    assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, 8);
     await f.clock.advance(1000);
   }
-  assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, 16);
+  f.controller.heartbeat({ host_mono_ms: f.clock.now() + 1000 }); await flush();
+  assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, 8);
+  assert.equal(f.audio.seeks.length, seeks);
+  assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+  assert.equal(f.models.length, models, 'heartbeat jitter never flashes an aligning label');
   assert.ok(f.calls.every(call => !call.url.includes('/events')));
 });
 

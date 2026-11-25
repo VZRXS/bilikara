@@ -7,9 +7,7 @@
 
   const limits = Object.freeze({
     defaultLeadMs: 200, minLeadMs: -5000, maxLeadMs: 5000,
-    intentLimitMs: 3000, heartbeatWindowMs: 30000, driftThresholdMs: 15,
-    heartbeatWarmupSamples: 4, driftConfirmSamples: 3,
-    rateThreshold: .020, seekThreshold: .080, startThreshold: .030,
+    intentLimitMs: 3000, discontinuityThreshold: .500, startThreshold: .030, clockEventRefreshMs: 60000,
     prepareIntervalMs: 2000, prepareLimitMs: 60000,
   });
   const finite = value => typeof value === "number" && Number.isFinite(value);
@@ -35,15 +33,6 @@
     reset() {
       this.offset = null;
       this.rtt = null;
-      this.resetHeartbeats();
-    }
-
-    resetHeartbeats() {
-      this.heartbeats = [];
-      this.heartbeatBaseline = null;
-      this.heartbeatWarmup = 0;
-      this.driftDirection = 0;
-      this.driftConfirmations = 0;
     }
 
     synchronize(samples) {
@@ -52,7 +41,6 @@
       if (!best) return false;
       this.offset = best.offset;
       this.rtt = best.rtt;
-      this.resetHeartbeats();
       return true;
     }
 
@@ -60,25 +48,9 @@
       return finite(this.offset) && finite(localMs) ? localMs + this.offset : null;
     }
 
-    heartbeat(hostMonoMs, arrivedAt) {
-      if (![hostMonoMs, arrivedAt, this.offset].every(finite) || hostMonoMs < 0) return false;
-      this.heartbeats = this.heartbeats.filter(sample => arrivedAt - sample.at <= limits.heartbeatWindowMs);
-      this.heartbeats.push({ at: arrivedAt, difference: arrivedAt - hostMonoMs });
-      const minimum = Math.min(...this.heartbeats.map(sample => sample.difference));
-      // A delayed first heartbeat must not define the floor of every RTT round.
-      // Warm up from received samples, then require sustained same-sign drift;
-      // no timer infers network or playback state between heartbeat arrivals.
-      if (this.heartbeatWarmup < limits.heartbeatWarmupSamples) {
-        this.heartbeatBaseline = minimum;
-        this.heartbeatWarmup++;
-        return false;
-      }
-      const drift = minimum - this.heartbeatBaseline;
-      const direction = Math.abs(drift) > limits.driftThresholdMs ? Math.sign(drift) : 0;
-      this.driftConfirmations = direction ? (direction === this.driftDirection ? this.driftConfirmations + 1 : 1) : 0;
-      this.driftDirection = direction;
-      return this.driftConfirmations >= limits.driftConfirmSamples;
-    }
+    // Compatibility with older callers. D3: heartbeat arrival jitter/drift
+    // must never recalibrate the clock or disturb an already playing track.
+    heartbeat() { return false; }
   }
 
   function anchorFor(snapshot) {
@@ -130,11 +102,27 @@
   function correctionFor(actual, target, { starting = false, force = false } = {}) {
     if (![actual, target].every(finite)) return null;
     const error = actual - target;
-    if (force || Math.abs(error) > (starting ? limits.startThreshold : limits.seekThreshold)) {
+    if (force || (starting ? Math.abs(error) > limits.startThreshold : Math.abs(error) >= limits.discontinuityThreshold)) {
       return { action: "seek", time: Math.max(0, target), playbackRate: 1, error };
     }
-    const playbackRate = !starting && Math.abs(error) >= limits.rateThreshold ? clamp(1 - error / 4, .98, 1.02) : 1;
-    return { action: playbackRate === 1 ? "none" : "rate", playbackRate, error };
+    return { action: "none", playbackRate: 1, error };
+  }
+
+  function alignmentEvent(previous, snapshot) {
+    const anchor = anchorFor(snapshot), before = anchorFor(previous);
+    if (!anchor) return null;
+    if (!before || snapshot.state_epoch !== previous.state_epoch
+      || snapshot.playback_generation !== previous.playback_generation
+      || snapshot.current_item.id !== previous.current_item.id) return "program";
+    if (["paused", "play_intent", "source", "rate"].some(key => anchor[key] !== before[key])
+      || snapshot.player_status.observed_phase !== previous.player_status.observed_phase) return "playback";
+    if (snapshot.player_settings?.av_delay?.effective_delay_ms !== previous.player_settings?.av_delay?.effective_delay_ms) return "av_delay";
+    // Ordinary progress observations carry fresh timestamps too. They are not
+    // seek events. This wire format has no seek token: only an unmistakable
+    // >=500ms discontinuity in the Host trajectory is treated as a jump.
+    const projected = projectAnchor(previous, anchor.host_mono_ms, { leadMs: 0 });
+    return anchor.host_mono_ms >= before.host_mono_ms && finite(projected?.position)
+      && Math.abs(anchor.audio_time - projected.position) >= limits.discontinuityThreshold ? "host_jump" : null;
   }
 
   // A short silent WAV unlocks the one media element in the activation stack,
@@ -189,7 +177,9 @@
       this.startVersion = 0;
       this.startDelayMs = 0;
       this.intentStartedHostMs = null;
-      this.rateHistory = [];
+      this.alignmentPending = null;
+      this.recoveryArmed = true;
+      this.diagnostics = { largeRealignments: 0, lastLargeRealignment: null };
       this.lastSyncAt = -Infinity;
       this.update(ctx.getSnapshot?.());
       this.publish();
@@ -216,6 +206,7 @@
             && this.fallback.key === this.selectionKey(track) ? "original_fallback" : track.delivery,
         })),
         status: this.status, keyShift: finite(this.snapshot?.player_settings?.key_shift) ? this.snapshot.player_settings.key_shift : 0,
+        diagnostics: { ...this.diagnostics },
       };
     }
 
@@ -239,15 +230,9 @@
       this.unbindStream?.();
       this.eventSource = source;
       if (!source) return;
-      const heartbeat = event => {
-        if (this.eventSource !== source) return;
-        try { this.heartbeat(JSON.parse(event.data)); } catch { /* Ignore malformed heartbeat frames. */ }
-      };
       const disconnected = () => { if (this.eventSource === source) this.setConnected(false); };
-      source.addEventListener("heartbeat", heartbeat);
       source.addEventListener("error", disconnected);
       this.unbindStream = () => {
-        source.removeEventListener("heartbeat", heartbeat);
         source.removeEventListener("error", disconnected);
       };
     }
@@ -262,6 +247,7 @@
       this.listen(this.audio, "loadedmetadata", () => this.reconcile());
       this.listen(this.audio, "playing", () => this.playing());
       this.listen(this.audio, "seeked", () => {
+        this.alignmentSeeking = false;
         this.reconcile();
         if (this.mayPlay() && !this.audio.seeking) this.audio.muted = false;
       });
@@ -279,6 +265,7 @@
       const document = this.root.ownerDocument || global.document;
       this.listen(document, "visibilitychange", () => {
         if (!document.hidden && this.enabled) {
+          this.alignmentPending = "foreground";
           this.update(this.ctx.getSnapshot?.() || this.snapshot);
           this.reconcile();
         }
@@ -375,6 +362,7 @@
           samples.push(clockSample(t0, this.now(), data.host_mono_ms));
         }
         if (!this.estimator.synchronize(samples)) throw new Error("invalid_clock");
+        this.alignmentPending = "clock";
         this.clockError = null;
         this.scheduleIntentLimit();
         this.reconcile();
@@ -388,10 +376,7 @@
       return operation;
     }
 
-    heartbeat(payload) {
-      if (this.enabled && this.connected && this.available()
-        && this.estimator.heartbeat(payload?.host_mono_ms, this.now())) void this.synchronize();
-    }
+    heartbeat() { /* Kept for mount callers; never drives playback or clock requests. */ }
 
     scheduleIntentLimit() {
       this.cancelTimer(this.intentTimer);
@@ -410,6 +395,8 @@
       if (this.snapshot?.state_epoch === snapshot.state_epoch
         && finite(snapshot.state_revision) && snapshot.state_revision < this.snapshot.state_revision) return;
       this.bindStream();
+      const event = alignmentEvent(this.snapshot, snapshot);
+      if (event) this.alignmentPending = event;
       const programKey = JSON.stringify([snapshot.state_epoch, snapshot.playback_generation, snapshot.current_item?.id]);
       const catalogKey = JSON.stringify([programKey, snapshot.current_item?.artifact_set_id, snapshot.current_item?.cache_status,
         snapshot.playlist?.[0]?.id, snapshot.playlist?.[0]?.artifact_set_id, snapshot.playlist?.[0]?.cache_status]);
@@ -434,6 +421,14 @@
         this.stopAudio(true);
       }
       if (programKey !== this.programKey) {
+        // Refresh an old estimate only at a song boundary, before starting its
+        // source. Rapid Next operations reuse the recent estimate and its RTT
+        // budget; steady playback never runs a clock-refresh timer.
+        if (this.unlocked && this.now() - this.lastSyncAt >= limits.clockEventRefreshMs) {
+          this.estimator.reset();
+          this.lastSyncAt = -Infinity;
+        }
+        this.recoveryArmed = true;
         this.intentStartedHostMs = null;
         this.clearTrackTimers();
         this.preparation = this.nextPreparation = this.fallback = null;
@@ -645,7 +640,12 @@
     seek(position) {
       const duration = this.audio.duration;
       const target = Math.max(0, finite(duration) ? Math.min(position, duration) : position);
-      try { this.audio.currentTime = target; return true; } catch { return false; }
+      try { this.audio.currentTime = target; this.alignmentSeeking = this.audio.seeking; return true; } catch { return false; }
+    }
+
+    recordLargeRealignment(reason, error) {
+      this.diagnostics.largeRealignments++;
+      this.diagnostics.lastLargeRealignment = { reason, errorMs: Math.round(error * 1000), at: this.now() };
     }
 
     reconcile() {
@@ -671,27 +671,39 @@
       }
       if (!target.playing) {
         this.stopAudio();
-        if (!target.tentative && Math.abs(this.audio.currentTime - target.position) > .020) this.seek(target.position);
+        if (this.alignmentPending && !target.tentative) {
+          this.alignmentPending = null;
+          this.seek(target.position);
+        }
         this.setStatus(target.status);
         return;
       }
       if (finite(this.audio.duration) && target.position >= this.audio.duration) { this.stopAudio(); this.setStatus(target.status); return; }
       if (this.audio.paused && !this.starting) { this.start(target.position); return; }
-      if (this.starting || this.audio.seeking) { this.setStatus("aligning"); return; }
-      const correction = correctionFor(this.audio.currentTime, target.position);
-      if (!correction) return;
-      if (correction.action === "seek") this.seek(correction.time);
-      if (this.audio.playbackRate !== correction.playbackRate) {
-        this.audio.playbackRate = correction.playbackRate;
-        this.rateHistory.push({ at: this.now(), rate: correction.playbackRate });
-        this.rateHistory = this.rateHistory.slice(-20);
+      if (this.starting || this.audio.seeking) {
+        this.setStatus(this.starting || this.alignmentSeeking ? "aligning" : target.status); return;
       }
-      this.setStatus(correction.action === "none" && !target.tentative ? "aligned" : "aligning");
+      const reason = this.alignmentPending;
+      const correction = correctionFor(this.audio.currentTime, target.position, { force: Boolean(reason) });
+      if (!correction) return;
+      this.alignmentPending = null;
+      if (reason) this.recoveryArmed = true;
+      if (Math.abs(correction.error) < limits.discontinuityThreshold) this.recoveryArmed = true;
+      if (correction.action === "seek" && (reason || this.recoveryArmed)) {
+        if (!reason || (reason === "host_jump" && Math.abs(correction.error) >= limits.discontinuityThreshold)) {
+          this.recordLargeRealignment(reason || "unannounced_jump", correction.error);
+          this.recoveryArmed = false;
+        }
+        this.seek(correction.time);
+      }
+      this.setStatus(this.alignmentSeeking ? "aligning" : target.status);
     }
 
     start(position) {
       const version = ++this.startVersion;
       this.starting = { at: this.now(), version };
+      this.alignmentPending = null;
+      this.recoveryArmed = true;
       this.audio.muted = true;
       this.audio.playbackRate = 1;
       this.seek(position + this.startDelayMs / 1000);
@@ -714,11 +726,14 @@
       this.startDelayMs = clamp(this.now() - this.starting.at, 0, 1000);
       this.starting = null;
       const target = this.target();
+      // This measurement includes any event/lead update received during play().
+      // Do not spend a third seek on the same event after seeked fires.
+      this.alignmentPending = null;
       const correction = correctionFor(this.audio.currentTime, target.position, { starting: true });
       this.lastStartErrorMs = correction?.error * 1000;
       if (correction?.action === "seek") this.seek(correction.time);
       if (!this.audio.seeking) this.audio.muted = false;
-      this.setStatus(target.status);
+      this.setStatus(this.alignmentSeeking ? "aligning" : target.status);
     }
 
     async mediaError() {
@@ -821,8 +836,11 @@
 
     setLeadMs(value) {
       if (this.destroyed) return;
-      this.settings.leadMs = preferences({ leadMs: value }).leadMs;
+      const leadMs = preferences({ leadMs: value }).leadMs;
+      if (leadMs === this.settings.leadMs) return;
+      this.settings.leadMs = leadMs;
       this.persist();
+      this.alignmentPending = "lead";
       this.reconcile();
     }
 
@@ -836,6 +854,7 @@
       this.loading = this.probing = null;
       this.loadedCatalog = null;
       this.selectedId = id;
+      this.alignmentPending = "track";
       this.fallback = null;
       this.cancelPreparation();
       if (this.sourceTracks) this.tracks = this.sourceTracks.slice();
@@ -884,8 +903,9 @@
   }
 
   /** R2 owns controls, busy guards and localization. Mount once per root;
-   * update every accepted snapshot and forward connection state. Heartbeats
-   * are read from getEventSource(), rebound on update after reconnect. No SSE
+   * update every accepted snapshot and forward connection state. Connection
+   * errors are read from getEventSource(), rebound after reconnect. Heartbeat
+   * callbacks are compatibility no-ops: they never recalibrate or correct. No SSE
    * connection or Host command is created here. Extra audio/fetch/clock/storage
    * injections make the same controller executable in Node without a DOM.
    * Restored enabled settings require a gesture; refresh never auto-unlocks.
@@ -912,5 +932,5 @@
     return controller;
   }
 
-  global.BilikaraEarMonitor = Object.freeze({ limits, preferences, clockSample, ClockEstimator, anchorFor, projectAnchor, correctionFor, mount });
+  global.BilikaraEarMonitor = Object.freeze({ limits, preferences, clockSample, ClockEstimator, anchorFor, projectAnchor, correctionFor, alignmentEvent, mount });
 })(globalThis);

@@ -30,9 +30,10 @@
 //   Scope of the degraded checks: each alignment window (after settling) must contain 0 degraded samples, and the
 //   long-pause resume transition must not raise B2's degraded_receipts counter; start-up receipts before the first
 //   calibration (observed 1–2 per Host) are reported (W1-b2 timing), not asserted.
-// - Audible alignment (Chromium): the engine treats |error| < 20 ms as aligned, corrects 20–80 ms by playbackRate and
-//   seeks above 80 ms (limits.rateThreshold/seekThreshold). Median |error| ≤ 20 + AudioContext quantum residual 15 +
-//   EXTRAP; every sample ≤ 80 + EXTRAP (nothing beyond the seek threshold survives a correction).
+// - D3 (user-requested policy): alignment runs on playback events and once on the measured start, then the rate stays
+//   1. A steady 20–499ms error must not cause stretching or periodic seeks; only >=500ms permits a logged fallback.
+//   Keep the original audible qualification bounds: median |error| ≤ 20 + AudioContext quantum residual 15 + EXTRAP,
+//   every sample ≤ 80 + EXTRAP. These are test tolerances, not thresholds for continuous product correction.
 // - Propagation: Remote reaction to a Host pause within 500 ms (plan C1 threshold; T0 pause reports arrive in ≤ 5 ms),
 //   to a resume within 500 ms + START_DELAY_MS (T0 resume `playing` reports ≤ 118 ms), and to a song change within
 //   3000 ms (T0 report 78 ms, plus the new track catalog and source load).
@@ -174,13 +175,20 @@ async function openRemote(t, browser, host, engineName) {
   const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: engineName === 'chromium', locale: 'zh-CN'});
   t.after(() => context.close());
   await context.addInitScript(({delay, routeAudioContext}) => {
-    window.__earAudio = []; window.__earEvents = []; window.__earStarts = [];
+    window.__earAudio = []; window.__earEvents = []; window.__earStarts = []; window.__earSeeks = []; window.__earRates = [];
     const create = Document.prototype.createElement, play = HTMLMediaElement.prototype.play;
     const isEar = element => String(element.currentSrc || element.src).includes('/api/ear-monitor/');
     Document.prototype.createElement = function (tag, ...rest) {
       const element = create.call(this, tag, ...rest);
       if (String(tag).toLowerCase() !== 'audio') return element;
       window.__earAudio.push(element);
+      // Observe writes while retaining the native media setters and clocks.
+      for (const [name, log] of [['currentTime', '__earSeeks'], ['playbackRate', '__earRates']]) {
+        const property = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name);
+        Object.defineProperty(element, name, {configurable: true,
+          get() { return property.get.call(this); },
+          set(value) { if (isEar(this)) window[log].push(value); property.set.call(this, value); }});
+      }
       for (const type of ['pause', 'playing', 'seeked']) element.addEventListener(type, () => {
         if (isEar(element)) window.__earEvents.push({type, at: (performance.now() + (window.__monoOffset ?? NaN)), t: element.currentTime,
           muted: element.muted, src: element.currentSrc});
@@ -297,6 +305,9 @@ async function alignment(host, remote) {
     const local = performance.now();
     const projection = BilikaraEarMonitor.projectAnchor(state.data, local + window.__earOffset, {leadMs: remoteEarMonitorModel.leadMs});
     return {at: local + window.__monoOffset, t: element?.currentTime, paused: element?.paused, muted: element?.muted,
+      rate: element?.playbackRate, rates: window.__earRates.slice(), seekWrites: window.__earSeeks.length,
+      program: JSON.stringify([state.data.state_epoch, state.data.playback_generation, state.data.current_item?.id, element?.src]),
+      diagnostics: remoteEarMonitorController.getState().diagnostics,
       projection: projection?.position, playing: projection?.playing, lead: remoteEarMonitorModel.leadMs / 1000, status: remoteEarMonitorModel.status,
       anchor: (({paused, play_intent: intent, status_sequence: seq, host_mono_ms: mono, audio_time: audio, media_time: media, av_delay_ms: av}) =>
         ({paused, intent, seq, age: Math.round(local + window.__earOffset - mono), audio, media, av}))(state.data.player_status?.anchor || {}),
@@ -329,7 +340,8 @@ async function alignment(host, remote) {
   // residual and never counts as valid (it is resampled).
   const measured = Number.isFinite(transport);
   return {extrap, measured, source, residual: measured ? extrap + transport : NaN, audible: (r.t - r.lead - v) * 1000, hostPaused: h1.paused || h2.paused,
-    hostSeeking: h1.seeking || h2.seeking, hostCorrection, transport, anchor: r.anchor, avDelay: r.avDelay, phase: r.phase, remotePaused: r.paused, remoteMuted: r.muted, status: r.status, gap: h2.at - h1.at};
+    hostSeeking: h1.seeking || h2.seeking, hostCorrection, transport, anchor: r.anchor, avDelay: r.avDelay, phase: r.phase, remotePaused: r.paused, remoteMuted: r.muted,
+    rate: r.rate, rates: r.rates, seekWrites: r.seekWrites, program: r.program, diagnostics: r.diagnostics, status: r.status, gap: h2.at - h1.at};
 }
 
 // U10 (Playwright WebKit media environment, headless Linux): A/B on the same Host binary showed the WebKit Host page
@@ -424,6 +436,17 @@ async function assertAligned(label, hostPage, remote, engineName, tolerance) {
   assert.ok(samples.every(entry => Math.abs(entry.extrap) <= tolerance.extrap),
     `${label}: Remote projection follows the Host observed position within ${tolerance.extrap.toFixed(1)} ms [extrap, residual, audible, status, transport]: ${detail}`);
   assert.ok(samples.every(entry => !entry.remotePaused && !entry.remoteMuted), `${label}: Remote audio keeps playing audibly: ${detail}`);
+  assert.ok(samples.every(entry => entry.rate === 1 && entry.rates.length > 0 && entry.rates.every(rate => rate === 1)), `${label}: D3 playbackRate always stays 1`);
+  // Equal Host observation sequences delimit an interval without a new Host
+  // playback event. Settled audio must not be periodically sought inside it.
+  const steadyPairs = samples.slice(1).map((entry, i) => [samples[i], entry]).filter(([a, b]) => a.anchor.seq === b.anchor.seq && a.phase === b.phase
+    && a.program === b.program && a.avDelay?.effective_delay_ms === b.avDelay?.effective_delay_ms);
+  assert.ok(steadyPairs.length > 0, `${label}: observe at least one interval between Host events`);
+  for (const [before, after] of steadyPairs) {
+    const recoveries = after.diagnostics.largeRealignments - before.diagnostics.largeRealignments;
+    if (recoveries) assert.ok(Math.abs(after.diagnostics.lastLargeRealignment.errorMs) >= 500, `${label}: fallback must record >=500ms error`);
+    assert.equal(after.seekWrites - before.seekWrites, recoveries, `${label}: no periodic seek except a logged >=500ms discontinuity`);
+  }
   if (audibleChecked) {
     assert.ok(median(samples.map(entry => Math.abs(entry.audible))) <= tolerance.median,
       `${label}: median audible error ≤ ${tolerance.median.toFixed(1)} ms: ${detail}`);
