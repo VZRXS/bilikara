@@ -10,8 +10,7 @@ use std::collections::{HashMap, VecDeque};
 const MAX_CONNECTIONS: usize = 128;
 const INVITATION_TTL: Duration = Duration::from_secs(60);
 const ASSISTANCE_TTL: Duration = Duration::from_secs(300);
-/// A resumable LAN page that loses its event stream (a phone browser moved to
-/// another App freezes or drops it) keeps its presence this long. The session's
+/// A resumable page that loses its transport keeps its presence this long. The session's
 /// own deadline still bounds the grant; the grace never renews it.
 pub(crate) const AWAY_GRACE: Duration = Duration::from_secs(180);
 const RESUME_KEY_MAX: usize = 128;
@@ -29,7 +28,7 @@ struct Presence {
     id: String,
     owner: Owner,
     identity: Option<(String, String, u64)>,
-    // Per-tab key a returning LAN page presents with the same device token.
+    // Per-document proof bound to the LAN device token or authenticated Internet peer.
     // Empty means the presence can never be rebound and closes with its stream.
     resume_key: String,
     streams: usize,
@@ -41,7 +40,7 @@ struct Presence {
     seq: u64,
     // The document reported that it is unloading; it can never rebind.
     leaving: bool,
-    // Set when the last stream closed; reaching it retires the presence.
+    // Set on transport loss or an Internet background report during assistance.
     away_deadline: Option<Instant>,
 }
 impl Presence {
@@ -223,11 +222,10 @@ impl Assistance {
         self.session.as_ref().map(|s|json!({"request_id":s.id,"connection_id":s.connection,
             "status":s.phase.label(),"kind":if s.resume_candidate.is_some(){"resume"}else{"scan"},"remaining_seconds":s.deadline.saturating_duration_since(Instant::now()).as_secs(),"error_code":s.error})).unwrap_or(Value::Null)
     }
-    /// Host-only: the LAN away grace is projected for LAN sessions alone. The
-    /// Remote's own private frames and Internet sessions keep their fields.
+    /// Only the Host sees the presence label and the end reason.
     fn host_session_view(&self) -> Value {
         let mut value = self.session_view();
-        if let Some(s) = self.session.as_ref().filter(|s| !s.confidential) {
+        if let Some(s) = self.session.as_ref() {
             value["remote_presence"] = json!(self.presence_label(&s.connection));
             if let Some(reason) = s.end_reason {
                 value["end_reason"] = json!(reason);
@@ -383,19 +381,26 @@ fn same_page(p: &Presence, identity: &Identity, page_key: &str) -> bool {
     matches!(&p.owner, Owner::Lan(owner) if owner.token == identity.token)
         && (p.resume_key.is_empty() || p.resume_key == page_key)
 }
-/// Retires away presences whose grace passed, or that no longer carry an
-/// active assistance session (only such a session is worth resuming).
+/// A detached presence exists only for its active grant. A hidden page on a
+/// live channel can still receive the session's terminal state on that channel.
 fn expire_away(app: &mut AppState) {
     let now = Instant::now();
-    let assistance = &app.native().ktv;
+    let assistance = &mut app.native().ktv;
+    let active = assistance.session.as_ref().filter(|s| s.phase.active());
     let expired: Vec<_> = assistance
         .connections
-        .values()
+        .values_mut()
         .filter_map(|p| {
             let deadline = p.away_deadline?;
-            if now >= deadline {
+            let session = active.filter(|s| s.connection == p.id);
+            if p.streams != 0 && session.is_none_or(|s| s.deadline <= now && s.deadline <= deadline)
+            {
+                // If the grant itself expired first, refresh() publishes Expired.
+                p.away_deadline = None;
+                None
+            } else if now >= deadline {
                 Some((p.id.clone(), Some("remote_away_timeout")))
-            } else if !assistance.session_active_on(&p.id) {
+            } else if session.is_none() {
                 Some((p.id.clone(), None))
             } else {
                 None
@@ -543,13 +548,16 @@ fn mark_present(app: &mut AppState, id: &str, seq: Option<u64>) {
 /// The error for a same-page request naming a connection that no longer
 /// exists. Only that page (cookie and key) learns why its away record ended.
 fn ended_error(app: &mut AppState, id: &str, identity: &Identity) -> ApiError {
+    ended_page_error(app, id, &identity.token, &identity.client)
+}
+fn ended_page_error(app: &mut AppState, id: &str, token: &str, key: &str) -> ApiError {
     let reason = app
         .native()
         .ktv
         .ended
         .iter()
         .rev()
-        .find(|e| e.id == id && e.token == identity.token && e.key == identity.client)
+        .find(|e| e.id == id && e.token == token && e.key == key)
         .map(|e| e.reason);
     match reason {
         Some("remote_away_timeout") => error("away_expired"),
@@ -564,18 +572,18 @@ fn close_with(app: &mut AppState, id: &str, reason: Option<&'static str>) {
     let state = app.native();
     if let Some(p) = state.ktv.connections.get(id)
         && p.away_deadline.is_some()
-        && let Owner::Lan(owner) = &p.owner
     {
         // Remember why this away page's record ended for its own return.
-        let ended = reason.unwrap_or_else(|| {
-            match state.ktv.session.as_ref().filter(|s| s.connection == id) {
-                Some(s) if matches!(s.phase, Phase::Canceled | Phase::Declined) => "host_cancelled",
-                _ => "session_ended",
-            }
-        });
+        let ended = match state.ktv.session.as_ref().filter(|s| s.connection == id) {
+            Some(s) if matches!(s.phase, Phase::Canceled | Phase::Declined) => "host_cancelled",
+            _ => reason.unwrap_or("session_ended"),
+        };
         let record = Ended {
             id: id.into(),
-            token: owner.token.clone(),
+            token: match &p.owner {
+                Owner::Lan(owner) => owner.token.clone(),
+                Owner::Internet(peer, _) => peer.clone(),
+            },
             key: p.resume_key.clone(),
             reason: ended,
         };
@@ -701,10 +709,28 @@ pub(crate) fn refresh(app: &mut AppState) {
         let identity = match &p.owner {
             Owner::Lan(identity) => app.native_ktv_identity(identity),
             Owner::Internet(peer, epoch) => {
+                if p.streams == 0 {
+                    if !p
+                        .identity
+                        .as_ref()
+                        .is_some_and(|(_, id, g)| app.native_ktv_user_exists(id, *g))
+                    {
+                        close(app, &p.id);
+                    }
+                    continue;
+                }
                 match peers.iter().find(|(id, e, _)| id == peer && e == epoch) {
                     Some((_, _, identity)) => identity.clone(),
                     None => {
-                        close(app, &p.id);
+                        if !p.resume_key.is_empty()
+                            && !p.leaving
+                            && app.native().ktv.session_active_on(&p.id)
+                        {
+                            app.native().ktv.connections.get_mut(&p.id).unwrap().streams = 0;
+                            start_internet_grace(app, &p.id);
+                        } else {
+                            close(app, &p.id);
+                        }
                         continue;
                     }
                 }
@@ -721,13 +747,9 @@ pub(crate) fn refresh(app: &mut AppState) {
         }
     }
     for (peer, epoch, identity) in peers {
-        if !app
-            .native()
-            .ktv
-            .connections
-            .values()
-            .any(|p| matches!(&p.owner,Owner::Internet(id,e) if *id==peer&&*e==epoch))
-            && let Ok(id) = app.native().ktv.add(Owner::Internet(peer, epoch), "")
+        if !app.native().ktv.connections.values().any(|p| {
+            p.streams != 0 && matches!(&p.owner,Owner::Internet(id,e) if *id==peer&&*e==epoch)
+        }) && let Ok(id) = app.native().ktv.add(Owner::Internet(peer, epoch), "")
         {
             app.native().ktv.connections.get_mut(&id).unwrap().identity = identity;
             app.native().revision += 1;
@@ -806,7 +828,7 @@ pub(crate) fn internet_events(app: &mut AppState) -> Value {
     refresh(app);
     let state = app.native();
     json!(state.ktv.connections.values().filter_map(|p|match &p.owner {
-        Owner::Internet(peer,epoch)=>Some(json!({"peer_id":peer,"peer_epoch":epoch,"data":state.ktv.private_snapshot(&p.id,&state.state_epoch,&state.cast,state.revision)})),_=>None,
+        Owner::Internet(peer,epoch) if p.streams != 0 =>Some(json!({"peer_id":peer,"peer_epoch":epoch,"data":state.ktv.private_snapshot(&p.id,&state.state_epoch,&state.cast,state.revision)})),_=>None,
     }).collect::<Vec<_>>())
 }
 fn start(app: &mut AppState, connection: &str, phase: Phase) -> Result<(), ApiError> {
@@ -1233,9 +1255,94 @@ pub(crate) fn bind_internet(app: &mut AppState, peer: &str) -> Result<String, Ap
         .ktv
         .connections
         .values()
-        .find(|p| matches!(&p.owner,Owner::Internet(id,_) if id==peer))
+        .find(|p| p.streams != 0 && matches!(&p.owner,Owner::Internet(id,_) if id==peer))
         .map(|p| p.id.clone())
         .ok_or_else(|| error("offline"))
+}
+fn start_internet_grace(app: &mut AppState, id: &str) {
+    let state = app.native();
+    let p = state.ktv.connections.get_mut(id).unwrap();
+    if p.away_deadline.is_none() {
+        p.away_deadline = Some(Instant::now() + AWAY_GRACE);
+        state.revision += 1;
+        if !state.ktv.away_timer {
+            state.ktv.away_timer = true;
+            crate::native_host::schedule_away_expiry(AWAY_GRACE);
+        }
+    }
+}
+
+// Called under the lock that admitted the controller's envelope and identity.
+// A new epoch has its own presence until it proves ownership of the old one.
+pub(crate) fn internet_presence(
+    app: &mut AppState,
+    peer: &str,
+    current: &str,
+    previous: Option<&str>,
+    key: &str,
+    seq: u64,
+    leaving: bool,
+) -> Result<Value, ApiError> {
+    let id = previous.unwrap_or(current);
+    let state = app.native();
+    let live = state
+        .ktv
+        .connections
+        .get(current)
+        .ok_or_else(|| error("offline"))?;
+    let identity = live
+        .identity
+        .clone()
+        .ok_or_else(|| error("identity_required"))?;
+    let owner = live.owner.clone();
+    if id != current {
+        let Some(old) = state.ktv.connections.get(id) else {
+            return Err(ended_page_error(app, id, peer, key));
+        };
+        if old.streams != 0
+            || old.leaving
+            || old.resume_key != key
+            || seq <= old.seq
+            || !matches!(&old.owner, Owner::Internet(old_peer, _) if old_peer == peer)
+            || !old.identity.as_ref().is_some_and(|(_, user, generation)| {
+                *user == identity.1 && *generation == identity.2
+            })
+            || state.ktv.session_active_on(current)
+        {
+            return Err(error("offline"));
+        }
+        state.ktv.connections.remove(current);
+        let p = state.ktv.connections.get_mut(id).unwrap();
+        p.owner = owner;
+        p.identity = Some(identity);
+        p.streams = 1;
+        state.revision += 1;
+    }
+    let p = state.ktv.connections.get_mut(id).unwrap();
+    if p.leaving || (!p.resume_key.is_empty() && p.resume_key != key) {
+        return Err(error("offline"));
+    }
+    if seq > p.seq {
+        if p.resume_key.is_empty() {
+            p.resume_key = key.to_owned();
+        }
+        let was_away = p.away();
+        apply_seq(p, seq);
+        p.leaving = leaving;
+        if !p.hidden {
+            p.away_deadline = None;
+        }
+        if was_away != p.away() {
+            state.revision += 1;
+        }
+        if p.hidden && state.ktv.session_active_on(id) {
+            start_internet_grace(app, id);
+        }
+    }
+    let state = app.native();
+    Ok(state
+        .ktv
+        .private_snapshot(id, &state.state_epoch, &state.cast, state.revision))
 }
 pub(crate) fn internet(
     context: &Arc<HostContext>,
@@ -1308,6 +1415,7 @@ fn remote(
             KtvRequestV1::Submit { url, .. } => {
                 return stage_candidate(app, connection, request.binding().unwrap(), url);
             }
+            KtvRequestV1::Presence { .. } => return Err(error("invalid_request")),
             KtvRequestV1::Check { .. } => unreachable!(),
         }
         let state = app.native();
@@ -1496,16 +1604,206 @@ mod tests {
         (identity, id)
     }
     fn secure(app: &mut AppState, peer: &str) -> String {
+        secure_epoch(app, peer, "abcdefghijklmnopqrstuv")
+    }
+    fn secure_epoch(app: &mut AppState, peer: &str, epoch: &str) -> String {
         app.native_execute(AppStateRequest::OpenInternetRemotePeer {
             schema_version: 1,
             peer_id: peer.into(),
-            epoch: "abcdefghijklmnopqrstuv".into(),
+            epoch: epoch.into(),
             profile: bilikara_rust::RemoteProfile::Controller,
         })
         .unwrap();
         app.native_execute(AppStateRequest::DispatchInternetRemoteMessage{schema_version:1,peer_id:peer.into(),lane:bilikara_rust::RemoteLane::Control,
-            message:json!({"v":1,"lane":"control","epoch":"abcdefghijklmnopqrstuv","seq":1,"id":"123e4567-e89b-42d3-a456-426614174000","kind":"session.set_identity","body":{"name":"Alice"}}).to_string(),reset_av_delay:false,now:3.0}).unwrap();
+            message:json!({"v":1,"lane":"control","epoch":epoch,"seq":1,"id":"123e4567-e89b-42d3-a456-426614174000","kind":"session.set_identity","body":{"name":"Alice"}}).to_string(),reset_av_delay:false,now:3.0}).unwrap();
         bind_internet(app, peer).unwrap()
+    }
+    #[test]
+    fn internet_rebinds_only_the_original_page_and_orders_visibility_across_epochs() {
+        let mut app = setup();
+        let peer = "original-phone";
+        let key = "a".repeat(43);
+        let original = secure(&mut app, peer);
+        internet_presence(&mut app, peer, &original, None, &key, 1, false).unwrap();
+        let request = staged(&mut app, &original);
+        internet_presence(&mut app, peer, &original, Some(&original), &key, 2, false).unwrap();
+        let deadline = app.native().ktv.connections[&original].away_deadline;
+        assert!(deadline.is_some());
+        assert_eq!(
+            host_snapshot(app.native())["session"]["remote_presence"],
+            "away"
+        );
+        let replacement = secure_epoch(&mut app, peer, "zyxwvutsrqponmlkjihgfe");
+        assert_ne!(replacement, original);
+        assert_eq!(
+            app.native().ktv.connections[&original].away_deadline,
+            deadline
+        );
+        assert!(!internet_events(&mut app).to_string().contains(&original));
+        let other = secure(&mut app, "other-phone");
+        for (p, id, k, seq) in [
+            ("other-phone", &other, key.as_str(), 3),
+            (peer, &replacement, "wrong-key", 3),
+            (peer, &replacement, key.as_str(), 1),
+        ] {
+            assert_eq!(
+                internet_presence(&mut app, p, id, Some(&original), k, seq, false)
+                    .unwrap_err()
+                    .code,
+                "ktv_offline"
+            );
+        }
+        let view = internet_presence(
+            &mut app,
+            peer,
+            &replacement,
+            Some(&original),
+            &key,
+            3,
+            false,
+        )
+        .unwrap();
+        assert_eq!(view["session"]["request_id"], request);
+        assert_eq!(view["connection_id"], original);
+        assert_eq!(view["candidate_owned"], true);
+        assert!(!view.to_string().contains(&key));
+        assert!(view["session"].get("remote_presence").is_none());
+        internet_presence(&mut app, peer, &original, Some(&original), &key, 2, true).unwrap();
+        assert_eq!(
+            host_snapshot(app.native())["session"]["remote_presence"],
+            "connected"
+        );
+        assert!(!app.native().ktv.connections[&original].leaving);
+        validate_check(&mut app, &original, (&request, "host-epoch")).unwrap();
+    }
+
+    #[test]
+    fn internet_return_reports_private_cancel_or_timeout() {
+        for canceled in [false, true] {
+            let mut app = setup();
+            let peer = "phone";
+            let key = "b".repeat(43);
+            let id = secure(&mut app, peer);
+            internet_presence(&mut app, peer, &id, None, &key, 1, false).unwrap();
+            staged(&mut app, &id);
+            let next = secure_epoch(&mut app, peer, "zyxwvutsrqponmlkjihgfe");
+            if canceled {
+                retire(&mut app, Phase::Canceled);
+            }
+            app.native()
+                .ktv
+                .connections
+                .get_mut(&id)
+                .unwrap()
+                .away_deadline = Some(Instant::now());
+            refresh(&mut app);
+            let code = if canceled {
+                "ktv_host_cancelled"
+            } else {
+                "ktv_away_expired"
+            };
+            assert_eq!(
+                internet_presence(&mut app, peer, &next, Some(&id), &key, 3, false)
+                    .unwrap_err()
+                    .code,
+                code
+            );
+            assert_eq!(
+                internet_presence(&mut app, peer, &next, Some(&id), "other", 3, false)
+                    .unwrap_err()
+                    .code,
+                "ktv_offline"
+            );
+            assert_eq!(app.native().ktv.candidate.is_none(), canceled);
+        }
+    }
+    #[test]
+    fn replaced_internet_document_requires_host_recovery_with_or_without_its_leaving_frame() {
+        for leaving_delivered in [true, false] {
+            let mut app = setup();
+            let peer = "replaced-document";
+            let key = "c".repeat(43);
+            let id = secure(&mut app, peer);
+            internet_presence(&mut app, peer, &id, None, &key, 1, false).unwrap();
+            let original = staged(&mut app, &id);
+            let deadline = app.native().ktv.candidate.as_ref().unwrap().deadline;
+            if leaving_delivered {
+                internet_presence(&mut app, peer, &id, Some(&id), &key, 2, true).unwrap();
+            }
+            app.native_execute(AppStateRequest::CloseInternetRemotePeer {
+                schema_version: 1,
+                peer_id: peer.into(),
+            })
+            .unwrap();
+            refresh(&mut app);
+            let next = secure(&mut app, "new-document");
+            if !leaving_delivered {
+                assert!(app.native().ktv.connections[&id].away_deadline.is_some());
+                assert!(request_resume(&mut app, &next).is_err());
+                app.native()
+                    .ktv
+                    .connections
+                    .get_mut(&id)
+                    .unwrap()
+                    .away_deadline = Some(Instant::now());
+                refresh(&mut app);
+            }
+            assert!(!app.native().ktv.connections.contains_key(&id));
+            assert!(app.native().ktv.candidate.as_ref().unwrap().recoverable);
+            assert!(validate_check(&mut app, &id, (&original, "host-epoch")).is_err());
+            request_resume(&mut app, &next).unwrap();
+            let request = app.native().ktv.session.as_ref().unwrap().id.clone();
+            assert!(validate_check(&mut app, &next, (&request, "host-epoch")).is_err());
+            approve_resume(&mut app, (&request, "host-epoch")).unwrap();
+            validate_check(&mut app, &next, (&request, "host-epoch")).unwrap();
+            assert_eq!(
+                app.native().ktv.candidate.as_ref().unwrap().deadline,
+                deadline
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_live_internet_page_receives_terminal_status_on_its_original_connection() {
+        for phase in [
+            Phase::Completed,
+            Phase::Canceled,
+            Phase::Declined,
+            Phase::Expired,
+        ] {
+            let mut app = setup();
+            let peer = "hidden-phone";
+            let key = "d".repeat(43);
+            let id = secure(&mut app, peer);
+            internet_presence(&mut app, peer, &id, None, &key, 1, false).unwrap();
+            let request = staged(&mut app, &id);
+            internet_presence(&mut app, peer, &id, Some(&id), &key, 2, false).unwrap();
+            assert!(app.native().ktv.connections[&id].away_deadline.is_some());
+            match phase {
+                Phase::Completed => {
+                    begin_check(&mut app, &id, (&request, "host-epoch")).unwrap();
+                    checked(&mut app, &id, true, None);
+                }
+                Phase::Expired => {
+                    app.native().ktv.session.as_mut().unwrap().deadline = Instant::now();
+                }
+                _ => retire(&mut app, phase),
+            }
+            // The next refresh is delayed until both deadlines have passed.
+            app.native()
+                .ktv
+                .connections
+                .get_mut(&id)
+                .unwrap()
+                .away_deadline = Some(Instant::now());
+            let frames = internet_events(&mut app);
+            assert_eq!(frames[0]["data"]["connection_id"], id);
+            assert_eq!(frames[0]["data"]["session"]["status"], phase.label());
+            assert!(app.native().ktv.connections[&id].away_deadline.is_none());
+            let view = internet_presence(&mut app, peer, &id, Some(&id), &key, 3, false).unwrap();
+            assert_eq!(view["session"]["request_id"], request);
+            assert_eq!(view["session"]["status"], phase.label());
+        }
     }
     fn staged(app: &mut AppState, id: &str) -> String {
         staged_url(app, id, "http://192.168.1.8/description.xml")
@@ -1907,11 +2205,11 @@ mod tests {
         let session = app.native().ktv.session.as_ref().unwrap();
         assert_eq!(session.phase, Phase::Disconnected);
         assert_eq!(session.end_reason, None);
-        // Internet: no LAN presence projection and no away handling.
+        // Older Internet clients still disconnect immediately without a key.
         let internet = secure(&mut app, "internet-phone");
         start(&mut app, &internet, Phase::PendingHost).unwrap();
         let view = host_snapshot(app.native());
-        assert!(view["session"].get("remote_presence").is_none());
+        assert_eq!(view["session"]["remote_presence"], "connected");
         assert!(view["session"].get("end_reason").is_none());
         assert!(!valid_resume_key("short"));
         assert!(!valid_resume_key("page key with spaces"));

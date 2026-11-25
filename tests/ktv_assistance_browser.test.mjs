@@ -12,7 +12,8 @@ import {buildNativeAlpha,buildNativeHost} from './native_runtime_artifacts.mjs';
 import {startHost,HttpClient,waitFor,roomQr,receiver,stream} from './ktv_assistance_support.mjs';
 const qrcode=createRequire(import.meta.url)('../static/qrcode-generator.js');
 const read=name=>readFileSync(path.join(root,'static',name),'utf8');
-let desktop,alpha;before(async()=>{if(process.platform!=='linux')return;desktop=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY||await buildNativeHost();alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
+let desktop=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY,alpha;
+before(async()=>{if(process.platform!=='linux')return;desktop||=await buildNativeHost();alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 const evidence=process.env.BILIKARA_KTV_EVIDENCE;
 const roomState=async server=>(await server.api('/api/state')).purek;
 async function disconnect(server){
@@ -286,7 +287,7 @@ async function channelMessages(page){
   }
   return messages;
 }
-test('actual authenticated encrypted DataChannels carry local QR results, never photos or signaling credentials', {skip:process.platform!=='linux',timeout:180000},async t=>{
+test('actual authenticated encrypted DataChannels carry local QR results, never photos or signaling credentials', {skip:process.platform!=='linux'&&!(process.platform==='win32'&&desktop),timeout:360000},async t=>{
   const {server}=await startHost(t,desktop),tv=await receiver(t);
   let releaseHostRead;
   const browser=await chromium.launch({args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});t.after(async()=>{releaseHostRead?.();for(const context of browser.contexts())for(const page of context.pages())await page.unrouteAll({behavior:'ignoreErrors'});await browser.close();});
@@ -332,7 +333,24 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
     }
     assert.equal(await page.evaluate(()=>__ktvPeer.state.peer.connectionState),'connected');return id;
   }
-  const firstId=await connect(remote),other=await rc.newPage();other.on('pageerror',e=>errors.push(e.message));
+  const firstId=await connect(remote);
+  const currentPresence=()=>remote.evaluate(async()=>{
+    const response=await fetch('/api/ktv/remote',{method:'POST',body:JSON.stringify({request:{operation:'ktv.status.get'}})});
+    return (await response.json()).data;
+  });
+  const idle=await currentPresence();assert.equal(idle.session,null);
+  const oldEpoch=await remote.evaluate(()=>__ktvPeer.state.epoch);
+  const conflicts=[];
+  const observe=response=>{if(response.status()>=400)conflicts.push([new URL(response.url()).pathname,response.status()]);};
+  host.on('response',observe);
+  await remote.evaluate(()=>__ktvPeer.resetPeer());
+  await connect(remote);
+  const fresh=await currentPresence();
+  host.off('response',observe);
+  assert.notEqual(await remote.evaluate(()=>__ktvPeer.state.epoch),oldEpoch);
+  assert.notEqual(fresh.connection_id,idle.connection_id);assert.equal(fresh.session,null);
+  assert.deepEqual(conflicts,[],'an idle reconnect should bind without an HTTP conflict');
+  const other=await rc.newPage();other.on('pageerror',e=>errors.push(e.message));
   await other.goto(remote.url());await other.waitForFunction(()=>window.__ktvPeer&&window.BilikaraKtvRemote);const otherId=await connect(other);
   assert.notEqual(firstId,otherId,'two same-origin tabs must not share the old localStorage endpoint');
   await remote.evaluate(()=>{
@@ -361,6 +379,9 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   assert.equal(await remote.locator('#ktv-menu-scan').getAttribute('aria-busy'),null);
   await remote.evaluate(async()=>{__releaseKtvReply();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);window.fetch=__ktvRealFetch;});
   assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),false,'a retired request reply cannot reopen the replacement connection dialog');
+  const resumedPending=await server.api('/api/ktv/host');
+  assert.equal(resumedPending.session.status,'approval_pending');
+  await server.api('/api/ktv/host',{operation:'cancel',request_id:resumedPending.session.request_id,host_epoch:resumedPending.host_epoch});
   if(await remote.locator('#remote-menu-panel').isVisible())await remote.keyboard.press('Escape');
   if(await host.locator('#purek-modal').isVisible()){await host.locator('#purek-close').click();await host.locator('#purek-modal').waitFor({state:'hidden'});}
   const privateEvents=await server.api('/api/ktv/internet-events'),target=privateEvents.find(e=>e.peer_id===otherId).data;
@@ -377,8 +398,17 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await other.locator('#ktv-remote-close').click();await waitFor(async()=>(await server.api('/api/ktv/host')).session.status==='declined','closing an invitation explicitly declines it');
   await server.api('/api/ktv/host',{operation:'invite',connection_id:target.connection_id});await other.locator('#ktv-invitation:not([hidden])').waitFor();
   await other.locator('#ktv-accept').click();await other.locator('#ktv-scanner:not([hidden])').waitFor();assert.equal(await other.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null,'accept opens the shared scanner without automatically activating the camera');
-  const acceptedInvite=await server.api('/api/ktv/host');await server.api('/api/ktv/host',{operation:'cancel',request_id:acceptedInvite.session.request_id,host_epoch:acceptedInvite.host_epoch});
-  await other.waitForFunction(()=>document.querySelector('#ktv-scanner').hidden);await other.locator('#ktv-remote-close').click();
+  const acceptedInvite=await server.api('/api/ktv/host');
+  await other.evaluate(()=>{
+    window.__ktvMessages=[];const report=setFormMessage;
+    setFormMessage=(text,...args)=>{__ktvMessages.push(text);return report(text,...args);};
+    __ktvPeer.resetPeer();
+  });
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='away','accepted invite is away');
+  await server.api('/api/ktv/host',{operation:'cancel',request_id:acceptedInvite.session.request_id,host_epoch:acceptedInvite.host_epoch});
+  await connect(other);
+  await other.waitForFunction(()=>__ktvMessages.includes(t('ktv.error.host_cancelled')));
+  assert.equal(await other.evaluate(()=>__ktvMessages.includes(t('ktv.error.away_expired'))),false);
   assert.equal(await remote.title(),'bilikara remote');
   // A GET captured before the Remote request must not overwrite its newer SSE.
   const hostReadGate=new Promise(resolve=>{releaseHostRead=resolve;});let hostReadHeld=false,hostReadDelivered=false;
@@ -400,8 +430,10 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await remote.evaluate(()=>{window.__cameraTrack=document.querySelector('#ktv-camera-preview').srcObject.getVideoTracks()[0];});
   const acceptedBeforeBackground=(await server.api('/api/ktv/host')).session.request_id;
   await remote.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='away','Host sees the hidden Remote with the channel still open');
   assert.equal(await remote.evaluate(()=>__cameraTrack.readyState),'ended');
   await remote.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));delete document.hidden;});
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='connected','foreground presence restored');
   assert.equal(await remote.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null,'foreground restoration never reopens the camera');
   assert.equal((await server.api('/api/ktv/host')).session.request_id,acceptedBeforeBackground);assert.equal((await server.api('/api/ktv/host')).session.status,'accepted');
   await remote.locator('#ktv-camera').click();await remote.waitForFunction(()=>document.querySelector('#ktv-camera-preview').srcObject?.getVideoTracks().length===1);
@@ -422,6 +454,12 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   // the decoded text; no side sends the photo or a signaling credential, and
   // the shared password appears only in the channel's own authentication.
   const remoteSent=await channelMessages(remote),hostSent=await channelMessages(host);
+  const pageProof=remoteSent.find(({message})=>message.envelope?.kind==='ktv.presence')?.message.envelope.body.page_key;
+  assert.ok(typeof pageProof==='string'&&pageProof.length===43,'the document enrolls on its private control channel');
+  assert.ok(!JSON.stringify(wire).includes(pageProof),'signaling carries no same-page credential');
+  assert.ok(hostSent.every(({text})=>!text.includes(pageProof)),'the Host never projects the document credential');
+  assert.equal(await remote.evaluate(key=>[localStorage,sessionStorage].some(store=>
+    Object.values(store).some(value=>value.includes(key))),pageProof),false);
   const submits=remoteSent.filter(({message})=>message?.type==='request'&&message.envelope?.kind==='ktv.scan.submit');
   assert.equal(submits.length,1,'one scan submission crossed the DataChannel');
   assert.deepEqual(Object.keys(submits[0].message.envelope.body).sort(),['host_epoch','request_id','url']);
@@ -448,16 +486,20 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();await remote.locator('#ktv-menu-scan').click();await remote.locator('#ktv-check:not([hidden])').waitFor();
   assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),'');await remote.locator('#ktv-load-authorization').click();await remote.waitForFunction(()=>document.querySelector('#ktv-authorization-url').value.length>0);
   assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),roomQr(tv.base));assert.deepEqual(tv.state.actions,actionsBeforeReturn);
-  // A new authenticated connection has no inherited authority, even in the same
-  // tab and under the same registered username. Rebinding needs a distinct grant.
-  await remote.evaluate(()=>__ktvPeer.resetPeer());await waitFor(async()=>(await server.api('/api/ktv/host')).recovery.available,'lost connection parks a bounded candidate');
-  await connect(remote);await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();await remote.locator('#ktv-menu-resume:not([hidden])').waitFor();
-  assert.equal(await remote.locator('#ktv-check').isVisible(),false);assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),'');assert.deepEqual(tv.state.actions,actionsBeforeReturn);
-  await remote.locator('#ktv-menu-resume').click();await host.locator('#ktv-host-approve:not([hidden])').waitFor();
-  assert.equal((await server.api('/api/ktv/host')).session.kind,'resume');assert.equal(await host.locator('#ktv-host-approve').innerText(),await host.evaluate(()=>t('ktv.approveResume')));
-  assert.equal(await remote.locator('#ktv-check').isVisible(),false);await host.locator('#ktv-host-approve').click();await remote.locator('#ktv-check:not([hidden])').waitFor();
-  assert.notEqual((await server.api('/api/ktv/host')).session.connection_id,stagedConnection);assert.deepEqual(tv.state.actions,actionsBeforeReturn,'Host resume approval does not register the receiver');
-  await remote.locator('#ktv-load-authorization').click();await remote.waitForFunction(()=>document.querySelector('#ktv-authorization-url').value.length>0);
+  // A new authenticated epoch in this document can prove the same grant.
+  await remote.evaluate(()=>__ktvPeer.resetPeer());
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='away','channel loss retains the grant');
+  assert.equal((await server.api('/api/ktv/host')).recovery.available,false);
+  assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),true);
+  assert.equal(await remote.locator('#ktv-check').isDisabled(),true);
+  assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),roomQr(tv.base));
+  await connect(remote);
+  await remote.waitForFunction(()=>!document.querySelector('#ktv-check').disabled);
+  const rebound=(await server.api('/api/ktv/host')).session;
+  assert.equal(rebound.connection_id,stagedConnection);assert.equal(rebound.request_id,staged.request_id);
+  assert.equal(rebound.remote_presence,'connected');assert.deepEqual(tv.state.actions,actionsBeforeReturn);
+  assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),true);
+  assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),roomQr(tv.base));
   // UA fixture checks the conditional official-link boundary, not WeChat launch.
   await remote.evaluate(()=>{const original=navigator.userAgent;Object.defineProperty(navigator,'userAgent',{configurable:true,value:original+' MicroMessenger'});document.dispatchEvent(new Event('bilikara:i18n'));});
   assert.equal(await remote.locator('#ktv-open-wechat').isVisible(),true);assert.equal(await remote.locator('#ktv-open-wechat').getAttribute('href'),roomQr(tv.base));
@@ -488,8 +530,19 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await remote.locator('#ktv-advanced summary').click();await remote.locator('#ktv-room-url').fill('http://8.8.8.8/description.xml');await remote.locator('#ktv-submit-url').click();await remote.locator('#ktv-remote-error:not([hidden])').waitFor();
   assert.equal((await roomState(server)).room_name,null);
   await remote.locator('#ktv-room-url').fill(tv.description);await remote.locator('#ktv-submit-url').click();await remote.locator('#ktv-check:not([hidden])').waitFor();
-  assert.equal(await remote.locator('#ktv-authorization').isVisible(),false,'ordinary DLNA has no WeChat step');await remote.locator('#ktv-check').click();
+  assert.equal(await remote.locator('#ktv-authorization').isVisible(),false,'ordinary DLNA has no WeChat step');
+  const beforeHostCheck=await server.api('/api/ktv/host');
+  await remote.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='away','live channel reports hidden');
+  await server.api('/api/ktv/host',{operation:'check',request_id:beforeHostCheck.session.request_id,host_epoch:beforeHostCheck.host_epoch});
   await waitFor(async()=>(await roomState(server)).connected,'ordinary DLNA through the relocated input');
+  await remote.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='connected','same live channel returned');
+  const afterHostCheck=await remote.evaluate(async()=>(await __ktvPeer.request('ktv.status.get',{})).data);
+  assert.equal(afterHostCheck.connection_id,beforeHostCheck.session.connection_id);
+  assert.equal(afterHostCheck.session.status,'completed');
+  await remote.waitForFunction(status=>document.querySelector('#ktv-session-status').textContent===t(`ktv.room.${status}`),afterHostCheck.room.status);
+  assert.equal(await remote.locator('#ktv-remote-error').isVisible(),false);
   assert.ok(tv.state.actions.includes('GetProtocolInfo'));assert.ok(!tv.state.actions.includes('SetDeviceAuthorization'));
   await remote.locator('#ktv-remote-close').click();await disconnect(server);tv.state.actions=[];
   await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();await remote.locator('#ktv-menu-scan').click();
@@ -517,16 +570,43 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await host.locator('#ktv-host-approve:not([hidden])').waitFor();await host.locator('#ktv-host-approve').click();await remote.locator('#ktv-scanner:not([hidden])').waitFor();
   await remote.locator('#ktv-room-url').fill(roomQr(tv.base));await remote.locator('#ktv-submit-url').click();await remote.locator('#ktv-authorization:not([hidden])').waitFor();
   const actionsBeforeNavigation=[...tv.state.actions];
-  // A real document replacement runs non-persisted pagehide, retires the old
-  // connection and erases all document-held private data. Identity is not consent.
-  await remote.reload({waitUntil:'domcontentloaded'});await remote.waitForFunction(()=>window.__ktvPeer&&window.BilikaraKtvRemote);
-  await waitFor(async()=>(await server.api('/api/ktv/host')).recovery.available,'actual navigation retires the original grant');
-  assert.notEqual(await connect(remote),firstId,'a restored username cannot reuse the old document endpoint');
-  await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();await remote.locator('#ktv-menu-resume:not([hidden])').waitFor();
-  assert.equal(await remote.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null);assert.equal(await remote.locator('#ktv-check').isVisible(),false);
-  assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),'');assert.deepEqual(tv.state.actions,actionsBeforeNavigation);
-  await remote.locator('#ktv-menu-resume').click();await host.locator('#ktv-host-approve:not([hidden])').waitFor();await host.locator('#ktv-host-approve').click();await remote.locator('#ktv-check:not([hidden])').waitFor();
-  assert.deepEqual(tv.state.actions,actionsBeforeNavigation,'navigation and explicit resume never replay a receiver check');await remote.locator('#ktv-cancel-session').click();
+  async function replaceDocument(){
+    const previous=await remote.evaluate(()=>__ktvPeer.peerId);
+    await remote.reload({waitUntil:'domcontentloaded'});await remote.waitForFunction(()=>window.__ktvPeer&&window.BilikaraKtvRemote);
+    assert.notEqual(await connect(remote),previous,'a restored username cannot reuse the previous document endpoint');
+    await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();
+    assert.equal(await remote.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null);
+    assert.equal(await remote.locator('#ktv-check').isVisible(),false);
+    assert.equal(await remote.locator('#ktv-authorization-url').inputValue(),'');
+  }
+  async function approveRecovery(){
+    await remote.locator('#ktv-menu-resume').click();
+    await host.locator('#ktv-host-approve:not([hidden])').waitFor();
+    assert.equal(await remote.locator('#ktv-check').isVisible(),false);
+    await host.locator('#ktv-host-approve').click();await remote.locator('#ktv-check:not([hidden])').waitFor();
+    assert.deepEqual(tv.state.actions,actionsBeforeNavigation,'explicit recovery never replays a receiver check');
+  }
+  // The channel is already gone when the document unloads. Exercise the real
+  // Rust timer and automatic notification to the replacement document.
+  await remote.evaluate(()=>__ktvPeer.resetPeer());
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='away','lost unload frame starts grace');
+  await replaceDocument();
+  assert.equal((await server.api('/api/ktv/host')).recovery.available,false);
+  assert.equal(await remote.locator('#ktv-menu-resume').isVisible(),false);
+  await remote.locator('#ktv-menu-resume').waitFor({state:'visible',timeout:195000});
+  const expired=await server.api('/api/ktv/host');
+  assert.equal(expired.session.end_reason,'remote_away_timeout');assert.equal(expired.recovery.available,true);
+  await approveRecovery();
+  // Deliver the unload report over the still-open ordered control channel. A
+  // subsequent status reply is a fence proving delivery before actual reload.
+  await remote.evaluate(async()=>{
+    BilikaraKtvRemote.suspendPage(false);
+    await __ktvPeer.request('ktv.status.get',{});
+  });
+  await replaceDocument();
+  assert.equal((await server.api('/api/ktv/host')).recovery.available,true);
+  await approveRecovery();
+  await remote.locator('#ktv-cancel-session').click();
   assert.ok(!JSON.stringify(wire).includes('projection_url'));assert.ok(!JSON.stringify(wire).includes('synthetic-ktv-private'));
   assert.ok(!httpBodies.some(body=>body.includes('projection_url')||body.includes('synthetic-ktv-private')||body.includes('pixels')));
   assert.equal(await remote.evaluate(()=>[localStorage,sessionStorage].some(storage=>[...Array(storage.length)].some((_,i)=>/projection_url|synthetic-ktv-private/.test(storage.getItem(storage.key(i))||'')))),false);

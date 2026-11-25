@@ -622,6 +622,64 @@ async function authorizeRemoteFixture(owner) {
   assert.equal(owner.state.sessionReady, true);
 }
 
+test('KTV rebound waits for same-page proof, ignores stale replies and reports the Host ending', async () => {
+  const {owner, sandbox} = ownerFixture('remote');
+  const events = [];
+  let visibility = 1;
+  sandbox.BilikaraKtvRemote = {
+    presenceSeq: () => visibility, presence: view => events.push(view.connection_id),
+    disconnected: code => events.push(code), transportAway: () => events.push('away'),
+  };
+  owner.state.overlay = {classList:{add(){},remove(){}}};
+  owner.state.identity = 'Fixture';
+  const original = 'a'.repeat(64), replacement = 'b'.repeat(64);
+  const reply = (envelope, data) => owner.handleDataMessage({type:'response', request_id:envelope.id, accepted:true, data});
+  async function admit() {
+    const frames = attachRemoteLanes(owner);
+    owner.handleDataMessage({type:'auth.ok'}); await tick();
+    reply(frames.find(f => f.envelope?.kind === 'state.get').envelope, {revision:1, capabilities:{ktv_page_presence:true}});
+    await tick();
+    owner.handleDataMessage({type:'ktv', data:{connection_id:replacement}});
+    reply(frames.at(-1).envelope, {name:'Fixture'}); await tick();
+    assert.equal(frames.at(-1).envelope.kind, 'ktv.presence');
+    return frames;
+  }
+  const first = await admit();
+  const proof = first.at(-1).envelope.body;
+  assert.equal(proof.connection_id, null); assert.match(proof.page_key, /^[\w-]{43}$/u);
+  reply(first.at(-1).envelope, {connection_id:original}); await tick();
+  visibility = 2;
+  sandbox.BilikaraRemoteTransport.reportKtvAway(false);
+  const hidden = first.at(-1).envelope;
+  assert.equal(hidden.body.seq % 2, 0);
+  visibility = 3;
+  const status = sandbox.fetch('/api/ktv/remote', {method:'POST', body:JSON.stringify({request:{operation:'ktv.status.get'}})});
+  const visible = first.at(-1).envelope;
+  assert.ok(visible.body.seq > hidden.body.seq); assert.equal(visible.body.seq % 2, 1);
+  reply(visible, {connection_id:original}); await status;
+  reply(hidden, {connection_id:replacement}); await tick();
+  assert.deepEqual(events, [original, original]);
+  visibility = 4;
+  owner.resetPeer();
+  const next = await admit();
+  const rebound = next.at(-1).envelope;
+  assert.equal(rebound.body.page_key, proof.page_key);
+  assert.equal(rebound.body.connection_id, original); assert.ok(rebound.body.seq > visible.body.seq);
+  assert.equal(events.at(-1), 'away');
+  owner.handleDataMessage({type:'response',request_id:rebound.id,accepted:false,code:'ktv_host_cancelled'});
+  await tick();
+  assert.equal(events.at(-1), 'away', 'the user should see the private reason on return');
+  visibility = 5;
+  const returning = sandbox.fetch('/api/ktv/remote', {method:'POST', body:JSON.stringify({request:{operation:'ktv.status.get'}})});
+  const retry = next.at(-1).envelope;
+  assert.equal(retry.body.connection_id, original);
+  owner.handleDataMessage({type:'response',request_id:retry.id,accepted:false,code:'ktv_host_cancelled'});
+  await tick();
+  assert.equal(next.at(-1).envelope.body.connection_id, null);
+  reply(next.at(-1).envelope, {connection_id:replacement}); await returning;
+  assert.deepEqual(events.slice(-3), ['away', 'ktv_host_cancelled', replacement]);
+});
+
 test('Invitation expiry is armed only after authentication and keeps the healthy transport open', async () => {
   const {owner, sandbox, timers} = ownerFixture('remote', {expires: Date.now() + 3_600_000});
   assert.equal(timers.filter(timer => !timer.cancelled && timer.ms > 60_000).length, 0);

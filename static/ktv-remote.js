@@ -81,11 +81,15 @@
     setRemoteMenuOpen(false);
     document.documentElement.classList.add("ktv-modal-open");dialog.showModal();byId("ktv-remote-close").focus({preventScroll:true});
   }
+  function retireActions(){
+    life++;wantScanner=false;busy=false;requesting=false;
+    for(const node of [byId("ktv-menu-scan"),byId("ktv-menu-resume"),...dialog.querySelectorAll("button")])if(node.__ktvAction){delete node.__ktvAction;node.removeAttribute("aria-busy");}
+    for(const controller of controllers)controller.abort();controllers.clear();
+  }
   function cleanupModal(restore){
     closeRemoteContextualInfo();
-    clearTimeout(expiry);expiry=null;life++;wantScanner=false;busy=false;requesting=false;notice="";
-    for(const node of [byId("ktv-menu-scan"),byId("ktv-menu-resume"),...dialog.querySelectorAll("button")])if(node.__ktvAction){delete node.__ktvAction;node.removeAttribute("aria-busy");}
-    for(const controller of controllers)controller.abort();controllers.clear();clearPrivate();showWeb(null);
+    clearTimeout(expiry);expiry=null;notice="";
+    retireActions();clearPrivate();showWeb(null);
     document.documentElement.classList.remove("ktv-modal-open");
     if(restore){window.scrollTo({top:scrollY,behavior:"instant"});const target=previousFocus?.getClientRects().length&&!previousFocus.closest("[inert]")?previousFocus:byId("remote-menu-toggle");target?.focus({preventScroll:true});}paint();
   }
@@ -136,7 +140,8 @@
   // The page key and visibility sequence prove the same page and order the
   // report against a newer return; sendBeacon cannot carry the client header.
   function reportAway(leaving=false){
-    if(!view?.connection_id||!lan())return;
+    if(!view?.connection_id)return;
+    if(!lan()){window.BilikaraRemoteTransport.reportKtvAway?.(leaving);return;}
     const body=JSON.stringify({connection_id:view.connection_id,client_id:state.clientId,seq:presenceSeq,...(leaving?{leaving:true}:{})});
     try{if(navigator.sendBeacon?.("/api/ktv/away",new Blob([body],{type:"application/json"})))return;}catch{/* fall back */}
     fetch("/api/ktv/away",{method:"POST",credentials:"same-origin",keepalive:true,headers:clientHeaders({"Content-Type":"application/json"}),body}).catch(()=>{});
@@ -276,7 +281,7 @@
     try{const next=await post("ktv.status.get");if(ticket===life)presence(next);}
     catch(error){
       if(error?.name==="AbortError"||ticket!==life||view?.connection_id!==connection)return;
-      if(!lan()){disconnected();return;}
+      if(!lan()&&!window.BilikaraRemoteTransport?.supportsKtvPresence?.()){disconnected();return;}
       // LAN: a network error, 503 or bad reply never retires the connection, in
       // any order with the stream; the private stream remains the authority.
       // Only Rust's explicit answer that this page's connection is gone does.
@@ -286,6 +291,9 @@
   }
   function suspendPage(persisted=true){
     advance(true);reportAway(!persisted);
+    suspendView();
+  }
+  function suspendView(){
     restoring=true;
     const wasOpen=dialog.open;if(wasOpen){ignoredCloses++;dialog.close();}
     cleanupModal(wasOpen);
@@ -297,5 +305,5 @@
   window.addEventListener("visibilitychange",()=>{advance(document.hidden);if(document.hidden)reportAway();},true);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)scanner.stop();else void refreshView();});
   function restorePage(){advance(false);return refreshView();}
-  window.BilikaraKtvRemote=Object.freeze({presence:next=>presence(next,true),disconnected:()=>disconnected(),away,suspendPage,restorePage,presenceSeq:()=>presenceSeq,room(value){if(roomStates.has(value?.status))room=value;paint();}});paint();
+  window.BilikaraKtvRemote=Object.freeze({presence:next=>presence(next,true),disconnected,away,transportAway(){retireActions();away();},suspendPage,restorePage,presenceSeq:()=>presenceSeq,room(value){if(roomStates.has(value?.status))room=value;paint();}});paint();
 })();

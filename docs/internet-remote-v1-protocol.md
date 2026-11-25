@@ -315,7 +315,7 @@ external exclusion synchronization remains unverified. See the
 
 ## KTV assistance extension
 
-`ktv.status.get`, `ktv.scan.request`, `ktv.scan.accept`, `ktv.scan.decline`,
+`ktv.presence`, `ktv.status.get`, `ktv.scan.request`, `ktv.scan.accept`, `ktv.scan.decline`,
 `ktv.scan.submit`, `ktv.authorization.check`, `ktv.authorization.link.get`,
 `ktv.authorization.resume.request`, and `ktv.scan.cancel` enter the same
 bounded typed decoder on the control lane. Binding operations require a 64-hex
@@ -348,8 +348,8 @@ Candidates have a separate binding to request, exact connection, Host epoch,
 stable user/session generation, room generation and the original deadline.
 An Accepted scan grant without its own candidate cannot check a room. Cancel,
 expiry or replacement drops the owned staged candidate without releasing an
-in-flight rollback lease. A safely staged disconnect can leave only a bounded
-Host-owned recovery record, never a reusable Remote authorization capability.
+in-flight rollback lease. When a disconnected grant ends, a safely staged
+candidate can remain in a bounded Host-owned recovery record.
 Resume requests require the distinct Host approve_resume command and bind a
 fresh connection/request without extending that deadline. Matching usernames
 never authorize recovery. No candidate survives Host restart.
@@ -358,11 +358,37 @@ Each Remote document has a fresh cryptographic endpoint ID. Shared identity
 storage may restore the username/stable user ID, never a tab's routing identity.
 Abort/timeout, channel reset, expiry and document retirement remove KTV pending
 requests/listeners; receiver rollback retains its native I/O lease until done.
-Temporary backgrounding and BFCache suspension do not themselves cancel a valid
-permission. Return verifies current connection state; continuing, requesting
-Host-approved recovery and checking the receiver are explicit user actions.
-See [Pure K assistance](purek-media-output.md) for LAN consent, plaintext
-transport limits, intentionally unsupported cross-disconnect recovery and hardware gates.
+
+Hosts advertising `capabilities.ktv_page_presence` accept `ktv.presence` from
+registered controllers. The body carries a document-local 256-bit random
+`page_key` (43 base64url characters), an optional prior `connection_id`,
+a positive JS-safe integer `seq` and optional `leaving` (true only with an even
+sequence). Odd sequences mean foreground, even sequences mean background.
+The sequence increases across channel epochs. Stale reports cannot change the
+current visibility. The key travels only to the Host on the authenticated
+control channel and stays out of signaling, return frames and browser storage.
+
+A hidden report or channel loss starts a 180-second grace for an active grant.
+The first deadline stands through further background reports and reconnects.
+On a new authenticated epoch the same peer, document key, stable user and
+session generation can rebind the original connection and request. The grant
+and candidate keep their original deadlines. If a hidden channel stays live
+and the session completes, is canceled or expires first, that channel receives
+the actual terminal session state. Host-only session projections show
+`remote_presence` and, on grace expiry, `end_reason: "remote_away_timeout"`.
+The original peer and key can query the private reason after channel loss.
+During a transport reset the Remote keeps the dialog and official URL in memory
+and disables assistance actions. BFCache suspension closes the dialog and
+clears the link. Returning to the page never initiates receiver I/O.
+
+When a delivered unload report is followed by channel closure, the old grant
+ends immediately. A lost unload report leaves it reserved until the grace or
+the original deadline ends. After grace expiry the same Host-approved recovery
+operation is available for an eligible, unexpired candidate. A new document
+must obtain that approval before it can fetch the link or check the receiver.
+Peers without the capability negotiation retain the earlier disconnect and
+Host-approved recovery behavior. See [Pure K assistance](purek-media-output.md)
+for the LAN transport and hardware checks.
 
 ### Queue mutation concurrency
 

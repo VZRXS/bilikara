@@ -39,6 +39,11 @@
 
   const listeners = new Set();
   const peerId = loadPeerId();
+  // Independent of the signaling peer id and the user's shared identity.
+  // Only an authenticated control channel ever carries this document's proof.
+  const ktvPageKey = lowLevel?.randomBase64Url(32);
+  let ktvConnection = null, ktvSequence = 0, ktvBound = false;
+  let pendingKtvFrame = null, ktvBinding = null;
   const state = {
     socket: null,
     peer: null,
@@ -261,7 +266,11 @@
   }
 
   function resetPeer({ preserveDiagnostic = false } = {}) {
-    global.dispatchEvent(new Event("bilikara:ktv-disconnected"));
+    if (ktvConnection) global.BilikaraKtvRemote?.transportAway?.();
+    else global.dispatchEvent(new Event("bilikara:ktv-disconnected"));
+    ktvBound = false;
+    ktvBinding = null;
+    pendingKtvFrame = null;
     const wasAuthorized = state.authorized;
     clearTimeout(state.disconnectedTimer);
     state.disconnectedTimer = null;
@@ -469,7 +478,15 @@
   function handleDataMessage(message) {
     if (!message || typeof message !== "object") return;
     if (message.type === "ktv") {
-      if (state.authorized) global.BilikaraKtvRemote?.presence(message.data);
+      if (!state.authorized) return;
+      if (!state.sessionReady || (hasKtvPresence() && !ktvBound)) pendingKtvFrame = message.data;
+      else if (!hasKtvPresence() || (ktvBound && message.data?.connection_id === ktvConnection)) {
+        global.BilikaraKtvRemote?.presence(message.data);
+      } else if (ktvBound && !ktvHidden()) {
+        // Rust retired a hidden session while the DataChannel remained open.
+        // Resolve the old binding before showing the replacement connection.
+        void syncKtvPresence().catch(() => {});
+      }
       return;
     }
     if (message.type === "pong") {
@@ -519,6 +536,12 @@
         if (response?.data?.state) publishState(response.data.state);
         rememberIdentity();
         state.sessionReady = true;
+        if (hasKtvPresence()) {
+          void bindKtvPage().catch(() => {});
+        } else if (pendingKtvFrame) {
+          global.BilikaraKtvRemote?.presence(pendingKtvFrame);
+          pendingKtvFrame = null;
+        }
         clearTimeout(state.handshakeTimer);
         state.handshakeTimer = null;
         state.diagnostic?.stage("ready");
@@ -669,6 +692,65 @@
         reject(error);
       }
     });
+  }
+
+  function hasKtvPresence() {
+    return Boolean(ktvPageKey && state.remoteState?.capabilities?.ktv_page_presence);
+  }
+
+  function ktvHidden() {
+    const visibility = global.BilikaraKtvRemote?.presenceSeq?.();
+    return visibility ? visibility % 2 === 0 : Boolean(document.hidden);
+  }
+
+  function bindKtvPage() {
+    if (!ktvBinding) {
+      const binding = syncKtvPresence().finally(() => {
+        if (ktvBinding === binding) ktvBinding = null;
+      });
+      ktvBinding = binding;
+    }
+    return ktvBinding;
+  }
+
+  async function syncKtvPresence(leaving = false) {
+    const epoch = state.epoch, previous = ktvConnection;
+    const hidden = ktvHidden();
+    ktvSequence++;
+    if ((ktvSequence % 2 === 0) !== hidden) ktvSequence++;
+    const seq = ktvSequence;
+    try {
+      const response = await request("ktv.presence", {
+        connection_id: previous, page_key: ktvPageKey, seq, leaving,
+      });
+      if (state.epoch !== epoch || !state.authorized || seq !== ktvSequence) {
+        throw Object.assign(new Error("Obsolete KTV presence"), {name:"AbortError"});
+      }
+      if (!leaving) {
+        ktvConnection = response.data.connection_id;
+        ktvBound = true;
+        if (hidden !== ktvHidden()) return syncKtvPresence();
+        global.BilikaraKtvRemote?.presence(response.data);
+        if (pendingKtvFrame?.connection_id === ktvConnection && pendingKtvFrame.revision > response.data.revision) {
+          global.BilikaraKtvRemote?.presence(pendingKtvFrame);
+        }
+        pendingKtvFrame = null;
+      }
+      return response;
+    } catch (error) {
+      if (!previous || leaving || state.epoch !== epoch || !state.authorized || seq !== ktvSequence ||
+          !["ktv_offline", "ktv_host_cancelled", "ktv_away_expired"].includes(error.code)) throw error;
+      // A live background tab can receive the end before its user returns.
+      // Keep the old id so the foreground read can display the private reason.
+      if (ktvHidden()) {
+        ktvBound = false;
+        throw new Error("KTV page is hidden");
+      }
+      global.BilikaraKtvRemote?.disconnected(error.code);
+      ktvConnection = null;
+      ktvBound = false;
+      return syncKtvPresence();
+    }
   }
 
   const revisionBoundMutationPaths = new Set([
@@ -985,7 +1067,12 @@
         if (!/^ktv\.(status\.get|scan\.(request|accept|decline|submit|cancel)|authorization\.(check|link\.get|resume\.request))$/.test(operation||"")) {
           return jsonResponse({ok:false,code:"ktv_invalid_request",error:"Invalid KTV request"},400);
         }
-        response=await request(operation,fields,"control",25000,init.signal);
+        if (hasKtvPresence() && !ktvBound && (!state.sessionReady || operation!=="ktv.status.get")) {
+          throw new Error("KTV reconnecting");
+        }
+        response=operation==="ktv.status.get" && hasKtvPresence()
+          ? await (ktvBound ? syncKtvPresence() : bindKtvPage())
+          : await request(operation,fields,"control",25000,init.signal);
         return jsonResponse({ok:true,data:response.data});
       }
       if (method === "GET" && url.pathname === "/api/remote-identity") {
@@ -1322,6 +1409,7 @@
     state.readyResolve = null;
     const socket = state.socket;
     state.socket = null;
+    ktvConnection = null;
     resetPeer();
     iceProvisioning.reset();
     socket?.close(1000, "Remote closed");
@@ -1370,6 +1458,10 @@
   }
   global.BilikaraRemoteTransport = Object.freeze({
     mode: "internet",
+    supportsKtvPresence: hasKtvPresence,
+    reportKtvAway(leaving) {
+      if (ktvBound && state.authorized) void syncKtvPresence(leaving).catch(() => {});
+    },
     invitation,
     ready,
     localize,

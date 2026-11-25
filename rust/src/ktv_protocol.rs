@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 pub enum KtvRequestV1 {
     #[serde(rename = "ktv.status.get")]
     Status {},
+    #[serde(rename = "ktv.presence")]
+    Presence {
+        page_key: String,
+        connection_id: Option<String>,
+        seq: u64,
+        #[serde(default)]
+        leaving: bool,
+    },
     #[serde(rename = "ktv.scan.request")]
     Request {},
     #[serde(rename = "ktv.authorization.resume.request")]
@@ -55,6 +63,7 @@ impl KtvRequestV1 {
     pub const fn operation(&self) -> &'static str {
         match self {
             Self::Status {} => "ktv.status.get",
+            Self::Presence { .. } => "ktv.presence",
             Self::Request {} => "ktv.scan.request",
             Self::Resume {} => "ktv.authorization.resume.request",
             Self::Accept { .. } => "ktv.scan.accept",
@@ -67,7 +76,7 @@ impl KtvRequestV1 {
     }
     pub fn binding(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Status {} | Self::Request {} | Self::Resume {} => None,
+            Self::Status {} | Self::Presence { .. } | Self::Request {} | Self::Resume {} => None,
             Self::Accept {
                 request_id,
                 host_epoch,
@@ -105,6 +114,22 @@ impl KtvRequestV1 {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
         }) && match self {
+            Self::Presence {
+                page_key,
+                connection_id,
+                seq,
+                leaving,
+            } => {
+                page_key.len() == 43
+                    && page_key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+                    && connection_id.as_ref().is_none_or(|id| {
+                        id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit())
+                    })
+                    && (1..=(1u64 << 53) - 1).contains(seq)
+                    && (!leaving || seq % 2 == 0)
+            }
             Self::Submit { url, .. } => {
                 !url.is_empty() && url.len() <= 12000 && !url.chars().any(char::is_control)
             }
@@ -142,6 +167,10 @@ mod tests {
         assert!(!decode(&raw, RemoteProfile::Controller, Some(1)));
         for (kind, body) in [
             ("ktv.authorization.resume.request", json!({})),
+            (
+                "ktv.presence",
+                json!({"page_key":"k".repeat(43),"connection_id":"a".repeat(64),"seq":3}),
+            ),
             (
                 "ktv.authorization.link.get",
                 json!({"request_id":"b".repeat(64),"host_epoch":"host-epoch"}),

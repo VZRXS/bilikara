@@ -12,6 +12,7 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
     state["media_output"] = snapshot["media_output"].clone();
     state["ktv_room"] = snapshot["ktv_room"].clone();
     state["capabilities"]["ktv_assistance"] = json!(true);
+    state["capabilities"]["ktv_page_presence"] = json!(true);
     state["song_ratings"] = snapshot["song_ratings"].clone();
     // Rating navigation needs only the current/previous plays. Explicitly
     // project public fields; catalog projection wraps arrays and omits eligibility.
@@ -94,7 +95,11 @@ pub(super) fn route(
             }
             let request = serde_json::from_value(command)
                 .map_err(|_| ApiError::invalid("Remote 连接参数无效"))?;
-            with_app(|app| app.native_execute(request))
+            with_app(|app| {
+                let reply = app.native_execute(request)?;
+                purek::assistance::refresh(app);
+                Ok(reply)
+            })
         }
         "/api/internet-remote/dispatch" => {
             let peer = text(body, "peer_id")?;
@@ -121,8 +126,46 @@ pub(super) fn route(
                         now: now(),
                     })?;
                 if reply["_host_effect"]["kind"] == "ktv_assistance" {
-                    reply["_host_effect"]["connection_id"] =
-                        json!(purek::assistance::bind_internet(app, &peer)?);
+                    let id = purek::assistance::bind_internet(app, &peer)?;
+                    if let bilikara_rust::KtvRequestV1::Presence {
+                        page_key,
+                        connection_id,
+                        seq,
+                        leaving,
+                    } = serde_json::from_value(reply["_host_effect"]["request"].clone())
+                        .map_err(|_| ApiError::invalid("Invalid KTV request"))?
+                    {
+                        reply.as_object_mut().unwrap().remove("_host_effect");
+                        match purek::assistance::internet_presence(
+                            app,
+                            &peer,
+                            &id,
+                            connection_id.as_deref(),
+                            &page_key,
+                            seq,
+                            leaving,
+                        ) {
+                            Ok(view) => reply["data"] = view,
+                            // A page reconnects with its last known binding even if
+                            // the Host retired it while the channel was down. The
+                            // dispatch succeeded; send that decision to this peer.
+                            Err(err)
+                                if matches!(
+                                    err.code.as_str(),
+                                    "ktv_offline" | "ktv_host_cancelled" | "ktv_away_expired"
+                                ) =>
+                            {
+                                reply = json!({
+                                    "request_id": reply["request_id"], "sequence": reply["sequence"],
+                                    "accepted": false, "stale": false,
+                                    "code": err.code, "error": err.message,
+                                });
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    } else {
+                        reply["_host_effect"]["connection_id"] = json!(id);
+                    }
                 }
                 // Reserve while typed peer identity, session and play validation
                 // still hold the same lock. Never re-admit a peer as a Host name.

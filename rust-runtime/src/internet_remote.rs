@@ -138,6 +138,15 @@ impl InternetRemotePeers {
         if !valid_epoch(epoch) {
             return Err(InternetRemoteError::InvalidEpoch);
         }
+        // Opening a replacement channel must introduce a new epoch. Otherwise
+        // the native KTV binding cannot distinguish it from the existing peer.
+        if self
+            .peers
+            .get(peer_id)
+            .is_some_and(|peer| peer.epoch == epoch)
+        {
+            return Err(InternetRemoteError::InvalidEpoch);
+        }
         if !self.peers.contains_key(peer_id) && self.peers.len() >= MAX_INTERNET_REMOTE_PEERS {
             return Err(InternetRemoteError::TooManyPeers);
         }
