@@ -1613,7 +1613,7 @@ Native Host and LAN Remote snapshots advertise `capabilities.ear_monitor` accord
 to the persisted `player_settings.ear_monitor_enabled` permission (default true).
 For an accepted playback observation, `player_status.anchor` contains the current
 `item_id`, `playback_generation`, `status_sequence`, `host_mono_ms`, `media_time`,
-`audio_time`, `av_delay_ms`, `paused`, nullable `play_intent`, `rate` (currently 1),
+`audio_time`, `av_delay_ms`, `paused`, nullable `play_intent`, `transition_hold`, `rate` (currently 1),
 `key_shift` and `source` (`web`, `cast` or `native_output`). The timestamp is from
 one process-wide monotonic origin, not the system wall clock; reconnecting clients
 must resample it after Host restart. Audio position is

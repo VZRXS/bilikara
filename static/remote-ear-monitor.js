@@ -76,14 +76,19 @@
     const anchor = anchorFor(snapshot);
     if (!anchor || !finite(hostMs)) return null;
     if (anchor.source !== "web") return { status: "output_unavailable", playing: false, position: null };
-    const tentative = anchor.paused && anchor.play_intent === true;
+    // ready-paused is a loaded, held source, not permission to play early.
+    // The explicit flag covers the countdown/fade; the phase also supports
+    // older Hosts which have not yet added transition_hold to their anchors.
+    const holding = anchor.paused && (anchor.transition_hold === true
+      || (snapshot.player_status.observed_phase === "ready-paused" && anchor.play_intent === true));
+    const tentative = !holding && anchor.paused && anchor.play_intent === true;
     const intentStart = finite(intentStartedHostMs) ? intentStartedHostMs : anchor.host_mono_ms;
     const intentEnd = intentStart + limits.intentLimitMs;
     const projectedAt = tentative ? Math.min(hostMs, intentEnd) : hostMs;
     // A confirmed Host pause is aligned even if the observation is old. Under
     // upstream U13 the Host may really play but report paused + false intent:
     // Remote then stays silent until observations recover; the root fix is upstream.
-    const waitingForHost = anchor.paused && !confirmedHostPause(snapshot, anchor)
+    const waitingForHost = holding || anchor.paused && !confirmedHostPause(snapshot, anchor)
       && (snapshot.player_status.observed_phase === "starting"
         || hostMs - anchor.host_mono_ms >= limits.intentLimitMs);
     const elapsed = anchor.paused && !tentative ? 0 : Math.max(0, projectedAt - anchor.host_mono_ms) / 1000;
@@ -95,7 +100,7 @@
     return {
       position: Math.max(0, anchor.audio_time + elapsed * anchor.rate + avTranslation + preferences({ leadMs }).leadMs / 1000),
       playing: !anchor.paused || (tentative && hostMs < intentEnd),
-      tentative, rate: anchor.rate, status: tentative || waitingForHost ? "aligning" : "aligned",
+      holding, tentative, rate: anchor.rate, status: tentative || waitingForHost ? "aligning" : "aligned",
     };
   }
 
@@ -114,7 +119,7 @@
     if (!before || snapshot.state_epoch !== previous.state_epoch
       || snapshot.playback_generation !== previous.playback_generation
       || snapshot.current_item.id !== previous.current_item.id) return "program";
-    if (["paused", "play_intent", "source", "rate"].some(key => anchor[key] !== before[key])
+    if (["paused", "play_intent", "source", "rate", "transition_hold"].some(key => anchor[key] !== before[key])
       || snapshot.player_status.observed_phase !== previous.player_status.observed_phase) return "playback";
     if (snapshot.player_settings?.av_delay?.effective_delay_ms !== previous.player_settings?.av_delay?.effective_delay_ms) return "av_delay";
     // Ordinary progress observations carry fresh timestamps too. They are not

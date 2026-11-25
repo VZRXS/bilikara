@@ -17,6 +17,7 @@ function fixture(withClock = true) {
   const context = {state, playerStatusMaxSeconds: 21600, fetchHostApi,
     isCurrentHostPlaybackSession: value => value === state.hostPlaybackSession,
     hostPlaybackSessionObservedPlaying: () => !video.paused,
+    shouldHoldCurrentItemForTransition: () => session.transitionHold === true,
     networkOutputOwnsPlayback: () => false,
     apiPost: (_route, payload) => new Promise(resolve => requests.push({payload, resolve}))};
   if (withClock) context.BilikaraHostObservationClock = {capture(read, options) {
@@ -40,6 +41,15 @@ test('actual Host observation samples currentTime exactly once with its timing a
   assert.equal(f.observe().is_paused, true);
   f.state.data.capabilities.ear_monitor = false;
   assert.equal(f.observe().observation_timing.status, 'disabled');
+});
+
+test('Host publishes transition hold metadata without changing phase, intent or playback', () => {
+  const f = fixture(); f.video.paused = true; f.session.phase = 'ready-paused'; f.session.transitionHold = true;
+  const report = f.observe();
+  assert.equal(report.transition_hold, true); assert.equal(report.observed_phase, 'ready-paused');
+  assert.equal(report.play_intent, true); assert.equal(f.video.paused, true);
+  f.session.transitionHold = false; f.video.paused = false; f.session.phase = 'playing';
+  assert.equal(f.observe().transition_hold, false);
 });
 
 for (const delay of [0, 50, 500]) test(`status sender preserves sampled time through ${delay}ms pending delivery`, async () => {

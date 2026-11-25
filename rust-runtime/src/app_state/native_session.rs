@@ -87,6 +87,38 @@ pub(crate) mod ear_monitor_tests {
     }
 
     #[test]
+    fn ear_anchor_carries_transition_hold_without_rewriting_playback_intent() {
+        let (mut app, host) = setup();
+        let mut body = status(&app);
+        body["observed_phase"] = json!("ready-paused");
+        body["is_paused"] = json!(true);
+        body["transition_hold"] = json!(true);
+        app.native_player_status(&host, &body, 4.0).unwrap();
+        let view = app.native_snapshot(false).unwrap();
+        assert_eq!(view["player_status"]["anchor"]["transition_hold"], true);
+        assert_eq!(view["player_status"]["anchor"]["play_intent"], true);
+        assert_eq!(view["player_status"]["observed_phase"], "ready-paused");
+        body["status_sequence"] = json!(2);
+        body["observed_phase"] = json!("playing");
+        body["is_paused"] = json!(false);
+        body["transition_hold"] = json!(false);
+        app.native_player_status(&host, &body, 5.0).unwrap();
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["player_status"]["anchor"]["transition_hold"],
+            false
+        );
+        body["status_sequence"] = json!(3);
+        body["transition_hold"] = json!("yes");
+        assert!(app.native_player_status(&host, &body, 6.0).is_err());
+        body.as_object_mut().unwrap().remove("transition_hold");
+        app.native_player_status(&host, &body, 7.0).unwrap();
+        assert_eq!(
+            app.native_snapshot(false).unwrap()["player_status"]["anchor"]["transition_hold"],
+            false
+        );
+    }
+
+    #[test]
     fn ear_sampled_anchor_preserves_sampling_time_and_duplicate_semantics() {
         let (mut app, host) = setup();
         let mut body = sampled_status(&app);
@@ -1877,6 +1909,11 @@ impl AppState {
             Some(Value::Bool(intent)) => Some(*intent),
             Some(_) => return Err(ApiError::invalid("无效的播放意图")),
         };
+        let transition_hold = match body.get("transition_hold") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(hold)) => Some(*hold),
+            Some(_) => return Err(ApiError::invalid("无效的切歌等待状态")),
+        };
         if paused == (phase == "playing") {
             return Err(ApiError::invalid("播放状态不一致"));
         }
@@ -1891,7 +1928,10 @@ impl AppState {
         {
             return Err(ApiError::new(409, "stale_player", "此播放器已失效"));
         }
-        let observation = json!({"item_id":item_id,"playback_generation":generation,"status_sequence":sequence,"observed_phase":phase,"is_paused":paused,"current_time":current_time,"duration":duration});
+        let mut observation = json!({"item_id":item_id,"playback_generation":generation,"status_sequence":sequence,"observed_phase":phase,"is_paused":paused,"current_time":current_time,"duration":duration});
+        if let Some(hold) = transition_hold {
+            observation["transition_hold"] = json!(hold);
+        }
         if let Some(previous) = &self.native_session.observation
             && previous["playback_generation"] == generation
         {
@@ -2054,6 +2094,7 @@ impl AppState {
             "av_delay_ms": av_delay_ms,
             "paused": observation["is_paused"],
             "play_intent": play_intent,
+            "transition_hold": observation["transition_hold"].as_bool().unwrap_or(false),
             "rate": 1,
             "key_shift": settings.key_shift,
             "source": source,

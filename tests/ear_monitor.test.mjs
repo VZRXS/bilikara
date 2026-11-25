@@ -346,6 +346,24 @@ test('actual playing events cancel 50–400 ms startup latency at the fixed 200 
   }
 });
 
+test('one- and three-second transition holds stay silent until the actual playing anchor', async t => {
+  for (const delay of [1000, 3000]) for (const explicit of [false, true]) {
+    const data = snapshot({ paused: true, intent: true, phase: 'ready-paused', position: 0 });
+    if (explicit) data.player_status.anchor.transition_hold = true;
+    const f = fixture({ initial: data }); t.after(() => f.controller.destroy()); await f.start();
+    const positioned = f.audio.currentTime;
+    await f.clock.advance(delay + 500);
+    assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
+    assert.equal(f.audio.currentTime, positioned, 'countdown and fade never extrapolate the held source');
+    assert.equal(f.audio.plays.filter(play => !play.src.startsWith('blob:')).length, 0);
+    const started = snapshot({ at: f.clock.now(), position: 0 }); started.state_revision = 2;
+    started.player_status.anchor.transition_hold = false;
+    f.setSnapshot(started); await f.clock.advance(200);
+    assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+    assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .015);
+  }
+});
+
 test('20–499ms steady errors never stretch playback, seek periodically or flash aligning [D3]', async t => {
   for (const error of [.020, .050, .100, .300, .499]) {
     const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
