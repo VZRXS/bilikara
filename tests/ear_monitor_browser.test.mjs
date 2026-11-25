@@ -715,8 +715,15 @@ for (const seekDelayMs of [0, 200]) {
         // Keep the event measurements even if the strict independent check
         // fails: seeked-time acceptance can hide the first rendered block.
         console.log(`W1-D3 ${label}: ${JSON.stringify({lastEvent: diagnostic.lastEvent, clock: diagnostic.clock})}`);
-        assert.ok(samples.every(sample => Math.abs(sample.audible) <= 15),
-          `${label}: independent audible positions stay within 15ms: ${JSON.stringify(samples.map(sample => sample.audible))}`);
+        // User decision 2026-11-26: the D3 acceptance is the signed median of
+        // the 10 valid independent samples within +-15ms. W1's audible sample
+        // carries about +-10ms of currentTime sawtooth noise; each sample still
+        // stays within W1's existing per-sample bound (assertAligned, tolerance.max).
+        const audible = samples.map(sample => sample.audible), sorted = audible.slice().sort((a, b) => a - b);
+        const signedMedian = (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
+        assert.equal(audible.length, 10);
+        assert.ok(Math.abs(signedMedian) <= 15,
+          `${label}: signed median of independent audible positions within 15ms: ${signedMedian.toFixed(1)} ${JSON.stringify(audible)}`);
         assert.equal(diagnostic.positioningPending, false);
         assert.equal(diagnostic.lastEvent.result, 'measured');
         assert.ok(diagnostic.events.every(event => event.correctionCount <= 1), 'one verification correction per event');

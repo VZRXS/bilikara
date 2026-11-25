@@ -108,9 +108,14 @@
     // the observation: Host audio = video - effective AV delay.
     const avTranslation = finite(effectiveDelay) && finite(anchor.av_delay_ms)
       ? (anchor.av_delay_ms - effectiveDelay) / 1000 : 0;
+    const raw = anchor.audio_time + elapsed * anchor.rate + avTranslation + preferences({ leadMs }).leadMs / 1000;
+    const playing = !anchor.paused || (tentative && hostMs < intentEnd);
     return {
-      position: Math.max(0, anchor.audio_time + elapsed * anchor.rate + avTranslation + preferences({ leadMs }).leadMs / 1000),
-      playing: !anchor.paused || (tentative && hostMs < intentEnd),
+      position: Math.max(0, raw),
+      playing,
+      // A negative lead can project before the song's start: position 0 is
+      // then not yet playable. Report how long until it is.
+      startsInMs: playing && raw < 0 ? -raw * 1000 / (anchor.rate > 0 ? anchor.rate : 1) : 0,
       holding, tentative, rate: anchor.rate, status: tentative || waitingForHost ? "aligning" : "aligned",
     };
   }
@@ -139,7 +144,11 @@
     return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
   }
 
-  function positionWindow(samples) {
+  function positionWindow(allSamples) {
+    // Error and intercept come from the same samples. An intercept rejected by
+    // the [-maxSeekClockAdvanceMs, maxSeekDelayMs] bounds invalidates its
+    // sample, so a window can never correct on a stale or zero compensation.
+    const samples = allSamples.filter(sample => finite(sample.compensationMs));
     if (samples.length < limits.seekStableSamples || samples[samples.length - 1].at - samples[0].at < 192) return null;
     const errors = samples.map(sample => sample.errorMs), min = Math.min(...errors), max = Math.max(...errors);
     if (max - min > limits.seekStableSpreadMs) return null;
@@ -306,6 +315,7 @@
       this.listen(this.audio, "seeked", () => {
         this.alignmentSeeking = false;
         this.seekLanded();
+        if (!this.positioning && this.lateLanding) this.lateLanded();
       });
       this.listen(this.audio, "timeupdate", () => {
         const event = this.positioning;
@@ -328,6 +338,7 @@
         }
         this.probePositioning();
       });
+      this.listen(this.audio, "volumechange", () => this.volumeChanged());
       this.listen(this.audio, "error", () => { void this.mediaError(); });
       this.listen(this.audio, "pause", () => {
         // A browser interruption is not a Host pause. It needs another gesture.
@@ -361,6 +372,7 @@
 
     stopAudio(clear = false) {
       this.cancelPositioning();
+      this.lateLanding = null;
       this.startVersion++;
       this.starting = null;
       if (!this.audio) return;
@@ -552,6 +564,11 @@
         this.intentTimer = this.later(() => { this.intentTimer = null; this.reconcile(); },
           start + limits.intentLimitMs - hostNow);
       }
+    }
+
+    scheduleLeadStart(ms) {
+      this.cancelTimer(this.leadStartTimer);
+      this.leadStartTimer = this.later(() => { this.leadStartTimer = null; this.reconcile(); }, Math.ceil(ms) + limits.seekProbeMs);
     }
 
     update(snapshot) {
@@ -819,10 +836,16 @@
       this.alignmentSeeking = false;
     }
 
-    positionEvent(reason, target, start = false) {
+    // `late` continues an event whose seek landed after its limit: its measured
+    // physical delay pre-compensates this seek and sets its deadline (never a
+    // stale session intercept), and its correction budget carries over, so one
+    // Host event never gets more than one extra correction.
+    positionEvent(reason, target, start = false, late = null) {
       this.cancelPositioning();
+      this.lateLanding = null;
       const event = { id: ++this.positionSequence, reason, at: this.now(), version: ++this.startVersion,
-        mode: target.playing ? start ? "start" : "playing" : "paused", corrected: false,
+        mode: target.playing ? start ? "start" : "playing" : "paused", corrected: Boolean(late?.corrected),
+        lateRetry: Boolean(late), correctionInherited: Boolean(late?.corrected), expectedSeekDelayMs: late ? late.delay : null,
         phase: start ? "starting" : "seeking", issuedAt: this.now(),
         startErrorMs: null, startDelayMs: null, primaryErrorMs: null, finalErrorMs: null, seekDelayMs: null,
         samples: [], timeupdates: 0, measurements: [],
@@ -839,7 +862,10 @@
         // start-up wall time must not substitute for a settled seek intercept.
         this.playPositioning(event);
         this.schedulePositionProbe();
-      } else this.issuePositioningSeek(event, target.position + (target.playing ? (this.seekCompensationMs || 0) / 1000 : 0));
+      } else {
+        const compensation = late ? late.delay : this.expectedSeekCompensationMs();
+        this.issuePositioningSeek(event, target.position + (target.playing ? compensation / 1000 : 0));
+      }
     }
 
     playPositioning(event) {
@@ -883,10 +909,23 @@
     schedulePositionProbe() {
       const event = this.positioning;
       if (!event || this.positionProbeTimer) return;
-      if (this.now() - (event.landedAt ?? event.playAt ?? event.issuedAt) >= limits.seekProbeLimitMs) {
-        // No valid settled window in time: finish without a correction rather
-        // than correct from an unverified observation.
-        if (finite(event.landedAt) && event.mode !== "paused") this.finishPositioning(event, "unverified");
+      // An in-flight seek is given the limit plus its expected physical delay.
+      const since = event.landedAt ?? (event.phase === "starting" ? event.playAt ?? event.at
+        : event.issuedAt + Math.max(0, finite(event.expectedSeekDelayMs) ? event.expectedSeekDelayMs
+          : finite(this.seekDelayMs) ? this.seekDelayMs : 0));
+      if (this.now() - since >= limits.seekProbeLimitMs) {
+        const target = this.target();
+        if (event.phase === "starting" && !this.audio.paused && target?.playing) {
+          // A start that never saw two distinct timeupdates still has to be
+          // positioned (not a correction: no budget, no learning). That seek
+          // gets its own bounded wait, so the event always ends.
+          event.phase = "seeking"; this.starting = null; event.startTimedOut = true;
+          this.issuePositioningSeek(event, target.position + this.expectedSeekCompensationMs() / 1000);
+          return;
+        }
+        // No valid settled window in time: finish without a correction or
+        // learning, and hand output back, rather than stay ducked/muted.
+        if (event.mode !== "paused") this.finishPositioning(event, "unverified");
         return;
       }
       this.positionProbeTimer = this.later(() => {
@@ -913,7 +952,7 @@
         // later clock; position only once playback has run past them.
         if ((event.startTimeupdates || 0) < limits.seekSettleTimeupdates) return;
         event.phase = "seeking"; this.starting = null;
-        this.issuePositioningSeek(event, target.position + (this.seekCompensationMs || 0) / 1000);
+        this.issuePositioningSeek(event, target.position + this.expectedSeekCompensationMs() / 1000);
         return;
       }
       if (event.landedAt === null) { this.seekLanded(); return; }
@@ -931,22 +970,44 @@
     // W1 Chromium: an exactly silent element (muted, or volume 0) reports a
     // media clock ~40.6ms behind the audible one and steps forward when output
     // returns, so a muted measurement is biased by that amount. Running-event
-    // verification ducks to an inaudible non-zero volume where the platform
-    // allows it; where volume is read-only (iOS) it keeps the muted fallback.
+    // verification ducks to a low non-zero volume where the platform allows
+    // it; where volume is read-only (iOS) it keeps the muted fallback.
+    // This is a low-level verification signal, not proof of acoustic silence
+    // on every device; the muted fallback keeps an element truly silent.
     duckOutput() {
-      if (this.duckedVolume === null || this.duckedVolume === undefined) {
-        const previous = this.audio.volume;
-        try { this.audio.volume = limits.verifyVolume; } catch { /* read-only volume */ }
-        if (Math.abs(this.audio.volume - limits.verifyVolume) > 1e-6) { this.audio.muted = true; return; }
-        this.duckedVolume = finite(previous) && previous > limits.verifyVolume ? previous : 1;
-      }
+      if (this.ducked()) { this.audio.muted = false; return; }
+      const previous = this.audio.volume;
+      // An element already at or below the verification level is never raised.
+      if (!finite(previous) || previous <= limits.verifyVolume) { this.audio.muted = true; return; }
+      try { this.audio.volume = limits.verifyVolume; } catch { /* read-only volume */ }
+      if (!this.atVerifyVolume()) { this.audio.muted = true; return; }
+      this.duckedVolume = previous;
       this.audio.muted = false;
     }
 
+    ducked() { return this.duckedVolume !== null && this.duckedVolume !== undefined; }
+
+    atVerifyVolume() { return Math.abs(this.audio.volume - limits.verifyVolume) <= 1e-6; }
+
+    // A volume set by someone else during verification is the user's: it is
+    // restored later instead of the cached value, and verification continues
+    // inaudibly (or muted when the new value is at or below the duck level).
+    volumeChanged() {
+      if (!this.ducked() || this.atVerifyVolume()) return;
+      const volume = this.audio.volume;
+      if (finite(volume) && volume > limits.verifyVolume) {
+        this.duckedVolume = volume;
+        try { this.audio.volume = limits.verifyVolume; } catch { /* read-only volume */ }
+      } else { this.duckedVolume = null; this.audio.muted = true; }
+    }
+
     restoreVolume() {
-      if (this.duckedVolume === null || this.duckedVolume === undefined) return;
-      try { this.audio.volume = this.duckedVolume; } catch { /* read-only volume */ }
+      if (!this.ducked()) return;
+      const restore = this.duckedVolume;
       this.duckedVolume = null;
+      // Only replace the engine's own verification level, never a value set by
+      // someone else after it.
+      if (this.atVerifyVolume()) { try { this.audio.volume = restore; } catch { /* read-only volume */ } }
     }
 
     // Real playback after the seek: not paused, not seeking, and a playing event
@@ -986,6 +1047,7 @@
       const actual = this.audio.currentTime, error = window ? window.errorMs : (actual - target.position) * 1000;
       const measured = event.landedAt - event.issuedAt;
       const compensation = window?.compensationMs;
+      const previousSession = this.seekCompensationMs;
       if (finite(measured)) {
         event.seekDelayMs = measured;
         if (event.mode !== "paused") {
@@ -1000,17 +1062,23 @@
       if (!event.corrected) {
         event.primaryErrorMs = error;
         event.primarySeekDelayMs = measured;
-        if (Math.max(Math.abs(window?.minErrorMs ?? error), Math.abs(window?.maxErrorMs ?? error)) > limits.startThreshold * 1000) {
+        // A running window corrects only on its median: with about +-10ms of
+        // per-seek landing noise, correcting an envelope excursion around a
+        // small median makes the result worse. min/max still gate stability
+        // (positionWindow) and stay in diagnostics. A paused landing keeps its
+        // single-point check.
+        if (Math.abs(window ? window.errorMs : error) > limits.startThreshold * 1000) {
           event.corrected = true;
           this.starting = null;
           this.diagnostics.positioningCorrections++;
           // Each seek lands with its own clock-reading offset (W1 Chromium:
-          // about +-6ms), so within that noise the session estimate, which
-          // already includes this window, predicts better than one window. A
-          // larger difference is a real latency change: use this window.
-          const session = this.seekCompensationMs;
-          const correction = finite(compensation) && !(finite(session) && Math.abs(compensation - session) <= limits.seekStableSpreadMs / 2)
-            ? compensation : session ?? 0;
+          // about +-6ms). When this window agrees with the estimate from
+          // before it, the smoothed session estimate (now including it)
+          // predicts better than one window; a larger difference is a real
+          // latency change, so use this window. The window always carries a
+          // finite intercept here (positionWindow).
+          const agrees = finite(previousSession) && Math.abs(compensation - previousSession) <= limits.seekStableSpreadMs / 2;
+          const correction = agrees ? this.seekCompensationMs : compensation;
           this.issuePositioningSeek(event, target.position + (target.playing ? correction / 1000 : 0));
           return;
         }
@@ -1029,17 +1097,59 @@
         finalErrorMinMs: last?.minErrorMs ?? event.finalErrorMs, finalErrorMaxMs: last?.maxErrorMs ?? event.finalErrorMs,
         seekCompensationMs: last?.compensationMs ?? null,
         seekClockAdvanceMs: last?.compensationMs == null ? null : event.seekDelayMs - last.compensationMs,
-        correctionCount: event.corrected ? 1 : 0, measurements: event.measurements, clock: event.clock };
+        lateRetry: Boolean(event.lateRetry),
+        correctionCount: event.corrected && !event.correctionInherited ? 1 : 0, correctionInherited: Boolean(event.correctionInherited),
+        measurements: event.measurements, clock: event.clock };
       this.diagnostics.events = [...this.diagnostics.events, summary].slice(-12);
       this.diagnostics.lastEvent = summary;
       this.cancelPositioning(); this.starting = null;
       const settled = result === "measured" || result === "unverified";
       if (!settled) this.recoveryArmed = false;
+      // A native seek still in flight at the limit lands later. Keep output
+      // silent and the status honest until it does (lateLanded), instead of
+      // dropping the event and leaving a muted element shown as aligned.
+      if (result === "unverified" && this.audio.seeking && event.mode !== "paused") {
+        this.lateLanding = { issuedAt: event.issuedAt, retried: Boolean(event.lateRetry), corrected: event.corrected };
+        this.audio.muted = true;
+        this.setStatus("aligning");
+        return;
+      }
       const audible = this.mayPlay() && !this.audio.seeking && settled;
       if (!audible) this.audio.muted = true;
       this.restoreVolume();
       if (audible) this.audio.muted = false;
       this.setStatus(settled ? this.target()?.status || "aligning" : "aligning");
+    }
+
+    // The late seeked of an event that ended at its limit. Its physical delay
+    // is now known: if the landing is off target, run one fresh event
+    // pre-compensated by that delay (a new event, not an extra correction);
+    // otherwise, or after that retry, hand output back.
+    lateLanded() {
+      const late = this.lateLanding;
+      if (!late || this.positioning || this.audio.seeking) return;
+      this.lateLanding = null;
+      const delay = this.now() - late.issuedAt;
+      if (finite(delay) && delay >= 0) {
+        this.seekDelayMs = smoothSeekDelay(this.seekDelayMs, delay);
+        this.diagnostics.seekDelayEstimateMs = this.seekDelayMs;
+        this.diagnostics.lateSeekDelayMs = delay;
+      }
+      const target = this.target();
+      if (!this.mayPlay() || !target?.playing) { this.reconcile(); return; }
+      if (!late.retried && Math.abs(this.audio.currentTime - target.position) > limits.startThreshold) {
+        this.positionEvent("late_seek", target, false, { delay: finite(delay) && delay >= 0 ? delay : 0, corrected: late.corrected });
+        return;
+      }
+      this.restoreVolume();
+      this.audio.muted = false;
+      this.setStatus(target.status);
+    }
+
+    // Pre-compensation for a running positioning seek: the measured intercept,
+    // or the physical seek delay when no valid intercept has been measured yet.
+    expectedSeekCompensationMs() {
+      return finite(this.seekCompensationMs) ? this.seekCompensationMs : finite(this.seekDelayMs) ? this.seekDelayMs : 0;
     }
 
     recordLargeRealignment(reason, error) {
@@ -1084,6 +1194,16 @@
         this.setStatus(this.positioning ? "aligning" : target.status);
         return;
       }
+      if (target.startsInMs > 0) {
+        // Negative lead before the song's start: nothing may sound yet, and an
+        // unverified event must not release output either. Wait silently and
+        // start with one event when the start is reached (not a periodic seek).
+        if (!this.audio.paused || this.starting || this.positioning) this.stopAudio();
+        this.scheduleLeadStart(target.startsInMs);
+        this.setStatus("aligning");
+        return;
+      }
+      if (this.leadStartTimer) { this.cancelTimer(this.leadStartTimer); this.leadStartTimer = null; }
       if (this.positioning?.mode === "start" && !this.positioning.corrected) {
         // Fold updates received before the first real start into that start's
         // single measured correction instead of turning startup wait into a
@@ -1229,6 +1349,7 @@
       this.stopAudio(true);
       this.cancelTimer(this.timer);
       this.cancelTimer(this.intentTimer);
+      this.cancelTimer(this.leadStartTimer); this.leadStartTimer = null;
       this.timer = null;
       this.resumeRequired = false;
       this.setStatus("off");
@@ -1300,6 +1421,7 @@
       this.releaseUnlockSource();
       this.cancelTimer(this.timer);
       this.cancelTimer(this.intentTimer);
+      this.cancelTimer(this.leadStartTimer); this.leadStartTimer = null;
       this.unbindStream?.();
       this.listeners.forEach(remove => remove());
       instances.delete(this.root);
