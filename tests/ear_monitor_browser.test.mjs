@@ -444,8 +444,10 @@ async function assertAligned(label, hostPage, remote, engineName, tolerance) {
   assert.ok(steadyPairs.length > 0, `${label}: observe at least one interval between Host events`);
   for (const [before, after] of steadyPairs) {
     const recoveries = after.diagnostics.largeRealignments - before.diagnostics.largeRealignments;
+    const followups = after.diagnostics.positioningCorrections - before.diagnostics.positioningCorrections;
     if (recoveries) assert.ok(Math.abs(after.diagnostics.lastLargeRealignment.errorMs) >= 500, `${label}: fallback must record >=500ms error`);
-    assert.equal(after.seekWrites - before.seekWrites, recoveries, `${label}: no periodic seek except a logged >=500ms discontinuity`);
+    assert.ok(followups <= recoveries, `${label}: every recovery has at most one measured follow-up`);
+    assert.equal(after.seekWrites - before.seekWrites, recoveries + followups, `${label}: no periodic seek except a logged >=500ms event and its one verification correction`);
   }
   if (audibleChecked) {
     assert.ok(median(samples.map(entry => Math.abs(entry.audible))) <= tolerance.median,

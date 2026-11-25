@@ -7,7 +7,8 @@
 
   const limits = Object.freeze({
     defaultLeadMs: 200, minLeadMs: -5000, maxLeadMs: 5000,
-    intentLimitMs: 3000, discontinuityThreshold: .500, startThreshold: .030, clockEventRefreshMs: 60000,
+    intentLimitMs: 3000, discontinuityThreshold: .500, startThreshold: .015, clockEventRefreshMs: 60000,
+    seekProbeMs: 16, seekProbeLimitMs: 2500, maxSeekDelayMs: 2000, seekSmoothing: .25,
     prepareIntervalMs: 2000, prepareLimitMs: 60000,
   });
   const finite = value => typeof value === "number" && Number.isFinite(value);
@@ -113,6 +114,19 @@
     return { action: "none", playbackRate: 1, error };
   }
 
+  function seekResumeDelay(issuedAt, observedAt, requestedTime, actualTime, playing = true) {
+    if (![issuedAt, observedAt, requestedTime, actualTime].every(finite)) return null;
+    // Subtract media progress since the requested position, so a later frame
+    // does not turn timer/event dispatch latency into decoder latency.
+    const delay = observedAt - issuedAt - (playing ? (actualTime - requestedTime) * 1000 : 0);
+    return delay >= -1 && delay <= limits.maxSeekDelayMs ? Math.max(0, delay) : null;
+  }
+
+  function smoothSeekDelay(previous, measured) {
+    return !finite(measured) ? previous : !finite(previous) ? measured
+      : previous + limits.seekSmoothing * (measured - previous);
+  }
+
   function alignmentEvent(previous, snapshot) {
     const anchor = anchorFor(snapshot), before = anchorFor(previous);
     if (!anchor) return null;
@@ -181,10 +195,13 @@
       this.activationVersion = 0;
       this.startVersion = 0;
       this.startDelayMs = 0;
+      this.seekDelayMs = null;
+      this.positionSequence = 0;
       this.intentStartedHostMs = null;
       this.alignmentPending = null;
       this.recoveryArmed = true;
-      this.diagnostics = { largeRealignments: 0, lastLargeRealignment: null };
+      this.diagnostics = { largeRealignments: 0, lastLargeRealignment: null,
+        positioningCorrections: 0, lastStartErrorMs: null, seekDelayEstimateMs: null, events: [] };
       this.lastSyncAt = -Infinity;
       this.update(ctx.getSnapshot?.());
       this.publish();
@@ -211,7 +228,8 @@
             && this.fallback.key === this.selectionKey(track) ? "original_fallback" : track.delivery,
         })),
         status: this.status, keyShift: finite(this.snapshot?.player_settings?.key_shift) ? this.snapshot.player_settings.key_shift : 0,
-        diagnostics: { ...this.diagnostics },
+        diagnostics: { ...this.diagnostics, positioningPending: Boolean(this.positioning),
+          events: this.diagnostics.events.map(event => ({ ...event })) },
       };
     }
 
@@ -219,6 +237,7 @@
       const model = this.getState(), signature = JSON.stringify(model);
       if (signature === this.published) return;
       this.published = signature;
+      if (this.root.dataset) this.root.dataset.earMonitorDiagnostics = JSON.stringify(model.diagnostics);
       this.ctx.onChange?.(model);
     }
 
@@ -253,9 +272,9 @@
       this.listen(this.audio, "playing", () => this.playing());
       this.listen(this.audio, "seeked", () => {
         this.alignmentSeeking = false;
-        this.reconcile();
-        if (this.mayPlay() && !this.audio.seeking) this.audio.muted = false;
+        this.seekLanded();
       });
+      this.listen(this.audio, "timeupdate", () => this.probePositioning());
       this.listen(this.audio, "error", () => { void this.mediaError(); });
       this.listen(this.audio, "pause", () => {
         // A browser interruption is not a Host pause. It needs another gesture.
@@ -282,6 +301,7 @@
     }
 
     stopAudio(clear = false) {
+      this.cancelPositioning();
       this.startVersion++;
       this.starting = null;
       if (!this.audio) return;
@@ -645,7 +665,124 @@
     seek(position) {
       const duration = this.audio.duration;
       const target = Math.max(0, finite(duration) ? Math.min(position, duration) : position);
-      try { this.audio.currentTime = target; this.alignmentSeeking = this.audio.seeking; return true; } catch { return false; }
+      try {
+        this.audio.currentTime = target;
+        this.lastSeekTarget = target;
+        this.alignmentSeeking = this.audio.seeking;
+        return true;
+      } catch { return false; }
+    }
+
+    cancelPositioning() {
+      this.cancelTimer(this.positionProbeTimer);
+      this.positionProbeTimer = null;
+      this.positioning = null;
+      this.alignmentSeeking = false;
+    }
+
+    positionEvent(reason, target, start = false) {
+      this.cancelPositioning();
+      const event = { id: ++this.positionSequence, reason, at: this.now(), version: ++this.startVersion,
+        mode: target.playing ? start ? "start" : "playing" : "paused", corrected: false,
+        primaryErrorMs: null, finalErrorMs: null, seekDelayMs: null };
+      this.positioning = event;
+      this.alignmentPending = null;
+      this.audio.muted = true;
+      this.audio.playbackRate = 1;
+      this.setStatus("aligning");
+      this.issuePositioningSeek(event, target.position + (target.playing
+        ? ((this.seekDelayMs || 0) + (start ? this.startDelayMs : 0)) / 1000 : 0));
+    }
+
+    issuePositioningSeek(event, position) {
+      if (this.positioning !== event) return;
+      event.issuedAt = this.now(); event.landedAt = null; event.probeTime = null;
+      if (!this.seek(position)) { this.finishPositioning(event, "seek_failed"); return; }
+      event.seekTarget = this.lastSeekTarget;
+      if (!this.audio.seeking) this.seekLanded();
+      this.schedulePositionProbe();
+    }
+
+    seekLanded() {
+      const event = this.positioning;
+      if (!event || this.audio.seeking || event.landedAt !== null) return;
+      event.landedAt = this.now(); event.probeTime = this.audio.currentTime;
+      if (event.mode === "paused") { this.measurePositioning(event); return; }
+      if (event.mode === "start" && !event.corrected) event.primarySeekMs = event.landedAt - event.issuedAt;
+      if (this.audio.paused || (event.mode === "start" && event.playAt === undefined)) {
+        event.playAt = this.now();
+        this.starting = { at: event.playAt, version: event.version };
+        let playing;
+        try { playing = this.audio.play(); } catch (error) { playing = Promise.reject(error); }
+        Promise.resolve(playing).catch(error => {
+          if (this.positioning !== event || event.version !== this.startVersion) return;
+          if (error.name === "NotAllowedError") {
+            this.stopAudio(); this.unlocked = false; this.resumeRequired = true; this.setStatus("resume_required");
+          } else if (error.name !== "AbortError") void this.mediaError();
+        });
+      }
+      this.schedulePositionProbe();
+    }
+
+    schedulePositionProbe() {
+      const event = this.positioning;
+      if (!event || this.positionProbeTimer || this.now() - event.issuedAt >= limits.seekProbeLimitMs) return;
+      this.positionProbeTimer = this.later(() => {
+        this.positionProbeTimer = null;
+        this.probePositioning();
+        this.schedulePositionProbe();
+      }, limits.seekProbeMs);
+    }
+
+    probePositioning(playing = false) {
+      const event = this.positioning;
+      if (!event || this.destroyed || this.audio.seeking) return;
+      if (event.landedAt === null) { this.seekLanded(); return; }
+      if (event.mode === "paused") { this.measurePositioning(event); return; }
+      if (!this.audio.paused && (playing || this.audio.currentTime > event.probeTime + .0001)) this.measurePositioning(event);
+    }
+
+    measurePositioning(event) {
+      if (this.positioning !== event) return;
+      const target = this.target();
+      if (!target || (event.mode !== "paused" && !target.playing)) return;
+      const actual = this.audio.currentTime, error = (actual - target.position) * 1000;
+      const measured = event.mode === "start" && !event.corrected ? event.primarySeekMs
+        : seekResumeDelay(event.issuedAt, this.now(), event.seekTarget, actual, event.mode !== "paused");
+      if (finite(measured)) {
+        event.seekDelayMs = measured;
+        this.seekDelayMs = smoothSeekDelay(this.seekDelayMs, measured);
+        this.diagnostics.seekDelayEstimateMs = this.seekDelayMs;
+      }
+      if (!event.corrected) {
+        event.primaryErrorMs = error;
+        if (event.mode === "start") {
+          this.startDelayMs = clamp(this.now() - event.playAt - (actual - event.seekTarget) * 1000, 0, 1000);
+          this.diagnostics.lastStartErrorMs = error;
+        }
+        if (Math.abs(error) > limits.startThreshold * 1000) {
+          event.corrected = true;
+          this.starting = null;
+          this.diagnostics.positioningCorrections++;
+          this.issuePositioningSeek(event, target.position + (target.playing ? (measured ?? this.seekDelayMs ?? 0) / 1000 : 0));
+          return;
+        }
+      }
+      event.finalErrorMs = error;
+      this.finishPositioning(event, "measured");
+    }
+
+    finishPositioning(event, result) {
+      if (this.positioning !== event) return;
+      const summary = { id: event.id, reason: event.reason, at: event.at, completedAt: this.now(), result,
+        primaryErrorMs: event.primaryErrorMs, finalErrorMs: event.finalErrorMs, seekDelayMs: event.seekDelayMs,
+        correctionCount: event.corrected ? 1 : 0 };
+      this.diagnostics.events = [...this.diagnostics.events, summary].slice(-12);
+      this.diagnostics.lastEvent = summary;
+      this.cancelPositioning(); this.starting = null;
+      if (result !== "measured") this.recoveryArmed = false;
+      if (this.mayPlay() && !this.audio.seeking && result === "measured") this.audio.muted = false;
+      this.setStatus(result === "measured" ? this.target()?.status || "aligning" : "aligning");
     }
 
     recordLargeRealignment(reason, error) {
@@ -675,17 +812,27 @@
         return;
       }
       if (!target.playing) {
-        this.stopAudio();
+        if (!this.audio.paused || this.starting) this.stopAudio();
         if (this.alignmentPending && !target.tentative) {
-          this.alignmentPending = null;
-          this.seek(target.position);
+          this.positionEvent(this.alignmentPending, target);
         }
-        this.setStatus(target.status);
+        this.setStatus(this.positioning ? "aligning" : target.status);
         return;
       }
+      if (this.positioning?.mode === "start" && !this.positioning.corrected) {
+        // Fold updates received before the first real start into that start's
+        // single measured correction instead of turning startup wait into a
+        // fictitious running-seek delay.
+        this.alignmentPending = null;
+      }
       if (finite(this.audio.duration) && target.position >= this.audio.duration) { this.stopAudio(); this.setStatus(target.status); return; }
+      if (this.positioning && !this.alignmentPending) {
+        this.probePositioning();
+        if (this.positioning) this.setStatus("aligning");
+        return;
+      }
       if (this.audio.paused && !this.starting) { this.start(target.position); return; }
-      if (this.starting || this.audio.seeking) {
+      if (!this.alignmentPending && (this.starting || this.audio.seeking)) {
         this.setStatus(this.starting || this.alignmentSeeking ? "aligning" : target.status); return;
       }
       const reason = this.alignmentPending;
@@ -699,46 +846,20 @@
           this.recordLargeRealignment(reason || "unannounced_jump", correction.error);
           this.recoveryArmed = false;
         }
-        this.seek(correction.time);
+        this.positionEvent(reason || "unannounced_jump", target);
       }
-      this.setStatus(this.alignmentSeeking ? "aligning" : target.status);
+      this.setStatus(this.positioning || this.alignmentSeeking ? "aligning" : target.status);
     }
 
     start(position) {
-      const version = ++this.startVersion;
-      this.starting = { at: this.now(), version };
-      this.alignmentPending = null;
+      const target = this.target();
+      if (!target) return;
       this.recoveryArmed = true;
-      this.audio.muted = true;
-      this.audio.playbackRate = 1;
-      this.seek(position + this.startDelayMs / 1000);
-      this.setStatus("aligning");
-      let playing;
-      try { playing = this.audio.play(); } catch (error) { playing = Promise.reject(error); }
-      Promise.resolve(playing).catch(error => {
-        if (version !== this.startVersion || !this.enabled || this.destroyed) return;
-        this.starting = null;
-        if (error.name === "NotAllowedError") {
-          this.unlocked = false;
-          this.resumeRequired = true;
-          this.setStatus("resume_required");
-        } else if (error.name !== "AbortError") void this.mediaError();
-      });
+      this.positionEvent(this.alignmentPending || "start", { ...target, position }, true);
     }
 
     playing() {
-      if (!this.mayPlay() || !this.starting) return;
-      this.startDelayMs = clamp(this.now() - this.starting.at, 0, 1000);
-      this.starting = null;
-      const target = this.target();
-      // This measurement includes any event/lead update received during play().
-      // Do not spend a third seek on the same event after seeked fires.
-      this.alignmentPending = null;
-      const correction = correctionFor(this.audio.currentTime, target.position, { starting: true });
-      this.lastStartErrorMs = correction?.error * 1000;
-      if (correction?.action === "seek") this.seek(correction.time);
-      if (!this.audio.seeking) this.audio.muted = false;
-      this.setStatus(this.alignmentSeeking ? "aligning" : target.status);
+      if (this.mayPlay()) this.probePositioning(true);
     }
 
     async mediaError() {
@@ -937,5 +1058,5 @@
     return controller;
   }
 
-  global.BilikaraEarMonitor = Object.freeze({ limits, preferences, clockSample, ClockEstimator, anchorFor, projectAnchor, correctionFor, alignmentEvent, mount });
+  global.BilikaraEarMonitor = Object.freeze({ limits, preferences, clockSample, ClockEstimator, anchorFor, projectAnchor, correctionFor, alignmentEvent, seekResumeDelay, smoothSeekDelay, mount });
 })(globalThis);

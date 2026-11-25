@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../static/remote-ear-monitor.js', import.meta.url), 'utf8');
 const scope = {};
 vm.runInNewContext(source, scope);
-const { ClockEstimator, clockSample, projectAnchor, correctionFor, alignmentEvent, preferences } = scope.BilikaraEarMonitor;
+const { ClockEstimator, clockSample, projectAnchor, correctionFor, alignmentEvent, preferences, limits, seekResumeDelay, smoothSeekDelay } = scope.BilikaraEarMonitor;
 
 function snapshot({ at = 1000, position = 10, paused = false, intent = true, source = 'web', generation = 1, phase = paused ? 'paused' : 'playing' } = {}) {
   return {
@@ -167,6 +167,15 @@ test('preferences default to 200 ms and clamp the shared UI range', () => {
   assert.equal(preferences({ leadMs: 250.4 }).leadMs, 250);
 });
 
+test('seek latency removes elapsed media progress and smooths the session estimate', () => {
+  assert.ok(Math.abs(seekResumeDelay(1000, 1240, 10, 10.04) - 200) < 1e-8);
+  assert.equal(seekResumeDelay(1000, 1200, 10, 10, false), 200);
+  assert.equal(seekResumeDelay(1000, 1100, 10, 11), null, 'an ignored seek is not a negative decoder delay');
+  assert.equal(smoothSeekDelay(null, 200), 200);
+  assert.equal(smoothSeekDelay(200, 300), 225);
+  assert.equal(smoothSeekDelay(200, null), 200);
+});
+
 test('only playback events and large Host trajectory jumps request alignment [D3]', () => {
   const before = snapshot(), progress = snapshot({ at: 6000, position: 15 });
   progress.state_revision++; progress.player_status.status_sequence++;
@@ -210,16 +219,27 @@ class SimulatedTime {
 }
 
 class SimulatedAudio extends EventTarget {
-  constructor(clock, delay) {
-    super(); this.clock = clock; this.delay = delay; this.paused = true; this.duration = 180;
+  constructor(clock, delay, seekDelay = 0) {
+    super(); this.clock = clock; this.delay = delay; this.seekDelay = seekDelay; this.seekSerial = 0; this.paused = true; this.duration = 180;
     this.readyState = 0; this.seeking = false; this.ended = false; this.plays = []; this.seeks = [];
     this.unlockEvents = []; this.rateWrites = [];
     this._time = 0; this._at = clock.now(); this._rate = 1; this.advancing = false; this.serial = 0;
   }
-  set src(value) { this._src = value; this._time = 0; this._at = this.clock.now(); this.readyState = 1; this.error = null; }
+  set src(value) { this.seekSerial++; this.seeking = false; this._src = value; this._time = 0; this._at = this.clock.now(); this.readyState = 1; this.error = null; }
   get src() { return this._src; }
   get currentTime() { return this._time + (this.advancing ? (this.clock.now() - this._at) * this._rate / 1000 : 0); }
-  set currentTime(value) { this._time = value; this._at = this.clock.now(); this.seeks.push(value); }
+  set currentTime(value) {
+    const running = this.advancing && !this.paused, serial = ++this.seekSerial;
+    this._time = value; this._at = this.clock.now(); this.seeks.push(value);
+    if (!this.seekDelay) return;
+    this.advancing = false; this.seeking = true;
+    this.clock.setTimeout(() => {
+      if (serial !== this.seekSerial) return;
+      this._at = this.clock.now(); this.seeking = false; this.advancing = running && !this.paused;
+      this.dispatchEvent(new Event('seeked'));
+      if (this.advancing) this.dispatchEvent(new Event('playing'));
+    }, this.seekDelay);
+  }
   get playbackRate() { return this._rate; }
   set playbackRate(value) { this._time = this.currentTime; this._at = this.clock.now(); this._rate = value; this.rateWrites.push(value); }
   canPlayType(type) { return type.includes('ec-3') ? '' : 'probably'; }
@@ -264,10 +284,10 @@ class SimulatedAudio extends EventTarget {
   load() { if (this.src && !this.src.startsWith('blob:')) queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata'))); }
 }
 
-function fixture({ delay = 200, transportMode = 'local', storage = new Map(), deviceId = 'phone-a', initial = snapshot() } = {}) {
-  const clock = new SimulatedTime(), audio = new SimulatedAudio(clock, delay);
+function fixture({ delay = 200, seekDelay = 0, transportMode = 'local', storage = new Map(), deviceId = 'phone-a', initial = snapshot() } = {}) {
+  const clock = new SimulatedTime(), audio = new SimulatedAudio(clock, delay, seekDelay);
   const document = Object.assign(new EventTarget(), { hidden: false });
-  const root = { ownerDocument: document };
+  const root = { ownerDocument: document, dataset: {} };
   const calls = [], models = [];
   let current = initial, eventSource = new EventTarget(), catalog, mediaStatus = 200, responder;
   const reads = { read: 0, cancel: 0 };
@@ -306,7 +326,8 @@ function fixture({ delay = 200, transportMode = 'local', storage = new Map(), de
     setCatalog(data) { catalog = data; }, tracksFor,
     setMediaStatus(value) { mediaStatus = value; }, setResponder(value) { responder = value; },
     get eventSource() { return eventSource; }, set eventSource(value) { eventSource = value; },
-    async start() { const pending = controller.setEnabled(true); await flush(); await pending; await clock.advance(delay); },
+    settle: (ms = delay) => clock.advance(ms + 2 * seekDelay + 2 * limits.seekProbeMs),
+    async start() { const pending = controller.setEnabled(true); await flush(); await pending; await clock.advance(delay + 2 * seekDelay + 2 * limits.seekProbeMs); },
     expected: () => projectAnchor(current, clock.now(), { leadMs: controller.getState().leadMs }).position,
   };
 }
@@ -322,7 +343,7 @@ test('mount is idempotent and activation unlocks synchronously before clock/cata
   assert.equal(f.calls.length, 0, 'network is deferred until after gesture unlock');
   assert.equal(f.controller.setEnabled(true), pending, 'pending activation is shared');
   assert.equal(f.urls.created.length, 1, 'duplicate activation never allocates another blob');
-  await flush(); await pending; await f.clock.advance(200);
+  await flush(); await pending; await f.settle(200);
   assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, 8);
   assert.equal(f.calls.filter(call => call.url.includes('/tracks')).length, 1);
   assert.equal(f.audio.preservesPitch, true);
@@ -347,10 +368,10 @@ test('actual playing events cancel 50–400 ms startup latency at the fixed 200 
 });
 
 test('one- and three-second transition holds stay silent until the actual playing anchor', async t => {
-  for (const delay of [1000, 3000]) for (const explicit of [false, true]) {
+  for (const delay of [1000, 3000]) for (const explicit of [false, true]) for (const seekDelay of [0, 200]) {
     const data = snapshot({ paused: true, intent: true, phase: 'ready-paused', position: 0 });
     if (explicit) data.player_status.anchor.transition_hold = true;
-    const f = fixture({ initial: data }); t.after(() => f.controller.destroy()); await f.start();
+    const f = fixture({ initial: data, seekDelay }); t.after(() => f.controller.destroy()); await f.start();
     const positioned = f.audio.currentTime;
     await f.clock.advance(delay + 500);
     assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
@@ -358,7 +379,7 @@ test('one- and three-second transition holds stay silent until the actual playin
     assert.equal(f.audio.plays.filter(play => !play.src.startsWith('blob:')).length, 0);
     const started = snapshot({ at: f.clock.now(), position: 0 }); started.state_revision = 2;
     started.player_status.anchor.transition_hold = false;
-    f.setSnapshot(started); await f.clock.advance(200);
+    f.setSnapshot(started); await f.settle(200);
     assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .015);
   }
@@ -401,7 +422,7 @@ test('old clock calibration refreshes only on a song event, with no steady or ra
   assert.equal(clockCalls(), 8, 'time passing during playback never starts a calibration');
   for (const generation of [2, 3]) {
     const next = snapshot({ at: f.clock.now(), position: 1, generation }); next.state_revision = generation;
-    f.setSnapshot(next); await flush(); await f.clock.advance(200);
+    f.setSnapshot(next); await flush(); await f.settle(200);
     assert.equal(clockCalls(), 16, 'the first new song refreshes once; the rapid next song reuses it');
     assert.equal(f.controller.getState().status, 'aligned');
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
@@ -416,7 +437,7 @@ test('a large unexpected jump gets one logged fallback and cannot become a seek 
     get() { return descriptor.get.call(this); }, set(value) { this.seeks.push(value); } });
   const seeks = f.audio.seeks.length;
   await f.clock.advance(6000);
-  assert.equal(f.audio.seeks.length, seeks + 1, 'an ineffective seek is not retried every second');
+  assert.equal(f.audio.seeks.length, seeks + 2, 'one event allows one measured follow-up, never a periodic retry');
   assert.equal(f.controller.getState().diagnostics.largeRealignments, 1);
   assert.equal(f.controller.getState().diagnostics.lastLargeRealignment.reason, 'unannounced_jump');
   assert.equal(f.controller.getState().diagnostics.lastLargeRealignment.errorMs, 750);
@@ -448,7 +469,7 @@ test('a small manual lead change seeks immediately and persists unchanged across
   f.controller.setLeadMs(225); await f.clock.advance(3000);
   assert.equal(f.audio.seeks.length, seeks + 1, 'same compensation and later ticks do not seek again');
   const next = snapshot({ at: f.clock.now(), position: 1, generation: 2 });
-  next.state_revision = 2; f.setSnapshot(next); await flush(); await f.clock.advance(200);
+  next.state_revision = 2; f.setSnapshot(next); await flush(); await f.settle(200);
   assert.equal(f.controller.getState().leadMs, 225);
   assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
   assert.equal(JSON.parse([...f.storage.values()][0]).leadMs, 225);
@@ -457,7 +478,7 @@ test('a small manual lead change seeks immediately and persists unchanged across
 test('startup measures once using a lead change received while play is pending [D3]', async t => {
   const f = fixture({ delay: 400 }); t.after(() => f.controller.destroy());
   await f.controller.setEnabled(true); await f.clock.advance(100); f.controller.setLeadMs(225);
-  await f.clock.advance(300);
+  await f.settle(300);
   assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8);
   assert.equal(f.audio.seeks.length, 2, 'one initial seek plus one measured-start correction');
   f.audio.dispatchEvent(new Event('seeked')); f.audio.dispatchEvent(new Event('playing')); await f.clock.advance(8000);
@@ -476,11 +497,58 @@ test('an asynchronous event seek settles once and then keeps aligned without cha
   const seeks = f.audio.seeks.length;
   f.controller.setLeadMs(225);
   assert.equal(f.controller.getState().status, 'aligning', 'a real pending event seek has an alignment notice');
-  await f.clock.advance(50);
+  await f.settle(50);
   assert.equal(f.controller.getState().status, 'aligned');
   f.audio._time += .1; await f.clock.advance(5000);
   assert.equal(f.audio.seeks.length, seeks + 1, 'seeked consumes the event without periodic follow-up seeks');
   assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+});
+
+function measuredErrorMs(f) {
+  // W1's actual media - fixed user lead - independently projected Host clock.
+  const anchor = f.snapshot().player_status.anchor;
+  const host = anchor.audio_time + (anchor.paused ? 0 : (f.clock.now() - anchor.host_mono_ms) / 1000);
+  return (f.audio.currentTime - f.controller.getState().leadMs / 1000 - host) * 1000;
+}
+
+test('desktop and 200ms phone seek latency finish each event within 15ms using at most one follow-up', async t => {
+  for (const seekDelay of [0, 200]) {
+    const f = fixture({ delay: 73, seekDelay }); t.after(() => f.controller.destroy()); await f.start();
+    assert.equal(f.controller.getState().status, 'aligned');
+    assert.ok(Math.abs(measuredErrorMs(f)) <= 15, `${seekDelay}ms startup: ${measuredErrorMs(f)}`);
+    assert.equal(f.audio.seeks.length, 2, 'the event has one initial positioning and one measured correction');
+    for (const latency of [300, 100, 200]) {
+      f.audio.seekDelay = latency;
+      const data = snapshot({ at: f.clock.now(), position: 30 + latency / 100 });
+      data.state_revision = f.snapshot().state_revision + 1; f.setSnapshot(data);
+      const eventSeeks = f.audio.seeks.length;
+      await f.clock.advance(1000);
+      assert.ok(Math.abs(measuredErrorMs(f)) <= 15, `${latency}ms seek: ${measuredErrorMs(f)}`);
+      const event = f.controller.getState().diagnostics.lastEvent;
+      assert.ok(event.correctionCount <= 1); assert.ok(f.audio.seeks.length <= eventSeeks + 1);
+      assert.ok(Math.abs(event.finalErrorMs) <= 15);
+    }
+    const seeks = f.audio.seeks.length;
+    await f.clock.advance(10000);
+    assert.equal(f.audio.seeks.length, seeks, 'verification ends; steady playback never chases the remaining clock');
+    assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+  }
+});
+
+test('seek delay estimates survive song changes while the manual device lead stays fixed', async t => {
+  const f = fixture({ delay: 73, seekDelay: 200 }); t.after(() => f.controller.destroy()); await f.start();
+  for (const [generation, latency] of [[2, 300], [3, 100]]) {
+    f.audio.seekDelay = latency;
+    const next = snapshot({ at: f.clock.now(), position: 1, generation }); next.state_revision = generation;
+    f.setSnapshot(next); await flush(); await f.clock.advance(1000);
+    assert.ok(Math.abs(measuredErrorMs(f)) <= 15);
+    const diagnostics = f.controller.getState().diagnostics;
+    assert.ok(diagnostics.seekDelayEstimateMs >= 100 && diagnostics.seekDelayEstimateMs <= 300);
+    assert.equal(diagnostics.lastEvent.seekDelayMs, latency);
+    assert.ok(diagnostics.lastEvent.correctionCount <= 1);
+    assert.equal(f.controller.getState().leadMs, 200);
+    assert.equal(JSON.parse(f.root.dataset.earMonitorDiagnostics).lastEvent.id, diagnostics.lastEvent.id);
+  }
 });
 
 test('pause/resume, seek, AV delay, output changes and generation changes retain the same audio', async t => {
@@ -522,7 +590,7 @@ test('interruption requires resume and resume calls play before returning its Pr
   assert.equal(f.audio.plays.length, before + 1);
   assert.equal(f.audio.plays[before].muted, false, 'resume also unlocks synchronously without mute');
   assert.equal(f.audio.muted, true, 'a retained song source is muted in the same click stack');
-  await f.clock.advance(200); await pending; await f.clock.advance(200);
+  await f.settle(200); await pending; await f.settle(200);
   assert.notEqual(f.controller.getState().status, 'resume_required');
   f.audio.blocked = true; f.audio.pause(); await f.controller.resume();
   assert.equal(f.controller.getState().status, 'resume_required');
@@ -565,7 +633,7 @@ test('initial unlock metadata before play resolves cannot pause the unsynchroniz
   });
   const pending = f.controller.setEnabled(true);
   assert.equal(f.audio.plays.length, 1, 'unlock still begins inside the click stack');
-  await pending; await f.clock.advance(200);
+  await pending; await f.settle(200);
   assert.deepEqual(clockCallsAtMetadata, [0], 'target is not synchronized when unlock metadata arrives');
   assert.deepEqual(f.audio.unlockEvents, ['play', 'loadedmetadata', 'resolved']);
   assert.equal(f.controller.getState().status, 'aligned');
@@ -584,7 +652,7 @@ test('resume metadata before play resolves completes one click after an earlier 
   });
   const plays = f.audio.plays.length, pending = f.controller.resume();
   assert.equal(f.audio.plays.length, plays + 1, 'resume also begins synchronously');
-  await pending; await f.clock.advance(200);
+  await pending; await f.settle(200);
   assert.deepEqual(clockCallsAtMetadata, [0]);
   assert.deepEqual(f.audio.unlockEvents, ['play', 'loadedmetadata', 'resolved']);
   assert.equal(f.controller.getState().status, 'aligned');
@@ -663,7 +731,7 @@ test('SSE reconnect removes old error listeners and calibrates on the new connec
   assert.notEqual(f.controller.getState().status, 'disconnected');
   f.eventSource.dispatchEvent(new Event('error'));
   assert.equal(f.controller.getState().status, 'disconnected'); assert.equal(f.audio.paused, true);
-  f.controller.setConnected(true); await flush(); await f.clock.advance(200);
+  f.controller.setConnected(true); await flush(); await f.settle(200);
   assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, 16);
   assert.equal(f.controller.getState().status, 'aligned');
 });
@@ -673,7 +741,7 @@ test('tentative playback stops at exactly three seconds and repeated anchors can
   await f.clock.advance(1300);
   const repeated = structuredClone(f.snapshot()); repeated.state_revision++;
   repeated.player_status.anchor.host_mono_ms = f.clock.now(); f.setSnapshot(repeated);
-  await f.clock.advance(1499);
+  await f.clock.advance(4000 - f.clock.now() - 1);
   assert.equal(f.audio.paused, false);
   await f.clock.advance(1);
   assert.equal(f.clock.now(), 4000);
@@ -699,7 +767,7 @@ test('capability removal stops audio and prevents requests until capability retu
   assert.equal(f.controller.getState().status, 'unavailable'); assert.equal(f.audio.paused, true);
   const requests = f.calls.length; await f.clock.advance(5000); assert.equal(f.calls.length, requests);
   const restored = structuredClone(data); restored.state_revision++; restored.capabilities.ear_monitor = true;
-  f.setSnapshot(restored); await flush(); await f.clock.advance(200);
+  f.setSnapshot(restored); await flush(); await f.settle(200);
   assert.equal(f.controller.getState().status, 'aligned');
 });
 
@@ -715,9 +783,9 @@ test('preparing polls no faster than two seconds then starts transcoded audio on
   const item = preparingItem(f); f.setCatalog({ items: [item] }); await f.start();
   assert.equal(f.controller.getState().status, 'preparing');
   assert.equal(f.audio.src, '');
-  await f.clock.advance(1799);
+  await f.clock.advance(3000 - f.clock.now() - 1);
   assert.equal(f.calls.filter(call => call.url.includes('/tracks')).length, 1);
-  item.tracks[0].state = 'ready'; await f.clock.advance(201);
+  item.tracks[0].state = 'ready'; await f.settle(201);
   assert.equal(f.controller.getState().status, 'aligned');
   assert.equal(f.controller.getState().tracks[0].delivery, 'transcoded');
   assert.equal(f.audio.plays.filter(call => call.src.startsWith('blob:')).length, 1);
@@ -733,14 +801,14 @@ test('sixty-second timeout locks Host-provided original_url until explicit resel
     return model.tracks.find(track => track.id === model.selectedTrackId);
   };
   assert.equal(notifiedTrack().delivery, 'transcoded');
-  await f.clock.advance(59800);
+  await f.clock.advance(61000 - f.clock.now());
   assert.equal(f.clock.now(), 61000);
   assert.equal(f.audio.src, item.tracks[0].original_url);
   assert.equal(f.controller.getState().tracks[0].delivery, 'original_fallback');
   assert.equal(item.tracks[0].state, 'preparing', 'the Host has not completed or selected fallback');
   assert.equal(item.tracks[0].delivery, 'transcoded');
   assert.equal(notifiedTrack().delivery, 'original_fallback', 'onChange lets R2 show its latency notice immediately');
-  await f.clock.advance(200); assert.equal(f.controller.getState().status, 'aligned');
+  await f.settle(200); assert.equal(f.controller.getState().status, 'aligned');
   const polls = f.calls.filter(call => call.url.includes('/tracks'));
   assert.ok(polls.length <= 31);
   assert.ok(polls.every((call, i) => i === 0 || call.at - polls[i - 1].at >= 2000));
@@ -749,7 +817,7 @@ test('sixty-second timeout locks Host-provided original_url until explicit resel
   f.setSnapshot(data); await flush();
   assert.equal(f.audio.src, item.tracks[0].original_url, 'later catalog refresh must not switch a fallback song midway');
   assert.equal(notifiedTrack().delivery, 'original_fallback', 'backend readiness cannot hide the active-source notice');
-  f.controller.selectTrack('p1'); await flush(); await f.clock.advance(200);
+  f.controller.selectTrack('p1'); await flush(); await f.settle(200);
   assert.equal(f.audio.src, item.tracks[0].url);
   assert.equal(f.controller.getState().tracks[0].delivery, 'transcoded');
   assert.equal(notifiedTrack().delivery, 'transcoded', 'explicit reselection clears the fallback notice');
@@ -764,7 +832,7 @@ test('onChange clears the local original fallback notice when the next song star
   const next = snapshot({ at: f.clock.now(), position: 0, generation: 2 });
   next.state_revision = f.snapshot().state_revision + 1;
   next.current_item.id = 'next'; next.current_item.artifact_set_id = 'b'; next.player_status.item_id = 'next';
-  f.setCatalog({ items: [f.tracksFor(next.current_item)] }); f.setSnapshot(next); await flush(); await f.clock.advance(200);
+  f.setCatalog({ items: [f.tracksFor(next.current_item)] }); f.setSnapshot(next); await flush(); await f.settle(200);
   const model = f.models.at(-1);
   assert.equal(f.audio.src, '/api/ear-monitor/audio/next/b/p1');
   assert.equal(model.tracks.find(track => track.id === model.selectedTrackId).delivery, 'original');
@@ -826,9 +894,9 @@ test('audio 409 enters preparation rather than rejecting the selected track', as
 
 test('audio 410 reloads the catalog and repeated stale URLs cannot retry forever', async t => {
   const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
-  f.setMediaStatus(410); f.audio.error = { code: 2 }; f.audio.dispatchEvent(new Event('error')); await flush(); await f.clock.advance(200);
+  f.setMediaStatus(410); f.audio.error = { code: 2 }; f.audio.dispatchEvent(new Event('error')); await flush(); await f.settle(200);
   assert.equal(f.controller.getState().selectedTrackId, 'p1', 'first stale response refreshes the list');
-  f.audio.error = { code: 2 }; f.audio.dispatchEvent(new Event('error')); await flush(); await f.clock.advance(200);
+  f.audio.error = { code: 2 }; f.audio.dispatchEvent(new Event('error')); await flush(); await f.settle(200);
   assert.equal(f.controller.getState().selectedTrackId, 'p2', 'same stale URL is not retried indefinitely');
 });
 
@@ -842,7 +910,7 @@ test('a late catalog from the previous generation never replaces the new song', 
   data.current_item.id = 'new'; data.current_item.artifact_set_id = 'b'; data.player_status.item_id = 'new';
   f.setSnapshot(data); await flush();
   finishOld({ ok: true, status: 200, json: async () => ({ ok: true, data: { items: [f.tracksFor({ id: 'song', artifact_set_id: 'a' })] } }) });
-  await pending; await f.clock.advance(200);
+  await pending; await f.settle(200);
   assert.equal(oldRequest.options.signal.aborted, true);
   assert.equal(f.audio.src, '/api/ear-monitor/audio/new/b/p1');
   assert.ok(f.audio.plays.every(play => !play.src.includes('/song/')));
@@ -877,7 +945,7 @@ test('confirmed paused and ready-paused observations remain aligned until Host p
     const recovered = snapshot({ at: f.clock.now(), position: 23 }); recovered.state_revision = 3;
     f.setSnapshot(recovered);
     assert.ok(f.audio.currentTime >= 23.2, 'a playing observation immediately seeks the current anchor');
-    await f.clock.advance(200);
+    await f.settle(200);
     assert.equal(f.controller.getState().status, 'aligned');
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
   }
@@ -897,7 +965,7 @@ test('starting and ambiguous U13 observations wait without inventing playback, t
     const recovered = snapshot({ at: f.clock.now(), position: 23 }); recovered.state_revision = 2;
     f.setSnapshot(recovered);
     assert.ok(f.audio.currentTime >= 23.2, 'recovery immediately seeks the current anchor');
-    await f.clock.advance(200);
+    await f.settle(200);
     assert.equal(f.controller.getState().status, 'aligned');
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
     assert.equal(f.audio.plays.filter(play => play.src.startsWith('blob:')).length, 1);
