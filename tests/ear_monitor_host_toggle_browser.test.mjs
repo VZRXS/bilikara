@@ -49,21 +49,34 @@ async function open(t, browser, host, platform, viewport) {
 
 async function openSettings(page, platform) {
   if (platform === 'desktop') {
-    if (!await page.locator('#ear-monitor-host-toggle').isVisible()) await page.locator('#work-rail-settings').click();
+    if (!await page.locator(toggleField).isVisible()) await page.locator('#work-rail-settings').click();
   } else {
     await page.locator('[data-android-page="my"]').click();
     await page.locator('#android-open-settings').click();
     await page.locator('#host-workspace-settings').waitFor({state: 'visible'});
   }
-  await page.locator('#ear-monitor-host-toggle').waitFor({state: 'visible', timeout: 10000});
-  await page.locator('#ear-monitor-host-toggle').scrollIntoViewIfNeeded();
+  await page.locator(toggleField).waitFor({state: 'visible', timeout: 10000});
+  await page.locator(toggleField).scrollIntoViewIfNeeded();
   await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
 }
 
 const toggle = '#ear-monitor-host-toggle';
+const toggleField = 'label[for="ear-monitor-host-toggle"]';
 const tr = (page, key) => page.evaluate(key => t(key), key);
-const switchState = page => page.locator(toggle).evaluate(n => ({checked: n.getAttribute('aria-checked'), busy: n.getAttribute('aria-busy'), disabled: n.disabled,
+const switchState = page => page.locator(toggle).evaluate(n => ({checked: n.getAttribute('aria-checked'), inputChecked: n.checked, busy: n.getAttribute('aria-busy'), disabled: n.disabled,
   role: n.getAttribute('role'), label: document.getElementById('ear-monitor-host-state').textContent}));
+async function focusSwitchByKeyboard(page) {
+  await page.locator('#diagnostic-package-button').focus();
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press('Tab');
+    if (await page.evaluate(() => document.activeElement?.id === 'ear-monitor-host-toggle')) break;
+  }
+  if (!await page.evaluate(() => document.activeElement?.id === 'ear-monitor-host-toggle')) {
+    await page.keyboard.press('Tab');
+    await page.locator(toggle).focus();
+  }
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'ear-monitor-host-toggle', 'keyboard Tab focuses the ear-monitor switch');
+}
 const capability = page => page.evaluate(() => state.data?.capabilities?.ear_monitor);
 // A LAN Remote registered in the current session: ear-monitor audio routes first require a current-session device
 // (otherwise 403 ear_monitor_unavailable) and only then check the Host switch.
@@ -96,18 +109,28 @@ for (const engine of engines) {
         await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
         const label = `${platform} ${viewport.join('x')} ${language}`;
         const s = await switchState(page);
-        assert.deepEqual([s.role, s.checked, s.busy, s.disabled], ['switch', 'true', null, false], `${label}: default on, idle ${JSON.stringify(s)}`);
+        assert.deepEqual([s.role, s.checked, s.inputChecked, s.busy, s.disabled], ['switch', 'true', true, null, false], `${label}: default on, idle ${JSON.stringify(s)}`);
         assert.equal(s.label, await tr(page, 'earMonitor.hostOn'), label);
-        assert.equal(await page.locator(`${toggle} [data-i18n="earMonitor.hostAllow"]`).innerText(), await tr(page, 'earMonitor.hostAllow'), label);
+        assert.equal(await page.locator(`${toggleField} [data-i18n="earMonitor.hostAllow"]`).innerText(), await tr(page, 'earMonitor.hostAllow'), label);
+        const switchGeometry = n => { const st = getComputedStyle(n); return {width: st.width, height: st.height, borderRadius: st.borderRadius}; };
+        assert.deepEqual(
+          await page.locator(`${toggleField} .cache-preview-switch`).evaluate(switchGeometry),
+          await page.locator('label[for="update-automatic-checkbox"] .cache-preview-switch').evaluate(switchGeometry),
+          `${label}: ear-monitor switch reuses settings switch geometry`,
+        );
         const g = await page.locator('#ear-monitor-host-settings').evaluate(section => {
-          const box = section.getBoundingClientRect(), button = section.querySelector('#ear-monitor-host-toggle').getBoundingClientRect();
+          const box = section.getBoundingClientRect();
+          const field = section.querySelector('label[for="ear-monitor-host-toggle"]').getBoundingClientRect();
+          const labelBox = section.querySelector('[data-i18n="earMonitor.hostAllow"]').getBoundingClientRect();
+          const pill = section.querySelector('.cache-preview-switch').getBoundingClientRect();
           const beyond = [...section.querySelectorAll('*')].filter(n => n.getClientRects().length).map(n => n.getBoundingClientRect())
             .filter(r => r.left < box.left - 0.5 || r.right > box.right + 0.5).length;
-          const clipped = [...section.querySelectorAll('h3,button,span')].filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth + 1).map(n => n.id || n.textContent);
-          return {height: button.height, inViewport: button.left >= 0 && button.right <= innerWidth + 0.5, beyond, clipped,
+          const clipped = [...section.querySelectorAll('h3,button,span,label')].filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth + 1).map(n => n.id || n.textContent);
+          return {height: field.height, labelLeftOfSwitch: labelBox.right <= pill.left + 0.5, inViewport: field.left >= 0 && field.right <= innerWidth + 0.5, beyond, clipped,
             pageOverflow: document.documentElement.scrollWidth - innerWidth};
         });
         assert.ok(g.height >= 44 - 0.5, `${label}: 44px switch target ${JSON.stringify(g)}`);
+        assert.equal(g.labelLeftOfSwitch, true, `${label}: label on left, toggle switch on right ${JSON.stringify(g)}`);
         assert.equal(g.inViewport, true, `${label}: switch inside the viewport ${JSON.stringify(g)}`);
         assert.equal(g.beyond, 0, `${label}: nothing leaves the settings section ${JSON.stringify(g)}`);
         assert.deepEqual(g.clipped, [], `${label}: no clipped text ${JSON.stringify(g)}`);
@@ -136,18 +159,18 @@ for (const engine of engines) for (const platform of ['desktop', 'android']) {
     let release, requests = 0;
     const held = new Promise(resolve => { release = resolve; });
     await page.route('**/api/ear-monitor/settings', async route => { requests++; await held; await route.continue(); });
-    await page.locator(toggle).click();
+    await page.locator(toggleField).click();
     await page.waitForFunction(() => document.getElementById('ear-monitor-host-toggle').getAttribute('aria-busy') === 'true');
     let s = await switchState(page);
-    assert.deepEqual([s.busy, s.disabled, s.checked], ['true', true, 'true'], JSON.stringify(s));
+    assert.deepEqual([s.busy, s.disabled, s.checked, s.inputChecked], ['true', true, 'true', true], JSON.stringify(s));
     assert.equal(s.label, await tr(page, 'earMonitor.hostSaving'));
-    await page.locator(toggle).dispatchEvent('click'); await page.locator(toggle).dispatchEvent('click');
+    await page.locator(toggle).dispatchEvent('change'); await page.locator(toggle).dispatchEvent('change');
     release();
     await page.waitForFunction(() => document.getElementById('ear-monitor-host-toggle').getAttribute('aria-checked') === 'false'
       && !document.getElementById('ear-monitor-host-toggle').hasAttribute('aria-busy'));
     assert.equal(requests, 1, 'one settings request while busy');
     s = await switchState(page);
-    assert.deepEqual([s.busy, s.disabled, s.checked], [null, false, 'false'], JSON.stringify(s));
+    assert.deepEqual([s.busy, s.disabled, s.checked, s.inputChecked], [null, false, 'false', false], JSON.stringify(s));
     assert.equal(s.label, await tr(page, 'earMonitor.hostOff'));
     await page.unroute('**/api/ear-monitor/settings');
     // Off: capability withdrawn in the page and on the Host, and the ear-monitor API refuses with ear_monitor_disabled.
@@ -165,27 +188,62 @@ for (const engine of engines) for (const platform of ['desktop', 'android']) {
     await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
     await openSettings(page, platform);
     s = await switchState(page);
-    assert.equal(s.checked, 'false', 'the switch stays off after reloading'); assert.equal(s.label, await tr(page, 'earMonitor.hostOff'));
+    assert.equal(s.checked, 'false', 'the switch stays off after reloading'); assert.equal(s.inputChecked, false); assert.equal(s.label, await tr(page, 'earMonitor.hostOff'));
     assert.equal(await capability(page), false);
     // Failure: the switch is restored (still off, idle) and the error is shown; no state change.
     await page.route('**/api/ear-monitor/settings', route => route.fulfill({status: 500, json: {ok: false, code: 'fixture_failure', error: 'fixture failure'}}));
     await page.evaluate(() => { window.__messages = []; const original = setAppMessage; setAppMessage = (message, error) => { window.__messages.push([String(message || ''), Boolean(error)]); return original(message, error); }; });
-    await page.locator(toggle).click();
+    await page.locator(toggleField).click();
     await page.waitForFunction(() => !document.getElementById('ear-monitor-host-toggle').hasAttribute('aria-busy'));
     s = await switchState(page);
-    assert.deepEqual([s.busy, s.disabled, s.checked], [null, false, 'false'], 'failure restores the idle switch: ' + JSON.stringify(s));
+    assert.deepEqual([s.busy, s.disabled, s.checked, s.inputChecked], [null, false, 'false', false], 'failure restores the idle switch: ' + JSON.stringify(s));
     assert.equal(s.label, await tr(page, 'earMonitor.hostOff'));
     assert.equal((await host.api('/api/state')).player_settings.ear_monitor_enabled, false, 'a failed request changes nothing');
     assert.ok(await page.evaluate(() => window.__messages.some(([message, error]) => error && message.length > 0)), 'the failure is reported through the app message: ' + JSON.stringify(await page.evaluate(() => window.__messages)));
     await page.unroute('**/api/ear-monitor/settings');
     // Turning back on reopens the API and republishes the capability.
-    await page.locator(toggle).click();
+    await page.locator(toggleField).click();
     await page.waitForFunction(() => document.getElementById('ear-monitor-host-toggle').getAttribute('aria-checked') === 'true'
       && !document.getElementById('ear-monitor-host-toggle').hasAttribute('aria-busy'));
     assert.equal(await capability(page), true);
     assert.equal((await host.api('/api/state')).capabilities.ear_monitor, true);
     assert.equal((await pageClock(page)).status, 200);
     assert.equal((await remote.request('/api/ear-monitor/clock')).status, 200);
+    // Keyboard focus ring across light, dark and blue themes, plus Enter and Space activation with busy guards.
+    for (const theme of ['light', 'dark', 'blue']) {
+      await page.evaluate(theme => applyTheme(theme), theme);
+      await focusSwitchByKeyboard(page);
+      const focusStyle = await page.evaluate(async () => {
+        const input = document.getElementById('ear-monitor-host-toggle');
+        const pill = document.querySelector('label[for="ear-monitor-host-toggle"] .cache-preview-switch');
+        await Promise.all(pill.getAnimations().map(a => a.finished.catch(() => {})));
+        const style = getComputedStyle(pill);
+        return {active: document.activeElement === input, focusVisible: input.matches(':focus-visible'), boxShadow: style.boxShadow, outlineStyle: style.outlineStyle};
+      });
+      assert.equal(focusStyle.active, true, `${platform} ${theme}: switch is focused`);
+      assert.equal(focusStyle.focusVisible, true, `${platform} ${theme}: switch matches :focus-visible`);
+      assert.ok((focusStyle.boxShadow !== 'none' && /[1-9]\d*px/.test(focusStyle.boxShadow)) || focusStyle.outlineStyle !== 'none',
+        `${platform} ${theme}: visible keyboard focus ring on switch track ${JSON.stringify(focusStyle)}`);
+    }
+    await page.evaluate(() => applyTheme('light'));
+    for (const [key, expectedChecked, expectedStateKey] of [['Enter', 'false', 'earMonitor.hostOff'], ['Space', 'true', 'earMonitor.hostOn']]) {
+      let releaseKey, keyRequests = 0;
+      const heldKey = new Promise(resolve => { releaseKey = resolve; });
+      await page.route('**/api/ear-monitor/settings', async route => { keyRequests++; await heldKey; await route.continue(); });
+      await focusSwitchByKeyboard(page);
+      await page.keyboard.press(key);
+      await page.waitForFunction(() => document.getElementById('ear-monitor-host-toggle').getAttribute('aria-busy') === 'true');
+      await page.locator(toggle).dispatchEvent('keydown', {key});
+      await page.locator(toggle).dispatchEvent('change');
+      releaseKey();
+      await page.waitForFunction(expected => document.getElementById('ear-monitor-host-toggle').getAttribute('aria-checked') === expected
+        && !document.getElementById('ear-monitor-host-toggle').hasAttribute('aria-busy'), expectedChecked);
+      await page.unroute('**/api/ear-monitor/settings');
+      assert.equal(keyRequests, 1, `${platform} ${key}: submits exactly once and guards duplicates while busy`);
+      s = await switchState(page);
+      assert.deepEqual([s.busy, s.disabled, s.checked, s.inputChecked], [null, false, expectedChecked, expectedChecked === 'true'], `${platform} ${key}: ${JSON.stringify(s)}`);
+      assert.equal(s.label, await tr(page, expectedStateKey), `${platform} ${key}`);
+    }
     assert.deepEqual(errors, []);
   });
 }

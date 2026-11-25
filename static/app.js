@@ -21547,9 +21547,13 @@ let earMonitorHostSaving = false;
 const earMonitorHostBoundControls = new WeakSet();
 async function setEarMonitorHostEnabled(event) {
   const toggle = event.currentTarget;
-  if (earMonitorHostSaving || toggle.disabled) return;
+  const committed = state.data?.player_settings?.ear_monitor_enabled !== false;
+  if (earMonitorHostSaving || toggle.disabled) {
+    toggle.checked = committed;
+    return;
+  }
   const originalDisabled = toggle.disabled;
-  const enabled = state.data?.player_settings?.ear_monitor_enabled === false;
+  const enabled = !committed;
   earMonitorHostSaving = true;
   toggle.disabled = true;
   toggle.setAttribute("aria-busy", "true");
@@ -21566,16 +21570,26 @@ async function setEarMonitorHostEnabled(event) {
   }
 }
 
+function handleEarMonitorHostKeydown(event) {
+  if (event.key !== "Enter" || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return;
+  }
+  event.preventDefault();
+  setEarMonitorHostEnabled(event);
+}
+
 function renderEarMonitorHostSetting() {
   const group = document.getElementById("ear-monitor-host-settings");
   const toggle = document.getElementById("ear-monitor-host-toggle");
   if (!group || !toggle) return;
   group.hidden = state.data?.capabilities?.native_host !== true;
   if (!group.hidden && !earMonitorHostBoundControls.has(toggle)) {
-    toggle.addEventListener("click", setEarMonitorHostEnabled);
+    toggle.addEventListener("change", setEarMonitorHostEnabled);
+    toggle.addEventListener("keydown", handleEarMonitorHostKeydown);
     earMonitorHostBoundControls.add(toggle);
   }
   const enabled = state.data?.player_settings?.ear_monitor_enabled !== false;
+  toggle.checked = enabled;
   toggle.setAttribute("aria-checked", String(enabled));
   setTextContent(document.getElementById("ear-monitor-host-state"),
     t(earMonitorHostSaving ? "earMonitor.hostSaving" : enabled ? "earMonitor.hostOn" : "earMonitor.hostOff"));

@@ -1077,12 +1077,24 @@
                 </div>
               </div>
             </section>
-            <section class="settings-section settings-section-card" id="ear-monitor-host-settings" hidden>
-              <div class="settings-section-heading"><h3 data-i18n="earMonitor.hostTitle">局域网耳返</h3></div>
-              <button type="button" class="toolbar-button" id="ear-monitor-host-toggle" role="switch" aria-checked="true">
-                <span data-i18n="earMonitor.hostAllow">允许局域网耳返</span>
-                <span id="ear-monitor-host-state" aria-live="polite"></span>
-              </button>
+            <section class="settings-section" id="ear-monitor-host-settings" aria-labelledby="ear-monitor-host-title" hidden>
+              <div class="settings-section-heading">
+                <h3 id="ear-monitor-host-title" data-i18n="earMonitor.hostTitle">局域网耳返</h3>
+              </div>
+              <div class="settings-section-card">
+                <div class="cache-panel-row ear-monitor-host-row">
+                  <label class="cache-preview-field ear-monitor-host-field" for="ear-monitor-host-toggle">
+                    <span class="ear-monitor-host-label" data-i18n="earMonitor.hostAllow">允许局域网耳返</span>
+                    <span class="ear-monitor-host-control">
+                      <span class="ear-monitor-host-state" id="ear-monitor-host-state" aria-live="polite"></span>
+                      <input id="ear-monitor-host-toggle" type="checkbox" role="switch" aria-checked="true" checked />
+                      <span class="cache-preview-switch" aria-hidden="true">
+                        <span class="cache-preview-switch-thumb"></span>
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
             </section>
             <section class="settings-section settings-section-card purek-settings" id="purek-settings" aria-labelledby="purek-title" hidden>
               <div class="settings-section-heading purek-heading cache-contextual-info-region">

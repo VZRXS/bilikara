@@ -11292,6 +11292,53 @@ body.is-tauri-fullscreen-active .left-column {
   .settings-control-row .theme-switch .mode-button {
     flex: 0 0 auto;
   }
+
+  .settings-section-card > .cache-panel-row.ear-monitor-host-row > .ear-monitor-host-field:first-child {
+    min-width: 0;
+  }
+}
+
+#ear-monitor-host-settings[hidden] {
+  display: none;
+}
+
+.settings-section-card > .cache-panel-row.ear-monitor-host-row {
+  padding: 7px 0;
+}
+
+.ear-monitor-host-field {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.ear-monitor-host-label {
+  min-width: 0;
+  white-space: normal;
+}
+
+.ear-monitor-host-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.ear-monitor-host-state {
+  font-weight: 500;
+}
+
+.ear-monitor-host-field input:focus-visible + .cache-preview-switch {
+  box-shadow: var(--switch-focus-shadow, inset 0 0 0 1px var(--switch-focus-border), 0 0 0 4px var(--switch-focus-ring));
+}
+
+.ear-monitor-host-field input:disabled + .cache-preview-switch {
+  opacity: 0.62;
+  cursor: wait;
 }
 
 .request-quick-view #requester-select[hidden] {
