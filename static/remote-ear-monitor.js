@@ -9,6 +9,8 @@
     defaultLeadMs: 200, minLeadMs: -5000, maxLeadMs: 5000,
     intentLimitMs: 3000, discontinuityThreshold: .500, startThreshold: .015, clockEventRefreshMs: 60000,
     seekProbeMs: 16, seekProbeLimitMs: 2500, maxSeekDelayMs: 2000, seekSmoothing: .25,
+    clockSamples: 8, clockMinSamples: 3, clockMaxRttMs: 30, clockSampleGapMs: 100,
+    clockMinRoundMs: 2000, clockFollowupMs: 5000, clockRetryMs: 5000,
     prepareIntervalMs: 2000, prepareLimitMs: 60000,
   });
   const finite = value => typeof value === "number" && Number.isFinite(value);
@@ -26,6 +28,12 @@
   function clockSample(t0, t1, hostMonoMs) {
     if (![t0, t1, hostMonoMs].every(finite) || t1 < t0 || hostMonoMs < 0) return null;
     return { offset: hostMonoMs - (t0 + t1) / 2, rtt: t1 - t0, at: t1 };
+  }
+
+  function qualifiedClockSamples(samples) {
+    const qualified = samples.filter(sample => sample && [sample.offset, sample.rtt, sample.at].every(finite)
+      && sample.rtt >= 0 && sample.rtt <= limits.clockMaxRttMs);
+    return qualified.length >= limits.clockMinSamples ? qualified : [];
   }
 
   class ClockEstimator {
@@ -203,6 +211,9 @@
       this.diagnostics = { largeRealignments: 0, lastLargeRealignment: null,
         positioningCorrections: 0, lastStartErrorMs: null, seekDelayEstimateMs: null, events: [] };
       this.lastSyncAt = -Infinity;
+      this.activeClock = this.pendingClock = null;
+      this.clockApplications = 0;
+      this.clockForStart = false;
       this.update(ctx.getSnapshot?.());
       this.publish();
     }
@@ -229,6 +240,8 @@
         })),
         status: this.status, keyShift: finite(this.snapshot?.player_settings?.key_shift) ? this.snapshot.player_settings.key_shift : 0,
         diagnostics: { ...this.diagnostics, positioningPending: Boolean(this.positioning),
+          clock: { active: this.activeClock && { ...this.activeClock }, pending: this.pendingClock && { ...this.pendingClock.quality },
+            sampling: Boolean(this.syncing), applications: this.clockApplications },
           events: this.diagnostics.events.map(event => ({ ...event })) },
       };
     }
@@ -288,8 +301,14 @@
       });
       const document = this.root.ownerDocument || global.document;
       this.listen(document, "visibilitychange", () => {
+        if (document.hidden) {
+          this.clockRoundVersion = (this.clockRoundVersion || 0) + 1;
+          this.clearClockTimers(); this.pendingClock = null;
+          this.abortRequests("clock"); this.syncing = null;
+        }
         if (!document.hidden && this.enabled) {
-          this.alignmentPending = "foreground";
+          void this.synchronize({ silent: true, reason: "foreground" });
+          this.scheduleClockFollowup();
           this.update(this.ctx.getSnapshot?.() || this.snapshot);
           this.reconcile();
         }
@@ -373,30 +392,109 @@
       });
     }
 
-    synchronize() {
+    pauseClock(ms) {
+      if (this.ctx.clock?.sleep) return this.ctx.clock.sleep(ms);
+      return new Promise(resolve => {
+        const timer = this.later(() => { this.clockWait = null; resolve(); }, ms);
+        this.clockWait = { timer, resolve };
+      });
+    }
+
+    clearClockTimers() {
+      this.cancelTimer(this.clockFollowupTimer); this.cancelTimer(this.clockRetryTimer);
+      this.clockFollowupTimer = this.clockRetryTimer = null;
+      if (this.clockWait) {
+        this.cancelTimer(this.clockWait.timer);
+        const resolve = this.clockWait.resolve; this.clockWait = null; resolve();
+      }
+    }
+
+    scheduleClockFollowup() {
+      this.cancelTimer(this.clockFollowupTimer);
+      if (!this.enabled || this.destroyed) return;
+      this.clockFollowupTimer = this.later(() => {
+        this.clockFollowupTimer = null;
+        if (!(this.root.ownerDocument || global.document)?.hidden) void this.synchronize({ silent: true, reason: "wake_followup" });
+      }, limits.clockFollowupMs);
+    }
+
+    applyPendingClock() {
+      const pending = this.pendingClock;
+      if (!pending || this.now() - pending.quality.sampledAt >= limits.clockEventRefreshMs) return false;
+      if (!this.estimator.synchronize(pending.samples)) return false;
+      this.activeClock = { ...pending.quality, appliedAt: this.now(), ageAtApplyMs: this.now() - pending.quality.sampledAt };
+      this.pendingClock = null; this.clockError = null; this.clockForStart = false;
+      this.clockApplications++;
+      return true;
+    }
+
+    synchronize({ silent = false, reason = "connect" } = {}) {
       if (this.syncing) return this.syncing;
-      if (!this.enabled || !this.available() || !this.connected || this.now() - this.lastSyncAt < 5000) return Promise.resolve();
+      if (!this.enabled || !this.available() || !this.connected || this.destroyed
+        || (this.root.ownerDocument || global.document)?.hidden) return Promise.resolve();
+      const wait = Math.max((this.clockRetryAt || 0) - this.now(), limits.clockMinRoundMs - (this.now() - this.lastSyncAt));
+      if (wait > 0) {
+        // A toggle or focus change must retain the request budget without
+        // losing the retry when its previous lifecycle timer was cancelled.
+        if (!this.clockRetryTimer) this.clockRetryTimer = this.later(() => {
+          this.clockRetryTimer = null; void this.synchronize({ silent, reason });
+        }, wait);
+        return Promise.resolve();
+      }
       this.lastSyncAt = this.now();
-      const version = this.activationVersion;
+      this.diagnostics.lastClockAttempt = { at: this.now(), reason, result: "sampling", samples: 0 };
+      const version = this.activationVersion, round = this.clockRoundVersion || 0;
+      const current = () => version === this.activationVersion && round === (this.clockRoundVersion || 0)
+        && this.enabled && this.available() && this.connected && !this.destroyed;
       const operation = (async () => {
         const samples = [];
-        for (let i = 0; i < 8; i++) {
+        // Always discard one radio/decoder wake-up exchange, even if it looks fast.
+        const warmup = await this.requestJson("/api/ear-monitor/clock", "clock");
+        for (let i = 0; i < limits.clockSamples; i++) {
+          await this.pauseClock(limits.clockSampleGapMs);
+          if (!current()) return;
           const t0 = this.now();
           const data = await this.requestJson("/api/ear-monitor/clock", "clock");
-          if (version !== this.activationVersion || !this.enabled || !this.available() || !this.connected || this.destroyed) return;
+          if (!current()) return;
+          if (warmup.clock_epoch && data.clock_epoch !== warmup.clock_epoch) throw new Error("clock_epoch_changed");
           samples.push(clockSample(t0, this.now(), data.host_mono_ms));
         }
-        if (!this.estimator.synchronize(samples)) throw new Error("invalid_clock");
-        this.alignmentPending = "clock";
-        this.clockError = null;
+        const qualified = qualifiedClockSamples(samples);
+        this.diagnostics.lastClockAttempt = { at: this.now(), reason, samples: samples.length,
+          acceptedSamples: samples.filter(sample => sample && sample.rtt <= limits.clockMaxRttMs).length,
+          bestRttMs: samples.some(Boolean) ? Math.min(...samples.filter(Boolean).map(sample => sample.rtt)) : null,
+          maxRttMs: limits.clockMaxRttMs,
+          warmupDiscarded: true };
+        if (!qualified.length) throw new Error("unqualified_clock");
+        const best = qualified.reduce((a, b) => a.rtt <= b.rtt ? a : b);
+        this.pendingClock = { samples: qualified, quality: { offsetMs: best.offset, rttMs: best.rtt,
+          samples: qualified.length, totalSamples: samples.length, sampledAt: this.now(), reason, warmupDiscarded: true } };
+        this.clockRetryAt = 0; this.clockRetries = 0;
+        this.diagnostics.lastClockAttempt = { ...this.diagnostics.lastClockAttempt, result: "qualified", rttMs: best.rtt };
+        if (this.estimator.offset === null || this.clockForStart || !silent) this.applyPendingClock();
         this.scheduleIntentLimit();
         this.reconcile();
       })().catch(error => {
-        if (version !== this.activationVersion || !this.enabled || this.destroyed) return;
-        this.stopAudio();
-        this.clockError = error.status === 403 ? "unavailable" : "disconnected";
-        this.setStatus(this.clockError);
-      }).finally(() => { if (this.syncing === operation) this.syncing = null; });
+        if (!current()) return;
+        this.diagnostics.lastClockAttempt = { ...this.diagnostics.lastClockAttempt, at: this.now(), reason, result: error.message };
+        if (error.status === 403 || this.estimator.offset === null || this.clockForStart) {
+          this.stopAudio();
+          this.clockError = error.status === 403 ? "unavailable" : "aligning";
+          this.setStatus(this.clockError);
+        }
+        if (error.status !== 403) {
+          const wait = Math.min(60000, limits.clockRetryMs * 2 ** Math.min(this.clockRetries || 0, 4));
+          this.clockRetries = (this.clockRetries || 0) + 1;
+          this.clockRetryAt = this.now() + wait;
+          this.cancelTimer(this.clockRetryTimer);
+          this.clockRetryTimer = this.later(() => {
+            this.clockRetryTimer = null;
+            void this.synchronize({ silent, reason });
+          }, wait);
+        }
+      }).finally(() => {
+        if (this.syncing === operation) { this.syncing = null; this.publish(); }
+      });
       this.syncing = operation;
       return operation;
     }
@@ -426,6 +524,8 @@
       const catalogKey = JSON.stringify([programKey, snapshot.current_item?.artifact_set_id, snapshot.current_item?.cache_status,
         snapshot.playlist?.[0]?.id, snapshot.playlist?.[0]?.artifact_set_id, snapshot.playlist?.[0]?.cache_status]);
       if (snapshot.state_epoch !== this.snapshot?.state_epoch) {
+        this.clearClockTimers(); this.activeClock = this.pendingClock = null;
+        this.clockRetryAt = 0;
         this.estimator.reset();
         this.lastSyncAt = -Infinity;
         this.activationVersion++;
@@ -435,24 +535,22 @@
       const wasAvailable = this.available();
       this.snapshot = snapshot;
       if (wasAvailable && !this.available()) {
+        this.clearClockTimers(); this.pendingClock = null;
+        // A clock 403 can arrive just ahead of the permission snapshot. The
+        // next allowed lifecycle must not inherit that terminal clock error.
+        this.estimator.reset(); this.activeClock = null;
+        this.clockError = null; this.clockForStart = false;
         this.activationVersion++;
         this.catalogVersion++;
         this.abortRequests();
         this.activating = this.syncing = this.loading = null;
         this.loadedCatalog = null;
-        this.lastSyncAt = -Infinity;
         this.clearTrackTimers();
         this.preparation = this.nextPreparation = null;
         this.stopAudio(true);
       }
       if (programKey !== this.programKey) {
-        // Refresh an old estimate only at a song boundary, before starting its
-        // source. Rapid Next operations reuse the recent estimate and its RTT
-        // budget; steady playback never runs a clock-refresh timer.
-        if (this.unlocked && this.now() - this.lastSyncAt >= limits.clockEventRefreshMs) {
-          this.estimator.reset();
-          this.lastSyncAt = -Infinity;
-        }
+        this.diagnostics.programTransitions = (this.diagnostics.programTransitions || 0) + 1;
         this.recoveryArmed = true;
         this.intentStartedHostMs = null;
         this.clearTrackTimers();
@@ -684,7 +782,9 @@
       this.cancelPositioning();
       const event = { id: ++this.positionSequence, reason, at: this.now(), version: ++this.startVersion,
         mode: target.playing ? start ? "start" : "playing" : "paused", corrected: false,
-        primaryErrorMs: null, finalErrorMs: null, seekDelayMs: null };
+        primaryErrorMs: null, finalErrorMs: null, seekDelayMs: null,
+        clock: this.activeClock && { rttMs: this.activeClock.rttMs, samples: this.activeClock.samples,
+          sampledAt: this.activeClock.sampledAt, ageMs: this.now() - this.activeClock.sampledAt } };
       this.positioning = event;
       this.alignmentPending = null;
       this.audio.muted = true;
@@ -776,7 +876,7 @@
       if (this.positioning !== event) return;
       const summary = { id: event.id, reason: event.reason, at: event.at, completedAt: this.now(), result,
         primaryErrorMs: event.primaryErrorMs, finalErrorMs: event.finalErrorMs, seekDelayMs: event.seekDelayMs,
-        correctionCount: event.corrected ? 1 : 0 };
+        correctionCount: event.corrected ? 1 : 0, clock: event.clock };
       this.diagnostics.events = [...this.diagnostics.events, summary].slice(-12);
       this.diagnostics.lastEvent = summary;
       this.cancelPositioning(); this.starting = null;
@@ -805,6 +905,8 @@
       if (this.clockError || this.trackError) { this.stopAudio(); this.setStatus(this.clockError || this.trackError); return; }
       const track = this.tracks.find(entry => entry.id === this.selectedId);
       if (track?.state === "preparing") { this.setStatus("preparing"); return; }
+      // A silently sampled estimate becomes active only at a real event.
+      if (this.alignmentPending) this.applyPendingClock();
       const target = this.target();
       if (!this.unlocked || !target || !this.activeUrl || this.audio.readyState < 1) {
         if (!target) this.stopAudio();
@@ -812,6 +914,12 @@
         return;
       }
       if (!target.playing) {
+        if (target.holding && this.clockHoldProgram !== this.programKey
+          && (!this.activeClock || this.now() - this.activeClock.sampledAt >= limits.clockEventRefreshMs)
+          && (!this.pendingClock || this.now() - this.pendingClock.quality.sampledAt >= limits.clockEventRefreshMs)) {
+          this.clockHoldProgram = this.programKey;
+          void this.synchronize({ silent: true, reason: "transition_hold" });
+        }
         if (!this.audio.paused || this.starting) this.stopAudio();
         if (this.alignmentPending && !target.tentative) {
           this.positionEvent(this.alignmentPending, target);
@@ -831,7 +939,7 @@
         if (this.positioning) this.setStatus("aligning");
         return;
       }
-      if (this.audio.paused && !this.starting) { this.start(target.position); return; }
+      if (this.audio.paused && !this.starting) { this.start(); return; }
       if (!this.alignmentPending && (this.starting || this.audio.seeking)) {
         this.setStatus(this.starting || this.alignmentSeeking ? "aligning" : target.status); return;
       }
@@ -851,11 +959,19 @@
       this.setStatus(this.positioning || this.alignmentSeeking ? "aligning" : target.status);
     }
 
-    start(position) {
+    start() {
+      this.applyPendingClock();
       const target = this.target();
       if (!target) return;
+      if (!this.activeClock || this.now() - this.activeClock.sampledAt >= limits.clockEventRefreshMs) {
+        this.clockForStart = true;
+        this.diagnostics.staleClockStart = { at: this.now(), ageMs: this.activeClock ? this.now() - this.activeClock.sampledAt : null,
+          transition: this.diagnostics.programTransitions };
+        void this.synchronize({ reason: "start_stale" });
+        this.setStatus("aligning"); return;
+      }
       this.recoveryArmed = true;
-      this.positionEvent(this.alignmentPending || "start", { ...target, position }, true);
+      this.positionEvent(this.alignmentPending || "start", target, true);
     }
 
     playing() {
@@ -921,6 +1037,7 @@
         this.stopAudio();
         this.releaseUnlockSource();
         await Promise.all([this.synchronize(), this.refreshTracks()]);
+        this.scheduleClockFollowup();
         this.reconcile();
       }).catch(() => {
         if (version !== this.activationVersion || !this.enabled || this.destroyed) return;
@@ -950,6 +1067,7 @@
       this.activating = this.syncing = this.loading = null;
       this.loadedCatalog = null;
       this.clearTrackTimers();
+      this.clearClockTimers();
       this.preparation = this.nextPreparation = null;
       this.stopAudio(true);
       this.cancelTimer(this.timer);
@@ -997,6 +1115,7 @@
       if (this.destroyed || this.connected === Boolean(connected)) return;
       this.connected = Boolean(connected);
       if (!this.connected) {
+        this.clearClockTimers(); this.pendingClock = null;
         this.activationVersion++;
         this.catalogVersion++;
         this.abortRequests();
@@ -1006,6 +1125,7 @@
         this.stopAudio();
       } else {
         this.estimator.reset();
+        this.activeClock = this.pendingClock = null; this.clockRetryAt = 0;
         this.lastSyncAt = -Infinity;
         this.update(this.ctx.getSnapshot?.() || this.snapshot);
       }
@@ -1018,6 +1138,7 @@
       this.catalogVersion++;
       this.abortRequests();
       this.clearTrackTimers();
+      this.clearClockTimers();
       this.stopAudio(true);
       this.releaseUnlockSource();
       this.cancelTimer(this.timer);
@@ -1058,5 +1179,5 @@
     return controller;
   }
 
-  global.BilikaraEarMonitor = Object.freeze({ limits, preferences, clockSample, ClockEstimator, anchorFor, projectAnchor, correctionFor, alignmentEvent, seekResumeDelay, smoothSeekDelay, mount });
+  global.BilikaraEarMonitor = Object.freeze({ limits, preferences, clockSample, qualifiedClockSamples, ClockEstimator, anchorFor, projectAnchor, correctionFor, alignmentEvent, seekResumeDelay, smoothSeekDelay, mount });
 })(globalThis);

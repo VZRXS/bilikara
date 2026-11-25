@@ -36,7 +36,7 @@ function page(storage, name, mode = 'local', capable = true) {
     play() { this.plays++; this.paused = false; return Promise.resolve(); }, pause() { this.paused = true; },
     removeAttribute(name) { if (name === 'src') this.src = ''; },
   });
-  const clock = {now: () => 1000, setTimeout: () => 1, clearTimeout() {}};
+  const clock = {now: () => 1000, setTimeout: () => 1, clearTimeout() {}, sleep: async () => {}};
   const calls = [];
   const fetch = async url => {
     calls.push(url);

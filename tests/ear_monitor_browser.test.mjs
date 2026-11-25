@@ -6,6 +6,8 @@
 // - The Remote's engine-created <audio> is captured through Document.prototype.createElement so its clock can be read.
 // - Chromium: every real start of the ear-monitor source is delayed by START_DELAY_MS (injected start latency, §2,
 //   plan §4.1 W1): the engine must measure it and still align.
+// - D3 device cases additionally delay the real native currentTime setter by 200ms and expose that pending seek.
+//   Positions and completion events still come from native media; no synthetic clock or play/seek completion is used.
 // - Chromium: headless Chromium's default media-element output has no real-time audio device; its currentTime drifted
 //   (slope 0.985–1.006, residual up to 110 ms, engine seek loops) in W1 calibration. The Remote element is therefore
 //   routed through an AudioContext, whose render clock is real time (slope 1.000, residual ≈ 12 ms), and positions
@@ -34,6 +36,7 @@
 //   1. A steady 20–499ms error must not cause stretching or periodic seeks; only >=500ms permits a logged fallback.
 //   Keep the original audible qualification bounds: median |error| ≤ 20 + AudioContext quantum residual 15 + EXTRAP,
 //   every sample ≤ 80 + EXTRAP. These are test tolerances, not thresholds for continuous product correction.
+//   The new D3 device scenarios additionally require every valid audible sample within ±15ms after each event.
 // - Propagation: Remote reaction to a Host pause within 500 ms (plan C1 threshold; T0 pause reports arrive in ≤ 5 ms),
 //   to a resume within 500 ms + START_DELAY_MS (T0 resume `playing` reports ≤ 118 ms), and to a song change within
 //   3000 ms (T0 report 78 ms, plus the new track catalog and source load).
@@ -169,12 +172,12 @@ async function openHost(t, browser, host, engineName = '') {
 }
 
 let remotes = 0;
-async function openRemote(t, browser, host, engineName) {
+async function openRemote(t, browser, host, engineName, {seekDelayMs = 0} = {}) {
   const name = `Ear W1 ${++remotes}`;
   await host.api('/api/session-users/add', {name});
   const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: engineName === 'chromium', locale: 'zh-CN'});
   t.after(() => context.close());
-  await context.addInitScript(({delay, routeAudioContext}) => {
+  await context.addInitScript(({delay, routeAudioContext, seekDelayMs}) => {
     window.__earAudio = []; window.__earEvents = []; window.__earStarts = []; window.__earSeeks = []; window.__earRates = [];
     const create = Document.prototype.createElement, play = HTMLMediaElement.prototype.play;
     const isEar = element => String(element.currentSrc || element.src).includes('/api/ear-monitor/');
@@ -182,12 +185,28 @@ async function openRemote(t, browser, host, engineName) {
       const element = create.call(this, tag, ...rest);
       if (String(tag).toLowerCase() !== 'audio') return element;
       window.__earAudio.push(element);
+      let pendingSeek = 0, seekSerial = 0;
+      const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking');
+      if (seekDelayMs) Object.defineProperty(element, 'seeking', {configurable: true,
+        get() { return Boolean(pendingSeek) || seeking.get.call(this); }});
+      element.addEventListener('loadstart', () => { seekSerial++; pendingSeek = 0; });
       // Observe writes while retaining the native media setters and clocks.
       for (const [name, log] of [['currentTime', '__earSeeks'], ['playbackRate', '__earRates']]) {
         const property = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name);
         Object.defineProperty(element, name, {configurable: true,
           get() { return property.get.call(this); },
-          set(value) { if (isEar(this)) window[log].push(value); property.set.call(this, value); }});
+          set(value) {
+            if (isEar(this)) window[log].push(value);
+            if (name === 'currentTime' && seekDelayMs && isEar(this)) {
+              // Delay the real native seek, never synthesize a position or a
+              // completion event. The engine must wait before measuring it.
+              const serial = ++seekSerial; pendingSeek = serial;
+              setTimeout(() => {
+                if (serial !== seekSerial) return;
+                pendingSeek = 0; property.set.call(this, value);
+              }, seekDelayMs);
+            } else property.set.call(this, value);
+          }});
       }
       for (const type of ['pause', 'playing', 'seeked']) element.addEventListener(type, () => {
         if (isEar(element)) window.__earEvents.push({type, at: (performance.now() + (window.__monoOffset ?? NaN)), t: element.currentTime,
@@ -210,7 +229,7 @@ async function openRemote(t, browser, host, engineName) {
       window.__earStarts.push(performance.now());
       return new Promise(resolve => setTimeout(resolve, delay)).then(() => play.call(this));
     };
-  }, {delay: engineName === 'chromium' ? START_DELAY_MS : 0, routeAudioContext: engineName === 'chromium'});
+  }, {delay: engineName === 'chromium' ? START_DELAY_MS : 0, routeAudioContext: engineName === 'chromium', seekDelayMs});
   const page = await context.newPage(), errors = [];
   pageErrorLists.push(errors);
   page.on('pageerror', error => {
@@ -280,7 +299,7 @@ async function pageClock(page) {
     }
     if (!best) throw Error('clock unavailable');
     window.__earOffset = window.__monoOffset = best.offset;
-    // Leave the Host's one-second per-device clock window (§1.6, ≤ 10 requests/s) before the engine's own 8-sample
+    // Leave the Host's one-second per-device clock window (§1.6, ≤ 10 requests/s) before the engine's own warm-up plus 8-sample
     // synchronisation, so this harness never makes the engine's clock requests fail with 429.
     await new Promise(resolve => setTimeout(resolve, 1100));
     return best;
@@ -676,6 +695,94 @@ const hostCaptures = (hostPage, since) => hostPage.evaluate(since => {
 const hostTiming = async host => (await host.api('/api/diagnostics/native'))?.ear_monitor?.timing ?? null;
 const tolerances = rtt => ({extrap: 20 + rtt / 2, median: 20 + 15 + 20 + rtt / 2, max: 80 + 20 + rtt / 2});
 const clockEpoch = page => page.evaluate(async () => (await (await fetch('/api/ear-monitor/clock', {cache: 'no-store'})).json()).data?.clock_epoch);
+
+// D3 device regression: use W1's independent Host-video/Remote-media samples,
+// including a real native seek delayed by 200ms. No product clock is replaced.
+for (const seekDelayMs of [0, 200]) {
+  test(`chromium D3 holds stay silent and event seeks recover with ${seekDelayMs}ms seek latency [W1]`,
+    {skip: !linux, timeout: 240000}, async t => {
+      setScenario(`chromium D3 seek latency ${seekDelayMs}ms`);
+      const host = await startHost(), browser = await chromium.launch({headless: true});
+      t.after(() => browser.close());
+      const {page: hostPage, errors: hostErrors} = await openHost(t, browser, host, 'chromium');
+      const {page: remote, errors} = await openRemote(t, browser, host, 'chromium', {seekDelayMs});
+      await openSheet(remote); await remote.locator('#ear-monitor-toggle').click();
+      await waitStatus(remote, 'aligned', 10000);
+      const tolerance = tolerances((await remoteClock(remote)).rtt);
+      const verifyEvent = async label => {
+        const samples = await assertAligned(label, hostPage, remote, 'chromium', tolerance);
+        assert.ok(samples.every(sample => Math.abs(sample.audible) <= 15),
+          `${label}: independent audible positions stay within 15ms: ${JSON.stringify(samples.map(sample => sample.audible))}`);
+        const diagnostic = await remote.evaluate(() => remoteEarMonitorController.getState().diagnostics);
+        assert.equal(diagnostic.positioningPending, false);
+        assert.equal(diagnostic.lastEvent.result, 'measured');
+        assert.ok(diagnostic.events.every(event => event.correctionCount <= 1), 'one verification correction per event');
+        assert.ok(diagnostic.clock.active.samples >= 3 && diagnostic.clock.active.rttMs <= 30, 'qualified clock before sound');
+        if (seekDelayMs) assert.ok(diagnostic.seekDelayEstimateMs >= 180, 'the native 200ms seek delay is actually measured');
+        console.log(`W1-D3 ${label}: ${JSON.stringify({lastEvent: diagnostic.lastEvent, clock: diagnostic.clock})}`);
+      };
+      await verifyEvent('D3 initial');
+      const initial = await remote.evaluate(() => ({lead: remoteEarMonitorModel.leadMs,
+        sampledAt: remoteEarMonitorController.getState().diagnostics.clock.active.sampledAt}));
+      if (seekDelayMs === 200) {
+        const since = await now(remote), previousSequence = await remote.evaluate(() => state.data.player_status.anchor.status_sequence);
+        await control(remote, 'seek-absolute', {target_seconds: 20});
+        const landed = await firstHostEvent(hostPage, 'seeked', since);
+        assert.ok(landed.t >= 19 && landed.t <= 22, 'Host actually seeks to the requested position');
+        await remote.waitForFunction(sequence => {
+          const anchor = state.data.player_status?.anchor;
+          return anchor?.status_sequence > sequence && anchor.media_time >= 19 && anchor.media_time <= 23;
+        }, previousSequence, {timeout: 5000});
+        await verifyEvent('D3 200ms event seek');
+      } else {
+        // Let both the initial estimate and its one wake follow-up age on the
+        // real clock; no long sleep or timer-driven product correction.
+        await remote.waitForFunction(() => {
+          const clock = remoteEarMonitorController.getState().diagnostics.clock;
+          return !clock.sampling && performance.now() - Math.max(clock.active.sampledAt, clock.pending?.sampledAt || 0) >= 60100;
+        }, null, {timeout: 72000, polling: 250});
+      }
+      for (const delaySeconds of [3, 1]) {
+        await host.api('/api/player/advance-delay', {delay_seconds: delaySeconds});
+        await hostPage.waitForFunction(value => state.data.player_settings.song_advance_delay_seconds === value,
+          delaySeconds, {timeout: 5000});
+        const {item, previousItem} = await hostPage.evaluate(() => ({item: String(state.data.playlist[0].id), previousItem: String(state.data.current_item.id)}));
+        await remote.evaluate(({item, seconds}) => {
+          window.__holdSamples = []; window.__holdWatchStop = false;
+          const deadline = performance.now() + seconds * 1000 + 10000;
+          const sample = () => {
+            if (window.__holdWatchStop || performance.now() >= deadline) return;
+            const anchor = state.data.player_status?.anchor;
+            const element = window.__earAudio.find(node => String(node.currentSrc || node.src).includes(`/${encodeURIComponent(item)}/`));
+            if (String(state.data.current_item?.id) === item && anchor?.transition_hold === true && element?.readyState >= 1) {
+              window.__holdSamples.push({at: performance.now() + window.__monoOffset, paused: element.paused, muted: element.muted,
+                position: element.currentTime, rate: element.playbackRate});
+            }
+            requestAnimationFrame(sample);
+          };
+          sample();
+        }, {item, seconds: delaySeconds});
+        const since = await now(remote);
+        await hostPage.evaluate(() => advanceLocalPlayerNow());
+        const started = await firstHostEvent(hostPage, 'playing', since, previousItem);
+        assert.equal(started.item, item, 'observe actual new Host source start');
+        const held = await remote.evaluate(() => { window.__holdWatchStop = true; return window.__holdSamples; });
+        const beforeStart = held.filter(sample => sample.at < started.at);
+        assert.ok(beforeStart.length >= 3, `${delaySeconds}s hold must be observed before actual playback: ${JSON.stringify(held)}`);
+        assert.ok(beforeStart.at(-1).at - beforeStart[0].at >= 200, 'check a sustained hold, not one frame');
+        assert.ok(beforeStart.every(sample => sample.paused && sample.muted && sample.rate === 1),
+          `${delaySeconds}s hold never plays early: ${JSON.stringify(beforeStart)}`);
+        await verifyEvent(`D3 ${delaySeconds}s hold, seek latency ${seekDelayMs}ms`);
+        const state = await remote.evaluate(() => remoteEarMonitorController.getState());
+        assert.equal(state.leadMs, initial.lead, 'the same fixed headphone lead applies to every song');
+        if (seekDelayMs === 0 && delaySeconds === 3) {
+          assert.ok(state.diagnostics.clock.active.sampledAt > initial.sampledAt, 'real aged-song path must acquire a fresh estimate');
+          assert.ok(['transition_hold', 'start_stale'].includes(state.diagnostics.clock.active.reason));
+        }
+      }
+      assert.deepEqual(hostErrors, []); assert.deepEqual(errors, []);
+    });
+}
 
 for (const engine of [chromium, webkit]) {
   const engineName = engine.name();
