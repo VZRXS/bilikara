@@ -176,10 +176,25 @@ test('preferences default to 200 ms and clamp the shared UI range', () => {
 test('seek latency removes elapsed media progress and smooths the session estimate', () => {
   assert.ok(Math.abs(seekResumeDelay(1000, 1240, 10, 10.04) - 200) < 1e-8);
   assert.equal(seekResumeDelay(1000, 1200, 10, 10, false), 200);
+  assert.ok(Math.abs(seekResumeDelay(1000, 1500, 10, 10.529) + 29) < 1e-8, 'stable media-clock advance is signed compensation');
   assert.equal(seekResumeDelay(1000, 1100, 10, 11), null, 'an ignored seek is not a negative decoder delay');
   assert.equal(smoothSeekDelay(null, 200), 200);
   assert.equal(smoothSeekDelay(200, 300), 225);
   assert.equal(smoothSeekDelay(200, null), 200);
+});
+
+test('W1 captured post-seek blocks have a different clock intercept from the seeked callback', () => {
+  // Anonymized relative wall/media milliseconds from d3-initial-seek0/200:
+  // callback timing was accurate, but the first rendered blocks advanced the
+  // media clock. These observations cannot be represented by wall seek time.
+  for (const { landedMs, samples } of [
+    { landedMs: .5, samples: [[268.5, 297.333, -28.833], [528.6, 553.333, -24.733], [798.9, 809.333, -10.433]] },
+    { landedMs: 202.2, samples: [[463.2, 276, 187.2], [731.7, 532, 199.7], [1001.7, 809.333, 192.367]] },
+  ]) for (const [wallMs, mediaMs, expected] of samples) {
+    const intercept = seekResumeDelay(0, wallMs, 0, mediaMs / 1000);
+    assert.ok(intercept !== null && Math.abs(intercept - expected) < .001);
+    assert.ok(intercept < landedMs, 'later block positions reveal the seeked-time undermeasurement');
+  }
 });
 
 test('only playback events and large Host trajectory jumps request alignment [D3]', () => {
@@ -228,23 +243,47 @@ class SimulatedAudio extends EventTarget {
   constructor(clock, delay, seekDelay = 0) {
     super(); this.clock = clock; this.delay = delay; this.seekDelay = seekDelay; this.seekSerial = 0; this.paused = true; this.duration = 180;
     this.readyState = 0; this.seeking = false; this.ended = false; this.plays = []; this.seeks = [];
-    this.unlockEvents = []; this.rateWrites = [];
+    this.unlockEvents = []; this.rateWrites = []; this.volumeWrites = []; this.volumeWritable = false;
     this._time = 0; this._at = clock.now(); this._rate = 1; this.advancing = false; this.serial = 0;
+    // Browsers fire timeupdate about every 250ms while media plays (Chromium ~260ms).
+    this.timeupdateMs = 250; this.ticking = false;
+  }
+  startTimeupdates() {
+    if (this.ticking || !this.timeupdateMs) return;
+    this.ticking = true;
+    const tick = () => {
+      if (!this.advancing || this.paused) { this.ticking = false; return; }
+      if (!this.seeking) this.dispatchEvent(new Event('timeupdate'));
+      this.clock.setTimeout(tick, this.timeupdateMs);
+    };
+    this.clock.setTimeout(tick, this.timeupdateMs);
   }
   set src(value) { this.seekSerial++; this.seeking = false; this._src = value; this._time = 0; this._at = this.clock.now(); this.readyState = 1; this.error = null; }
   get src() { return this._src; }
-  get currentTime() { return this._time + (this.advancing ? (this.clock.now() - this._at) * this._rate / 1000 : 0); }
+  get currentTime() {
+    const raw = this._time + (this.advancing ? (this.clock.now() - this._at) * this._rate / 1000 : 0);
+    // W1 Chromium: only exact silence (muted or volume 0) shifts the clock.
+    const silent = this.muted || this.volume === 0;
+    return raw + (this.advancing && this.mediaClockShape ? this.mediaClockShape(this.clock.now() - this.resumedAt, this.resumeKind) / 1000 : 0)
+      - (this.advancing && silent && this.silentClockOffsetMs ? this.silentClockOffsetMs / 1000 : 0);
+  }
+  // Volume is read-only by default (iOS); Chromium-like cases opt in.
+  get volume() { return this._volume ?? 1; }
+  set volume(value) { if (this.volumeWritable) { this._volume = value; this.volumeWrites.push(value); } }
   set currentTime(value) {
     const running = this.advancing && !this.paused, serial = ++this.seekSerial;
     this._time = value; this._at = this.clock.now(); this.seeks.push(value);
-    if (!this.seekDelay) return;
+    const seekDelay = this.seekDelay;
+    if (running) { this.resumedAt = this.clock.now(); this.resumeKind = 'seek'; }
+    if (!seekDelay) return;
     this.advancing = false; this.seeking = true;
     this.clock.setTimeout(() => {
       if (serial !== this.seekSerial) return;
       this._at = this.clock.now(); this.seeking = false; this.advancing = running && !this.paused;
+      this.resumedAt = this.clock.now(); this.resumeKind = 'seek';
       this.dispatchEvent(new Event('seeked'));
-      if (this.advancing) this.dispatchEvent(new Event('playing'));
-    }, this.seekDelay);
+      if (this.advancing) { this.dispatchEvent(new Event('playing')); this.startTimeupdates(); }
+    }, seekDelay);
   }
   get playbackRate() { return this._rate; }
   set playbackRate(value) { this._time = this.currentTime; this._at = this.clock.now(); this._rate = value; this.rateWrites.push(value); }
@@ -277,7 +316,8 @@ class SimulatedAudio extends EventTarget {
     const serial = ++this.serial;
     return new Promise((resolve, reject) => this.clock.setTimeout(() => {
       if (serial !== this.serial || this.paused) { reject(Object.assign(new Error('stale play'), { name: 'AbortError' })); return; }
-      this._at = this.clock.now(); this.advancing = true; this.dispatchEvent(new Event('playing')); resolve();
+      this._at = this.clock.now(); this.resumedAt = this.clock.now(); this.resumeKind = 'play';
+      this.advancing = true; this.dispatchEvent(new Event('playing')); this.startTimeupdates(); resolve();
     }, this.delay));
   }
   pause() {
@@ -329,14 +369,20 @@ function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode
   const ctx = { clock, audio, fetch, storage: store, getSnapshot: () => current, getEventSource: () => eventSource,
     onChange: model => models.push(model), t: value => value, deviceId, transportMode };
   const controller = context.BilikaraEarMonitor.mount(root, ctx);
+  const settle = async (ms = delay) => {
+    await clock.advance(ms + 2 * seekDelay + 2 * limits.seekProbeMs);
+    const deadline = clock.now() + 5000;
+    while (controller.getState().diagnostics.positioningPending && clock.now() < deadline) await clock.advance(limits.seekProbeMs);
+    assert.equal(controller.getState().diagnostics.positioningPending, false, 'event verification has a bounded completion');
+  };
   return { controller, clock, audio, calls, models, storage, root, ctx, reads, urls,
     mount: () => context.BilikaraEarMonitor.mount(root, ctx),
     setSnapshot(data) { current = data; controller.update(data); }, snapshot: () => current,
     setCatalog(data) { catalog = data; }, tracksFor,
     setMediaStatus(value) { mediaStatus = value; }, setResponder(value) { responder = value; },
     get eventSource() { return eventSource; }, set eventSource(value) { eventSource = value; },
-    settle: (ms = delay) => clock.advance(ms + 2 * seekDelay + 2 * limits.seekProbeMs),
-    async start() { const pending = controller.setEnabled(true); await flush(); await pending; await clock.advance(delay + 2 * seekDelay + 2 * limits.seekProbeMs); },
+    settle,
+    async start() { const pending = controller.setEnabled(true); await flush(); await pending; await settle(); },
     expected: () => projectAnchor(current, clock.now(), { leadMs: controller.getState().leadMs }).position,
   };
 }
@@ -357,7 +403,7 @@ test('refresh discards a 700ms-biased wake-up exchange and spaces qualified samp
   const activation = f.controller.setEnabled(true);
   await f.clock.advance(2100);
   assert.equal(f.audio.plays.filter(play => play.src.includes('/audio/')).length, 0, 'no song before qualification');
-  await f.clock.advance(1500); await activation;
+  await f.clock.advance(1500); await activation; await f.settle(0);
   const calls = f.calls.filter(call => call.url.includes('/clock'));
   assert.equal(calls.length, 9);
   assert.ok(calls.slice(2).every((call, i) => call.at - calls[i + 1].at >= 102));
@@ -387,6 +433,7 @@ test('unqualified wake-up probes stay silent and retry with bounded backoff', as
   await f.clock.advance(4000);
   assert.equal(f.calls.length, calls, 'no tight retry loop before the five-second deadline');
   await f.clock.advance(2000);
+  await f.settle(0);
   assert.equal(f.controller.getState().status, 'aligned');
   assert.equal(f.controller.getState().diagnostics.clock.active.rttMs, 2);
   assert.ok(Math.abs(measuredErrorMs(f)) <= 15);
@@ -453,6 +500,7 @@ test('hiding invalidates an unfinished clock round and foreground restarts after
   f.root.ownerDocument.hidden = false; f.root.ownerDocument.dispatchEvent(new Event('visibilitychange'));
   await f.clock.advance(2400);
   assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, 11);
+  await f.settle(0);
   assert.equal(f.controller.getState().status, 'aligned');
   assert.ok(Math.abs(measuredErrorMs(f)) <= 15);
 });
@@ -469,6 +517,7 @@ test('disable and re-enable retain failed-clock backoff without losing its retry
   await f.clock.advance(4000);
   assert.equal(f.calls.filter(call => call.url.includes('/clock')).length, count);
   await f.clock.advance(2000);
+  await f.settle(0);
   assert.equal(f.controller.getState().status, 'aligned');
   assert.ok(Math.abs(measuredErrorMs(f)) <= 15);
 });
@@ -645,9 +694,9 @@ test('startup measures once using a lead change received while play is pending [
   await f.controller.setEnabled(true); await f.clock.advance(100); f.controller.setLeadMs(225);
   await f.settle(300);
   assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8);
-  assert.equal(f.audio.seeks.length, 2, 'one initial seek plus one measured-start correction');
+  assert.equal(f.audio.seeks.length, 1, 'one running seek uses the latest lead after actual startup');
   f.audio.dispatchEvent(new Event('seeked')); f.audio.dispatchEvent(new Event('playing')); await f.clock.advance(8000);
-  assert.equal(f.audio.seeks.length, 2, 'seeked and repeated playing cannot spend another startup correction');
+  assert.equal(f.audio.seeks.length, 1, 'seeked and repeated playing cannot spend another startup correction');
 });
 
 test('an asynchronous event seek settles once and then keeps aligned without chasing drift [D3]', async t => {
@@ -676,18 +725,187 @@ function measuredErrorMs(f) {
   return (f.audio.currentTime - f.controller.getState().leadMs / 1000 - host) * 1000;
 }
 
+test('a delayed first rendered block and clock sawtooth are measured before the single event correction', async t => {
+  const errors = [];
+  for (const seekDelay of [0, 200]) for (const advance of [15, 29]) {
+    const f = fixture({ delay: 300, seekDelay }); t.after(() => f.controller.destroy());
+    // W1 trace: playing/seeked first expose the requested position, then the
+    // first rendered block changes the clock origin. The initial play and a
+    // running seek need not have the same clock-origin error.
+    f.audio.mediaClockShape = (ms, kind) => ms < 240 ? 0
+      : kind === 'play' ? -40 : advance + (((ms - 240) % 23.2) / 23.2 * 2 - 1) * 9;
+    await f.start();
+    assert.equal(f.controller.getState().status, 'aligned');
+    const diagnostic = f.controller.getState().diagnostics;
+    assert.equal(diagnostic.lastEvent.correctionCount, 1);
+    assert.equal(f.audio.seeks.length, 2, 'one running primary seek and one correction');
+    assert.ok(Math.abs(diagnostic.seekDelayEstimateMs - seekDelay) < 1e-6, 'physical seek delay stays separate from clock advance');
+    assert.ok(diagnostic.lastEvent.measurements.every(window => window.elapsedMs >= 500 || window.timeupdates >= 2));
+    assert.equal(f.controller.getState().leadMs, 200);
+    assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+    const seeks = f.audio.seeks.length;
+    for (let i = 0; i < 26; i++) {
+      await f.clock.advance(307);
+      errors.push({ seekDelay, advance, errorMs: measuredErrorMs(f) });
+    }
+    assert.equal(f.audio.seeks.length, seeks, 'the event must finish rather than chase its residual');
+    for (const lead of [225, 250, 200]) {
+      const before = f.audio.seeks.length;
+      f.controller.setLeadMs(lead); await f.settle(0);
+      errors.push({ seekDelay, advance, errorMs: measuredErrorMs(f) });
+      const state = f.controller.getState();
+      assert.equal(state.leadMs, lead);
+      assert.ok(f.audio.seeks.length <= before + 2);
+      assert.ok(Math.abs(state.diagnostics.seekCompensationMs - (seekDelay - advance)) < 3,
+        'already applied compensation is not counted again in the next estimate');
+    }
+  }
+  assert.ok(errors.every(sample => Math.abs(sample.errorMs) <= 15), JSON.stringify(errors));
+});
+
+// Recorded W1 Chromium traces (WSL headless, AudioContext-routed Remote): media
+// time minus wall time in ms after a running seek, keyed by ms since the seek.
+// 872f808: the clock holds a constant -40.6ms for ~520ms, then steps back to the
+// steady intercept; accepting that plateau made the engine compensate +40ms
+// and play ~+45ms ahead (round 1). 78c98fe (d3-initial-seek0/200.json,
+// timeupdate instants): the first rendered block moves the clock ahead instead.
+const RECORDED_SEEK_CLOCKS = {
+  '872f808 seek0': [[20,-0.4],[40,-20.4],[60,-40.4],[80,-40.5],[100,-40.6],[120,-40.6],[140,-40.5],[160,-40.6],[180,-40.6],[200,-40.6],[220,-40.5],[240,-40.5],[260,-40.6],[280,-40.5],[300,-40.5],[320,-40.6],[340,-40.6],[360,-40.6],[380,-40.5],[400,-40.5],[420,-40.6],[440,-40.5],[460,-40.6],[480,-40.7],[500,-40.6],[520,-40.6],[540,1.2],[560,-0.1],[580,1.1],[600,2.6],[620,1.2],[640,2.6],[720,-0.1],[820,1.2],[920,-0.1],[1020,1.1],[1120,-0.1],[1220,3.8],[1320,2.6],[1420,3.9],[1520,2.6],[1620,1.2],[1720,2.5],[1820,1.2],[1920,2.6],[2020,1.1],[2120,2.5],[2220,1.2],[2320,2.6],[2420,1.2],[2520,2.5],[2620,1.1],[2720,-0.1],[2820,1.2],[2920,-0.1]],
+  '872f808 seek200': [[20,-0.5],[40,-20.4],[60,-40.4],[80,-40.5],[100,-40.5],[120,-40.5],[140,-40.5],[160,-40.5],[180,-40.5],[200,-40.5],[220,-40.5],[240,-40.5],[260,-40.5],[280,-40.5],[300,-40.5],[320,-40.5],[340,-40.5],[360,-40.4],[380,-40.5],[400,-40.4],[420,-40.5],[440,-40.6],[460,-40.5],[480,-40.5],[500,-40.5],[520,-40.5],[540,1.2],[560,5.2],[580,9.2],[600,-10.8],[620,-9.4],[640,-5.4],[720,7.9],[820,1.2],[920,-5.4],[1020,8.1],[1120,2.6],[1220,-4.1],[1320,-10.8],[1420,3.9],[1520,-2.8],[1620,-9.4],[1720,5.2],[1820,-1.5],[1920,-8.1],[2020,9.2],[2120,-0.1],[2220,-6.8],[2320,9.2],[2420,3.9],[2520,-5.3],[2620,-12],[2720,5.2],[2820,-1.4],[2920,-10.8]],
+  '78c98fe seek0': [[1,-0.4],[269,28.8],[529,24.7],[799,10.4],[1059,30.8],[1329,14.1],[1590,30.9],[1859,20.2],[2129,27.5],[2389,23.4],[2659,29.5],[2919,26.7],[3189,12.7],[3449,29.4],[3719,16.2],[3980,10.4],[4249,19.5],[4519,29.5],[4779,25.4],[5049,22.1],[5309,28.8],[5579,14.7]],
+  '78c98fe seek200': [[1,-0.4],[262,14.5],[530,2],[800,9.3],[1060,5.3],[1330,15.3],[1590,11.3],[1860,18.8],[2121,13.9],[2390,0.6],[2660,8],[2920,4],[3190,11.3],[3450,7.3],[3720,17.3],[3980,10.5],[4250,19.8],[4512,15.2],[4780,0],[5050,10],[5310,6.1],[5580,13.3]],
+};
+const STEADY_FROM_MS = 600;
+function recordedClock(points) {
+  const last = points[points.length - 1][0];
+  return ms => {
+    const at = ms <= last ? ms : STEADY_FROM_MS + ((ms - STEADY_FROM_MS) % (last - STEADY_FROM_MS));
+    let value = 0;
+    for (const [time, offset] of points) { if (time > at) break; value = offset; }
+    return value;
+  };
+}
+
+test('recorded Chromium post-seek clocks: the transient is never measured and compensation follows the steady intercept', async t => {
+  for (const [name, points] of Object.entries(RECORDED_SEEK_CLOCKS)) for (const seekDelay of [0, 200]) {
+    const label = `${name}, injected seek delay ${seekDelay}ms`;
+    const steady = points.filter(([ms]) => ms >= STEADY_FROM_MS).map(([, offset]) => offset).sort((a, b) => a - b);
+    const steadyMedian = steady[Math.floor(steady.length / 2)];
+    const f = fixture({ delay: 300, seekDelay }); t.after(() => f.controller.destroy());
+    const shape = recordedClock(points);
+    f.audio.mediaClockShape = (ms, kind) => kind === 'seek' ? shape(ms) : 0;
+    await f.start();
+    const diagnostic = f.controller.getState().diagnostics;
+    assert.equal(diagnostic.lastEvent.result, 'measured', label);
+    assert.ok(diagnostic.lastEvent.correctionCount <= 1, label);
+    assert.ok(diagnostic.lastEvent.measurements.length > 0
+      && diagnostic.lastEvent.measurements.every(window => window.timeupdates >= 2 && window.settledMs >= 192), `${label}: settled windows only`);
+    // Direction lock: media ahead of wall (positive steady offset) must seek
+    // earlier, a lagging clock later. The -40.6ms plateau must not be learned.
+    assert.ok(Math.abs(diagnostic.seekCompensationMs - (seekDelay - steadyMedian)) <= 12,
+      `${label}: compensation ${diagnostic.seekCompensationMs} follows the steady intercept ${steadyMedian}`);
+    const errors = [];
+    for (let i = 0; i < 26; i++) { await f.clock.advance(307); errors.push(measuredErrorMs(f)); }
+    const mean = errors.reduce((sum, value) => sum + value, 0) / errors.length;
+    assert.ok(Math.abs(mean) <= 10, `${label}: steady mean error ${mean.toFixed(1)}ms: ${JSON.stringify(errors.map(Math.round))}`);
+    if (name.startsWith('872f808')) assert.ok(errors.every(error => Math.abs(error) <= 15), `${label}: ${JSON.stringify(errors.map(Math.round))}`);
+    assert.ok(f.audio.rateWrites.every(rate => rate === 1), label);
+  }
+});
+
+test('a silent element clock offset (W1 Chromium: -40.6ms while muted) is never measured or learned', async t => {
+  // Recorded at 872f808 and confirmed with volume=0: the plateau ends 15-25ms
+  // after output is restored (at 540, 740 or 1520ms, whenever unmute happened).
+  for (const seekDelay of [0, 200]) {
+    const f = fixture({ delay: 300, seekDelay }); t.after(() => f.controller.destroy());
+    f.audio.silentClockOffsetMs = 40.6; f.audio.volumeWritable = true;
+    const outputs = [];
+    const record = () => outputs.push({ muted: f.audio.muted, volume: f.audio.volume, status: f.controller.getState().status });
+    f.audio.addEventListener('timeupdate', record);
+    await f.start();
+    const diagnostic = f.controller.getState().diagnostics;
+    assert.equal(diagnostic.lastEvent.result, 'measured');
+    const verifying = outputs.filter(output => output.status === 'aligning');
+    assert.ok(verifying.length > 0 && verifying.every(output => !output.muted && output.volume === limits.verifyVolume),
+      'verification runs inaudibly but not exactly silent');
+    assert.equal(f.audio.muted, false);
+    assert.equal(f.audio.volume, 1, 'the listening volume is restored after the event');
+    assert.ok(Math.abs(diagnostic.seekCompensationMs - seekDelay) <= 3,
+      `${seekDelay}ms: compensation ${diagnostic.seekCompensationMs} must not include the silent-clock offset`);
+    const errors = [];
+    for (let i = 0; i < 26; i++) { await f.clock.advance(307); errors.push(measuredErrorMs(f)); }
+    assert.ok(errors.every(error => Math.abs(error) <= 15), `${seekDelay}ms: ${JSON.stringify(errors.map(Math.round))}`);
+    // A later event reuses the learned compensation without drifting by the offset.
+    const data = snapshot({ at: f.clock.now(), position: 60 }); data.state_revision = f.snapshot().state_revision + 1; f.setSnapshot(data);
+    await f.settle(1000);
+    for (let i = 0; i < 10; i++) { await f.clock.advance(307); assert.ok(Math.abs(measuredErrorMs(f)) <= 15, `${seekDelay}ms later event: ${measuredErrorMs(f)}`); }
+    assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+    assert.equal(f.audio.volume, 1);
+  }
+  // Read-only volume (iOS): verification falls back to muted output.
+  const f = fixture({ delay: 300 }); t.after(() => f.controller.destroy());
+  const pending = f.controller.setEnabled(true); await flush(); await pending; await f.clock.advance(400);
+  assert.equal(f.controller.getState().status, 'aligning');
+  assert.equal(f.audio.muted, true);
+  assert.deepEqual(f.audio.volumeWrites, []);
+  await f.settle();
+  assert.equal(f.audio.muted, false);
+});
+
+test('a clock below its landing line is never a correction basis: the event ends unverified without a seek', async t => {
+  // W1 WebKit: -100ms for more than 1.5s, which later stepped to +80ms.
+  const f = fixture({ delay: 300 }); t.after(() => f.controller.destroy());
+  f.audio.mediaClockShape = (ms, kind) => kind === 'seek' && ms >= 40 ? -100 : 0;
+  await f.start();
+  const state = f.controller.getState(), event = state.diagnostics.lastEvent;
+  assert.equal(event.result, 'unverified');
+  assert.equal(event.correctionCount, 0);
+  assert.equal(f.audio.seeks.length, 1, 'only the primary positioning seek');
+  assert.equal(state.diagnostics.seekCompensationMs ?? null, null, 'nothing is learned from the transient');
+  assert.equal(f.audio.muted, false, 'output is restored');
+  assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+});
+
+test('playing and duplicate timeupdate events cannot accept the seek before a stable observation window', async t => {
+  const f = fixture({ delay: 0 }); t.after(() => f.controller.destroy());
+  f.audio.timeupdateMs = 0; // timeupdates are dispatched explicitly below
+  await f.controller.setEnabled(true); await f.clock.advance(300);
+  assert.equal(f.controller.getState().status, 'aligning');
+  assert.equal(f.audio.muted, true);
+  for (let i = 0; i < 4; i++) {
+    f.audio.dispatchEvent(new Event('playing')); f.audio.dispatchEvent(new Event('timeupdate'));
+  }
+  assert.equal(f.controller.getState().status, 'aligning', 'repeated events at one media instant count once');
+  await f.clock.advance(2000);
+  assert.equal(f.controller.getState().status, 'aligning', 'elapsed time alone never qualifies a window');
+  assert.equal(f.audio.muted, true, 'output stays silent until the event is measured');
+  // Two distinct timeupdates end the start phase (positioning seek), two more
+  // after landing start the window.
+  for (let i = 0; i < 4; i++) { f.audio.dispatchEvent(new Event('timeupdate')); await f.clock.advance(60); }
+  assert.equal(f.controller.getState().status, 'aligning', 'two distinct timeupdates start the window but do not measure');
+  assert.equal(f.controller.getState().diagnostics.positioningPending, true);
+  await f.clock.advance(limits.seekStableWindowMs);
+  const event = f.controller.getState().diagnostics.lastEvent;
+  assert.equal(f.controller.getState().status, 'aligned', 'a stable window after the settle point is accepted');
+  assert.equal(event.result, 'measured');
+  assert.ok(event.measurements.every(window => window.timeupdates >= 2 && window.settledMs >= 192));
+  assert.ok(Math.abs(measuredErrorMs(f)) <= 15);
+});
+
 test('desktop and 200ms phone seek latency finish each event within 15ms using at most one follow-up', async t => {
   for (const seekDelay of [0, 200]) {
     const f = fixture({ delay: 73, seekDelay }); t.after(() => f.controller.destroy()); await f.start();
     assert.equal(f.controller.getState().status, 'aligned');
     assert.ok(Math.abs(measuredErrorMs(f)) <= 15, `${seekDelay}ms startup: ${measuredErrorMs(f)}`);
-    assert.equal(f.audio.seeks.length, 2, 'the event has one initial positioning and one measured correction');
-    for (const latency of [300, 100, 200]) {
+    assert.equal(f.audio.seeks.length, seekDelay ? 2 : 1, 'only a measured seek error requires the single follow-up');
+    for (const [index, latency] of [300, 100, 200].entries()) {
       f.audio.seekDelay = latency;
-      const data = snapshot({ at: f.clock.now(), position: 30 + latency / 100 });
+      // Every sample must be an explicit >=500ms Host trajectory jump,
+      // independent of how long the previous verification window took.
+      const data = snapshot({ at: f.clock.now(), position: 30 + index * 20 + latency / 100 });
       data.state_revision = f.snapshot().state_revision + 1; f.setSnapshot(data);
       const eventSeeks = f.audio.seeks.length;
-      await f.clock.advance(1000);
+      await f.settle(1000);
       assert.ok(Math.abs(measuredErrorMs(f)) <= 15, `${latency}ms seek: ${measuredErrorMs(f)}`);
       const event = f.controller.getState().diagnostics.lastEvent;
       assert.ok(event.correctionCount <= 1); assert.ok(f.audio.seeks.length <= eventSeeks + 1);
@@ -705,7 +923,7 @@ test('seek delay estimates survive song changes while the manual device lead sta
   for (const [generation, latency] of [[2, 300], [3, 100]]) {
     f.audio.seekDelay = latency;
     const next = snapshot({ at: f.clock.now(), position: 1, generation }); next.state_revision = generation;
-    f.setSnapshot(next); await flush(); await f.clock.advance(1000);
+    f.setSnapshot(next); await flush(); await f.settle(1000);
     assert.ok(Math.abs(measuredErrorMs(f)) <= 15);
     const diagnostics = f.controller.getState().diagnostics;
     assert.ok(diagnostics.seekDelayEstimateMs >= 100 && diagnostics.seekDelayEstimateMs <= 300);
@@ -731,9 +949,11 @@ test('pause/resume, seek, AV delay, output changes and generation changes retain
   assert.equal(f.controller.getState().status, 'aligning');
   data = structuredClone(data); data.state_revision++; data.player_status.anchor.paused = false;
   data.player_status.anchor.audio_time = 70; data.player_status.anchor.host_mono_ms = f.clock.now(); f.setSnapshot(data);
-  assert.ok(Math.abs(f.audio.currentTime - 70.2) < 1e-8);
+  assert.equal(f.audio.muted, true, 'Host recovery immediately begins muted event alignment');
+  await f.settle(0);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8);
   data = structuredClone(data); data.state_revision++; data.player_settings.av_delay.effective_delay_ms = 750; f.setSnapshot(data);
-  assert.ok(Math.abs(f.audio.currentTime - 69.7) < 1e-8);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 1e-8);
   data = structuredClone(data); data.state_revision++; data.player_status.anchor.source = 'cast'; f.setSnapshot(data);
   assert.equal(f.audio.paused, true); assert.equal(f.controller.getState().status, 'output_unavailable');
   data = snapshot({ at: f.clock.now(), position: 1, generation: 2 });
@@ -741,6 +961,7 @@ test('pause/resume, seek, AV delay, output changes and generation changes retain
   data.current_item = { ...data.current_item, id: 'next', artifact_set_id: 'b' }; data.player_status.item_id = 'next';
   f.setSnapshot(data); await flush(); await f.clock.advance(100);
   assert.equal(f.audio.src, '/api/ear-monitor/audio/next/b/p1');
+  await f.settle(0);
   assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
   assert.equal(f.controller.getState().status, 'aligned');
   assert.equal(f.audio.plays.filter(play => play.src.startsWith('blob:')).length, 1, 'no new unlock across songs');
@@ -1126,8 +1347,10 @@ test('confirmed paused and ready-paused observations remain aligned until Host p
     assert.equal(f.controller.getState().status, 'aligned', `${phase} does not become an endless alignment notice`);
     assert.ok(Math.abs(f.audio.currentTime - 10.4) < 1e-9);
     const recovered = snapshot({ at: f.clock.now(), position: 23 }); recovered.state_revision = 3;
+    const plays = f.audio.plays.length;
     f.setSnapshot(recovered);
-    assert.ok(f.audio.currentTime >= 23.2, 'a playing observation immediately seeks the current anchor');
+    assert.equal(f.audio.plays.length, plays + 1, 'a playing observation immediately requests muted playback');
+    assert.equal(f.audio.muted, true);
     await f.settle(200);
     assert.equal(f.controller.getState().status, 'aligned');
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);
@@ -1146,8 +1369,10 @@ test('starting and ambiguous U13 observations wait without inventing playback, t
     await f.clock.advance(10000);
     assert.equal(f.audio.currentTime, 10.2, 'false intent never authorizes extrapolated playback');
     const recovered = snapshot({ at: f.clock.now(), position: 23 }); recovered.state_revision = 2;
+    const plays = f.audio.plays.length;
     f.setSnapshot(recovered);
-    assert.ok(f.audio.currentTime >= 23.2, 'recovery immediately seeks the current anchor');
+    assert.equal(f.audio.plays.length, plays + 1, 'recovery immediately starts muted alignment');
+    assert.equal(f.audio.muted, true);
     await f.settle(200);
     assert.equal(f.controller.getState().status, 'aligned');
     assert.ok(Math.abs(f.audio.currentTime - f.expected()) < .031);

@@ -9,6 +9,8 @@
     defaultLeadMs: 200, minLeadMs: -5000, maxLeadMs: 5000,
     intentLimitMs: 3000, discontinuityThreshold: .500, startThreshold: .015, clockEventRefreshMs: 60000,
     seekProbeMs: 16, seekProbeLimitMs: 2500, maxSeekDelayMs: 2000, seekSmoothing: .25,
+    seekSettleTimeupdates: 2, seekTimeupdateProgressMs: 50, seekStallMs: 20, verifyVolume: .0001,
+    seekStableWindowMs: 256, seekStableSamples: 8, seekStableSpreadMs: 30, maxSeekClockAdvanceMs: 100,
     clockSamples: 8, clockMinSamples: 3, clockMaxRttMs: 30, clockSampleGapMs: 100,
     clockMinRoundMs: 2000, clockFollowupMs: 5000, clockRetryMs: 5000,
     prepareIntervalMs: 2000, prepareLimitMs: 60000,
@@ -127,7 +129,25 @@
     // Subtract media progress since the requested position, so a later frame
     // does not turn timer/event dispatch latency into decoder latency.
     const delay = observedAt - issuedAt - (playing ? (actualTime - requestedTime) * 1000 : 0);
-    return delay >= -1 && delay <= limits.maxSeekDelayMs ? Math.max(0, delay) : null;
+    // This is the effective media-clock intercept, not just decoder wall time.
+    // A first rendered block may move currentTime ahead, making it negative.
+    return delay >= -limits.maxSeekClockAdvanceMs && delay <= limits.maxSeekDelayMs ? delay : null;
+  }
+
+  function median(values) {
+    const sorted = values.slice().sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  }
+
+  function positionWindow(samples) {
+    if (samples.length < limits.seekStableSamples || samples[samples.length - 1].at - samples[0].at < 192) return null;
+    const errors = samples.map(sample => sample.errorMs), min = Math.min(...errors), max = Math.max(...errors);
+    if (max - min > limits.seekStableSpreadMs) return null;
+    const delays = samples.map(sample => sample.compensationMs).filter(finite);
+    const landed = samples.map(sample => sample.landedOffsetMs).filter(finite);
+    return { errorMs: median(errors), minErrorMs: min, maxErrorMs: max, samples: samples.length,
+      spanMs: samples[samples.length - 1].at - samples[0].at, compensationMs: delays.length ? median(delays) : null,
+      landedOffsetMs: landed.length ? median(landed) : null };
   }
 
   function smoothSeekDelay(previous, measured) {
@@ -202,8 +222,8 @@
       this.catalogVersion = 0;
       this.activationVersion = 0;
       this.startVersion = 0;
-      this.startDelayMs = 0;
       this.seekDelayMs = null;
+      this.seekCompensationMs = null;
       this.positionSequence = 0;
       this.intentStartedHostMs = null;
       this.alignmentPending = null;
@@ -282,12 +302,32 @@
       this.audio.preservesPitch = true;
       this.audio.muted = true;
       this.listen(this.audio, "loadedmetadata", () => this.reconcile());
-      this.listen(this.audio, "playing", () => this.playing());
+      this.listen(this.audio, "playing", () => { this.lastPlayingAt = this.now(); this.playing(); });
       this.listen(this.audio, "seeked", () => {
         this.alignmentSeeking = false;
         this.seekLanded();
       });
-      this.listen(this.audio, "timeupdate", () => this.probePositioning());
+      this.listen(this.audio, "timeupdate", () => {
+        const event = this.positioning;
+        if (!event) return;
+        const actual = this.audio.currentTime;
+        if (event.phase === "starting" && finite(event.playOrigin) && this.mediaRunning(event)
+          && actual >= (event.startTickTime ?? event.playOrigin) + limits.seekTimeupdateProgressMs / 1000) {
+          event.startTimeupdates = (event.startTimeupdates || 0) + 1; event.startTickTime = actual;
+        }
+        // Count only timeupdates at distinct media times showing real progress
+        // after a running seek landed. The landing-time timeupdate is excluded.
+        if (finite(event.landedAt) && event.mode !== "paused" && this.mediaRunning(event)
+          && this.now() > (event.lastTimeupdateAt ?? -Infinity)
+          && actual >= event.probeTime + limits.seekTimeupdateProgressMs / 1000
+          && actual > (event.lastTimeupdateTime ?? -Infinity) + .0001) {
+          event.timeupdates++; event.lastTimeupdateAt = this.now(); event.lastTimeupdateTime = actual;
+          // Only samples after the settle point count, so a post-seek clock
+          // step cannot fall inside an accepted window.
+          if (event.timeupdates === limits.seekSettleTimeupdates) { event.settledAt = this.now(); event.samples = []; }
+        }
+        this.probePositioning();
+      });
       this.listen(this.audio, "error", () => { void this.mediaError(); });
       this.listen(this.audio, "pause", () => {
         // A browser interruption is not a Host pause. It needs another gesture.
@@ -326,6 +366,7 @@
       if (!this.audio) return;
       // Mute first so an owned pause cannot be mistaken for an interruption.
       this.audio.muted = true;
+      this.restoreVolume();
       this.audio.pause();
       this.audio.playbackRate = 1;
       if (clear) {
@@ -782,21 +823,46 @@
       this.cancelPositioning();
       const event = { id: ++this.positionSequence, reason, at: this.now(), version: ++this.startVersion,
         mode: target.playing ? start ? "start" : "playing" : "paused", corrected: false,
-        primaryErrorMs: null, finalErrorMs: null, seekDelayMs: null,
+        phase: start ? "starting" : "seeking", issuedAt: this.now(),
+        startErrorMs: null, startDelayMs: null, primaryErrorMs: null, finalErrorMs: null, seekDelayMs: null,
+        samples: [], timeupdates: 0, measurements: [],
         clock: this.activeClock && { rttMs: this.activeClock.rttMs, samples: this.activeClock.samples,
           sampledAt: this.activeClock.sampledAt, ageMs: this.now() - this.activeClock.sampledAt } };
       this.positioning = event;
       this.alignmentPending = null;
-      this.audio.muted = true;
+      if (target.playing) this.duckOutput(); else this.audio.muted = true;
       this.audio.playbackRate = 1;
       this.setStatus("aligning");
-      this.issuePositioningSeek(event, target.position + (target.playing
-        ? ((this.seekDelayMs || 0) + (start ? this.startDelayMs : 0)) / 1000 : 0));
+      if (start) {
+        // First play and a running seek can establish different media-clock
+        // origins. Measure both alignment seeks during muted real playback;
+        // start-up wall time must not substitute for a settled seek intercept.
+        this.playPositioning(event);
+        this.schedulePositionProbe();
+      } else this.issuePositioningSeek(event, target.position + (target.playing ? (this.seekCompensationMs || 0) / 1000 : 0));
+    }
+
+    playPositioning(event) {
+      if (this.positioning !== event || this.audio.seeking || event.playAt !== undefined) return;
+      event.playAt = this.now(); event.playOrigin = this.audio.currentTime;
+      this.starting = { at: event.playAt, version: event.version };
+      let playing;
+      try { playing = this.audio.play(); } catch (error) { playing = Promise.reject(error); }
+      Promise.resolve(playing).catch(error => {
+        if (this.positioning !== event || event.version !== this.startVersion) return;
+        if (error.name === "NotAllowedError") {
+          this.stopAudio(); this.unlocked = false; this.resumeRequired = true; this.setStatus("resume_required");
+        } else if (error.name !== "AbortError") void this.mediaError();
+      });
     }
 
     issuePositioningSeek(event, position) {
       if (this.positioning !== event) return;
       event.issuedAt = this.now(); event.landedAt = null; event.probeTime = null;
+      event.samples = []; event.timeupdates = 0; event.settledAt = null;
+      event.lastTimeupdateAt = event.lastTimeupdateTime = null;
+      // Silence only the seek discontinuity; measurement happens audibly.
+      if (event.mode === "paused") this.audio.muted = true; else this.duckOutput();
       if (!this.seek(position)) { this.finishPositioning(event, "seek_failed"); return; }
       event.seekTarget = this.lastSeekTarget;
       if (!this.audio.seeking) this.seekLanded();
@@ -805,28 +871,24 @@
 
     seekLanded() {
       const event = this.positioning;
-      if (!event || this.audio.seeking || event.landedAt !== null) return;
+      if (!event || this.audio.seeking) return;
+      if (event.phase === "starting") { this.playPositioning(event); return; }
+      if (event.landedAt !== null) return;
       event.landedAt = this.now(); event.probeTime = this.audio.currentTime;
       if (event.mode === "paused") { this.measurePositioning(event); return; }
-      if (event.mode === "start" && !event.corrected) event.primarySeekMs = event.landedAt - event.issuedAt;
-      if (this.audio.paused || (event.mode === "start" && event.playAt === undefined)) {
-        event.playAt = this.now();
-        this.starting = { at: event.playAt, version: event.version };
-        let playing;
-        try { playing = this.audio.play(); } catch (error) { playing = Promise.reject(error); }
-        Promise.resolve(playing).catch(error => {
-          if (this.positioning !== event || event.version !== this.startVersion) return;
-          if (error.name === "NotAllowedError") {
-            this.stopAudio(); this.unlocked = false; this.resumeRequired = true; this.setStatus("resume_required");
-          } else if (error.name !== "AbortError") void this.mediaError();
-        });
-      }
+      if (this.audio.paused) this.playPositioning(event);
       this.schedulePositionProbe();
     }
 
     schedulePositionProbe() {
       const event = this.positioning;
-      if (!event || this.positionProbeTimer || this.now() - event.issuedAt >= limits.seekProbeLimitMs) return;
+      if (!event || this.positionProbeTimer) return;
+      if (this.now() - (event.landedAt ?? event.playAt ?? event.issuedAt) >= limits.seekProbeLimitMs) {
+        // No valid settled window in time: finish without a correction rather
+        // than correct from an unverified observation.
+        if (finite(event.landedAt) && event.mode !== "paused") this.finishPositioning(event, "unverified");
+        return;
+      }
       this.positionProbeTimer = this.later(() => {
         this.positionProbeTimer = null;
         this.probePositioning();
@@ -834,37 +896,122 @@
       }, limits.seekProbeMs);
     }
 
-    probePositioning(playing = false) {
+    probePositioning() {
       const event = this.positioning;
       if (!event || this.destroyed || this.audio.seeking) return;
+      if (event.phase === "starting") {
+        this.playPositioning(event);
+        const actual = this.audio.currentTime, target = this.target();
+        if (this.audio.paused || !target?.playing || actual <= event.playOrigin + .0001) return;
+        if (event.startErrorMs === null) {
+          event.startErrorMs = (actual - target.position) * 1000;
+          event.startDelayMs = clamp(this.now() - event.playAt - (actual - event.playOrigin) * 1000, 0, 1000);
+          this.diagnostics.lastStartErrorMs = event.startErrorMs;
+          this.diagnostics.lastStartDelayMs = event.startDelayMs;
+        }
+        // The first rendered blocks after playback starts read ahead of the
+        // later clock; position only once playback has run past them.
+        if ((event.startTimeupdates || 0) < limits.seekSettleTimeupdates) return;
+        event.phase = "seeking"; this.starting = null;
+        this.issuePositioningSeek(event, target.position + (this.seekCompensationMs || 0) / 1000);
+        return;
+      }
       if (event.landedAt === null) { this.seekLanded(); return; }
       if (event.mode === "paused") { this.measurePositioning(event); return; }
-      if (!this.audio.paused && (playing || this.audio.currentTime > event.probeTime + .0001)) this.measurePositioning(event);
+      // A playing event alone may precede an advancing media clock. Verify
+      // progress even after that event, and subtract it from the seek latency.
+      if (this.mediaRunning(event) && this.audio.currentTime > event.probeTime + .0001) {
+        const actual = this.audio.currentTime, target = this.target();
+        if (!target?.playing) return;
+        const window = this.samplePositioning(event, actual, target);
+        if (window) this.measurePositioning(event, window);
+      }
     }
 
-    measurePositioning(event) {
+    // W1 Chromium: an exactly silent element (muted, or volume 0) reports a
+    // media clock ~40.6ms behind the audible one and steps forward when output
+    // returns, so a muted measurement is biased by that amount. Running-event
+    // verification ducks to an inaudible non-zero volume where the platform
+    // allows it; where volume is read-only (iOS) it keeps the muted fallback.
+    duckOutput() {
+      if (this.duckedVolume === null || this.duckedVolume === undefined) {
+        const previous = this.audio.volume;
+        try { this.audio.volume = limits.verifyVolume; } catch { /* read-only volume */ }
+        if (Math.abs(this.audio.volume - limits.verifyVolume) > 1e-6) { this.audio.muted = true; return; }
+        this.duckedVolume = finite(previous) && previous > limits.verifyVolume ? previous : 1;
+      }
+      this.audio.muted = false;
+    }
+
+    restoreVolume() {
+      if (this.duckedVolume === null || this.duckedVolume === undefined) return;
+      try { this.audio.volume = this.duckedVolume; } catch { /* read-only volume */ }
+      this.duckedVolume = null;
+    }
+
+    // Real playback after the seek: not paused, not seeking, and a playing event
+    // since this event's own play request (if it made one).
+    mediaRunning(event) {
+      return !this.audio.paused && !this.audio.seeking && !this.alignmentSeeking
+        && finite(this.lastPlayingAt) && this.lastPlayingAt >= (event.playAt ?? -Infinity);
+    }
+
+    samplePositioning(event, actual, target) {
+      // No measurement before the settle point: elapsed time alone never
+      // qualifies a window, so an invalid observation cannot cause a correction.
+      if (event.timeupdates < limits.seekSettleTimeupdates || !this.mediaRunning(event)) return null;
+      const now = this.now();
+      event.samples.push({ at: now, errorMs: (actual - target.position) * 1000,
+        compensationMs: seekResumeDelay(event.issuedAt, now, event.seekTarget, actual),
+        // Media progress since landing minus wall time since landing.
+        landedOffsetMs: (actual - event.probeTime) * 1000 - (now - event.landedAt) });
+      event.samples = event.samples.filter(sample => sample.at >= now - limits.seekStableWindowMs).slice(-64);
+      const window = positionWindow(event.samples);
+      if (!window) return null;
+      // A clock running below its landing line is a transient that later steps
+      // forward (W1 Chromium -40ms while silent; W1 WebKit -100ms for over
+      // 1.5s, then +80ms). Never correct from it: the physical seek delay is
+      // already in the intercept, and an unverified event is safer than a
+      // wrong correction.
+      if (window.landedOffsetMs < -limits.seekStallMs) return null;
+      event.measurements.push({ ...window, elapsedMs: now - event.landedAt, settledMs: now - event.settledAt,
+        timeupdates: event.timeupdates, phase: event.phase, corrected: event.corrected });
+      return window;
+    }
+
+    measurePositioning(event, window = null) {
       if (this.positioning !== event) return;
       const target = this.target();
       if (!target || (event.mode !== "paused" && !target.playing)) return;
-      const actual = this.audio.currentTime, error = (actual - target.position) * 1000;
-      const measured = event.mode === "start" && !event.corrected ? event.primarySeekMs
-        : seekResumeDelay(event.issuedAt, this.now(), event.seekTarget, actual, event.mode !== "paused");
+      const actual = this.audio.currentTime, error = window ? window.errorMs : (actual - target.position) * 1000;
+      const measured = event.landedAt - event.issuedAt;
+      const compensation = window?.compensationMs;
       if (finite(measured)) {
         event.seekDelayMs = measured;
-        this.seekDelayMs = smoothSeekDelay(this.seekDelayMs, measured);
-        this.diagnostics.seekDelayEstimateMs = this.seekDelayMs;
+        if (event.mode !== "paused") {
+          this.seekDelayMs = smoothSeekDelay(this.seekDelayMs, measured);
+          this.diagnostics.seekDelayEstimateMs = this.seekDelayMs;
+          if (finite(compensation)) {
+            this.seekCompensationMs = smoothSeekDelay(this.seekCompensationMs, compensation);
+            this.diagnostics.seekCompensationMs = this.seekCompensationMs;
+          }
+        }
       }
       if (!event.corrected) {
         event.primaryErrorMs = error;
-        if (event.mode === "start") {
-          this.startDelayMs = clamp(this.now() - event.playAt - (actual - event.seekTarget) * 1000, 0, 1000);
-          this.diagnostics.lastStartErrorMs = error;
-        }
-        if (Math.abs(error) > limits.startThreshold * 1000) {
+        event.primarySeekDelayMs = measured;
+        if (Math.max(Math.abs(window?.minErrorMs ?? error), Math.abs(window?.maxErrorMs ?? error)) > limits.startThreshold * 1000) {
           event.corrected = true;
           this.starting = null;
           this.diagnostics.positioningCorrections++;
-          this.issuePositioningSeek(event, target.position + (target.playing ? (measured ?? this.seekDelayMs ?? 0) / 1000 : 0));
+          // Each seek lands with its own clock-reading offset (W1 Chromium:
+          // about +-6ms), so within that noise the session estimate, which
+          // already includes this window, predicts better than one window. A
+          // larger difference is a real latency change: use this window.
+          const session = this.seekCompensationMs;
+          const correction = finite(compensation) && !(finite(session) && Math.abs(compensation - session) <= limits.seekStableSpreadMs / 2)
+            ? compensation : session ?? 0;
+          this.issuePositioningSeek(event, target.position + (target.playing ? correction / 1000 : 0));
           return;
         }
       }
@@ -874,15 +1021,25 @@
 
     finishPositioning(event, result) {
       if (this.positioning !== event) return;
+      const last = event.measurements[event.measurements.length - 1];
       const summary = { id: event.id, reason: event.reason, at: event.at, completedAt: this.now(), result,
-        primaryErrorMs: event.primaryErrorMs, finalErrorMs: event.finalErrorMs, seekDelayMs: event.seekDelayMs,
-        correctionCount: event.corrected ? 1 : 0, clock: event.clock };
+        startErrorMs: event.startErrorMs, startDelayMs: event.startDelayMs,
+        primaryErrorMs: event.primaryErrorMs, primarySeekDelayMs: event.primarySeekDelayMs,
+        finalErrorMs: event.finalErrorMs, seekDelayMs: event.seekDelayMs,
+        finalErrorMinMs: last?.minErrorMs ?? event.finalErrorMs, finalErrorMaxMs: last?.maxErrorMs ?? event.finalErrorMs,
+        seekCompensationMs: last?.compensationMs ?? null,
+        seekClockAdvanceMs: last?.compensationMs == null ? null : event.seekDelayMs - last.compensationMs,
+        correctionCount: event.corrected ? 1 : 0, measurements: event.measurements, clock: event.clock };
       this.diagnostics.events = [...this.diagnostics.events, summary].slice(-12);
       this.diagnostics.lastEvent = summary;
       this.cancelPositioning(); this.starting = null;
-      if (result !== "measured") this.recoveryArmed = false;
-      if (this.mayPlay() && !this.audio.seeking && result === "measured") this.audio.muted = false;
-      this.setStatus(result === "measured" ? this.target()?.status || "aligning" : "aligning");
+      const settled = result === "measured" || result === "unverified";
+      if (!settled) this.recoveryArmed = false;
+      const audible = this.mayPlay() && !this.audio.seeking && settled;
+      if (!audible) this.audio.muted = true;
+      this.restoreVolume();
+      if (audible) this.audio.muted = false;
+      this.setStatus(settled ? this.target()?.status || "aligning" : "aligning");
     }
 
     recordLargeRealignment(reason, error) {
@@ -975,7 +1132,7 @@
     }
 
     playing() {
-      if (this.mayPlay()) this.probePositioning(true);
+      if (this.mayPlay()) this.probePositioning();
     }
 
     async mediaError() {

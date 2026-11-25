@@ -210,7 +210,7 @@ async function openRemote(t, browser, host, engineName, {seekDelayMs = 0} = {}) 
       }
       for (const type of ['pause', 'playing', 'seeked']) element.addEventListener(type, () => {
         if (isEar(element)) window.__earEvents.push({type, at: (performance.now() + (window.__monoOffset ?? NaN)), t: element.currentTime,
-          muted: element.muted, src: element.currentSrc});
+          muted: element.muted || element.volume < .01, src: element.currentSrc});
       });
       if (routeAudioContext) element.addEventListener('loadstart', () => {
         if (!isEar(element) || element.__earRouted) return;
@@ -309,7 +309,7 @@ async function pageClock(page) {
 const earAudioIndex = page => page.evaluate(() => {
   const elements = window.__earAudio.filter(element => String(element.currentSrc || element.src).includes('/api/ear-monitor/'));
   return {count: window.__earAudio.length, ear: elements.length, index: window.__earAudio.indexOf(elements[0]),
-    src: elements[0]?.currentSrc || '', paused: elements[0]?.paused, muted: elements[0]?.muted};
+    src: elements[0]?.currentSrc || '', paused: elements[0]?.paused, muted: elements[0] && (elements[0].muted || elements[0].volume < .01)};
 });
 
 // One synchronized observation: Host video position (observed position) interpolated to the Remote sample instant.
@@ -323,7 +323,7 @@ async function alignment(host, remote) {
     const element = window.__earAudio.find(node => String(node.currentSrc || node.src).includes('/api/ear-monitor/'));
     const local = performance.now();
     const projection = BilikaraEarMonitor.projectAnchor(state.data, local + window.__earOffset, {leadMs: remoteEarMonitorModel.leadMs});
-    return {at: local + window.__monoOffset, t: element?.currentTime, paused: element?.paused, muted: element?.muted,
+    return {at: local + window.__monoOffset, t: element?.currentTime, paused: element?.paused, muted: element && (element.muted || element.volume < .01),
       rate: element?.playbackRate, rates: window.__earRates.slice(), seekWrites: window.__earSeeks.length,
       program: JSON.stringify([state.data.state_epoch, state.data.playback_generation, state.data.current_item?.id, element?.src]),
       diagnostics: remoteEarMonitorController.getState().diagnostics,
@@ -505,7 +505,7 @@ const firstEarEvent = (remote, type, since, timeout, filter = {}) => remote.wait
     const status = state.data.player_status;
     return {model: remoteEarMonitorModel.status, trace: window.__earTrace.filter(entry => entry.at >= since).map(entry => entry.status),
       anchor: status?.anchor && {paused: status.anchor.paused, intent: status.anchor.play_intent, seq: status.anchor.status_sequence}, phase: status?.observed_phase,
-      audio: element && {paused: element.paused, muted: element.muted, t: element.currentTime, rs: element.readyState},
+      audio: element && {paused: element.paused, muted: element.muted, volume: element.volume, t: element.currentTime, rs: element.readyState},
       events: window.__earEvents.filter(entry => entry.at >= since).map(entry => entry.type)};
   }, since))}`));
 const unexpected = statuses => statuses.filter(status => ['resume_required', 'disconnected', 'unavailable', 'off', 'no_tracks', 'output_unavailable'].includes(status));
@@ -711,15 +711,19 @@ for (const seekDelayMs of [0, 200]) {
       const tolerance = tolerances((await remoteClock(remote)).rtt);
       const verifyEvent = async label => {
         const samples = await assertAligned(label, hostPage, remote, 'chromium', tolerance);
+        const diagnostic = await remote.evaluate(() => remoteEarMonitorController.getState().diagnostics);
+        // Keep the event measurements even if the strict independent check
+        // fails: seeked-time acceptance can hide the first rendered block.
+        console.log(`W1-D3 ${label}: ${JSON.stringify({lastEvent: diagnostic.lastEvent, clock: diagnostic.clock})}`);
         assert.ok(samples.every(sample => Math.abs(sample.audible) <= 15),
           `${label}: independent audible positions stay within 15ms: ${JSON.stringify(samples.map(sample => sample.audible))}`);
-        const diagnostic = await remote.evaluate(() => remoteEarMonitorController.getState().diagnostics);
         assert.equal(diagnostic.positioningPending, false);
         assert.equal(diagnostic.lastEvent.result, 'measured');
         assert.ok(diagnostic.events.every(event => event.correctionCount <= 1), 'one verification correction per event');
         assert.ok(diagnostic.clock.active.samples >= 3 && diagnostic.clock.active.rttMs <= 30, 'qualified clock before sound');
         if (seekDelayMs) assert.ok(diagnostic.seekDelayEstimateMs >= 180, 'the native 200ms seek delay is actually measured');
-        console.log(`W1-D3 ${label}: ${JSON.stringify({lastEvent: diagnostic.lastEvent, clock: diagnostic.clock})}`);
+        assert.ok(diagnostic.lastEvent.measurements.every(window => window.elapsedMs >= 500 || window.timeupdates >= 2),
+          'each running seek is accepted only after an observed stable window');
       };
       await verifyEvent('D3 initial');
       const initial = await remote.evaluate(() => ({lead: remoteEarMonitorModel.leadMs,
