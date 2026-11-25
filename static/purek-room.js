@@ -268,19 +268,19 @@
   }
   function paint(){
     paintPipelineCheck();
-    const connected=snapshot?.connected===true,output=snapshot?.output;
+    const connected=snapshot?.connected===true,output=snapshot?.output,home=snapshot?.room_kind==="home";
     if(connected||officialOwner&&officialOwner!==candidateKey()){officialUrl="";officialOwner="";}
     byId("purek-output").hidden=!connected;
     byId("purek-output-name").textContent=connected?`${t("purek.title")} · ${snapshot.room_name||""}`:"";
     const recovery=assistance.recovery?.available===true;
-    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":snapshot?.room_kind==="home"?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
+    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
     const reconnecting=Boolean(cast().auto_reconnect);
     const entryKey=reconnecting?"purek.manage":canReconnect()?"cast.reconnect":connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
     byId("purek-open").setAttribute("aria-haspopup",connected&&!mobile&&!reconnecting?"false":"dialog");
     byId("purek-open").dataset.i18n=entryKey;byId("purek-open").textContent=t(entryKey);byId("purek-open").disabled=pending||(!reconnecting&&snapshot?.busy===true);
     const dialogKey=snapshot?.connected?"purek.manage":mobile?(snapshot?.room_name?"purek.title":"ktv.scan"):"ktv.selectDevice";
     byId("purek-dialog-title").dataset.i18n=dialogKey;byId("purek-dialog-title").textContent=t(dialogKey);
-    const help=byId("purek-dialog-acquisition-help");help.dataset.i18n=snapshot?.room_kind==="home"?"purek.homeHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
+    const help=byId("purek-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
     byId("purek-authorization-step").hidden=!snapshot?.room_name;
     byId("purek-room-name").textContent=snapshot?.room_name||"";
     const reason={purek_output_no_av_transport:"noAvTransport",purek_output_no_video_format:"noVideoFormat",purek_output_validation_required:"validationRequired",purek_output_context_changed:"contextChanged",purek_output_interrupted:"interrupted",purek_output_not_requested:"notRequested",purek_output_request_rejected:"requestRejected",purek_output_no_delivery:"noDelivery"}[output?.last_error];
@@ -295,7 +295,7 @@
     const probe=byId("purek-probe");probe.hidden=!connected;probe.disabled=pending||snapshot?.busy===true||output?.pipeline_level!=null;
     probe.textContent=t(probe.hasAttribute("aria-busy")?"purek.working":"purek.output.probe");
     const submit=byId("purek-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery);submit.disabled=pending||reconnecting||snapshot?.busy===true||assistance.session?.status==="connecting"||!connected&&active()&&assistance.candidate_owned!==true;
-    submit.textContent=t(pending?"purek.working":canReconnect()?"cast.reconnect":connected?"purek.disconnect":officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
+    submit.textContent=t(pending?"purek.working":canReconnect()?"cast.reconnect":connected?"purek.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
     byId("purek-cancel").hidden=submit.hidden;
     byId("purek-cancel").parentElement.hidden=submit.hidden;
     modal.classList.toggle("is-actions-empty",submit.hidden);
@@ -308,7 +308,7 @@
     else if(storedShown){byId("purek-error").hidden=true;storedShown=false;}
     byId("ktv-host-local-scan").hidden=!mobile;
     scanner.setDisabled(pending);
-    byId("ktv-host-authorization").hidden=connected||!officialUrl&&!candidateKey();
+    byId("ktv-host-authorization").hidden=connected||home||!officialUrl&&!candidateKey();
     byId("ktv-host-load-authorization").hidden=!!officialUrl||!candidateKey();
     byId("ktv-host-load-authorization").disabled=pending||snapshot?.busy===true;
     byId("ktv-host-copy-authorization").hidden=!officialUrl;
@@ -324,7 +324,8 @@
     // instead of reporting a disconnect, and name the reason when it expires.
     const sessionKey=s?.kind==="resume"&&s.status==="approval_pending"?"ktv.resumeApprovalPending"
       :s?.status==="disconnected"&&s.end_reason==="remote_away_timeout"?"ktv.session.awayExpired"
-      :active()&&s?.remote_presence==="away"?"ktv.session.remoteAway":`ktv.session.${s?.status}`;
+      :active()&&s?.remote_presence==="away"?"ktv.session.remoteAway"
+      :home&&s?.status==="authorization_pending"?"purek.homeHelp":`ktv.session.${s?.status}`;
     byId("ktv-host-session").textContent=s?t(sessionKey):recovery?t("ktv.recoveryAvailable"):"";
     for(const [id,visible]of[["ktv-host-approve",s?.status==="approval_pending"],["ktv-host-reject",s?.status==="approval_pending"],["ktv-host-cancel",active()&&s?.status!=="approval_pending"]]){byId(id).hidden=!visible;byId(id).disabled=pending;}
     byId("ktv-host-approve").textContent=t(s?.kind==="resume"?"ktv.approveResume":connected||state.data?.media_output?.target==="purek"?"ktv.approveReplace":"ktv.approve");
@@ -457,12 +458,19 @@
     }else await castAction(snapshot.connected?"disconnect":"connect",snapshot.connected?{}:{address_confirmed:byId("purek-address-confirmed").checked});
   }));
   byId("purek-probe").addEventListener("click",()=>void action(byId("purek-probe"),()=>castAction("probe")));
-  byId("purek-dlna-form").addEventListener("submit",event=>{
+  // Normalize the scanner's bare official URL before running native URL validation.
+  const dlnaForm=byId("purek-dlna-form");
+  dlnaForm.noValidate=true;
+  dlnaForm.addEventListener("submit",event=>{
     event.preventDefault();
     if(pending||!opened||snapshot?.connected||active())return;
+    const input=byId("purek-dlna-url");
+    const result=window.BilikaraKtvScanner.classify(input.value);
+    if(result.kind==="purek")input.value=result.value;
+    if(!input.reportValidity())return;
     void action(byId("purek-dlna-connect"),async()=>{
       stopScan();
-      const ticket=localLife,raw=byId("purek-dlna-url").value.trim();
+      const ticket=localLife,raw=input.value.trim();
       // A recognized casting web page (LeBo's H5 page) opens in the browser;
       // every other input keeps Rust's Pure K / DLNA validation.
       const web=window.BilikaraKtvScanner.webHandoff(raw);

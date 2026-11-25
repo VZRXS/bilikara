@@ -20,6 +20,16 @@ struct OutputDetails {
     refresh_hz: Option<f64>,
     hdr: Option<bool>,
     adapter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<UnavailableOutputDetails>,
+}
+
+#[derive(Serialize)]
+struct UnavailableOutputDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_hz: Option<&'static str>,
+    hdr: &'static str,
+    adapter: &'static str,
 }
 
 #[derive(Serialize)]
@@ -96,6 +106,52 @@ fn output_details() -> std::collections::HashMap<String, OutputDetails> {
     details
 }
 
+#[cfg(target_os = "macos")]
+fn macos_output_details(monitor: &tauri::window::Monitor, display_ids: &[u32]) -> OutputDetails {
+    use core_graphics::display::CGDisplay;
+
+    // Use the same physical geometry as the presentation monitor matching.
+    // Mirrored displays can share it, so only sample an unambiguous match.
+    let scale = monitor.scale_factor();
+    let mut matches = display_ids
+        .iter()
+        .copied()
+        .map(CGDisplay::new)
+        .filter(|display| {
+            let bounds = display.bounds();
+            [
+                (bounds.origin.x * scale).round() as i32,
+                (bounds.origin.y * scale).round() as i32,
+            ] == origin(monitor)
+                && (display.pixels_wide() as f64 * scale).round() as u32 == monitor.size().width
+                && (display.pixels_high() as f64 * scale).round() as u32 == monitor.size().height
+        });
+    let (refresh_hz, refresh_unavailable) = match (matches.next(), matches.next()) {
+        (Some(display), None) => {
+            let rate = display
+                .display_mode()
+                .map(|mode| mode.refresh_rate())
+                .filter(|rate| rate.is_finite() && *rate > 0.0);
+            (
+                rate,
+                rate.is_none()
+                    .then_some("macos_display_mode_rate_unavailable"),
+            )
+        }
+        _ => (None, Some("macos_display_match_unavailable")),
+    };
+    OutputDetails {
+        refresh_hz,
+        unavailable: Some(UnavailableOutputDetails {
+            refresh_hz: refresh_unavailable,
+            // AppKit's EDR headroom does not establish the display's HDR mode.
+            hdr: "macos_hdr_state_unavailable",
+            adapter: "macos_display_adapter_unavailable",
+        }),
+        ..Default::default()
+    }
+}
+
 #[tauri::command(async)]
 pub(crate) fn performance_environment(
     window: WebviewWindow,
@@ -107,6 +163,8 @@ pub(crate) fn performance_environment(
         let primary = window.primary_monitor().ok().flatten().as_ref().map(origin);
         #[cfg(windows)]
         let mut details = output_details();
+        #[cfg(target_os = "macos")]
+        let display_ids = core_graphics::display::CGDisplay::active_displays().unwrap_or_default();
         window.available_monitors().ok().map(|monitors| {
             monitors
                 .iter()
@@ -120,7 +178,9 @@ pub(crate) fn performance_environment(
                         .name()
                         .and_then(|n| details.remove(&n.to_ascii_lowercase()))
                         .unwrap_or_default(),
-                    #[cfg(not(windows))]
+                    #[cfg(target_os = "macos")]
+                    details: macos_output_details(m, &display_ids),
+                    #[cfg(not(any(windows, target_os = "macos")))]
                     details: OutputDetails::default(),
                 })
                 .collect()
@@ -171,6 +231,11 @@ mod tests {
             primary: Some(false),
             details: OutputDetails {
                 refresh_hz: Some(59.94),
+                unavailable: Some(UnavailableOutputDetails {
+                    refresh_hz: None,
+                    hdr: "macos_hdr_state_unavailable",
+                    adapter: "macos_display_adapter_unavailable",
+                }),
                 ..Default::default()
             },
         };
@@ -178,7 +243,8 @@ mod tests {
             serde_json::to_value(display).unwrap(),
             serde_json::json!({
                 "origin":[-1920,60], "size":[1920,1080], "scale":1.25, "primary":false,
-                "refresh_hz":59.94, "hdr":null, "adapter":null
+                "refresh_hz":59.94, "hdr":null, "adapter":null,
+                "unavailable":{"hdr":"macos_hdr_state_unavailable","adapter":"macos_display_adapter_unavailable"}
             })
         );
     }

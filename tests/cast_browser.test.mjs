@@ -5,6 +5,50 @@ import vm from 'node:vm';
 import {chromium} from 'playwright';
 import {openManage,idle,dictionary,appSection,read} from './cast_browser_support.mjs';
 
+test('portrait iOS and Android volume dialogs focus the close button',()=>{
+  const source=read('volume-control.js');
+  const open=source.slice(source.indexOf('    function openDialog()'),source.indexOf('    value.addEventListener("click", openDialog)'));
+  for(const [hostPlatform,hostLayout,expected] of [['ios','portrait','close'],['android','portrait','close'],['ios','landscape','input'],['desktop','portrait','input']]){
+    let focused;
+    const noop=()=>{},control=key=>({setAttribute:noop,focus:()=>{focused=key;},select:noop});
+    vm.runInNewContext(open+'\nopenDialog();',{
+      document:{documentElement:{dataset:{hostPlatform,hostLayout}}}, dialog:{...control(),showModal:noop},
+      input:control('input'),close:control('close'),value:control(),errorMessage:{},heading:{},reset:{},
+      isRemote:false,unavailable:false,uiLease:0,openingPosition:0,draftDirty:false,
+      toPosition:Number,getValue:()=>35,t:key=>key,setText:noop,inputValue:()=>35,manualResetDisabled:noop,
+      bounded:Number,renderAutomatic:noop,position:noop,
+    });
+    assert.equal(focused,expected,`${hostPlatform} ${hostLayout}`);
+  }
+});
+
+test('Host manual URL form allows only the scanner normalization before URL validation',async()=>{
+  const source=read('purek-room.js');
+  const start=source.lastIndexOf('\n',source.indexOf('byId("purek-dlna-form")'))+1;
+  const end=source.indexOf('  byId("cast-discover").addEventListener',start);
+  assert.ok(/<input type="url"[^>]* id="purek-dlna-url" required/.test(read('index.html')));
+  const input={value:'',reportValidity(){return URL.canParse(this.value);}},calls=[];
+  let handler,pendingAction;
+  const form={addEventListener(_,listener){handler=listener;},reportValidity:()=>input.reportValidity()};
+  const context={window:{},URL,document:{currentScript:null},
+    byId:id=>({'purek-dlna-form':form,'purek-dlna-url':input}[id]),pending:false,opened:true,snapshot:{},active:()=>false,
+    action:(_,run)=>{pendingAction=run();},stopScan(){},localLife:1,prepareLocal:async raw=>calls.push(raw),
+  };
+  vm.runInNewContext(read('ktv-scanner.js'),context);
+  vm.runInNewContext(source.slice(start,end),context);
+  const submit=async raw=>{
+    input.value=raw;
+    if(form.noValidate||form.reportValidity())handler({preventDefault(){}});
+    await pendingAction;
+  };
+  await submit('not a URL');
+  await submit('conn.dolphinstar.cn.example/Remote?token=fixture');
+  assert.deepEqual(calls,[]);
+  const bare='conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
+  await submit(bare);
+  assert.deepEqual(calls,[`https://${bare}`]);
+});
+
 test('native presentation snapshots keep one renderer owner and reject mismatched or stale counters',()=>{
   const normalize=vm.runInNewContext(appSection('const presentationModes =','function presentationPhaseRank(')+'normalizePresentationSession');
   const candidate={mode:'singleScreen',phase:'inactive',generation:1,playbackAuthority:'host',mediaRendererOwner:'host'};
@@ -162,6 +206,32 @@ test('manual acquisition retains native URL validation and Rust rejects invalid/
     assert.match(await page.locator('#purek-error').innerText(),/purek_qr_invalid/);
   }
   assert.equal(await page.evaluate(()=>fixture.calls.some(c=>c.path==='/api/cast/connect')),false);
+});
+
+test('Host manual acquisition normalizes the bare home QR before native URL validation',async t=>{
+  const page=await openManage(t);await page.locator('#purek-dlna-entry summary').click();
+  const raw='conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
+  await page.locator('#purek-dlna-url').fill(raw);
+  await page.locator('#purek-dlna-url').press('Enter');
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/purek/prepare',payload:{url:`https://${raw}`}}]);
+  await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#purek-dlna-connect');
+});
+
+test('Host home Pure K candidate only offers a connection check',async t=>{
+  const page=await openManage(t);await page.locator('#purek-dlna-entry summary').click();
+  const raw='https://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
+  await page.locator('#purek-dlna-url').fill(raw);await page.locator('#purek-dlna-connect').click();
+  await page.evaluate(raw=>{
+    fixture.update({purek:{room_kind:'home',room_name:'Home receiver',connection_type:'purek'}});
+    fixture.resolve({connection_type:'purek',authorization_url:raw},'/api/purek/prepare');
+  },raw);
+  await idle(page,'#purek-dlna-connect');
+  assert.equal(await page.locator('#ktv-host-authorization').isVisible(),false);
+  assert.equal(await page.locator('#purek-submit').innerText(),dictionary.zh['purek.check']);
+  await page.locator('#purek-submit').click();
+  assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
+  await page.evaluate(()=>{fixture.update({cast:{operation_id:1}});fixture.resolve({accepted:true,operation_id:1});});
+  await idle(page,'#purek-submit');
 });
 
 test('connection preserves physical output; the output switch reserves native ownership until suspension',async t=>{
@@ -395,9 +465,21 @@ test('Host cast volume explains unsupported delivery and keeps its control geome
   assert.equal(await value.textContent(), '250%');
   await page.evaluate(() => renderCastVolume('purek', 'L0', 'receiver'));
   assert.equal(await value.textContent(), '35%');
+  await page.evaluate(() => {
+    document.documentElement.dataset.hostPlatform = 'ios';
+    document.documentElement.dataset.hostLayout = 'portrait';
+  });
   await value.click();
   const editor = page.locator('.volume-adjust-popover');
   const draft = editor.locator('input[type="number"]');
+  assert.equal(await editor.evaluate(node => node.contains(document.activeElement) && document.activeElement.tagName), 'BUTTON');
+  await page.evaluate(() => {
+    document.activeElement.click();
+    document.documentElement.dataset.hostPlatform = 'desktop';
+    delete document.documentElement.dataset.hostLayout;
+  });
+  await value.click();
+  assert.equal(await draft.evaluate(node => node === document.activeElement), true);
   const steps = editor.locator('[data-volume-step]');
   assert.equal(await draft.getAttribute('max'), '100');
   assert.equal(await draft.inputValue(), '35');

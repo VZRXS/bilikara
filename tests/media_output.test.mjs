@@ -112,6 +112,18 @@ test('R8 14.3 connected devices retain their original action and explicit output
   assert.deepEqual(f.scans,[]);
 });
 
+test('Remote keeps output visible while the receiver volume reports reconnecting',()=>{
+  const f=fixture();f.options.host=false;
+  f.output({target:'local',authorized:false,can_manage:false,status:'stopped',
+    receiver_volume:{reconnecting:true}});
+  assert.equal(f.root.hidden,false);
+  assert.equal(f.status(),'mediaOutput.volumeReconnecting');
+  assert.equal(f.node('.media-output-error').hidden,true);
+  assert.equal(f.node('.media-output-targets').hidden,true);
+  f.output({receiver_volume:null,last_error:'purek_output_interrupted'});
+  assert.equal(f.root.hidden,true,'generic interruption does not prove retries were exhausted');
+});
+
 test('the connected empty room shows the waiting status after natural EOF',()=>{
   const f=fixture();
   f.output({target:'local',requested_target:'purek',authorized:true,status:'waiting',last_error:null});

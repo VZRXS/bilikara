@@ -313,7 +313,7 @@
       if (dialog.open || unavailable) return;
       uiLease += 1;
       openingPosition = toPosition(getValue());
-      const phoneHost = document.documentElement.dataset.hostPlatform === "android"
+      const phoneHost = ["android", "ios"].includes(document.documentElement.dataset.hostPlatform)
         && document.documentElement.dataset.hostLayout === "portrait";
       close.autofocus = isRemote || phoneHost;
       setText(heading, t("player.volumeAdjust"));

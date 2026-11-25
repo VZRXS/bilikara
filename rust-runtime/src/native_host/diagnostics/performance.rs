@@ -73,9 +73,31 @@ fn display(value: &Value) -> Value {
             && s.chars()
                 .all(|c| c.is_alphanumeric() || " ()[].,_-+®™".contains(c))
     });
-    json!({"origin":pair(&value["origin"]), "size":pair(&value["size"]), "scale":value["scale"].as_f64(),
+    let mut out = json!({"origin":pair(&value["origin"]), "size":pair(&value["size"]), "scale":value["scale"].as_f64(),
         "primary":value["primary"].as_bool(), "hdr":value["hdr"].as_bool(),
-        "refresh_hz":value["refresh_hz"].as_f64(), "adapter":adapter})
+        "refresh_hz":value["refresh_hz"].as_f64(), "adapter":adapter});
+    let mut unavailable = serde_json::Map::new();
+    for (key, allowed) in [
+        (
+            "refresh_hz",
+            &[
+                "macos_display_mode_rate_unavailable",
+                "macos_display_match_unavailable",
+            ][..],
+        ),
+        ("hdr", &["macos_hdr_state_unavailable"][..]),
+        ("adapter", &["macos_display_adapter_unavailable"][..]),
+    ] {
+        if out[key].is_null()
+            && let Some(reason) = one_of(&value["unavailable"][key], allowed)
+        {
+            unavailable.insert(key.to_string(), json!(reason));
+        }
+    }
+    if !unavailable.is_empty() {
+        out["unavailable"] = Value::Object(unavailable);
+    }
+    out
 }
 
 fn script(value: &Value) -> Value {
@@ -250,5 +272,23 @@ mod tests {
         assert_eq!(events.len(), EVENTS);
         assert_eq!(events[0]["scripts"][1]["fn"], "render");
         assert!(sanitize(&json!({"schema_version":2})).is_none());
+    }
+
+    #[test]
+    fn performance_projection_keeps_only_known_unavailable_display_reasons() {
+        let safe = display(&json!({"refresh_hz":59.94,"unavailable":{
+            "refresh_hz":"macos_display_mode_rate_unavailable",
+            "hdr":"macos_hdr_state_unavailable","adapter":"macos_display_adapter_unavailable",
+            "device_path":"private"
+        }}));
+        assert_eq!(safe["refresh_hz"], 59.94);
+        assert_eq!(
+            safe["unavailable"],
+            json!({
+                "hdr":"macos_hdr_state_unavailable","adapter":"macos_display_adapter_unavailable"
+            })
+        );
+        let unknown = display(&json!({"unavailable":{"adapter":"private"}}));
+        assert!(unknown.get("unavailable").is_none());
     }
 }

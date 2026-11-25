@@ -275,13 +275,13 @@ test('shared authorization link validation admits only the two official URL path
 test('Host home guidance renders in all locales and returns to the KTV wording without replacing nodes',()=>{
  const input=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
  const strings=readFileSync(new URL('../static/i18n.json',import.meta.url),'utf8'),{languages}=JSON.parse(strings);
- for(const key of ['purek.homeReady','purek.homeHelp','purek.homeAuthorizationFailed','ktv.error.qr_encoding']){
+ for(const key of ['purek.homeReady','purek.homeHelp','purek.homeAuthorizationFailed','purek.continuePairing','ktv.error.qr_encoding']){
   assert.equal(strings.split(JSON.stringify(key)+':').length-1,3,`${key}: exactly one entry per locale`);
  }
  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',dataset:{},children:[],classList:{toggle(){}},setAttribute(){},hasAttribute(){return false;},parentElement:{}});return nodes.get(id);};
  const {scanner}=environment();
  const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
-  officialOwner:'',officialUrl:'',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
+  officialOwner:'',officialUrl:homePrefix+'fixture',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
   state:{data:{}},byId:node,cast:()=>({}),canReconnect:()=>false,paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
   scanner:{setDisabled(){}},modal:{classList:{toggle(){}}},selfTest:null};
  vm.runInNewContext(input.slice(input.indexOf('  function paint(){'),input.indexOf('  const errorKey=')),context);
@@ -294,6 +294,8 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
   remote.t=context.t;
   assert.equal(help.textContent,labels['purek.homeHelp'],language);
   assert.equal(node('ktv-host-room-status').textContent,labels['purek.homeReady']);
+  assert.equal(node('ktv-host-authorization').hidden,true);
+  assert.equal(node('purek-submit').textContent,labels['purek.check']);
   assert.equal(context.errorTextForTest('purek_authorization'),labels['purek.homeAuthorizationFailed']);
   assert.equal(context.errorTextForTest('cast_purek_authorization_rejected'),labels['purek.homeAuthorizationFailed']);
   assert.equal(remote.message('purek_authorization'),labels['purek.homeAuthorizationFailed']);
@@ -304,8 +306,11 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
    assert.equal(context.errorTextForTest(code),labels[key]);
    assert.equal(remote.message(code),labels[key]);
   }
-  context.snapshot.room_kind='ktv';context.paint();
+  context.snapshot.room_kind='ktv';context.officialUrl='https://wx.chunk.cn/projection/login?projection_url=fixture';context.paint();
   assert.equal(help.textContent,labels['ktv.hostLocalHelp']);assert.equal(node('purek-dialog-acquisition-help'),help);
+  assert.equal(node('ktv-host-authorization').hidden,false);
+  assert.equal(node('purek-submit').textContent,labels['ktv.check']);
+  context.officialUrl=homePrefix+'fixture';
  }
 });
 const photoText='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=0123abcd-4567-89ef-0123-456789abcdef&name=synthetic-receiver-0123456789-abcdefghijklmnopq';
@@ -581,5 +586,64 @@ test('the scanner scripts parse unchanged for the Android WebView 83 compatibili
   // the file needs no lowering for Chromium 83.
   const lowered=transformSync(code,{loader:'js',target:'chrome83'}).code,modern=transformSync(code,{loader:'js',target:'esnext'}).code;
   assert.equal(lowered,modern,`${name} uses syntax newer than Chromium 83`);
+ }
+});
+
+function remoteScanFixture(t) {
+ const {context,scanner}=environment();
+ const nodes=new Map(),requests=[];
+ const node=id=>{
+  if(!nodes.has(id))nodes.set(id,{
+   attrs:new Map(),dataset:{},children:[],classList:{add(){},remove(){},toggle(){}},
+   hasAttribute(key){return this.attrs.has(key);},setAttribute(key,value){this.attrs.set(key,value);},
+   removeAttribute(key){this.attrs.delete(key);},addEventListener(){},querySelector:()=>node('footer'),querySelectorAll:()=>[],
+  });
+  return nodes.get(id);
+ };
+ const connectionId='c'.repeat(64),requestId='d'.repeat(64);
+ const view={connection_id:connectionId,host_epoch:'fixture',revision:1,capabilities:{scan:true,submit:true},
+  room:{status:'disconnected'},session:{connection_id:connectionId,request_id:requestId,status:'accepted',remaining_seconds:60}};
+ let decode;
+ context.BilikaraKtvScanner={...scanner,surface({onDecode}){decode=onDecode;return {stop(){},setDisabled(){}};}};
+ Object.assign(context.document,{getElementById:node,addEventListener(){}});
+ context.document.documentElement.classList={remove(){}};
+ Object.assign(context,{t:key=>key,addEventListener(){},MutationObserver:class{observe(){}},AbortController,
+  clientHeaders:value=>value,closeRemoteContextualInfo(){},
+  async fetch(path,{body}){
+   requests.push({path,...JSON.parse(body).request});
+   return {ok:true,json:async()=>({ok:true,data:view})};
+  }});
+ vm.runInNewContext(readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),context);
+ context.BilikaraKtvRemote.presence(view);
+ t.after(()=>context.BilikaraKtvRemote.disconnected());
+ return {node,requests,decode,view,presence:context.BilikaraKtvRemote.presence};
+}
+
+test('Remote home pairing only offers a connection check',t=>{
+ const f=remoteScanFixture(t);
+ f.presence({...f.view,revision:2,candidate_owned:true,session:{...f.view.session,status:'authorization_pending'},
+  room:{status:'authorization_pending',room_kind:'home',connection_type:'purek'}});
+ assert.equal(f.node('ktv-authorization').hidden,true);
+ assert.equal(f.node('ktv-check').hidden,false);
+ assert.equal(f.node('ktv-check').textContent,'purek.check');
+ assert.equal(f.node('ktv-menu-scan').textContent,'purek.continuePairing');
+});
+
+test('Remote scan opens ordinary web links locally and passes explicit LAN DLNA URLs to the Host',async t=>{
+ const f=remoteScanFixture(t);
+ const html=readFileSync(new URL('../static/remote.html',import.meta.url),'utf8');
+ assert.ok(/id="ktv-qr-web-open"[^>]*target="_blank" rel="noopener noreferrer"/.test(html));
+ for(const url of ['https://example.invalid/scan?q=example','http://192.168.1.8/control','http://8.8.8.8:8080/description.xml','https://www.hpplay.cn/cast']){
+  await f.decode(url);
+  assert.equal(f.node('ktv-qr-web').hidden,false,url);
+  assert.equal(f.node('ktv-qr-web-open').href,url);
+  assert.equal(f.node('ktv-qr-web-hint').hidden,!url.includes('hpplay.cn'));
+ }
+ assert.deepEqual(f.requests,[]);
+ for(const url of ['http://192.168.1.8:80/description.xml','http://10.0.0.2:8080/description.xml','http://172.31.0.2:81/description.xml','http://169.254.1.2:8200/description.xml','http://100.64.0.2:8200/description.xml',homePrefix+'fixture']){
+  await f.decode(url);
+  assert.equal(f.node('ktv-qr-web').hidden,true,url);
+  assert.equal(f.requests.at(-1).operation,'ktv.scan.submit');
+  assert.equal(f.requests.at(-1).url,url);
  }
 });

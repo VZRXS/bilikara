@@ -12,7 +12,7 @@
   const scanner=window.BilikaraKtvScanner.surface({root:byId("ktv-scan-view"),prefix:"ktv",translate:t,
     onCamera:()=>void startScanner(),
     onFile:(file,input)=>{const ticket=life;void action(scanner.gallery,()=>scanner.file(file)).finally(()=>{if(ticket===life)input.value="";});},
-    onDecode:raw=>busy?submit(raw):action(byId("ktv-camera"),()=>submit(raw)),onError:showError});
+    onDecode:raw=>busy?submit(raw,true):action(byId("ktv-camera"),()=>submit(raw,true)),onError:showError});
   const lan=()=>window.BilikaraRemoteTransport?.mode!=="internet";
   function binding(){return view?.session?{request_id:view.session.request_id,host_epoch:view.host_epoch}:null;}
   const canScan=()=>view?.capabilities?.scan===true&&room?.connected!==true;
@@ -27,8 +27,15 @@
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
   function clearPrivate(){officialUrl="";byId("ktv-authorization-url").value="";byId("ktv-open-wechat").removeAttribute("href");byId("ktv-room-url").value="";scanner.stop();}
   const validOfficial = window.BilikaraKtvScanner.validOfficial;
-  // A recognized casting web page (LeBo's H5 page) opens on this phone and is
-  // never sent to the Host; every other input keeps Rust's validation.
+  // Scanned web pages open on this phone. Keep explicit LAN description
+  // addresses on the existing Host path, where Rust validates the receiver.
+  function isLanDescription(raw, normalized){
+    const address=/^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):\d+(?=[/?#]|$)/i.exec(raw.trim())?.[1];
+    if(!address||address!==new URL(normalized).hostname)return false;
+    const [a,b]=address.split('.').map(Number);
+    return a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)
+      ||(a===169&&b===254)||(a===100&&b>=64&&b<=127);
+  }
   let webResult=null;
   function showWeb(result){
     webResult=result;byId("ktv-qr-web").hidden=!result;byId("ktv-qr-web-hint").hidden=result?.vendor!=="lebo";
@@ -36,30 +43,31 @@
     if(result)byId("ktv-qr-web-open").href=result.value;else byId("ktv-qr-web-open").removeAttribute("href");
   }
   function paint(){
-    const s=view?.session,status=s?.status;
+    const s=view?.session,status=s?.status,home=room?.room_kind==="home";
     const label=view?.connection_id?` · ${t(view.transport==="internet"||(!view.transport&&view.confidential)?"ktv.internet":"ktv.lan")} · ${view.connection_id.slice(0,6)}`:"";
-    byId("ktv-room-status").textContent=t(view?(room?.room_kind==="home"&&room.status==="authorization_pending"?"purek.homeReady":`ktv.room.${room?.status||"disconnected"}`):"ktv.room.unavailable")+label;
+    byId("ktv-room-status").textContent=t(view?(home&&room.status==="authorization_pending"?"purek.homeReady":`ktv.room.${room?.status||"disconnected"}`):"ktv.room.unavailable")+label;
     const locked=busy||restoring||reconnecting,owned=ownsCandidate();
-    byId("ktv-session-status").textContent=notice?t(notice):reconnecting&&active(status)?t("ktv.session.reconnecting"):(["pending","accepted"].includes(status)?"":s?t(status==="completed"?`ktv.room.${room?.status||"disconnected"}`:status==="approval_pending"&&s.kind==="resume"?"ktv.resumeApprovalPending":`ktv.session.${status}`):"");
+    byId("ktv-session-status").textContent=notice?t(notice):reconnecting&&active(status)?t("ktv.session.reconnecting")
+      :home&&status==="authorization_pending"?t("purek.homeHelp")
+      :(["pending","accepted"].includes(status)?"":s?t(status==="completed"?`ktv.room.${room?.status||"disconnected"}`:status==="approval_pending"&&s.kind==="resume"?"ktv.resumeApprovalPending":`ktv.session.${status}`):"");
     byId("ktv-invitation").hidden=status!=="pending";
     byId("ktv-scanner").hidden=status!=="accepted"||!canScan();
-    byId("ktv-authorization").hidden=!owned||room?.connection_type!=="purek";
+    byId("ktv-authorization").hidden=!owned||home||room?.connection_type!=="purek";
     byId("ktv-authorization-url").hidden=!officialUrl;
     byId("ktv-copy-authorization").hidden=!officialUrl;
     byId("ktv-load-authorization").hidden=Boolean(officialUrl);
     byId("ktv-check").hidden=!owned;
-    byId("ktv-check").textContent=t(byId("ktv-check").hasAttribute("aria-busy")?"purek.working":officialUrl||room?.connection_type==="purek"?"ktv.check":"purek.check");
+    byId("ktv-check").textContent=t(byId("ktv-check").hasAttribute("aria-busy")?"purek.working":!home&&(officialUrl||room?.connection_type==="purek")?"ktv.check":"purek.check");
     byId("ktv-cancel-session").hidden=!active(status)||status==="pending";
     byId("ktv-secure-fallback").hidden=view?.confidential!==false||!canScan();
     byId("ktv-menu-scan").hidden=room?.connected===true;
     byId("ktv-menu-guidance").textContent=t(room?.connected===true?"ktv.deviceConnected":!view?"ktv.room.unavailable":view.recovery_available?"ktv.recoveryGuide":"ktv.remoteGuide");
-    byId("ktv-menu-scan").textContent=t(owned?"ktv.continueAuthorization":"ktv.scan");
+    byId("ktv-menu-scan").textContent=t(owned?(home?"purek.continuePairing":"ktv.continueAuthorization"):"ktv.scan");
     byId("ktv-menu-resume").hidden=view?.capabilities?.resume!==true||!view?.recovery_available||active(status);
     byId("ktv-rescan").hidden=active(status)||!canScan();
     byId("ktv-camera").hidden=status!=="accepted";
     byId("ktv-camera").disabled=locked||!canScan();
     scanner.setDisabled(locked||!canScan()||status!=="accepted");
-    const authorizationHelp=byId("ktv-wechat-help");authorizationHelp.dataset.i18n=room?.room_kind==="home"?"purek.homeHelp":"ktv.wechatHelp";authorizationHelp.textContent=t(authorizationHelp.dataset.i18n);
     byId("ktv-open-wechat").hidden=!officialUrl||!/MicroMessenger/i.test(navigator.userAgent);
     byId("ktv-share-authorization").hidden=!officialUrl||!window.isSecureContext||typeof navigator.share!=="function";
     for(const id of ["ktv-menu-scan","ktv-menu-resume","ktv-accept","ktv-rescan","ktv-import","ktv-submit-url","ktv-copy-authorization","ktv-load-authorization","ktv-share-authorization","ktv-check"])byId(id).disabled=locked||!canScan();
@@ -171,9 +179,14 @@
     try{await work();}catch(error){if(ticket===life)showError(error);}
     finally{if(ticket===life)busy=false;if(button.__ktvAction===owner){delete button.__ktvAction;button.removeAttribute("aria-busy");button.disabled=wasDisabled;}paint();}
   }
-  async function submit(raw){
+  async function submit(raw,scanned=false){
     scanner.stop();
-    const web=window.BilikaraKtvScanner.webHandoff(raw);
+    const {classify,webHandoff}=window.BilikaraKtvScanner;
+    const result=scanned?classify(raw):webHandoff(raw);
+    // Pure K stays on the Host path. LeBo takes precedence over DLNA, and
+    // only other scanned web URLs open locally without ending assistance.
+    const web=result?.kind==="web"&&(result.vendor==="lebo"||!isLanDescription(raw,result.value))?result:null;
+    if(web&&web.vendor!=="lebo"){byId("ktv-room-url").value="";showWeb(web);return;}
     showWeb(null);
     if(view?.session?.status!=="accepted")throw Object.assign(new Error(),{code:"ktv_stale"});
     if(!canScan()||view?.capabilities?.submit!==true){scanner.stop();byId("ktv-room-url").value="";throw Object.assign(new Error(),{code:"ktv_stale"});}
@@ -196,10 +209,10 @@
       return;
     }
     // Never call the transport with pixels, filenames, blobs or image data.
-    const result=await post("ktv.scan.submit",{...bound,url:raw});
-    if(ticket!==life||binding()?.request_id!==bound.request_id)return;presence(result);
+    const response=await post("ktv.scan.submit",{...bound,url:raw});
+    if(ticket!==life||binding()?.request_id!==bound.request_id)return;presence(response);
     if(binding()?.request_id!==bound.request_id)return;
-    officialUrl=validOfficial(result.authorization_url)?result.authorization_url:"";
+    officialUrl=validOfficial(response.authorization_url)?response.authorization_url:"";
     byId("ktv-authorization-url").value=officialUrl;
     if(officialUrl)byId("ktv-open-wechat").href=officialUrl;
     byId("ktv-room-url").value="";paint();

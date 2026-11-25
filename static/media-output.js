@@ -135,7 +135,8 @@
       current = data;
       const output = data?.media_output, network = selected(data), t = options.t;
       const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
-      root.hidden = !output || (!network && !waiting && (!options.host || root.dataset.mediaOutput === "console"));
+      const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
+      root.hidden = !output || (!network && !waiting && !receiverReconnecting && (!options.host || root.dataset.mediaOutput === "console"));
       if (root.hidden) { actionEpoch++; clearError(); return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       if(nodes.addDevice){
@@ -182,6 +183,10 @@
         nodes.status.hidden=false;
         nodes.error.hidden=true;
         text(nodes.status,t("cast.autoReconnect",data.cast.auto_reconnect));
+      } else if (receiverReconnecting) {
+        nodes.status.hidden=false;
+        nodes.error.hidden=true;
+        text(nodes.status,t("mediaOutput.volumeReconnecting"));
       } else if (host && data.cast?.error_code==="cast_reconnect_exhausted") {
         nodes.error.hidden=false;
         text(nodes.error,t("cast.error.cast_reconnect_exhausted"));

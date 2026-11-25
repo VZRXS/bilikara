@@ -6,11 +6,30 @@ import vm from 'node:vm';
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const source = read('static/performance-recording.js');
 
-function fixture(types = ['long-animation-frame', 'longtask']) {
+test('macOS recording inventory samples refresh and preserves explicit unavailable reasons through export', async () => {
+  const shell = read('src-tauri/src/performance_environment.rs');
+  const exportSource = read('rust-runtime/src/native_host/diagnostics/performance.rs');
+  const sampler = shell.slice(shell.indexOf('fn macos_output_details('), shell.indexOf('#[tauri::command(async)]'));
+  const projector = exportSource.slice(exportSource.indexOf('fn display('), exportSource.indexOf('fn script('));
+  assert.ok(/\.display_mode\(\)[\s\S]*?\.refresh_rate\(\)/.test(sampler));
+  assert.ok(/details: macos_output_details\(m, &display_ids\)/.test(shell));
+  const unavailable = {hdr:'macos_hdr_state_unavailable',adapter:'macos_display_adapter_unavailable'};
+  for (const [key, reason] of Object.entries(unavailable)) {
+    assert.ok(sampler.includes(`${key}: "${reason}"`));
+    assert.ok(projector.includes(`("${key}", &["${reason}"][..])`));
+  }
+  const display = {origin:[0,0],size:[1920,1080],refresh_hz:59.94,hdr:null,adapter:null,unavailable};
+  const f = fixture(['longtask'], [display]);
+  await new Promise(resolve => setImmediate(resolve));
+  const sample = f.recorder.stop();
+  f.clean();
+  assert.deepEqual(sample.displays, [display]);
+});
+
+function fixture(types = ['long-animation-frame', 'longtask'], displays = [{origin:[0,0], size:[1920,1080], hdr:false, primary:true, scale:1.25}]) {
   const window = new EventTarget();
   window.devicePixelRatio = 1.25;
   let now = 100, tick, long, mutation, current, registrations = 0, frozen = false;
-  const displays = [{origin:[0,0], size:[1920,1080], hdr:false, primary:true, scale:1.25}];
   const monitor = [0,0], layout = {columns:'two', controls:'inline-natural', width:800, height:450};
   const output = {target:'local',pipeline_level:null};
   class Observer {
