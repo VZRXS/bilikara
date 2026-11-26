@@ -130,8 +130,23 @@
     value = await step("state", read);
     if (!stillSame(value) || !castIdle(value.cast) || value.cast.room_target || value.cast.error_code ||
       value.cast.operation_id !== disconnectedOperation || (item && !paused(value))) throw Error("changed");
-    await step("handoff", () => enter(target, item));
+    await step("handoff", () => enter(target, item, resumeHint(value, item)));
     release.cursor = null;
+  }
+
+  // Rust keeps no player position across the process restart, and the reopened
+  // checkpoint gives the same queue item a new incarnation. Carry the final
+  // confirmed snapshot's stable queue item, audio variant and position back to
+  // this Host page only; it restores them into the restarted program.
+  function resumeHint(value, item) {
+    if (!item || value.current_item?.id !== item) return undefined;
+    const variantId = value.playback_program?.selected_audio_variant_id;
+    if (typeof variantId !== "string" || !variantId) return undefined;
+    const status = value.player_status;
+    const time = Number(status?.current_time);
+    const currentTime = status?.item_id === item && status.playback_generation === value.playback_generation &&
+      Number.isFinite(time) && time >= 0 ? time : null;
+    return {itemId: item, variantId, currentTime};
   }
 
   if (typeof module === "object" && module.exports) {

@@ -1911,6 +1911,9 @@ function renderRemoteIdentity() {
   if (elements.remoteIdentityCancel) {
     elements.remoteIdentityCancel.classList.toggle("hidden", !renameMode);
   }
+  // The registration modal covers the header exit inside Android Remote mode.
+  document.getElementById("remote-identity-mode-exit")
+    ?.classList.toggle("hidden", renameMode || !state.remoteModeExitAvailable);
   if (elements.remoteIdentitySubmit) {
     elements.remoteIdentitySubmit.textContent = t(
       state.remoteIdentitySaving
@@ -9881,6 +9884,10 @@ if (modeExit && typeof modeBridge?.postMessage === "function" &&
     return false;
   };
   modeExit.addEventListener("click", () => notifyMode("exit-remote-mode"));
+  document.getElementById("remote-identity-mode-exit")
+    ?.addEventListener("click", () => notifyMode("exit-remote-mode"));
+  // The identity is fetched asynchronously; its render applies this flag.
+  state.remoteModeExitAvailable = true;
   const showModeExit = () => {
     modeExit.hidden = false;
     try { notifyMode("hello"); } catch { modeExit.hidden = true; }

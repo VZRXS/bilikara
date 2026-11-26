@@ -66,10 +66,18 @@ class RemoteModeRestart : Activity() {
     private const val HANDOFF_TIMEOUT = 12000L
     private var stopHandler: Handler? = null
     internal val awaitingStop get() = stopHandler != null
-    internal fun enter(activity: MainActivity, target: RemoteTarget, pausedItem: String, complete: (Boolean) -> Unit) {
+    internal fun enter(activity: MainActivity, target: RemoteTarget, pausedItem: String, resume: RemoteResume?,
+                       complete: (Boolean) -> Unit) {
       check(stopHandler == null)
       val prefs = ModeRoute.preferences(activity)
       check(prefs.edit().putString("target", target.entry).putString("pausedItem", pausedItem)
+        .apply {
+          RemoteResume.keys.forEach { remove(it) }
+          if (resume != null) {
+            putString("pausedVariant", resume.variantId)
+            resume.currentTime?.let { putString("pausedTime", it.toString()) }
+          }
+        }
         .putInt("task", ModeRoute.PENDING).commit())
       lateinit var handler: Handler
       handler = Handler(Looper.getMainLooper()) { message ->

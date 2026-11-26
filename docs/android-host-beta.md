@@ -85,9 +85,19 @@ no Tauri bootstrap, native Host listener or cast foreground service.
 In Remote mode, **Return to Host** is beside the Remote header menu. Older
 pages retain an Android return button. System Back dismisses the active Remote
 panel or dialog first, then navigates page history and returns to Host at the
-root. Required first-time registration offers a confirmation before leaving.
+root. Required first-time registration offers a confirmation before leaving,
+and its dialog also offers a secondary Return to Host action.
 Returning from Remote automatically continues the previous local session,
-including the current song, queue and singers. The current song stays paused.
+including the current song, queue and singers. The current song stays paused at
+the position confirmed before the handoff: the shell carries that bounded hint
+back to the same Host page, and the ordinary automatic-advance countdown is not
+armed for it. A reopened checkpoint gives the continued queue item a new
+incarnation, so the hint names the stable queue item and its audio variant and
+applies to the restarted program only when both still match; otherwise the song
+stays paused from its start. Only a launch with an active return (a valid return
+ID) holds a song: a launch after Remote was removed from Recents clears any
+leftover hint and keeps the ordinary countdown. Until the shell reports whether
+the launch is a return, the Host arms no countdown, then arms it once.
 Media may need to download again after the Host process restarts. Ordinary
 cold launches retain the existing session choice. LAN clients must scan the new QR code.
 After Android reclaims the app process, the launcher restores the retained

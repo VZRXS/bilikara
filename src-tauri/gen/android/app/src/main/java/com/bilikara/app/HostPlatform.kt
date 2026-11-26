@@ -76,7 +76,14 @@ internal class HostPlatform(private val activity: AppCompatActivity,
             val target = RemoteTarget.onDevice(input.optString("target")) ?: error("Invalid LAN target")
             val pausedItem = input.getString("pausedItem")
             require(pausedItem.length <= 256)
-            RemoteModeRestart.enter(activity as MainActivity, target, pausedItem) { started ->
+            // An invalid position hint is dropped: pausedItem alone still keeps
+            // the returning song paused, so it never blocks the handoff.
+            // Strict JSON types: string identities and a number or null time.
+            val resume = input.optJSONObject("resume")?.let { hint ->
+              RemoteResume.validated(hint.opt("itemId"), hint.opt("variantId"),
+                hint.opt("currentTime").takeUnless { it == JSONObject.NULL })
+            }?.takeIf { it.itemId == pausedItem }
+            RemoteModeRestart.enter(activity as MainActivity, target, pausedItem, resume) { started ->
               result.put("ok", started)
               if (!started) result.put("error", "remote_mode_handoff_timeout")
               runCatching { reply.postMessage(result.toString()) }
@@ -86,17 +93,29 @@ internal class HostPlatform(private val activity: AppCompatActivity,
           "remote-mode-startup" -> {
             val prefs = ModeRoute.preferences(activity)
             val requested = prefs.getBoolean("rescan", false)
-            val pausedItem = prefs.getString("pausedItem", "")
             val returnId = prefs.getString("returnId", null)
-            if (returnId == null && prefs.contains("pausedItem")) check(prefs.edit().remove("pausedItem").commit())
+            // A paused item belongs only to an active return. A launch without
+            // one (for example after Remote was removed from Recents) clears the
+            // residue and reports nothing, so the ordinary countdown applies.
+            val pausedItem = if (returnId == null) "" else prefs.getString("pausedItem", "").orEmpty()
+            val resume = if (pausedItem.isEmpty()) null else RemoteResume.validated(pausedItem,
+              prefs.getString("pausedVariant", null), prefs.getString("pausedTime", null)?.toDoubleOrNull())
+            if (returnId == null && (prefs.contains("pausedItem") || RemoteResume.keys.any(prefs::contains))) {
+              check(prefs.edit().remove("pausedItem").apply { RemoteResume.keys.forEach { remove(it) } }.commit())
+            }
             JSONObject().put("returnId", returnId).put("rescan", requested).put("pausedItem", pausedItem)
+              .put("resume", resume?.let {
+                JSONObject().put("itemId", it.itemId).put("variantId", it.variantId)
+                  .put("currentTime", it.currentTime ?: JSONObject.NULL)
+              } ?: JSONObject.NULL)
           }
           "complete-remote-return" -> {
             val prefs = ModeRoute.preferences(activity)
             val pending = prefs.getString("returnId", null)
             if (pending != null) {
               require(input.getString("returnId") == pending)
-              check(prefs.edit().remove("returnId").remove("rescan").remove("pausedItem").commit())
+              check(prefs.edit().remove("returnId").remove("rescan").remove("pausedItem")
+                .apply { RemoteResume.keys.forEach { remove(it) } }.commit())
             }
             JSONObject()
           }

@@ -38,7 +38,7 @@
       // countdown while this Host is still resolving its return from Remote.
       awaitingStartup: true,
       validate: target => call("validate-remote-target", {target}),
-      enter: (target, pausedItem) => call("enter-remote-mode", {target, pausedItem}),
+      enter: (target, pausedItem, resume) => call("enter-remote-mode", {target, pausedItem, ...(resume ? {resume} : {})}),
       startup: () => call("remote-mode-startup"),
       completeReturn: returnId => call("complete-remote-return", {returnId}),
     },

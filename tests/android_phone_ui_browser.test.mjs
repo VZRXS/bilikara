@@ -12,19 +12,33 @@ import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 let alpha,desktopHost;
 const nativePhoneAvailable = process.platform === 'linux' || Boolean(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
 before(async () => { if (nativePhoneAvailable) alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout:300000});
-async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,previousSession,viewport = {width:393,height:736}} = {}) {
+async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,previousSession,pausedItem = '',
+  liveFixture = false,restartFixture = false,resumeTime,resumeVariant,startupReplies,viewport = {width:393,height:736}} = {}) {
   const home = ownedDirectory('Android phone UI');
   const desktop=platform==='desktop';
   if(desktop)desktopHost ||= process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
-  if (previousSession) {
-    const media = path.join(home,'offline-fixture');
-    writeFileSync(media,'fixture');
+  const media = path.join(home,'offline-fixture');
+  const decodable = liveFixture || restartFixture;
+  if (previousSession && !decodable) writeFileSync(media,'fixture');
+  // An offline restarted fixture has no cached media. liveFixture publishes a
+  // decodable program once. restartFixture runs Host A, stops it and reopens
+  // the same checkpoint as Host B, whose items receive new incarnations; B then
+  // republishes the same offline media so its restarted program is mountable.
+  const liveMedia = [path.join(root,'tests/fixtures/bbdown/video-reordered-start.mp4'),path.join(root,'tests/fixtures/bbdown/audio.m4a')];
+  let processA = null;
+  if (previousSession && !decodable) {
     const first = await RunningHost.start(alpha,home,[home,path.join(root,'static'),media,media],isolatedEnvironment(home),true);
     await first.close();
   }
+  if (restartFixture) {
+    const first = await RunningHost.start(alpha,home,[home,path.join(root,'static'),...liveMedia],isolatedEnvironment(home),true);
+    processA = await first.api('/api/state');
+    await first.close();
+  }
   const host = await RunningHost.start(desktop?desktopHost:alpha, home,
-    desktop?['--headless','--port','0','--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')]:[home,path.join(root,'static')],
-    isolatedEnvironment(home), !desktop).catch(error => {
+    desktop?['--headless','--port','0','--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')]
+      :[home,path.join(root,'static'),...(decodable?liveMedia:[])],
+    restartFixture?{...isolatedEnvironment(home),BILIKARA_NATIVE_FIXTURE_REPUBLISH:'1'}:isolatedEnvironment(home), !desktop).catch(error => {
       rmSync(home, {recursive:true,force:true,maxRetries:5});
       throw error;
     });
@@ -33,6 +47,16 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     finally { rmSync(home, {recursive:true,force:true,maxRetries:5}); }
   });
   if (sessionUser) await host.api('/api/session-users/add', {name:'Fixture singer'});
+  // Read before the page can continue the session and restart its program.
+  const beforePage = await host.api('/api/state');
+  let resume = null;
+  if (pausedItem && resumeTime !== undefined) {
+    // The position is confirmed by the Host that handed off: process A when
+    // it was restarted, otherwise this same process.
+    const saved = processA || beforePage;
+    resume = {itemId:pausedItem, variantId:resumeVariant || saved.playback_program?.selected_audio_variant_id || 'p1_original',
+      currentTime:resumeTime};
+  }
   const browser = await engine.launch({headless:true}); t.after(() => browser.close());
   const context = await browser.newContext({viewport,hasTouch:!desktop});
   await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
@@ -46,18 +70,29 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
       queueMicrotask(()=>this.onmessage({data:JSON.stringify({id,ok:true,data:{layout:'auto',orientation:'system'}})}));
     }};
   });
-  if (platformBridge) await context.addInitScript(previousSession => {
+  if (platformBridge) await context.addInitScript(({previousSession,pausedItem,resume,startupReplies}) => {
     window.modeActions = [];
+    // Scripted shell replies: 'fail' rejects one startup read; 'return'
+    // supplies the active return; any object is sent as the reply data.
+    const replies = startupReplies ? [...startupReplies] : null;
+    const returnReply = () => ({returnId:'fixture-return', rescan:previousSession==='rescan', pausedItem, resume});
     window.BilikaraHostPlatform = {postMessage(raw) {
-      const {id,action,target,pausedItem} = JSON.parse(raw);
-      if (action === 'enter-remote-mode') window.modeActions.push([action,target,pausedItem]);
+      const {id,action,target,pausedItem:handoffItem} = JSON.parse(raw);
+      if (action === 'enter-remote-mode') window.modeActions.push([action,target,handoffItem]);
+      if (action === 'remote-mode-startup' && replies) {
+        const reply = replies.length > 1 ? replies.shift() : replies[0];
+        window.modeActions.push([action, reply === 'fail' ? 'fail' : 'ok']);
+        const message = reply === 'fail' ? {id,ok:false,error:'shell unavailable'}
+          : {id,ok:true,data:reply === 'return' ? returnReply() : reply};
+        queueMicrotask(() => this.onmessage({data:JSON.stringify(message)}));
+        return;
+      }
       const data = action === 'validate-remote-target' ? {valid:true} :
-        action === 'remote-mode-startup' && ['return','rescan'].includes(previousSession)
-          ? {returnId:'fixture-return', rescan:previousSession==='rescan', pausedItem:''} : {};
+        action === 'remote-mode-startup' && ['return','rescan'].includes(previousSession) ? returnReply() : {};
       if (action === 'complete-remote-return') window.modeActions.push([action,JSON.parse(raw).returnId]);
       queueMicrotask(() => this.onmessage({data:JSON.stringify({id,ok:true,data})}));
     }};
-  },previousSession);
+  },{previousSession,pausedItem,resume,startupReplies});
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== host.base) return route.abort();
@@ -88,7 +123,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     :Boolean(window.BilikaraHostLayout)),desktop);
   await page.evaluate(()=>{setLanguage('zh');window.phoneMedia=[...document.querySelectorAll('video,audio')];});
   t.after(()=>assert.deepEqual(errors,[]));
-  return {page,host,choices};
+  return {page,host,choices,processA,beforePage};
 }
 const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region')]
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
@@ -235,6 +270,9 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   await page.waitForFunction(()=>typeof setLanguage==='function' && typeof modeExit!=='undefined');
   const exit = page.locator('#remote-mode-exit');
   assert.equal(await exit.isVisible(),false);
+  const identityExit = page.locator('#remote-identity-mode-exit');
+  await page.locator('#remote-identity-modal').waitFor({state:'visible'});
+  assert.equal(await identityExit.isVisible(),false,'an ordinary browser registration offers no Host exit');
   const historyOffersExport = () => page.evaluate(() => {
     document.getElementById('history-view-button').click();
     return !document.getElementById('history-export-button').classList.contains('hidden');
@@ -246,6 +284,18 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   });
   await page.reload();
   await page.waitForFunction(()=>window.remoteModeMessages?.includes('hello'));
+  // The registration modal covers the header exit; it offers its own secondary exit.
+  await page.locator('#remote-identity-modal').waitFor({state:'visible'});
+  await identityExit.waitFor({state:'visible'});
+  // Measure the settled card, not its scale-to-center entry animation.
+  await page.locator('.remote-identity-card').evaluate(card=>Promise.allSettled(card.getAnimations().map(animation=>animation.finished)));
+  const [exitBox, submitBox] = [await identityExit.boundingBox(), await page.locator('#remote-identity-submit').boundingBox()];
+  assert.equal(exitBox.height, submitBox.height);
+  const card = await page.locator('.remote-identity-card').boundingBox();
+  for (const box of [exitBox, submitBox]) assert.ok(box.x >= card.x && box.x+box.width <= card.x+card.width, 'actions stay inside the 360px card');  assert.ok(await identityExit.evaluate(button=>Boolean(button.compareDocumentPosition(document.getElementById('remote-identity-submit'))
+    & Node.DOCUMENT_POSITION_FOLLOWING)), 'the secondary exit precedes the primary registration action');
+  await identityExit.click();
+  assert.equal(await page.evaluate(()=>remoteModeMessages.at(-1)),'exit-remote-mode');
   await page.locator('#remote-identity-input').fill('Remote mode tester');
   await page.locator('#remote-identity-submit').click();
   await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
@@ -1087,3 +1137,123 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
   assert.equal(await detail.evaluate(n=>n.parentElement===elements.requestWorkspace),true,'desktop retains its contextual detail parent');
   assert.equal(await detail.getAttribute('aria-modal'),'false');
 });
+
+// A returning Host restarts the same program after continuing its session. The
+// first snapshot looks like a newly observed song, so the ordinary advance
+// countdown used to start it automatically from the beginning. A real Host
+// restart also gives the continued queue item a new incarnation.
+const playerView = page => page.evaluate(()=>{
+  const session=state.hostPlaybackSession;
+  return {phase:session?.phase,intent:session?.logicalPlayIntent,shouldPlay:state.localShouldBePlaying,
+    paused:Boolean(session?.video?.paused&&session?.audio?.paused),time:session?.video?.currentTime,item:state.data.current_item?.id,
+    hold:state.remoteModePausedItem,restore:session?.playbackRestore||null,deferred:state.remoteModeDeferredTransition,
+    countdown:Boolean(state.pendingSongTransitionOverlayData)||hasLocalAdvanceDelayOverlay()};
+});
+async function outlastAdvanceCountdown(page) {
+  const seconds = await page.evaluate(()=>manualTransitionOverlaySeconds(state.data));
+  assert.ok(seconds>0,'the fixture keeps the ordinary advance countdown enabled');
+  await page.waitForTimeout(seconds*1000+2000);
+}
+async function assertReturnHeldPaused(page, host, beforePage, at) {
+  await page.waitForFunction(()=>modeActions.some(([action])=>action==='complete-remote-return'));
+  await page.waitForFunction(at=>state.hostPlaybackSession?.phase==='paused'
+    && Math.abs(state.hostPlaybackSession.video.currentTime-at)<0.05,at,{timeout:15000});
+  await outlastAdvanceCountdown(page);
+  const view = await playerView(page);
+  assert.equal(view.phase,'paused');
+  assert.equal(view.intent,false);
+  assert.equal(view.shouldPlay,false);
+  assert.equal(view.paused,true);
+  assert.equal(view.countdown,false);
+  assert.equal(view.item,'fixture-first');
+  assert.ok(Math.abs(view.time-at)<0.05,`restored at ${view.time}`);
+  const after = await host.api('/api/state');
+  assert.ok(after.playback_generation>beforePage.playback_generation,'the bootstrap program restart still runs');
+  assert.equal(after.current_item.id,'fixture-first');
+  assert.equal(after.player_status.is_paused,true);
+  assert.equal(after.player_status.anchor.play_intent,false);
+}
+const startsPlaying = page => page.waitForFunction(()=>state.data.current_item?.id==='fixture-first'
+  && state.hostPlaybackSession?.phase==='playing' && state.hostPlaybackSession.logicalPlayIntent===true,
+null,{timeout:15000});
+
+test('Android return after a real Host restart keeps the continued song paused at its saved position',
+  {timeout:120000,skip:!nativePhoneAvailable}, async t => {
+    const {page,host,processA,beforePage} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5});
+    // Process B reopened A's checkpoint: same queue item and variant, new incarnation.
+    assert.equal(beforePage.current_item.id,processA.current_item.id);
+    assert.notEqual(beforePage.current_item.item_incarnation_id,processA.current_item.item_incarnation_id);
+    assert.equal(beforePage.playback_program.selected_audio_variant_id,processA.playback_program.selected_audio_variant_id);
+    assert.equal(beforePage.session_flags.startup_choice_pending,true);
+    await assertReturnHeldPaused(page,host,beforePage,0.5);
+  });
+
+test('Android return drops a position for another audio variant but stays paused',
+  {timeout:120000,skip:!nativePhoneAvailable}, async t => {
+    const {page,beforePage} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5,resumeVariant:'p2_instrumental'});
+    assert.equal(beforePage.playback_program.selected_audio_variant_id,'p1_original');
+    await page.waitForFunction(()=>modeActions.some(([action])=>action==='complete-remote-return'));
+    await page.waitForFunction(()=>['paused','ready-paused'].includes(state.hostPlaybackSession?.phase),null,{timeout:15000});
+    await outlastAdvanceCountdown(page);
+    const view = await playerView(page);
+    assert.equal(view.intent,false);
+    assert.equal(view.paused,true);
+    assert.equal(view.countdown,false);
+    assert.equal(view.restore,null);
+    assert.ok(view.time<0.05,`an unmatched position is not applied: ${view.time}`);
+  });
+
+test('Android return whose held song is no longer current never moves the current song',
+  {timeout:120000,skip:!nativePhoneAvailable}, async t => {
+    const {page} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      previousSession:'return',pausedItem:'fixture-second',resumeTime:0.5});
+    await page.waitForFunction(()=>modeActions.some(([action])=>action==='complete-remote-return'));
+    await startsPlaying(page);
+    const view = await playerView(page);
+    assert.equal(view.hold,null);
+    assert.equal(view.restore,null);
+    assert.equal(await page.evaluate(()=>state.pendingPlaybackRestore),null);
+  });
+
+test('Android return keeps the song paused when the first startup read fails',
+  {timeout:120000,skip:!nativePhoneAvailable}, async t => {
+    const {page,host,beforePage} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5,startupReplies:['fail','return']});
+    await assertReturnHeldPaused(page,host,beforePage,0.5);
+    const reads = await page.evaluate(()=>modeActions.filter(([action])=>action==='remote-mode-startup').map(([,outcome])=>outcome));
+    assert.deepEqual(reads.slice(0,2),['fail','ok']);
+    assert.equal((await playerView(page)).deferred,null);
+  });
+
+test('Android cold start without a Remote return keeps the automatic advance start',
+  {timeout:90000,skip:!nativePhoneAvailable}, async t => {
+    const {page} = await open(t,chromium,{platformBridge:true,sessionUser:false,liveFixture:true});
+    await page.waitForFunction(()=>state.manualTransitionHoldItemId==='fixture-first',null,{timeout:10000});
+    assert.equal(await page.evaluate(()=>state.remoteModePausedItem),null);
+    await startsPlaying(page);
+  });
+
+test('Android cold start ignores a paused item left without an active return',
+  {timeout:90000,skip:!nativePhoneAvailable}, async t => {
+    // Remote was removed from Recents: no returnId, but stale handoff facts.
+    const residue = {returnId:null, rescan:false, pausedItem:'fixture-first',
+      resume:{itemId:'fixture-first', variantId:'p1_original', currentTime:0.5}};
+    const {page} = await open(t,chromium,{platformBridge:true,sessionUser:false,liveFixture:true,startupReplies:[residue]});
+    await page.waitForFunction(()=>state.manualTransitionHoldItemId==='fixture-first',null,{timeout:10000});
+    await startsPlaying(page);
+    const view = await playerView(page);
+    assert.equal(view.hold,null);
+    assert.equal(view.restore,null);
+  });
+
+test('Android cold start arms one ordinary countdown after a failed startup read',
+  {timeout:90000,skip:!nativePhoneAvailable}, async t => {
+    const {page} = await open(t,chromium,{platformBridge:true,sessionUser:false,liveFixture:true,startupReplies:['fail',{}]});
+    await page.waitForFunction(()=>modeActions.filter(([action])=>action==='remote-mode-startup').length>=2,null,{timeout:15000});
+    await startsPlaying(page);
+    const view = await playerView(page);
+    assert.equal(view.hold,null);
+    assert.equal(view.deferred,null);
+  });

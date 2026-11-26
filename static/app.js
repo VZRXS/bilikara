@@ -13413,6 +13413,18 @@ function maybeShowSongTransitionOverlay(previousData, nextData, { force = false,
   if (!nextId || (!force && previousId === nextId)) {
     return;
   }
+  // Until the shell reports whether this launch returns from Remote, arm no
+  // countdown that could start a song the return keeps paused. The startup
+  // reader arms it once afterwards; a launch that cannot learn this stays put.
+  if (!force && globalThis.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup) {
+    if (!state.remoteModeDeferredTransition) state.remoteModeDeferredTransition = {previousData: previousData ?? null};
+    return;
+  }
+  // Returning from Remote continues the paused song. Its first snapshot is not
+  // a new song: arming the advance countdown would start it automatically.
+  if (!force && nextId === state.remoteModePausedItem) {
+    return;
+  }
   // A delayed command response must not reclaim a completed or superseded hold.
   // Snapshot acceptance already registers transitions for newly observed songs.
   if (
@@ -17003,6 +17015,21 @@ function claimPendingHostPlaybackRestore(session, currentItem) {
   if (!pendingRestore) {
     return null;
   }
+  if (pendingRestore.remoteReturn) {
+    // Rust continued the session and owns the current item; a restarted
+    // checkpoint names it with a new incarnation. Accept only the same queue
+    // item and audio variant in its accepted program, else drop the position.
+    state.pendingPlaybackRestore = null;
+    if (
+      pendingRestore.itemId !== currentItem.id
+      || session.playbackProgram?.item_id !== currentItem.id
+      || session.playbackProgram?.item_incarnation_id !== currentItem.item_incarnation_id
+      || pendingRestore.variantId !== session.playbackProgram?.selected_audio_variant_id
+    ) {
+      return null;
+    }
+    return {...pendingRestore, itemIncarnationId: currentItem.item_incarnation_id};
+  }
   if (
     pendingRestore.itemIncarnationId !== currentItem.item_incarnation_id
     || pendingRestore.itemIncarnationId !== session.playbackProgram?.item_incarnation_id
@@ -17714,6 +17741,9 @@ function reconcileHostPlaybackSession(currentItem) {
   session.playbackRestore = mountData.mountable
     ? claimPendingHostPlaybackRestore(session, currentItem)
     : null;
+  // A different current song ends the return hold; it must not suppress a
+  // later transition for an unrelated program.
+  if (state.remoteModePausedItem && state.remoteModePausedItem !== currentItem.id) state.remoteModePausedItem = null;
   const pausedOnReturn = state.remoteModePausedItem === currentItem.id;
   if (mountData.mountable) state.remoteModePausedItem = null;
   session.logicalPlayIntent = !pausedOnReturn && (session.playbackRestore
@@ -24978,14 +25008,41 @@ elements.modalFavlistPullForm?.addEventListener("submit", async (event) => {
 });
 
 
+// The existing restore path keeps the returning song paused at the position
+// confirmed before Remote mode. It applies only when Rust restarts the same
+// queue item and audio variant (a restarted checkpoint gives that item a new
+// incarnation, so the claim checks the newly accepted program instead);
+// otherwise the position is discarded and the song stays paused at its start.
+function remoteModeReturnRestore(returning) {
+  const resume = returning?.resume;
+  if (!returning?.returnId || !resume || !returning.pausedItem || resume.itemId !== returning.pausedItem) return null;
+  if (typeof resume.variantId !== "string" || !resume.variantId) return null;
+  const time = resume.currentTime === null ? 0 : Number(resume.currentTime);
+  if (!Number.isFinite(time) || time < 0) return null;
+  // The reopened checkpoint gives this queue item a new incarnation; the
+  // return restore therefore names the stable item and variant (see claim).
+  return {itemId: resume.itemId, variantId: resume.variantId, currentTime: time,
+    wasPlaying: false, remoteReturn: true};
+}
+
 async function readRemoteModeStartup() {
   const mode = window.BilikaraAndroidPlatform?.remoteMode;
   if (!mode?.awaitingStartup) return;
   const returning = await mode.startup();
   if (!mode.awaitingStartup) return;
-  state.remoteModePausedItem = returning?.pausedItem || null;
+  // Only an active return (a valid returnId) holds a song paused; residue
+  // from an abandoned Remote session must not suppress an ordinary launch.
+  state.remoteModePausedItem = typeof returning?.returnId === "string" && returning.returnId
+    ? returning.pausedItem || null : null;
   state.remoteModeReturn = returning?.returnId ? returning : null;
+  const restore = remoteModeReturnRestore(returning);
+  if (restore) state.pendingPlaybackRestore = restore;
   mode.awaitingStartup = false;
+  // A snapshot accepted while the return was unknown deferred its advance
+  // countdown. Arm it once now unless this launch holds that song paused.
+  const deferred = state.remoteModeDeferredTransition;
+  state.remoteModeDeferredTransition = null;
+  if (deferred && state.data) maybeShowSongTransitionOverlay(deferred.previousData, state.data);
 }
 
 async function finishRemoteModeReturn() {

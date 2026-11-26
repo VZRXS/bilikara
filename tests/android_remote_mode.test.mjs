@@ -157,3 +157,95 @@ test('a replacement program during cleanup keeps the Host running',async()=>{
   await assert.rejects(stopAndEnter('target',ports));
   assert.ok(!calls.includes('enter'));
 });
+
+test('handoff carries the final confirmed position of the paused song', async () => {
+  const run = async change => {
+    const {ports,snapshot} = fixture();
+    Object.assign(snapshot, {
+      current_item:{id:'song', item_incarnation_id:'i-song-1'},
+      playback_program:{selected_audio_variant_id:'p1_original'},
+      player_status:{item_id:'song', playback_generation:3, current_time:83.25},
+    }, change);
+    let handoff;
+    ports.enter = async (...args) => { handoff = args; };
+    await stopAndEnter('target', ports);
+    return handoff;
+  };
+  // The incarnation is process-local: a restarted checkpoint renames it, so the
+  // hint carries the stable queue item and its audio variant instead.
+  assert.deepEqual(await run({}), ['target','song',
+    {itemId:'song', variantId:'p1_original', currentTime:83.25}]);
+  // A status from another song or program is not this song's position.
+  for (const status of [{item_id:'other', playback_generation:3, current_time:9}, {item_id:'song', playback_generation:2, current_time:9},
+    {item_id:'song', playback_generation:3, current_time:-1}, null]) {
+    assert.equal((await run({player_status:status}))[2].currentTime, null);
+  }
+  // Without the program's audio variant the restart cannot be matched: no hint.
+  assert.equal((await run({playback_program:null}))[2], undefined);
+  assert.equal((await run({playback_program:{selected_audio_variant_id:''}}))[2], undefined);
+});
+
+function appFunction(source, name, end) {
+  const start = source.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, name);
+  return source.slice(start, source.indexOf(end, start));
+}
+
+test('a returning Host restores only its own paused song, never playing', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  const restore = new Function(`${appFunction(source, 'remoteModeReturnRestore', 'async function readRemoteModeStartup')}; return remoteModeReturnRestore;`)();
+  const resume = {itemId:'song', variantId:'p1_original', currentTime:83.25};
+  const returning = {returnId:'r', pausedItem:'song', resume};
+  assert.deepEqual(restore(returning), {...resume, wasPlaying:false, remoteReturn:true});
+  assert.deepEqual(restore({...returning, resume:{...resume, currentTime:null}}), {...resume, currentTime:0, wasPlaying:false, remoteReturn:true});
+  for (const invalid of [null, {...returning, returnId:null}, {...returning, pausedItem:''}, {...returning, resume:{...resume, itemId:'other'}},
+    {...returning, resume:{...resume, variantId:''}}, {...returning, resume:{...resume, variantId:7}},
+    {...returning, resume:{...resume, currentTime:-1}}, {...returning, resume:{...resume, currentTime:'x'}}, {...returning, resume:null}]) {
+    assert.equal(restore(invalid), null, JSON.stringify(invalid));
+  }
+});
+
+test('a return restore claims the restarted program by queue item and variant, never by old incarnation', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  const state = {};
+  const claim = new Function('state', `${appFunction(source, 'claimPendingHostPlaybackRestore', 'function mountHostPlaybackSessionElements')}; return claimPendingHostPlaybackRestore;`)(state);
+  const item = {id:'song', item_incarnation_id:'i-B-1'};
+  const session = {playbackProgram:{item_id:'song', item_incarnation_id:'i-B-1', selected_audio_variant_id:'p1_original'}};
+  const pending = {itemId:'song', variantId:'p1_original', currentTime:83.25, wasPlaying:false, remoteReturn:true};
+  state.pendingPlaybackRestore = {...pending};
+  assert.deepEqual(claim(session, item), {...pending, itemIncarnationId:'i-B-1'});
+  assert.equal(state.pendingPlaybackRestore, null);
+  // Another current song, an unaccepted program or another variant drops it.
+  for (const [label, nextSession, nextItem] of [
+    ['other item', session, {id:'other', item_incarnation_id:'i-B-1'}],
+    ['program for another item', {playbackProgram:{...session.playbackProgram, item_id:'other'}}, item],
+    ['program for another incarnation', {playbackProgram:{...session.playbackProgram, item_incarnation_id:'i-B-0'}}, item],
+    ['other variant', {playbackProgram:{...session.playbackProgram, selected_audio_variant_id:'p2_instrumental'}}, item],
+  ]) {
+    state.pendingPlaybackRestore = {...pending};
+    assert.equal(claim(nextSession, nextItem), null, label);
+    assert.equal(state.pendingPlaybackRestore, null, label);
+  }
+  // Ordinary same-process restores still require their exact incarnation.
+  state.pendingPlaybackRestore = {itemId:'song', itemIncarnationId:'i-A-1', variantId:'p1_original', currentTime:5, wasPlaying:true};
+  assert.equal(claim(session, item), null);
+  assert.equal(state.pendingPlaybackRestore, null);
+});
+
+test('Host scripts changed for Remote mode parse unchanged for the Android WebView 83 baseline', async () => {
+  const {transformSync} = await import('esbuild');
+  const {readFileSync} = await import('node:fs');
+  // The same check as the KTV scanner scripts: esbuild lowers syntax newer than
+  // its target, so identical output means Chromium 83 parses the file as is.
+  // Optional chaining is declared supported: Chromium 80+ parses it and the
+  // shared Host already relies on it, while esbuild lowers it below Chrome 91.
+  // A logical assignment such as `||=` (Chrome 85) fails the whole script.
+  const options = target => ({loader:'js', target, supported:{'optional-chain':true}});
+  for (const name of ['app.js', 'android-remote-mode.js', 'android-platform.js']) {
+    const code = readFileSync(new URL(`../static/${name}`, import.meta.url), 'utf8');
+    assert.equal(transformSync(code, options('chrome83')).code, transformSync(code, options('esnext')).code,
+      `${name} uses syntax newer than Chromium 83`);
+  }
+});

@@ -7,4 +7,9 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- Shared Web control roles (styles.css primary/secondary buttons). -->
+    <color name="bilikara_primary">#FFD5643D</color>
+    <color name="bilikara_on_primary">#FFFFFFFF</color>
+    <color name="bilikara_secondary_fill">#14634C3C</color>
+    <color name="bilikara_secondary_text">#FF5F4E42</color>
 </resources>

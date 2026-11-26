@@ -211,18 +211,25 @@ class RemoteModeActivity : AppCompatActivity() {
         setText(R.string.remote_mode_error)
       })
       val density = resources.displayMetrics.density
-      fun action(label: Int, run: () -> Unit) = addView(MaterialButton(context).apply {
+      // Shared control roles: one primary action, neutral secondary actions.
+      fun action(label: Int, primary: Boolean, run: () -> Unit) = addView(MaterialButton(context).apply {
         setText(label)
         isAllCaps = false
         cornerRadius = (14 * density).roundToInt()
         insetTop = 0
         insetBottom = 0
         minWidth = (164 * density).roundToInt()
+        stateListAnimator = null
+        elevation = 0f
+        backgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.content.ContextCompat.getColor(context,
+          if (primary) R.color.bilikara_primary else R.color.bilikara_secondary_fill))
+        setTextColor(androidx.core.content.ContextCompat.getColor(context,
+          if (primary) R.color.bilikara_on_primary else R.color.bilikara_secondary_text))
         setOnClickListener { run() }
       }, LinearLayout.LayoutParams(-2, (44 * density).roundToInt()).apply { topMargin = (8 * density).roundToInt() })
-      action(R.string.remote_mode_retry) { connect(target) }
-      action(R.string.remote_mode_scan) { leave(true) }
-      action(R.string.remote_mode_host) { leave() }
+      action(R.string.remote_mode_retry, primary = true) { connect(target) }
+      action(R.string.remote_mode_scan, primary = false) { leave(true) }
+      action(R.string.remote_mode_host, primary = false) { leave() }
     }, LinearLayout.LayoutParams(-1, -1))
   }
 

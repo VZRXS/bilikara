@@ -58,8 +58,54 @@ fn fixture(directory: &Path, video: &Path, audio: &Path, count: usize) {
             .chain(snapshot.playlist.iter())
             .find(|i| i.id == *id)
             .unwrap();
+        publish(
+            directory,
+            id,
+            &entry.item_incarnation_id,
+            primary_page,
+            video,
+            audio,
+        );
+    }
+}
+
+/// Test-only restart path: a reopened checkpoint assigns new item
+/// incarnations and has no cache. Publish the same offline media for the
+/// existing queue items instead of adding new ones; the session choice stays
+/// pending exactly as after a real Host restart.
+fn republish(directory: &Path, video: &Path, audio: &Path) {
+    let snapshot = execute(json!({"schema_version":1,"command":"snapshot"}));
+    let snapshot = serde_json::to_value(snapshot.snapshot().unwrap()).unwrap();
+    let items = snapshot["current_item"].as_object().into_iter().chain(
+        snapshot["playlist"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object),
+    );
+    for item in items {
+        publish(
+            directory,
+            item["id"].as_str().unwrap(),
+            item["item_incarnation_id"].as_str().unwrap(),
+            item["page"].as_u64().unwrap(),
+            video,
+            audio,
+        );
+    }
+}
+
+fn publish(
+    directory: &Path,
+    id: &str,
+    incarnation: &str,
+    primary_page: u64,
+    video: &Path,
+    audio: &Path,
+) {
+    {
         let reservation = execute(
-            json!({"schema_version":1,"command":"begin_cache_attempt","item_id":id,"expected_item_incarnation_id":entry.item_incarnation_id}),
+            json!({"schema_version":1,"command":"begin_cache_attempt","item_id":id,"expected_item_incarnation_id":incarnation}),
         );
         let reserved = reservation.result().unwrap();
         let relative = reserved["artifact_relative_directory"].as_str().unwrap();
@@ -112,7 +158,9 @@ pub(crate) fn main() {
             .is_none()
     );
     let has_fixture = arguments.len() >= 4;
-    if has_fixture {
+    let republish_fixture =
+        has_fixture && std::env::var_os("BILIKARA_NATIVE_FIXTURE_REPUBLISH").is_some();
+    if has_fixture && !republish_fixture {
         // AddItem deliberately resets incoming cache status to pending. Reopen
         // a real checkpoint so the existing session-choice gate holds the pump
         // while offline fixtures are published; a failed input status cannot
@@ -150,7 +198,13 @@ pub(crate) fn main() {
     // Startup recovers the artifact-lifetime registry and collects older
     // generations. Produce fixtures afterward so their ready events register
     // with this Host's live registry, just like current cache publication.
-    if has_fixture {
+    if republish_fixture {
+        republish(
+            directory,
+            Path::new(&arguments[2]),
+            Path::new(&arguments[3]),
+        );
+    } else if has_fixture {
         fixture(
             directory,
             Path::new(&arguments[2]),
