@@ -17714,9 +17714,11 @@ function reconcileHostPlaybackSession(currentItem) {
   session.playbackRestore = mountData.mountable
     ? claimPendingHostPlaybackRestore(session, currentItem)
     : null;
-  session.logicalPlayIntent = session.playbackRestore
+  const pausedOnReturn = state.remoteModePausedItem === currentItem.id;
+  if (mountData.mountable) state.remoteModePausedItem = null;
+  session.logicalPlayIntent = !pausedOnReturn && (session.playbackRestore
     ? Boolean(session.playbackRestore.wasPlaying)
-    : true;
+    : true);
   state.localShouldBePlaying = shouldHoldCurrentItemForTransition(currentItem)
     ? false
     : session.logicalPlayIntent;
@@ -24986,6 +24988,11 @@ async function startPolling() {
   });
   await loadTranslations();
   await state.updatePreferencesHydration;
+  if (window.BilikaraAndroidPlatform?.remoteMode) {
+    const returning = await window.BilikaraAndroidPlatform.remoteMode.startup().catch(() => null);
+    state.remoteModePausedItem = returning?.pausedItem || null;
+    if (returning?.rescan) document.getElementById("android-remote-switch")?.click();
+  }
   if (preferencesFailed) setAppMessage(t("service.updatePreferencesFailed"), true);
   initializeHostShell();
   syncApplicationRestartAvailability();

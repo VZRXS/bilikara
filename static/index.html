@@ -43,6 +43,13 @@
       </div>
       <div class="window-drag-region" id="window-drag-region" data-tauri-drag-region aria-hidden="true"></div>
       <div class="top-controls">
+        <button type="button" id="android-remote-switch" class="toolbar-button" hidden aria-haspopup="dialog"
+          aria-controls="android-remote-dialog" data-i18n-aria-label="remoteMode.enter" aria-label="切换到 Remote">
+          <svg class="global-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="11" height="18" rx="2"/><path d="M9 12h12m-4-4 4 4-4 4"/>
+          </svg>
+        </button>
         <div class="mode-control remote-mini-control" id="remote-mini-control">
           <button type="button" class="remote-mini-trigger" id="remote-mini-trigger" aria-expanded="false" aria-label="手机点歌" data-i18n-aria-label="top.mobileRemote"
             aria-haspopup="dialog" aria-controls="remote-mini-popover">
@@ -2015,6 +2022,17 @@
     </div>
   </div>
 
+  <dialog id="android-remote-dialog" aria-labelledby="android-remote-title">
+    <h2 id="android-remote-title" data-i18n="remoteMode.scan">扫描 Host 的局域网二维码</h2>
+    <div id="android-remote-scanner"></div>
+    <p id="android-remote-confirmation" hidden data-i18n="remoteMode.warning">本机 Host 将停止，其他点歌设备会断开。</p>
+    <p id="android-remote-status" role="status"></p>
+    <div class="android-remote-actions">
+      <button type="button" class="purek-action" id="android-remote-cancel" data-i18n="common.cancel">取消</button>
+      <button type="button" class="purek-action purek-primary" id="android-remote-enter" hidden data-i18n="remoteMode.enter">切换到 Remote</button>
+    </div>
+  </dialog>
+
   <div class="selection-modal hidden" id="purek-modal" role="dialog" aria-modal="true" aria-labelledby="purek-dialog-title">
     <div class="selection-modal-card purek-card">
       <div class="selection-modal-head">
@@ -2139,6 +2157,7 @@
   <script src="/app.js" defer></script>
   <script src="/cast-self-test.js" defer></script>
   <script src="/purek-room.js" defer></script>
+  <script src="/android-remote-mode.js" defer></script>
   <script src="/android-export.js" defer></script>
   <script src="/android-playback.js" defer></script>
   <script src="/native-session.js" defer></script>

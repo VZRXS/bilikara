@@ -284,15 +284,22 @@
     return `${SIGNAL_ORIGIN.replace(/^http/u, "ws")}/v1/rooms/${state.roomId}/socket`;
   }
 
-  function releaseRoom(roomId, hostToken) {
+  async function releaseRoom(roomId, hostToken, strict = false) {
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(hostToken)) {
-      return Promise.resolve();
+      if (strict) throw new Error("invalid_room");
+      return;
     }
-    return fetch(`${SIGNAL_ORIGIN}/v1/rooms/${encodeURIComponent(roomId)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${hostToken}` },
-      keepalive: true,
-    }).then(() => undefined).catch(() => undefined);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(`${SIGNAL_ORIGIN}/v1/rooms/${encodeURIComponent(roomId)}`, {
+        method: "DELETE", headers: {Authorization: `Bearer ${hostToken}`},
+        keepalive: true, redirect: "error", signal: controller.signal,
+      });
+      if (strict && !response.ok && ![404, 410].includes(response.status)) throw new Error("room_delete_failed");
+    } catch (error) {
+      if (strict) throw error;
+    } finally { clearTimeout(timeout); }
   }
 
   function sanitizedManualBinding(value) {
@@ -1097,9 +1104,10 @@
     render();
   }
 
-  function stopRoom(resetMode = true) {
+  async function stopRoom(resetMode = true, strict = false) {
     const roomId = state.roomId;
     const hostToken = state.hostToken;
+    if (strict && roomId) await releaseRoom(roomId, hostToken, true);
     state.stopped = true;
     iceProvisioning.reset();
     clearTimeout(state.reconnectTimer);
@@ -1125,8 +1133,19 @@
     if (resetMode) state.mode = "local";
     setStatus("");
     render();
-    return releaseRoom(roomId, hostToken);
+    if (!strict) await releaseRoom(roomId, hostToken);
   }
+
+  window.BilikaraInternetRemoteHost = {
+    async stop() {
+      if (state.busy) throw new Error("room_busy");
+      if (!state.roomId) return;
+      state.busy = true;
+      state.roomOperation = "close";
+      try { await stopRoom(true, true); }
+      finally { state.busy = false; state.roomOperation = ""; render(); }
+    },
+  };
 
   async function stopInternetRoom() {
     if (state.busy || !state.roomId) return;

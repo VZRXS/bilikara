@@ -11,6 +11,7 @@ import './media_backend.test.mjs';
 import './pcm_chirp_clock.test.mjs';
 import './media_output_transport.test.mjs';
 import './android_alpha_bootstrap_contract.test.mjs';
+import './android_remote_mode.test.mjs';
 import './android_webview_timeout.test.mjs';
 import './android_webview_diagnostics.test.mjs';
 import './frontend_command_contract.test.mjs';

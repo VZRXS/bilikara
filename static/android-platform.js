@@ -33,6 +33,11 @@
     });
   }
   root.BilikaraAndroidPlatform = {
+    remoteMode: {
+      validate: target => call("validate-remote-target", {target}),
+      enter: (target, pausedItem) => call("enter-remote-mode", {target, pausedItem}),
+      startup: () => call("remote-mode-startup"),
+    },
     updatePreferences: {
       load: () => call("get-update-preferences"),
       save: preferences => call("save-update-preferences", {preferences}),

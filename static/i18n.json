@@ -2,6 +2,14 @@
   "defaultLanguage": "zh",
   "languages": {
     "zh": {
+      "remoteMode.enter": "切换到 Remote",
+      "remoteMode.scan": "扫描 Host 的局域网二维码",
+      "remoteMode.warning": "本机 Host 将停止，其他点歌设备会断开。切回 Host 后需要重新扫码。",
+      "remoteMode.public": "公网房间暂不支持，请扫描局域网二维码。",
+      "remoteMode.expired": "公网房间二维码已过期，请扫描局域网二维码。",
+      "remoteMode.self": "这是本机的地址，请扫描另一台 Host。",
+      "remoteMode.invalid": "未识别为 bilikara Host 的局域网二维码。",
+      "remoteMode.failed": "切换未完成。本机 Host 仍在运行，请检查播放、投屏和公网房间状态后重试。",
       "earMonitor.title": "耳返",
       "earMonitor.help": "仅限局域网。用耳机收听，自选音轨，不跟随 Host 变调。正数使耳返提前；蓝牙延迟请手动调整。保持页面在前台，锁屏或来电后可能需要点一下继续。",
       "earMonitor.enable": "开启耳返",
@@ -1546,6 +1554,14 @@
       "playbackEngine.switchFailed": "无法切换播放引擎"
     },
     "en": {
+      "remoteMode.enter": "Switch to Remote",
+      "remoteMode.scan": "Scan the Host’s LAN QR code",
+      "remoteMode.warning": "This Host will stop and its Remotes will disconnect. They will need to scan again when you return to Host.",
+      "remoteMode.public": "Public rooms are not supported yet. Scan a LAN QR code.",
+      "remoteMode.expired": "This public room code has expired. Scan a LAN QR code.",
+      "remoteMode.self": "This is your own Host. Scan another Host’s code.",
+      "remoteMode.invalid": "This is not a bilikara Host LAN QR code.",
+      "remoteMode.failed": "Switch incomplete. This Host is still running. Check playback, casting and the public room before retrying.",
       "earMonitor.title": "Ear monitor",
       "earMonitor.help": "LAN only. Listen with headphones and choose your own track. Host pitch changes do not apply. Positive values advance monitor audio; adjust Bluetooth compensation by ear. Keep this page in the foreground. After locking the screen or a call, you may need to tap to resume.",
       "earMonitor.enable": "Enable ear monitor",
@@ -3090,6 +3106,14 @@
       "playbackEngine.switchFailed": "Could not switch the playback engine"
     },
     "ja": {
+      "remoteMode.enter": "Remote に切り替える",
+      "remoteMode.scan": "Host の LAN QR コードをスキャン",
+      "remoteMode.warning": "この Host は停止し、接続中の Remote は切断されます。Host に戻ったら再スキャンが必要です。",
+      "remoteMode.public": "公開ルームにはまだ対応していません。LAN の QR コードをスキャンしてください。",
+      "remoteMode.expired": "公開ルームの QR コードは期限切れです。LAN の QR コードをスキャンしてください。",
+      "remoteMode.self": "この端末のアドレスです。別の Host をスキャンしてください。",
+      "remoteMode.invalid": "bilikara Host の LAN QR コードを認識できませんでした。",
+      "remoteMode.failed": "切り替えを中止しました。この Host は稼働中です。再生・キャスト・公開ルームの状態を確認してください。",
       "earMonitor.title": "イヤーモニター",
       "earMonitor.help": "LAN 接続専用です。イヤホンで聴き、音声トラックを選べます。Host のキー変更には追従しません。正の値で音声が早くなります。Bluetooth の遅延は聴きながら調整してください。このページを前面に保ってください。画面ロックや着信後は、タップして再開する必要があります。",
       "earMonitor.enable": "イヤーモニターをオン",

@@ -862,6 +862,20 @@ html[data-host-layout="portrait"][data-host-page="playback"] .app-shell[data-sta
 }
 html[data-host-layout="portrait"] .player-panel > :is(.audio-variant-anchor, .presentation-host-controls) { flex: none; }
 html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
+#android-remote-switch:not([hidden]) {
+  display: inline-grid; place-items: center; width: 44px; min-width: 44px; height: 44px; padding: 0;
+}
+#android-remote-switch svg { display: block; width: 24px; height: 24px; }
+#android-remote-switch[hidden], #android-remote-dialog [hidden] { display: none; }
+#android-remote-dialog {
+  box-sizing: border-box; width: min(360px, calc(100% - 28px)); max-height: 90%; padding: 20px;
+  border: 1px solid var(--line); border-radius: 18px; background: var(--bg); color: var(--ink);
+}
+#android-remote-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+#android-remote-dialog h2 { margin: 0 0 12px; font-size: 18px; line-height: 24px; }
+#android-remote-status { overflow-wrap: anywhere; }
+#android-remote-status:empty { display: none; }
+.android-remote-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 html[data-host-layout="portrait"] .topbar .top-controls { width: auto; flex: 0 0 auto; overflow: visible; gap: 8px; }
 html[data-host-layout="portrait"] .topbar :is(#remote-mini-control, #presentation-settings) {
   display: block;

@@ -68,6 +68,28 @@ function fixture() {
   return {owner,sandbox,transport,timers,statuses,requests,provisions,allocations,peerId:'P'.repeat(22)};
 }
 
+test('Remote-mode handoff waits for signaling DELETE and keeps credentials on failure for retry', async () => {
+  const f = fixture();
+  const room = f.owner.state.roomId;
+  let respond;
+  f.sandbox.fetch = (url, options) => {
+    assert.equal(url, 'https://rtc.kevinx96.icu/v1/rooms/' + room);
+    assert.equal(options.method, 'DELETE');
+    return new Promise(resolve => { respond = resolve; });
+  };
+  const closing = f.sandbox.BilikaraInternetRemoteHost.stop();
+  await assert.rejects(f.sandbox.BilikaraInternetRemoteHost.stop(), /room_busy/);
+  assert.equal(f.owner.state.roomId, room);
+  respond({ok:false,status:503});
+  await assert.rejects(closing, /room_delete_failed/);
+  assert.equal(f.owner.state.roomId, room);
+  assert.equal(f.owner.state.busy, false);
+  const retry = f.sandbox.BilikaraInternetRemoteHost.stop();
+  respond({ok:true,status:204});
+  await retry;
+  assert.equal(f.owner.state.roomId, '');
+});
+
 async function createOpened(f) {
   await f.owner.createPeer(f.peerId);
   const peer = f.owner.peers.get(f.peerId);

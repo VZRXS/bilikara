@@ -3,6 +3,7 @@ import test, {before} from 'node:test';
 import {mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
+import {createRequire} from 'node:module';
 import {root} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha,buildNativeHost} from './native_runtime_artifacts.mjs';
@@ -10,7 +11,7 @@ import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 
 let alpha,desktopHost;
 before(async () => { if (process.platform !== 'linux') return; alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout:300000});
-async function open(t, engine, {sessionUser = true,platform = 'android',viewport = {width:393,height:736}} = {}) {
+async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,viewport = {width:393,height:736}} = {}) {
   const home = ownedDirectory('Android phone UI');
   t.after(() => rmSync(home, {recursive:true,force:true}));
   const desktop=platform==='desktop';
@@ -31,6 +32,15 @@ async function open(t, engine, {sessionUser = true,platform = 'android',viewport
       if (['enter','exit'].includes(raw)) return;
       const {id}=JSON.parse(raw);
       queueMicrotask(()=>this.onmessage({data:JSON.stringify({id,ok:true,data:{layout:'auto',orientation:'system'}})}));
+    }};
+  });
+  if (platformBridge) await context.addInitScript(() => {
+    window.modeActions = [];
+    window.BilikaraHostPlatform = {postMessage(raw) {
+      const {id,action,target,pausedItem} = JSON.parse(raw);
+      if (action === 'enter-remote-mode') window.modeActions.push([action,target,pausedItem]);
+      const data = action === 'validate-remote-target' ? {valid:true} : {};
+      queueMicrotask(() => this.onmessage({data:JSON.stringify({id,ok:true,data})}));
     }};
   });
   await context.route('**/*', route => {
@@ -57,6 +67,69 @@ async function open(t, engine, {sessionUser = true,platform = 'android',viewport
 const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region')]
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
 const go = async (page,name) => {await page.locator(`[data-android-page="${name}"]`).click();await settle(page);};
+
+test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup', {timeout:90000,skip:process.platform!=='linux'}, async t => {
+  const {page} = await open(t, chromium, {platformBridge:true,viewport:{width:360,height:760}});
+  await go(page,'playback');
+  const trigger = page.locator('#android-remote-switch');
+  for (const lang of ['en','ja','zh']) {
+    await page.evaluate(lang=>setLanguage(lang),lang);
+    const box = await trigger.boundingBox(), brand = await page.locator('.host-brand h1').boundingBox();
+    const dual = await page.locator('#presentation-settings-toggle').boundingBox();
+    assert.ok(brand.x+brand.width <= box.x+1 && box.x+box.width <= dual.x+1);
+    assert.equal(box.height,44);
+    assert.ok(dual.x+dual.width <= 360);
+    assert.equal(await trigger.getAttribute('aria-label'),await page.evaluate(()=>t('remoteMode.enter')));
+  }
+  await trigger.click();
+  const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0,'M');
+  const target = 'http://192.168.55.2:8765/remote';
+  qr.addData(target); qr.make();
+  await page.locator('#remote-mode-image-input').setInputFiles({name:'host.svg',mimeType:'image/svg+xml',buffer:Buffer.from(qr.createSvgTag({cellSize:6,margin:24,scalable:false}))});
+  const confirm = page.locator('#android-remote-enter');
+  await confirm.waitFor({state:'visible'});
+  assert.equal(await page.locator('#android-remote-confirmation').isVisible(),true);
+  await page.evaluate(()=>{
+    const cast = {phase:'active',busy:false,connected:true,owns_playback:true,is_paused:false,operation_id:1};
+    const snapshot = {cast,current_item:{id:'song'},state_epoch:'epoch',playback_generation:7};
+    const fetchReal = window.fetch;
+    window.fetch = (url, opts) => {
+      if(url === '/api/state' && opts?.cache === 'no-store') return Promise.resolve(Response.json({ok:true,data:snapshot}));
+      if(url === '/api/cast/report') return Promise.resolve(Response.json({ok:true,data:{diagnostics:{
+        cast:{stages:[],dropped_stages:0},cast_self_test:{metadata:{started_at:'fixture',target_kind:'generic'}}
+      }}}));
+      return fetchReal(url,opts);
+    };
+    apiPost = async (url, body) => {
+      modeActions.push(body.action ? [url, body.action] : [url]);
+      if(url === '/api/player/control') cast.is_paused=true;
+      if(url === '/api/cast/disconnect') {
+        Object.assign(cast,{owns_playback:false,connected:false,phase:'idle',operation_id:2});
+        return {accepted:true,operation_id:2};
+      }
+    };
+    BilikaraInternetRemoteHost.stop = () => {
+      modeActions.push(['stopRoom']);
+      return new Promise(resolve=>{window.finishRoomDelete=resolve;});
+    };
+  });
+  await confirm.click();
+  await page.waitForFunction(()=>typeof finishRoomDelete==='function');
+  assert.equal(await confirm.getAttribute('aria-busy'),'true');
+  assert.equal(await confirm.isDisabled(),true);
+  await confirm.evaluate(el=>el.dispatchEvent(new Event('click')));
+  assert.equal(await page.locator('#android-remote-cancel').isDisabled(),true);
+  await page.evaluate(()=>finishRoomDelete());
+  await page.locator('#android-remote-dialog').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>modeActions),[
+    ['/api/player/control','pause'],['/api/cast/disconnect'],['stopRoom'],['enter-remote-mode',target,'song']
+  ]);
+});
+
+test('desktop Host hides the Android LAN mode switch even with a platform bridge', {timeout:90000,skip:process.platform!=='linux'}, async t => {
+  const {page} = await open(t,chromium,{platform:'desktop',platformBridge:true});
+  assert.equal(await page.locator('#android-remote-switch').isVisible(),false);
+});
 
 // Resizing into a compact layout can close the tool sheet. Use the same entry
 // as a user, only when it is closed; clicking an already open rail toggles it.
