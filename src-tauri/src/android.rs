@@ -3,7 +3,7 @@
 use bilikara_runtime::native_host::{Asset, NativeHost, RemoteExportRenderer};
 use bilikara_runtime::{AppStateRequest, execute_app_state};
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tauri::Manager;
 
 // Operational startup result, not a second application-state authority.
@@ -59,9 +59,10 @@ struct AndroidAlphaStatus {
 
 #[tauri::command]
 async fn android_alpha_status(
-    bootstrap: tauri::State<'_, AndroidBootstrap>,
+    bootstrap: tauri::State<'_, OnceLock<AndroidBootstrap>>,
     window: tauri::WebviewWindow,
 ) -> Result<AndroidAlphaStatus, String> {
+    let bootstrap = bootstrap.get().ok_or("android_bootstrap_pending")?;
     if let Some(error) = &bootstrap.error {
         return Err(error.clone());
     }
@@ -250,6 +251,7 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, String> {
 
 pub(crate) fn run() {
     tauri::Builder::default()
+        .manage(OnceLock::<AndroidBootstrap>::new())
         .invoke_handler(tauri::generate_handler![
             android_alpha_status,
             android_webview_diagnostics
@@ -261,7 +263,9 @@ pub(crate) fn run() {
                 Ok(host) => (Some(host), None),
                 Err(error) => (None, Some(error)),
             };
-            app.manage(AndroidBootstrap { host, error });
+            app.state::<OnceLock<AndroidBootstrap>>()
+                .set(AndroidBootstrap { host, error })
+                .map_err(|_| "Android bootstrap already initialized")?;
             Ok(())
         })
         .run(tauri::generate_context!())

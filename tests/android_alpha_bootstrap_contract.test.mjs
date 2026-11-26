@@ -57,7 +57,9 @@ assert.ok(contains("if let Some(error) = &bootstrap.error", source));
 assert.ok(contains("app.asset_resolver()", source));
 assert.ok(contains("super::start_observed(directory, assets, false, None", sharedStartup));
 assert.ok(contains("start_diagnosed(directory, assets)", sharedStartup));
-assert.ok(contains("app.manage(AndroidBootstrap { host, error });", source));
+assert.ok(sourceIndex(source, ".manage(OnceLock::<AndroidBootstrap>::new())") < sourceIndex(source, ".setup(|app|"));
+assert.ok(contains('bootstrap.get().ok_or("android_bootstrap_pending")?',source));
+assert.ok(contains(".set(AndroidBootstrap { host, error })", source));
 assert.ok(!contains("std::fs::remove", source));
 },
 async test_bootstrap_ipc_is_local_read_only_and_mobile_scoped() {
@@ -150,7 +152,7 @@ const valid = {schema_version: 3, stage: "native-host-alpha", backend: "rust", r
 async function render(invoke) {
   const nodes = {"bootstrap-status": {textContent: ""}, "bootstrap-details": {hidden: true}};
   let destination = null;
-  const context = {URL, AbortController, setTimeout, navigator: {userAgent: "Chrome/111.0"}, crypto: {getRandomValues() {}}, ResizeObserver: function() {}, CSS: {supports: () => true}, window: {isSecureContext: true, location: {replace: url => {destination = url;}},
+  const context = {URL, AbortController, setTimeout, clearTimeout, navigator: {userAgent: "Chrome/111.0"}, crypto: {getRandomValues() {}}, ResizeObserver: function() {}, CSS: {supports: () => true}, window: {isSecureContext: true, location: {replace: url => {destination = url;}},
     ...(invoke ? {__TAURI__: {core: {invoke}}} : {})},
     document: {getElementById: id => nodes[id], createElement: () => ({inert: false})}};
   await vm.runInNewContext(source, context);

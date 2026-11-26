@@ -15,14 +15,24 @@ function fixture({inert = true, css = () => true, invoke = async () => valid} = 
   const button = {disabled: false, addEventListener: (name, handler) => {listeners[name] = handler;},
     setAttribute: (key, value) => attributes.set(key, value), removeAttribute: key => attributes.delete(key)};
   let destination, now = 0;
+  const timers = new Map();
   const context = vm.createContext({URL, AbortController, crypto: {getRandomValues() {}}, ResizeObserver: function () {}, Element: {prototype: {getAnimations() {}}}, CSS: {supports: css},
     Date: {now: () => now},
-    setTimeout(callback, delay) { now += delay; queueMicrotask(callback); },
+    setTimeout(callback, delay) {
+      const at = now + delay;
+      const handle = setImmediate(() => { timers.delete(handle); now = at; callback(); });
+      timers.set(handle, at);
+      return handle;
+    },
+    clearTimeout(handle) { clearImmediate(handle); timers.delete(handle); },
     navigator: {userAgent: 'Fixture: no Android/device acceptance'},
     document: {getElementById: id => id === 'bootstrap-status' ? status : id === 'webview-diagnostics' ? button : null,
       documentElement: {getAttribute: () => null}, createElement: () => inert ? {inert: false} : {}},
     window: {isSecureContext: true, __TAURI__: {core: {invoke}}, location: {replace: url => {destination = url;}}}});
-  return {context, button, status, attributes, click: () => listeners.click(), destination: () => destination, elapsed: () => now};
+  return {context, button, status, attributes, click: () => listeners.click(), destination: () => destination,
+    elapsed: () => now, async settle() {
+      do { await new Promise(resolve => setImmediate(resolve)); } while (timers.size);
+    }};
 }
 
 for (const [label, options] of [
@@ -74,6 +84,37 @@ test('supported capability fixture proceeds through the existing authenticated b
   assert.equal(JSON.parse(vm.runInContext(probe, f.context)).missing.length, 0);
 });
 
+for (const [launch, pendingReplies] of [['cold launch', 1], ['return from Remote', 6]]) {
+  test(`${launch} waits for native setup and then the origin-scoped bridge`, async () => {
+    let calls = 0;
+    const f = fixture({invoke: async name => {
+      assert.equal(name, 'android_alpha_status');
+      if (++calls <= pendingReplies) throw 'android_bootstrap_pending';
+      return {...valid, window_controls_ready: calls > pendingReplies + 1};
+    }});
+    await vm.runInContext(bootstrap, f.context);
+    assert.equal(calls, pendingReplies + 2);
+    assert.equal(f.destination(), valid.bootstrap_url);
+  });
+}
+
+test('startup reports a persistent setup timeout and preserves terminal native errors', async () => {
+  const delayed = fixture({invoke: async () => { throw 'android_bootstrap_pending'; }});
+  await vm.runInContext(bootstrap, delayed.context);
+  assert.equal(delayed.elapsed(), 12000);
+  assert.equal(delayed.destination(), undefined);
+  assert.match(delayed.status.textContent, /原生 Host 初始化超时/u);
+  const stalled = fixture({invoke: () => new Promise(() => {})});
+  await vm.runInContext(bootstrap, stalled.context);
+  assert.equal(stalled.elapsed(), 12000);
+  assert.equal(stalled.destination(), undefined);
+  assert.match(stalled.status.textContent, /原生 Host 初始化超时/u);
+  const broken = fixture({invoke: async () => { throw 'checkpoint unreadable'; }});
+  await vm.runInContext(bootstrap, broken.context);
+  assert.equal(broken.elapsed(), 0);
+  assert.match(broken.status.textContent, /checkpoint unreadable/);
+});
+
 test('legacy requires an explicit action, keeps authentication, and rejects duplicate startup', async () => {
   let complete, hostCalls = 0, diagnoses = 0;
   const f = fixture({inert: false, invoke(name) {
@@ -95,7 +136,7 @@ test('legacy cannot bypass native readiness or malformed bootstrap URLs', async 
     {...valid, bootstrap_url: 'https://untrusted.invalid/bootstrap/' + 'a'.repeat(43)}]) {
     const f = fixture({inert: false, invoke: async name => name === 'android_alpha_status' ? result : undefined});
     await vm.runInContext(bootstrap, f.context);
-    f.context.window.bilikaraStartLegacy(); await new Promise(resolve => setImmediate(resolve));
+    f.context.window.bilikaraStartLegacy(); await f.settle();
     assert.equal(f.destination(), undefined); assert.match(f.status.textContent, /启动检查失败/u);
   }
 });

@@ -56,13 +56,37 @@
       }
       const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
       if (typeof invoke !== "function") throw new Error("请在 bilikara beta Android 应用中打开此页面。");
-      let result = await invoke("android_alpha_status");
+      // Cold launch and return from Remote use the same bootstrap. Only the
+      // explicit setup-in-progress signal is transient; preserve other errors.
+      const setupDeadline = Date.now() + 12000;
+      const setupTimeout = () => new Error("等待原生 Host 初始化超时，请打开 WebView 兼容性自检。");
+      async function readStatus() {
+        const remaining = setupDeadline - Date.now();
+        if (remaining <= 0) throw setupTimeout();
+        let timer;
+        try {
+          return await Promise.race([invoke("android_alpha_status"), new Promise((_, reject) => {
+            timer = setTimeout(() => reject(setupTimeout()), remaining);
+          })]);
+        } finally { clearTimeout(timer); }
+      }
+      let result, backoff = 50;
+      while (true) {
+        try { result = await readStatus(); break; }
+        catch (error) {
+          if (error !== "android_bootstrap_pending") throw error;
+          const remaining = setupDeadline - Date.now();
+          if (remaining <= 0) throw setupTimeout();
+          await new Promise(resolve => setTimeout(resolve, Math.min(remaining, backoff)));
+          backoff = Math.min(500, backoff * 2);
+        }
+      }
       // ProxyOverride installs asynchronously. Stay on this bootstrap document
       // until the scoped controls can be installed, including in legacy mode.
-      const deadline = Date.now() + 5000;
+      const deadline = Math.min(setupDeadline, Date.now() + 5000);
       while (result && result.window_controls_ready === false && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 150));
-        result = await invoke("android_alpha_status");
+        await new Promise(resolve => setTimeout(resolve, Math.min(150, deadline - Date.now())));
+        result = await readStatus();
       }
       if (!result || result.schema_version !== 3 || result.stage !== "native-host-alpha" || result.backend !== "rust"
         || !Number.isSafeInteger(result.revision) || result.revision < 0
