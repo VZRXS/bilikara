@@ -1146,7 +1146,12 @@
             <div class="request-workspace-actions developer-only">
               <button type="button" id="request-workspace-expand" class="toolbar-button"
                 aria-haspopup="dialog" aria-controls="request-workspace-modal"
-                data-i18n="request.expand">放大</button>
+                aria-label="放大" title="放大" data-i18n-aria-label="request.expand" data-i18n-title="request.expand">
+                <svg class="fullscreen-enter-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <path d="M14 10l6-6M15 4h5v5M10 14l-6 6M4 15v5h5"></path>
+                </svg>
+              </button>
               <button type="button" id="request-workspace-collapse" class="banner-close" hidden
                 aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
             </div>

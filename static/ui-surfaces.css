@@ -103,6 +103,16 @@
 .queue-order.is-empty { visibility: hidden; }
 
 .request-workspace-actions { flex: 0 0 auto; }
+#request-workspace-expand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--host-control-height, 44px);
+  min-width: var(--host-control-height, 44px);
+  max-width: var(--host-control-height, 44px);
+  height: var(--host-control-height, 44px);
+  padding: 0;
+}
 html[data-host-layout="portrait"] .developer-mode .request-workspace-head { display: flex; }
 .request-workspace-actions > [hidden] { display: none !important; }
 .request-workspace-modal { z-index: calc(var(--host-layer-modal) - 1); }
