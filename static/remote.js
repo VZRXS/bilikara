@@ -5812,7 +5812,8 @@ function remoteEarMonitorDeviceId() {
     // Storage denial/quota must not prevent listening. Refresh persistence is
     // unavailable then; retain a single ephemeral identity for this document.
   }
-  return remoteEarMonitorPreferenceDeviceId ||= createClientId();
+  if (!remoteEarMonitorPreferenceDeviceId) remoteEarMonitorPreferenceDeviceId = createClientId();
+  return remoteEarMonitorPreferenceDeviceId;
 }
 
 function remoteEarMonitorAvailable() {

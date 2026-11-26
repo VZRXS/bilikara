@@ -34,6 +34,29 @@ async function attach(period) {
   return {video,player,release};
 }
 
+test('decoder failure preserves an existing reason without reading the fallback', async()=>{
+  const {video,player} = await attach(3);
+  player.listeners.get('manifest')();
+  video.dataset.nativeOutputFailure = 'bufferAppendError';
+  Object.defineProperty(video, 'error', {get() { throw new Error('fallback must short-circuit'); }});
+  video.dispatchEvent(new Event('error'));
+  assert.equal(video.dataset.nativeOutputFailure, 'bufferAppendError');
+});
+
+test('decoder failure fills an absent or empty reason only once', async()=>{
+  for (const initial of [undefined, '']) {
+    const {video,player} = await attach(3);
+    player.listeners.get('manifest')();
+    if (initial !== undefined) video.dataset.nativeOutputFailure = initial;
+    video.error = {code:3};
+    video.dispatchEvent(new Event('error'));
+    assert.equal(video.dataset.nativeOutputFailure, '3');
+    video.error.code = 4;
+    video.dispatchEvent(new Event('error'));
+    assert.equal(video.dataset.nativeOutputFailure, '3');
+  }
+});
+
 test('late presentation notice retains an already buffered, completed incoming HLS period', async()=>{
   const {video,player,release} = await attach(3);
   player.buffer(3,19,20);

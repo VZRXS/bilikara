@@ -659,7 +659,9 @@
         this.trackError = null;
       }
       const anchor = anchorFor(snapshot);
-      if (anchor?.paused && anchor.play_intent === true) this.intentStartedHostMs ??= anchor.host_mono_ms;
+      if (anchor?.paused && anchor.play_intent === true) {
+        if (this.intentStartedHostMs === null || this.intentStartedHostMs === undefined) this.intentStartedHostMs = anchor.host_mono_ms;
+      }
       else this.intentStartedHostMs = null;
       this.scheduleIntentLimit();
       if (this.enabled && this.available() && this.connected && this.unlocked) {

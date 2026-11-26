@@ -1564,15 +1564,15 @@ test('SSE reconnect removes old error listeners and calibrates on the new connec
   assert.equal(f.controller.getState().status, 'aligned');
 });
 
-test('tentative playback stops at exactly three seconds and repeated anchors cannot extend the deadline', async t => {
-  const f = fixture({ initial: snapshot({ paused: true, intent: true }) }); t.after(() => f.controller.destroy()); await f.start();
-  await f.clock.advance(1300);
+for (const at of [0, 1000]) test(`tentative playback from ${at}ms stops at exactly three seconds and repeated anchors cannot extend the deadline`, async t => {
+  const f = fixture({ initial: snapshot({ at, paused: true, intent: true }) }); t.after(() => f.controller.destroy()); await f.start();
+  await f.clock.advance(at + 300);
   const repeated = structuredClone(f.snapshot()); repeated.state_revision++;
   repeated.player_status.anchor.host_mono_ms = f.clock.now(); f.setSnapshot(repeated);
-  await f.clock.advance(4000 - f.clock.now() - 1);
+  await f.clock.advance(at + 3000 - f.clock.now() - 1);
   assert.equal(f.audio.paused, false);
   await f.clock.advance(1);
-  assert.equal(f.clock.now(), 4000);
+  assert.equal(f.clock.now(), at + 3000);
   assert.equal(f.audio.paused, true);
   const held = f.audio.currentTime;
   await f.clock.advance(10000);

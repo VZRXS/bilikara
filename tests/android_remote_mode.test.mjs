@@ -234,18 +234,47 @@ test('a return restore claims the restarted program by queue item and variant, n
   assert.equal(state.pendingPlaybackRestore, null);
 });
 
-test('Host scripts changed for Remote mode parse unchanged for the Android WebView 83 baseline', async () => {
+test('all WebView page and worker scripts parse unchanged for the Android WebView 83 baseline', async () => {
   const {transformSync} = await import('esbuild');
-  const {readFileSync} = await import('node:fs');
+  const {readFileSync, readdirSync} = await import('node:fs');
+  const root = new URL('../static/', import.meta.url);
+  // Scan the whole static tree, including scripts not directly referenced by
+  // HTML, so new pages, dynamic imports and workers cannot silently escape.
+  // Runtime edges: native-output.js -> vendor/hls/hls.light.min.js;
+  // pitch-player.js -> SignalsmithStretch83.js (import AND AudioWorklet);
+  // ktv-scanner.js -> itself (Worker and nested Worker) -> qr-decoder.js.
+  // The modern Signalsmith source is not loaded on 83: pitch-player selects
+  // its generated *83.js variant. android_webview83.test.mjs checks that
+  // artifact against build_webview83.mjs. compat83/ contains generated CSS,
+  // also checked there; any future JS in that directory is scanned here.
+  const scripts = readdirSync(root, {recursive:true})
+    .map(name => name.replaceAll('\\', '/'))
+    .filter(name => name.endsWith('.js') && name !== 'vendor/signalsmith-stretch/SignalsmithStretch.js')
+    .sort();
+  const covered = new Set(scripts);
+  for (const page of readdirSync(root).filter(name => name.endsWith('.html'))) {
+    const html = readFileSync(new URL(page, root), 'utf8');
+    for (const [, src] of html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)) {
+      const name = new URL(src, 'http://webview.local/').pathname.slice(1);
+      assert.ok(covered.has(name), `${page} loads unchecked script ${src}`);
+    }
+  }
+  for (const name of ['ktv-scanner.js', 'qr-decoder.js', 'vendor/hls/hls.light.min.js',
+    'vendor/signalsmith-stretch/SignalsmithStretch83.js']) {
+    assert.ok(covered.has(name), `missing dynamic/worker script ${name}`);
+  }
   // The same check as the KTV scanner scripts: esbuild lowers syntax newer than
   // its target, so identical output means Chromium 83 parses the file as is.
   // Optional chaining is declared supported: Chromium 80+ parses it and the
   // shared Host already relies on it, while esbuild lowers it below Chrome 91.
   // A logical assignment such as `||=` (Chrome 85) fails the whole script.
   const options = target => ({loader:'js', target, supported:{'optional-chain':true}});
-  for (const name of ['app.js', 'android-remote-mode.js', 'android-platform.js']) {
-    const code = readFileSync(new URL(`../static/${name}`, import.meta.url), 'utf8');
-    assert.equal(transformSync(code, options('chrome83')).code, transformSync(code, options('esnext')).code,
-      `${name} uses syntax newer than Chromium 83`);
+  const incompatible = [];
+  for (const name of scripts) {
+    const code = readFileSync(new URL(name, root), 'utf8');
+    if (transformSync(code, options('chrome83')).code !== transformSync(code, options('esnext')).code) {
+      incompatible.push(name);
+    }
   }
+  assert.deepEqual(incompatible, [], 'Scripts using syntax newer than Chromium 83');
 });

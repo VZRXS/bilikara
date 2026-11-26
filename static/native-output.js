@@ -25,7 +25,7 @@
     const kind=decoderKind(video);
     let closed=false,disposed=false,failed=false,hls=null,handlers=callbacks,sourceReady=false,source=url,primed=kind==='native';
     let bufferedFragment=null;
-    const fail=()=>{if(!closed&&!disposed){failed=true;video.dataset.nativeOutputFailure ||= String(video.error?.code||'pipeline');handlers.error?.();}};
+    const fail=()=>{if(!closed&&!disposed){failed=true;if(!video.dataset.nativeOutputFailure)video.dataset.nativeOutputFailure=String(video.error?.code||'pipeline');handlers.error?.();}};
     const mediaError=()=>{if(!hls||sourceReady)fail();};
     const complete=()=>{if(primed&&video.ended&&!closed&&!disposed)handlers.ended?.();};
     const play=()=>{if(primed&&!closed&&!disposed&&video.paused)video.play().catch(()=>{});};
