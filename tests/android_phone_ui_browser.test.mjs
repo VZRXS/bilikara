@@ -10,16 +10,22 @@ import {buildNativeAlpha,buildNativeHost} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 
 let alpha,desktopHost;
-before(async () => { if (process.platform !== 'linux') return; alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout:300000});
+const nativePhoneAvailable = process.platform === 'linux' || Boolean(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
+before(async () => { if (nativePhoneAvailable) alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout:300000});
 async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,viewport = {width:393,height:736}} = {}) {
   const home = ownedDirectory('Android phone UI');
-  t.after(() => rmSync(home, {recursive:true,force:true}));
   const desktop=platform==='desktop';
   if(desktop)desktopHost ||= process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
   const host = await RunningHost.start(desktop?desktopHost:alpha, home,
     desktop?['--headless','--port','0','--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')]:[home,path.join(root,'static')],
-    isolatedEnvironment(home), !desktop);
-  t.after(() => host.close());
+    isolatedEnvironment(home), !desktop).catch(error => {
+      rmSync(home, {recursive:true,force:true,maxRetries:5});
+      throw error;
+    });
+  t.after(async () => {
+    try { await host.close(); }
+    finally { rmSync(home, {recursive:true,force:true,maxRetries:5}); }
+  });
   if (sessionUser) await host.api('/api/session-users/add', {name:'Fixture singer'});
   const browser = await engine.launch({headless:true}); t.after(() => browser.close());
   const context = await browser.newContext({viewport,hasTouch:!desktop});
@@ -68,7 +74,29 @@ const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySe
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
 const go = async (page,name) => {await page.locator(`[data-android-page="${name}"]`).click();await settle(page);};
 
-test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup', {timeout:90000,skip:process.platform!=='linux'}, async t => {
+async function scanLanHost(page) {
+  const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0,'M');
+  const target = 'http://192.168.55.2:8765/remote';
+  qr.addData(target); qr.make();
+  await page.locator('#remote-mode-image-input').setInputFiles({name:'host.svg',mimeType:'image/svg+xml',buffer:Buffer.from(qr.createSvgTag({cellSize:6,margin:24,scalable:false}))});
+  return target;
+}
+
+test('Android LAN mode switch enters from a real idle native Host', {timeout:90000, skip:!nativePhoneAvailable}, async t => {
+  const {page, host} = await open(t, chromium, {platformBridge:true});
+  const before = await host.api('/api/state');
+  assert.equal(before.cast, undefined, 'a pristine native Host omits the unused cast session');
+  assert.equal(before.current_item, null);
+  await go(page, 'playback');
+  await page.locator('#android-remote-switch').click();
+  const target = await scanLanHost(page);
+  await page.locator('#android-remote-enter').click();
+  await page.locator('#android-remote-dialog').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>modeActions), [['enter-remote-mode',target,'']]);
+  assert.equal((await host.api('/api/state')).cast.phase, 'idle');
+});
+
+test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
   const {page} = await open(t, chromium, {platformBridge:true,viewport:{width:360,height:760}});
   await go(page,'playback');
   const trigger = page.locator('#android-remote-switch');
@@ -76,16 +104,14 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
     await page.evaluate(lang=>setLanguage(lang),lang);
     const box = await trigger.boundingBox(), brand = await page.locator('.host-brand h1').boundingBox();
     const dual = await page.locator('#presentation-settings-toggle').boundingBox();
-    assert.ok(brand.x+brand.width <= box.x+1 && box.x+box.width <= dual.x+1);
+    assert.ok(brand.x+brand.width <= box.x+1 && box.x+box.width <= dual.x+1, JSON.stringify({lang, brand, box, dual}));
+    assert.equal(await trigger.evaluate(el => el.nextElementSibling.id), 'presentation-settings');
     assert.equal(box.height,44);
     assert.ok(dual.x+dual.width <= 360);
     assert.equal(await trigger.getAttribute('aria-label'),await page.evaluate(()=>t('remoteMode.enter')));
   }
   await trigger.click();
-  const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0,'M');
-  const target = 'http://192.168.55.2:8765/remote';
-  qr.addData(target); qr.make();
-  await page.locator('#remote-mode-image-input').setInputFiles({name:'host.svg',mimeType:'image/svg+xml',buffer:Buffer.from(qr.createSvgTag({cellSize:6,margin:24,scalable:false}))});
+  const target = await scanLanHost(page);
   const confirm = page.locator('#android-remote-enter');
   await confirm.waitFor({state:'visible'});
   assert.equal(await page.locator('#android-remote-confirmation').isVisible(),true);
@@ -126,18 +152,54 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
   ]);
 });
 
-test('desktop Host hides the Android LAN mode switch even with a platform bridge', {timeout:90000,skip:process.platform!=='linux'}, async t => {
+test('an outstanding receiver receipt survives reload and needs explicit risk confirmation', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
+  const {page,host} = await open(t,chromium,{platformBridge:true});
+  const ack = await host.api('/api/cast/disconnect',{});
+  await page.waitForFunction(async id=>{
+    const {data} = await (await fetch('/api/state')).json();
+    return data.cast?.phase==='idle' && data.cast.operation_id===id;
+  },ack.operation_id);
+  const snapshot = await host.api('/api/state');
+  await page.evaluate(receipt=>sessionStorage.setItem('bilikara.remoteMode.pendingRelease',JSON.stringify(receipt)),
+    {epoch:snapshot.state_epoch,operation:ack.operation_id,started:'receiver',sequence:1,dropped:0,purek:true});
+  await page.route('**/api/cast/report',route=>route.fulfill({json:{ok:true,data:{diagnostics:{
+    cast:{dropped_stages:0,stages:[{sequence:2,stage:'purek_revoke',outcome:'failed'}]},
+    cast_self_test:{metadata:{started_at:'receiver',target_kind:'purek'}}
+  }}}}));
+  await page.reload();
+  await page.waitForFunction(()=>typeof state!=='undefined' && state.hasValidStateResponse && window.BilikaraHostLayout);
+  await go(page,'playback');
+  await page.locator('#android-remote-switch').click();
+  const target = await scanLanHost(page);
+  const confirm = page.locator('#android-remote-enter'), force = page.locator('#android-remote-force');
+  await confirm.click();
+  await force.waitFor({state:'visible'});
+  assert.equal(await page.locator('#android-remote-status').getAttribute('data-i18n'),'remoteMode.fail.revoke');
+  await force.click();
+  assert.equal(await page.locator('#android-remote-status').getAttribute('data-i18n'),'remoteMode.risk');
+  assert.deepEqual(await page.evaluate(()=>modeActions),[]);
+  await confirm.click();
+  await page.locator('#android-remote-dialog').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>modeActions),[['enter-remote-mode',target,'']]);
+});
+
+test('desktop Host hides the Android LAN mode switch even with a platform bridge', {timeout:90000,skip:process.platform!=='linux' && !process.env.BILIKARA_TEST_NATIVE_HOST_BINARY}, async t => {
   const {page} = await open(t,chromium,{platform:'desktop',platformBridge:true});
   assert.equal(await page.locator('#android-remote-switch').isVisible(),false);
 });
 
-test('LAN Remote header shows the return action only inside the Android Remote WebView', {timeout:90000,skip:process.platform!=='linux'}, async t => {
+test('LAN Remote header shows the return action only inside the Android Remote WebView', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
   const {page,host} = await open(t,chromium,{viewport:{width:360,height:760}});
   assert.equal(await page.locator('#android-remote-switch').isVisible(),false);
   await page.goto(host.base+'/remote');
   await page.waitForFunction(()=>typeof setLanguage==='function' && typeof modeExit!=='undefined');
   const exit = page.locator('#remote-mode-exit');
   assert.equal(await exit.isVisible(),false);
+  const historyOffersExport = () => page.evaluate(() => {
+    document.getElementById('history-view-button').click();
+    return !document.getElementById('history-export-button').classList.contains('hidden');
+  });
+  assert.equal(await historyOffersExport(),true);
   await page.addInitScript(()=>{
     window.remoteModeMessages=[];
     window.BilikaraRemoteMode={postMessage:raw=>remoteModeMessages.push(JSON.parse(raw).action)};
@@ -147,6 +209,7 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   await page.locator('#remote-identity-input').fill('Remote mode tester');
   await page.locator('#remote-identity-submit').click();
   await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  assert.equal(await historyOffersExport(),false);
   for(const lang of ['zh','en','ja']){
     await page.evaluate(lang=>setLanguage(lang),lang);
     const brand = await page.locator('.remote-brand').boundingBox();

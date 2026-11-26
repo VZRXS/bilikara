@@ -43,13 +43,6 @@
       </div>
       <div class="window-drag-region" id="window-drag-region" data-tauri-drag-region aria-hidden="true"></div>
       <div class="top-controls">
-        <button type="button" id="android-remote-switch" class="toolbar-button" hidden aria-haspopup="dialog"
-          aria-controls="android-remote-dialog" data-i18n-aria-label="remoteMode.enter" aria-label="切换到 Remote">
-          <svg class="global-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="11" height="18" rx="2"/><path d="M9 12h12m-4-4 4 4-4 4"/>
-          </svg>
-        </button>
         <div class="mode-control remote-mini-control" id="remote-mini-control">
           <button type="button" class="remote-mini-trigger" id="remote-mini-trigger" aria-expanded="false" aria-label="手机点歌" data-i18n-aria-label="top.mobileRemote"
             aria-haspopup="dialog" aria-controls="remote-mini-popover">
@@ -229,6 +222,13 @@
             </div>
           </div>
         </div>
+        <button type="button" id="android-remote-switch" class="toolbar-button" hidden aria-haspopup="dialog"
+          aria-controls="android-remote-dialog" data-i18n-aria-label="remoteMode.enter" aria-label="切换到 Remote">
+          <svg class="global-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="11" height="18" rx="2"/><path d="M9 12h12m-4-4 4 4-4 4"/>
+          </svg>
+        </button>
         <div class="status-chip presentation-status-chip hidden" id="presentation-settings">
           <button type="button" class="status-chip-toggle" id="presentation-settings-toggle" aria-expanded="false" aria-label="双屏显示" data-i18n-aria-label="display.outputTitle"
             aria-controls="presentation-settings-panel">
@@ -2022,12 +2022,18 @@
     </div>
   </div>
 
-  <dialog id="android-remote-dialog" aria-labelledby="android-remote-title">
-    <h2 id="android-remote-title" data-i18n="remoteMode.scan">扫描 Host 的局域网二维码</h2>
+  <dialog id="android-remote-dialog" class="history-export-dialog" aria-labelledby="android-remote-title">
+    <div class="selection-modal-head">
+      <h2 id="android-remote-title" data-i18n="remoteMode.scan">扫描 Host 的局域网二维码</h2>
+      <button type="button" class="banner-close" id="android-remote-close" data-i18n-aria-label="common.close" aria-label="关闭">
+        <svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
     <div id="android-remote-scanner"></div>
     <p id="android-remote-confirmation" hidden data-i18n="remoteMode.warning">本机 Host 将停止，其他点歌设备会断开。</p>
     <p id="android-remote-status" role="status"></p>
     <div class="android-remote-actions">
+      <button type="button" class="purek-action" id="android-remote-force" hidden data-i18n="remoteMode.force">仍然切换</button>
       <button type="button" class="purek-action" id="android-remote-cancel" data-i18n="common.cancel">取消</button>
       <button type="button" class="purek-action purek-primary" id="android-remote-enter" hidden data-i18n="remoteMode.enter">切换到 Remote</button>
     </div>

@@ -488,7 +488,7 @@
     if (portrait) {
       document.querySelector(".topbar .host-brand").after(pageHeading);
       elements.hostWorkspaceRegion.prepend(tools);
-      byId("remote-mini-control").before(byId("presentation-settings"));
+      byId("remote-mini-control").before(byId("android-remote-switch"), byId("presentation-settings"));
       requestTabs.append(sharedRequestTabs);
       // Desktop anchoring writes inline coordinates. Release them before the
       // same panel returns to normal flow inside the phone's My page.
@@ -502,7 +502,7 @@
     } else {
       pageHeadingAnchor.after(pageHeading);
       toolsAnchor.after(tools);
-      byId("presentation-settings").before(byId("remote-mini-control"));
+      byId("android-remote-switch").before(byId("remote-mini-control"));
       for (const entry of headingPositions) entry.anchor.after(entry.heading);
       settingsBackAnchor.after(settingsBack);
       for (const entry of headingActions) entry.anchor.after(entry.toolbar);

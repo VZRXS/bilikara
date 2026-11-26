@@ -73,7 +73,11 @@ show a message that LAN mode is required. The switch is hidden in legacy mode.
 
 The local Host pauses the current program, waits for an active cast to disconnect,
 and closes its public signaling room before handing off. If a step fails, the
-Host stays open. Completed cleanup steps keep their effects. A separate
+dialog names the failed step and the Host stays open. If the local cast has
+disconnected but the receiver's Stop or deregistration cannot be confirmed,
+reconnect the receiver and retry, or choose **Switch anyway** and confirm the
+receiver risk. Pause, local disconnection and room closure still have to
+complete. Completed cleanup steps keep their effects. A separate
 `:restart` Activity observes the Host process exit before opening the Remote
 WebView. Local Remotes and ear monitoring disconnect. The new Activity has
 no Tauri bootstrap, native Host listener or cast foreground service.
@@ -85,12 +89,19 @@ with the previous current song paused. LAN clients must scan the new QR code.
 After Android reclaims the app process, the launcher restores the retained
 Remote task. Removing that task from Recents makes the next launch open Host.
 If the target is unavailable, **Scan again** reopens the Host scanner.
+Rotation retains the running WebView. The legacy MainActivity launch component
+also routes through this mode decision. The current Remote hides playlist
+export in the app WebView; use a browser Remote to save an export.
 
 Android network security configuration enables cleartext because a QR-selected
 IPv4 address and port cannot be expressed statically. Host WebViews admit only
 loopback HTTP. In Remote mode both the WebView request client and Chromium's
 process-wide proxy rules restrict traffic to the selected origin, including
-redirects and requests made outside WebViewClient callbacks. This mode requires
+redirects and requests made outside WebViewClient callbacks. For covers, a
+native HTTPS GET accepts image subrequests to the shared Remote image CDNs
+(`*.hdslb.com`, `*.bilibili.com`, and `i.ytimg.com`) on port 443. It checks
+every redirect, returns raster image types only and caps a cover at 8 MiB.
+The WebView keeps its original proxy rules for navigation. This mode requires
 WebView proxy override support. Remote receives only its origin-scoped mode
 bridge, with main-frame validation. LAN camera requests are denied. Image
 import uses Android's document picker.

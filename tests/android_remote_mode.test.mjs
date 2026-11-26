@@ -56,8 +56,8 @@ function fixture(fail) {
         cast.is_paused = true;
       } else {
         disconnecting = true;
-        Object.assign(cast,{phase:'recovering',busy:true,operation_id:4});
-        return {accepted:true,operation_id:4};
+        Object.assign(cast,{phase:'recovering',busy:true,operation_id:cast.operation_id+1});
+        return {accepted:true,operation_id:cast.operation_id};
       }
     },
     wait:async()=>{
@@ -69,7 +69,11 @@ function fixture(fail) {
     stopRoom:async()=>{calls.push('DELETE');if(fail==='DELETE')throw Error('HTTP 503');},
     enter:async(target,id)=>{calls.push('enter');assert.equal(id,'song');},
   };
-  return {ports,calls,snapshot};
+  return {ports,calls,snapshot,reconnect() {
+    fail = null;
+    disconnecting = false;
+    Object.assign(cast,{phase:'active',connected:true,operation_id:cast.operation_id+1});
+  }};
 }
 
 test('Host waits for explicit pause and exact cast completion before closing the room and entering Remote', async () => {
@@ -91,6 +95,51 @@ for (const fail of ['receiver stop','revoke','missing revoke']) test('idle with 
   assert.equal(calls.at(-1),'terminal');
   await assert.rejects(stopAndEnter('target',ports));
   assert.ok(!calls.includes('DELETE') && !calls.includes('enter'));
+});
+
+test('a receiver receipt override is bound to one idle operation and still requires room deletion',async()=>{
+  for (const change of ['none','different operation','room failure','local cast failure','new receiver']) {
+    const {ports,calls,snapshot} = fixture('revoke');
+    ports.release = {};
+    await assert.rejects(stopAndEnter('target',ports), error => {
+      assert.equal(error.message,'revoke');
+      ports.approvedReceipt = error.receipt;
+      return true;
+    });
+    if (change === 'different operation') snapshot.cast.operation_id++;
+    if (change === 'room failure') ports.stopRoom = async()=>{throw Error('offline');};
+    if (change === 'local cast failure') {
+      snapshot.cast.error_code = 'worker_failed';
+      ports.post = async()=>{throw Error('failed');};
+    }
+    if (change === 'new receiver') Object.assign(snapshot.cast,{phase:'active',connected:true});
+    if (change === 'none') {
+      await stopAndEnter('target',ports);
+      assert.deepEqual(calls.slice(-2),['DELETE','enter']);
+    } else {
+      await assert.rejects(stopAndEnter('target',ports));
+      assert.ok(!calls.includes('enter'));
+    }
+  }
+});
+
+test('a normal retry after reconnect accepts fresh release evidence even if the trace fills', async()=>{
+  const {ports,calls,reconnect} = fixture('revoke');
+  ports.release = {};
+  await assert.rejects(stopAndEnter('target',ports), /revoke/);
+  reconnect();
+  const read = ports.read;
+  ports.read = async path => {
+    const response = await read(path);
+    if (path === '/api/cast/report' && response.diagnostics.cast.stages.length) {
+      const cast = response.diagnostics.cast;
+      cast.stages.push({sequence:9,stage:'purek_announcement',facts:{alive:false},outcome:'ok'});
+      cast.dropped_stages++;
+    }
+    return response;
+  };
+  await stopAndEnter('target',ports);
+  assert.equal(calls.at(-1),'enter');
 });
 
 test('cast timeout aborts before closing the public room',async()=>{

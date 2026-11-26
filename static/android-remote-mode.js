@@ -36,7 +36,9 @@
   function castReceipt(report) {
     const cast = report?.diagnostics?.cast;
     const metadata = report?.diagnostics?.cast_self_test?.metadata;
-    if (!metadata?.started_at || !Array.isArray(cast?.stages) || !Number.isSafeInteger(cast.dropped_stages)) throw Error("cast");
+    if (!metadata?.started_at || !Array.isArray(cast?.stages) || !Number.isSafeInteger(cast.dropped_stages) ||
+      cast.dropped_stages < 0 || cast.stages.some(s => !Number.isSafeInteger(s?.sequence) ||
+        typeof s.stage !== "string" || typeof s.outcome !== "string")) throw Error("report");
     return {cast, metadata};
   }
 
@@ -46,30 +48,41 @@
       sequence: cast.stages.reduce((max, stage) => Math.max(max, stage.sequence), 0)};
   }
 
-  function verifyRelease(cursor, after) {
-    if (cursor.started !== after.metadata.started_at || cursor.dropped !== after.cast.dropped_stages) throw Error("cast");
+  function receiverFailure(cursor, after) {
+    if (cursor.started !== after.metadata.started_at) return "receipt";
     const stages = after.cast.stages.filter(stage => stage.sequence > cursor.sequence);
-    if (cursor.purek && !stages.some(s => s.stage === "purek_revoke")) throw Error("cast");
-    const cleanup = stages.filter(s => ["Stop", "stop_unconfirmed", "purek_revoke"].includes(s.stage) ||
-      s.stage === "purek_announcement" && s.facts?.alive === false);
-    if (cleanup.some(s => s.outcome !== "ok" || s.facts?.unconfirmed_response || s.stage === "stop_unconfirmed")) throw Error("cast");
+    const failed = stage => stage.outcome !== "ok" || stage.facts?.unconfirmed_response;
+    if (stages.some(s => s.stage === "stop_unconfirmed" || s.stage === "Stop" && failed(s))) return "receiverStop";
+    if (stages.some(s => (s.stage === "purek_revoke" || s.stage === "purek_announcement" && s.facts?.alive === false) &&
+      failed(s))) return "revoke";
+    if (cursor.purek && !stages.some(s => s.stage === "purek_revoke")) return "receipt";
+    if (cursor.dropped !== after.cast.dropped_stages &&
+      !(stages.some(s => s.stage === "Stop") && (!cursor.purek ||
+        stages.some(s => s.stage === "purek_announcement" && s.facts?.alive === false)))) return "receipt";
+    return null;
   }
 
-  async function stopAndEnter(target, {read, post, stopRoom, enter, localPlaying, release = {},
+  async function step(name, run) {
+    try { return await run(); }
+    catch (cause) { throw Object.assign(Error(name), {cause}); }
+  }
+
+  async function stopAndEnter(target, {read, post, stopRoom, enter, localPlaying, release = {}, approvedReceipt,
     now = () => performance.now(), wait = ms => new Promise(r => setTimeout(r, ms))}) {
-    const initial = await read();
-    if (!initial.cast) throw Error("cast");
+    const initial = await step("state", read);
+    if (initial.state_epoch == null || !Number.isSafeInteger(initial.playback_generation)) throw Error("state");
+    if (release.cursor && release.cursor.epoch !== initial.state_epoch) release.cursor = null;
     const item = initial.current_item?.id || "";
     const generation = initial.playback_generation;
     const stillSame = value => value.state_epoch === initial.state_epoch &&
       (value.current_item?.id || "") === item && value.playback_generation === generation;
-    const paused = value => value.cast.owns_playback ? value.cast.is_paused === true :
+    const paused = value => value.cast?.owns_playback ? value.cast.is_paused === true :
       value.player_status?.is_paused !== false && !localPlaying();
     async function until(stage, predicate) {
       const deadline = now() + 20000;
       do {
-        const value = await read();
-        if (!stillSame(value)) throw Error(stage);
+        const value = await step(stage, read);
+        if (!stillSame(value)) throw Error("changed");
         if (predicate(value)) return value;
         await wait(180);
       } while (now() < deadline);
@@ -77,16 +90,24 @@
     }
     let value = initial;
     if (item && !paused(value)) {
-      await post("/api/player/control", {action: "pause", item_id: item, playback_generation: generation});
+      await step("pause", () => post("/api/player/control", {action: "pause", item_id: item, playback_generation: generation}));
       value = await until("pause", paused);
     }
-    if (!castIdle(value.cast) || value.cast.room_target) {
-      const inspect = value.cast.connected || value.cast.owns_playback || value.cast.phase === "connecting";
-      if (inspect) release.cursor = releaseCursor(await read("/api/cast/report"), value.cast.connected);
-      const ack = await post("/api/cast/disconnect", {});
+    if (!castIdle(value.cast) || value.cast.room_target || value.cast.error_code ||
+      (release.cursor && !Number.isSafeInteger(release.cursor.operation))) {
+      // An unused native cast session is omitted from /api/state. Ask the
+      // Host to disconnect and use the acknowledged operation's terminal state.
+      const inspect = value.cast?.connected || value.cast?.owns_playback || value.cast?.phase === "connecting";
+      if (inspect) {
+        const cursor = await step("cast", async () => releaseCursor(await read("/api/cast/report"), value.cast.connected));
+        release.cursor = {...cursor, epoch: initial.state_epoch};
+      }
+      const ack = await step("cast", () => post("/api/cast/disconnect", {}));
       if (ack?.accepted !== true || !Number.isSafeInteger(ack.operation_id)) throw Error("cast");
-      await until("cast", snapshot => {
+      if (release.cursor) release.cursor = {...release.cursor, operation: ack.operation_id};
+      value = await until("cast", snapshot => {
         const cast = snapshot.cast;
+        if (!cast) return false;
         if (cast.operation_id > ack.operation_id || cast.error_code) throw Error("cast");
         return cast.operation_id === ack.operation_id && castIdle(cast);
       });
@@ -94,13 +115,23 @@
     // A failed disconnect can leave an idle snapshot. On retry, still require
     // the outstanding receiver receipt before allowing the process to exit.
     if (release.cursor) {
-      verifyRelease(release.cursor, castReceipt(await read("/api/cast/report")));
-      delete release.cursor;
+      const cursor = release.cursor;
+      if (!castIdle(value.cast) || value.cast.error_code || value.cast.operation_id !== cursor.operation ||
+        value.state_epoch !== cursor.epoch) throw Error("cast");
+      if (approvedReceipt !== cursor) {
+        const after = await step("report", async () => castReceipt(await read("/api/cast/report")));
+        const failure = receiverFailure(cursor, after);
+        if (failure) throw Object.assign(Error(failure), {receipt: cursor});
+        release.cursor = null;
+      }
     }
-    await stopRoom();
-    value = await read();
-    if (!stillSame(value) || !castIdle(value.cast) || (item && !paused(value))) throw Error("changed");
-    await enter(target, item);
+    const disconnectedOperation = value.cast.operation_id;
+    await step("room", stopRoom);
+    value = await step("state", read);
+    if (!stillSame(value) || !castIdle(value.cast) || value.cast.room_target || value.cast.error_code ||
+      value.cast.operation_id !== disconnectedOperation || (item && !paused(value))) throw Error("changed");
+    await step("handoff", () => enter(target, item));
+    release.cursor = null;
   }
 
   if (typeof module === "object" && module.exports) {
@@ -112,8 +143,22 @@
   const byId = id => document.getElementById("android-remote-" + id);
   const button = byId("switch"), dialog = byId("dialog"), confirm = byId("enter"), cancel = byId("cancel");
   const surface = byId("scanner"), warning = byId("confirmation"), status = byId("status");
-  const guard = window.BilikaraExportGuard.createExportGuard([confirm, cancel]);
-  const release = {};
+  const force = byId("force"), close = byId("close");
+  const guard = window.BilikaraExportGuard.createExportGuard([confirm, force, cancel, close]);
+  let failedReceipt, riskConfirmed = false;
+  // Reloading this Host tab must not silently acknowledge a receiver failure.
+  // The approval itself lives only in the confirmation dialog.
+  const receiptKey = "bilikara.remoteMode.pendingRelease";
+  let pendingReceipt;
+  try { pendingReceipt = JSON.parse(sessionStorage.getItem(receiptKey)); } catch { /* no saved receipt */ }
+  const release = {
+    get cursor() { return pendingReceipt; },
+    set cursor(value) {
+      pendingReceipt = value;
+      if (value) sessionStorage.setItem(receiptKey, JSON.stringify(value));
+      else sessionStorage.removeItem(receiptKey);
+    },
+  };
   let target = "", ticket = 0;
   function message(key) {
     if (key) status.dataset.i18n = key;
@@ -160,12 +205,26 @@
     if (dialog.open) return;
     target = "";
     surface.hidden = false;
-    warning.hidden = confirm.hidden = true;
+    warning.hidden = confirm.hidden = force.hidden = true;
+    riskConfirmed = false;
+    failedReceipt = null;
+    confirm.dataset.i18n = "remoteMode.enter";
+    confirm.textContent = t("remoteMode.enter");
     message("");
     dialog.showModal();
     if (window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
       void acquire(surface.querySelector(".ktv-scan-capture"), () => scanner.open());
     }
+  });
+  close.addEventListener("click", () => dialog.close());
+  force.addEventListener("click", () => {
+    if (!failedReceipt || guard.isBusy()) return;
+    riskConfirmed = true;
+    force.hidden = true;
+    message("remoteMode.risk");
+    confirm.dataset.i18n = "remoteMode.force";
+    confirm.textContent = t("remoteMode.force");
+    confirm.focus();
   });
   cancel.addEventListener("click", () => dialog.close());
   dialog.addEventListener("cancel", event => { if (guard.isBusy()) event.preventDefault(); });
@@ -177,12 +236,17 @@
   confirm.addEventListener("click", () => {
     if (!target || !dialog.open || guard.isBusy()) return;
     void guard.run(async () => {
+      force.hidden = true;
+      const approvedReceipt = riskConfirmed ? failedReceipt : undefined;
+      riskConfirmed = false;
+      failedReceipt = null;
+      let nextLabel = "remoteMode.enter";
       confirm.dataset.i18n = "purek.working";
       confirm.textContent = t("purek.working");
       try {
         if (!(await platform.validate(target)).valid) { message("remoteMode.self"); return; }
         await stopAndEnter(target, {
-          release,
+          release, approvedReceipt,
           read: async (path = "/api/state") => {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 5000);
@@ -199,10 +263,16 @@
           stopRoom: () => window.BilikaraInternetRemoteHost.stop(), enter: platform.enter,
         });
         dialog.close();
-      } catch { message("remoteMode.failed"); }
-      finally {
-        confirm.dataset.i18n = "remoteMode.enter";
-        confirm.textContent = t("remoteMode.enter");
+      } catch (error) {
+        nextLabel = "remoteMode.retry";
+        failedReceipt = error.receipt;
+        force.hidden = !failedReceipt;
+        const name = error.message;
+        message(["state", "pause", "cast", "receipt", "receiverStop", "revoke", "report", "room", "changed", "handoff"].includes(name)
+          ? "remoteMode.fail." + name : "remoteMode.failed");
+      } finally {
+        confirm.dataset.i18n = nextLabel;
+        confirm.textContent = t(nextLabel);
       }
     });
   });
