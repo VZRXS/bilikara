@@ -327,6 +327,53 @@ test('a moiré screen photo fails the single camera-frame pass but decodes throu
  assert.deepEqual(decoded,[photoText]);assert.equal(imported.urls.size,0);
  await assert.rejects(scanner.file({size:26*1024*1024,type:'image/jpeg'}),error=>error.code==='qr_too_large');
 });
+// View building (resampling, smoothing, focus cropping) dominated the serial
+// ladder on slow CI runners (CI-10c timed out). The faster code must produce
+// exactly what the straightforward per-pixel arithmetic produces.
+test('view building matches the reference per-pixel arithmetic exactly',()=>{
+ const context={document:{documentElement:{dataset:{}}},navigator:{userAgent:''},setTimeout,clearTimeout,performance,TextDecoder};context.window=context;
+ vm.runInNewContext(source.replace('window.BilikaraKtvScanner=Object.freeze({','window.__views={resample,smooth,focusRegion,view};window.BilikaraKtvScanner=Object.freeze({'),context);
+ const {resample,smooth,focusRegion,view}=context.__views;
+ const referenceResample=(source,region,max)=>{
+  const scale=Math.min(1,max/Math.max(region.width,region.height));
+  if(scale===1&&!region.x&&!region.y&&region.width===source.width&&region.height===source.height)return source.data;
+  const width=Math.max(1,Math.round(region.width*scale)),height=Math.max(1,Math.round(region.height*scale));
+  if(scale===1){const data=new Uint8ClampedArray(width*height*4);for(let y=0;y<height;y++){const offset=((region.y+y)*source.width+region.x)*4;data.set(source.data.subarray(offset,offset+width*4),y*width*4);}return data;}
+  const sums=new Float32Array(width*height*3),counts=new Uint32Array(width*height),data=new Uint8ClampedArray(width*height*4);
+  for(let sy=region.y;sy<region.y+region.height;sy++){const ty=Math.min(height-1,Math.floor((sy-region.y)*height/region.height));
+   for(let sx=region.x;sx<region.x+region.width;sx++){const tx=Math.min(width-1,Math.floor((sx-region.x)*width/region.width)),t=ty*width+tx,p=(sy*source.width+sx)*4;
+    sums[t*3]+=source.data[p];sums[t*3+1]+=source.data[p+1];sums[t*3+2]+=source.data[p+2];counts[t]++;}}
+  for(let t=0;t<counts.length;t++){const n=counts[t]||1;data[t*4]=sums[t*3]/n;data[t*4+1]=sums[t*3+1]/n;data[t*4+2]=sums[t*3+2]/n;data[t*4+3]=255;}
+  return data;
+ };
+ const referenceSmooth=source=>{const {width,height}=source,data=new Uint8ClampedArray(source.data.length);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++)for(let c=0;c<3;c++){let sum=0,count=0;
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const yy=y+dy,xx=x+dx;if(yy>=0&&xx>=0&&yy<height&&xx<width){sum+=source.data[(yy*width+xx)*4+c];count++;}}
+   data[(y*width+x)*4+c]=sum/count;}
+  for(let i=3;i<data.length;i+=4)data[i]=255;return data;};
+ const referenceFocus=source=>{const grid=24,cellW=source.width/grid,cellH=source.height/grid,density=new Float64Array(grid*grid);
+  const step=Math.max(1,Math.floor(Math.min(source.width,source.height)/400));
+  const luma=(x,y)=>{const p=(y*source.width+x)*4;return source.data[p]*0.299+source.data[p+1]*0.587+source.data[p+2]*0.114;};
+  for(let y=0;y+step<source.height;y+=step)for(let x=0;x+step<source.width;x+=step){const here=luma(x,y);
+   if(Math.abs(here-luma(x+step,y))+Math.abs(here-luma(x,y+step))>48)density[Math.min(grid-1,Math.floor(y/cellH))*grid+Math.min(grid-1,Math.floor(x/cellW))]++;}
+  let best=0;for(let i=1;i<density.length;i++)if(density[i]>density[best])best=i;
+  if(!density[best])return null;
+  const keep=density[best]*0.3,seen=new Uint8Array(grid*grid),stack=[best];seen[best]=1;let left=grid,top=grid,right=0,bottom=0;
+  while(stack.length){const cell=stack.pop(),cx=cell%grid,cy=Math.floor(cell/grid);left=Math.min(left,cx);right=Math.max(right,cx);top=Math.min(top,cy);bottom=Math.max(bottom,cy);
+   for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){const nx=cx+dx,ny=cy+dy,next=ny*grid+nx;if(nx>=0&&ny>=0&&nx<grid&&ny<grid&&!seen[next]&&density[next]>=keep){seen[next]=1;stack.push(next);}}}
+  const x=Math.max(0,Math.floor((left-1)*cellW)),y=Math.max(0,Math.floor((top-1)*cellH));
+  const width=Math.min(source.width,Math.ceil((right+2)*cellW))-x,height=Math.min(source.height,Math.ceil((bottom+2)*cellH))-y;
+  return width*height<source.width*source.height*0.8?{x,y,width,height}:null;};
+ let state=11;const noise=(width,height)=>{const data=new Uint8ClampedArray(width*height*4);for(let i=0;i<data.length;i++){state=(Math.imul(state,1664525)+1013904223)>>>0;data[i]=state>>>24;}return {width,height,data};};
+ const images=[noise(997,641),noise(1,9),noise(3,2),screenPhoto({width:1201,height:1603,codes:[{text:photoText,center:[0.4,0.4],fraction:0.4}],moire:0.5,seed:3}),screenPhoto({width:900,height:1800,codes:[{text:photoText,center:[0.5,0.3],fraction:0.3}],moire:0,seed:4})];
+ for(const image of images){
+  const frame=view(image);
+  for(const region of [{x:0,y:0,width:image.width,height:image.height},{x:1,y:0,width:image.width-1,height:image.height},{x:Math.floor(image.width/5),y:Math.floor(image.height/7),width:Math.max(1,Math.round(image.width*0.6)),height:Math.max(1,Math.round(image.height*0.6))}])
+   for(const max of [1024,768,333,7])assert.equal(Buffer.compare(Buffer.from(resample(frame,region,max).data),Buffer.from(referenceResample(image,region,max))),0,`resample ${image.width}x${image.height} ${JSON.stringify(region)} ${max}`);
+  assert.equal(Buffer.compare(Buffer.from(smooth(frame).data),Buffer.from(referenceSmooth(image))),0,`smooth ${image.width}x${image.height}`);
+  assert.equal(JSON.stringify(focusRegion(frame)),JSON.stringify(referenceFocus(image)),`focusRegion ${image.width}x${image.height}`);
+ }
+});
 test('the ladder keeps uniqueness: different codes are ambiguous, the same payload twice is one code',async()=>{
  const e=environment(),other='https://example.invalid/second-room-0123456789-abcdefghijklmnopqrstuvwxyz';
  const two=screenPhoto({width:1200,height:1600,codes:[{text:photoText,center:[0.3,0.25],fraction:0.42},{text:other,center:[0.68,0.72],fraction:0.42}],moire:0,seed:2});

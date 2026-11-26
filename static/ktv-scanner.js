@@ -59,35 +59,60 @@
       return view({width,height,data},source.scale,source.x+region.x/source.scale,source.y+region.y/source.scale);
     }
     const sums=new Float32Array(width*height*3),counts=new Uint32Array(width*height),data=new Uint8ClampedArray(width*height*4);
+    // The same per-pixel mapping and accumulation order, with the column
+    // mapping computed once per call instead of once per pixel.
+    const pixels=source.data,columns=new Int32Array(region.width);
+    for(let i=0;i<region.width;i++)columns[i]=Math.min(width-1,Math.floor(i*width/region.width));
     for(let sy=region.y;sy<region.y+region.height;sy++){
-      const ty=Math.min(height-1,Math.floor((sy-region.y)*height/region.height));
-      for(let sx=region.x;sx<region.x+region.width;sx++){
-        const tx=Math.min(width-1,Math.floor((sx-region.x)*width/region.width)),t=ty*width+tx,p=(sy*source.width+sx)*4;
-        sums[t*3]+=source.data[p];sums[t*3+1]+=source.data[p+1];sums[t*3+2]+=source.data[p+2];counts[t]++;
+      const row=Math.min(height-1,Math.floor((sy-region.y)*height/region.height))*width;
+      let p=(sy*source.width+region.x)*4;
+      for(let i=0;i<region.width;i++,p+=4){
+        const t=row+columns[i],s=t*3;
+        sums[s]+=pixels[p];sums[s+1]+=pixels[p+1];sums[s+2]+=pixels[p+2];counts[t]++;
       }
     }
     for(let t=0;t<counts.length;t++){const n=counts[t]||1;data[t*4]=sums[t*3]/n;data[t*4+1]=sums[t*3+1]/n;data[t*4+2]=sums[t*3+2]/n;data[t*4+3]=255;}
     return view({width,height,data},source.scale*width/region.width,source.x+region.x/source.scale,source.y+region.y/source.scale);
   }
   // 3x3 box smoothing suppresses screen-grid moiré finer than one module.
+  // Separable integer sums: the same window sums and counts (exact integers),
+  // so the same rounded values as summing all nine neighbours per pixel.
   function smooth(source){
-    const {width,height}=source,data=new Uint8ClampedArray(source.data.length);
-    for(let y=0;y<height;y++)for(let x=0;x<width;x++)for(let c=0;c<3;c++){
-      let sum=0,count=0;
-      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const yy=y+dy,xx=x+dx;if(yy>=0&&xx>=0&&yy<height&&xx<width){sum+=source.data[(yy*width+xx)*4+c];count++;}}
-      data[(y*width+x)*4+c]=sum/count;
+    const {width,height}=source,pixels=source.data,data=new Uint8ClampedArray(pixels.length);
+    const rows=new Uint16Array(width*height*3),columns=new Uint8Array(width);
+    for(let x=0;x<width;x++)columns[x]=(x>0)+1+(x+1<width);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const p=(y*width+x)*4,t=(y*width+x)*3;
+      for(let c=0;c<3;c++)rows[t+c]=pixels[p+c]+(x>0?pixels[p-4+c]:0)+(x+1<width?pixels[p+4+c]:0);
     }
-    for(let i=3;i<data.length;i+=4)data[i]=255;
+    for(let y=0;y<height;y++){
+      const vertical=(y>0)+1+(y+1<height);
+      for(let x=0;x<width;x++){
+        const t=(y*width+x)*3,p=(y*width+x)*4,count=vertical*columns[x];
+        for(let c=0;c<3;c++)data[p+c]=(rows[t+c]+(y>0?rows[t-width*3+c]:0)+(y+1<height?rows[t+width*3+c]:0))/count;
+        data[p+3]=255;
+      }
+    }
     return view({width,height,data},source.scale,source.x,source.y);
   }
   // Adaptive crop: the densest block of strong luminance edges is the code.
   function focusRegion(source){
     const grid=24,cellW=source.width/grid,cellH=source.height/grid,density=new Float64Array(grid*grid);
     const step=Math.max(1,Math.floor(Math.min(source.width,source.height)/400));
-    const luma=(x,y)=>{const p=(y*source.width+x)*4;return source.data[p]*0.299+source.data[p+1]*0.587+source.data[p+2]*0.114;};
-    for(let y=0;y+step<source.height;y+=step)for(let x=0;x+step<source.width;x+=step){
-      const here=luma(x,y);
-      if(Math.abs(here-luma(x+step,y))+Math.abs(here-luma(x,y+step))>48)density[Math.min(grid-1,Math.floor(y/cellH))*grid+Math.min(grid-1,Math.floor(x/cellW))]++;
+    // The same samples and luma formula, computed once into a flat array
+    // (sample (i,j) is pixel (i*step,j*step)); cell columns once per call.
+    const sourceWidth=source.width,sourceHeight=source.height,pixels=source.data;
+    const columns=Math.ceil(sourceWidth/step),rows=Math.ceil(sourceHeight/step),luma=new Float64Array(columns*rows),cellOf=new Int32Array(columns);
+    for(let j=0;j<rows;j++){const y=j*step;for(let i=0;i<columns;i++){const p=(y*sourceWidth+i*step)*4;luma[j*columns+i]=pixels[p]*0.299+pixels[p+1]*0.587+pixels[p+2]*0.114;}}
+    for(let i=0;i<columns;i++)cellOf[i]=Math.min(grid-1,Math.floor(i*step/cellW));
+    // Global lookups inside per-pixel loops are slow in some contexts.
+    const abs=Math.abs;
+    for(let j=0;(j+1)*step<sourceHeight;j++){
+      const cellRow=Math.min(grid-1,Math.floor(j*step/cellH))*grid,row=j*columns;
+      for(let i=0;(i+1)*step<sourceWidth;i++){
+        const here=luma[row+i];
+        if(abs(here-luma[row+i+1])+abs(here-luma[row+columns+i])>48)density[cellRow+cellOf[i]]++;
+      }
     }
     let best=0;for(let i=1;i<density.length;i++)if(density[i]>density[best])best=i;
     if(!density[best])return null;
@@ -174,8 +199,8 @@
   // picture keeps 24, so a low-contrast code still counts; noise does not.
   function noiseThreshold(image){
     const data=image.data,width=image.width,histogram=new Uint32Array(256),luma=index=>data[index]*0.299+data[index+1]*0.587+data[index+2]*0.114;
-    let total=0;
-    for(let y=0;y<image.height;y++)for(let x=0;x+1<width;x++){const index=(y*width+x)*4;histogram[Math.min(255,Math.round(Math.abs(luma(index)-luma(index+4))))]++;total++;}
+    const {abs,min,round}=Math;let total=0;
+    for(let y=0;y<image.height;y++)for(let x=0;x+1<width;x++){const index=(y*width+x)*4;histogram[min(255,round(abs(luma(index)-luma(index+4))))]++;total++;}
     let seen=0,median=0;
     while(median<255&&(seen+=histogram[median])*2<total)median++;
     return Math.max(24,5*median);
@@ -188,11 +213,12 @@
   function hotspots(image,{cell=32,threshold=noiseThreshold(image),minimum=8,maxSide=6,limit=SPOT_LIMIT}={}){
     const width=image.width,height=image.height,columns=Math.ceil(width/cell),rows=Math.ceil(height/cell),data=image.data;
     const counts=new Uint32Array(columns*rows),luma=index=>data[index]*0.299+data[index+1]*0.587+data[index+2]*0.114;
+    const abs=Math.abs,cellOf=new Int32Array(width);for(let x=0;x<width;x++)cellOf[x]=Math.floor(x/cell);
     for(let y=0;y+1<height;y++){
       const row=Math.floor(y/cell)*columns;
       for(let x=0;x+1<width;x++){
         const index=(y*width+x)*4,here=luma(index);
-        if(Math.abs(here-luma(index+4))>threshold||Math.abs(here-luma(index+width*4))>threshold)counts[row+Math.floor(x/cell)]++;
+        if(abs(here-luma(index+4))>threshold||abs(here-luma(index+width*4))>threshold)counts[row+cellOf[x]]++;
       }
     }
     const seen=new Uint8Array(counts.length),spots=[];
