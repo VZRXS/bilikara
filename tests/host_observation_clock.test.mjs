@@ -6,7 +6,7 @@ import test from 'node:test';
 const source = readFileSync(new URL('../static/host-observation-clock.js', import.meta.url), 'utf8');
 function fixture(samples = []) {
   let time = 1000, calls = 0, nextTimer = 0;
-  const timers = new Map(), listeners = new Map(), starts = [];
+  const timers = new Map(), listeners = new Map(), windowListeners = new Map(), starts = [];
   let aborts = 0;
   class NoAbortController { constructor() {aborts++; throw Error('helper must not create an abort controller');} }
   let permissionCallback, disconnected = false;
@@ -36,7 +36,8 @@ function fixture(samples = []) {
       data: {host_mono_ms: start + rtt / 2 + (sample.offset ?? 500), clock_epoch: sample.epoch ?? 'epoch-a'}})};
   };
   const clock = new context.BilikaraHostObservationClock.HostClock({now: () => time, request,
-    setTimeout, clearTimeout, AbortController: NoAbortController, document, window: {}, MutationObserver});
+    setTimeout, clearTimeout, AbortController: NoAbortController, document, MutationObserver,
+    window: {addEventListener: (name, fn) => windowListeners.set(name, fn), removeEventListener: name => windowListeners.delete(name)}});
   const capture = (read = () => 12, enabled = true) => clock.capture(read, {enabled});
   const sync = async (targetClock = clock) => {
     let finished = false;
@@ -51,7 +52,7 @@ function fixture(samples = []) {
     }
     await operation;
   };
-  return {clock, capture, request, sync, timers, listeners, document, context, group, starts,
+  return {clock, capture, request, sync, timers, listeners, windowListeners, document, context, group, starts,
     get aborts() {return aborts;},
     togglePermission(value) {toggle.value = String(value); permissionCallback();},
     get observerDisconnected() {return disconnected;},
@@ -129,6 +130,22 @@ test('Host background keeps valid samples; resume invalidates mapping and destro
   f.document.hidden = false; f.listeners.get('visibilitychange')(); await f.sync();
   assert.equal(f.capture().timing.status, 'calibrated');
   f.clock.destroy(); assert.equal(f.listeners.size, 0); assert.equal(f.timers.size, 0);
+  assert.equal(f.windowListeners.size, 0, 'pageshow, pagehide and focus handlers are removed');
+});
+
+test('pagehide stops new Host clock probes until pageshow, without aborting a request (CI-10d)', async () => {
+  const f = fixture(); f.capture(); await f.sync();
+  const probes = f.starts.length;
+  assert.ok(f.timers.size > 0, 'a warm probe is scheduled while the page is shown');
+  f.windowListeners.get('pagehide')();
+  assert.equal(f.timers.size, 0, 'leaving the page cancels the scheduled warm probe');
+  await f.clock.synchronize();
+  await f.advance(120000);
+  assert.equal(f.starts.length, probes, 'no probe starts after pagehide');
+  assert.equal(f.aborts, 0, 'no request is ever aborted');
+  f.windowListeners.get('pageshow')(); await f.sync();
+  assert.ok(f.starts.length > probes, 'pageshow resumes probing');
+  assert.equal(f.capture().timing.status, 'calibrated');
 });
 
 test('timeout discards the late result without aborting or freeing its outstanding request slot', async () => {

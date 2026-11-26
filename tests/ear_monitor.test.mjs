@@ -335,7 +335,7 @@ function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode
   // Playback-only cases make network waits instantaneous. The clock-quality
   // cases opt into production pacing on the same deterministic virtual timers.
   if (!pacedClock) clock.sleep = async () => {};
-  const document = Object.assign(new EventTarget(), { hidden: false });
+  const document = Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() });
   const root = { ownerDocument: document, dataset: {} };
   const calls = [], models = [];
   let current = initial, eventSource = new EventTarget(), catalog, mediaStatus = 200, responder;
@@ -396,6 +396,123 @@ function delayedClock(f, latency) {
       json: async () => ({ ok: true, data: { host_mono_ms: stamp, clock_epoch: 'clock-a' } }) }), rtt));
   });
 }
+
+// CI-10d: clock sampling must never leak a rejection, call back after the
+// page or engine is gone, or keep requesting after pagehide.
+function trackUnhandled(t) {
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(String(reason?.stack || reason));
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  return unhandled;
+}
+const settleMicrotasks = () => new Promise(resolve => setImmediate(resolve));
+const clockCalls = f => f.calls.filter(call => call.url.includes('/clock')).length;
+function heldClock(f) {
+  const held = { aborted: 0, sent: 0 };
+  f.setResponder((url, options) => {
+    if (!url.includes('/clock')) return;
+    held.sent++;
+    return new Promise((resolve, reject) => {
+      const timer = f.clock.setTimeout(() => resolve({ ok: true, status: 200,
+        json: async () => ({ ok: true, data: { host_mono_ms: f.clock.now(), clock_epoch: 'clock-a' } }) }), 400);
+      options?.signal?.addEventListener('abort', () => {
+        f.clock.clearTimeout(timer); held.aborted++;
+        reject(Object.assign(new Error('Fetch is aborted'), { name: 'AbortError' }));
+      });
+    });
+  });
+  return held;
+}
+
+test('clock sampling failures and aborts are caught, counted and backed off (CI-10d)', async t => {
+  const unhandled = trackUnhandled(t);
+  const f = fixture({ pacedClock: true }); t.after(() => f.controller.destroy());
+  let mode = 'network';
+  f.setResponder(url => {
+    if (!url.includes('/clock')) return;
+    if (mode === 'network') return Promise.reject(new TypeError('Load failed'));
+    if (mode === 'abort') return Promise.reject(Object.assign(new Error('Fetch is aborted'), { name: 'AbortError' }));
+  });
+  const activation = f.controller.setEnabled(true); await f.clock.advance(200); await activation; await settleMicrotasks();
+  let state = f.controller.getState();
+  assert.equal(state.status, 'aligning', 'no alignment without a qualified clock');
+  assert.equal(state.diagnostics.clock.active, null);
+  assert.equal(state.diagnostics.clockFailures, 1);
+  assert.equal(state.diagnostics.lastClockAttempt.result, 'Load failed');
+  assert.equal(f.audio.plays.filter(play => String(play.src).includes('/audio/')).length, 0, 'no song before a qualified clock');
+  mode = 'abort';
+  const before = clockCalls(f);
+  await f.clock.advance(limits.clockRetryMs + 100); await settleMicrotasks();
+  state = f.controller.getState();
+  assert.ok(clockCalls(f) > before, 'a backed-off retry runs');
+  assert.equal(state.diagnostics.clockFailures, 2);
+  assert.equal(state.diagnostics.lastClockAttempt.result, 'aborted');
+  assert.equal(state.diagnostics.lastClockAttempt.consecutiveFailures, 2);
+  mode = 'ok';
+  await f.clock.advance(4 * limits.clockRetryMs + 2000); await settleMicrotasks();
+  state = f.controller.getState();
+  assert.ok(state.diagnostics.clock.active, 'sampling recovers once requests succeed');
+  assert.equal(state.diagnostics.clockFailures, 0);
+  assert.deepEqual(unhandled, []);
+});
+
+test('pagehide aborts an in-flight clock round; it never applies, retries or calls back (CI-10d)', async t => {
+  const unhandled = trackUnhandled(t);
+  const f = fixture({ pacedClock: true }); t.after(() => f.controller.destroy());
+  const held = heldClock(f);
+  void f.controller.setEnabled(true); await f.clock.advance(100);
+  assert.ok(held.sent >= 1, 'a clock request is in flight');
+  const calls = clockCalls(f), models = f.models.length;
+  f.root.ownerDocument.defaultView.dispatchEvent(new Event('pagehide'));
+  await settleMicrotasks();
+  assert.equal(held.aborted, 1, 'the in-flight request is aborted');
+  await f.clock.advance(120000); await settleMicrotasks();
+  assert.equal(clockCalls(f), calls, 'no retry, follow-up or periodic re-sample after pagehide');
+  assert.equal(f.models.length, models, 'zero callbacks after pagehide, including the cancelled activation tail');
+  assert.equal(f.controller.getState().diagnostics.clock.active, null, 'the obsolete round never applies');
+  assert.notEqual(f.controller.getState().diagnostics.lastClockAttempt.result, 'aborted', 'an obsolete round records no failure');
+  assert.deepEqual(unhandled, []);
+});
+
+test('a bfcache pageshow (persisted) resumes clock sampling directly (CI-10d)', async t => {
+  const unhandled = trackUnhandled(t);
+  const f = fixture({ pacedClock: true }); t.after(() => f.controller.destroy());
+  const held = heldClock(f);
+  void f.controller.setEnabled(true); await f.clock.advance(100);
+  const view = f.root.ownerDocument.defaultView;
+  view.dispatchEvent(new Event('pagehide')); await settleMicrotasks();
+  await f.clock.advance(10000); await settleMicrotasks();
+  const calls = clockCalls(f), models = f.models.length;
+  assert.equal(f.controller.getState().diagnostics.clock.active, null);
+  delayedClock(f, () => ({ rtt: 2 })); // the restored network answers normally
+  const restored = new Event('pageshow'); Object.defineProperty(restored, 'persisted', { value: true });
+  view.dispatchEvent(restored);
+  await f.clock.advance(6000); await settleMicrotasks();
+  const state = f.controller.getState();
+  assert.ok(clockCalls(f) > calls, 'sampling restarts on bfcache restore');
+  assert.ok(state.diagnostics.clock.active, 'the restored round qualifies a clock');
+  assert.equal(state.diagnostics.lastClockAttempt.reason, 'pageshow');
+  assert.ok(f.models.length > models, 'publishing resumes after pageshow');
+  assert.ok(held.sent >= 1);
+  assert.deepEqual(unhandled, []);
+});
+
+test('destroy during clock sampling: no further callback or request (CI-10d)', async t => {
+  const unhandled = trackUnhandled(t);
+  const f = fixture({ pacedClock: true });
+  const held = heldClock(f);
+  void f.controller.setEnabled(true); await f.clock.advance(100);
+  assert.ok(held.sent >= 1);
+  f.controller.destroy();
+  const models = f.models.length, calls = clockCalls(f);
+  await settleMicrotasks();
+  await f.clock.advance(120000); await settleMicrotasks();
+  assert.equal(held.aborted >= 1, true, 'destroy aborts the in-flight request');
+  assert.equal(f.models.length, models, 'no onChange after destroy');
+  assert.equal(clockCalls(f), calls, 'no request after destroy');
+  assert.deepEqual(unhandled, []);
+});
 
 test('refresh discards a 700ms-biased wake-up exchange and spaces qualified samples before first sound', async t => {
   const f = fixture({ pacedClock: true }); t.after(() => f.controller.destroy());

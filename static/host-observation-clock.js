@@ -29,13 +29,18 @@
       this.backoffMs = limits.refreshMs;
       this.inFlight = null;
       this.destroyed = false;
+      this.suspended = false;
       this.blocked = false;
       this.onVisibility = () => {
         if (this.document?.hidden) { this.cancelWork(); this.scheduleWarm(); return; }
         this.invalidate();
         if (this.enabled) this.synchronize();
       };
-      this.onResume = () => this.onVisibility();
+      this.onResume = () => { this.suspended = false; this.onVisibility(); };
+      // Leaving the page (navigation, close, bfcache) starts no further probe;
+      // a request already in flight settles into the existing catch.
+      this.onPageHide = () => { this.suspended = true; this.cancelWork(); };
+      this.window?.addEventListener?.("pagehide", this.onPageHide);
       this.document?.addEventListener?.("visibilitychange", this.onVisibility);
       this.window?.addEventListener?.("pageshow", this.onResume);
       this.window?.addEventListener?.("focus", this.onResume);
@@ -97,7 +102,7 @@
     scheduleWarm() {
       if (this.timer !== null) this.cancelTimer(this.timer);
       this.timer = null;
-      if (this.destroyed || this.blocked || !this.enabled) return;
+      if (this.destroyed || this.suspended || this.blocked || !this.enabled) return;
       // Hidden timers may run much later. Probe once when allowed; never catch
       // up with bursts or extend a mapping's 30-second quality lifetime.
       const version = this.version;
@@ -145,7 +150,7 @@
       const started = this.now();
       const fresh = this.selectBest(started);
       const interval = this.document?.hidden ? limits.hiddenWarmMs : fresh ? limits.keepWarmMs : limits.refreshMs;
-      if (this.destroyed || !this.enabled || this.blocked
+      if (this.destroyed || this.suspended || !this.enabled || this.blocked
         || typeof this.request !== "function" || !finite(started)) return Promise.resolve();
       if (started < this.retryAt || started - this.lastAttempt < interval) {
         if (this.timer === null) this.scheduleWarm();
@@ -222,6 +227,7 @@
       this.invalidate();
       this.document?.removeEventListener?.("visibilitychange", this.onVisibility);
       this.window?.removeEventListener?.("pageshow", this.onResume);
+      this.window?.removeEventListener?.("pagehide", this.onPageHide);
       this.window?.removeEventListener?.("focus", this.onResume);
       this.permissionObserver?.disconnect();
     }

@@ -276,6 +276,8 @@
     }
 
     publish() {
+      // A left page or destroyed engine never calls back; pageshow resumes.
+      if (this.destroyed || this.pageHidden) return;
       const model = this.getState(), signature = JSON.stringify(model);
       if (signature === this.published) return;
       this.published = signature;
@@ -286,8 +288,8 @@
     setStatus(status) { this.status = status; this.publish(); }
 
     listen(target, type, callback) {
-      target?.addEventListener(type, callback);
-      this.listeners.push(() => target?.removeEventListener(type, callback));
+      target?.addEventListener?.(type, callback);
+      this.listeners.push(() => target?.removeEventListener?.(type, callback));
     }
 
     bindStream() {
@@ -352,11 +354,7 @@
       });
       const document = this.root.ownerDocument || global.document;
       this.listen(document, "visibilitychange", () => {
-        if (document.hidden) {
-          this.clockRoundVersion = (this.clockRoundVersion || 0) + 1;
-          this.clearClockTimers(); this.pendingClock = null;
-          this.abortRequests("clock"); this.syncing = null;
-        }
+        if (document.hidden) this.suspendClock();
         if (!document.hidden && this.enabled) {
           void this.synchronize({ silent: true, reason: "foreground" });
           this.scheduleClockFollowup();
@@ -364,6 +362,25 @@
           this.reconcile();
         }
       });
+      // Leaving the page (navigation, close, bfcache) must not leave a clock
+      // round running: abort its requests (their rejections are caught and
+      // ignored by the obsolete round) and start no retry or follow-up.
+      const view = document?.defaultView || global;
+      this.listen(view, "pagehide", () => { this.pageHidden = true; this.suspendClock(); });
+      this.listen(view, "pageshow", event => {
+        this.pageHidden = false;
+        if (!event?.persisted || document.hidden || !this.enabled || this.destroyed) return;
+        void this.synchronize({ silent: true, reason: "pageshow" });
+        this.reconcile();
+      });
+    }
+
+    // Ends the current clock round: obsolete rounds never apply, retry or
+    // call back, and their aborted requests are absorbed by the round's catch.
+    suspendClock() {
+      this.clockRoundVersion = (this.clockRoundVersion || 0) + 1;
+      this.clearClockTimers(); this.pendingClock = null;
+      this.abortRequests("clock"); this.syncing = null;
     }
 
     abortRequests(kind = null) {
@@ -483,7 +500,7 @@
 
     synchronize({ silent = false, reason = "connect" } = {}) {
       if (this.syncing) return this.syncing;
-      if (!this.enabled || !this.available() || !this.connected || this.destroyed
+      if (!this.enabled || !this.available() || !this.connected || this.destroyed || this.pageHidden
         || (this.root.ownerDocument || global.document)?.hidden) return Promise.resolve();
       const wait = Math.max((this.clockRetryAt || 0) - this.now(), limits.clockMinRoundMs - (this.now() - this.lastSyncAt));
       if (wait > 0) {
@@ -522,14 +539,17 @@
         const best = qualified.reduce((a, b) => a.rtt <= b.rtt ? a : b);
         this.pendingClock = { samples: qualified, quality: { offsetMs: best.offset, rttMs: best.rtt,
           samples: qualified.length, totalSamples: samples.length, sampledAt: this.now(), reason, warmupDiscarded: true } };
-        this.clockRetryAt = 0; this.clockRetries = 0;
+        this.clockRetryAt = 0; this.clockRetries = 0; this.diagnostics.clockFailures = 0;
         this.diagnostics.lastClockAttempt = { ...this.diagnostics.lastClockAttempt, result: "qualified", rttMs: best.rtt };
         if (this.estimator.offset === null || this.clockForStart || !silent) this.applyPendingClock();
         this.scheduleIntentLimit();
         this.reconcile();
       })().catch(error => {
         if (!current()) return;
-        this.diagnostics.lastClockAttempt = { ...this.diagnostics.lastClockAttempt, at: this.now(), reason, result: error.message };
+        this.diagnostics.clockFailures = (this.diagnostics.clockFailures || 0) + 1;
+        this.diagnostics.lastClockAttempt = { ...this.diagnostics.lastClockAttempt, at: this.now(), reason,
+          result: error?.name === "AbortError" ? "aborted" : String(error?.message || "clock_failed"),
+          consecutiveFailures: this.diagnostics.clockFailures };
         if (error.status === 403 || this.estimator.offset === null || this.clockForStart) {
           this.stopAudio();
           this.clockError = error.status === 403 ? "unavailable" : "aligning";
@@ -1314,6 +1334,9 @@
         this.stopAudio();
         this.releaseUnlockSource();
         await Promise.all([this.synchronize(), this.refreshTracks()]);
+        // The page may have been left, or the engine disabled/destroyed, while
+        // the first round ran: an obsolete activation schedules and publishes nothing.
+        if (version !== this.activationVersion || !this.enabled || this.destroyed || this.pageHidden) return;
         this.scheduleClockFollowup();
         this.reconcile();
       }).catch(() => {
@@ -1325,7 +1348,7 @@
       }).finally(() => {
         if (this.activating === operation) {
           this.activating = null;
-          this.reconcile();
+          if (!this.destroyed && !this.pageHidden) this.reconcile();
         }
       });
       this.activating = operation;
