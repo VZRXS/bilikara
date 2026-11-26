@@ -60,7 +60,7 @@ const installState = value => {
   try {
     installState(seed);
     run('shell','svc','wifi','disable'); run('shell','svc','data','disable');
-    run('shell','am','start','-n',app+'/com.bilikara.app.MainActivity');
+    run('shell','am','start','-n',app+'/com.bilikara.app.LaunchRouterActivity');
     let pid;
     for(let i=0;i<60;i++){try{pid=run('shell','pidof',app).trim();if(pid)break;}catch{} await sleep(250);}
     assert.ok(pid);

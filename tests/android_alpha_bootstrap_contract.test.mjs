@@ -104,8 +104,16 @@ assert.ok(!contains("android:usesCleartextTraffic=\"true\"", manifest));
 assert.ok(contains("android:allowBackup=\"false\"", manifest));
 assert.ok(contains("@xml/network_security_config", manifest));
 security = readFileSync(path.join(TAURI, "gen/android/app/src/main/res/xml/network_security_config.xml"), "utf8");
-assert.ok(contains("<base-config cleartextTrafficPermitted=\"false\"", security));
-assert.ok(contains("includeSubdomains=\"false\">127.0.0.1</domain>", security));
+assert.ok(contains("<base-config cleartextTrafficPermitted=\"true\"", security));
+const java = path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app");
+const policy = readFileSync(path.join(java, "ModeNetworkPolicy.kt"), "utf8");
+assert.match(policy, /removeImplicitRules\(\)/);
+assert.ok(policy.includes('addBypassRule("http://127.0.0.1").addBypassRule("http://localhost")'));
+assert.ok(policy.includes('addProxyRule(reject).addBypassRule("http://${target.address}:${target.port}")'));
+const remote = readFileSync(path.join(java, "RemoteModeActivity.kt"), "utf8");
+for (const hook of ["shouldOverrideUrlLoading", "shouldInterceptRequest"]) {
+  assert.match(remote.slice(remote.indexOf("override fun " + hook)).split("override fun")[1], /target\.allows\(request.url.toString\(\)\)/);
+}
 activity = readFileSync(path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app/MainActivity.kt"), "utf8");
 assert.ok(contains("FLAG_KEEP_SCREEN_ON", activity));
 assert.ok(!contains("PARTIAL_WAKE_LOCK", activity));

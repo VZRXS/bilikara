@@ -37,7 +37,12 @@
             android:windowSoftInputMode="adjustNothing"
             android:label="@string/main_activity_title"
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="false" />
+        <activity android:name=".RemoteModeActivity" android:launchMode="singleTask" android:exported="false" />
+        <activity android:name=".RemoteModeRestart" android:process=":restart"
+            android:taskAffinity="${applicationId}.restart" android:excludeFromRecents="true" android:exported="false" />
+        <activity android:name=".LaunchRouterActivity" android:taskAffinity="${applicationId}.launcher"
+            android:excludeFromRecents="true" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

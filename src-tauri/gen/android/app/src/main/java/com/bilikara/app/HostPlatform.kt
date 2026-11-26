@@ -71,6 +71,25 @@ internal class HostPlatform(private val activity: AppCompatActivity,
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
             JSONObject().put("opened", true)
           }
+          "validate-remote-target" -> JSONObject().put("valid", RemoteTarget.onDevice(input.optString("target")) != null)
+          "enter-remote-mode" -> {
+            val target = RemoteTarget.onDevice(input.optString("target")) ?: error("Invalid LAN target")
+            val pausedItem = input.getString("pausedItem")
+            require(pausedItem.length <= 256)
+            RemoteModeRestart.enter(activity as MainActivity, target, pausedItem) { started ->
+              result.put("ok", started)
+              if (!started) result.put("error", "remote_mode_handoff_timeout")
+              runCatching { reply.postMessage(result.toString()) }
+            }
+            return@addWebMessageListener
+          }
+          "remote-mode-startup" -> {
+            val prefs = ModeRoute.preferences(activity)
+            val requested = prefs.getBoolean("rescan", false)
+            val pausedItem = prefs.getString("pausedItem", "")
+            if (requested || prefs.contains("pausedItem")) check(prefs.edit().remove("rescan").remove("pausedItem").commit())
+            JSONObject().put("rescan", requested).put("pausedItem", pausedItem)
+          }
           "environment" -> environment()
           "webview-diagnostics" -> { diagnostics.show(webView); JSONObject().put("shown", true) }
           "get-update-preferences" -> updatePreferences()

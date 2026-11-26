@@ -11,6 +11,8 @@ class MainActivity : TauriActivity() {
     @JvmStatic @Keep
     fun renderRemoteExport(spec: String, destination: String): Int = PlaylistExport.renderRemote(spec, destination)
   }
+  private var networkReady = false
+  private var waitingBootstrap: WebView? = null
   private val webViewDiagnostics = HostWebViewDiagnostics(this)
   private val hostWindowControls = HostWindowControls(this)
   private val hostExports = HostExports(this)
@@ -32,16 +34,29 @@ class MainActivity : TauriActivity() {
 
   @Keep
   fun installHostWindowControls(webView: WebView, origin: String): Boolean {
+    if (!networkReady) {
+      waitingBootstrap = webView
+      return false
+    }
     hostExports.install(webView, origin)
     hostPlatform.install(webView, origin)
     hostPresentation.install(webView, origin)
     return hostWindowControls.install(webView, origin)
   }
 
+  internal fun closeHostPresentation() = hostPresentation.destroy()
+
   // Same-document Host page history supports the system Back gesture.
   override val handleBackNavigation: Boolean = true
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    ModeNetworkPolicy.install(null) {
+      runOnUiThread {
+        networkReady = true
+        waitingBootstrap?.reload()
+        waitingBootstrap = null
+      }
+    }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     HostWindowInsets.install(findViewById(android.R.id.content))

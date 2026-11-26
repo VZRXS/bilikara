@@ -1,0 +1,5 @@
+<resources>
+    <string name="remote_mode_host">返回 Host</string>
+    <string name="remote_mode_error">无法连接到这台 Host。</string>
+    <string name="remote_mode_scan">重新扫码</string>
+</resources>

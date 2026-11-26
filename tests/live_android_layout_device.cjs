@@ -78,7 +78,7 @@ async function connect() {
   await fs.mkdir(directory,{recursive:true});
   const rotationKeys=["accelerometer_rotation","user_rotation"];
   const originalRotation=rotationKeys.map(key=>adb("shell","settings","get","system",key));
-  adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.MainActivity`);
+  adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.LaunchRouterActivity`);
   let {browser,page}=await connect();const errors=[];
   let phase="startup";
   const pageError=error=>errors.push({message:error.message,stack:error.stack,phase});
@@ -115,7 +115,7 @@ async function connect() {
     const persisted=await page.evaluate(()=>BilikaraHostWindowPreferences.client.load());
     await browser.close();
     adb("shell","am","force-stop",app);
-    adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.MainActivity`);
+    adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.LaunchRouterActivity`);
     phase="restart";
     ({browser,page}=await connect());page.on("pageerror",pageError);
     await page.waitForFunction(()=>window.BilikaraHostWindowPreferences?.client && document.documentElement.dataset.hostLayoutMode==="auto");

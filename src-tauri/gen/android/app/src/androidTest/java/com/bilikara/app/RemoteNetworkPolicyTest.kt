@@ -1,0 +1,87 @@
+package com.bilikara.app
+
+import android.content.Intent
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+@RunWith(AndroidJUnit4::class)
+class RemoteNetworkPolicyTest {
+  @Test fun chromiumRejectsCrossPortRedirectBeforeSendingTheSecondRequest() {
+    // Use a real LAN interface for this transport fixture. Production admission
+    // separately rejects every address on the device, including this one.
+    val ip = Collections.list(NetworkInterface.getNetworkInterfaces())
+      .flatMap { Collections.list(it.inetAddresses) }.filterIsInstance<Inet4Address>()
+      .first { it.isSiteLocalAddress }.hostAddress!!
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    ServerSocket(0).use { allowed -> ServerSocket(0).use { forbidden ->
+      val target = RemoteTarget.parse("http://$ip:${allowed.localPort}/remote", emptySet())!!
+      val redirected = AtomicInteger()
+      val server = thread(isDaemon = true) {
+        try {
+          while (!allowed.isClosed) allowed.accept().use serve@{ socket ->
+            socket.soTimeout = 5000
+            val input = socket.getInputStream().bufferedReader()
+            val first = input.readLine() ?: return@serve
+            while (!input.readLine().isNullOrEmpty()) { }
+            val response = if (first.startsWith("GET /bounce ")) {
+              redirected.incrementAndGet()
+              "HTTP/1.1 302 Found\r\nLocation: http://$ip:${forbidden.localPort}/leak\r\nContent-Length: 0\r\n"
+            } else {
+              val body = "<script>fetch('/bounce').then(()=>document.title='unexpected',()=>document.title='blocked')</script>"
+              "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.length}\r\n\r\n$body"
+            }
+            socket.getOutputStream().write((response + "\r\n").toByteArray())
+          }
+        } catch (e: java.net.SocketException) { if (!allowed.isClosed) throw e }
+      }
+      try {
+        ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
+          val done = CountDownLatch(1)
+          lateinit var view: WebView
+          scenario.onActivity { activity ->
+            view = WebView(activity)
+            activity.setContentView(view)
+            view.settings.javaScriptEnabled = true
+            view.webChromeClient = object : WebChromeClient() {
+              override fun onReceivedTitle(v: WebView, title: String?) {
+                if (title == "blocked") done.countDown()
+              }
+            }
+            assertTrue(ModeNetworkPolicy.install(target) { activity.runOnUiThread { view.loadUrl(target.entry) } })
+          }
+          try {
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertEquals(1, redirected.get())
+            forbidden.soTimeout = 500
+            assertThrows(java.net.SocketTimeoutException::class.java) { forbidden.accept().use { } }
+          } finally {
+            val restored = CountDownLatch(1)
+            scenario.onActivity { activity ->
+              activity.setContentView(android.view.View(activity))
+              view.destroy()
+              ModeNetworkPolicy.install(null) { restored.countDown() }
+            }
+            assertTrue(restored.await(5, TimeUnit.SECONDS))
+          }
+        }
+      } finally {
+        allowed.close()
+        server.join(2000)
+      }
+    } }
+  }
+}

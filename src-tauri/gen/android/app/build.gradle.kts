@@ -74,7 +74,7 @@ android {
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".alpha"
-            // Only loopback is permitted by network_security_config.xml.
+            // API 24+ uses the network security config and the per-mode WebView policy.
             manifestPlaceholders["usesCleartextTraffic"] = "false"
             isDebuggable = true
             isJniDebuggable = true
