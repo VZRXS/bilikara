@@ -20,7 +20,9 @@ test('normal transport gate runs once after actual native inputs and installed C
   const command='node scripts/ci_tests.mjs shared', entry='npm run test:native-transport-entry';
   for(const invocation of [command,entry]) assert.equal(checks.split('\n').filter(line=>line.trim()===invocation).length,1);
   const block=checks.split(/\n      - /).find(step=>step.split('\n').some(line=>line.trim()===command));
-  assert.match(block,/if: runner.os == 'Linux'/);assert.match(block,/set -euo pipefail/);
+  assert.equal(block.match(/^\s*if: (.+)$/m)?.[1],
+    "${{ !cancelled() && runner.os == 'Linux' && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success')) }}");
+  assert.match(block,/set -euo pipefail/);
   assert.ok(block.indexOf('playwright install --with-deps chromium webkit')<block.indexOf(command));
   assert.ok(checks.indexOf('BILIKARA_TEST_LIBAV_COMPANION=')<checks.indexOf(command));
   assert.doesNotMatch(block,/python|continue-on-error|\|\| true/);

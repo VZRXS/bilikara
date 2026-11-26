@@ -198,7 +198,8 @@ test('native business CI runs once after real Linux prerequisite export and neve
   assert.equal(checks.split('\n').filter(line => line.trim() === ratings).length, 1);
   assert.ok(checks.indexOf('BILIKARA_TEST_LIBAV_COMPANION=') < checks.indexOf(ratings));
   const browser = checks.split(/\n      - /).find(step => step.includes(ratings));
-  assert.match(browser, /if: runner.os == 'Linux'/);
+  assert.equal(browser.match(/^\s*if: (.+)$/m)?.[1],
+    "${{ !cancelled() && runner.os == 'Linux' && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success')) }}");
   assert.match(browser, /set -euo pipefail/);
   assert.ok(checks.indexOf('playwright install --with-deps chromium webkit') < checks.indexOf(ratings));
   assert.doesNotMatch(browser, /python|continue-on-error|\|\| true/);

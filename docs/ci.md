@@ -77,7 +77,19 @@ Every selection must report exactly one passing test; missing inputs, invalid
 companions and renamed or skipped cases fail the job. It reuses the native-host
 test artifact selected by Cargo, without rebuilding the upstream C libraries.
 
-Desktop/Linux then runs `npm run test:ear-transcode` in the same required companion step with FFmpeg, Chromium/WebKit and a private IPv4 interface: W2 checks real preparing/fallback responses and Chromium per-marker alignment within 5 ms; WebKit verifies decoded alignment and played marker presence/order, with element-time alignment left unverified for physical-device gate V.
+Desktop/Linux runs `npm run test:ear-transcode` in its own required step after
+all real companion contracts and verified cache saves, before unit tests.
+It inherits the same exported companion paths, FFmpeg, Chromium/WebKit, private
+IPv4 interface and existing test/job timeouts. W2 checks real preparing/fallback
+responses and Chromium per-marker alignment within 5 ms; WebKit verifies decoded
+alignment and played marker presence/order, with element-time alignment left
+unverified for physical-device gate V.
+W2 failure still fails the job, but unit, native business and rendered browser
+steps can continue using `!cancelled()` and the failed W2 outcome. W2 itself
+retains the default success gate, so its failure proves all earlier preparation
+and companion steps passed. Each later test step also requires intervening test
+steps to succeed; build/preparation, companion, cache or other test failures do
+not gain this exception. Windows/macOS retain their ordinary success-only flow.
 
 iOS Check caches the Tauri graph and keeps its store separate from unsigned
 Bundle, so an immutable Check save cannot prevent storing compiled app artifacts.

@@ -98,7 +98,9 @@ test('native browser media caller runs once after required prefix, test oracle a
   assert.ok(job.indexOf('BILIKARA_TEST_LIBAV_COMPANION=')<job.indexOf(invocation));
   assert.ok(job.indexOf('ffmpeg')<job.indexOf(invocation),'FFmpeg is an explicit test oracle, never a product executable');
   const step=job.split(/^      - name:/m).find(block=>block.includes(invocation));
-  assert.match(step,/if: runner.os == 'Linux'/);assert.match(step,/set -euo pipefail/);
+  assert.equal(step.match(/^\s*if: (.+)$/m)?.[1],
+    "${{ !cancelled() && runner.os == 'Linux' && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success')) }}");
+  assert.match(step,/set -euo pipefail/);
   const browserOwner = job.split(/^      - name:/m).find(block => block.includes('Prepare shared browser fixtures'));
   assert.ok(browserOwner?.includes('playwright install --with-deps chromium webkit'));
   assert.ok(job.indexOf('Prepare shared browser fixtures') < job.indexOf('Verify rendered native ratings and media workflows'));

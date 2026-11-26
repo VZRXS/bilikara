@@ -199,7 +199,6 @@ runs:
         set -euo pipefail
         npm run test:libav-prerequisites
         npm run test:ear-companion
-        npm run test:ear-transcode
         # Uses this job's actual rebuilt companion and an isolated Rust Host.
         # A synthetic renderer does not qualify physical G2/G2b support.
         npm run test:purek-output
@@ -240,7 +239,19 @@ runs:
         phase: publish
         prefix: ${{ runner.temp }}/bilikara-test-libav
 
+    - name: Verify ear transcode browser contracts
+      id: ear-transcode
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm run test:ear-transcode
+
+    # W2 can fail only after all preparation, companion checks and cache saves
+    # succeeded. Bypass only that failure; later failures keep their usual gates.
     - name: Run unit tests
+      id: unit-tests
+      if: ${{ !cancelled() && (success() || steps.ear-transcode.outcome == 'failure') }}
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
         python -m unittest discover -s tests -v
@@ -249,6 +260,8 @@ runs:
         BILIKARA_RUST_STRICT_EQUIVALENCE: "1"
 
     - name: Verify native desktop business workflows
+      id: native-business
+      if: ${{ !cancelled() && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success')) }}
       shell: bash
       run: |
         set -euo pipefail
@@ -269,7 +282,7 @@ runs:
         fi
 
     - name: Verify rendered native ratings and media workflows
-      if: runner.os == 'Linux'
+      if: ${{ !cancelled() && runner.os == 'Linux' && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success')) }}
       shell: bash
       env:
         BILIKARA_REQUIRE_REMOTE_SYNC_TEST: '1'
