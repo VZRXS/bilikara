@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.webkit.*
-import android.widget.Button
 import kotlin.math.roundToInt
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -19,6 +18,21 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.button.MaterialButton
 import org.json.JSONObject
+
+// Shared control roles for the loading fallback and the error page: one primary
+// action, neutral secondary actions, 14dp corners and no Material shadow.
+private fun MaterialButton.styleAction(primary: Boolean) {
+  isAllCaps = false
+  cornerRadius = (14 * resources.displayMetrics.density).roundToInt()
+  insetTop = 0
+  insetBottom = 0
+  stateListAnimator = null
+  elevation = 0f
+  backgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.content.ContextCompat.getColor(context,
+    if (primary) R.color.bilikara_primary else R.color.bilikara_secondary_fill))
+  setTextColor(androidx.core.content.ContextCompat.getColor(context,
+    if (primary) R.color.bilikara_on_primary else R.color.bilikara_secondary_text))
+}
 
 internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: (String) -> Unit) {
   if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
@@ -36,7 +50,7 @@ internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: 
 /** Plain Activity. The LAN page never shares a WebView or bridges with Tauri. */
 class RemoteModeActivity : AppCompatActivity() {
   private lateinit var frame: LinearLayout
-  private lateinit var fallback: Button
+  private lateinit var fallback: MaterialButton
   private var page: WebView? = null
   private var attempt = 0
   private var checkingBack = false
@@ -63,9 +77,9 @@ class RemoteModeActivity : AppCompatActivity() {
     frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     setContentView(frame)
     HostWindowInsets.install(frame)
-    fallback = Button(this).apply {
+    fallback = MaterialButton(this).apply {
       setText(R.string.remote_mode_host)
-      isAllCaps = false
+      styleAction(primary = false)
       setOnClickListener { leave() }
     }
     // Give an old page its full header: the fallback never covers its menu.
@@ -99,7 +113,10 @@ class RemoteModeActivity : AppCompatActivity() {
     frame.removeAllViews()
     fallback.visibility = View.VISIBLE
     val actionHeight = (44 * resources.displayMetrics.density).roundToInt()
-    frame.addView(fallback, LinearLayout.LayoutParams(-2, actionHeight).apply { gravity = Gravity.END })
+    frame.addView(fallback, LinearLayout.LayoutParams(-2, actionHeight).apply {
+      gravity = Gravity.END
+      marginEnd = (14 * resources.displayMetrics.density).roundToInt()
+    })
     deadline.start { showError(target) }
     if (!ModeNetworkPolicy.install(target) {
         runOnUiThread { if (generation == attempt && !exiting && !isDestroyed && !isFinishing) load(target) }
@@ -211,20 +228,10 @@ class RemoteModeActivity : AppCompatActivity() {
         setText(R.string.remote_mode_error)
       })
       val density = resources.displayMetrics.density
-      // Shared control roles: one primary action, neutral secondary actions.
       fun action(label: Int, primary: Boolean, run: () -> Unit) = addView(MaterialButton(context).apply {
         setText(label)
-        isAllCaps = false
-        cornerRadius = (14 * density).roundToInt()
-        insetTop = 0
-        insetBottom = 0
+        styleAction(primary)
         minWidth = (164 * density).roundToInt()
-        stateListAnimator = null
-        elevation = 0f
-        backgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.content.ContextCompat.getColor(context,
-          if (primary) R.color.bilikara_primary else R.color.bilikara_secondary_fill))
-        setTextColor(androidx.core.content.ContextCompat.getColor(context,
-          if (primary) R.color.bilikara_on_primary else R.color.bilikara_secondary_text))
         setOnClickListener { run() }
       }, LinearLayout.LayoutParams(-2, (44 * density).roundToInt()).apply { topMargin = (8 * density).roundToInt() })
       action(R.string.remote_mode_retry, primary = true) { connect(target) }

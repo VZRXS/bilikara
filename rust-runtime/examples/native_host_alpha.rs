@@ -160,6 +160,10 @@ pub(crate) fn main() {
     let has_fixture = arguments.len() >= 4;
     let republish_fixture =
         has_fixture && std::env::var_os("BILIKARA_NATIVE_FIXTURE_REPUBLISH").is_some();
+    // "deferred" keeps the reopened items unpublished (cache pending, no
+    // selected audio variant) until the test sends a republish line.
+    let deferred_republish = republish_fixture
+        && std::env::var("BILIKARA_NATIVE_FIXTURE_REPUBLISH").as_deref() == Ok("deferred");
     if has_fixture && !republish_fixture {
         // AddItem deliberately resets incoming cache status to pending. Reopen
         // a real checkpoint so the existing session-choice gate holds the pump
@@ -199,11 +203,13 @@ pub(crate) fn main() {
     // generations. Produce fixtures afterward so their ready events register
     // with this Host's live registry, just like current cache publication.
     if republish_fixture {
-        republish(
-            directory,
-            Path::new(&arguments[2]),
-            Path::new(&arguments[3]),
-        );
+        if !deferred_republish {
+            republish(
+                directory,
+                Path::new(&arguments[2]),
+                Path::new(&arguments[3]),
+            );
+        }
     } else if has_fixture {
         fixture(
             directory,
@@ -233,6 +239,16 @@ pub(crate) fn main() {
         let Ok(command) = serde_json::from_str::<serde_json::Value>(&line) else {
             break;
         };
+        if deferred_republish && command["operation"] == "republish" {
+            republish(
+                directory,
+                Path::new(&arguments[2]),
+                Path::new(&arguments[3]),
+            );
+            println!("REPUBLISHED");
+            std::io::stdout().flush().unwrap();
+            continue;
+        }
         if command["operation"] != "native-json" {
             break;
         }

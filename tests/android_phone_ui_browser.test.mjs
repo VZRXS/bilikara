@@ -7,13 +7,13 @@ import {createRequire} from 'node:module';
 import {root} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha,buildNativeHost} from './native_runtime_artifacts.mjs';
-import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {RunningHost, isolatedEnvironment, waitFor} from './native_host_support.mjs';
 
 let alpha,desktopHost;
 const nativePhoneAvailable = process.platform === 'linux' || Boolean(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
 before(async () => { if (nativePhoneAvailable) alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout:300000});
 async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,previousSession,pausedItem = '',
-  liveFixture = false,restartFixture = false,resumeTime,resumeVariant,startupReplies,viewport = {width:393,height:736}} = {}) {
+  liveFixture = false,restartFixture = false,resumeTime,resumeVariant,startupReplies,slowMediaMs = 0,deferPublish = false,viewport = {width:393,height:736}} = {}) {
   const home = ownedDirectory('Android phone UI');
   const desktop=platform==='desktop';
   if(desktop)desktopHost ||= process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
@@ -38,7 +38,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
   const host = await RunningHost.start(desktop?desktopHost:alpha, home,
     desktop?['--headless','--port','0','--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')]
       :[home,path.join(root,'static'),...(decodable?liveMedia:[])],
-    restartFixture?{...isolatedEnvironment(home),BILIKARA_NATIVE_FIXTURE_REPUBLISH:'1'}:isolatedEnvironment(home), !desktop).catch(error => {
+    restartFixture?{...isolatedEnvironment(home),BILIKARA_NATIVE_FIXTURE_REPUBLISH:deferPublish?'deferred':'1'}:isolatedEnvironment(home), !desktop).catch(error => {
       rmSync(home, {recursive:true,force:true,maxRetries:5});
       throw error;
     });
@@ -79,6 +79,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     window.BilikaraHostPlatform = {postMessage(raw) {
       const {id,action,target,pausedItem:handoffItem} = JSON.parse(raw);
       if (action === 'enter-remote-mode') window.modeActions.push([action,target,handoffItem]);
+      if (action === 'enter-remote-mode') window.modeResumes = [...(window.modeResumes || []), JSON.parse(raw).resume ?? null];
       if (action === 'remote-mode-startup' && replies) {
         const reply = replies.length > 1 ? replies.shift() : replies[0];
         window.modeActions.push([action, reply === 'fail' ? 'fail' : 'ok']);
@@ -115,6 +116,10 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     } else await route.continue();
   });
   page.on('pageerror', error => errors.push(error.message));
+  if (slowMediaMs) await page.route('**/media/artifacts/**', async route => {
+    await new Promise(resolve => setTimeout(resolve, slowMediaMs));
+    await route.continue();
+  });
   await page.goto(host.base);
   // Mobile Hosts expose BilikaraHostLayout. The desktop Host deliberately stops
   // host-layout.js after marking its fixed landscape workspace, so wait for that.
@@ -1172,10 +1177,35 @@ async function assertReturnHeldPaused(page, host, beforePage, at) {
   assert.equal(after.current_item.id,'fixture-first');
   assert.equal(after.player_status.is_paused,true);
   assert.equal(after.player_status.anchor.play_intent,false);
+  // The held position is observable in Rust for the next switch to carry.
+  assert.equal(after.player_status.playback_generation,after.playback_generation);
+  assert.equal(after.player_status.item_id,'fixture-first');
+  assert.ok(Math.abs(after.player_status.current_time-at)<0.05,`reported at ${after.player_status.current_time}`);
 }
 const startsPlaying = page => page.waitForFunction(()=>state.data.current_item?.id==='fixture-first'
   && state.hostPlaybackSession?.phase==='playing' && state.hostPlaybackSession.logicalPlayIntent===true,
 null,{timeout:15000});
+
+async function recordPlayAttempts(page) {
+  await page.evaluate(()=>{
+    window.playCalls=0;
+    window.firstPlayTimes={};
+    const play=HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play=function(){
+      window.playCalls+=1;
+      const role=this.dataset.playerRole;
+      if (!(role in window.firstPlayTimes)) window.firstPlayTimes[role]=this.currentTime;
+      return play.call(this);
+    };
+  });
+}
+
+async function assertFirstPlayAt(page, position) {
+  const times=await page.evaluate(()=>window.firstPlayTimes);
+  for (const role of ['video','audio']) {
+    assert.ok(Math.abs(times[role]-position)<0.05,`${role} first play at ${times[role]}, expected ${position}`);
+  }
+}
 
 test('Android return after a real Host restart keeps the continued song paused at its saved position',
   {timeout:120000,skip:!nativePhoneAvailable}, async t => {
@@ -1256,4 +1286,145 @@ test('Android cold start arms one ordinary countdown after a failed startup read
     const view = await playerView(page);
     assert.equal(view.hold,null);
     assert.equal(view.deferred,null);
+  });
+
+
+// A slow device can become ready only after the 3 s startup watchdog failed the
+// returning program. The return holds it paused, so the late readiness restores
+// and reports its position; switching away again immediately carries it on.
+test('Android return whose media is ready only after the startup watchdog keeps and reports its position',
+  {timeout:150000,skip:!nativePhoneAvailable}, async t => {
+    const {page,host,beforePage} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5,slowMediaMs:5000});
+    await page.waitForFunction(()=>state.hostPlaybackSession?.failureStage==='media-readiness',null,{timeout:15000});
+    await assertReturnHeldPaused(page,host,beforePage,0.5);
+    assert.equal(await page.locator('.split-playback-start-overlay').isVisible(),false);
+    // The watchdog cleared the periodic split sync; the recovery resumes it.
+    assert.equal(await page.evaluate(()=>state.hostPlaybackSession.syncTimer!==null),true);
+    await assertHandoffKeeps(await switchAgain(page),beforePage,0.5);
+  });
+
+// Switch away again through the real dialog and return the shell's hint.
+async function switchAgain(page) {
+  await page.locator('#android-remote-switch').click();
+  const target = await scanLanHost(page);
+  await page.locator('#android-remote-enter').click();
+  await page.waitForFunction(()=>modeActions.some(([action])=>action==='enter-remote-mode'),null,{timeout:30000});
+  assert.deepEqual((await page.evaluate(()=>modeActions)).at(-1),['enter-remote-mode',target,'fixture-first']);
+  return (await page.evaluate(()=>modeResumes)).at(-1);
+}
+function assertHandoffKeeps(resume, beforePage, at) {
+  assert.equal(resume.itemId,'fixture-first');
+  assert.equal(resume.variantId,beforePage.playback_program.selected_audio_variant_id);
+  assert.ok(Math.abs(resume.currentTime-at)<0.05,`handed off at ${resume.currentTime}`);
+}
+
+test('Android return switched away before Rust observes its restored program still hands off the position',
+  {timeout:180000,skip:!nativePhoneAvailable}, async t => {
+    // Immediately, while the late media still waits for the pending restore.
+    {
+      const {page,host,beforePage} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+        previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5,slowMediaMs:15000});
+      await page.waitForFunction(()=>modeActions.some(([action])=>action==='complete-remote-return'));
+      await page.waitForFunction(()=>state.hostPlaybackSession?.playbackRestore?.currentTime===0.5);
+      assert.equal((await host.api('/api/state')).player_status,null);
+      await assertHandoffKeeps(await switchAgain(page),beforePage,0.5);
+    }
+    // After the restore, while its first status report has not reached Rust.
+    {
+      const {page,host,beforePage} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+        previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5,slowMediaMs:1500});
+      // Hold every status report: the media delay keeps the restore behind this route.
+      await page.route('**/api/player/status', () => {});
+      await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='paused'
+        && Math.abs(state.hostPlaybackSession.video.currentTime-0.5)<0.05,null,{timeout:15000});
+      assert.equal((await host.api('/api/state')).player_status,null);
+      await assertHandoffKeeps(await switchAgain(page),beforePage,0.5);
+    }
+  });
+
+test('Android return whose play intent changed before its late readiness keeps the gesture path',
+  {timeout:150000,skip:!nativePhoneAvailable}, async t => {
+    const {page} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5,slowMediaMs:5000});
+    await page.waitForFunction(()=>state.hostPlaybackSession?.failureStage==='media-readiness',null,{timeout:15000});
+    // A controller play without a Host gesture while the media is still late.
+    await page.evaluate(()=>{
+      const session=state.hostPlaybackSession;
+      setSplitPlaybackIntent(session.video,session.audio,true,{source:'presentation-controller-play'});
+      window.playCalls=0;
+      const play=HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play=function(){window.playCalls+=1;return play.call(this);};
+    });
+    await page.waitForFunction(()=>state.hostPlaybackSession.video.readyState>=2,null,{timeout:15000});
+    await page.waitForTimeout(3000);
+    const view = await page.evaluate(()=>{
+      const session=state.hostPlaybackSession;
+      return {phase:session.phase,committed:session.readyCommitted,plays:window.playCalls,paused:session.video.paused};
+    });
+    assert.deepEqual(view,{phase:'failed',committed:false,plays:0,paused:true});
+    assert.equal(await page.locator('.split-playback-start-overlay').isVisible(),true);
+  });
+
+test('Android cold start whose media is ready only after the startup watchdog still waits for a gesture',
+  {timeout:90000,skip:!nativePhoneAvailable}, async t => {
+    const {page,host} = await open(t,chromium,{platformBridge:true,sessionUser:false,liveFixture:true,slowMediaMs:5000});
+    await page.waitForFunction(()=>state.hostPlaybackSession?.failureStage==='media-readiness',null,{timeout:15000});
+    await page.waitForTimeout(8000);
+    const view = await playerView(page);
+    assert.equal(view.phase,'failed');
+    assert.equal(await page.locator('.split-playback-start-overlay').isVisible(),true);
+    assert.equal((await host.api('/api/state')).player_status,null);
+    await recordPlayAttempts(page);
+    await page.locator('.split-playback-start-button').click();
+    await startsPlaying(page);
+    await assertFirstPlayAt(page,0);
+  });
+
+test('Android return switched away while its restarted cache is still pending carries the original position',
+  {timeout:150000,skip:!nativePhoneAvailable}, async t => {
+    const {page,host,processA} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      deferPublish:true,previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5});
+    await page.waitForFunction(()=>modeActions.some(([action])=>action==='complete-remote-return'));
+    // B reopened A's checkpoint without republishing: no cache, no selected variant, no position.
+    const pending = await host.api('/api/state');
+    assert.equal(pending.current_item.id,'fixture-first');
+    assert.ok(!pending.playback_program?.selected_audio_variant_id,JSON.stringify(pending.playback_program));
+    assert.equal(pending.player_status,null);
+    assert.deepEqual(await switchAgain(page),
+      {itemId:'fixture-first',variantId:processA.playback_program.selected_audio_variant_id,currentTime:0.5});
+    // Publishing afterwards restores the same item and variant at that position, still paused.
+    host.process.stdin.write(JSON.stringify({operation:'republish'})+'\n');
+    await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='paused'
+      && Math.abs(state.hostPlaybackSession.video.currentTime-0.5)<0.05,null,{timeout:30000});
+    assert.equal(await page.evaluate(()=>state.hostPlaybackSession.logicalPlayIntent),false);
+  });
+
+for (const action of ['play','toggle-play']) test(`Android return whose readiness failed waits for a Host tap after a LAN Remote ${action}`,
+  {timeout:150000,skip:!nativePhoneAvailable}, async t => {
+    const {page,host} = await open(t,chromium,{platformBridge:true,sessionUser:false,restartFixture:true,
+      previousSession:'return',pausedItem:'fixture-first',resumeTime:0.5,slowMediaMs:5000});
+    await page.waitForFunction(()=>state.hostPlaybackSession?.failureStage==='media-readiness',null,{timeout:15000});
+    await recordPlayAttempts(page);
+    // The Remote control endpoint of the real Rust Host, delivered to this page over its state stream.
+    const {playback_generation} = await host.api('/api/state');
+    await host.api('/api/player/control',{action,item_id:'fixture-first',playback_generation});
+    await page.waitForFunction(()=>state.hostPlaybackSession.logicalPlayIntent===true,null,{timeout:10000});
+    await page.waitForFunction(()=>state.hostPlaybackSession.video.readyState>=2,null,{timeout:15000});
+    await page.waitForTimeout(3000);
+    const view = await page.evaluate(()=>{
+      const session=state.hostPlaybackSession;
+      return {phase:session.phase,committed:session.readyCommitted,plays:window.playCalls,paused:session.video.paused};
+    });
+    assert.deepEqual(view,{phase:'failed',committed:false,plays:0,paused:true});
+    // The Host tap then starts it through the existing gesture path.
+    await page.locator('.split-playback-start-button').click();
+    await startsPlaying(page);
+    await assertFirstPlayAt(page,0.5);
+    await waitFor(async()=>{
+      const {player_status:status}=await host.api('/api/state');
+      return status?.playback_generation===playback_generation && status.item_id==='fixture-first'
+        && status.observed_phase==='playing' && status.is_paused===false
+        && status.anchor.play_intent===true && status.current_time>=0.45;
+    },'Rust observes the resumed program playing from the saved position');
   });

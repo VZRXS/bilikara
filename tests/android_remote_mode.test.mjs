@@ -180,6 +180,47 @@ test('handoff carries the final confirmed position of the paused song', async ()
     {item_id:'song', playback_generation:3, current_time:-1}, null]) {
     assert.equal((await run({player_status:status}))[2].currentTime, null);
   }
+  // Before Rust observes the program, this page's position of the same item,
+  // generation and variant is carried; a Rust status still takes precedence.
+  const local = {itemId:'song', playbackGeneration:3, variantId:'p1_original', currentTime:0.5};
+  const withLocal = async (change, position) => {
+    const {ports,snapshot} = fixture();
+    Object.assign(snapshot, {current_item:{id:'song'}, playback_program:{selected_audio_variant_id:'p1_original'},
+      player_status:null}, change);
+    let handoff;
+    ports.enter = async (...args) => { handoff = args; };
+    ports.localPosition = () => position;
+    await stopAndEnter('target', ports);
+    return handoff[2];
+  };
+  assert.deepEqual(await withLocal({}, local), {itemId:'song', variantId:'p1_original', currentTime:0.5});
+  assert.equal((await withLocal({player_status:{item_id:'song', playback_generation:3, current_time:83.25}}, local)).currentTime, 83.25);
+  for (const position of [null, {...local, itemId:'other'}, {...local, playbackGeneration:2}, {...local, variantId:'p2'},
+    {...local, currentTime:-1}, {...local, currentTime:'0.5'}, {...local, currentTime:null}]) {
+    assert.equal((await withLocal({}, position)).currentTime, null, JSON.stringify(position));
+  }
+  // A reopened checkpoint whose cache is still pending has no selected variant:
+  // carry the active return's unclaimed hint for the same item instead.
+  const carried = {itemId:'song', variantId:'p1_original', currentTime:0.5};
+  const withCarried = async (change, hint) => {
+    const {ports,snapshot} = fixture();
+    Object.assign(snapshot, {current_item:{id:'song'}, playback_program:null, player_status:null}, change);
+    let handoff;
+    ports.enter = async (...args) => { handoff = args; };
+    ports.pendingReturn = () => hint;
+    await stopAndEnter('target', ports);
+    return handoff[2];
+  };
+  assert.deepEqual(await withCarried({}, carried), carried);
+  assert.deepEqual(await withCarried({playback_program:{selected_audio_variant_id:''}}, carried), carried);
+  for (const hint of [null, {...carried, itemId:'other'}, {...carried, variantId:''}, {...carried, currentTime:-1}]) {
+    assert.equal(await withCarried({}, hint), undefined, JSON.stringify(hint));
+  }
+  // A known variant must match the carried one; a Rust status still wins.
+  assert.equal((await withCarried({playback_program:{selected_audio_variant_id:'p2_instrumental'}}, carried)).currentTime, null);
+  assert.deepEqual(await withCarried({playback_program:{selected_audio_variant_id:'p1_original'}}, carried), carried);
+  assert.equal((await withCarried({playback_program:{selected_audio_variant_id:'p1_original'},
+    player_status:{item_id:'song', playback_generation:3, current_time:9}}, carried)).currentTime, 9);
   // Without the program's audio variant the restart cannot be matched: no hint.
   assert.equal((await run({playback_program:null}))[2], undefined);
   assert.equal((await run({playback_program:{selected_audio_variant_id:''}}))[2], undefined);
@@ -232,6 +273,45 @@ test('a return restore claims the restarted program by queue item and variant, n
   state.pendingPlaybackRestore = {itemId:'song', itemIncarnationId:'i-A-1', variantId:'p1_original', currentTime:5, wasPlaying:true};
   assert.equal(claim(session, item), null);
   assert.equal(state.pendingPlaybackRestore, null);
+});
+
+test('a gesture-free paused recovery never commits a play intent that arrived during its restore', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  const calls = [];
+  const deps = {
+    state: {}, isActiveSplitPlayer: () => true, splitPlaybackPairCanStartAutomatically: () => true,
+    clearLocalPlayerSyncTimer: () => calls.push('clear-sync'), clearSplitPlaybackStartupWatchdog: () => {},
+    setHostPlaybackSessionPhase: (session, phase) => { session.phase = phase; },
+    updateSplitPlaybackStartOverlay: () => calls.push('gesture-overlay'), syncTauriMediaSessionState: () => {},
+    publishPresentationPlaybackState: () => Promise.resolve(), frontendPlaybackMode: () => 'local',
+    applyInitialHostPlaybackIntent: session => calls.push(session.logicalPlayIntent ? 'start' : 'hold-paused'),
+    applyRemotePlayerControl: () => calls.push('control'),
+  };
+  const commit = new Function(...Object.keys(deps), `${appFunction(source, 'commitHostPlaybackSessionReadyPaused',
+    'function failHostPlaybackCandidate')}; return commitHostPlaybackSessionReadyPaused;`)(...Object.values(deps));
+  const media = {paused: true, dataset: {}};
+  const run = intent => {
+    calls.length = 0;
+    const session = {phase:'binding', readyCommitted:false, seekSettling:false, pausedReadinessRecovery:true,
+      logicalPlayIntent:intent, readyCommitCount:0};
+    deps.state.hostPlaybackSession = session;
+    deps.state.localShouldBePlaying = intent;
+    return {committed: commit(session, media, media), session};
+  };
+  // Still held paused: commit paused and report through the ordinary paused intent.
+  const held = run(false);
+  assert.equal(held.committed, true);
+  assert.equal(held.session.phase, 'ready-paused');
+  assert.deepEqual(calls, ['hold-paused']);
+  assert.equal(held.session.pausedReadinessRecovery, false);
+  // A play intent arrived during the restore: no start, back to the gesture path.
+  const played = run(true);
+  assert.equal(played.committed, false);
+  assert.equal(played.session.readyCommitted, false);
+  assert.equal(played.session.phase, 'failed');
+  assert.equal(played.session.failureStage, 'media-readiness');
+  assert.deepEqual(calls, ['clear-sync', 'gesture-overlay']);
 });
 
 test('all WebView page and worker scripts parse unchanged for the Android WebView 83 baseline', async () => {

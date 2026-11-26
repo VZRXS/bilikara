@@ -67,7 +67,7 @@
     catch (cause) { throw Object.assign(Error(name), {cause}); }
   }
 
-  async function stopAndEnter(target, {read, post, stopRoom, enter, localPlaying, release = {}, approvedReceipt,
+  async function stopAndEnter(target, {read, post, stopRoom, enter, localPlaying, localPosition = () => null, pendingReturn = () => null, release = {}, approvedReceipt,
     now = () => performance.now(), wait = ms => new Promise(r => setTimeout(r, ms))}) {
     const initial = await step("state", read);
     if (initial.state_epoch == null || !Number.isSafeInteger(initial.playback_generation)) throw Error("state");
@@ -130,7 +130,7 @@
     value = await step("state", read);
     if (!stillSame(value) || !castIdle(value.cast) || value.cast.room_target || value.cast.error_code ||
       value.cast.operation_id !== disconnectedOperation || (item && !paused(value))) throw Error("changed");
-    await step("handoff", () => enter(target, item, resumeHint(value, item)));
+    await step("handoff", () => enter(target, item, resumeHint(value, item, localPosition, pendingReturn)));
     release.cursor = null;
   }
 
@@ -138,15 +138,33 @@
   // checkpoint gives the same queue item a new incarnation. Carry the final
   // confirmed snapshot's stable queue item, audio variant and position back to
   // this Host page only; it restores them into the restarted program.
-  function resumeHint(value, item) {
+  function resumeHint(value, item, localPosition, pendingReturn) {
     if (!item || value.current_item?.id !== item) return undefined;
-    const variantId = value.playback_program?.selected_audio_variant_id;
-    if (typeof variantId !== "string" || !variantId) return undefined;
-    const status = value.player_status;
-    const time = Number(status?.current_time);
-    const currentTime = status?.item_id === item && status.playback_generation === value.playback_generation &&
-      Number.isFinite(time) && time >= 0 ? time : null;
-    return {itemId: item, variantId, currentTime};
+    const variant = value.playback_program?.selected_audio_variant_id;
+    const known = typeof variant === "string" && variant !== "";
+    const valid = time => typeof time === "number" && Number.isFinite(time) && time >= 0;
+    if (known) {
+      const status = value.player_status;
+      if (status?.item_id === item && status.playback_generation === value.playback_generation &&
+        valid(status.current_time)) return {itemId: item, variantId: variant, currentTime: status.current_time};
+      // Rust has no observation of this program yet while a returning Host is
+      // still restoring or reporting it. Use this page's position only for the
+      // same confirmed program: queue item, generation and audio variant.
+      const local = localPosition?.();
+      if (local?.itemId === item && local.playbackGeneration === value.playback_generation &&
+        local.variantId === variant && valid(local.currentTime)) {
+        return {itemId: item, variantId: variant, currentTime: local.currentTime};
+      }
+    }
+    // A reopened checkpoint has no cache or selected variant until it is
+    // republished. Carry the still unclaimed hint of the active return for this
+    // queue item; the restarted program's claim still checks its variant.
+    const carried = pendingReturn?.();
+    if (carried?.itemId === item && typeof carried.variantId === "string" && carried.variantId !== "" &&
+      (!known || carried.variantId === variant) && valid(carried.currentTime)) {
+      return {itemId: item, variantId: carried.variantId, currentTime: carried.currentTime};
+    }
+    return known ? {itemId: item, variantId: variant, currentTime: null} : undefined;
   }
 
   if (typeof module === "object" && module.exports) {
@@ -271,6 +289,21 @@
               if (!response.ok || body.ok !== true) throw Error("state");
               return body.data;
             } finally { clearTimeout(timeout); }
+          },
+          localPosition: () => {
+            // The claimed program's pending restore target, else its loaded media position.
+            const session = state.hostPlaybackSession, program = session?.playbackProgram, restore = session?.playbackRestore;
+            if (!program || !isCurrentHostPlaybackSession(session)) return null;
+            const currentTime = restore ? (restore.itemId === program.item_id &&
+              restore.variantId === program.selected_audio_variant_id ? restore.currentTime : null)
+              : session.video?.readyState >= 1 ? session.video.currentTime : null;
+            return {itemId: program.item_id, variantId: program.selected_audio_variant_id,
+              playbackGeneration: session.playbackGeneration, currentTime};
+          },
+          pendingReturn: () => {
+            const pending = state.pendingPlaybackRestore;
+            return pending?.remoteReturn
+              ? {itemId: pending.itemId, variantId: pending.variantId, currentTime: pending.currentTime} : null;
           },
           localPlaying: () => Boolean(state.hostPlaybackSession?.logicalPlayIntent && state.hostPlaybackSession?.readyCommitted ||
             [...document.querySelectorAll('#player-frame [data-player-role]')].some(media => !media.paused)),

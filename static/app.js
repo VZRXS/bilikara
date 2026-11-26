@@ -13663,6 +13663,13 @@ function syncSplitSeekAudioTarget(video, audio) {
   return targetAudioTime;
 }
 
+function positionSplitPlayerForSeek(video, audio, targetTime) {
+  if (Number.isFinite(targetTime)) {
+    seekVideoForNavigation(video, targetTime);
+  }
+  syncSplitSeekAudioTarget(video, audio);
+}
+
 function scheduleSplitPlayerSeekSettle(video, audio) {
   const session = state.hostPlaybackSession;
   if (
@@ -13750,11 +13757,7 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
     video.dataset.bilikaraInternalPause = "true";
     video.pause();
   }
-  if (Number.isFinite(options.targetTime)) {
-    seekVideoForNavigation(video, options.targetTime);
-  }
-
-  syncSplitSeekAudioTarget(video, audio);
+  positionSplitPlayerForSeek(video, audio, options.targetTime);
   reportSplitSyncDiagnostic(
     video.dataset.playerItemId || "",
     video,
@@ -14200,6 +14203,18 @@ function commitHostPlaybackSessionReadyPaused(session, video, audio, { applyInte
   ) {
     return false;
   }
+  if (session.pausedReadinessRecovery) {
+    session.pausedReadinessRecovery = false;
+    if (session.logicalPlayIntent || state.localShouldBePlaying) {
+      // Play was requested while the gesture-free paused recovery restored its
+      // position: start only through the existing gesture path.
+      session.failureStage = "media-readiness";
+      clearLocalPlayerSyncTimer(session);
+      setHostPlaybackSessionPhase(session, "failed");
+      updateSplitPlaybackStartOverlay(video, audio);
+      return false;
+    }
+  }
   if (!audio.paused) {
     audio.pause();
   }
@@ -14233,7 +14248,8 @@ function failHostPlaybackCandidate(session, video, audio, diagnosticAction) {
     return false;
   }
   session.failureStage = "media-readiness";
-  session.playbackRestore = null;
+  // A Remote return keeps its position for the late readiness that resumes it.
+  if (!session.heldForReturn) session.playbackRestore = null;
   clearLocalPlayerSeekState(session);
   clearLocalPlayerSyncTimer(session);
   return failSplitPlaybackStartup(video, audio, "media-readiness", {
@@ -14391,7 +14407,11 @@ function requestSplitPlaybackStart(
     // Preserve the gesture's permission even while decoder readiness/seek
     // settlement prevents the normal pair-start transaction from running yet.
     resumeAudioContextBestEffort();
-    state.hostPlaybackSession?.retryReadiness?.();
+    const session = state.hostPlaybackSession;
+    if (!session.retryReadiness?.() && session.heldForReturn
+      && session.phase === "failed" && session.failureStage === "media-readiness") {
+      return true;
+    }
   }
   if (
     !splitPlaybackPairNeedsStart(video, audio)
@@ -14403,6 +14423,18 @@ function requestSplitPlaybackStart(
   const itemId = video.dataset.playerItemId || "";
   if (source) {
     reportSplitStartupDiagnostic(itemId, video, audio, source);
+  }
+
+  const heldSession = state.hostPlaybackSession;
+  if (!userGesture && heldSession?.heldForReturn && !heldSession.readyCommitted
+    && heldSession.phase === "failed" && heldSession.failureStage === "media-readiness") {
+    // A returning Host whose readiness failed while held paused: a Remote play
+    // records the intent, but starts only through the existing gesture path.
+    heldSession.logicalPlayIntent = true;
+    state.localShouldBePlaying = false;
+    updateSplitPlaybackStartOverlay(video, audio);
+    syncTauriMediaSessionState(video, { forcePosition: true });
+    return true;
   }
 
   if (state.localPlaybackStartState === "needs-user-gesture" && !userGesture) {
@@ -14952,6 +14984,26 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
     return false;
   }
 
+  // The readiness retry has committed this exact program. Seek before either
+  // play() in the same click stack, so neither decoder starts from zero and
+  // waiting for seeked does not spend the Host's user activation.
+  const restore = session.playbackRestore;
+  let returnSeekPending = false;
+  if (userGesture && session.heldForReturn && restore?.remoteReturn) {
+    const program = session.playbackProgram;
+    if (restore.itemId === program.item_id && restore.itemIncarnationId === program.item_incarnation_id
+      && restore.variantId === program.selected_audio_variant_id) {
+      const target = clampMediaTime(video, restore.currentTime);
+      positionSplitPlayerForSeek(video, audio, target);
+      if (Math.abs(video.currentTime - target) > localPlayerForceSyncEpsilonSeconds) {
+        failSplitPlaybackStartup(video, audio, "restore", {diagnosticAction: "restore-seek-could-not-start"});
+        return false;
+      }
+      returnSeekPending = video.seeking || audio.seeking;
+    }
+    session.playbackRestore = null;
+  }
+
   state.localShouldBePlaying = true;
   session.logicalPlayIntent = true;
   state.localAudioPlaybackBlocked = false;
@@ -14968,6 +15020,7 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
   resumeAudioContextBestEffort();
   session.startupProgressProbe = {
     generation: attemptGeneration,
+    returnSeekPending,
     videoTime: Number(video.currentTime),
     audioTime: Number(audio.currentTime),
     frames: Number(video.getVideoPlaybackQuality?.()?.totalVideoFrames ?? video.webkitDecodedFrameCount ?? 0),
@@ -15462,6 +15515,13 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     return reportAction("pause");
   }
 
+  // play() is already queued behind both gesture-owned seeks. Pausing one
+  // decoder here would abort the pair in the middle of that start attempt.
+  const probe = session.startupProgressProbe;
+  if (probe?.returnSeekPending && probe.generation === state.localPlaybackStartGeneration) {
+    if (state.localShouldBePlaying && (video.seeking || audio.seeking)) return reportAction("startup-pending");
+    probe.returnSeekPending = false;
+  }
   if (video.seeking) {
     if (!audio.paused) {
       audio.pause();
@@ -16677,6 +16737,18 @@ function createSplitPlayerStartupSynchronizer(video, audio, maybeRestorePlayback
       settleSplitPlayerSeek(video, audio);
       return true;
     }
+    if (!session.readyCommitted && session.heldForReturn && session.logicalPlayIntent === false
+      && !state.localShouldBePlaying && canRetryHostPlaybackReadiness(session)) {
+      // A Remote return still holds this song paused, so its late readiness
+      // needs no gesture: bind the same claimed program again, restore its
+      // position and commit it paused, which reports that position to Rust.
+      // A play intent keeps the existing gesture path instead.
+      session.failureStage = "";
+      session.pausedReadinessRecovery = true;
+      setHostPlaybackSessionPhase(session, "binding");
+      // The watchdog failure cleared the periodic sync; resume it as the manual retry does.
+      session.startSyncTimer?.();
+    }
     if (session.readyCommitted || session.phase !== "binding") {
       if (canRetryHostPlaybackReadiness(session)) renderPresentationHostSurface(session);
       return false;
@@ -17746,6 +17818,7 @@ function reconcileHostPlaybackSession(currentItem) {
   if (state.remoteModePausedItem && state.remoteModePausedItem !== currentItem.id) state.remoteModePausedItem = null;
   const pausedOnReturn = state.remoteModePausedItem === currentItem.id;
   if (mountData.mountable) state.remoteModePausedItem = null;
+  session.heldForReturn = pausedOnReturn && mountData.mountable;
   session.logicalPlayIntent = !pausedOnReturn && (session.playbackRestore
     ? Boolean(session.playbackRestore.wasPlaying)
     : true);
@@ -17885,8 +17958,9 @@ function renderPlayer(currentItem, playbackMode) {
         if (!applied) {
           return;
         }
-        reportCurrentVideoStatus();
+        // Commit first: a status is observable only for a committed program.
         commitHostPlaybackSessionReadyPaused(session, video, audio);
+        reportCurrentVideoStatus();
       },
     });
     if (!started) {
@@ -18074,13 +18148,17 @@ function renderPlayer(currentItem, playbackMode) {
     }
   });
 
-  addMountedPlayerListener(video, "playing", () => {
-    if(holdLocalPlaybackForNetworkOutput())return;
-    state.localVideoPlaybackBlocked = false;
+  const confirmPlayingPair = () => {
     if (session.readyCommitted && !video.paused && !audio.paused) {
       setHostPlaybackSessionPhase(session, "playing");
       confirmPresentationPlaybackFeedback(session);
+      if (session.heldForReturn) reportCurrentVideoStatus();
     }
+  };
+  addMountedPlayerListener(video, "playing", () => {
+    if(holdLocalPlaybackForNetworkOutput())return;
+    state.localVideoPlaybackBlocked = false;
+    confirmPlayingPair();
     if (!synchronizeStartupPlayer()) {
       syncSplitPlayer(
         video,
@@ -18174,10 +18252,7 @@ function renderPlayer(currentItem, playbackMode) {
     clearWebKitAudioStarvationTimer(session);
     state.localAudioPlaybackBlocked = false;
     if (state.localVideoHeldForAudio) scheduleSplitAudioClockRecovery(video, audio);
-    if (session.readyCommitted && !video.paused && !audio.paused) {
-      setHostPlaybackSessionPhase(session, "playing");
-      confirmPresentationPlaybackFeedback(session);
-    }
+    confirmPlayingPair();
   });
 
   addMountedPlayerListener(audio, "ended", async () => {
