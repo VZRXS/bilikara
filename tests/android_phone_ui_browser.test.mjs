@@ -12,10 +12,16 @@ import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 let alpha,desktopHost;
 const nativePhoneAvailable = process.platform === 'linux' || Boolean(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
 before(async () => { if (nativePhoneAvailable) alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout:300000});
-async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,viewport = {width:393,height:736}} = {}) {
+async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,previousSession,viewport = {width:393,height:736}} = {}) {
   const home = ownedDirectory('Android phone UI');
   const desktop=platform==='desktop';
   if(desktop)desktopHost ||= process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
+  if (previousSession) {
+    const media = path.join(home,'offline-fixture');
+    writeFileSync(media,'fixture');
+    const first = await RunningHost.start(alpha,home,[home,path.join(root,'static'),media,media],isolatedEnvironment(home),true);
+    await first.close();
+  }
   const host = await RunningHost.start(desktop?desktopHost:alpha, home,
     desktop?['--headless','--port','0','--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')]:[home,path.join(root,'static')],
     isolatedEnvironment(home), !desktop).catch(error => {
@@ -40,15 +46,18 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
       queueMicrotask(()=>this.onmessage({data:JSON.stringify({id,ok:true,data:{layout:'auto',orientation:'system'}})}));
     }};
   });
-  if (platformBridge) await context.addInitScript(() => {
+  if (platformBridge) await context.addInitScript(previousSession => {
     window.modeActions = [];
     window.BilikaraHostPlatform = {postMessage(raw) {
       const {id,action,target,pausedItem} = JSON.parse(raw);
       if (action === 'enter-remote-mode') window.modeActions.push([action,target,pausedItem]);
-      const data = action === 'validate-remote-target' ? {valid:true} : {};
+      const data = action === 'validate-remote-target' ? {valid:true} :
+        action === 'remote-mode-startup' && ['return','rescan'].includes(previousSession)
+          ? {returnId:'fixture-return', rescan:previousSession==='rescan', pausedItem:''} : {};
+      if (action === 'complete-remote-return') window.modeActions.push([action,JSON.parse(raw).returnId]);
       queueMicrotask(() => this.onmessage({data:JSON.stringify({id,ok:true,data})}));
     }};
-  });
+  },previousSession);
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== host.base) return route.abort();
@@ -59,6 +68,17 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     return route.continue();
   });
   const page = await context.newPage(), errors=[];
+  const choices=[];
+  if (previousSession) await page.route('**/api/session/startup-choice', async route => {
+    choices.push({
+      choice:route.request().postDataJSON().choice,
+      banner:await page.locator('#native-session-choice').isVisible(),
+      scanner:await page.locator('#android-remote-dialog').isVisible(),
+    });
+    if (previousSession==='rescan' && choices.length===1) {
+      await route.fulfill({status:503,json:{ok:false,error:'temporarily unavailable'}});
+    } else await route.continue();
+  });
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(host.base);
   // Mobile Hosts expose BilikaraHostLayout. The desktop Host deliberately stops
@@ -68,7 +88,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     :Boolean(window.BilikaraHostLayout)),desktop);
   await page.evaluate(()=>{setLanguage('zh');window.phoneMedia=[...document.querySelectorAll('video,audio')];});
   t.after(()=>assert.deepEqual(errors,[]));
-  return {page,host};
+  return {page,host,choices};
 }
 const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region')]
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
@@ -81,6 +101,26 @@ async function scanLanHost(page) {
   await page.locator('#remote-mode-image-input').setInputFiles({name:'host.svg',mimeType:'image/svg+xml',buffer:Buffer.from(qr.createSvgTag({cellSize:6,margin:24,scalable:false}))});
   return target;
 }
+
+for (const previousSession of ['cold','return','rescan']) test('Android saved session on '+previousSession,
+  {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+    const {page,host,choices} = await open(t,chromium,{platformBridge:true,sessionUser:false,previousSession});
+    if (previousSession==='cold') {
+      await page.locator('#native-session-choice').waitFor({state:'visible'});
+      assert.equal((await host.api('/api/state')).session_flags.startup_choice_pending,true);
+      assert.deepEqual(choices,[]);
+      return;
+    }
+    await page.waitForFunction(()=>modeActions.some(([action])=>action==='complete-remote-return'));
+    assert.deepEqual(await page.evaluate(()=>modeActions),[['complete-remote-return','fixture-return']]);
+    assert.deepEqual(choices,Array.from({length:previousSession==='rescan'?2:1},()=>({choice:'continue',banner:false,scanner:false})));
+    const data = await host.api('/api/state');
+    assert.equal(data.session_flags.startup_choice_pending,false);
+    assert.deepEqual(data.session_users,['Alice']);
+    assert.equal(data.current_item.id,'fixture-first');
+    assert.ok(data.playlist.some(item=>item.id==='fixture-second'));
+    assert.equal(await page.locator('#android-remote-dialog').isVisible(),previousSession==='rescan');
+  });
 
 test('Android LAN mode switch enters from a real idle native Host', {timeout:90000, skip:!nativePhoneAvailable}, async t => {
   const {page, host} = await open(t, chromium, {platformBridge:true});
@@ -210,6 +250,19 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   await page.locator('#remote-identity-submit').click();
   await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
   assert.equal(await historyOffersExport(),false);
+  await page.locator('#remote-menu-toggle').click();
+  assert.equal(await page.evaluate(()=>window.bilikaraRemoteBack()),true);
+  assert.equal(await page.locator('#remote-menu-toggle').getAttribute('aria-expanded'),'false');
+  await page.evaluate(()=>openPlaybackSheet());
+  await page.waitForFunction(()=>playbackSheetIsOpen() && !playbackSheetGesture.active);
+  assert.equal(await page.evaluate(()=>playbackSheetIsOpen()),true);
+  await page.evaluate(()=>document.querySelector('#history-export-dialog').showModal());
+  assert.equal(await page.evaluate(()=>window.bilikaraRemoteBack()),true);
+  await page.locator('#history-export-dialog').waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(()=>playbackSheetIsOpen()),true);
+  assert.equal(await page.evaluate(()=>window.bilikaraRemoteBack()),true);
+  await page.waitForFunction(()=>!playbackSheetIsOpen());
+  assert.equal(await page.evaluate(()=>window.bilikaraRemoteBack()),false);
   for(const lang of ['zh','en','ja']){
     await page.evaluate(lang=>setLanguage(lang),lang);
     const brand = await page.locator('.remote-brand').boundingBox();

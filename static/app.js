@@ -24978,6 +24978,32 @@ elements.modalFavlistPullForm?.addEventListener("submit", async (event) => {
 });
 
 
+async function readRemoteModeStartup() {
+  const mode = window.BilikaraAndroidPlatform?.remoteMode;
+  if (!mode?.awaitingStartup) return;
+  const returning = await mode.startup();
+  if (!mode.awaitingStartup) return;
+  state.remoteModePausedItem = returning?.pausedItem || null;
+  state.remoteModeReturn = returning?.returnId ? returning : null;
+  mode.awaitingStartup = false;
+}
+
+async function finishRemoteModeReturn() {
+  const returning = state.remoteModeReturn;
+  if (!returning || !state.hasValidStateResponse || returning.finishing) return;
+  returning.finishing = true;
+  try {
+    if (state.data.session_flags?.startup_choice_pending === true) {
+      await apiPostStateSnapshot("/api/session/startup-choice", {choice:"continue"});
+    }
+    if (state.data.session_flags?.startup_choice_pending !== false) return;
+    await window.BilikaraAndroidPlatform.remoteMode.completeReturn(returning.returnId);
+    state.remoteModeReturn = null;
+    render();
+    if (returning.rescan) document.getElementById("android-remote-switch")?.click();
+  } finally { returning.finishing = false; }
+}
+
 async function startPolling() {
   hydrateLocalPreferences();
   let preferencesFailed = false;
@@ -24989,9 +25015,7 @@ async function startPolling() {
   await loadTranslations();
   await state.updatePreferencesHydration;
   if (window.BilikaraAndroidPlatform?.remoteMode) {
-    const returning = await window.BilikaraAndroidPlatform.remoteMode.startup().catch(() => null);
-    state.remoteModePausedItem = returning?.pausedItem || null;
-    if (returning?.rescan) document.getElementById("android-remote-switch")?.click();
+    try { await readRemoteModeStartup(); } catch (error) { setAppMessage(error.message, true); }
   }
   if (preferencesFailed) setAppMessage(t("service.updatePreferencesFailed"), true);
   initializeHostShell();
@@ -25003,6 +25027,7 @@ async function startPolling() {
   try { await hydrateMediaEngineStatus(); } catch { state.mediaEngineStatus = null; }
   try {
     await fetchState();
+    if (state.remoteModeReturn) await finishRemoteModeReturn();
   } catch (error) {
     if (shouldReportStateFetchError(error)) {
       setAppMessage(error.message, true);
@@ -25027,12 +25052,24 @@ async function pollHostState({replace=false}={}) {
   if(replace)state.statePollController?.abort();
   const controller=new AbortController(),lease=(state.statePollLease||0)+1;
   state.statePollLease=lease;state.statePollController=controller;state.statePollInFlight=true;
-  try {await fetchState({signal:controller.signal});await restartHostPlaybackAfterBootstrap();}
+  try {
+    if (window.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup) {
+      await readRemoteModeStartup();
+      render();
+    }
+    await fetchState({signal:controller.signal});
+    if (state.remoteModeReturn) {
+      await finishRemoteModeReturn();
+      if (!state.remoteModeReturn) await reportMediaCapabilities();
+    }
+    await restartHostPlaybackAfterBootstrap();
+  }
   catch(error){if(lease===state.statePollLease&&error.name!=='AbortError'&&shouldReportStateFetchError(error))setAppMessage(error.message,true);}
   finally{if(lease===state.statePollLease){state.statePollInFlight=false;state.statePollController=null;}}
 }
 
 async function restartHostPlaybackAfterBootstrap() {
+  if (state.remoteModeReturn || globalThis.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup) return false;
   if (!state.hostPlaybackBootstrapRestartPending || !state.hasValidStateResponse || state.data?.session_flags?.startup_choice_pending) {
     return false;
   }

@@ -83,12 +83,19 @@ WebView. Local Remotes and ear monitoring disconnect. The new Activity has
 no Tauri bootstrap, native Host listener or cast foreground service.
 
 In Remote mode, **Return to Host** is beside the Remote header menu. Older
-pages retain an Android return button. System Back navigates WebView history
-first and returns to Host at its root. A fresh Host reopens the existing data,
-with the previous current song paused. LAN clients must scan the new QR code.
+pages retain an Android return button. System Back dismisses the active Remote
+panel or dialog first, then navigates page history and returns to Host at the
+root. Required first-time registration offers a confirmation before leaving.
+Returning from Remote automatically continues the previous local session,
+including the current song, queue and singers. The current song stays paused.
+Media may need to download again after the Host process restarts. Ordinary
+cold launches retain the existing session choice. LAN clients must scan the new QR code.
 After Android reclaims the app process, the launcher restores the retained
 Remote task. Removing that task from Recents makes the next launch open Host.
-If the target is unavailable, **Scan again** reopens the Host scanner.
+If a page fails to load within 12 seconds, **Retry connection** retries the same
+target. **Scan again** returns to Host and opens the scanner after the session
+has resumed. In an Android emulator, scan the computer’s LAN address; the Host
+may reject requests addressed to the emulator alias `10.0.2.2`.
 Rotation retains the running WebView. The legacy MainActivity launch component
 also routes through this mode decision. The current Remote hides playlist
 export in the app WebView; use a browser Remote to save an export.

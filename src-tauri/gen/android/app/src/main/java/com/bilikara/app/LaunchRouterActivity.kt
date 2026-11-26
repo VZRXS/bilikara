@@ -14,7 +14,8 @@ internal object ModeRoute {
   fun preferences(context: Context) = context.getSharedPreferences("remote-mode", Context.MODE_PRIVATE)
 
   fun openHost(activity: Activity, rescan: Boolean = false) {
-    check(preferences(activity).edit().remove("target").remove("task").putBoolean("rescan", rescan).commit())
+    check(preferences(activity).edit().remove("target").remove("task")
+      .putString("returnId", java.util.UUID.randomUUID().toString()).putBoolean("rescan", rescan).commit())
     activity.startActivity(Intent(activity, NativeHostActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     activity.finish()

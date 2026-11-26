@@ -17,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.google.android.material.button.MaterialButton
 import org.json.JSONObject
 
 internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: (String) -> Unit) {
@@ -37,6 +38,9 @@ class RemoteModeActivity : AppCompatActivity() {
   private lateinit var frame: LinearLayout
   private lateinit var fallback: Button
   private var page: WebView? = null
+  private var attempt = 0
+  private var checkingBack = false
+  private val deadline = RemoteLoadDeadline({ task, ms -> frame.postDelayed(task, ms) }, { frame.removeCallbacks(it) })
   private var exiting = false
   private var selection: ValueCallback<Array<Uri>>? = null
   private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -61,20 +65,45 @@ class RemoteModeActivity : AppCompatActivity() {
     HostWindowInsets.install(frame)
     fallback = Button(this).apply {
       setText(R.string.remote_mode_host)
+      isAllCaps = false
       setOnClickListener { leave() }
     }
     // Give an old page its full header: the fallback never covers its menu.
-    val actionHeight = (44 * resources.displayMetrics.density).roundToInt()
-    frame.addView(fallback, LinearLayout.LayoutParams(-2, actionHeight).apply { gravity = Gravity.END })
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        val current = page
-        if (current != null && current.canGoBack()) current.goBack() else leave()
+        if (checkingBack) return
+        val view = page
+        if (view == null || !target.allows(view.url.orEmpty())) { leave(); return }
+        checkingBack = true
+        val url = view.url
+        view.evaluateJavascript("typeof window.bilikaraRemoteBack === 'function' ? window.bilikaraRemoteBack() : " +
+          "!(document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))") { result ->
+          checkingBack = false
+          if (page !== view || url != view.url || exiting || isDestroyed || result == "true") return@evaluateJavascript
+          if (result == "false") {
+            if (view.canGoBack()) view.goBack() else leave()
+          } else {
+            androidx.appcompat.app.AlertDialog.Builder(this@RemoteModeActivity)
+              .setMessage(R.string.remote_mode_leave_question)
+              .setNegativeButton(android.R.string.cancel, null)
+              .setPositiveButton(R.string.remote_mode_host) { _, _ -> leave() }.show()
+          }
+        }
       }
     })
+    connect(target)
+  }
+
+  private fun connect(target: RemoteTarget) {
+    val generation = ++attempt
+    frame.removeAllViews()
+    fallback.visibility = View.VISIBLE
+    val actionHeight = (44 * resources.displayMetrics.density).roundToInt()
+    frame.addView(fallback, LinearLayout.LayoutParams(-2, actionHeight).apply { gravity = Gravity.END })
+    deadline.start { showError(target) }
     if (!ModeNetworkPolicy.install(target) {
-        runOnUiThread { if (!exiting && !isDestroyed && !isFinishing) load(target) }
-      }) showError()
+        runOnUiThread { if (generation == attempt && !exiting && !isDestroyed && !isFinishing) load(target) }
+      }) showError(target)
   }
 
   private fun load(target: RemoteTarget) {
@@ -117,20 +146,25 @@ class RemoteModeActivity : AppCompatActivity() {
         return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
       }
       override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
+        if (page !== v) return
+        deadline.start { showError(target) }
         v.visibility = View.INVISIBLE
         fallback.visibility = View.VISIBLE
       }
       override fun onPageFinished(v: WebView, url: String) {
-        if (page === v && target.allows(url)) v.visibility = View.VISIBLE
+        if (page === v && url == v.url && target.allows(url)) {
+          deadline.cancel()
+          v.visibility = View.VISIBLE
+        }
       }
       override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
-        if (request.isForMainFrame && page === v) showError()
+        if (request.isForMainFrame && page === v) showError(target)
       }
       override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-        if (request.isForMainFrame && page === v) showError()
+        if (request.isForMainFrame && page === v) showError(target)
       }
       override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
-        if (page === v) showError()
+        if (page === v) showError(target)
         return true
       }
     }
@@ -151,6 +185,9 @@ class RemoteModeActivity : AppCompatActivity() {
   }
 
   private fun discardPage() {
+    attempt++
+    deadline.cancel()
+    checkingBack = false
     selection?.onReceiveValue(null)
     selection = null
     page?.let { view ->
@@ -160,16 +197,32 @@ class RemoteModeActivity : AppCompatActivity() {
     }
   }
 
-  private fun showError() {
+  private fun showError(target: RemoteTarget) {
     discardPage()
     frame.removeAllViews()
     frame.addView(LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER
-      addView(TextView(context).apply { setText(R.string.remote_mode_error) })
-      addView(Button(context).apply { setText(R.string.remote_mode_scan); setOnClickListener { leave(true) } })
-      fallback.visibility = View.VISIBLE
-      addView(fallback)
+      val inset = (20 * resources.displayMetrics.density).roundToInt()
+      setPadding(inset, inset, inset, inset)
+      addView(TextView(context).apply {
+        gravity = Gravity.CENTER
+        setPadding(0, 0, 0, inset)
+        setText(R.string.remote_mode_error)
+      })
+      val density = resources.displayMetrics.density
+      fun action(label: Int, run: () -> Unit) = addView(MaterialButton(context).apply {
+        setText(label)
+        isAllCaps = false
+        cornerRadius = (14 * density).roundToInt()
+        insetTop = 0
+        insetBottom = 0
+        minWidth = (164 * density).roundToInt()
+        setOnClickListener { run() }
+      }, LinearLayout.LayoutParams(-2, (44 * density).roundToInt()).apply { topMargin = (8 * density).roundToInt() })
+      action(R.string.remote_mode_retry) { connect(target) }
+      action(R.string.remote_mode_scan) { leave(true) }
+      action(R.string.remote_mode_host) { leave() }
     }, LinearLayout.LayoutParams(-1, -1))
   }
 

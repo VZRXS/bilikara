@@ -2,4 +2,6 @@
     <string name="remote_mode_host">Host に戻る</string>
     <string name="remote_mode_error">この Host に接続できません。</string>
     <string name="remote_mode_scan">再スキャン</string>
+    <string name="remote_mode_retry">再接続</string>
+    <string name="remote_mode_leave_question">この端末の Host に戻りますか？</string>
 </resources>

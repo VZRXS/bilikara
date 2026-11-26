@@ -9862,6 +9862,24 @@ if (modeExit && typeof modeBridge?.postMessage === "function" &&
     document.documentElement.dataset.webviewMode !== "legacy" &&
     !/(?:Chrome|Chromium)\/83\./.test(navigator.userAgent)) {
   const notifyMode = action => modeBridge.postMessage(JSON.stringify({action}));
+  window.bilikaraRemoteBack = () => {
+    const focused = document.activeElement || document.body;
+    const dialog = focused.closest("dialog[open]") || document.querySelector("dialog[open]");
+    // A modal owns Back even if a sheet behind it also handles Escape.
+    if (dialog) {
+      if (dialog.querySelector(".info-trigger-wrap.is-visible") && closeRemoteContextualInfo()) return true;
+      if (dialog === elements.historyExportDialog) closeHistoryExportDialog();
+      else if (dialog.dispatchEvent(new Event("cancel", {cancelable:true}))) dialog.close();
+      return true;
+    }
+    // Registration has no dismiss action. Offer the native exit confirmation
+    // instead of trapping Back or abandoning an identity draft immediately.
+    if (remoteIdentityModalIsOpen() && !state.remoteIdentity.registered) return "confirm-exit";
+    const escape = new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true});
+    if (!focused.dispatchEvent(escape)) return true;
+    if (state.openQueueMenuId || state.openHistoryMenuId) { closeOpenMenus(); return true; }
+    return false;
+  };
   modeExit.addEventListener("click", () => notifyMode("exit-remote-mode"));
   const showModeExit = () => {
     modeExit.hidden = false;
@@ -10157,6 +10175,7 @@ document.addEventListener("keydown", (event) => {
     if (state.remoteMenuOpen) {
       setRemoteMenuOpen(false, { restoreFocus: true });
       event.preventDefault();
+      event.stopImmediatePropagation();
     }
   }
 });

@@ -40,6 +40,10 @@
   }
   function syncSessionChoice() {
     const pending = Boolean(state.data?.session_flags?.startup_choice_pending);
+    if (window.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup || state.remoteModeReturn) {
+      stopCountdown();
+      return true;
+    }
     if (pending) {
       if (!active) {
         active = true;

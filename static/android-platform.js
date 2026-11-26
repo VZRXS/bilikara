@@ -34,9 +34,13 @@
   }
   root.BilikaraAndroidPlatform = {
     remoteMode: {
+      // A lost bridge reply or a page reload must never arm the new-session
+      // countdown while this Host is still resolving its return from Remote.
+      awaitingStartup: true,
       validate: target => call("validate-remote-target", {target}),
       enter: (target, pausedItem) => call("enter-remote-mode", {target, pausedItem}),
       startup: () => call("remote-mode-startup"),
+      completeReturn: returnId => call("complete-remote-return", {returnId}),
     },
     updatePreferences: {
       load: () => call("get-update-preferences"),

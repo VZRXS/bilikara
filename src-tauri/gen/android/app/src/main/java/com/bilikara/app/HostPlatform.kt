@@ -87,8 +87,18 @@ internal class HostPlatform(private val activity: AppCompatActivity,
             val prefs = ModeRoute.preferences(activity)
             val requested = prefs.getBoolean("rescan", false)
             val pausedItem = prefs.getString("pausedItem", "")
-            if (requested || prefs.contains("pausedItem")) check(prefs.edit().remove("rescan").remove("pausedItem").commit())
-            JSONObject().put("rescan", requested).put("pausedItem", pausedItem)
+            val returnId = prefs.getString("returnId", null)
+            if (returnId == null && prefs.contains("pausedItem")) check(prefs.edit().remove("pausedItem").commit())
+            JSONObject().put("returnId", returnId).put("rescan", requested).put("pausedItem", pausedItem)
+          }
+          "complete-remote-return" -> {
+            val prefs = ModeRoute.preferences(activity)
+            val pending = prefs.getString("returnId", null)
+            if (pending != null) {
+              require(input.getString("returnId") == pending)
+              check(prefs.edit().remove("returnId").remove("rescan").remove("pausedItem").commit())
+            }
+            JSONObject()
           }
           "environment" -> environment()
           "webview-diagnostics" -> { diagnostics.show(webView); JSONObject().put("shown", true) }

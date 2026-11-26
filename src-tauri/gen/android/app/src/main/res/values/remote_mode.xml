@@ -2,4 +2,6 @@
     <string name="remote_mode_host">Return to Host</string>
     <string name="remote_mode_error">Cannot connect to this Host.</string>
     <string name="remote_mode_scan">Scan again</string>
+    <string name="remote_mode_retry">Retry connection</string>
+    <string name="remote_mode_leave_question">Return to this device’s Host?</string>
 </resources>
