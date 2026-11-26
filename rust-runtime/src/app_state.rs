@@ -3167,7 +3167,27 @@ fn apply_cache_event(
             );
         }
     }
-    item.cache_activity_at = now;
+    // Starting validation (including normalization) or finishing a track is
+    // progress even when its byte count is final. Repeated phases and retries
+    // without bytes must leave the stall clock alone.
+    let activity = match event {
+        CacheEvent::Progress {
+            download: Some(_), ..
+        } => {
+            item.cache_download_current_bytes > before.cache_download_current_bytes
+                || item.cache_download_tracks.iter().any(|track| {
+                    matches!(track.phase.as_str(), "validating" | "ready")
+                        && !before.cache_download_tracks.iter().any(|previous| {
+                            previous.key == track.key && previous.phase == track.phase
+                        })
+                })
+        }
+        CacheEvent::Progress { download: None, .. } => item.cache_progress != before.cache_progress,
+        _ => true,
+    };
+    if activity {
+        item.cache_activity_at = now;
+    }
     validate_item(item)?;
     let changed = before != *item;
     let terminal = terminal_cache_event(event);

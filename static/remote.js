@@ -200,6 +200,8 @@ const state = {
   data: null,
   submitting: false,
   retryActivityById: {},
+  retryButtonTimer: null,
+  retryButtonDeadline: 0,
   listView: "queue",
   openQueueMenuId: null,
   openHistoryMenuId: null,
@@ -8582,7 +8584,11 @@ function shouldShowRetryButton(item) {
     delete state.retryActivityById[itemId];
     return true;
   }
-  if (item.cache_status !== "downloading") {
+  const tracks = item.cache_download_tracks;
+  if (item.cache_status !== "downloading" || (
+    Array.isArray(tracks) && tracks.length > 0
+    && tracks.every(track => track?.phase === "validating" || track?.phase === "ready")
+  )) {
     delete state.retryActivityById[itemId];
     return false;
   }
@@ -8597,7 +8603,7 @@ function shouldShowRetryButton(item) {
     || lastActivity > Number(previous.lastActivity || 0)
     || cacheSizeBytes > Number(previous.cacheSizeBytes || 0)
     || cacheProgress > Number(previous.cacheProgress || 0)
-    || cacheMessage !== String(previous.cacheMessage || "");
+    || (!lastActivity && cacheMessage !== String(previous.cacheMessage || ""));
 
   const observedAt = hasFreshActivity ? now : Number(previous?.observedAt || 0);
 
@@ -8610,7 +8616,20 @@ function shouldShowRetryButton(item) {
   };
 
   if (observedAt <= 0) return false;
-  return now - observedAt >= 5; // stalledRetrySeconds = 5
+  const deadline = observedAt + 5;
+  if (now >= deadline) return true;
+  // An idle download produces no SSE progress frames. Wake once at the
+  // earliest pending deadline and recheck the latest accepted snapshot.
+  if (!state.retryButtonTimer || deadline < state.retryButtonDeadline) {
+    window.clearTimeout(state.retryButtonTimer);
+    state.retryButtonDeadline = deadline;
+    state.retryButtonTimer = window.setTimeout(() => {
+      state.retryButtonTimer = null;
+      syncCurrentCacheState(state.data?.current_item);
+      renderQueueCacheStatus(state.data?.playlist);
+    }, Math.ceil((deadline - now) * 1000));
+  }
+  return false;
 }
 
 function syncQueueItemRetryButton(node, item) {

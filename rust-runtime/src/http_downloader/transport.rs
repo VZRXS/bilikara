@@ -11,6 +11,10 @@ pub(super) struct Client<'a> {
     runtime: Arc<tokio::runtime::Runtime>,
     cancel: &'a AtomicBool,
     stopped: Option<Arc<AtomicBool>>,
+    idle_timeout: Option<Duration>,
+    // Native cache's 30-minute budget covers one track attempt, including
+    // all candidates, mirror variants, ranges and their retry backoff.
+    deadline: Option<Instant>,
 }
 
 impl<'a> Client<'a> {
@@ -18,6 +22,7 @@ impl<'a> Client<'a> {
         request: &DownloadRequest,
         redirects: reqwest::redirect::Policy,
         cancel: &'a AtomicBool,
+        idle_timeout: Option<Duration>,
     ) -> Result<Self, DownloadError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -48,6 +53,9 @@ impl<'a> Client<'a> {
             runtime: Arc::new(runtime),
             cancel,
             stopped: None,
+            idle_timeout,
+            deadline: idle_timeout
+                .map(|_| Instant::now() + Duration::from_millis(request.request_timeout_ms)),
         })
     }
 
@@ -58,22 +66,45 @@ impl<'a> Client<'a> {
         }
     }
 
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+            || self
+                .stopped
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
     fn wait<T, F: Future<Output = Result<T, reqwest::Error>>>(
         &self,
+        last_data: Instant,
         action: impl FnOnce() -> F,
     ) -> io::Result<T> {
         self.runtime.block_on(async {
-            let mut future = Box::pin(action());
+            // Cancellation or the total deadline may have elapsed during backoff.
+            // Construct the request only after the checks below admit its first poll.
+            let mut future = Box::pin(async { action().await });
             loop {
-                if self.cancel.load(Ordering::Acquire)
-                    || self
-                        .stopped
-                        .as_ref()
-                        .is_some_and(|flag| flag.load(Ordering::Acquire))
-                {
+                if self.cancelled() {
                     return Err(io::Error::new(
                         io::ErrorKind::Interrupted,
                         "download cancelled",
+                    ));
+                }
+                if self.expired() {
+                    return Err(io::Error::other("download deadline exceeded"));
+                }
+                if self
+                    .idle_timeout
+                    .is_some_and(|timeout| last_data.elapsed() >= timeout)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "download idle timeout",
                     ));
                 }
                 match tokio::time::timeout(Duration::from_millis(50), &mut future).await {
@@ -85,12 +116,14 @@ impl<'a> Client<'a> {
     }
 
     pub(super) fn get(&self, url: &str, headers: HeaderMap) -> io::Result<Response<'a>> {
-        let response = self.wait(|| self.http.get(url).headers(headers).send())?;
+        let last_data = Instant::now();
+        let response = self.wait(last_data, || self.http.get(url).headers(headers).send())?;
         Ok(Response {
             client: self.clone(),
             response,
             buffer: Vec::new(),
             offset: 0,
+            last_data,
         })
     }
 }
@@ -100,6 +133,7 @@ pub(super) struct Response<'a> {
     response: reqwest::Response,
     buffer: Vec<u8>,
     offset: usize,
+    last_data: Instant,
 }
 
 impl Response<'_> {
@@ -119,22 +153,19 @@ impl Read for Response<'_> {
         if output.is_empty() {
             return Ok(0);
         }
-        if self.client.cancel.load(Ordering::Acquire)
-            || self
-                .client
-                .stopped
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
-        {
+        if self.client.cancelled() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "download cancelled",
             ));
         }
         while self.offset == self.buffer.len() {
-            let Some(chunk) = self.client.wait(|| self.response.chunk())? else {
+            let Some(chunk) = self.client.wait(self.last_data, || self.response.chunk())? else {
                 return Ok(0);
             };
+            if !chunk.is_empty() {
+                self.last_data = Instant::now();
+            }
             self.buffer = chunk.to_vec();
             self.offset = 0;
         }

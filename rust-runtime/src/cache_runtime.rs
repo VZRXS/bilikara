@@ -1876,15 +1876,22 @@ fn run_track(
                     return Err(error);
                 }
             };
-            download_to_path_cancellable(&request, cancel, |progress| {
-                emit_track_progress(
-                    shared,
-                    job,
-                    track,
-                    "downloading",
-                    attempt,
-                    (progress.downloaded_bytes, progress.total_bytes.unwrap_or(0)),
-                );
+            // Downloader callbacks also poll cancellation while a socket is idle.
+            // Only forward transfer activity or an explicit retry to AppState.
+            let mut last_bytes = (0, 0);
+            let mut phase = "downloading";
+            download_to_path_cancellable(&request, cancel, |progress, retry| {
+                let bytes = (progress.downloaded_bytes, progress.total_bytes.unwrap_or(0));
+                if let Some(reason) = retry {
+                    append_log(&job.spec.log_file, &format!("{}: {reason}", track.label));
+                    phase = "retrying";
+                } else if bytes.0 > last_bytes.0 {
+                    phase = "downloading";
+                }
+                if retry.is_some() || bytes != last_bytes {
+                    emit_track_progress(shared, job, track, phase, attempt, bytes);
+                    last_bytes = bytes;
+                }
                 !cancel.load(Ordering::Acquire)
             })
             .map(|_| ())

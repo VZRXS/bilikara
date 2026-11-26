@@ -297,6 +297,7 @@ impl CacheApplication {
                 }
                 _ => continue,
             };
+            let mut activity_changed = false;
             for projection in projections {
                 let response = app.execute(AppStateRequest::ApplyCacheEvent {
                     schema_version: 1,
@@ -308,13 +309,23 @@ impl CacheApplication {
                 if let Some(error) = response.error() {
                     effects.errors.push(error.clone());
                 }
+                if let Some(snapshot) = response.snapshot() {
+                    activity_changed |= snapshot
+                        .current_item
+                        .iter()
+                        .chain(&snapshot.playlist)
+                        .find(|updated| updated.id == event.item_id)
+                        .is_some_and(|updated| updated.cache_activity_at != item.cache_activity_at);
+                }
                 committed |= response.accumulate_cache_effects(&mut persistence);
             }
             if terminal {
                 attempt.terminal_sequence = event.sequence;
                 attempt.tracks.clear();
             }
-            effects.activity_item_ids.push(event.item_id);
+            if activity_changed {
+                effects.activity_item_ids.push(event.item_id);
+            }
         }
         effects.observation = Some(app.cache_observation(committed, persistence));
         effects
@@ -418,9 +429,10 @@ fn progress(attempt: &Attempt, previous: f64) -> CacheEvent {
         };
         match t.phase.as_str() {
             "validating" => label.push_str("（校验中）"),
-            "retrying" if t.attempt > 0 && t.max_attempts > 0 => {
-                label.push_str(&format!("（第 {}/{} 次失败）", t.attempt, t.max_attempts))
-            }
+            "retrying" if t.attempt > 0 && t.max_attempts > 0 => label.push_str(&format!(
+                "（重试中，轨道尝试 {}/{}）",
+                t.attempt, t.max_attempts
+            )),
             "downloading" if t.attempt > 1 && t.max_attempts > 0 => {
                 label.push_str(&format!("（重试 {}/{}）", t.attempt, t.max_attempts))
             }
@@ -591,7 +603,7 @@ pub(crate) mod tests {
         assert!(
             item(&progress)
                 .cache_message
-                .contains("音轨（第 2/10 次失败）")
+                .contains("音轨（重试中，轨道尝试 2/10）")
         );
         let ready_event = event(&reservation, 4, 1, "ready", ready(&reservation));
         let completed = apply(&mut service, &mut app, vec![ready_event.clone()]);
@@ -893,8 +905,26 @@ pub(crate) mod tests {
                 2.0,
             );
             assert_eq!(item(&result).cache_progress, 49.0);
-            for (sequence, current, now) in [(2, 40, 3.0), (3, 40, 4.0), (4, 0, 5.0)] {
-                let result = service.apply(&mut app, vec![event(&reservation,sequence,1,"progress",json!({"source":source,"track":{"key":"a","label":"音轨P2","order":1,"current_bytes":current,"target_bytes":100}}))], HostContract::Native, now);
+            for (sequence, current, phase, now, last_activity) in [
+                (2, 40, "downloading", 3.0, 3.0),
+                (3, 40, "downloading", 4.0, 3.0),
+                (4, 40, "retrying", 5.0, 3.0),
+                (5, 0, "downloading", 6.0, 3.0),
+                (6, 40, "downloading", 7.0, 7.0),
+                (7, 40, "validating", 8.0, 8.0),
+                (8, 40, "validating", 16.0, 8.0),
+                (9, 40, "ready", 17.0, 17.0),
+            ] {
+                let payload = json!({"source":source,"track":{
+                    "key":"a","label":"音轨P2","order":1,"current_bytes":current,"target_bytes":100,
+                    "phase":phase,"attempt":1,"max_attempts":10
+                }});
+                let result = service.apply(
+                    &mut app,
+                    vec![event(&reservation, sequence, 1, "progress", payload)],
+                    HostContract::Native,
+                    now,
+                );
                 let song = item(&result);
                 assert!(
                     (song.cache_progress - 58.8).abs() < 0.001,
@@ -902,8 +932,13 @@ pub(crate) mod tests {
                     song.cache_progress
                 );
                 assert!(song.cache_message.contains("视频P1：80 B / 100 B"));
-                assert!(song.cache_message.contains("音轨P2："));
-                assert_eq!(song.cache_activity_at, now);
+                assert!(song.cache_message.contains("音轨P2"));
+                assert_eq!(song.cache_download_tracks[1].phase, phase);
+                assert_eq!(song.cache_activity_at, last_activity);
+                assert_eq!(
+                    result.activity_item_ids.contains(&"song".to_owned()),
+                    now == last_activity
+                );
                 assert_eq!(song.cache_download_current_bytes, 80 + current);
                 assert_eq!(song.cache_download_total_bytes, 200);
                 assert_eq!(song.cache_download_tracks.len(), 2);

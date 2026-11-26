@@ -314,7 +314,7 @@ class DefaultHostDownKyiTest(DownKyiFixture, unittest.TestCase):
         self.mode("always_fail")
         item = self.add(pages=(1,))
         self.manager.sync_with_playlist()
-        self.wait_for(lambda: "次失败" in self.store.get_item(item.id).cache_message)
+        self.wait_for(lambda: "（重试中，轨道尝试 1/10）" in self.store.get_item(item.id).cache_message)
         count = len(self.receipts())
         self.manager.shutdown()
         self.assertEqual(len(self.receipts()), count)

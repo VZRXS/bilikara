@@ -7120,8 +7120,6 @@ async function fetchState({signal = null} = {}) {
     state.lastPollRenderSignature = renderSignature;
     if (signal && state.performanceRecording) state.performanceRecording.render(render);
     else render();
-  } else if (hasDownloadingItems(state.data)) {
-    refreshRetryButtons();
   }
   resyncMountedLocalPlayerIfOffsetChanged(previousOffsetMs);
   return true;
@@ -18793,7 +18791,11 @@ function shouldShowRetryButton(item) {
     delete state.retryActivityById[itemId];
     return true;
   }
-  if (item.cache_status !== "downloading") {
+  const tracks = item.cache_download_tracks;
+  if (item.cache_status !== "downloading" || (
+    Array.isArray(tracks) && tracks.length > 0
+    && tracks.every(track => track?.phase === "validating" || track?.phase === "ready")
+  )) {
     delete state.retryActivityById[itemId];
     return false;
   }
@@ -18808,7 +18810,7 @@ function shouldShowRetryButton(item) {
     || lastActivity > Number(previous.lastActivity || 0)
     || cacheSizeBytes > Number(previous.cacheSizeBytes || 0)
     || cacheProgress > Number(previous.cacheProgress || 0)
-    || cacheMessage !== String(previous.cacheMessage || "");
+    || (!lastActivity && cacheMessage !== String(previous.cacheMessage || ""));
 
   const observedAt = hasFreshActivity
     ? now
@@ -24982,6 +24984,8 @@ async function startPolling() {
 }
 
 async function pollHostState({replace=false}={}) {
+  // A stalled transfer can leave every polled revision identical.
+  if (hasDownloadingItems(state.data)) refreshRetryButtons();
   if(state.statePollInFlight&&!replace)return;
   if(replace)state.statePollController?.abort();
   const controller=new AbortController(),lease=(state.statePollLease||0)+1;

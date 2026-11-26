@@ -1067,5 +1067,13 @@ mod tests {
         ] {
             assert!(!encoded.contains(forbidden), "forbidden field {forbidden}");
         }
+
+        let mut validating = item;
+        validating.cache_status = "downloading".into();
+        validating.cache_activity_at = 19.0;
+        validating.cache_download_tracks[0].phase = "validating".into();
+        let projected = project_item(&validating);
+        assert_eq!(projected.cache_activity_at, 19.0);
+        assert_eq!(projected.cache_download_tracks[0].phase, "validating");
     }
 }

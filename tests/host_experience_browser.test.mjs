@@ -10,24 +10,31 @@ import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
 const require = createRequire(import.meta.url);
 const ratingDialog = require('./browser/remote_rating_dialog.cjs');
-let alpha, desktop;
+let alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY, desktop;
 before(async () => {
   if (process.platform !== 'linux') return;
   mkdirSync(path.join(root, '.tmp'), { recursive: true });
-  alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  alpha ||= await buildNativeAlpha();
   desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
 }, { timeout: 300000 });
 
 async function open(t, engine, role = 'host', input = {}, desktopEntry = false) {
+  mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Host experience 中文 & '));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const host = await RunningHost.start(desktopEntry ? desktop : alpha, home, desktopEntry
+  let host, browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      try { await host?.close(); }
+      finally { rmSync(home, {recursive: true, force: true}); }
+    }
+  });
+  host = await RunningHost.start(desktopEntry ? desktop : alpha, home, desktopEntry
     ? ['--data-dir', path.join(home, 'data'), '--static-dir', path.join(root, 'static')]
     : [home, path.join(root, 'static')], isolatedEnvironment(home), !desktopEntry);
-  t.after(() => host.close());
   await host.api('/api/session-users/add', { name: 'Alice' });
-  const browser = await engine.launch({ headless: true });
-  t.after(() => browser.close());
+  browser = await engine.launch({ headless: true });
   const context = await browser.newContext({ ...input, viewport: role === 'host'
     ? { width: 1920, height: 1080 } : { width: 440, height: 956 } });
   if (role === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
@@ -48,6 +55,28 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
 
 const nativeLimit = process.platform !== 'linux'
   && 'Linux Chromium/WebKit interaction fixtures; Windows/macOS native WebViews remain separate';
+
+test('Remote queue keeps retry hidden during normalization while a stalled track can retry', {
+  skip: nativeLimit && !alpha, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, chromium, 'remote');
+  await page.evaluate(() => {
+    state.eventSource?.close();
+    fetchState = async () => {};
+    const item = {display_title: 'Cache fixture', cache_status: 'downloading', cache_activity_at: 10,
+      cache_progress: 98, cache_download_current_bytes: 100, cache_download_total_bytes: 100};
+    const queueItem = (id, phase) => ({...item, id, item_incarnation_id: 'i-' + id,
+      cache_download_tracks: [{key: 'video', phase}, {key: 'audio', phase: 'ready'}]});
+    applyStateSnapshot({...state.data, state_revision: currentStateRevision() + 1,
+      playlist: [queueItem('validating', 'validating'), queueItem('stalled', 'downloading')]});
+  });
+  const validating = page.locator('.queue-item[data-id="validating"]');
+  const stalled = page.locator('.queue-item[data-id="stalled"] .queue-retry-button');
+  await validating.waitFor({state: 'visible'});
+  assert.equal(await stalled.isVisible(), false);
+  await stalled.waitFor({state: 'visible', timeout: 15000});
+  assert.equal(await validating.locator('.queue-retry-button').isVisible(), false);
+});
 
 test('native layout fixture publishes readable media after Host artifact recovery', {
   skip: nativeLimit, timeout: 60000,
