@@ -103,6 +103,16 @@
 .queue-order.is-empty { visibility: hidden; }
 
 .request-workspace-actions { flex: 0 0 auto; }
+.request-workspace-navigation {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 12px;
+  margin-inline-start: auto;
+}
+.request-workspace-navigation > .request-subview-tabs { min-width: 0; }
 #request-workspace-expand {
   display: flex;
   align-items: center;
@@ -135,6 +145,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   padding: 20px;
   align-items: start;
 }
+:root .request-workspace-modal .request-workspace-navigation { display: contents; }
 :root .request-workspace-modal .request-workspace-head > .host-peer-heading {
   display: block;
   grid-area: 1 / 1;
@@ -146,7 +157,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   line-height: var(--panel-title-line-height);
   min-height: var(--panel-header-control-size);
 }
-:root .request-workspace-modal .request-workspace-head > .request-subview-tabs {
+:root .request-workspace-modal .request-workspace-head .request-subview-tabs {
   grid-area: 2 / 1 / 3 / -1;
   margin-inline-start: 0;
   max-width: 100%;
@@ -170,6 +181,78 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   transform: none;
 }
 :root .request-workspace-modal .pending-review-actions { gap: 8px; flex-wrap: wrap; }
+/* Advanced tools share one scrolling body and an independent footer. */
+:root #host-workspace-request.has-catalog-tool #request-discover-panel {
+  display: flex;
+  flex-direction: column;
+}
+:root #host-workspace-request.has-catalog-tool #request-discover-panel > :not(.catalog-advanced-view) {
+  flex: 0 0 auto;
+}
+:root[data-host-columns="compact"] .app-shell[data-active-workspace="request"] .host-workspace-region.has-catalog-tool {
+  height: 100%;
+}
+:root .catalog-advanced-view.has-catalog-tool {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+:root .catalog-advanced-view.has-catalog-tool > #catalog-advanced-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+:root .catalog-tool-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  gap: 12px;
+  overflow: hidden;
+}
+:root .catalog-tool-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: auto;
+}
+:root .catalog-tool-scroll > :not(.android-result-frame) { flex: 0 0 auto; }
+:root .catalog-tool-scroll > .catalog-advanced-back {
+  align-self: flex-start;
+  position: static;
+  margin-bottom: 0;
+}
+:root #catalog-advanced-content .catalog-tool-scroll > .search-results {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+:root .catalog-tool-scroll > .android-result-frame {
+  flex: 1 0 0;
+  height: auto;
+  min-height: var(--result-page-min-block-size, 1px);
+  overflow: hidden;
+}
+:root #catalog-advanced-content .android-result-frame > .result-page-viewport {
+  min-height: 0;
+  overflow-y: hidden;
+}
+:root .catalog-tool-footer {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 12px;
+}
+:root .catalog-tool-footer .pending-review-actions { gap: 8px; flex-wrap: wrap; }
 @media (max-width: 600px) {
   .request-workspace-modal { padding: 12px; }
   :root .request-workspace-modal > .selection-modal-card {

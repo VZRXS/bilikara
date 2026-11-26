@@ -4516,6 +4516,9 @@ function syncDiscoverModeSelection() {
     );
   });
   setRequestPanelVisibility(elements.catalogAdvancedView, advancedOpen);
+  elements.catalogAdvancedView?.classList.toggle("has-catalog-tool", advancedOpen);
+  elements.requestWorkspace?.classList.toggle("has-catalog-tool", advancedOpen);
+  elements.hostWorkspaceRegion?.classList.toggle("has-catalog-tool", advancedOpen);
   if (!advancedOpen) {
     if (activeMode === "categories") {
       renderCategoryBrowseView();
@@ -5015,7 +5018,7 @@ function openExpandedRequestWorkspace() {
     const tabsAnchor = document.createComment("compact request tabs position");
     tabs.before(tabsAnchor);
     state.requestWorkspaceExpansion.tabs = { node: tabs, anchor: tabsAnchor };
-    panel.querySelector(".request-workspace-head").insertBefore(tabs, elements.requestWorkspaceExpand.parentElement);
+    panel.querySelector(".request-workspace-navigation").insertBefore(tabs, elements.requestWorkspaceExpand.parentElement);
   }
   // Move the existing forms, never clone them or touch the media tree.
   elements.requestWorkspaceModalCard.append(panel);
@@ -8349,8 +8352,9 @@ function androidBrowseFrame(container, renderPage) {
     frame.className = "android-result-frame";
     container.before(frame); frame.append(container);
     record = {frame, renderPage};
+    const toolFooter = container.closest(".catalog-tool-frame")?.querySelector(".catalog-tool-footer");
     record.pager = window.BilikaraResultPager.create(container, {
-      footer: frame, fit:true,
+      footer: toolFooter || frame, fit:true, minimumFrame: toolFooter ? frame : null,
       minimumRows:() => document.documentElement.dataset.hostLayout === "portrait" && container.classList.contains("search-results") ? 3 : 1,
       translate: t, reportError: message => setAppMessage(message, true),
       retainPages:true,
@@ -8999,6 +9003,33 @@ async function loadD1Browse({ kind = state.d1BrowseKind || "name", letter = stat
   }
 }
 
+// All advanced tools share the same bounded body/footer ownership. Keep the
+// resident Back node (and its handlers) when a tool rebuilds its own content.
+function clearCatalogToolContent() {
+  const back = elements.catalogAdvancedBack;
+  const restoreBackFocus = Boolean(back && document.activeElement === back);
+  if (back) elements.catalogAdvancedView.prepend(back);
+  elements.catalogAdvancedContent.textContent = "";
+  return restoreBackFocus;
+}
+
+function mountCatalogToolFrame(view, restoreBackFocus = false) {
+  view.classList.add("catalog-tool-frame");
+  const body = document.createElement("div");
+  body.className = "catalog-tool-scroll";
+  const footer = document.createElement("div");
+  footer.className = "catalog-tool-footer";
+  for (const child of Array.from(view.children)) {
+    const destination = child.matches(".pending-review-message, .pending-review-actions") ? footer : body;
+    destination.append(child);
+  }
+  if (elements.catalogAdvancedBack) body.prepend(elements.catalogAdvancedBack);
+  view.append(body);
+  if (footer.childElementCount) view.append(footer);
+  elements.catalogAdvancedContent.appendChild(view);
+  if (restoreBackFocus) elements.catalogAdvancedBack.focus({preventScroll: true});
+}
+
 function ensurePendingReviewView() {
   if (!elements.catalogAdvancedContent) {
     return null;
@@ -9007,7 +9038,7 @@ function ensurePendingReviewView() {
   if (view) {
     return view;
   }
-  elements.catalogAdvancedContent.textContent = "";
+  const restoreBackFocus = clearCatalogToolContent();
   view = document.createElement("div");
   view.className = "pending-review-browser";
   view.dataset.pendingReviewView = "1";
@@ -9026,7 +9057,7 @@ function ensurePendingReviewView() {
       <button type="button" class="next-button" data-pending-review-approve></button>
     </div>
   `;
-  elements.catalogAdvancedContent.appendChild(view);
+  mountCatalogToolFrame(view, restoreBackFocus);
   return view;
 }
 
@@ -9057,13 +9088,6 @@ function renderPendingReviewView() {
     if (state.pendingReviewLoading) refreshButton.setAttribute("aria-busy", "true");
     else refreshButton.removeAttribute("aria-busy");
   }
-  if (results) {
-    renderSearchResultItems(
-      results,
-      items,
-      state.pendingReviewLoading ? t("search.reviewLoading") : t("search.reviewEmpty"),
-    );
-  }
   if (message) {
     let text = state.pendingReviewMessage || "";
     if (state.pendingReviewError) {
@@ -9089,6 +9113,13 @@ function renderPendingReviewView() {
   if (rejectButton) {
     rejectButton.textContent = t("search.reviewRejectPage");
     rejectButton.disabled = busy || !items.length || !state.developerMode;
+  }
+  if (results) {
+    renderSearchResultItems(
+      results,
+      items,
+      state.pendingReviewLoading ? t("search.reviewLoading") : t("search.reviewEmpty"),
+    );
   }
 }
 
@@ -9262,7 +9293,7 @@ function ensureBlacklistView() {
   if (view) {
     return view;
   }
-  elements.catalogAdvancedContent.textContent = "";
+  const restoreBackFocus = clearCatalogToolContent();
   view = document.createElement("div");
   view.className = "pending-review-browser blacklist-browser";
   view.dataset.blacklistView = "1";
@@ -9285,7 +9316,7 @@ function ensureBlacklistView() {
       <button type="button" class="toolbar-button ghost" data-blacklist-next></button>
     </div>
   `;
-  elements.catalogAdvancedContent.appendChild(view);
+  mountCatalogToolFrame(view, restoreBackFocus);
   return view;
 }
 
@@ -9409,8 +9440,9 @@ function renderMaintenanceView() {
   const focusedJob = elements.catalogAdvancedContent.contains(document.activeElement)
     ? String(document.activeElement?.dataset?.maintenanceJob || "")
     : "";
-  const scrollTop = Math.max(0, Number(elements.catalogAdvancedView?.scrollTop || 0));
-  elements.catalogAdvancedContent.textContent = "";
+  const scrollOwner = elements.catalogAdvancedContent.querySelector(".maintenance-browser .catalog-tool-scroll") || elements.catalogAdvancedView;
+  const scrollTop = Math.max(0, Number(scrollOwner?.scrollTop || 0));
+  const restoreBackFocus = clearCatalogToolContent();
 
   const view = document.createElement("section");
   view.className = "maintenance-browser";
@@ -9459,10 +9491,8 @@ function renderMaintenanceView() {
   message.textContent = state.maintenanceJobError || state.maintenanceJobMessage;
   message.classList.toggle("is-error", Boolean(state.maintenanceJobError));
   view.append(heading, jobs, message);
-  elements.catalogAdvancedContent.appendChild(view);
-  if (elements.catalogAdvancedView) {
-    elements.catalogAdvancedView.scrollTop = scrollTop;
-  }
+  mountCatalogToolFrame(view, restoreBackFocus);
+  view.querySelector(".catalog-tool-scroll").scrollTop = scrollTop;
   if (focusedJob) {
     view.querySelector(`[data-maintenance-job="${focusedJob}"]`)?.focus({ preventScroll: true });
   }

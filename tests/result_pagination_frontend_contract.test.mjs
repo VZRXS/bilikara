@@ -632,7 +632,7 @@ const fitting=section('    function itemBlockSize(', '    function layout()');
 const publishing=section('    function publishPageSize()', '    function commitPaint(');
 const updating=section('      update(value) {', '      localize(language) {');
 const hiding=section('      hide() {', '\n    };\n  }');
-function fixture(minimumRows=1) {
+function fixture(minimumRows=1, minimumFrame=null) {
   let options={},capacityReady=false,fittedGeometry=null;
   let layoutFrame=null,idleTimer=null,visibleDots=[],renderedItems=null,observedItem=null;
   const unobserved=[],resizeObserver={unobserve:item=>unobserved.push(item)};
@@ -644,7 +644,7 @@ function fixture(minimumRows=1) {
   const itemStyle={height:'72px',boxSizing:'border-box',fontFamily:'fixture',fontSize:'14px',lineHeight:'16px'};
   const probe={style:{},removeAttribute(){},setAttribute(){},remove(){this.removed=true;},firstElementChild:item};
   const container={inert:true,closest:()=>null,clientWidth:365,classList:{contains:()=>false},getClientRects:()=>flags.visible?[{}]:[],cloneNode:()=>probe,removeAttribute(){}};
-  const viewport={style:{},getClientRects:()=>flags.visible?[{}]:[],closest:()=>flags.blocked?{}:null,append:node=>assert.equal(node,probe)};
+  const viewport={style:{setProperty(name,value){this[name]=value;},removeProperty(name){delete this[name];}},getClientRects:()=>flags.visible?[{}]:[],closest:()=>flags.blocked?{}:null,append:node=>assert.equal(node,probe)};
   const pager={classList:{remove(){}},getClientRects:()=>flags.visible?[{}]:[],dataset:new Proxy({}, {set(target,key,value){if(key==='pageSize')writes.push(value);target[key]=value;return true;}})};
   const getComputedStyle=node=>node===container?{...style,visibility:flags.visibility}:itemStyle;
   const renderItems=(items,message,target)=>{assert.equal(target,probe);probes.push(items.length);};
@@ -652,7 +652,7 @@ function fixture(minimumRows=1) {
   let api;
   const model=new Pages(()=>api.publish());
   api=eval('(()=>{'+fitting+publishing+'return {controller:{'+updating+hiding+'},initialize:commitInitialCapacity,publish:publishPageSize,measure:measureCapacity,track:()=>{observedItem=item;}};})()');
-  return {api,flags,model,fit,writes,probes,probe,measurements,style,itemStyle,container,unobserved,measure:()=>api.measure(probe.firstElementChild)};
+  return {api,flags,model,fit,writes,probes,probe,measurements,style,itemStyle,container,viewport,unobserved,measure:()=>api.measure(probe.firstElementChild)};
 }
 const records=items(0,60),value={key:'owners',positionKey:'owners',items:records,total:60,hasMore:false};
 const {api,flags,model,fit,writes,probes,probe,measurements}=fixture();
@@ -671,6 +671,11 @@ api.controller.update({...value,items:[],loading:true});api.controller.update({.
 assert.equal(model.pageSize,15,'empty loading and refresh retain the fitted capacity');
 assert.deepEqual(writes,['15'],'unchanged capacity produces no repeated attribute commits');
 assert.deepEqual(probes,[1],'refresh does not restart bootstrap measurement');
+const frame={style:{setProperty(name,value){this[name]=value;},removeProperty(name){delete this[name];}}};
+const framed=fixture(1,frame);framed.flags.visible=true;framed.api.controller.update(value);
+assert.equal(frame.style['--result-page-min-block-size'],'76px','the configured body frame receives the measured minimum');
+assert.equal(framed.viewport.style['--result-page-min-block-size'],undefined,'the viewport does not acquire a competing minimum');
+framed.api.controller.hide();assert.equal(frame.style['--result-page-min-block-size'],undefined,'hiding releases measured frame geometry');
 for(const minimum of [1,()=>3])for(const height of [-1,0,1,75]) {
   const sample=fixture(minimum),expected=minimum===1?3:9;
   sample.flags.visible=true;sample.flags.blocked=true;sample.fit.clientHeight=height;
@@ -682,6 +687,7 @@ for(const minimum of [1,()=>3])for(const height of [-1,0,1,75]) {
   assert.deepEqual(sample.writes,[String(expected)],'visible zero/short height commits the minimum rows from real columns');
   assert.equal(sample.model.items.length,expected,'visible short panels still render a full page');
   assert.equal(sample.measurements.at(-1).height,height,'diagnostics retain the actual height');
+  assert.equal(sample.viewport.style['--result-page-min-block-size'], minimum===1?'76px':'240px','scrolling tool frames receive the measured row floor, including gaps and padding');
   sample.api.controller.update({...value,items:[],loading:true});sample.api.controller.update(value);
   assert.deepEqual(sample.writes,[String(expected)],'short-panel refresh does not republish capacity');
 }
@@ -821,7 +827,7 @@ const getComputedStyle=node=>{
   widths.push(probe.style.width);
   return {height:String(mode()?80:zeroInset()?72:70)+'px',boxSizing:'border-box',fontFamily:'fixture',fontSize:'14px',lineHeight:'16px'};
 };
-const minimumRows=1,measurements=[];let fittedGeometry=null;
+const minimumRows=1,minimumFrame=null,measurements=[];let fittedGeometry=null;
 const measure=eval('(()=>{'+source.slice(start,end)+'return measureCapacity;})()');
 assert.equal(measure(item,probe),3,'a genuinely short bounded region admits a complete minimum row');
 assert.equal(mode(),true);assert.deepEqual(widths.slice(0,2),['704px','716px'],'probe follows baseline and final widths');
@@ -885,11 +891,16 @@ test('whole-panel CSS requires the measured admission flag [B2-G9-R1]', () => {
   assert.ok(start>=0&&end>start);
   const rules=[];
   cssTransform({code:Buffer.from(css.slice(start,end)),visitor:{Rule(rule){if(rule.type==='style')rules.push(rule.value);}}});
-  assert.equal(rules.length,4);
+  assert.equal(rules.length,5);
   assert.deepEqual(rules[0].declarations.declarations.map(d=>[d.property,d.value.name]),[['custom','--result-page-panel-scroll-candidate']],
     'compact/overlay eligibility alone changes no geometry');
   assert.equal(rules[0].declarations.declarations[0].value.value[0].value.value,1);
-  for(const rule of rules.slice(1))for(const selector of rule.selectors) {
+  assert.deepEqual(rules[1].declarations.declarations.map(d=>[d.property,d.value.name]),[['custom','--result-page-panel-scroll-candidate']],
+    'the catalog-tool exception changes eligibility only, never geometry');
+  assert.equal(rules[1].declarations.declarations[0].value.value[0].value.value,0);
+  for(const selector of rules[1].selectors) assert.ok(selector.some(part=>part.type==='class'&&part.name==='has-catalog-tool'),
+    'only advanced catalog tools opt out of whole-panel scroll admission');
+  for(const rule of rules.slice(2))for(const selector of rule.selectors) {
     assert.ok(selector.some(part=>part.type==='attribute'&&part.name==='data-result-scroll-owner'
       &&part.operation?.operator==='equal'&&part.operation.value==='panel'),'all owner and inner-wrapper overrides require measured admission');
   }

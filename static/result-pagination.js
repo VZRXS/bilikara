@@ -305,7 +305,7 @@
   // Longest wait for a prepared page's covers before its cards commit anyway.
   const PAINT_PATIENCE_MS = 300;
 
-  function create(container, { translate, renderItems, reportError, rows = 0, ignoreSwipe = "", footer = null, fit = null, minimumRows = 1, retainPages = false, onCommit = () => {} }) {
+  function create(container, { translate, renderItems, reportError, rows = 0, ignoreSwipe = "", footer = null, fit = null, minimumRows = 1, minimumFrame = null, retainPages = false, onCommit = () => {} }) {
     const viewport = document.createElement("div");
     viewport.className = "result-page-viewport";
     container.before(viewport);
@@ -545,6 +545,16 @@
         minimumRows:rowFloor,
         gap:parseFloat(style.rowGap) || 0,
         padding:(parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)};
+      // A containing tool body can scroll its intro and minimum page together
+      // while retaining footer controls. Publish the real measured row floor;
+      // ordinary result frames do not consume this optional geometry token.
+      const minimumSize = fittedPageSize({...geometry, height:1});
+      const minimumRowsCount = minimumSize / geometry.columns;
+      const minimumBlock = minimumRowsCount * geometry.itemHeight
+        + (minimumRowsCount - 1) * geometry.gap + geometry.padding;
+      if (Number.isFinite(minimumBlock) && minimumBlock > 0) {
+        (minimumFrame || viewport).style.setProperty("--result-page-min-block-size", `${minimumBlock}px`);
+      }
       // A visible panel with no measurable height still displays one page.
       // Preserve its actual height in diagnostics; the fit floor selects the
       // configured minimumRows (at least one) rather than a guessed item count.
@@ -1068,6 +1078,7 @@
           cancelNavigation();
           if (retainPages) retirePaint(true);
           viewport.style.minHeight = "";
+          (minimumFrame || viewport).style.removeProperty("--result-page-min-block-size");
           clearTimeout(idleTimer);
           pager.classList.remove("is-interacting");
           closeEditor();
@@ -1097,6 +1108,7 @@
       hide() {
         if (layoutFrame !== null) { cancelAnimationFrame(layoutFrame); layoutFrame = null; }
         fittedGeometry = null;
+        (minimumFrame || viewport).style.removeProperty("--result-page-min-block-size");
         if (observedItem) { resizeObserver.unobserve(observedItem); observedItem = null; }
         model.version += 1;
         cancelNavigation();

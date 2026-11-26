@@ -1009,6 +1009,10 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-dis
 html:is([data-host-platform="android"], [data-host-platform="ios"])[data-host-columns="compact"]:not([data-host-layout="portrait"]) .app-shell[data-narrow-tool-layout="overlay"] #host-workspace-request {
   --result-page-panel-scroll-candidate: 1;
 }
+/* Advanced tool footers remain in the frame; their shared body owns scrolling. */
+html:is([data-host-platform="android"], [data-host-platform="ios"])[data-host-columns="compact"]:not([data-host-layout="portrait"]) .app-shell[data-narrow-tool-layout="overlay"] #host-workspace-request.has-catalog-tool {
+  --result-page-panel-scroll-candidate: 0;
+}
 html:is([data-host-platform="android"], [data-host-platform="ios"])[data-host-columns="compact"]:not([data-host-layout="portrait"]) .app-shell[data-narrow-tool-layout="overlay"] #host-workspace-request[data-result-scroll-owner="panel"] {
   --result-page-scroll-owner: panel;
   box-sizing: border-box;

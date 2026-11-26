@@ -1,6 +1,7 @@
 // Normal frontend verification entry: current Node behavior fixtures and source contracts.
 import './frontend_static_contract.test.mjs';
 import './request_expand_icon.test.mjs';
+import './pending_review_layout.test.mjs';
 import './mobile_host_viewport.test.mjs';
 import './ios_playback.test.mjs';
 import './v7_playback_regression.test.mjs';
