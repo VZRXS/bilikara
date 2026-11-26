@@ -2,35 +2,17 @@
 // stays responsive. Real Chromium, synthetic codes, static files over loopback.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createServer} from 'node:http';
-import {readFileSync} from 'node:fs';
-import {chromium} from 'playwright';
+import {open} from './ktv_scanner_page_support.mjs';
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {connect} from 'node:net';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 
-const asset=name=>readFileSync(new URL(`../static/${name}`,import.meta.url));
-// A decoder that never returns, served only after the page has loaded the real
-// one, so the worker's importScripts receives it.
-const hangingDecoder='self.jsQR=function(){for(;;){}};';
-
-async function open(t){
-  const server={hang:false};
-  const http=createServer((request,response)=>{
-    const path=new URL(request.url,'http://localhost').pathname;
-    const body=path==='/'?'<!doctype html><meta charset="utf-8"><body><script src="/qrcode-generator.js"></script><script src="/qr-decoder.js"></script><script src="/ktv-scanner.js"></script></body>'
-      :path==='/qr-decoder.js'&&server.hang?hangingDecoder
-      :['/qr-decoder.js','/ktv-scanner.js','/qrcode-generator.js'].includes(path)?asset(path.slice(1)):null;
-    if(body===null){response.writeHead(404).end();return;}
-    response.writeHead(200,{'content-type':path==='/'?'text/html':'text/javascript','cache-control':'no-store'}).end(body);
-  });
-  await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
-  t.after(()=>new Promise(resolve=>http.close(resolve)));
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
-  const page=await browser.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
-  t.after(()=>assert.deepEqual(errors,[]));
-  await page.addInitScript(()=>{const Native=window.Worker;window.__workers=0;window.Worker=class extends Native{constructor(...args){super(...args);window.__workers++;}};});
-  await page.goto(`http://127.0.0.1:${http.address().port}/`);
-  await page.waitForFunction(()=>window.BilikaraKtvScanner&&window.jsQR&&window.qrcode);
-  return {page,server};
-}
+// Every test fails instead of waiting forever (teardown is bounded in
+// ktv_scanner_page_support.mjs). The slowest takes about 8 s on four vCPUs;
+// this leaves room for one vCPU.
+const TEST_TIMEOUT=120000;
 
 // Draws one code on a large noisy photo and imports it while a 10 ms interval
 // measures the longest main-thread stall.
@@ -56,7 +38,7 @@ async function importPhoto(page,text,{spread=128,base=96}={}){
   },{text,spread,base});
 }
 
-test('an imported photo decodes in a worker while the page keeps running',async t=>{
+test('an imported photo decodes in a worker while the page keeps running',{timeout:TEST_TIMEOUT},async t=>{
   const {page}=await open(t),text='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=0123abcd-4567-89ef-0123-456789abcdef&name=worker';
   // A light screen-like background with sensor noise, as in a real capture.
   const result=await importPhoto(page,text,{base:200,spread:40});
@@ -70,7 +52,7 @@ test('an imported photo decodes in a worker while the page keeps running',async 
   assert.ok(result.maxGap<400,`main thread stayed responsive (longest stall ${Math.round(result.maxGap)} ms)`);
 });
 
-test('a pure-noise worst case settles by the import deadline without blocking the page',async t=>{
+test('a pure-noise worst case settles by the import deadline without blocking the page',{timeout:TEST_TIMEOUT},async t=>{
   const {page}=await open(t);
   const result=await importPhoto(page,'http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=noise');
   assert.ok(result.code===null||result.code==='qr_timeout',String(result.code));
@@ -79,7 +61,7 @@ test('a pure-noise worst case settles by the import deadline without blocking th
   assert.ok(result.maxGap<400,`main thread stayed responsive (longest stall ${Math.round(result.maxGap)} ms)`);
 });
 
-test('a decoder that never returns is terminated at the hard deadline with an explicit timeout',async t=>{
+test('a decoder that never returns is terminated at the hard deadline with an explicit timeout',{timeout:TEST_TIMEOUT},async t=>{
   const {page,server}=await open(t);server.hang=true;
   const result=await importPhoto(page,'https://example.invalid/never-decoded');
   assert.equal(result.decoded,null);assert.equal(result.code,'qr_timeout');
@@ -107,7 +89,7 @@ async function importDrawn(page,{width,height,codes,type='image/png',background=
 const A='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=aaaaaaaa';
 const B='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.9:49152&token=bbbbbbbb';
 
-test('through file(), a small second code that the working frame cannot resolve is still ambiguous',async t=>{
+test('through file(), a small second code that the working frame cannot resolve is still ambiguous',{timeout:TEST_TIMEOUT},async t=>{
   const {page}=await open(t);
   assert.deepEqual(await importDrawn(page,{width:2048,height:2048,codes:[{text:A,x:97,y:125,scale:7},{text:B,x:1681,y:1703,scale:1}]}),{decoded:null,code:'qr_multiple'});
   assert.deepEqual(await importDrawn(page,{width:2048,height:2048,codes:[{text:A,x:97,y:125,scale:7}]}),{decoded:A},'the large code alone still decodes');
@@ -125,7 +107,7 @@ test('through file(), a small second code that the working frame cannot resolve 
 // that case is covered in ktv_scanner.test.mjs), so 120 is the variant where
 // a second code could otherwise go unnoticed.
 for(const [variant,background,ink] of [['black on white','#fff','#000'],['low contrast','#e6e6e6','#787878']])
-test(`a 3200px photo keeps a 1 px/module code that the 2048px fine view cannot resolve (${variant})`,async t=>{
+test(`a 3200px photo keeps a 1 px/module code that the 2048px fine view cannot resolve (${variant})`,{timeout:TEST_TIMEOUT},async t=>{
   const {page}=await open(t);
   const large={text:A,x:100,y:125,scale:9},small={text:B,x:2798,y:2788,scale:1,ink},photo={width:3200,height:3200,background};
   // Positive control: at native scale the small code is readable on its own.
@@ -141,7 +123,7 @@ test(`a 3200px photo keeps a 1 px/module code that the 2048px fine view cannot r
   if(ink==='#000')assert.deepEqual(await importDrawn(page,{...photo,codes:[small]}),{decoded:B},'the small code decodes on its own');
 });
 
-test('large photos keep identical copies and reject a low-contrast small third code',async t=>{
+test('large photos keep identical copies and reject a low-contrast small third code',{timeout:TEST_TIMEOUT},async t=>{
   const {page}=await open(t);
   const copies=[{text:A,x:97,y:125,scale:7},{text:A,x:1150,y:240,scale:6}];
   const photo={width:2048,height:2048,background:'#e6e6e6'};
@@ -152,7 +134,7 @@ test('large photos keep identical copies and reject a low-contrast small third c
   assert.deepEqual(await importDrawn(page,{...photo,codes:[...copies,weak]}),{decoded:null,code:'qr_multiple'});
 });
 
-test('a newer import or closing retires a pending bitmap step and its late result',async t=>{
+test('a newer import or closing retires a pending bitmap step and its late result',{timeout:TEST_TIMEOUT},async t=>{
   const {page}=await open(t);
   const result=await page.evaluate(async({A,B})=>{
     // Sources above FINE_EDGE take the resizing bitmap path.
@@ -189,4 +171,37 @@ test('a newer import or closing retires a pending bitmap step and its late resul
   assert.ok(result.settle<100,`closing settles the pending import (${Math.round(result.settle)} ms)`);
   assert.deepEqual(result.delivered,[B],'only the newer import delivers; late bitmaps never do');
   assert.equal(result.closed,2,'both late bitmaps are closed');
+});
+
+// Teardown itself is bounded (review of the CI hang fix): a browser.close()
+// that never settles must not keep the file alive or skip closing the server.
+test('teardown stays bounded and still closes the server when browser.close() never settles',{timeout:TEST_TIMEOUT},async()=>{
+  const directory=mkdtempSync(path.join(tmpdir(),'bilikara scanner teardown 中文 ')),record=path.join(directory,'record.json');
+  try{
+    writeFileSync(path.join(directory,'stuck_close.test.mjs'),[
+      "import test from 'node:test';",
+      "import {writeFileSync} from 'node:fs';",
+      `import {open} from ${JSON.stringify(new URL('./ktv_scanner_page_support.mjs',import.meta.url).href)};`,
+      "test('browser.close never settles',async t=>{",
+      "  const {browser,server,browserPid}=await open(t,{closeMs:2000});",
+      `  writeFileSync(${JSON.stringify(record)},JSON.stringify({port:server.port,browserPid}));`,
+      "  browser.close=()=>new Promise(()=>{});",
+      "});",
+    ].join('\n'));
+    const env={...process.env};delete env.NODE_TEST_CONTEXT;
+    const started=performance.now();
+    const result=spawnSync(process.execPath,['--test','stuck_close.test.mjs'],{cwd:directory,env,encoding:'utf8',timeout:60000});
+    const elapsed=performance.now()-started,out=result.stdout+result.stderr;
+    assert.equal(result.signal,null,`the file ends on its own (${Math.round(elapsed)} ms)\n${out}`);
+    assert.equal(result.status,1,out);
+    assert.ok(elapsed<30000,`bounded teardown (${Math.round(elapsed)} ms)`);
+    assert.match(out,/browser\.close never settles: browser\.close\(\) did not settle within 2000 ms; killing the browser process tree\./);
+    // The original failure is reported, not swallowed.
+    assert.match(out,/✖ browser\.close never settles[\s\S]*browser\.close\(\) did not settle within 2000 ms/);
+    const {port,browserPid}=JSON.parse(readFileSync(record,'utf8'));
+    await assert.rejects(new Promise((resolve,reject)=>{const socket=connect(port,'127.0.0.1',()=>{socket.destroy();resolve();});socket.on('error',reject);}),{code:'ECONNREFUSED'},'the HTTP server was closed');
+    assert.throws(()=>process.kill(browserPid,0),{code:'ESRCH'},'the browser process was killed');
+  }finally{
+    rmSync(directory,{recursive:true,force:true});
+  }
 });
