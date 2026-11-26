@@ -23,10 +23,31 @@ test('Remote ear details start hidden after all ordinary settings, with the togg
   assert.match(css, /#remote-ear-monitor button\.primary-button,[\s\S]*?width: 100%;/);
 });
 
+test('headphone delay help uses the shared focusable info button and complete translations [D2]', () => {
+  const header = html.match(/<div class="remote-setting-header remote-contextual-info-region">\s*<label for="ear-monitor-lead"[\s\S]*?<\/div>/)[0];
+  const button = header.match(/<button\b[^>]*id="ear-monitor-delay-info-button"[^>]*>/)[0];
+  assert.match(button, /type="button"/);
+  assert.match(button, /class="remote-info-button"/);
+  assert.match(button, /aria-describedby="ear-monitor-delay-info"/);
+  assert.match(button, /aria-expanded="false"/);
+  assert.match(button, /data-i18n-aria-label="common.moreInfo"/);
+  assert.doesNotMatch(button, /\bdisabled\b|tabindex="-1"|aria-hidden="true"/);
+  assert.match(header, /class="info-trigger-wrap"/);
+  assert.match(header, /id="ear-monitor-delay-info"[^>]*class="remote-tooltip-bubble"[^>]*role="tooltip"[^>]*data-i18n="earMonitor.delayHelp"/);
+  const languages = JSON.parse(read('i18n.json')).languages;
+  const expected = {
+    zh: '有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。',
+    en: 'Wired headphones are typically around 200 ms and wireless (Bluetooth) headphones around 400 ms. Start with these values and fine-tune by ear.',
+    ja: '有線イヤホンは通常約 200 ms、無線（Bluetooth）イヤホンは通常約 400 ms です。この値を目安に微調整してください。',
+  };
+  for (const [language, value] of Object.entries(expected)) assert.equal(languages[language]['earMonitor.delayHelp'], value);
+  assert.match(header, /有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。/);
+});
+
 function ui() {
   const document = {activeElement: null, createElement: () => ({})};
   const nodes = new Map();
-  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'fallback', 'key-shift', 'error']) {
+  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'fallback', 'selection-fallback', 'key-shift', 'error']) {
     nodes.set(`#ear-monitor-${id}`, {
       hidden: false, disabled: false, textContent: '', value: '', dataset: {}, attributes: new Map(),
       hasAttribute(name) { return this.attributes.has(name); },
@@ -43,7 +64,7 @@ function ui() {
   const context = vm.createContext({document, remoteEarMonitorRoot: root, remoteEarMonitorModel: model,
     remoteEarMonitorController: {}, remoteEarMonitorBusy: false, remoteEarMonitorBusyKey: '',
     remoteEarMonitorTracksSignature: '', remoteEarMonitorActionFailed: false, state: {language: 'zh'},
-    t: key => `${context.state.language}:${key}`});
+    t: (key, values) => `${context.state.language}:${key}${values?.track ? ':' + values.track : ''}`});
   vm.runInContext(render, context);
   return {context, document, model, nodes, lead, select, paint: () => context.renderRemoteEarMonitor()};
 }
@@ -79,4 +100,24 @@ test('Remote hides focused details safely and retains enable failures outside th
   assert.equal(document.activeElement, nodes.get('#ear-monitor-toggle'));
   assert.equal(nodes.get('#ear-monitor-settings').hidden, true);
   assert.equal(nodes.get('#ear-monitor-error').hidden, false);
+});
+
+test('Remote renders a translated unavailable-selection notice independently of delivery fallback [D2]', () => {
+  const {context, model, nodes, paint} = ui();
+  const notice = nodes.get('#ear-monitor-selection-fallback'), delivery = nodes.get('#ear-monitor-fallback');
+  for (const language of ['zh', 'en', 'ja']) {
+    context.state.language = language;
+    Object.assign(model, {enabled: true, selectionFallback: true}); paint();
+    assert.equal(notice.hidden, false);
+    assert.equal(notice.textContent, `${language}:earMonitor.selectionFallback:Instrumental`);
+    model.tracks[0].delivery = 'original_fallback'; paint();
+    assert.equal(delivery.hidden, false, 'both reasons may be reported at the same time');
+    model.selectionFallback = false; paint();
+    assert.equal(notice.hidden, true); assert.equal(delivery.hidden, false);
+    model.enabled = false; paint();
+    assert.equal(notice.hidden, true); assert.equal(delivery.hidden, true);
+    Object.assign(model, {enabled: true, selectionFallback: true, selectedTrackId: ''}); paint();
+    assert.equal(notice.hidden, true, 'no track uses the existing no-tracks status instead');
+    model.selectedTrackId = 'inst';
+  }
 });

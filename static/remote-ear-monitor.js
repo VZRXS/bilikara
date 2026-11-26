@@ -223,6 +223,7 @@
       this.listeners = [];
       this.tracks = [];
       this.selectedId = "";
+      this.selectionFallback = false;
       this.failed = new Set();
       this.staleUrls = new Set();
       this.warmedUrls = new Set();
@@ -267,7 +268,8 @@
           delivery: this.selectedId === track.id && this.activeUrl === this.fallback?.url
             && this.fallback.key === this.selectionKey(track) ? "original_fallback" : track.delivery,
         })),
-        status: this.status, keyShift: finite(this.snapshot?.player_settings?.key_shift) ? this.snapshot.player_settings.key_shift : 0,
+        status: this.status, selectionFallback: this.selectionFallback,
+        keyShift: finite(this.snapshot?.player_settings?.key_shift) ? this.snapshot.player_settings.key_shift : 0,
         diagnostics: { ...this.diagnostics, positioningPending: Boolean(this.positioning),
           clock: { active: this.activeClock && { ...this.activeClock }, pending: this.pendingClock && { ...this.pendingClock.quality },
             sampling: Boolean(this.syncing), applications: this.clockApplications },
@@ -598,6 +600,8 @@
       this.bindStream();
       const event = alignmentEvent(this.snapshot, snapshot);
       if (event) this.alignmentPending = event;
+      const sameItem = snapshot.state_epoch === this.snapshot?.state_epoch && snapshot.current_item?.id != null
+        && snapshot.current_item.id === this.snapshot?.current_item?.id;
       const programKey = JSON.stringify([snapshot.state_epoch, snapshot.playback_generation, snapshot.current_item?.id]);
       const catalogKey = JSON.stringify([programKey, snapshot.current_item?.artifact_set_id, snapshot.current_item?.cache_status,
         snapshot.playlist?.[0]?.id, snapshot.playlist?.[0]?.artifact_set_id, snapshot.playlist?.[0]?.cache_status]);
@@ -635,7 +639,10 @@
         this.preparation = this.nextPreparation = this.fallback = null;
         this.sourceTracks = [];
         this.tracks = [];
-        this.selectedId = "";
+        // Host vocal/part changes create a new playback generation, but do not
+        // choose the Remote's track. Only a new song/session resets its default;
+        // source invalidation and event alignment still follow every generation.
+        if (!sameItem) { this.selectedId = ""; this.selectionFallback = false; }
         this.failed.clear();
         this.staleUrls.clear();
         this.abortRequests("prefetch");
@@ -672,7 +679,8 @@
       const version = this.catalogVersion;
       this.lastTracksAt = this.now();
       const query = new URLSearchParams({ item_id: String(this.snapshot.current_item.id) });
-      if (this.settings.selectedTrackId) query.set("want", this.settings.selectedTrackId);
+      const wanted = this.selectedId || this.settings.selectedTrackId;
+      if (wanted) query.set("want", wanted);
       const operation = this.requestJson(`/api/ear-monitor/tracks?${query}`, "tracks").then(data => {
         if (version !== this.catalogVersion || !this.enabled || this.destroyed) return;
         const item = data.items?.find(entry => entry.role === "current" && String(entry.item_id) === String(this.snapshot.current_item.id)
@@ -717,8 +725,10 @@
     chooseTrack() {
       if (!this.enabled || !this.connected || !this.available() || !this.unlocked || this.destroyed) { this.reconcile(); return; }
       const candidates = this.tracks.filter(track => this.supported(track));
+      const preferredId = this.selectedId || this.settings.selectedTrackId;
       const track = [this.selectedId, this.settings.selectedTrackId, this.hostSelectedId]
         .map(id => candidates.find(candidate => candidate.id === id)).find(Boolean) || candidates[0];
+      if (track && preferredId && track.id !== preferredId) this.selectionFallback = true;
       this.selectedId = track?.id || "";
       if (!track) { this.cancelPreparation(); this.stopAudio(true); this.setStatus("no_tracks"); return; }
       if (track.state === "preparing") { this.waitForTrack(track); return; }
@@ -1393,6 +1403,7 @@
       if (this.destroyed) return;
       if (typeof id !== "string" || !this.tracks.some(track => track.id === id)) return;
       this.settings.selectedTrackId = id;
+      this.selectionFallback = false;
       this.catalogVersion++;
       this.abortRequests("tracks");
       this.abortRequests("probe");

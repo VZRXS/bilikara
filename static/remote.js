@@ -5742,7 +5742,7 @@ function renderSourceManagementControls() {
 // returns {update, setEnabled, setLeadMs, selectTrack, resume, heartbeat,
 // setConnected, destroy, getState}. R1 owns audio, preferences and SSE listeners;
 // getEventSource follows replacements without opening another connection.
-// onChange publishes {enabled, leadMs, selectedTrackId, tracks, status, keyShift}.
+// onChange publishes {enabled, leadMs, selectedTrackId, tracks, status, keyShift, selectionFallback}.
 // setEnabled/resume are invoked synchronously in the click stack to unlock audio.
 // deviceId is a local preference identity, never a page client ID or auth token.
 const remoteEarMonitorRoot = document.getElementById("remote-ear-monitor");
@@ -5753,7 +5753,7 @@ let remoteEarMonitorBusyKey = "";
 let remoteEarMonitorActionFailed = false;
 let remoteEarMonitorTracksSignature = "";
 let remoteEarMonitorModel = {
-  enabled: false, leadMs: 200, selectedTrackId: "", tracks: [], status: "off", keyShift: 0,
+  enabled: false, leadMs: 200, selectedTrackId: "", tracks: [], status: "off", keyShift: 0, selectionFallback: false,
 };
 let remoteEarMonitorPreferenceDeviceId = "";
 const remoteEarMonitorIdentityKey = "bilikara.remote.ear-monitor-device.v1";
@@ -5915,6 +5915,9 @@ function renderRemoteEarMonitor() {
   const fallback = root.querySelector("#ear-monitor-fallback");
   fallback.hidden = !model.enabled || selectedTrack?.delivery !== "original_fallback";
   setText(fallback, t("earMonitor.fallback"));
+  const selectionFallback = root.querySelector("#ear-monitor-selection-fallback");
+  selectionFallback.hidden = !model.enabled || !model.selectionFallback || !selectedTrack;
+  setText(selectionFallback, t("earMonitor.selectionFallback", { track: selectedTrack?.label || t("earMonitor.track") }));
   const keyShift = Number(model.keyShift);
   const keyShiftNotice = root.querySelector("#ear-monitor-key-shift");
   keyShiftNotice.hidden = !model.enabled || !Number.isFinite(keyShift) || keyShift === 0;

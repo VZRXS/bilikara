@@ -1091,7 +1091,15 @@
                 <button type="button" id="ear-monitor-toggle" class="primary-button" aria-pressed="false" aria-controls="ear-monitor-settings" data-i18n="earMonitor.enable" disabled>开启耳返</button>
                 <div id="ear-monitor-settings" class="ear-monitor-settings" hidden>
                   <div class="ear-monitor-delay">
-                    <label for="ear-monitor-lead" data-i18n="earMonitor.delay">耳机延迟补偿</label>
+                    <div class="remote-setting-header remote-contextual-info-region">
+                      <label for="ear-monitor-lead" data-i18n="earMonitor.delay">耳机延迟补偿</label>
+                      <span class="info-trigger-wrap">
+                        <button type="button" id="ear-monitor-delay-info-button" class="remote-info-button" aria-expanded="false"
+                          aria-describedby="ear-monitor-delay-info" data-i18n-aria-label="common.moreInfo"
+                          aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                        <span id="ear-monitor-delay-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.delayHelp">有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。</span>
+                      </span>
+                    </div>
                     <div class="ear-monitor-steps" role="group" aria-label="调整耳机延迟" data-i18n-aria-label="earMonitor.adjustDelay">
                       <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-50" aria-label="耳返延后 50 毫秒" disabled>−50</button>
                       <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-10" aria-label="耳返延后 10 毫秒" disabled>−10</button>
@@ -1112,6 +1120,7 @@
                   <div class="ear-monitor-status" role="status" aria-live="polite" aria-atomic="true">
                     <p id="ear-monitor-status" data-i18n="earMonitor.off">耳返已关闭</p>
                     <p id="ear-monitor-fallback" data-i18n="earMonitor.fallback" hidden>未转码，延迟可能不同</p>
+                    <p id="ear-monitor-selection-fallback" hidden></p>
                     <p id="ear-monitor-key-shift" hidden></p>
                   </div>
                   <button type="button" id="ear-monitor-resume" class="primary-button" data-i18n="earMonitor.resume" hidden>点一下继续</button>

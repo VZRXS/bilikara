@@ -367,6 +367,18 @@ for (const engine of engines) {
       assert.equal(await page.locator('#ear-monitor-fallback').isVisible(), shown, JSON.stringify(patch));
       if (shown) assert.equal(await text(page, '#ear-monitor-fallback'), await tr(page, 'earMonitor.fallback'));
     }
+    // Missing-track fallback is separate from the original-file delivery notice.
+    for (const language of ['zh', 'en', 'ja']) {
+      await page.evaluate(language => setLanguage(language), language);
+      for (const [patch, shown] of [
+        [{enabled: true, selectionFallback: true, tracks, selectedTrackId: 'b'}, true],
+        [{enabled: false}, false], [{enabled: true, selectionFallback: false}, false],
+      ]) {
+        await drive(page, patch);
+        assert.equal(await page.locator('#ear-monitor-selection-fallback').isVisible(), shown, `${language} ${JSON.stringify(patch)}`);
+        if (shown) assert.equal(await text(page, '#ear-monitor-selection-fallback'), await tr(page, 'earMonitor.selectionFallback', {track: 'Instrumental'}));
+      }
+    }
     // Key-shift notice only while enabled and shifted.
     for (const [patch, shown, key] of [[{enabled: true, keyShift: 2}, true, '+2'], [{enabled: true, keyShift: -3}, true, '-3'], [{enabled: true, keyShift: 0}, false], [{enabled: false, keyShift: 2}, false]]) {
       await drive(page, patch);
@@ -413,6 +425,57 @@ for (const engine of engines) {
     assert.deepEqual(await enabled(), {'-50': true, '-10': true, '10': false, '50': false});
     await drive(page, {leadMs: -5000});
     assert.deepEqual(await enabled(), {'-50': false, '-10': false, '10': true, '50': true});
+    assert.deepEqual(errors, []);
+  });
+}
+
+// ---------- heading-adjacent headphone delay help ----------
+for (const engine of engines) {
+  test(`${engine.name()} headphone delay info opens by click and keyboard in all three languages [D2]`, {skip: !linux, timeout: 120000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    const {page, errors} = await openRemote(t, browser, {viewport: [360, 740]});
+    await page.waitForFunction(() => __ear.mounts.length === 1);
+    await openSheet(page); await drive(page, {enabled: true});
+    const info = page.locator('#ear-monitor-delay-info-button'), bubble = page.locator('#ear-monitor-delay-info');
+    const expected = {
+      zh: '有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。',
+      en: 'Wired headphones are typically around 200 ms and wireless (Bluetooth) headphones around 400 ms. Start with these values and fine-tune by ear.',
+      ja: '有線イヤホンは通常約 200 ms、無線（Bluetooth）イヤホンは通常約 400 ms です。この値を目安に微調整してください。',
+    };
+    for (const [language, value] of Object.entries(expected)) {
+      await page.evaluate(language => setLanguage(language), language);
+      await page.locator('#ear-monitor-lead').focus(); await info.scrollIntoViewIfNeeded();
+      assert.equal(await info.isEnabled(), true);
+      assert.equal(await info.getAttribute('aria-label'), await tr(page, 'common.moreInfo'));
+      assert.equal(await info.getAttribute('aria-describedby'), 'ear-monitor-delay-info');
+      await info.hover(); assert.equal(await bubble.isVisible(), false, 'Remote has no hover-only help');
+      await info.click(); await bubble.waitFor({state: 'visible'});
+      assert.equal(await info.getAttribute('aria-expanded'), 'true');
+      assert.equal(await bubble.innerText(), value, language);
+      await bubble.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => {}))));
+      const geometry = await info.evaluate(button => {
+        const box = button.getBoundingClientRect(), label = button.closest('.remote-setting-header').querySelector('label').getBoundingClientRect();
+        const tooltip = document.getElementById(button.getAttribute('aria-describedby')), tip = tooltip.getBoundingClientRect();
+        const style = getComputedStyle(tooltip);
+        return {width: box.width, height: box.height, centers: (box.top + box.bottom - label.top - label.bottom) / 2,
+          left: tip.left, right: tip.right, tipWidth: tip.width, viewport: innerWidth,
+          font: parseFloat(style.fontSize), radius: parseFloat(style.borderRadius)};
+      });
+      assert.ok(geometry.width >= 43.5 && geometry.height >= 43.5, JSON.stringify(geometry));
+      assert.ok(Math.abs(geometry.centers) <= 2, 'the info button shares the compensation heading axis');
+      assert.ok(geometry.tipWidth <= 320.5 && geometry.left >= 7.5 && geometry.right <= geometry.viewport - 7.5, JSON.stringify(geometry));
+      assert.equal(geometry.font, 13); assert.equal(geometry.radius, 12);
+      await info.press('Escape'); await bubble.waitFor({state: 'hidden'});
+      assert.equal(await info.getAttribute('aria-expanded'), 'false');
+      await page.locator('#ear-monitor-lead').focus(); await info.focus();
+      assert.equal(await info.evaluate(node => node === document.activeElement && node.tabIndex >= 0), true, 'keyboard focus reaches the button');
+      await bubble.waitFor({state: 'visible'});
+      await info.press('Enter'); assert.equal(await bubble.innerText(), value);
+      assert.equal(await info.getAttribute('aria-expanded'), 'true');
+      await info.press('Escape'); await bubble.waitFor({state: 'hidden'});
+    }
+    assert.equal(await page.locator('#ear-monitor-lead').inputValue(), '200', 'help never changes the default compensation');
+    assert.deepEqual(await calls(page, 'setLeadMs'), [], 'help has no calibration side effect');
     assert.deepEqual(errors, []);
   });
 }

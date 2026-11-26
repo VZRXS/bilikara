@@ -1448,6 +1448,89 @@ test('unsupported and failed audio switches to another track without affecting H
   assert.ok(f.calls.every(call => !call.options.method || call.options.method === 'GET'), 'never sends a Host playback command');
 });
 
+for (const change of ['on/off vocal', 'part']) {
+  for (const manual of [false, true]) {
+    test(`Host ${change} changes keep the ${manual ? 'manually selected' : 'initial default'} Remote track and still align once [D2]`, async t => {
+      const f = fixture(); t.after(() => f.controller.destroy());
+      const item = f.tracksFor(f.snapshot().current_item);
+      item.tracks.forEach(track => { track.page = 1; });
+      item.tracks.push({ ...item.tracks[0], id: 'p3', label: 'P2 Original', page: 2,
+        url: item.tracks[0].url.replace('/p1', '/p3') });
+      f.setCatalog({ items: [item] }); await f.start();
+      assert.equal(f.controller.getState().selectedTrackId, 'p1', 'initial default still follows the initial Host choice');
+      if (manual) { f.controller.selectTrack('p2'); await f.settle(); }
+      const selected = manual ? 'p2' : 'p1';
+      for (const [index, hostTrack] of [change === 'part' ? 'p3' : 'p2', 'p1'].entries()) {
+        const events = f.controller.getState().diagnostics.events.length;
+        const next = snapshot({ at: f.clock.now(), position: 40 + index * 20, generation: 2 + index });
+        next.state_revision = f.snapshot().state_revision + 1;
+        next.current_item.selected_audio_variant_id = hostTrack;
+        next.current_item.selected_pages = [change === 'part' && index === 0 ? 2 : 1];
+        item.host_selected_variant_id = hostTrack;
+        f.setSnapshot(next); await f.settle();
+        const model = f.controller.getState();
+        assert.equal(model.selectedTrackId, selected, `Host ${hostTrack} cannot replace the Remote choice`);
+        assert.equal(f.audio.src, item.tracks.find(track => track.id === selected).url);
+        const request = f.calls.filter(call => call.url.includes('/tracks')).at(-1);
+        assert.equal(new URL(request.url, 'http://host.test').searchParams.get('want'), selected,
+          'on-demand preparation follows the Remote choice, including an automatic initial default');
+        assert.equal(model.diagnostics.events.length, events + 1, 'a new Host playback generation still aligns once');
+        assert.equal(model.diagnostics.events.at(-1).reason, 'program');
+        assert.ok(Math.abs(measuredErrorMs(f)) <= 15);
+        const seeks = f.audio.seeks.length;
+        await f.clock.advance(10000);
+        assert.equal(f.audio.seeks.length, seeks, 'ordinary playback never adds periodic seeks');
+        assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+      }
+    });
+  }
+}
+
+for (const manual of [false, true]) {
+  test(`a genuinely new song retains the existing ${manual ? 'saved preference' : 'Host default'} selection policy [D2]`, async t => {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    if (manual) { f.controller.selectTrack('p2'); await f.settle(); }
+    const next = snapshot({ at: f.clock.now(), position: 1, generation: 2 });
+    next.state_revision = f.snapshot().state_revision + 1;
+    next.current_item.id = 'next'; next.current_item.artifact_set_id = 'b'; next.player_status.item_id = 'next';
+    const item = f.tracksFor(next.current_item); item.host_selected_variant_id = manual ? 'p1' : 'p2';
+    f.setCatalog({ items: [item] }); f.setSnapshot(next); await f.settle();
+    assert.equal(f.controller.getState().selectedTrackId, 'p2');
+    assert.equal(f.audio.src, '/api/ear-monitor/audio/next/b/p2');
+    const request = f.calls.filter(call => call.url.includes('/tracks')).at(-1);
+    assert.equal(new URL(request.url, 'http://host.test').searchParams.get('want'), manual ? 'p2' : null,
+      'a default choice from the previous song does not become a saved preference');
+  });
+}
+
+for (const reset of ['user selection', 'new song']) {
+  test(`an unavailable Remote selection reports its fallback until ${reset} [D2]`, async t => {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    f.controller.selectTrack('p2'); await f.settle();
+    const item = f.tracksFor(f.snapshot().current_item); item.tracks = item.tracks.filter(track => track.id === 'p1');
+    f.setCatalog({ items: [item] });
+    const next = snapshot({ at: f.clock.now(), position: 30, generation: 2 }); next.state_revision++;
+    f.setSnapshot(next); await f.settle();
+    let model = f.controller.getState();
+    assert.equal(model.selectedTrackId, 'p1');
+    assert.equal(model.selectionFallback, true, 'fallback is surfaced separately from original-file/transcoding fallback');
+    item.tracks = f.tracksFor(next.current_item).tracks;
+    const restored = snapshot({ at: f.clock.now(), position: 50, generation: 3 }); restored.state_revision = 3;
+    f.setSnapshot(restored); await f.settle();
+    model = f.controller.getState();
+    assert.equal(model.selectedTrackId, 'p1', 'a Host change cannot automatically switch back either');
+    assert.equal(model.selectionFallback, true);
+    if (reset === 'user selection') f.controller.selectTrack('p2');
+    else {
+      const song = snapshot({ at: f.clock.now(), position: 1, generation: 4 }); song.state_revision = 4;
+      song.current_item.id = 'next'; song.current_item.artifact_set_id = 'b'; song.player_status.item_id = 'next';
+      f.setCatalog({ items: [f.tracksFor(song.current_item)] }); f.setSnapshot(song);
+    }
+    await f.settle();
+    assert.equal(f.controller.getState().selectionFallback, false, `${reset} clears the old fallback notice`);
+  });
+}
+
 test('device preferences persist independently and restored enable requires a gesture', async t => {
   const storage = new Map(), f = fixture({ storage }); await f.start();
   f.controller.setLeadMs(7000); f.controller.selectTrack('p2'); f.controller.destroy();

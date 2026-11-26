@@ -393,7 +393,9 @@ function snapshot(revision, cacheStatus, progress = 0, queueSize = 0) {
 }
 ` + String(body) + `
 `);
-completed = (await runNative(this.node, ["-e", script], process.env, 10 * 1000, root));
+// Feed the unchanged fixture via stdin as the resident Remote UI grows beyond
+// Windows' command-line limit. No source, scenario or assertion is omitted.
+completed = (await runNative(this.node, ["-"], process.env, 10 * 1000, root, 'utf8', script));
 assert.deepEqual(completed.status, 0, completed.stderr);
 return JSON.parse(completed.stdout);
 },
