@@ -63,6 +63,38 @@ rebuild kit are assembled by `app/media.gradle.kts`; see the
 [media rebuild contract](../media-libav/REBUILD.md#android). This establishes
 software availability, not physical receiver qualification.
 
+## Use the Android app as a LAN Remote
+
+On the Host playback toolbar, tap **Switch to Remote**, scan another Host's LAN QR
+code with the camera or import its image, then confirm the displayed address.
+The scanner accepts an explicit private, link-local or carrier-grade NAT IPv4
+address and port. It rejects this device's own addresses. Public room codes
+show a message that LAN mode is required. The switch is hidden in legacy mode.
+
+The local Host pauses the current program, waits for an active cast to disconnect,
+and closes its public signaling room before handing off. If a step fails, the
+Host stays open. Completed cleanup steps keep their effects. A separate
+`:restart` Activity observes the Host process exit before opening the Remote
+WebView. Local Remotes and ear monitoring disconnect. The new Activity has
+no Tauri bootstrap, native Host listener or cast foreground service.
+
+In Remote mode, **Return to Host** is beside the Remote header menu. Older
+pages retain an Android return button. System Back navigates WebView history
+first and returns to Host at its root. A fresh Host reopens the existing data,
+with the previous current song paused. LAN clients must scan the new QR code.
+After Android reclaims the app process, the launcher restores the retained
+Remote task. Removing that task from Recents makes the next launch open Host.
+If the target is unavailable, **Scan again** reopens the Host scanner.
+
+Android network security configuration enables cleartext because a QR-selected
+IPv4 address and port cannot be expressed statically. Host WebViews admit only
+loopback HTTP. In Remote mode both the WebView request client and Chromium's
+process-wide proxy rules restrict traffic to the selected origin, including
+redirects and requests made outside WebViewClient callbacks. This mode requires
+WebView proxy override support. Remote receives only its origin-scoped mode
+bridge, with main-frame validation. LAN camera requests are denied. Image
+import uses Android's document picker.
+
 ## Android System WebView compatibility
 
 Android's `minSdk = 24` describes the native OS API floor, not the installed

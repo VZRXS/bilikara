@@ -338,9 +338,23 @@ h1 {
 }
 
 .remote-header-menu {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   position: relative;
   z-index: 80;
   flex: 0 0 auto;
+}
+
+#remote-mode-exit[hidden] { display: none; }
+#remote-mode-exit:not([hidden]) {
+  height: 44px;
+  padding-inline: 12px;
+  border: var(--remote-menu-trigger-border);
+  border-radius: 14px;
+  background: var(--remote-menu-trigger-bg);
+  color: var(--remote-menu-trigger-color);
+  font-size: 16px;
 }
 
 .remote-menu-toggle {

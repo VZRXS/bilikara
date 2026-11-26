@@ -131,6 +131,36 @@ test('desktop Host hides the Android LAN mode switch even with a platform bridge
   assert.equal(await page.locator('#android-remote-switch').isVisible(),false);
 });
 
+test('LAN Remote header shows the return action only inside the Android Remote WebView', {timeout:90000,skip:process.platform!=='linux'}, async t => {
+  const {page,host} = await open(t,chromium,{viewport:{width:360,height:760}});
+  assert.equal(await page.locator('#android-remote-switch').isVisible(),false);
+  await page.goto(host.base+'/remote');
+  await page.waitForFunction(()=>typeof setLanguage==='function' && typeof modeExit!=='undefined');
+  const exit = page.locator('#remote-mode-exit');
+  assert.equal(await exit.isVisible(),false);
+  await page.addInitScript(()=>{
+    window.remoteModeMessages=[];
+    window.BilikaraRemoteMode={postMessage:raw=>remoteModeMessages.push(JSON.parse(raw).action)};
+  });
+  await page.reload();
+  await page.waitForFunction(()=>window.remoteModeMessages?.includes('hello'));
+  await page.locator('#remote-identity-input').fill('Remote mode tester');
+  await page.locator('#remote-identity-submit').click();
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  for(const lang of ['zh','en','ja']){
+    await page.evaluate(lang=>setLanguage(lang),lang);
+    const brand = await page.locator('.remote-brand').boundingBox();
+    const menu = await page.locator('#remote-menu-toggle').boundingBox();
+    const box = await exit.boundingBox();
+    assert.equal(box.height,44);
+    assert.ok(brand.x+brand.width <= box.x && box.x+box.width <= menu.x && menu.x+menu.width <= 360);
+    assert.ok(Math.abs(menu.y-box.y)<1);
+    assert.equal(await exit.innerText(),await page.evaluate(()=>t('remoteMode.exit')));
+  }
+  await exit.click();
+  assert.equal(await page.evaluate(()=>remoteModeMessages.at(-1)),'exit-remote-mode');
+});
+
 // Resizing into a compact layout can close the tool sheet. Use the same entry
 // as a user, only when it is closed; clicking an already open rail toggles it.
 async function openRequestWorkspace(page) {

@@ -9853,6 +9853,23 @@ elements.themeSwitch?.addEventListener("click", (event) => {
   applyTheme(button.dataset.theme);
 });
 
+// Android scopes this bridge to the scanned origin. The server platform
+// marker describes the machine hosting the page, not this Remote device.
+const modeExit = document.getElementById("remote-mode-exit");
+const modeBridge = window.BilikaraRemoteMode;
+if (modeExit && typeof modeBridge?.postMessage === "function" &&
+    document.documentElement.dataset.webviewMode !== "legacy" &&
+    !/(?:Chrome|Chromium)\/83\./.test(navigator.userAgent)) {
+  const notifyMode = action => modeBridge.postMessage(JSON.stringify({action}));
+  modeExit.addEventListener("click", () => notifyMode("exit-remote-mode"));
+  const showModeExit = () => {
+    modeExit.hidden = false;
+    try { notifyMode("hello"); } catch { modeExit.hidden = true; }
+  };
+  showModeExit();
+  window.addEventListener("pageshow", showModeExit);
+}
+
 elements.remoteMenuToggle?.addEventListener("click", () => {
   setRemoteMenuOpen(!state.remoteMenuOpen);
 });

@@ -3,6 +3,7 @@
   "languages": {
     "zh": {
       "remoteMode.enter": "切换到 Remote",
+      "remoteMode.exit": "返回 Host",
       "remoteMode.scan": "扫描 Host 的局域网二维码",
       "remoteMode.warning": "本机 Host 将停止，其他点歌设备会断开。切回 Host 后需要重新扫码。",
       "remoteMode.public": "公网房间暂不支持，请扫描局域网二维码。",
@@ -1555,6 +1556,7 @@
     },
     "en": {
       "remoteMode.enter": "Switch to Remote",
+      "remoteMode.exit": "Return to Host",
       "remoteMode.scan": "Scan the Host’s LAN QR code",
       "remoteMode.warning": "This Host will stop and its Remotes will disconnect. They will need to scan again when you return to Host.",
       "remoteMode.public": "Public rooms are not supported yet. Scan a LAN QR code.",
@@ -3107,6 +3109,7 @@
     },
     "ja": {
       "remoteMode.enter": "Remote に切り替える",
+      "remoteMode.exit": "Host に戻る",
       "remoteMode.scan": "Host の LAN QR コードをスキャン",
       "remoteMode.warning": "この Host は停止し、接続中の Remote は切断されます。Host に戻ったら再スキャンが必要です。",
       "remoteMode.public": "公開ルームにはまだ対応していません。LAN の QR コードをスキャンしてください。",
