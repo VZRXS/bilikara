@@ -15,7 +15,7 @@ internal object ModeRoute {
 
   fun openHost(activity: Activity, rescan: Boolean = false) {
     check(preferences(activity).edit().remove("target").remove("task").putBoolean("rescan", rescan).commit())
-    activity.startActivity(Intent(activity, MainActivity::class.java)
+    activity.startActivity(Intent(activity, NativeHostActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     activity.finish()
   }
@@ -37,7 +37,7 @@ class LaunchRouterActivity : Activity() {
       startActivity(Intent(this, RemoteModeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } else {
       prefs.edit().remove("target").remove("task").apply()
-      startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      startActivity(Intent(this, NativeHostActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
     finish()
   }

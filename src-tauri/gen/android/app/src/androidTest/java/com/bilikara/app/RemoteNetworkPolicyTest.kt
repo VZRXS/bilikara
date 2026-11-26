@@ -20,6 +20,20 @@ import kotlin.concurrent.thread
 
 @RunWith(AndroidJUnit4::class)
 class RemoteNetworkPolicyTest {
+  @Test fun legacyExplicitLaunchRoutesAndRotationIsHandledByTheRemoteActivity() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val manager = context.packageManager
+    fun info(name: String) = manager.getActivityInfo(android.content.ComponentName(context, "com.bilikara.app.$name"), 0)
+    assertEquals(LaunchRouterActivity::class.java.name, info("MainActivity").targetActivity)
+    assertTrue(info("MainActivity").exported)
+    assertFalse(info("NativeHostActivity").exported)
+    val remote = info("RemoteModeActivity")
+    assertFalse(remote.exported)
+    val rotation = android.content.pm.ActivityInfo.CONFIG_ORIENTATION or android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE
+    assertEquals(rotation, remote.configChanges and rotation)
+    assertEquals(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, remote.screenOrientation)
+  }
+
   @Test fun chromiumRejectsCrossPortRedirectBeforeSendingTheSecondRequest() {
     // Use a real LAN interface for this transport fixture. Production admission
     // separately rejects every address on the device, including this one.
@@ -30,6 +44,8 @@ class RemoteNetworkPolicyTest {
     ServerSocket(0).use { allowed -> ServerSocket(0).use { forbidden ->
       val target = RemoteTarget.parse("http://$ip:${allowed.localPort}/remote", emptySet())!!
       val redirected = AtomicInteger()
+      val hello = CountDownLatch(1)
+      val exits = AtomicInteger()
       val server = thread(isDaemon = true) {
         try {
           while (!allowed.isClosed) allowed.accept().use serve@{ socket ->
@@ -41,7 +57,12 @@ class RemoteNetworkPolicyTest {
               redirected.incrementAndGet()
               "HTTP/1.1 302 Found\r\nLocation: http://$ip:${forbidden.localPort}/leak\r\nContent-Length: 0\r\n"
             } else {
-              val body = "<script>fetch('/bounce').then(()=>document.title='unexpected',()=>document.title='blocked')</script>"
+              val body = """<iframe srcdoc="<script>BilikaraRemoteMode.postMessage(JSON.stringify({action:'exit-remote-mode'}))</script>"></iframe>
+                <script>onload=()=>{
+                  if (typeof BilikaraHostPlatform !== 'undefined') return;
+                  BilikaraRemoteMode.postMessage(JSON.stringify({action:'hello'}));
+                  fetch('/bounce').then(()=>document.title='unexpected',()=>document.title='blocked');
+                }</script>"""
               "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.length}\r\n\r\n$body"
             }
             socket.getOutputStream().write((response + "\r\n").toByteArray())
@@ -51,22 +72,40 @@ class RemoteNetworkPolicyTest {
       try {
         ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
           val done = CountDownLatch(1)
+          val hostBlocked = CountDownLatch(1)
           lateinit var view: WebView
           scenario.onActivity { activity ->
             view = WebView(activity)
             activity.setContentView(view)
             view.settings.javaScriptEnabled = true
+            installRemoteBridge(view, target) { if (it == "hello") hello.countDown() else exits.incrementAndGet() }
             view.webChromeClient = object : WebChromeClient() {
               override fun onReceivedTitle(v: WebView, title: String?) {
                 if (title == "blocked") done.countDown()
+                if (title == "host-blocked") hostBlocked.countDown()
               }
             }
             assertTrue(ModeNetworkPolicy.install(target) { activity.runOnUiThread { view.loadUrl(target.entry) } })
           }
           try {
             assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue(hello.await(2, TimeUnit.SECONDS))
+            assertEquals(0, exits.get())
             assertEquals(1, redirected.get())
             forbidden.soTimeout = 500
+            assertThrows(java.net.SocketTimeoutException::class.java) { forbidden.accept().use { } }
+            scenario.onActivity { activity ->
+              assertTrue(ModeNetworkPolicy.install(null) { activity.runOnUiThread {
+                // Same-origin fetch from an in-memory document. A CORS error
+                // alone cannot satisfy the socket assertion below.
+                val html = """<script>
+                  if (typeof BilikaraRemoteMode === 'undefined' && typeof BilikaraHostPlatform === 'undefined')
+                    fetch('/outside').catch(()=>document.title='host-blocked');
+                  </script>"""
+                view.loadDataWithBaseURL("http://$ip:${forbidden.localPort}/", html, "text/html", "UTF-8", null)
+              } })
+            }
+            assertTrue(hostBlocked.await(10, TimeUnit.SECONDS))
             assertThrows(java.net.SocketTimeoutException::class.java) { forbidden.accept().use { } }
           } finally {
             val restored = CountDownLatch(1)

@@ -36,9 +36,10 @@
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustNothing"
             android:label="@string/main_activity_title"
-            android:name=".MainActivity"
+            android:name=".NativeHostActivity"
             android:exported="false" />
-        <activity android:name=".RemoteModeActivity" android:launchMode="singleTask" android:exported="false" />
+        <activity android:name=".RemoteModeActivity" android:launchMode="singleTask" android:exported="false"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|fontScale|density|smallestScreenSize|screenLayout|uiMode" />
         <activity android:name=".RemoteModeRestart" android:process=":restart"
             android:taskAffinity="${applicationId}.restart" android:excludeFromRecents="true" android:exported="false" />
         <activity android:name=".LaunchRouterActivity" android:taskAffinity="${applicationId}.launcher"
@@ -50,6 +51,9 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Old pinned shortcuts and explicit Tauri dev launches use this component. -->
+        <activity-alias android:name=".MainActivity" android:targetActivity=".LaunchRouterActivity" android:exported="true" />
 
         <service android:name=".HostMediaPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback|connectedDevice" />
 

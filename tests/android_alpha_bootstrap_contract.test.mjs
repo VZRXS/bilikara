@@ -150,7 +150,7 @@ const valid = {schema_version: 3, stage: "native-host-alpha", backend: "rust", r
 async function render(invoke) {
   const nodes = {"bootstrap-status": {textContent: ""}, "bootstrap-details": {hidden: true}};
   let destination = null;
-  const context = {URL, AbortController, navigator: {userAgent: "Chrome/111.0"}, crypto: {getRandomValues() {}}, ResizeObserver: function() {}, CSS: {supports: () => true}, window: {isSecureContext: true, location: {replace: url => {destination = url;}},
+  const context = {URL, AbortController, setTimeout, navigator: {userAgent: "Chrome/111.0"}, crypto: {getRandomValues() {}}, ResizeObserver: function() {}, CSS: {supports: () => true}, window: {isSecureContext: true, location: {replace: url => {destination = url;}},
     ...(invoke ? {__TAURI__: {core: {invoke}}} : {})},
     document: {getElementById: id => nodes[id], createElement: () => ({inert: false})}};
   await vm.runInNewContext(source, context);
@@ -163,6 +163,10 @@ async function render(invoke) {
   assert.equal(success.destination, valid.bootstrap_url);
   assert.match(success["bootstrap-status"].textContent, /Rust Host 已就绪/);
   assert.ok(!success["bootstrap-status"].textContent.includes("a".repeat(43)));
+  let readinessChecks = 0;
+  const delayed = await render(async () => ({...valid,window_controls_ready: ++readinessChecks > 1}));
+  assert.equal(delayed.destination,valid.bootstrap_url);
+  assert.equal(readinessChecks,2);
   for (const invoke of [null, async () => {throw new Error("native failure");},
     async () => ({...valid, backend: "python"}), async () => ({...valid, revision: NaN}),
     async () => ({...valid, schema_version: 1}), async () => ({...valid, persistence_ready: false}),

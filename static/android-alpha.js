@@ -56,13 +56,20 @@
       }
       const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
       if (typeof invoke !== "function") throw new Error("请在 bilikara beta Android 应用中打开此页面。");
-      const result = await invoke("android_alpha_status");
+      let result = await invoke("android_alpha_status");
+      // ProxyOverride installs asynchronously. Stay on this bootstrap document
+      // until the scoped controls can be installed, including in legacy mode.
+      const deadline = Date.now() + 5000;
+      while (result && result.window_controls_ready === false && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        result = await invoke("android_alpha_status");
+      }
       if (!result || result.schema_version !== 3 || result.stage !== "native-host-alpha" || result.backend !== "rust"
         || !Number.isSafeInteger(result.revision) || result.revision < 0
         || result.host_api_ready !== true || result.persistence_ready !== true || result.playback_ready !== true) {
         throw new Error("原生启动检查返回了不兼容的数据。");
       }
-      if (result.window_controls_ready !== true) throw new Error("当前 WebView 的原生消息桥未就绪，请打开“WebView 兼容性自检”检查。这个结果不代表 Host 网络连接失败。");
+      if (result.window_controls_ready !== true) throw new Error("WebView 网络隔离或原生消息桥未就绪，请打开“WebView 兼容性自检”检查提供程序。");
       const destination = new URL(result.bootstrap_url);
       if (destination.protocol !== "http:" || destination.hostname !== "127.0.0.1"
         || !destination.port || destination.username || destination.password

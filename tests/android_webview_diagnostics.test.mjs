@@ -14,13 +14,15 @@ function fixture({inert = true, css = () => true, invoke = async () => valid} = 
   const listeners = {}, status = {textContent: ''}, attributes = new Map();
   const button = {disabled: false, addEventListener: (name, handler) => {listeners[name] = handler;},
     setAttribute: (key, value) => attributes.set(key, value), removeAttribute: key => attributes.delete(key)};
-  let destination;
+  let destination, now = 0;
   const context = vm.createContext({URL, AbortController, crypto: {getRandomValues() {}}, ResizeObserver: function () {}, Element: {prototype: {getAnimations() {}}}, CSS: {supports: css},
+    Date: {now: () => now},
+    setTimeout(callback, delay) { now += delay; queueMicrotask(callback); },
     navigator: {userAgent: 'Fixture: no Android/device acceptance'},
     document: {getElementById: id => id === 'bootstrap-status' ? status : id === 'webview-diagnostics' ? button : null,
       documentElement: {getAttribute: () => null}, createElement: () => inert ? {inert: false} : {}},
     window: {isSecureContext: true, __TAURI__: {core: {invoke}}, location: {replace: url => {destination = url;}}}});
-  return {context, button, status, attributes, click: () => listeners.click(), destination: () => destination};
+  return {context, button, status, attributes, click: () => listeners.click(), destination: () => destination, elapsed: () => now};
 }
 
 for (const [label, options] of [
@@ -61,6 +63,7 @@ test('diagnosis remains clickable when startup is blocked; duplicate activation 
 test('working frontend primitives do not conceal an unavailable native bridge', async () => {
   const f = fixture({invoke: async () => ({...valid, window_controls_ready: false})});
   await vm.runInContext(bootstrap, f.context);
+  assert.ok(f.elapsed() >= 5000 && f.elapsed() < 5150, 'poll until the five-second deadline');
   assert.equal(f.destination(), undefined);
   assert.match(f.status.textContent, /原生消息桥未就绪/u);
 });

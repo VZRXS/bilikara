@@ -8425,7 +8425,8 @@ function renderListHeader(playlist, history) {
   elements.historyViewButton.classList.toggle("active", isHistoryView);
   elements.historyViewButton.setAttribute("aria-selected", String(isHistoryView));
   elements.resortPlaylistButton?.classList.toggle("hidden", isHistoryView);
-  elements.historyExportButton?.classList.toggle("hidden", !isHistoryView);
+  elements.historyExportButton?.classList.toggle("hidden", !isHistoryView ||
+    /\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) || typeof window.BilikaraRemoteMode?.postMessage === "function");
   setTextContent(elements.queueViewButton, "list.title");
   setTextContent(elements.historyViewButton, "history.title");
 }

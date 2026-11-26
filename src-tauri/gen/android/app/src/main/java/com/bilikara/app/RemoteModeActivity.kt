@@ -19,6 +19,19 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
+internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: (String) -> Unit) {
+  if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+  WebViewCompat.addWebMessageListener(view, "BilikaraRemoteMode", setOf(target.origin)) {
+      _, message, origin, main, _ ->
+    if (!main || !target.allows(origin.toString()) || !target.allows(view.url.orEmpty()) ||
+      message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+    val raw = message.data ?: return@addWebMessageListener
+    if (raw.length > 100) return@addWebMessageListener
+    val action = runCatching { JSONObject(raw).getString("action") }.getOrNull()
+    if (action == "hello" || action == "exit-remote-mode") onAction(action)
+  }
+}
+
 /** Plain Activity. The LAN page never shares a WebView or bridges with Tauri. */
 class RemoteModeActivity : AppCompatActivity() {
   private lateinit var frame: LinearLayout
@@ -65,26 +78,26 @@ class RemoteModeActivity : AppCompatActivity() {
   }
 
   private fun load(target: RemoteTarget) {
-    val view = WebView(this)
+    // Keep the native exit reachable while loading. Reveal the document once
+    // its own header (or the old-page fallback) has claimed its final height.
+    val view = WebView(this).apply { visibility = View.INVISIBLE }
     page = view
     view.settings.apply {
+      userAgentString += " bilikaraRemoteMode/1"
       javaScriptEnabled = true
       domStorageEnabled = true
       allowFileAccess = false
       allowContentAccess = false
       setSupportMultipleWindows(false)
     }
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-      WebViewCompat.addWebMessageListener(view, "BilikaraRemoteMode", setOf(target.origin)) {
-          _, message, origin, main, _ ->
-        if (page !== view || !main || !target.allows(origin.toString()) ||
-          !target.allows(view.url.orEmpty()) || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
-        val raw = message.data ?: return@addWebMessageListener
-        if (raw.length > 100) return@addWebMessageListener
-        when (runCatching { JSONObject(raw).getString("action") }.getOrNull()) {
-          "hello" -> fallback.visibility = View.GONE
-          "exit-remote-mode" -> leave()
+    installRemoteBridge(view, target) { action ->
+      if (page === view) when (action) {
+        // A late handshake can hide the fallback without resizing an already
+        // visible document. At the next navigation its height is decided anew.
+        "hello" -> if (fallback.visibility == View.VISIBLE) {
+          fallback.visibility = if (view.visibility == View.VISIBLE) View.INVISIBLE else View.GONE
         }
+        "exit-remote-mode" -> leave()
       }
     }
     view.webViewClient = object : WebViewClient() {
@@ -97,10 +110,18 @@ class RemoteModeActivity : AppCompatActivity() {
       }
       override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
         if (target.allows(request.url.toString())) return null
+        val image = RemoteCover.fetch(request.url.toString(), request.method, request.isForMainFrame,
+          request.requestHeaders.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value)
+        if (image != null) return WebResourceResponse(image.type, null, 200, "OK",
+          mapOf("X-Content-Type-Options" to "nosniff"), image.bytes.inputStream())
         return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
       }
       override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
+        v.visibility = View.INVISIBLE
         fallback.visibility = View.VISIBLE
+      }
+      override fun onPageFinished(v: WebView, url: String) {
+        if (page === v && target.allows(url)) v.visibility = View.VISIBLE
       }
       override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (request.isForMainFrame && page === v) showError()

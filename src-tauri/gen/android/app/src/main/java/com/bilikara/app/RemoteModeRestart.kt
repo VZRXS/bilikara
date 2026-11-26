@@ -13,6 +13,13 @@ import android.os.RemoteException
 
 internal class HandoffGate {
   private var launched = false
+
+  // The old process can die between observing it and sending STOP. Arm the
+  // death observer first; both the observer and the timeout use the same gate.
+  fun request(observeDeath: () -> Unit, requestStop: () -> Unit) {
+    observeDeath()
+    requestStop()
+  }
   fun take(hostAlive: Boolean, closing: Boolean): Boolean {
     if (launched || hostAlive || closing) return false
     launched = true
@@ -34,8 +41,7 @@ class RemoteModeRestart : Activity() {
     val binder = peer
     if (binder == null) { finish(); return }
     try {
-      binder.linkToDeath(death, 0)
-      Messenger(binder).send(Message.obtain(null, STOP))
+      gate.request({ binder.linkToDeath(death, 0) }, { Messenger(binder).send(Message.obtain(null, STOP)) })
       handler.postDelayed({ if (binder.isBinderAlive) finishAndRemoveTask() else launchRemote() }, HANDOFF_TIMEOUT)
     } catch (_: RemoteException) {
       if (!binder.isBinderAlive) launchRemote() else finish()

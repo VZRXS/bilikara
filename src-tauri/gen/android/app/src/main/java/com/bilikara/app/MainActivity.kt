@@ -6,13 +6,14 @@ import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
 
-class MainActivity : TauriActivity() {
+// Keep the original Java class and inherited JNI methods for native callers.
+class NativeHostActivity : MainActivity()
+open class MainActivity : TauriActivity() {
   companion object {
     @JvmStatic @Keep
     fun renderRemoteExport(spec: String, destination: String): Int = PlaylistExport.renderRemote(spec, destination)
   }
   private var networkReady = false
-  private var waitingBootstrap: WebView? = null
   private val webViewDiagnostics = HostWebViewDiagnostics(this)
   private val hostWindowControls = HostWindowControls(this)
   private val hostExports = HostExports(this)
@@ -34,10 +35,7 @@ class MainActivity : TauriActivity() {
 
   @Keep
   fun installHostWindowControls(webView: WebView, origin: String): Boolean {
-    if (!networkReady) {
-      waitingBootstrap = webView
-      return false
-    }
+    if (!networkReady) return false
     hostExports.install(webView, origin)
     hostPlatform.install(webView, origin)
     hostPresentation.install(webView, origin)
@@ -51,11 +49,7 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     ModeNetworkPolicy.install(null) {
-      runOnUiThread {
-        networkReady = true
-        waitingBootstrap?.reload()
-        waitingBootstrap = null
-      }
+      runOnUiThread { networkReady = true }
     }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
