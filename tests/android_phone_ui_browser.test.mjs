@@ -1242,6 +1242,12 @@ test('hosted Android room retries on errors, connects both local RTC lanes and r
       window.actions=[];
       window.presences=[];
       window.signals=[];
+      window.turnRequests=[];
+      window.BilikaraRoomTurn={postMessage(raw){
+        const request=JSON.parse(raw);
+        turnRequests.push(request);
+        if(request.urls.length) window.applyTurn=()=>this.onmessage({data:JSON.stringify({id:request.id,ok:true})});
+      }};
       window.BilikaraRemoteMode={postMessage(message){
         const {action}=JSON.parse(message);
         actions.push(action);
@@ -1250,7 +1256,21 @@ test('hosted Android room retries on errors, connects both local RTC lanes and r
       if (location.search==='?browser') delete window.BilikaraRemoteMode;
       // The two real Chromium peers exchange only local host candidates.
       const LocalPeer=window.RTCPeerConnection;
-      window.RTCPeerConnection=class extends LocalPeer {constructor(){super({iceServers:[]});}};
+      window.RTCPeerConnection=class extends LocalPeer {
+        constructor(config){
+          super({iceServers:[]});
+          if (signals.length===5 && config.iceServers.length) throw Error('premature ICE configuration');
+        }
+        setConfiguration(config){
+          if(window.applyTurn) throw Error('TURN configured before native acknowledgement');
+          window.appliedUrls=config.iceServers.flatMap(server=>server.urls);
+          super.setConfiguration({iceServers:[]});
+        }
+        setRemoteDescription(value){
+          if (window.applyTurn) throw Error('ICE negotiated before proxy callback');
+          return super.setRemoteDescription(value);
+        }
+      };
       window.WebSocket=class extends EventTarget {
         static OPEN=1;
         constructor(url){
@@ -1260,6 +1280,11 @@ test('hosted Android room retries on errors, connects both local RTC lanes and r
             this.dispatchEvent(new Event('open'));
             if(signals.length===1){this.close(4004);return;}
             if(signals.length===2){this.dispatchEvent(new Event('error'));return;}
+            const config={expires_at:Date.now()+60000,ice_servers:[{username:'ephemeral',credential:'ephemeral-secret',
+              urls:['turn:relay.example.org:3478?transport=udp','turns:relay.example.org:443']}]};
+            if(signals.length===5) this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',payload:config})}));
+            this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',from:'a-peer',
+              payload:{...config,ice_servers:[{...config.ice_servers[0],urls:['turns:foreign.example.org:443']}]}})}));
             const peer=this.peer=new LocalPeer({iceServers:[]});
             const wire=window.BilikaraInternetTransport;
             for (const label of ['bilikara-control','bilikara-bulk']) {
@@ -1299,6 +1324,7 @@ test('hosted Android room retries on errors, connects both local RTC lanes and r
     });
     const page=await context.newPage();
     await page.goto(entry);
+    assert.equal(page.url(),origin+'/remote.html');
     const form=page.locator('.internet-remote-join-overlay form');
     await form.locator('input[name=identity]').fill('Singer');
     await form.locator('input[name=password]').fill('mistyped');
@@ -1321,21 +1347,29 @@ test('hosted Android room retries on errors, connects both local RTC lanes and r
     await page.waitForFunction(()=>document.querySelector('[data-room-error]').textContent===t('internetRemote.transportTimeout'));
     await submit.click();
     await page.waitForFunction(()=>document.querySelector('[data-room-error]').textContent===t('internetRemote.wrongPassword'));
+    assert.deepEqual(await page.evaluate(()=>turnRequests),[]);
     await form.locator('input[name=password]').fill('room-password');
     await submit.click();
+    await page.waitForFunction(()=>window.applyTurn);
+    const grant=await page.evaluate(()=>turnRequests[0]);
+    assert.deepEqual(grant,{room,id:1,urls:['turns:relay.example.org:443']});
+    await page.evaluate(()=>{const apply=window.applyTurn; delete window.applyTurn; apply();});
     await page.waitForFunction(()=>document.documentElement.dataset.remoteTransport==='internet' && presences.length===1);
+    assert.deepEqual(await page.evaluate(()=>appliedUrls),['turn:relay.example.org:3478?transport=udp','turns:relay.example.org:443']);
     assert.deepEqual(await page.evaluate(()=>[...new Set(signals)]),['wss://rtc.kevinx96.icu/v1/rooms/'+room+'/socket']);
     await page.locator('#remote-mode-exit').click();
       await page.waitForFunction(()=>typeof window.acknowledgeDeparture==='function');
       assert.equal(await page.evaluate(()=>actions.includes('room-left')),false);
       await page.evaluate(()=>{window.acknowledgeDeparture();});
     await page.waitForFunction(()=>actions.includes('room-left'));
+    assert.deepEqual(await page.evaluate(()=>turnRequests.slice(1)),[{room,id:2,urls:[]}]);
     const [bound,left]=await page.evaluate(()=>presences);
     assert.equal(left.leaving,true);
     assert.equal(left.connection_id,'fixture-connection');
     assert.equal(left.page_key,bound.page_key);
     assert.ok(left.seq>bound.seq);
     await page.goto(entry.replace('.html#','.html?browser#'));
+    assert.equal(new URL(page.url()).hash,new URL(entry).hash);
     await form.waitFor();
     assert.equal(await rescan.count(),0);
     assert.equal(await page.locator('#remote-mode-exit').isVisible(),false);

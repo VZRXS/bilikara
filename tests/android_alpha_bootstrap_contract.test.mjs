@@ -112,6 +112,7 @@ const policy = readFileSync(path.join(java, "ModeNetworkPolicy.kt"), "utf8");
 assert.match(policy, /removeImplicitRules\(\)/);
 assert.ok(policy.includes('addBypassRule("http://127.0.0.1").addBypassRule("http://localhost")'));
 assert.match(policy,/rules\.addProxyRule\(reject\)\s+target\.proxyBypasses\.forEach \{ rules\.addBypassRule\(it\) \}/);
+assert.ok(policy.includes('if (target.isPublic) relays.forEach { rules.addBypassRule(it.bypass) }'));
 const target = readFileSync(path.join(java, "RemoteTarget.kt"), "utf8");
 assert.ok(target.includes('if (isPublic) listOf("$PUBLIC_ORIGIN:443", "wss://$PUBLIC_HOST:443")'));
 assert.ok(target.includes('else listOf("http://$address:$port")'));

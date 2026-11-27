@@ -6,7 +6,9 @@ import androidx.webkit.WebViewFeature
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.util.concurrent.Executor
+import android.os.Handler
+import android.os.Looper
+import java.util.ArrayDeque
 
 /** WebViewClient does not see every redirect hop. Enforce the same boundary
  * in Chromium's network stack, including service workers and subresources.
@@ -17,7 +19,10 @@ internal object ModeNetworkPolicy {
     Socket().apply { bind(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0)) }
   }
 
-  fun install(target: RemoteTarget?, ready: () -> Unit): Boolean {
+  private val main = Handler(Looper.getMainLooper())
+  private val pending = ArrayDeque<() -> Unit>()
+
+  fun install(target: RemoteTarget?, relays: List<TurnRelay> = emptyList(), ready: () -> Unit): Boolean {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return false
     val reject = "http://127.0.0.1:${rejectPort.localPort}"
     val rules = ProxyConfig.Builder().removeImplicitRules()
@@ -27,8 +32,21 @@ internal object ModeNetworkPolicy {
     } else {
       rules.addProxyRule(reject)
       target.proxyBypasses.forEach { rules.addBypassRule(it) }
+      if (target.isPublic) relays.forEach { rules.addBypassRule(it.bypass) }
     }
-    ProxyController.getInstance().setProxyOverride(rules.build(), Executor { it.run() }) { ready() }
+    // ProxyOverride is process-wide and asynchronous. A delayed grant must
+    // finish before its revocation or the next Activity's policy is applied.
+    main.post {
+      pending.addLast {
+        ProxyController.getInstance().setProxyOverride(rules.build(), { main.post(it) }) {
+          try { ready() } finally {
+            pending.removeFirst()
+            pending.peekFirst()?.invoke()
+          }
+        }
+      }
+      if (pending.size == 1) pending.first.invoke()
+    }
     return true
   }
 }

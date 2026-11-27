@@ -113,7 +113,7 @@ test('ICE URLs exclude arbitrary protocols, query overrides, userinfo, paths and
   }
 });
 
-function socketOwnerFixture(role) {
+function socketOwnerFixture(role, android = false) {
   class Socket extends EventTarget {
     static OPEN = 1;
     constructor(url, protocols) { super(); Object.assign(this, { url, protocols, readyState: 1 }); }
@@ -132,6 +132,16 @@ function socketOwnerFixture(role) {
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     document: { readyState: 'loading', addEventListener() {}, documentElement: { dataset: {} } },
   };
+  const timers = new Map(), visibility = [];
+  if (android) {
+    Object.assign(sandbox.location, {origin:'https://rtc.kevinx96.icu', pathname:'/remote.html'});
+    sandbox.BilikaraRemoteMode = {postMessage() {}};
+    sandbox.history = {replaceState() {}};
+    let timerId = 0;
+    sandbox.setTimeout = (callback, ms) => { timers.set(++timerId, {callback,ms}); return timerId; };
+    sandbox.clearTimeout = id => timers.delete(id);
+    sandbox.document.addEventListener = (type, handler) => { if (type === 'visibilitychange') visibility.push(handler); };
+  }
   sandbox.window = sandbox;
   const context = vm.createContext(sandbox);
   const source = name => readFileSync(new URL(`../static/${name}`, import.meta.url), 'utf8');
@@ -146,8 +156,29 @@ function socketOwnerFixture(role) {
   else owner.state.connectButton = { disabled: false, dataset: {}, removeAttribute() {} };
   owner.connectSignaling();
   const send = (socket, frame) => socket.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(frame) }));
-  return { owner, send, api: sandbox.BilikaraInternetTransport };
+  return { owner, send, api: sandbox.BilikaraInternetTransport, timers, setHidden(hidden) {
+    Object.assign(sandbox.document, {hidden, visibilityState: hidden ? 'hidden' : 'visible'});
+    for (const handler of visibility) handler();
+  }};
 }
+
+test('an Android room rearms the full foreground join deadline on the same signaling attempt', () => {
+  const {owner,timers,setHidden} = socketOwnerFixture('remote', true);
+  const deadlines = () => [...timers].filter(([,timer])=>timer.ms===65_000);
+  const socket = owner.state.socket;
+  const [[first]] = deadlines();
+  setHidden(true);
+  assert.equal(deadlines().length,0);
+  setHidden(false);
+  const [[second, timer]] = deadlines();
+  assert.notEqual(first,second);
+  assert.equal(owner.state.socket,socket);
+  timer.callback();
+  assert.equal(socket.readyState,3);
+  setHidden(true);
+  setHidden(false);
+  assert.equal(deadlines().length,0);
+});
 
 for (const role of ['host', 'remote']) {
   test(`${role} accepts ICE provisioning only from its current service socket and ignores URL/storage/peer overrides`, () => {

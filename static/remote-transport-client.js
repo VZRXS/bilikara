@@ -91,7 +91,41 @@
     && document.documentElement.dataset.webviewMode !== "legacy"
     && !/(?:Chrome|Chromium)\/83\./.test(navigator.userAgent);
   const notifyAndroid = action => global.BilikaraRemoteMode.postMessage(JSON.stringify({action}));
+  if (androidRoom) global.history.replaceState(global.history.state, "", global.location.pathname);
+  const turnBridge = androidRoom && typeof global.BilikaraRoomTurn?.postMessage === "function" && global.BilikaraRoomTurn;
+  let turnId = 0, turnInUse = false, turnReply = null;
+  if (turnBridge) turnBridge.onmessage = event => {
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message.id === turnId && turnReply) turnReply(message.ok === true);
+  };
+  function releaseTurn() {
+    if (!turnInUse) return;
+    turnReply?.(false);
+    turnInUse = false;
+    turnBridge.postMessage(JSON.stringify({room:roomId, id:++turnId, urls:[]}));
+  }
+  function prepareTurn(configuration) {
+    if (!turnBridge) return null;
+    // configuration() is a defensive copy from the current authenticated
+    // service socket. Never send credentials, candidates or peer messages.
+    const urls = configuration.iceServers.flatMap(server => [].concat(server.urls))
+      .filter(url => url.startsWith("turns:") || url.startsWith("turn:") && url.endsWith("?transport=tcp"));
+    if (!urls.length) return null;
+    turnInUse = true;
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => turnReply?.(false), 8000);
+      turnReply = ok => { clearTimeout(timeout); turnReply = null; resolve(ok); };
+      turnBridge.postMessage(JSON.stringify({room:roomId, id:++turnId, urls}));
+    });
+  }
   let joinDeadline = null;
+  let joining = false;
+  function armJoinDeadline() {
+    if (!androidRoom || !joining || document.hidden || joinDeadline !== null) return;
+    joinDeadline = setTimeout(() => fail(Object.assign(new Error("设备连接超时。网络可能限制直连，请联系房间管理员检查中继配置。"),
+      {code:"transport_timeout"})), 65_000);
+  }
   let leavingRoom = false;
 
   function loadPeerId() {
@@ -300,6 +334,7 @@
   }
 
   function resetPeer({ preserveDiagnostic = false } = {}) {
+    releaseTurn();
     if (ktvConnection) global.BilikaraKtvRemote?.transportAway?.();
     else global.dispatchEvent(new Event("bilikara:ktv-disconnected"));
     ktvBound = false;
@@ -368,10 +403,8 @@
       if (androidRoom) state.connectButton.removeAttribute("aria-busy");
       return;
     }
-    if (androidRoom && joinDeadline === null && !document.hidden) {
-      joinDeadline = setTimeout(() => fail(Object.assign(new Error("设备连接超时。网络可能限制直连，请联系房间管理员检查中继配置。"),
-        {code:"transport_timeout"})), 65_000);
-    }
+    joining = true;
+    armJoinDeadline();
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(joinToken)) {
       setConnectionStatus("房间链接无效，请重新扫描 Host 二维码。", true);
       state.connectButton.disabled = true;
@@ -442,7 +475,9 @@
   async function acceptOffer(description) {
     const retainDiagnostic = !state.peer && Boolean(state.diagnostic);
     resetPeer({ preserveDiagnostic: retainDiagnostic });
-    const peer = new RTCPeerConnection(iceProvisioning.configuration());
+    const configuration = iceProvisioning.configuration();
+    const turnReady = prepareTurn(configuration);
+    const peer = new RTCPeerConnection(turnReady ? {...configuration, iceServers:[]} : configuration);
     state.peer = peer;
     if (!state.diagnostic) state.diagnostic = lowLevel.createConnectionDiagnostics();
     state.diagnostic.attachPeer(peer);
@@ -473,6 +508,14 @@
         state.disconnectedTimer = setTimeout(scheduleReconnect, 5_000);
       }
     });
+    // The pool size is zero. Install the exchange now to retain trickle
+    // candidates, then wait for Chromium's proxy callback before negotiation.
+    if (turnReady) {
+      const permitted = await turnReady;
+      if (state.peer !== peer) return;
+      if (!permitted) throw Object.assign(new Error("连接配置无效，请联系房间管理员。"), {code:"internet_remote_ice_invalid"});
+      peer.setConfiguration(configuration);
+    }
     await ice.setRemoteDescription(description);
     if (state.peer !== peer) return;
     const answer = await peer.createAnswer();
@@ -586,6 +629,7 @@
         if (response?.data?.state) publishState(response.data.state);
         rememberIdentity();
         state.sessionReady = true;
+        joining = false;
         clearTimeout(joinDeadline);
         joinDeadline = null;
         if (hasKtvPresence()) {
@@ -1407,6 +1451,7 @@
   }
 
   function fail(error) {
+    joining = false;
     clearTimeout(joinDeadline);
     joinDeadline = null;
     const code = String(error?.code || (state.authorized ? "sync_failed" : "protocol_error"));
@@ -1428,6 +1473,7 @@
 
   function scheduleReconnect() {
     if (leavingRoom) return;
+    if (state.sessionReady) releaseTurn();
     const wasAuthorized = state.authorized;
     state.sessionReady = false;
     stopHeartbeat();
@@ -1457,6 +1503,7 @@
   }
 
   function disconnect() {
+    joining = false;
     clearTimeout(joinDeadline);
     joinDeadline = null;
     clearTimeout(state.reconnectTimer);
@@ -1508,7 +1555,7 @@
     if (document.hidden) {
       clearTimeout(joinDeadline);
       joinDeadline = null;
-    }
+    } else armJoinDeadline();
   });
   document.documentElement.dataset.remoteTransport = "internet-pending";
   global.fetch = fetchInternet;

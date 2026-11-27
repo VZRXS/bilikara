@@ -18,6 +18,11 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.button.MaterialButton
 import org.json.JSONObject
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Shared control roles for the loading fallback and the error page: one primary
 // action, neutral secondary actions, 14dp corners and no Material shadow.
@@ -69,6 +74,44 @@ class RemoteModeActivity : AppCompatActivity() {
     cameraRequest = null
   }
   private lateinit var target: RemoteTarget
+  private var relayLookup: Job? = null
+  private val relayLease = TurnRelayLease { endpoints, applied ->
+    if (!ModeNetworkPolicy.install(target, endpoints, applied) && endpoints.isEmpty()) applied()
+  }
+  private fun resetRelays(cleared: (() -> Unit)? = null): Long {
+    relayLookup?.cancel()
+    relayLookup = null
+    return relayLease.reset(cleared)
+  }
+
+  private fun installTurnBridge(view: WebView) {
+    if (!target.isPublic || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+    val room = target.entry.substringAfter("#room=").substringBefore('&')
+    WebViewCompat.addWebMessageListener(view, "BilikaraRoomTurn", setOf(target.origin)) { _, message, origin, main, reply ->
+      if (!main || page !== view || exiting || !target.allows(origin.toString()) ||
+        !target.allowsDocument(view.url.orEmpty()) || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+      val raw = message.data ?: return@addWebMessageListener
+      if (raw.length > 4608) return@addWebMessageListener
+      val input = runCatching { JSONObject(raw) }.getOrNull() ?: return@addWebMessageListener
+      if (input.opt("room") != room) return@addWebMessageListener
+      val id = input.opt("id") as? Int ?: return@addWebMessageListener
+      val urls = input.optJSONArray("urls") ?: return@addWebMessageListener
+      fun respond(ok: Boolean) = reply.postMessage(JSONObject().put("id", id).put("ok", ok).toString())
+      if (urls.length() == 0) {
+        resetRelays()
+        return@addWebMessageListener
+      }
+      val ticket = resetRelays()
+      if (id <= 0 || urls.length() > 8) { respond(false); return@addWebMessageListener }
+      relayLookup = lifecycleScope.launch {
+        val endpoints = withContext(Dispatchers.IO) {
+          (0 until urls.length()).map { (urls.opt(it) as? String)?.let { value -> TurnRelay.parse(value) } }
+        }
+        if (endpoints.any { it == null }) respond(false)
+        else relayLease.grant(ticket, endpoints.filterNotNull().distinctBy { it.bypass }) { respond(true) }
+      }
+    }
+  }
   private fun cameraAllowed(request: PermissionRequest) = !exiting &&
     target.allowsCamera(request.origin.toString(), page?.url.orEmpty()) &&
     PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources
@@ -147,6 +190,7 @@ class RemoteModeActivity : AppCompatActivity() {
     // its own header (or the old-page fallback) has claimed its final height.
     val view = WebView(this).apply { visibility = View.INVISIBLE }
     page = view
+    installTurnBridge(view)
     view.settings.apply {
       userAgentString += " bilikaraRemoteMode/1"
       javaScriptEnabled = true
@@ -159,8 +203,8 @@ class RemoteModeActivity : AppCompatActivity() {
     var roomFormReady = false
     var headerReady = false
     fun claimExit() {
-      // A hosted page with the earlier header can still cover it with a
-      // password form. Keep the native exit until the form has its own exit.
+      // A room-form handshake claims the new UI. Older hosted forms are
+      // detected separately on load and retain the system Back exit.
       if (headerReady && (!target.isPublic || roomFormReady) && fallback.visibility == View.VISIBLE) {
         fallback.visibility = if (view.visibility == View.VISIBLE) View.INVISIBLE else View.GONE
       }
@@ -194,6 +238,7 @@ class RemoteModeActivity : AppCompatActivity() {
       }
       override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
         if (page !== v) return
+        resetRelays()
         cameraRequest?.deny()
         cameraRequest = null
         if (target.isPublic && !target.allowsDocument(url)) { showError(target); return }
@@ -207,7 +252,10 @@ class RemoteModeActivity : AppCompatActivity() {
         if (page === v && url == v.url && target.allowsDocument(url)) {
           if (!target.isPublic || roomFormReady) deadline.cancel()
           else v.evaluateJavascript("!!document.getElementById('internet-join-password')") { present ->
-            if (page === v && v.url == url && present == "true") deadline.cancel()
+            if (page === v && v.url == url && present == "true") {
+              deadline.cancel()
+              fallback.visibility = View.GONE
+            }
           }
           v.visibility = View.VISIBLE
         }
@@ -252,7 +300,7 @@ class RemoteModeActivity : AppCompatActivity() {
     view.loadUrl(target.entry)
   }
 
-  private fun discardPage() {
+  private fun discardPage(relaysCleared: (() -> Unit)? = null) {
     attempt++
     deadline.cancel()
     checkingBack = false
@@ -265,6 +313,7 @@ class RemoteModeActivity : AppCompatActivity() {
       frame.removeView(view)
       view.destroy()
     }
+    resetRelays(relaysCleared)
   }
 
   private fun showError(target: RemoteTarget, reason: Int = R.string.remote_mode_error) {
@@ -301,8 +350,12 @@ class RemoteModeActivity : AppCompatActivity() {
     fun finishReturn() {
       leavingRoom?.let { frame.removeCallbacks(it) }
       leavingRoom = null
-      discardPage()
-      ModeRoute.openHost(this, rescan)
+      if (target.isPublic) {
+        discardPage { if (!isDestroyed && !isFinishing) ModeRoute.openHost(this, rescan) }
+      } else {
+        discardPage()
+        ModeRoute.openHost(this, rescan)
+      }
     }
     if (view == null || !target.isPublic || !target.allowsDocument(view.url.orEmpty())) { finishReturn(); return }
     val finish = Runnable { finishReturn() }

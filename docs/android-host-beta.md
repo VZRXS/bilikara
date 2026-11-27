@@ -117,36 +117,58 @@ export in the app WebView; use a browser Remote to save an export.
 
 Android network security configuration enables cleartext because a QR-selected
 IPv4 address and port cannot be expressed statically. Host WebViews admit only
-loopback HTTP. In Remote mode both the WebView request client and Chromium's
+loopback HTTP. In LAN Remote mode both the WebView request client and Chromium's
 process-wide proxy rules restrict traffic to the selected origin, including
 redirects and requests made outside WebViewClient callbacks. For covers, a
 native HTTPS GET accepts image subrequests to the shared Remote image CDNs
 (`*.hdslb.com`, `*.bilibili.com`, and `i.ytimg.com`) on port 443. It checks
 every redirect, returns raster image types only and caps a cover at 8 MiB.
 The WebView keeps its original proxy rules for navigation. This mode requires
-WebView proxy override support. Remote receives only its origin-scoped mode
-bridge, with main-frame validation. LAN camera requests are denied. Image
+WebView proxy override support. Remote receives its origin-scoped mode
+bridge. Only the hosted room also receives a TURN policy bridge. Both check the main frame. LAN camera requests are denied. Image
 import uses Android's document picker.
 
 Public rooms admit the hosted HTTPS origin and its WSS signaling origin on port 443.
 The client connects to `/v1/rooms/<room-id>/socket` and authenticates both ordered
-DataChannels using the room password. Mixed content is blocked. The HTTP proxy
-exceptions contain no relay hosts. Chromium's ICE stack uses the default
-`stun:stun.cloudflare.com:3478` or the bounded STUN/TURN configuration supplied by
-the current signaling service. Direct peer candidates and relay media sockets belong
-to WebRTC, outside WebViewClient's HTTP request interception. The existing cover
-fetcher retains its raster-only CDN rules. The public document can request camera
+DataChannels using the room password. The App removes the invitation fragment
+from the current history entry after reading it. Mixed content is blocked.
+Chromium uses default STUN or the ICE configuration authenticated by the current
+room signaling socket. UDP needs no HTTP proxy exception. Before ICE negotiation,
+the trusted page sends only the TCP TURN URLs from that validated configuration
+to Android. The shell trusts this main-frame code for signaling provenance and
+independently validates each endpoint. Peer messages, URL parameters and
+browser storage cannot supply them.
+Android checks the room and accepts up to eight exact public endpoints on ports
+443, 3478 or 5349, including the default ports of the TURN schemes.
+`turn:` requires `?transport=tcp`; `turns:` permits an omitted transport or TCP.
+All DNS answers must be public. Wildcards, local names, private and reserved
+addresses, credentials in URLs, and unrelated ports are rejected.
+
+Chromium looks up the proxy for both WebRTC TCP and TLS using an HTTPS URL.
+Each bypass is exactly `https://host:port`, preserving the cleartext HTTP boundary.
+[Chromium TCP socket implementation](https://github.com/chromium/chromium/blob/main/services/network/p2p/socket_tcp.cc#L88-L107)
+
+WebView ProxyOverride cannot express a TURN-only rule or pin DNS answers. The
+exception retains the service's hostname for certificate checks and trusts its
+DNS during the peer session. WebViewClient still rejects foreign document and
+resource requests. Chromium traffic outside those hooks, including redirect
+hops, shares the exact HTTPS exception for the relay.
+Peer retirement, retry, navigation and native exit revoke the exception.
+The existing cover fetcher retains its raster-only CDN rules. The public document can request camera
 capture after Android camera consent. DataChannels require no microphone or camera grant.
 
 The room form shows connection errors with Retry, Scan again and Return to Host.
 Page loading has a 12-second deadline. A foreground join has a 65-second overall
-deadline in addition to the transport's stage deadlines. Backgrounding the app
+deadline in addition to the transport's stage deadlines. Returning to the
+foreground gives a pending join a fresh 65 seconds. Backgrounding the app
 retains its document and the existing 180-second presence grace, page proof and Host
 approval rules. Explicit return attempts to acknowledge departure before closing
 the channels, peer and signaling socket. If the path has already failed, the Host
 expires its disconnected lease. Deploy the updated shared Remote assets to enable
-the app controls on the public site. Device ICE/TURN connectivity requires a separate
-network and APK test.
+the app controls and TCP TURN handoff on the public site. For an older hosted
+page the shell hides its loading button when it detects the password form;
+Android Back remains available. Test the APK with UDP blocked and a provisioned
+TCP/TLS relay on port 443.
 
 ## Android System WebView compatibility
 

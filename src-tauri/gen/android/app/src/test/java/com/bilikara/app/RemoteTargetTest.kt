@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteTargetTest {
-  @Test fun publicInvitationPinsDocumentSiteAndSignalingWithoutHttpOrRelayProxyBypasses() {
+  @Test fun publicInvitationStartsWithOnlyDocumentSiteAndSignalingProxyBypasses() {
     val site = "https://rtc.kevinx96.icu"
     val entry = "$site/remote.html#room=" + "R".repeat(27) + "&join=" + "J".repeat(43) + "&expires=100"
     val t = RemoteTarget.parse(entry, emptySet(), 99)!!
