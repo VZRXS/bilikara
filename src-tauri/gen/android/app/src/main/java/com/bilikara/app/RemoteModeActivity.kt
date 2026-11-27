@@ -38,16 +38,17 @@ internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: 
   if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
   WebViewCompat.addWebMessageListener(view, "BilikaraRemoteMode", setOf(target.origin)) {
       _, message, origin, main, _ ->
-    if (!main || !target.allows(origin.toString()) || !target.allows(view.url.orEmpty()) ||
+    if (!main || !target.allows(origin.toString()) || !target.allowsDocument(view.url.orEmpty()) ||
       message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
     val raw = message.data ?: return@addWebMessageListener
     if (raw.length > 100) return@addWebMessageListener
-    val action = runCatching { JSONObject(raw).getString("action") }.getOrNull()
-    if (action == "hello" || action == "exit-remote-mode") onAction(action)
+    val action = runCatching { JSONObject(raw).getString("action") }.getOrNull() ?: return@addWebMessageListener
+    if (action == "hello" || action == "exit-remote-mode" ||
+        target.isPublic && action in setOf("rescan-remote-mode", "room-form", "room-left")) onAction(action)
   }
 }
 
-/** Plain Activity. The LAN page never shares a WebView or bridges with Tauri. */
+/** Both Remote transports run without a Tauri WebView or Host bridges. */
 class RemoteModeActivity : AppCompatActivity() {
   private lateinit var frame: LinearLayout
   private lateinit var fallback: MaterialButton
@@ -56,6 +57,21 @@ class RemoteModeActivity : AppCompatActivity() {
   private var checkingBack = false
   private val deadline = RemoteLoadDeadline({ task, ms -> frame.postDelayed(task, ms) }, { frame.removeCallbacks(it) })
   private var exiting = false
+  private var leavingRoom: Runnable? = null
+  private var cameraRequest: PermissionRequest? = null
+  private var cameraPrompt = false
+  private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    cameraPrompt = false
+    cameraRequest?.let { request ->
+      if (granted && cameraAllowed(request)) request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+      else request.deny()
+    }
+    cameraRequest = null
+  }
+  private lateinit var target: RemoteTarget
+  private fun cameraAllowed(request: PermissionRequest) = !exiting &&
+    target.allowsCamera(request.origin.toString(), page?.url.orEmpty()) &&
+    PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources
   private var selection: ValueCallback<Array<Uri>>? = null
   private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     val image = uri?.takeIf {
@@ -70,8 +86,7 @@ class RemoteModeActivity : AppCompatActivity() {
     super.onCreate(savedInstanceState)
     if (RemoteModeRestart.awaitingStop) { finish(); return }
     val prefs = ModeRoute.preferences(this)
-    val target = RemoteTarget.onDevice(prefs.getString("target", null))
-    if (target == null) { ModeRoute.openHost(this); return }
+    target = RemoteTargetStorage.read(prefs.getString("target", null)) ?: run { ModeRoute.openHost(this); return }
     check(prefs.edit().putInt("task", taskId).commit())
     enableEdgeToEdge()
     frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -87,7 +102,7 @@ class RemoteModeActivity : AppCompatActivity() {
       override fun handleOnBackPressed() {
         if (checkingBack) return
         val view = page
-        if (view == null || !target.allows(view.url.orEmpty())) { leave(); return }
+        if (view == null || !target.allowsDocument(view.url.orEmpty())) { leave(); return }
         checkingBack = true
         val url = view.url
         view.evaluateJavascript("typeof window.bilikaraRemoteBack === 'function' ? window.bilikaraRemoteBack() : " +
@@ -109,6 +124,10 @@ class RemoteModeActivity : AppCompatActivity() {
   }
 
   private fun connect(target: RemoteTarget) {
+    if (target.expires?.let { it <= System.currentTimeMillis() } == true) {
+      showError(target, R.string.remote_mode_expired)
+      return
+    }
     val generation = ++attempt
     frame.removeAllViews()
     fallback.visibility = View.VISIBLE
@@ -131,31 +150,42 @@ class RemoteModeActivity : AppCompatActivity() {
     view.settings.apply {
       userAgentString += " bilikaraRemoteMode/1"
       javaScriptEnabled = true
+      mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
       domStorageEnabled = true
       allowFileAccess = false
       allowContentAccess = false
       setSupportMultipleWindows(false)
     }
+    var roomFormReady = false
+    var headerReady = false
+    fun claimExit() {
+      // A hosted page with the earlier header can still cover it with a
+      // password form. Keep the native exit until the form has its own exit.
+      if (headerReady && (!target.isPublic || roomFormReady) && fallback.visibility == View.VISIBLE) {
+        fallback.visibility = if (view.visibility == View.VISIBLE) View.INVISIBLE else View.GONE
+      }
+    }
     installRemoteBridge(view, target) { action ->
       if (page === view) when (action) {
         // A late handshake can hide the fallback without resizing an already
         // visible document. At the next navigation its height is decided anew.
-        "hello" -> if (fallback.visibility == View.VISIBLE) {
-          fallback.visibility = if (view.visibility == View.VISIBLE) View.INVISIBLE else View.GONE
-        }
+        "hello" -> { headerReady = true; claimExit() }
         "exit-remote-mode" -> leave()
+        "rescan-remote-mode" -> leave(true)
+        "room-form" -> { roomFormReady = true; claimExit(); deadline.cancel(); view.visibility = View.VISIBLE }
+        "room-left" -> leavingRoom?.run()
       }
     }
     view.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
-        if (target.allows(request.url.toString())) return false
-        if (request.isForMainFrame && request.hasGesture() && request.url.scheme == "https") {
+        if (target.allowsDocument(request.url.toString())) return false
+        if (!target.isPublic && request.isForMainFrame && request.hasGesture() && request.url.scheme == "https") {
           runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url).addCategory(Intent.CATEGORY_BROWSABLE)) }
         }
         return true
       }
       override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
-        if (target.allows(request.url.toString())) return null
+        if (if (request.isForMainFrame) target.allowsDocument(request.url.toString()) else target.allows(request.url.toString())) return null
         val image = RemoteCover.fetch(request.url.toString(), request.method, request.isForMainFrame,
           request.requestHeaders.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value)
         if (image != null) return WebResourceResponse(image.type, null, 200, "OK",
@@ -164,13 +194,21 @@ class RemoteModeActivity : AppCompatActivity() {
       }
       override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
         if (page !== v) return
+        cameraRequest?.deny()
+        cameraRequest = null
+        if (target.isPublic && !target.allowsDocument(url)) { showError(target); return }
+        roomFormReady = false
+        headerReady = false
         deadline.start { showError(target) }
         v.visibility = View.INVISIBLE
         fallback.visibility = View.VISIBLE
       }
       override fun onPageFinished(v: WebView, url: String) {
-        if (page === v && url == v.url && target.allows(url)) {
-          deadline.cancel()
+        if (page === v && url == v.url && target.allowsDocument(url)) {
+          if (!target.isPublic || roomFormReady) deadline.cancel()
+          else v.evaluateJavascript("!!document.getElementById('internet-join-password')") { present ->
+            if (page === v && v.url == url && present == "true") deadline.cancel()
+          }
           v.visibility = View.VISIBLE
         }
       }
@@ -186,9 +224,22 @@ class RemoteModeActivity : AppCompatActivity() {
       }
     }
     view.webChromeClient = object : WebChromeClient() {
-      override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+      override fun onPermissionRequest(request: PermissionRequest) {
+        if (page !== view || cameraPrompt || !cameraAllowed(request)) { request.deny(); return }
+        val permission = android.Manifest.permission.CAMERA
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+          request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+        } else {
+          cameraRequest = request
+          cameraPrompt = true
+          camera.launch(permission)
+        }
+      }
+      override fun onPermissionRequestCanceled(request: PermissionRequest) {
+        if (cameraRequest === request) cameraRequest = null
+      }
       override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-        if (selection != null || !target.allows(v.url.orEmpty())) { callback.onReceiveValue(null); return true }
+        if (selection != null || !target.allowsDocument(v.url.orEmpty())) { callback.onReceiveValue(null); return true }
         selection = callback
         try { picker.launch(arrayOf("image/*")) } catch (_: android.content.ActivityNotFoundException) {
           selection = null
@@ -205,6 +256,8 @@ class RemoteModeActivity : AppCompatActivity() {
     attempt++
     deadline.cancel()
     checkingBack = false
+    cameraRequest?.deny()
+    cameraRequest = null
     selection?.onReceiveValue(null)
     selection = null
     page?.let { view ->
@@ -214,7 +267,8 @@ class RemoteModeActivity : AppCompatActivity() {
     }
   }
 
-  private fun showError(target: RemoteTarget) {
+  private fun showError(target: RemoteTarget, reason: Int = R.string.remote_mode_error) {
+    if (exiting) { leavingRoom?.run(); return }
     discardPage()
     frame.removeAllViews()
     frame.addView(LinearLayout(this).apply {
@@ -225,7 +279,7 @@ class RemoteModeActivity : AppCompatActivity() {
       addView(TextView(context).apply {
         gravity = Gravity.CENTER
         setPadding(0, 0, 0, inset)
-        setText(R.string.remote_mode_error)
+        setText(reason)
       })
       val density = resources.displayMetrics.density
       fun action(label: Int, primary: Boolean, run: () -> Unit) = addView(MaterialButton(context).apply {
@@ -243,11 +297,28 @@ class RemoteModeActivity : AppCompatActivity() {
   private fun leave(rescan: Boolean = false) {
     if (exiting) return
     exiting = true
-    discardPage()
-    ModeRoute.openHost(this, rescan)
+    val view = page
+    fun finishReturn() {
+      leavingRoom?.let { frame.removeCallbacks(it) }
+      leavingRoom = null
+      discardPage()
+      ModeRoute.openHost(this, rescan)
+    }
+    if (view == null || !target.isPublic || !target.allowsDocument(view.url.orEmpty())) { finishReturn(); return }
+    val finish = Runnable { finishReturn() }
+    leavingRoom = finish
+    // A dead renderer or a suspended peer cannot acknowledge departure.
+    frame.postDelayed(finish, 3500)
+    view.evaluateJavascript("""(()=>{const t=window.BilikaraRemoteTransport;
+      if(t?.leaveAndroidRoom){t.leaveAndroidRoom();return true}
+      t?.reportKtvAway?.(true);t?.disconnect?.();return false})()""") { queued ->
+      if (queued != "true" && leavingRoom === finish) finish.run()
+    }
   }
 
   override fun onDestroy() {
+    leavingRoom?.let { frame.removeCallbacks(it) }
+    leavingRoom = null
     discardPage()
     super.onDestroy()
   }

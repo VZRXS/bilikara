@@ -25,7 +25,8 @@ internal object ModeNetworkPolicy {
       rules.addProxyRule(reject, ProxyConfig.MATCH_HTTP).addDirect(ProxyConfig.MATCH_HTTPS)
         .addBypassRule("http://127.0.0.1").addBypassRule("http://localhost")
     } else {
-      rules.addProxyRule(reject).addBypassRule("http://${target.address}:${target.port}")
+      rules.addProxyRule(reject)
+      target.proxyBypasses.forEach { rules.addBypassRule(it) }
     }
     ProxyController.getInstance().setProxyOverride(rules.build(), Executor { it.run() }) { ready() }
     return true

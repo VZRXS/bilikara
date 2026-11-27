@@ -86,6 +86,13 @@
     connectionMessage: "",
     connectionIsError: false,
   };
+  const androidRoom = global.location.origin === "https://rtc.kevinx96.icu"
+    && typeof global.BilikaraRemoteMode?.postMessage === "function"
+    && document.documentElement.dataset.webviewMode !== "legacy"
+    && !/(?:Chrome|Chromium)\/83\./.test(navigator.userAgent);
+  const notifyAndroid = action => global.BilikaraRemoteMode.postMessage(JSON.stringify({action}));
+  let joinDeadline = null;
+  let leavingRoom = false;
 
   function loadPeerId() {
     // Each document/tab is a separate authenticated transport endpoint.
@@ -107,6 +114,7 @@
     "请输入用户名和 4–32 位房间密码。": "internetRemote.joinRequired",
     "当前浏览器不支持此公网连接。": "internetRemote.unavailable",
     "房间链接无效，请重新扫描 Host 二维码。": "internetRemote.invalidLink",
+    "房间不存在或已关闭，请向 Host 获取新码。": "remoteMode.missingRoom",
     "正在连接…": "remote.connectionConnecting",
     "正在重新连接…": "remote.connectionReconnecting",
     "等待 Host…": "internetRemote.waitingForHost",
@@ -189,12 +197,18 @@
     const raw = state.connectionMessage;
     const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : null;
     const message = key ? translatedCopy(key, raw) : raw;
+    if (androidRoom && state.overlay) {
+      const reason = state.overlay.querySelector("[data-room-error]");
+      reason.hidden = !state.connectionIsError;
+      reason.textContent = state.connectionIsError ? message : "";
+    }
     if (message) global.dispatchEvent(new CustomEvent("remote-connection-message", {
       detail: { message, isError: state.connectionIsError },
     }));
     if (state.connectButton) {
       const busy = state.connectButton.hasAttribute("aria-busy") && !state.connectionIsError;
-      state.connectButton.dataset.i18n = busy ? "remote.connectionConnecting" : "internetRemote.connect";
+      state.connectButton.dataset.i18n = busy ? "remote.connectionConnecting"
+        : androidRoom && state.connectionIsError ? "remoteMode.retry" : "internetRemote.connect";
       state.connectButton.textContent = translatedCopy(state.connectButton.dataset.i18n, busy ? "正在连接" : "连接");
     }
   }
@@ -234,6 +248,26 @@
     state.identityInput = overlay.querySelector('input[name="identity"]');
     state.passwordInput = overlay.querySelector('input[name="password"]');
     state.connectButton = overlay.querySelector('button[type="submit"]');
+    if (androidRoom) {
+      const error = document.createElement("p");
+      error.dataset.roomError = "";
+      error.setAttribute("role", "alert");
+      error.hidden = true;
+      const actions = state.connectButton.parentElement;
+      actions.classList.add("android-room-actions");
+      actions.before(error);
+      for (const [key, label, action] of [["remoteMode.rescan", "Scan again", "rescan-remote-mode"],
+        ["remoteMode.exit", "Return to Host", "exit-remote-mode"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost-button";
+        button.dataset.i18n = key;
+        button.textContent = label;
+        button.addEventListener("click", () => notifyAndroid(action));
+        actions.appendChild(button);
+      }
+      notifyAndroid("room-form");
+    }
     state.identityInput.value = state.identity;
     state.translateRoot?.(overlay);
     overlay.querySelector("form").addEventListener("submit", (event) => {
@@ -327,10 +361,16 @@
   }
 
   function connectSignaling() {
+    if (leavingRoom) return;
     if (!lowLevel || typeof RTCPeerConnection !== "function") {
       setConnectionStatus("当前浏览器不支持此公网连接。", true);
-      state.connectButton.disabled = true;
+      state.connectButton.disabled = !androidRoom;
+      if (androidRoom) state.connectButton.removeAttribute("aria-busy");
       return;
+    }
+    if (androidRoom && joinDeadline === null && !document.hidden) {
+      joinDeadline = setTimeout(() => fail(Object.assign(new Error("设备连接超时。网络可能限制直连，请联系房间管理员检查中继配置。"),
+        {code:"transport_timeout"})), 65_000);
     }
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(joinToken)) {
       setConnectionStatus("房间链接无效，请重新扫描 Host 二维码。", true);
@@ -347,7 +387,14 @@
     state.diagnostic = lowLevel.createConnectionDiagnostics();
     state.diagnostic.stage("signaling");
     setConnectionStatus(state.reconnectAttempts ? "正在重新连接…" : "正在连接…");
-    const socket = new WebSocket(signalingUrl(), ["bilikara-v1", `remote.${joinToken}.${peerId}`]);
+    let socket;
+    try {
+      socket = new WebSocket(signalingUrl(), ["bilikara-v1", `remote.${joinToken}.${peerId}`]);
+    } catch (error) {
+      if (!androidRoom) throw error;
+      fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
+      return;
+    }
     state.socket = socket;
     stageDeadline("signaling", 20_000, "信令暂时不可用。", "signaling_timeout");
     socket.addEventListener("open", () => {
@@ -378,14 +425,17 @@
       if (state.socket !== socket) return;
       state.socket = null;
       if ([4003, 4004].includes(event.code)) {
-        fail(Object.assign(new Error(event.code === 4003 ? "房间已过期，请向 Host 获取新链接。" : "房间链接无效，请重新扫描 Host 二维码。"),
+        fail(Object.assign(new Error(event.code === 4003 ? "房间已过期，请向 Host 获取新链接。" :
+          androidRoom ? "房间不存在或已关闭，请向 Host 获取新码。" : "房间链接无效，请重新扫描 Host 二维码。"),
           { code: event.code === 4003 ? "room_expired" : "protocol_error" }));
         return;
       }
       if (!state.authorized && state.password) scheduleReconnect();
     });
     socket.addEventListener("error", () => {
-      if (state.socket === socket) setConnectionStatus("信令暂时不可用。", true);
+      if (state.socket !== socket) return;
+      if (androidRoom && joinDeadline !== null) fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
+      else setConnectionStatus("信令暂时不可用。", true);
     });
   }
 
@@ -536,6 +586,8 @@
         if (response?.data?.state) publishState(response.data.state);
         rememberIdentity();
         state.sessionReady = true;
+        clearTimeout(joinDeadline);
+        joinDeadline = null;
         if (hasKtvPresence()) {
           void bindKtvPage().catch(() => {});
         } else if (pendingKtvFrame) {
@@ -714,8 +766,9 @@
   }
 
   async function syncKtvPresence(leaving = false) {
+    if (leavingRoom && !leaving) return;
     const epoch = state.epoch, previous = ktvConnection;
-    const hidden = ktvHidden();
+    const hidden = (leavingRoom && leaving) || ktvHidden();
     ktvSequence++;
     if ((ktvSequence % 2 === 0) !== hidden) ktvSequence++;
     const seq = ktvSequence;
@@ -1354,6 +1407,8 @@
   }
 
   function fail(error) {
+    clearTimeout(joinDeadline);
+    joinDeadline = null;
     const code = String(error?.code || (state.authorized ? "sync_failed" : "protocol_error"));
     const configurationMessage = code === "internet_remote_ice_invalid" ? "连接配置无效，请联系房间管理员。"
       : code === "internet_remote_ice_expired" ? "中继凭据已过期，请重新连接。" : "";
@@ -1372,6 +1427,7 @@
   }
 
   function scheduleReconnect() {
+    if (leavingRoom) return;
     const wasAuthorized = state.authorized;
     state.sessionReady = false;
     stopHeartbeat();
@@ -1401,6 +1457,8 @@
   }
 
   function disconnect() {
+    clearTimeout(joinDeadline);
+    joinDeadline = null;
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = null;
     stopHeartbeat();
@@ -1415,6 +1473,26 @@
     socket?.close(1000, "Remote closed");
   }
 
+  // Explicit native exit retires this document. Ordinary visibility changes
+  // continue to use the same page key, away grace and Host approval protocol.
+  async function leaveAndroidRoom() {
+    if (!androidRoom || leavingRoom) return;
+    leavingRoom = true;
+    let timer;
+    try {
+      const depart = async () => {
+        if (ktvBinding) await ktvBinding;
+        if (ktvConnection && state.authorized) await syncKtvPresence(true);
+      };
+      await Promise.race([depart(), new Promise(resolve => { timer = setTimeout(resolve, 2500); })]);
+    } catch { /* A broken channel is retired by its Host lease. */ }
+    finally {
+      clearTimeout(timer);
+      disconnect();
+      notifyAndroid("room-left");
+    }
+  }
+
   async function ready() {
     ensureJoinOverlay();
     ensureReadyPromise();
@@ -1426,6 +1504,12 @@
   global.addEventListener("offline", scheduleReconnect);
   global.addEventListener("pageshow", refreshHeartbeatAfterForeground);
   document.addEventListener("visibilitychange", refreshHeartbeatAfterForeground);
+  if (androidRoom) document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      clearTimeout(joinDeadline);
+      joinDeadline = null;
+    }
+  });
   document.documentElement.dataset.remoteTransport = "internet-pending";
   global.fetch = fetchInternet;
   global.EventSource = InternetStateSource;
@@ -1468,6 +1552,7 @@
     fetch: fetchInternet,
     createStateSource,
     disconnect,
+    ...(androidRoom ? {leaveAndroidRoom} : {}),
     isSupported: () => Boolean(lowLevel && typeof RTCPeerConnection === "function"),
   });
   global.BilikaraInternetRemoteDiagnostics = Object.freeze({

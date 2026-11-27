@@ -1,4 +1,4 @@
-/* LAN target admission is repeated by Android before handoff. Only the
+/* Target admission is repeated by Android before handoff. Only the
    existing Host APIs change playback, casting and room state. */
 (() => {
   "use strict";
@@ -11,8 +11,10 @@
 
   function classify(raw, localUrls = [], now = Date.now()) {
     if (typeof raw !== "string" || raw.length > 512 || /\s/.test(raw)) return {kind: "invalid"};
-    const room = /^https:\/\/rtc\.kevinx96\.icu\/remote\.html#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=(\d+)$/.exec(raw);
-    if (room && Number.isSafeInteger(Number(room[1]))) return {kind: Number(room[1]) > now ? "public" : "expired"};
+    const room = /^https:\/\/rtc\.kevinx96\.icu\/remote\.html#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=([1-9]\d{0,15})$/.exec(raw);
+    if (room && Number.isSafeInteger(Number(room[1]))) {
+      return Number(room[1]) > now ? {kind: "public", target: raw} : {kind: "expired"};
+    }
     const lan = /^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):([1-9]\d{0,4})\/remote(?:\/|\.html)?$/.exec(raw);
     if (!lan || Number(lan[2]) > 65535) return {kind: "invalid"};
     const parts = lan[1].split(".");
@@ -206,18 +208,21 @@
     const active = ++ticket;
     const access = state.data?.remote_access || {};
     const code = classify(raw, [access.preferred_url, ...(access.lan_urls || [])]);
-    if (code.kind !== "lan") { message("remoteMode." + code.kind); return; }
+    if (!code.target) { message("remoteMode." + code.kind); return; }
+    if (code.kind === "public" && window.BilikaraInternetRemoteHost?.ownsInvitation?.(code.target)) {
+      message("remoteMode.self"); return;
+    }
     let valid;
     try { valid = (await platform.validate(code.target)).valid; }
     catch { if (active === ticket) message("remoteMode.failed"); return; }
     if (!dialog.open || active !== ticket) return;
-    if (!valid) { message("remoteMode.self"); return; }
+    if (!valid) { message(code.kind === "public" ? "remoteMode.expired" : "remoteMode.self"); return; }
     target = code.target;
     scanner.stop();
     surface.hidden = true;
     confirm.hidden = warning.hidden = false;
     delete status.dataset.i18n;
-    status.textContent = target;
+    status.textContent = code.kind === "public" ? new URL(target).origin : target;
     confirm.focus();
   }
   const scanner = window.BilikaraKtvScanner.surface({
@@ -277,7 +282,8 @@
       confirm.dataset.i18n = "purek.working";
       confirm.textContent = t("purek.working");
       try {
-        if (!(await platform.validate(target)).valid) { message("remoteMode.self"); return; }
+        if (window.BilikaraInternetRemoteHost?.ownsInvitation?.(target)) { message("remoteMode.self"); return; }
+        if (!(await platform.validate(target)).valid) { message(target.startsWith("https:") ? "remoteMode.expired" : "remoteMode.self"); return; }
         await stopAndEnter(target, {
           release, approvedReceipt,
           read: async (path = "/api/state") => {

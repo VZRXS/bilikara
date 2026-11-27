@@ -34,7 +34,9 @@ class LaunchRouterActivity : Activity() {
     @Suppress("DEPRECATION")
     val remoteTasks = tasks.filter { it.baseIntent.component?.className == RemoteModeActivity::class.java.name }
       .map { if (android.os.Build.VERSION.SDK_INT >= 29) it.taskId else it.persistentId }.toSet()
-    if (ModeRoute.restore(RemoteTarget.onDevice(prefs.getString("target", null)) != null, recorded, remoteTasks)) {
+    // RemoteModeActivity validates/decrypts before loading. A lost key in a
+    // retained task must still take the deliberate return-to-Host path.
+    if (ModeRoute.restore(prefs.contains("target"), recorded, remoteTasks)) {
       startActivity(Intent(this, RemoteModeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } else {
       prefs.edit().remove("target").remove("task").apply()

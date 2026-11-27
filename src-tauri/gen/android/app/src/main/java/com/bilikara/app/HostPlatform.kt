@@ -73,7 +73,7 @@ internal class HostPlatform(private val activity: AppCompatActivity,
           }
           "validate-remote-target" -> JSONObject().put("valid", RemoteTarget.onDevice(input.optString("target")) != null)
           "enter-remote-mode" -> {
-            val target = RemoteTarget.onDevice(input.optString("target")) ?: error("Invalid LAN target")
+            val target = RemoteTarget.onDevice(input.optString("target")) ?: error("Invalid Remote target")
             val pausedItem = input.getString("pausedItem")
             require(pausedItem.length <= 256)
             // An invalid position hint is dropped: pausedItem alone still keeps

@@ -20,6 +20,63 @@ import kotlin.concurrent.thread
 
 @RunWith(AndroidJUnit4::class)
 class RemoteNetworkPolicyTest {
+  @Test fun publicPolicyAllowsADataChannelWithoutMediaCaptureOrExternalIceServers() {
+    val entry = "https://rtc.kevinx96.icu/remote.html#room=" + "R".repeat(27) + "&join=" + "J".repeat(43) +
+      "&expires=" + (System.currentTimeMillis() + 60000)
+    val target = RemoteTarget.onDevice(entry)!!
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val received = CountDownLatch(1)
+    ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
+      lateinit var view: WebView
+      scenario.onActivity { activity ->
+        view = WebView(activity)
+        activity.setContentView(view)
+        view.settings.javaScriptEnabled = true
+        view.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        view.webChromeClient = object : WebChromeClient() {
+          override fun onReceivedTitle(v: WebView, title: String?) { if (title == "delivered") received.countDown() }
+        }
+        assertTrue(ModeNetworkPolicy.install(target) { activity.runOnUiThread {
+          view.loadDataWithBaseURL(target.entry, """<script>
+            const a=new RTCPeerConnection({iceServers:[]}), b=new RTCPeerConnection({iceServers:[]});
+            async function description(p, s) {
+              await p.setLocalDescription(s);
+              if(p.iceGatheringState!=='complete') await new Promise(r=>p.onicegatheringstatechange=()=>{
+                if(p.iceGatheringState==='complete')r()
+              });
+              return p.localDescription;
+            }
+            b.ondatachannel=e=>{e.channel.onmessage=m=>document.title=m.data};
+            const dc=a.createDataChannel('bilikara-control'); dc.onopen=()=>dc.send('delivered');
+            (async()=>{await b.setRemoteDescription(await description(a,await a.createOffer()));
+              await a.setRemoteDescription(await description(b,await b.createAnswer()))})();
+          </script>""","text/html","UTF-8",null)
+        } })
+      }
+      try { assertTrue(received.await(25,TimeUnit.SECONDS)) }
+      finally {
+        val restored = CountDownLatch(1)
+        scenario.onActivity { activity ->
+          activity.setContentView(android.view.View(activity)); view.destroy()
+          ModeNetworkPolicy.install(null) { restored.countDown() }
+        }
+        assertTrue(restored.await(5, TimeUnit.SECONDS))
+      }
+    }
+  }
+
+  @Test fun persistedPublicRouteRequiresAnIntactEncryptedInvitation() {
+    val entry = "https://rtc.kevinx96.icu/remote.html#room=" + "R".repeat(27) + "&join=" + "J".repeat(43) +
+      "&expires=" + (System.currentTimeMillis() + 60000)
+    val target = RemoteTarget.onDevice(entry)!!
+    val stored = RemoteTargetStorage.encode(target)
+    assertFalse(stored.contains("J".repeat(43)))
+    assertNotEquals(stored, RemoteTargetStorage.encode(target))
+    assertNull(RemoteTargetStorage.read(entry))
+    assertNull(RemoteTargetStorage.read(stored.dropLast(8)))
+    assertEquals(entry, RemoteTargetStorage.read(stored)?.entry)
+  }
+
   @Test fun legacyExplicitLaunchRoutesAndRotationIsHandledByTheRemoteActivity() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val manager = context.packageManager

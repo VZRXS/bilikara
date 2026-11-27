@@ -70,7 +70,7 @@ class RemoteModeRestart : Activity() {
                        complete: (Boolean) -> Unit) {
       check(stopHandler == null)
       val prefs = ModeRoute.preferences(activity)
-      check(prefs.edit().putString("target", target.entry).putString("pausedItem", pausedItem)
+      check(prefs.edit().putString("target", RemoteTargetStorage.encode(target)).putString("pausedItem", pausedItem)
         .apply {
           RemoteResume.keys.forEach { remove(it) }
           if (resume != null) {

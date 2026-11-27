@@ -3749,6 +3749,13 @@ body.remote-identity-modal-open {
   display: none;
 }
 
+.android-room-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.android-room-actions .primary-button {
+  grid-column: 1 / -1;
+}
+
 .rating-modal-backdrop {
   position: absolute;
   inset: 0;

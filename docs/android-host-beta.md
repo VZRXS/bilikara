@@ -63,13 +63,18 @@ rebuild kit are assembled by `app/media.gradle.kts`; see the
 [media rebuild contract](../media-libav/REBUILD.md#android). This establishes
 software availability, not physical receiver qualification.
 
-## Use the Android app as a LAN Remote
+## Use the Android app as a LAN or Internet Remote
 
-On the Host playback toolbar, tap **Switch to Remote**, scan another Host's LAN QR
-code with the camera or import its image, then confirm the displayed address.
+On the Host playback toolbar, tap **Switch to Remote**, scan another Host's LAN or
+public room QR code with the camera or import its image, then confirm the displayed address.
 The scanner accepts an explicit private, link-local or carrier-grade NAT IPv4
-address and port. It rejects this device's own addresses. Public room codes
-show a message that LAN mode is required. The switch is hidden in legacy mode.
+address and port. It rejects this device's own addresses and active room invitation.
+The same Host can offer both entrances. A LAN code opens its local Remote. A public code opens
+`https://rtc.kevinx96.icu/remote.html` with the invitation in its URL fragment.
+The app accepts the Host-generated room ID, join token and unexpired millisecond timestamp
+in their canonical order. The confirmation shows only the public site. Android Keystore
+protects the invitation stored for task restoration. Returning to Host clears it.
+The switch is hidden in legacy mode.
 
 The local Host pauses the current program, waits for an active cast to disconnect,
 and closes its public signaling room before handing off. If a step fails, the
@@ -122,6 +127,26 @@ The WebView keeps its original proxy rules for navigation. This mode requires
 WebView proxy override support. Remote receives only its origin-scoped mode
 bridge, with main-frame validation. LAN camera requests are denied. Image
 import uses Android's document picker.
+
+Public rooms admit the hosted HTTPS origin and its WSS signaling origin on port 443.
+The client connects to `/v1/rooms/<room-id>/socket` and authenticates both ordered
+DataChannels using the room password. Mixed content is blocked. The HTTP proxy
+exceptions contain no relay hosts. Chromium's ICE stack uses the default
+`stun:stun.cloudflare.com:3478` or the bounded STUN/TURN configuration supplied by
+the current signaling service. Direct peer candidates and relay media sockets belong
+to WebRTC, outside WebViewClient's HTTP request interception. The existing cover
+fetcher retains its raster-only CDN rules. The public document can request camera
+capture after Android camera consent. DataChannels require no microphone or camera grant.
+
+The room form shows connection errors with Retry, Scan again and Return to Host.
+Page loading has a 12-second deadline. A foreground join has a 65-second overall
+deadline in addition to the transport's stage deadlines. Backgrounding the app
+retains its document and the existing 180-second presence grace, page proof and Host
+approval rules. Explicit return attempts to acknowledge departure before closing
+the channels, peer and signaling socket. If the path has already failed, the Host
+expires its disconnected lease. Deploy the updated shared Remote assets to enable
+the app controls on the public site. Device ICE/TURN connectivity requires a separate
+network and APK test.
 
 ## Android System WebView compatibility
 

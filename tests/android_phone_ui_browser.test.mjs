@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
-import {mkdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {createRequire} from 'node:module';
@@ -134,13 +134,29 @@ const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySe
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
 const go = async (page,name) => {await page.locator(`[data-android-page="${name}"]`).click();await settle(page);};
 
-async function scanLanHost(page) {
+async function scanLanHost(page, target = 'http://192.168.55.2:8765/remote') {
   const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0,'M');
-  const target = 'http://192.168.55.2:8765/remote';
   qr.addData(target); qr.make();
   await page.locator('#remote-mode-image-input').setInputFiles({name:'host.svg',mimeType:'image/svg+xml',buffer:Buffer.from(qr.createSvgTag({cellSize:6,margin:24,scalable:false}))});
   return target;
 }
+
+test('Android scans a public invitation without exposing the join credential in the confirmation', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{platformBridge:true});
+  const room='https://rtc.kevinx96.icu/remote.html#room='+'R'.repeat(27)+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+60000);
+  await page.locator('#android-remote-switch').click();
+  await scanLanHost(page,room);
+  await page.locator('#android-remote-enter').waitFor({state:'visible'});
+  assert.equal(await page.locator('#android-remote-status').innerText(),'https://rtc.kevinx96.icu');
+  await page.evaluate(()=>{BilikaraInternetRemoteHost.ownsInvitation=()=>true;});
+  await page.locator('#android-remote-enter').click();
+  await page.waitForFunction(()=>document.querySelector('#android-remote-status').dataset.i18n==='remoteMode.self');
+  assert.deepEqual(await page.evaluate(()=>modeActions),[]);
+  await page.evaluate(()=>{BilikaraInternetRemoteHost.ownsInvitation=()=>false;});
+  await page.locator('#android-remote-enter').click();
+  await page.waitForFunction(()=>modeActions.some(([action])=>action==='enter-remote-mode'));
+  assert.equal((await page.evaluate(()=>modeActions.find(([action])=>action==='enter-remote-mode')))[1],room);
+});
 
 for (const previousSession of ['cold','return','rescan']) test('Android saved session on '+previousSession,
   {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
@@ -1206,6 +1222,125 @@ async function assertFirstPlayAt(page, position) {
     assert.ok(Math.abs(times[role]-position)<0.05,`${role} first play at ${times[role]}, expected ${position}`);
   }
 }
+
+test('hosted Android room retries on errors, connects both local RTC lanes and retires presence before exit',
+  {timeout:90000}, async t=>{
+    const origin='https://rtc.kevinx96.icu';
+    const room='R'.repeat(27);
+    const entry=origin+'/remote.html#room='+room+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+300000);
+    const browser=await chromium.launch();
+    t.after(()=>browser.close());
+    const context=await browser.newContext({viewport:{width:360,height:740},serviceWorkers:'block'});
+    const assets=path.join(root,'static');
+    await context.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      const file=path.resolve(assets,'.'+url.pathname);
+      if(url.origin!==origin || !file.startsWith(assets+path.sep) || !existsSync(file)) return route.abort();
+      return route.fulfill({path:file});
+    });
+    await context.addInitScript(()=>{
+      window.actions=[];
+      window.presences=[];
+      window.signals=[];
+      window.BilikaraRemoteMode={postMessage(message){
+        const {action}=JSON.parse(message);
+        actions.push(action);
+        if(action==='exit-remote-mode') window.BilikaraRemoteTransport.leaveAndroidRoom();
+      }};
+      if (location.search==='?browser') delete window.BilikaraRemoteMode;
+      // The two real Chromium peers exchange only local host candidates.
+      const LocalPeer=window.RTCPeerConnection;
+      window.RTCPeerConnection=class extends LocalPeer {constructor(){super({iceServers:[]});}};
+      window.WebSocket=class extends EventTarget {
+        static OPEN=1;
+        constructor(url){
+          super(); signals.push(url);
+          this.readyState=1;
+          queueMicrotask(async()=>{
+            this.dispatchEvent(new Event('open'));
+            if(signals.length===1){this.close(4004);return;}
+            if(signals.length===2){this.dispatchEvent(new Event('error'));return;}
+            const peer=this.peer=new LocalPeer({iceServers:[]});
+            const wire=window.BilikaraInternetTransport;
+            for (const label of ['bilikara-control','bilikara-bulk']) {
+              const channel=peer.createDataChannel(label);
+              const decoder=new wire.Decoder();
+              channel.onmessage=event=>{
+                for(const msg of decoder.consume(event.data)){
+                  if(msg.type==='auth') wire.send(channel,msg.password==='room-password'?{type:'auth.ok'}:{type:'auth.failed',reason:'wrong_password'});
+                  if(msg.type==='request'){
+                    const {id,kind,body}=msg.envelope;
+                    const data=kind==='state.get'?{state_revision:1,playlist:[],capabilities:{ktv_page_presence:true}}:
+                      kind==='session.set_identity'?{name:body.name}:{connection_id:'fixture-connection'};
+                    if(kind==='ktv.presence') presences.push(body);
+                      const acknowledge=()=>wire.send(channel,{type:'response',request_id:id,accepted:true,data});
+                      if(kind==='ktv.presence' && body.leaving) window.acknowledgeDeparture=acknowledge;
+                      else acknowledge();
+                  }
+                  if(msg.type==='ping') wire.send(channel,{type:'pong',at:msg.at});
+                }
+              };
+            }
+            await peer.setLocalDescription(await peer.createOffer());
+            await wire.waitForIceGathering(peer);
+            this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'offer',from:'host',payload:peer.localDescription})}));
+          });
+        }
+        send(raw){
+          const {type,payload}=JSON.parse(raw);
+          if(type==='answer' && signals.length===3) window.unanswered=true;
+          else if(type==='answer') this.peer.setRemoteDescription(payload);
+        }
+        close(code=1000){
+          this.readyState=3;
+          this.dispatchEvent(new CloseEvent('close',{code}));
+        }
+      };
+    });
+    const page=await context.newPage();
+    await page.goto(entry);
+    const form=page.locator('.internet-remote-join-overlay form');
+    await form.locator('input[name=identity]').fill('Singer');
+    await form.locator('input[name=password]').fill('mistyped');
+    const submit=form.locator('button[type=submit]');
+    await submit.click();
+    const error=form.locator('[data-room-error]');
+    await error.waitFor({state:'visible'});
+    assert.equal(await error.innerText(),await page.evaluate(()=>t('remoteMode.missingRoom')));
+    assert.equal(await submit.innerText(),await page.evaluate(()=>t('remoteMode.retry')));
+    const rescan=form.locator('[data-i18n="remoteMode.rescan"]');
+    assert.equal((await rescan.boundingBox()).height,44);
+    await rescan.click();
+    assert.ok(await page.evaluate(()=>actions.includes('rescan-remote-mode')));
+    await submit.click();
+    await page.waitForFunction(()=>document.querySelector('[data-room-error]').textContent===t('internetRemote.signalingUnavailable'));
+    await page.clock.install();
+    await submit.click();
+    await page.waitForFunction(()=>window.unanswered);
+    await page.clock.fastForward(21000);
+    await page.waitForFunction(()=>document.querySelector('[data-room-error]').textContent===t('internetRemote.transportTimeout'));
+    await submit.click();
+    await page.waitForFunction(()=>document.querySelector('[data-room-error]').textContent===t('internetRemote.wrongPassword'));
+    await form.locator('input[name=password]').fill('room-password');
+    await submit.click();
+    await page.waitForFunction(()=>document.documentElement.dataset.remoteTransport==='internet' && presences.length===1);
+    assert.deepEqual(await page.evaluate(()=>[...new Set(signals)]),['wss://rtc.kevinx96.icu/v1/rooms/'+room+'/socket']);
+    await page.locator('#remote-mode-exit').click();
+      await page.waitForFunction(()=>typeof window.acknowledgeDeparture==='function');
+      assert.equal(await page.evaluate(()=>actions.includes('room-left')),false);
+      await page.evaluate(()=>{window.acknowledgeDeparture();});
+    await page.waitForFunction(()=>actions.includes('room-left'));
+    const [bound,left]=await page.evaluate(()=>presences);
+    assert.equal(left.leaving,true);
+    assert.equal(left.connection_id,'fixture-connection');
+    assert.equal(left.page_key,bound.page_key);
+    assert.ok(left.seq>bound.seq);
+    await page.goto(entry.replace('.html#','.html?browser#'));
+    await form.waitFor();
+    assert.equal(await rescan.count(),0);
+    assert.equal(await page.locator('#remote-mode-exit').isVisible(),false);
+    assert.equal(await page.evaluate(()=>typeof BilikaraRemoteTransport.leaveAndroidRoom),'undefined');
+  });
 
 test('Android return after a real Host restart keeps the continued song paused at its saved position',
   {timeout:120000,skip:!nativePhoneAvailable}, async t => {

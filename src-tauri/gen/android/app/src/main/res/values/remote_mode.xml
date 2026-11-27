@@ -1,4 +1,5 @@
 <resources>
+    <string name="remote_mode_expired">This public room invitation has expired. Ask the Host for a new code.</string>
     <string name="remote_mode_host">Return to Host</string>
     <string name="remote_mode_error">Cannot connect to this Host.</string>
     <string name="remote_mode_scan">Scan again</string>

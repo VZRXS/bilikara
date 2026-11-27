@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteTargetTest {
+  @Test fun publicInvitationPinsDocumentSiteAndSignalingWithoutHttpOrRelayProxyBypasses() {
+    val site = "https://rtc.kevinx96.icu"
+    val entry = "$site/remote.html#room=" + "R".repeat(27) + "&join=" + "J".repeat(43) + "&expires=100"
+    val t = RemoteTarget.parse(entry, emptySet(), 99)!!
+    assertEquals(entry, t.entry)
+    assertEquals(site, t.origin)
+    assertEquals(listOf("$site:443", "wss://rtc.kevinx96.icu:443"), t.proxyBypasses)
+    assertTrue(t.allowsDocument(entry))
+    assertTrue(t.allowsDocument("$site/remote.html"))
+    assertTrue(t.allows("$site/remote.css"))
+    assertFalse(t.allowsDocument("$site/remote.css"))
+    assertFalse(t.allowsDocument(entry.replace("R", "X")))
+    assertTrue(t.allowsCamera(site, entry))
+    assertFalse(t.allowsCamera("https://other.invalid", entry))
+    assertFalse(t.allowsCamera(site, "$site/other"))
+    val lan = RemoteTarget.parse("http://10.0.0.2:80/remote", emptySet())!!
+    assertFalse(lan.allowsCamera(lan.origin, lan.entry))
+    assertNull(RemoteTarget.parse(entry, emptySet(), 100))
+    for (bad in listOf(entry.replace("https:", "http:"), entry.replace("rtc.", "x@rtc."),
+      entry.replace(".icu/", ".icu.evil/"), entry.replace(".icu/", ".icu:443/"),
+      entry.replace("html#", "html?#"), entry.replace("&join=", "&join=x"), entry.replace("=100", "=0100"),
+      entry.replace("=100", "=9007199254740992"), entry+"\u0000", entry+"\n", entry+"&room=x", entry+"x".repeat(512))) {
+      assertNull(RemoteTarget.parse(bad, emptySet(), 99))
+    }
+    for (bad in listOf("http://rtc.kevinx96.icu/remote.html", "$site:444/test",
+      "https://user@rtc.kevinx96.icu/", "https://rtc.kevinx96.icu.evil/", "http://127.0.0.1/api/state",
+      "https://stun.cloudflare.com:3478/", "wss://other.invalid/socket")) assertFalse(t.allows(bad))
+    assertEquals(listOf("http://10.0.0.2:80"), RemoteTarget.parse("http://10.0.0.2:80/remote", emptySet())!!.proxyBypasses)
+  }
+
   @Test fun acceptsOnlyCanonicalPrivateIpv4AndExplicitPort() {
     val local = setOf("10.1.2.3")
     for (ip in listOf("10.0.0.1", "172.16.0.1", "172.31.255.1", "192.168.1.1", "100.64.0.1", "100.127.0.1", "169.254.1.1")) {

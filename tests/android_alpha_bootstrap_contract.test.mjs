@@ -111,11 +111,14 @@ const java = path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app");
 const policy = readFileSync(path.join(java, "ModeNetworkPolicy.kt"), "utf8");
 assert.match(policy, /removeImplicitRules\(\)/);
 assert.ok(policy.includes('addBypassRule("http://127.0.0.1").addBypassRule("http://localhost")'));
-assert.ok(policy.includes('addProxyRule(reject).addBypassRule("http://${target.address}:${target.port}")'));
+assert.match(policy,/rules\.addProxyRule\(reject\)\s+target\.proxyBypasses\.forEach \{ rules\.addBypassRule\(it\) \}/);
+const target = readFileSync(path.join(java, "RemoteTarget.kt"), "utf8");
+assert.ok(target.includes('if (isPublic) listOf("$PUBLIC_ORIGIN:443", "wss://$PUBLIC_HOST:443")'));
+assert.ok(target.includes('else listOf("http://$address:$port")'));
 const remote = readFileSync(path.join(java, "RemoteModeActivity.kt"), "utf8");
-for (const hook of ["shouldOverrideUrlLoading", "shouldInterceptRequest"]) {
-  assert.match(remote.slice(remote.indexOf("override fun " + hook)).split("override fun")[1], /target\.allows\(request.url.toString\(\)\)/);
-}
+const hook = name => remote.slice(remote.indexOf("override fun " + name)).split("override fun")[1];
+assert.match(hook("shouldOverrideUrlLoading"),/target\.allowsDocument\(request.url.toString\(\)\)/);
+assert.match(hook("shouldInterceptRequest"),/if \(request.isForMainFrame\) target\.allowsDocument\(request.url.toString\(\)\) else target\.allows\(request.url.toString\(\)\)/);
 activity = readFileSync(path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app/MainActivity.kt"), "utf8");
 assert.ok(contains("FLAG_KEEP_SCREEN_ON", activity));
 assert.ok(!contains("PARTIAL_WAKE_LOCK", activity));

@@ -9878,7 +9878,8 @@ if (modeExit && typeof modeBridge?.postMessage === "function" &&
     }
     // Registration has no dismiss action. Offer the native exit confirmation
     // instead of trapping Back or abandoning an identity draft immediately.
-    if (remoteIdentityModalIsOpen() && !state.remoteIdentity.registered) return "confirm-exit";
+    if (remoteIdentityModalIsOpen() && !state.remoteIdentity.registered ||
+      document.querySelector(".internet-remote-join-overlay:not(.hidden)")) return "confirm-exit";
     const escape = new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true});
     if (!focused.dispatchEvent(escape)) return true;
     if (state.openQueueMenuId || state.openHistoryMenuId) { closeOpenMenus(); return true; }
