@@ -20,6 +20,40 @@ import kotlin.concurrent.thread
 
 @RunWith(AndroidJUnit4::class)
 class RemoteNetworkPolicyTest {
+  @Test fun oldRoomBecomesInteractiveAfterWebViewFinishesLoading() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val origin = "https://rtc.kevinx96.icu/remote"
+    // Exercise both signals from old hosted pages with an actual WebView.
+    for (insert in listOf("document.body.appendChild(document.createElement('input')).id='internet-join-password'",
+        "document.documentElement.dataset.remoteTransport='internet'")) {
+      ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
+        val ready = CountDownLatch(1)
+        lateinit var view: WebView
+        lateinit var deadline: RemoteLoadDeadline
+        scenario.onActivity { activity ->
+          view = WebView(activity)
+          activity.setContentView(view)
+          deadline = RemoteLoadDeadline({ task, ms -> view.postDelayed(task, ms) }, { view.removeCallbacks(it) })
+          view.settings.javaScriptEnabled = true
+          view.webViewClient = object : android.webkit.WebViewClient() {
+            override fun onPageFinished(v: WebView, url: String) {
+              deadline.start {}
+              watchPublicRoom(v, deadline, { v.url == origin }) { ready.countDown() }
+              v.evaluateJavascript("setTimeout(function(){ $insert }, 60)", null)
+            }
+          }
+          view.loadDataWithBaseURL(origin, "<html><body></body></html>", "text/html", "UTF-8", null)
+        }
+        try { assertTrue("late room UI was never detected", ready.await(6, TimeUnit.SECONDS)) }
+        finally { scenario.onActivity { activity ->
+          deadline.cancel()
+          activity.setContentView(android.view.View(activity))
+          view.destroy()
+        } }
+      }
+    }
+  }
+
   @Test fun publicPolicyAllowsADataChannelWithoutMediaCaptureOrExternalIceServers() {
     val entry = "https://rtc.kevinx96.icu/remote.html#room=" + "R".repeat(27) + "&join=" + "J".repeat(43) +
       "&expires=" + (System.currentTimeMillis() + 60000)
@@ -74,7 +108,7 @@ class RemoteNetworkPolicyTest {
     assertNotEquals(stored, RemoteTargetStorage.encode(target))
     assertNull(RemoteTargetStorage.read(entry))
     assertNull(RemoteTargetStorage.read(stored.dropLast(8)))
-    assertEquals(entry, RemoteTargetStorage.read(stored)?.entry)
+    assertEquals(entry.replace("/remote.html#", "/remote#"), RemoteTargetStorage.read(stored)?.entry)
   }
 
   @Test fun legacyExplicitLaunchRoutesAndRotationIsHandledByTheRemoteActivity() {

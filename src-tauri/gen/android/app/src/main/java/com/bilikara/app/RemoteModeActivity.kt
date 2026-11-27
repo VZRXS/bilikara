@@ -53,6 +53,17 @@ internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: 
   }
 }
 
+// Earlier hosted clients insert the form on their first request, after load.
+// An already-authorized client also marks the document when its room is usable.
+internal fun watchPublicRoom(view: WebView, deadline: RemoteLoadDeadline, currentDocument: () -> Boolean, ready: () -> Unit) {
+  deadline.watchDocument({ result ->
+    if (currentDocument()) {
+      view.evaluateJavascript("""!!document.getElementById('internet-join-password') ||
+        document.documentElement.dataset.remoteTransport === 'internet'""") { result(it == "true" && currentDocument()) }
+    }
+  }, ready)
+}
+
 /** Both Remote transports run without a Tauri WebView or Host bridges. */
 class RemoteModeActivity : AppCompatActivity() {
   private lateinit var frame: LinearLayout
@@ -202,6 +213,10 @@ class RemoteModeActivity : AppCompatActivity() {
     }
     var roomFormReady = false
     var headerReady = false
+    fun revealPublicRoom() {
+      deadline.cancel()
+      view.visibility = View.VISIBLE
+    }
     fun claimExit() {
       // A room-form handshake claims the new UI. Older hosted forms are
       // detected separately on load and retain the system Back exit.
@@ -213,10 +228,10 @@ class RemoteModeActivity : AppCompatActivity() {
       if (page === view) when (action) {
         // A late handshake can hide the fallback without resizing an already
         // visible document. At the next navigation its height is decided anew.
-        "hello" -> { headerReady = true; claimExit() }
+        "hello" -> { headerReady = true; claimExit(); if (target.isPublic) revealPublicRoom() }
         "exit-remote-mode" -> leave()
         "rescan-remote-mode" -> leave(true)
-        "room-form" -> { roomFormReady = true; claimExit(); deadline.cancel(); view.visibility = View.VISIBLE }
+        "room-form" -> { roomFormReady = true; claimExit(); revealPublicRoom() }
         "room-left" -> leavingRoom?.run()
       }
     }
@@ -249,14 +264,16 @@ class RemoteModeActivity : AppCompatActivity() {
         fallback.visibility = View.VISIBLE
       }
       override fun onPageFinished(v: WebView, url: String) {
-        if (page === v && url == v.url && target.allowsDocument(url)) {
+        val committed = v.url ?: return
+        // The hosted form can strip its invitation fragment before this callback.
+        val sameDocument = committed == url || target.isPublic && target.allowsDocument(committed) &&
+          committed.substringBefore('#') == url.substringBefore('#')
+        if (page === v && sameDocument && target.allowsDocument(url)) {
           if (!target.isPublic || roomFormReady) deadline.cancel()
-          else v.evaluateJavascript("!!document.getElementById('internet-join-password')") { present ->
-            if (page === v && v.url == url && present == "true") {
-              deadline.cancel()
-              fallback.visibility = View.GONE
-            }
-          }
+          else watchPublicRoom(v, deadline, {
+            val current = v.url.orEmpty()
+            page === v && target.allowsDocument(current) && current.substringBefore('#') == committed.substringBefore('#')
+          }) { fallback.visibility = View.GONE }
           v.visibility = View.VISIBLE
         }
       }

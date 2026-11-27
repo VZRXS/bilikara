@@ -8,11 +8,30 @@ class RemoteTargetTest {
     val site = "https://rtc.kevinx96.icu"
     val entry = "$site/remote.html#room=" + "R".repeat(27) + "&join=" + "J".repeat(43) + "&expires=100"
     val t = RemoteTarget.parse(entry, emptySet(), 99)!!
-    assertEquals(entry, t.entry)
+    val canonical = entry.replace("/remote.html#", "/remote#")
+    assertEquals(canonical, t.entry)
+    assertEquals(canonical, RemoteTarget.parse(canonical, emptySet(), 99)?.entry)
     assertEquals(site, t.origin)
     assertEquals(listOf("$site:443", "wss://rtc.kevinx96.icu:443"), t.proxyBypasses)
     assertTrue(t.allowsDocument(entry))
     assertTrue(t.allowsDocument("$site/remote.html"))
+    for (path in listOf("/remote.html", "/remote")) {
+      val document = site + path
+      val invitation = document + "#" + entry.substringAfter('#')
+      for (allowed in listOf(document, invitation)) {
+        assertTrue(allowed, t.allowsDocument(allowed))
+        assertTrue(t.allowsCamera(site, allowed))
+      }
+      for (rejected in listOf(document + "?", document + "#", document + "/",
+        invitation.replace("#", "?flag=1#"), invitation.replace("=100", "=101"),
+        invitation.replace("&join=J", "&join=X"), invitation.replace("#room=R", "#room=X"),
+        invitation.replace("rtc.", "user@rtc."), invitation.replace(".icu/", ".icu.evil/"),
+        invitation.replace(".icu/", ".icu:444/"), invitation.replace("https:", "http:"),
+        invitation.replace(path+"#", "/other#"), invitation.replace(path+"#", "/x/.."+path+"#"))) {
+        assertFalse(rejected, t.allowsDocument(rejected))
+        assertFalse(rejected, t.allowsCamera(site, rejected))
+      }
+    }
     assertTrue(t.allows("$site/remote.css"))
     assertFalse(t.allowsDocument("$site/remote.css"))
     assertFalse(t.allowsDocument(entry.replace("R", "X")))

@@ -11,9 +11,9 @@
 
   function classify(raw, localUrls = [], now = Date.now()) {
     if (typeof raw !== "string" || raw.length > 512 || /\s/.test(raw)) return {kind: "invalid"};
-    const room = /^https:\/\/rtc\.kevinx96\.icu\/remote\.html#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=([1-9]\d{0,15})$/.exec(raw);
+    const room = /^https:\/\/rtc\.kevinx96\.icu\/remote(?:\.html)?#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=([1-9]\d{0,15})$/.exec(raw);
     if (room && Number.isSafeInteger(Number(room[1]))) {
-      return Number(room[1]) > now ? {kind: "public", target: raw} : {kind: "expired"};
+      return Number(room[1]) > now ? {kind: "public", target: raw.replace("/remote.html#", "/remote#")} : {kind: "expired"};
     }
     const lan = /^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):([1-9]\d{0,4})\/remote(?:\/|\.html)?$/.exec(raw);
     if (!lan || Number(lan[2]) > 65535) return {kind: "invalid"};

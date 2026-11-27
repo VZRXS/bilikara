@@ -29,7 +29,14 @@ test('QR admission uses the literal IPv4, port and path before URL normalization
     assert.equal(classify(raw).kind,'invalid',raw);
   }
   const room = 'https://rtc.kevinx96.icu/remote.html#room='+'a'.repeat(27)+'&join='+'b'.repeat(43)+'&expires=100';
-  assert.deepEqual(classify(room, [], 99), {kind:'public',target:room});
+  const canonical = room.replace('/remote.html#','/remote#');
+  for (const invitation of [room, canonical]) {
+    assert.deepEqual(classify(invitation, [], 99), {kind:'public',target:canonical});
+    assert.equal(classify(invitation, [], 100).kind,'expired');
+    for (const path of ['/remote/', '/remote.html/', '/remote?', '/remote.html?x=1', '/other', '/%72emote', '/x/../remote']) {
+      assert.equal(classify(canonical.replace('/remote#',path+'#'), [], 99).kind,'invalid',path);
+    }
+  }
   assert.deepEqual(classify(room, [], 100), {kind:'expired'});
   assert.equal(classify(room.replace('.icu/', '.icu.other/')).kind,'invalid');
   for (const raw of [room.replace('https:', 'http:'), room.replace('rtc.', 'user@rtc.'),

@@ -1137,7 +1137,8 @@
   }
 
   window.BilikaraInternetRemoteHost = {
-    ownsInvitation: url => Boolean(state.roomId && url.startsWith(`${SIGNAL_ORIGIN}/remote.html#room=${state.roomId}&`)),
+    ownsInvitation: url => Boolean(state.roomId && ["/remote", "/remote.html"].some(path =>
+      url.startsWith(`${SIGNAL_ORIGIN}${path}#room=${state.roomId}&`))),
     async stop() {
       if (state.busy) throw new Error("room_busy");
       if (!state.roomId) return;

@@ -127,6 +127,17 @@ test('retired admission is closed before replacement admission and cannot claim 
   assert.equal(old.control.frames.some(frame=>frame.type==='auth.ok'),false);
 });
 
+test('Host recognizes its own public room through either document path',()=>{
+  const {owner,sandbox}=fixture();
+  const {ownsInvitation}=sandbox.BilikaraInternetRemoteHost;
+  for (const path of ['/remote','/remote.html']) {
+    const url=`https://rtc.kevinx96.icu${path}#room=${owner.state.roomId}&join=${'J'.repeat(43)}&expires=100`;
+    assert.equal(ownsInvitation(url),true);
+    assert.equal(ownsInvitation(url.replace('rtc.', 'another.')),false);
+    assert.equal(ownsInvitation(url.replace('room=R','room=X')),false);
+  }
+});
+
 test('Runtime admission failure is an explicit authentication outcome',async()=>{
   const f=fixture(),peer=await createOpened(f);
   f.sandbox.admissionError=true;

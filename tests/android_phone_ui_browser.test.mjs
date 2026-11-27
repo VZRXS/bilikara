@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
-import {existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createServer as createHttpsServer} from 'node:https';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {createRequire} from 'node:module';
@@ -155,7 +156,7 @@ test('Android scans a public invitation without exposing the join credential in 
   await page.evaluate(()=>{BilikaraInternetRemoteHost.ownsInvitation=()=>false;});
   await page.locator('#android-remote-enter').click();
   await page.waitForFunction(()=>modeActions.some(([action])=>action==='enter-remote-mode'));
-  assert.equal((await page.evaluate(()=>modeActions.find(([action])=>action==='enter-remote-mode')))[1],room);
+  assert.equal((await page.evaluate(()=>modeActions.find(([action])=>action==='enter-remote-mode')))[1],room.replace('/remote.html#','/remote#'));
 });
 
 for (const previousSession of ['cold','return','rescan']) test('Android saved session on '+previousSession,
@@ -1223,22 +1224,44 @@ async function assertFirstPlayAt(page, position) {
   }
 }
 
-test('hosted Android room retries on errors, connects both local RTC lanes and retires presence before exit',
+const hostedRoomEntries=[['/remote.html',200],['/remote',200],['/remote.html',307],['/remote.html',308]];
+for (const [initialPath, entryStatus] of hostedRoomEntries) test(
+  `hosted Android room via ${initialPath} (${entryStatus}) retries, joins both RTC lanes and retires presence`,
   {timeout:90000}, async t=>{
     const origin='https://rtc.kevinx96.icu';
     const room='R'.repeat(27);
-    const entry=origin+'/remote.html#room='+room+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+300000);
-    const browser=await chromium.launch();
-    t.after(()=>browser.close());
-    const context=await browser.newContext({viewport:{width:360,height:740},serviceWorkers:'block'});
+    const entry=origin+initialPath+'#room='+room+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+300000);
     const assets=path.join(root,'static');
+    const tls=path.join(root,'tests/fixtures/video_service');
+    const requests=[];
+    const redirect=entryStatus!==200;
+    const server=createHttpsServer({cert:readFileSync(path.join(tls,'cert.pem')),key:readFileSync(path.join(tls,'key.pem'))},(request,response)=>{
+      requests.push(request.url);
+      if (request.url==='/remote.html' && redirect) response.writeHead(entryStatus,{Location:'/remote'}).end();
+      else if (['/remote','/remote.html'].includes(request.url.split('?')[0])) {
+        response.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(readFileSync(path.join(assets,'remote.html')));
+      } else response.writeHead(404).end();
+    });
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+    let browser;
+    t.after(async()=>{
+      try { await browser?.close(); }
+      finally { server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); }
+    });
+    // Keep the TLS site on loopback and allow local ICE's multicast DNS candidates.
+    browser=await chromium.launch({args:['--no-proxy-server',
+      '--host-resolver-rules=MAP rtc.kevinx96.icu 127.0.0.1:'+server.address().port+
+        ', MAP * ~NOTFOUND, EXCLUDE *.local, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
+    const context=await browser.newContext({viewport:{width:360,height:740},serviceWorkers:'block',ignoreHTTPSErrors:true});
     await context.route('**/*',async route=>{
       const url=new URL(route.request().url());
+      if (url.origin===origin && route.request().isNavigationRequest()) return route.continue();
       const file=path.resolve(assets,'.'+url.pathname);
       if(url.origin!==origin || !file.startsWith(assets+path.sep) || !existsSync(file)) return route.abort();
       return route.fulfill({path:file});
     });
     await context.addInitScript(()=>{
+      window.invitationAtLoad=location.hash;
       window.actions=[];
       window.presences=[];
       window.signals=[];
@@ -1323,8 +1346,12 @@ test('hosted Android room retries on errors, connects both local RTC lanes and r
       };
     });
     const page=await context.newPage();
-    await page.goto(entry);
-    assert.equal(page.url(),origin+'/remote.html');
+    const response=await page.goto(entry);
+    assert.equal(response.status(),200);
+    assert.deepEqual(requests,redirect?['/remote.html','/remote']:[initialPath]);
+    if (redirect) assert.equal((await response.request().redirectedFrom().response()).status(),entryStatus);
+    assert.equal(await page.evaluate(()=>invitationAtLoad),new URL(entry).hash);
+    assert.equal(page.url(),origin+(redirect?'/remote':initialPath));
     const form=page.locator('.internet-remote-join-overlay form');
     await form.locator('input[name=identity]').fill('Singer');
     await form.locator('input[name=password]').fill('mistyped');
@@ -1368,7 +1395,7 @@ test('hosted Android room retries on errors, connects both local RTC lanes and r
     assert.equal(left.connection_id,'fixture-connection');
     assert.equal(left.page_key,bound.page_key);
     assert.ok(left.seq>bound.seq);
-    await page.goto(entry.replace('.html#','.html?browser#'));
+    await page.goto(entry.replace('#','?browser#'));
     assert.equal(new URL(page.url()).hash,new URL(entry).hash);
     await form.waitFor();
     assert.equal(await rescan.count(),0);

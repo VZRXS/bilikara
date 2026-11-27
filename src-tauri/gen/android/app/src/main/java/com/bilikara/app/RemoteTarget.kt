@@ -11,7 +11,11 @@ internal class RemoteTarget private constructor(val address: String, val port: I
   val proxyBypasses get() = if (isPublic) listOf("$PUBLIC_ORIGIN:443", "wss://$PUBLIC_HOST:443")
     else listOf("http://$address:$port")
 
-  fun allowsDocument(raw: String) = if (isPublic) raw == entry || raw == "$PUBLIC_ORIGIN/remote.html" else allows(raw)
+  // WebView can report the inherited fragment on a redirect, or the bare
+  // document URL for a network request and after history.replaceState.
+  private val publicDocuments = if (isPublic) setOf(entry, entry.replace("/remote#", "/remote.html#"),
+    "$PUBLIC_ORIGIN/remote", "$PUBLIC_ORIGIN/remote.html") else emptySet()
+  fun allowsDocument(raw: String) = if (isPublic) raw in publicDocuments else allows(raw)
   fun allowsCamera(sourceOrigin: String, document: String) =
     isPublic && (sourceOrigin == origin || sourceOrigin == "$origin/") && allowsDocument(document)
 
@@ -25,7 +29,7 @@ internal class RemoteTarget private constructor(val address: String, val port: I
   companion object {
     private const val PUBLIC_HOST = "rtc.kevinx96.icu"
     private const val PUBLIC_ORIGIN = "https://$PUBLIC_HOST"
-    private val room = Regex("""https://rtc\.kevinx96\.icu/remote\.html#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=([1-9][0-9]{0,15})""")
+    private val room = Regex("""https://rtc\.kevinx96\.icu/remote(?:\.html)?#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=([1-9][0-9]{0,15})""")
     private val qr = Regex("""http://([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([1-9][0-9]{0,4})/remote(?:/|\.html)?""")
 
     fun parse(raw: String?, localAddresses: Set<String>, now: Long = System.currentTimeMillis()): RemoteTarget? {
@@ -33,7 +37,7 @@ internal class RemoteTarget private constructor(val address: String, val port: I
       room.matchEntire(raw)?.let {
         val expires = it.groupValues[1].toLong()
         if (expires <= now || expires > 9007199254740991L) return null
-        return RemoteTarget(PUBLIC_HOST, 443, raw, expires)
+        return RemoteTarget(PUBLIC_HOST, 443, raw.replace("/remote.html#", "/remote#"), expires)
       }
       val match = qr.matchEntire(raw) ?: return null
       val (address, portText) = match.destructured

@@ -70,7 +70,10 @@ public room QR code with the camera or import its image, then confirm the displa
 The scanner accepts an explicit private, link-local or carrier-grade NAT IPv4
 address and port. It rejects this device's own addresses and active room invitation.
 The same Host can offer both entrances. A LAN code opens its local Remote. A public code opens
-`https://rtc.kevinx96.icu/remote.html` with the invitation in its URL fragment.
+`https://rtc.kevinx96.icu/remote` with the invitation in its URL fragment.
+The app also accepts the Host's `/remote.html` QR codes and saved invitations,
+and opens the canonical path directly. Both document paths use the same
+exact HTTPS origin and accept only the original fragment or no fragment.
 The app accepts the Host-generated room ID, join token and unexpired millisecond timestamp
 in their canonical order. The confirmation shows only the public site. Android Keystore
 protects the invitation stored for task restoration. Returning to Host clears it.
