@@ -295,6 +295,22 @@ pub(super) fn configure_capability() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_reused_measurement(measured: LoudnessMeasurement, cached: LoudnessMeasurement) {
+        // The JSON sidecar can round elapsed seconds below the clock's nanosecond precision.
+        assert_eq!(
+            std::time::Duration::from_secs_f64(cached.elapsed_seconds),
+            std::time::Duration::from_secs_f64(measured.elapsed_seconds)
+        );
+        assert_eq!(
+            cached,
+            LoudnessMeasurement {
+                elapsed_seconds: cached.elapsed_seconds,
+                ..measured
+            }
+        );
+    }
+
     #[test]
     fn scanner_failures_expose_only_bounded_stage_codes() {
         assert_eq!(failure_stage(&ProbeError::Cancelled), "cancelled");
@@ -322,7 +338,7 @@ mod tests {
         assert!(!reused);
         let (second, reused) = analyze(&Scanner::Portable, &path, &flag).unwrap();
         assert!(reused);
-        assert_eq!(first, second);
+        assert_reused_measurement(first, second);
         fs::copy(fixtures.join("aac-44100.m4a"), &path).unwrap();
         assert!(!analyze(&probe, &path, &flag).unwrap().1);
         flag.store(true, Ordering::Release);
@@ -347,7 +363,7 @@ mod tests {
         assert!(!reused);
         let (second, reused) = analyze(&probe, &path, &flag).unwrap();
         assert!(reused);
-        assert_eq!(first, second);
+        assert_reused_measurement(first, second);
         drop(probe);
         // A new loader (restart) reuses only validated immutable-file facts.
         let probe = Scanner::Libav(Box::new(
