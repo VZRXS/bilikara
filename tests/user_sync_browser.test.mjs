@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,11 +7,16 @@ import path from 'node:path';
 import { root } from './desktop_construction_support.mjs';
 import { HttpClient, RunningHost, isolatedEnvironment, waitFor } from './native_host_support.mjs';
 import { localServer } from './video_service_fixture.mjs';
+import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
 
-const desktop=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY, android=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
+let desktop, android;
+before(async () => {
+  desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
+  android = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+}, {timeout: 300000});
 const evidence=process.env.BILIKARA_USER_SYNC_SCREENSHOTS;
 test('desktop and Android share private sync settings, singer selection and management', {
-  skip:!(desktop && android) && 'provide both native Host binaries',timeout:120000
+  timeout:120000
 },async t=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.BILIKARA_BROWSER_EXECUTABLE,
     args:['--disable-background-networking']});

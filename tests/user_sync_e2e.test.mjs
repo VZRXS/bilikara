@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -9,11 +9,15 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isolatedEnvironment } from './native_host_support.mjs';
 import { localServer, videoFixture } from './video_service_fixture.mjs';
+import { buildPurekTests } from './native_runtime_artifacts.mjs';
 
 const fixture = process.env.BILIKARA_TEST_USER_SYNC_WORKER;
-const binary = process.env.BILIKARA_TEST_USER_SYNC_LIB;
+let binary;
+before(async () => {
+  assert.ok(fixture, 'Set BILIKARA_TEST_USER_SYNC_WORKER to the local Worker fixture with its locked dependencies installed');
+  binary = process.env.BILIKARA_TEST_USER_SYNC_LIB || await buildPurekTests();
+}, {timeout: 300000});
 test('two isolated native Hosts restore one archived batch from local D1', {
-  skip: !(fixture && binary) && 'set local Worker source and compiled Rust lib-test binary',
   timeout: 120000
 }, async t => {
   const require = createRequire(path.resolve(fixture, 'package.json'));

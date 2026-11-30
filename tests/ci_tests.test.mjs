@@ -193,8 +193,8 @@ test('CI shared selection retains every public suite test exactly once, includin
   for (const file of ['ios_playback', 'ios_playback_browser', 'media_output_transport', 'media_output_browser',
     'app_update_startup', 'app_update_startup_browser', 'internet_remote_deployment', 'internet_remote_provisioning',
     'shared_host_layout_browser', 'mobile_host_browser', 'fullscreen_player_browser', 'shared_workspace_icon', 'native_desktop_media',
-    'network_diagnostics', 'network_diagnostics_browser', 'native_transport', 'native_transport_browser',
-    'mobile_focus_browser', 'android_webview_admission', 'bilibili_video_link', 'bilibili_video_browser']) {
+    'network_diagnostics', 'network_diagnostics_browser', 'user_sync_frontend', 'user_sync_browser',
+    'native_transport', 'native_transport_browser', 'mobile_focus_browser', 'android_webview_admission', 'bilibili_video_link', 'bilibili_video_browser']) {
     assert.ok(plan.files.includes(`tests/${file}.test.mjs`), file);
   }
   // Independently derive the expected union of the original public suite arguments.
@@ -207,10 +207,33 @@ test('CI shared selection retains every public suite test exactly once, includin
     }
   }
   assert.deepEqual(new Set(plan.files), expected);
-  assert.equal(plan.duplicates, 15, 'V7 playback/clock, P0/OEM and network diagnostics retain their shared aggregate coverage');
+  assert.equal(plan.duplicates, 16, 'V7 playback/clock, P0/OEM, network diagnostics and the user-sync frontend contract retain their shared aggregate coverage');
   const fast = selectTests(groups.frontend, scripts);
+  assert.equal(fast.duplicates, 14, 'frontend includes the already selected user-sync frontend contract');
   assert.ok(!fast.files.includes('tests/native_desktop_media.test.mjs'));
   assert.ok(fast.files.includes('tests/ios_playback_browser.test.mjs'));
+  for (const selection of [fast, plan]) {
+    assert.equal(selection.entries.filter(file => file === 'tests/user_sync_browser.test.mjs').length, 1);
+    assert.equal(selection.files.filter(file => file === 'tests/user_sync_frontend.test.mjs').length, 1);
+  }
+});
+
+test('the manual D1 group runs only the end-to-end file and fails when the fixture is missing', () => {
+  const e2e = 'tests/user_sync_e2e.test.mjs';
+  assert.equal(scripts['test:user-sync-d1'], `node --test ${e2e}`);
+  assert.deepEqual(selectTests(groups['user-sync-d1'], scripts), {
+    entries: [e2e], files: [e2e], requested: 1, duplicates: 0,
+  });
+  for (const group of [groups.frontend, groups.shared, groups.tooling]) {
+    assert.ok(!selectTests(group, scripts).files.includes(e2e));
+  }
+  const missing = spawnSync(process.execPath, ['scripts/ci_tests.mjs', 'user-sync-d1'], {
+    cwd: new URL('../', import.meta.url),
+    env: {...cleanEnvironment(), BILIKARA_TEST_USER_SYNC_WORKER: '', CARGO_NET_OFFLINE: 'true', PATH: ''},
+    encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout + missing.stderr, /Set BILIKARA_TEST_USER_SYNC_WORKER/);
 });
 
 test('selection refuses shell commands, unsupported flags and aggregates that also define tests', () => {

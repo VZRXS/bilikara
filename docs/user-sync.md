@@ -17,5 +17,29 @@ Rust 在点歌时绑定账号、房间成员的稳定 ID 和档案 ID。已绑�
 ## 本地验证
 
 - `cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib user_sync` 运行模型和边界测试。
-- `node --test tests/user_sync_e2e.test.mjs` 读取 `BILIKARA_TEST_USER_SYNC_WORKER`（已安装锁定依赖的 Worker 源码目录）与 `BILIKARA_TEST_USER_SYNC_LIB`（上述 Rust lib 测试的可执行文件）。Node 启动本地 Miniflare D1 与不转发请求的 B 站 TLS 夹具，运行两个隔离数据目录的原生 Host。
-- `node --test tests/user_sync_browser.test.mjs` 使用 `BILIKARA_TEST_NATIVE_HOST_BINARY` 和 `BILIKARA_TEST_NATIVE_ALPHA_BINARY`。可用 `BILIKARA_BROWSER_EXECUTABLE` 指定 Chromium，用 `BILIKARA_USER_SYNC_SCREENSHOTS` 指定截图目录。
+- `npm run test:user-sync` 运行前端契约和桌面、安卓布局浏览器用例。Linux CI 的 frontend 和 shared 组均运行浏览器用例。默认从当前检出构建两种 Host，本地可用 `BILIKARA_TEST_NATIVE_HOST_BINARY` 和 `BILIKARA_TEST_NATIVE_ALPHA_BINARY` 指定二进制，用 `BILIKARA_BROWSER_EXECUTABLE` 和 `BILIKARA_USER_SYNC_SCREENSHOTS` 指定 Chromium 与截图目录。
+
+### 手动运行 D1 端到端测试
+
+在本机或自备 Linux 机器上准备 Node 24、Host 仓库指定的 Rust 工具链和本机原生构建依赖。分别在 Host 和独立 Worker 的检出目录执行 `npm ci`。Worker 的锁文件提供 Miniflare、Wrangler、TypeScript 和本平台的 workerd。离线运行前，预先缓存两个项目锁定的 npm 包和 Host 的 Cargo 依赖，之后可用 `npm ci --offline` 安装。
+
+`BILIKARA_TEST_USER_SYNC_WORKER` 是测试进程读取的环境变量，值为本机 Worker 检出目录的绝对路径，其中须有 `wrangler.jsonc`、`src/`、`migrations/` 和已安装依赖的 `node_modules/`。如果通过仓库变量保存路径，调用脚本时需将该值传入同名环境变量。
+
+以下命令在 Host 根目录执行。
+
+**Linux**
+
+```sh
+export BILIKARA_TEST_USER_SYNC_WORKER=/path/to/bilikara-user-sync
+CARGO_NET_OFFLINE=true node scripts/ci_tests.mjs user-sync-d1
+```
+
+**PowerShell**
+
+```powershell
+$env:BILIKARA_TEST_USER_SYNC_WORKER = 'D:/bilikara/bilikara-user-sync'
+$env:CARGO_NET_OFFLINE = 'true'
+node scripts/ci_tests.mjs user-sync-d1
+```
+
+该组只执行 `tests/user_sync_e2e.test.mjs`，启动两个隔离的 Host、临时 Miniflare D1 和回环 B 站夹具。默认从当前检出构建 Rust 测试程序，也可用 `BILIKARA_TEST_USER_SYNC_LIB` 指定同一提交已构建的测试二进制。
