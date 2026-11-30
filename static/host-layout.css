@@ -446,6 +446,10 @@ html[data-host-layout="portrait"] #binding-modal .selection-option-title { font-
 html[data-host-layout="portrait"] #binding-modal .selection-option-meta { font-size: 11px; margin-top: 2px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-actions { padding-top: 12px; margin-top: 12px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-actions button { min-height: 44px; min-width: 44px; }
+html[data-host-layout="portrait"] #gatcha-favlist-modal .selection-modal-actions .next-button {
+  min-width: 0;
+  white-space: normal;
+}
 
 html[data-host-layout="portrait"] .android-page-tools {
   flex: 0 0 auto;
@@ -477,6 +481,19 @@ html[data-host-layout="portrait"] .android-page-heading h2 {
   grid-row: 1;
   margin: 0; min-width: 0; font-size: 27px; line-height: 1.2;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html[data-host-layout="portrait"] .android-page-heading .queue-card-heading h2 {
+  display: flex;
+  align-items: baseline;
+}
+html[data-host-layout="portrait"] .android-page-heading .queue-card-heading h2 > [data-i18n] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-host-layout="portrait"] .android-page-heading .queue-count {
+  flex: none;
+  margin-inline-start: 0.5em;
 }
 /* Mobile page titles occupy the same toolbar as the Playback brand. */
 html[data-host-layout="portrait"] .android-page-tools.is-title-only { padding: 0; }

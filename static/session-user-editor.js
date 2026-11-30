@@ -311,6 +311,12 @@
         void this.commit({ action: "rename", user_id: badge.dataset.userId, name });
       });
       node.addEventListener("keydown", event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!this.busy) this.setMode("");
+          return;
+        }
         if (event.key === "Tab") {
           const focusable = [...node.querySelectorAll("input, button")].filter(control => !control.disabled);
           if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable.at(-1).focus(); }

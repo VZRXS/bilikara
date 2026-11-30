@@ -53,8 +53,131 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
   return { page, home, host };
 }
 
+// Shared contrast helpers (from the UI line test helpers; no aesthetic assertions).
+async function controlContrast(action, backdrop = null) {
+  return action.evaluate(async (button, backdrop) => {
+    await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
+    const css = getComputedStyle(button), box = button.getBoundingClientRect();
+    const luminance = color => {
+      const [r, g, b] = color.match(/\d+/g).map(Number).map(v => v / 255)
+        .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const values = [luminance(css.color), luminance(backdrop || css.backgroundColor)].sort((a, b) => a - b);
+    return {
+      ratio: (values[1] + 0.05) / (values[0] + 0.05), color: css.color, fill: css.backgroundColor,
+      size: css.fontSize, width: box.width, height: box.height,
+      accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase(),
+    };
+  }, backdrop);
+}
+
+async function paintedBackdrop(label, {sampleParentGap = false} = {}) {
+  await label.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
+  const surface = sampleParentGap ? label.locator('..') : label;
+  const point = sampleParentGap && await label.evaluate(node => {
+    const row = node.parentElement.getBoundingClientRect(), box = node.getBoundingClientRect();
+    // Sample the gap beside the readout, clear of both the digits and the slider track.
+    return {x: Math.floor(box.left - row.left) - 2, y: Math.floor(box.top - row.top + box.height / 2)};
+  });
+  const png = await surface.screenshot(sampleParentGap ? {scale: 'css'} : {});
+  return label.page().evaluate(async ({encoded, point}) => {
+    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    if (point) {
+      const [r, g, b, alpha] = context.getImageData(point.x, point.y, 1, 1).data;
+      if (alpha !== 255) throw new Error('Expected an opaque pixel in the volume control gap');
+      return `rgb(${r}, ${g}, ${b})`;
+    }
+    // The most frequent interior pixel samples the surface around a label or icon.
+    // Ignore the border, rounded corners and antialiased strokes.
+    const insetX = Math.floor(canvas.width / 5), insetY = Math.floor(canvas.height / 5);
+    const pixels = context.getImageData(insetX, insetY, canvas.width - 2 * insetX, canvas.height - 2 * insetY).data;
+    const counts = new Map();
+    let mostFrequent = '', maximum = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const rgb = `rgb(${pixels[i]}, ${pixels[i + 1]}, ${pixels[i + 2]})`;
+      const count = (counts.get(rgb) || 0) + 1;
+      counts.set(rgb, count);
+      if (count > maximum) { maximum = count; mostFrequent = rgb; }
+    }
+    return mostFrequent;
+  }, {encoded: png.toString('base64'), point});
+}
+
 const nativeLimit = process.platform !== 'linux'
   && 'Linux Chromium/WebKit interaction fixtures; Windows/macOS native WebViews remain separate';
+
+for (const role of ['host', 'remote']) {
+  test(role + ' history row menu honors reduced motion at its first painted frame', {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const { page } = await open(t, chromium, role, {}, role === 'host');
+    await page.locator(role === 'host' ? '#work-rail-history' : '#history-view-button').click();
+    await page.evaluate(() => {
+      state.eventSource?.close();
+      fetchState = async () => {};
+      const entries = [{
+        title: 'History fixture', requester_name: 'Alice', request_count: 1,
+        original_url: 'https://www.bilibili.com/video/BV0000000001', requested_at: 1700000000,
+      }];
+      state.data.history = entries;
+      renderHistory(entries);
+    });
+    const row = page.locator('#history-list .history-item').first();
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await page.emulateMedia({ reducedMotion });
+      const sample = await row.evaluate(node => {
+        const toggle = node.querySelector('.menu-toggle');
+        const menu = node.querySelector('.menu-content');
+        toggle.click();
+        const rect = menu.getBoundingClientRect();
+        const opacity = Number(getComputedStyle(menu).opacity);
+        const animations = menu.getAnimations().map(a => a.effect.getTiming().duration);
+        return { visible: rect.width > 0 && rect.height > 0, animations, opacity };
+      });
+      assert.equal(sample.visible, true);
+      if (reducedMotion === 'reduce') {
+        assert.deepEqual(sample.animations, []);
+        assert.equal(sample.opacity, 1);
+      } else {
+        assert.ok(sample.animations.some(duration => duration > 0), 'ordinary opening animation runs');
+      }
+      await row.locator('.menu-toggle').click();
+      await row.locator('.menu-content').waitFor({state: 'hidden'});
+    }
+  });
+}
+
+test('narrow Host Escape cancels a roster rename before closing the workspace', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, chromium, 'host', {}, true);
+  const usersTab = page.locator('#work-rail-users');
+  for (const viewport of [{width: 700, height: 600}, {width: 900, height: 700}]) {
+    await page.setViewportSize(viewport);
+    await usersTab.click();
+    await page.locator('.session-user-mode-button[data-mode="rename"]').click();
+    const anchor = page.locator('.session-user-name').filter({hasText: /^Alice$/});
+    await anchor.press('Enter');
+    const input = page.locator('#session-user-rename-input');
+    await input.fill('Unsaved');
+    await input.press('Escape');
+    await page.locator('.session-user-rename-panel').waitFor({state: 'hidden'});
+    assert.ok(await anchor.isVisible(), 'the roster must remain visible after cancelling a rename');
+    assert.ok(await anchor.evaluate(node => node === document.activeElement));
+    assert.equal(await anchor.innerText(), 'Alice');
+    await page.keyboard.press('Escape');
+    assert.equal(await anchor.isVisible(), false);
+    assert.ok(await usersTab.evaluate(node => node === document.activeElement));
+  }
+});
 
 test('Remote queue keeps retry hidden during normalization while a stalled track can retry', {
   skip: nativeLimit && !alpha, timeout: 60000,

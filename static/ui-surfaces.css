@@ -779,8 +779,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root .settings-workspace-body .cache-panel-footer { border-top-color: transparent; }
 
 :root .playback-restart-popover::before,
-:root :is(.app-shell[data-narrow-tool-layout="overlay"] .host-workspace-region,
-  .session-user-rename-panel, .confirm-popover, .selection-modal-card, .app-shell .song-detail-card,
+:root[data-host-columns="compact"] .app-shell[data-narrow-tool-layout="overlay"] .host-workspace-region,
+:root :is(.session-user-rename-panel, .confirm-popover, .selection-modal-card, .app-shell .song-detail-card,
   .song-detail-card, .rating-card, .volume-adjust-popover, .audio-variant-popover,
   .remote-access-card, .remote-identity-card, .binding-sheet-panel, .history-export-dialog,
   .playback-sheet-panel, .remote-menu-panel, .menu-content, .topbar .cache-panel,
@@ -1433,7 +1433,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 15%, var(--btn-secondary-bg));
 }
-:root[data-theme] :is(.tag-browser, .category-browser, .follow-browser, .favlist-browser) .search-empty {
+:root[data-theme] [data-search-panel] > .search-message:not(:empty):not(.is-error),
+:root[data-theme] :is([data-remote-search-panel], .tag-browser, .category-browser, .follow-browser, .favlist-browser) .search-empty {
   grid-column: 1 / -1;
   align-self: start;
   margin: 0;
@@ -1562,6 +1563,11 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --row-menu-font-size: 13px;
   --row-menu-anchor-gap: 8px;
   --row-menu-inset: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.song-actions, .queue-actions, .history-actions).menu-content {
+    animation: none;
+  }
 }
 :root[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-content {
   gap: var(--row-menu-gap);

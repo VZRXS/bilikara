@@ -93,11 +93,131 @@ async function open(t, platform, {keyboard = false, media = false, expectedHttpE
   });
   return {page,host};
 }
+
+// Shared contrast helper (from the UI line test helpers; no aesthetic assertions).
+async function labelContrast(label, bottomInset = 1) {
+  const foreground = await label.evaluate(node => getComputedStyle(node).color.match(/\d+/g).map(Number));
+  const screenshot = await label.screenshot();
+  const background = await label.page().evaluate(async ({ encoded, bottomInset }) => {
+    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    // The bottom center is inside the surface, below the glyphs and away from rounded corners.
+    return [...ctx.getImageData(Math.floor(canvas.width / 2), canvas.height - bottomInset, 1, 1).data].slice(0, 3);
+  }, { encoded: screenshot.toString('base64'), bottomInset });
+  function luminance(rgb) {
+    const linear = rgb.map(byte => byte / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  }
+  const a = luminance(foreground), b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
 const go = async (page,name)=>{
   await page.locator(`[data-android-page="${name}"]`).click();
   await page.evaluate(()=>Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region,.mobile-navigation-header')]
     .flatMap(node=>node.getAnimations().map(animation=>animation.finished))));
 };
+
+test('phone favorites picker keeps its close and footer controls fully reachable', {
+  skip: unavailable, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, 'android');
+  const modal = page.locator('#gatcha-favlist-modal');
+  const card = modal.locator('.selection-modal-card');
+  for (const viewport of [{width: 360, height: 740}, {width: 393, height: 844}]) {
+    await page.setViewportSize(viewport);
+    for (const language of ['en', 'zh', 'ja']) {
+      await page.evaluate(async language => {
+        await setLanguage(language);
+        openGatchaFavlistModal('1001', {
+          folders: [{id: '11', title: 'Fixture', media_count: 1, selected: true}],
+        }, {messageTarget: 'sources-favorites'});
+      }, language);
+      await card.waitFor({state: 'visible'});
+      await modal.evaluate(node => Promise.allSettled(
+        node.getAnimations({subtree: true}).map(animation => animation.finished)
+      ));
+      const controls = await card.evaluate(node => {
+        const frame = node.getBoundingClientRect();
+        return [...node.querySelectorAll('.banner-close, .selection-modal-actions button')].map(button => {
+          const box = button.getBoundingClientRect();
+          const x = box.x + box.width / 2, y = box.y + box.height / 2;
+          const points = [[x, y], [box.left + 3, y], [box.right - 3, y], [x, box.top + 3], [x, box.bottom - 3]];
+          const text = document.createRange();
+          text.selectNodeContents(button);
+          return {
+            id: button.id,
+            height: box.height,
+            within: box.left >= frame.left && box.right <= frame.right + 0.5,
+            reachable: points.every(([x, y]) => button.contains(document.elementFromPoint(x, y))),
+            textFits: [...text.getClientRects()].every(r =>
+              r.left >= box.left - 0.5 && r.right <= box.right + 0.5 &&
+              r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5),
+          };
+        });
+      });
+      assert.equal(controls.length, 3);
+      for (const control of controls) {
+        assert.ok(control.within && control.reachable, `Picker control clipped at ${viewport.width} ${language}: ${control.id}`);
+        assert.ok(control.textFits, `Picker label clipped: ${control.id}`);
+        assert.equal(control.height, control.id.endsWith('-close') ? 32 : 44);
+      }
+      await modal.locator('#gatcha-favlist-modal-close').click();
+      await modal.waitFor({state: 'hidden'});
+    }
+  }
+});
+
+
+test('phone queue headings keep the complete count beside a single-line title', {
+  skip: unavailable, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, 'android');
+  await go(page, 'queue');
+  await page.evaluate(() => {
+    state.eventSource?.close();
+    fetchState = async () => {};
+  });
+  const translations = [
+    ['en', 'Request List', '(12 songs)'], ['zh', '点歌列表', '(12首)'], ['ja', '予約リスト', '（12 曲）'],
+  ];
+  for (const [width, height] of [[360, 740], [393, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const [lang, fullTitle, fullCount] of translations) {
+      await page.evaluate(async language => {
+        await setLanguage(language);
+        renderListHeader(Array(12), []);
+        await document.fonts.ready;
+      }, lang);
+      const metrics = await page.locator('#workspace-queue-heading').evaluate(heading => {
+        const title = heading.querySelector('#list-title'), count = heading.querySelector('#queue-count');
+        const line = heading.getBoundingClientRect(), style = getComputedStyle(title);
+        const range = document.createRange();
+        range.selectNodeContents(count);
+        const ink = range.getBoundingClientRect();
+        return {
+          title: title.textContent, count: count.textContent, overflow: style.textOverflow,
+          nowrap: style.whiteSpace, clipped: title.scrollWidth > title.clientWidth,
+          titleFitsBeforeCount: title.getBoundingClientRect().right <= ink.left + 1,
+          countVisible: ink.width > 0 && ink.left >= line.left - 1 && ink.right <= line.right + 1
+            && ink.top >= line.top - 1 && ink.bottom <= line.bottom + 1,
+        };
+      });
+      assert.equal(metrics.title, fullTitle);
+      assert.equal(metrics.count, fullCount);
+      assert.ok(metrics.countVisible, `${lang} at ${width}px must show the entire count`);
+      assert.ok(metrics.titleFitsBeforeCount);
+      assert.equal(metrics.nowrap, 'nowrap');
+      assert.equal(metrics.overflow, 'ellipsis');
+      if (lang === 'en') assert.ok(metrics.clipped, 'the long English title should ellipsize');
+    }
+  }
+});
 
 for (const platform of ['android','ios']) test(`${platform} phone pages use viewport motion and continuous dock underlap`,
   {skip:unavailable,timeout:90000}, async t=>{

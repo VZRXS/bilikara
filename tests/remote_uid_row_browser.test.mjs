@@ -4,7 +4,7 @@
 // 44px control; wider English and Chinese/Japanese labels stay single-line.
 // Rendered geometry only: physical devices and system font scaling are separate.
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test,{before} from 'node:test';

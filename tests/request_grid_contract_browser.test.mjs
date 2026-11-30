@@ -193,6 +193,59 @@ async function openSession(t, browser, layout) {
   return {page, errors};
 }
 
+for (const client of ['host', 'remote']) {
+  test(`${client} main search uses the plain browse status for empty results [U-004]`, {
+    skip: !linux, timeout: 60000,
+  }, async t => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const remote = client === 'remote';
+    const {page, errors} = await openSession(t, browser, {
+      kind: remote ? 'desktop' : 'alpha', viewport: [360, 740], touch: true, remote,
+    });
+    await page.route('**/api/catalog/search**', route => route.fulfill({
+      json: {ok: true, data: {items: [], matched_count: 0, has_more: false}},
+    }));
+    await visit(page, pages['search-results'][client].slice(0, -1));
+    const status = page.locator(remote ? '#shared-search-results .search-empty' : '#shared-search-message');
+    await page.waitForFunction(() => !document.getElementById('shared-search-button').disabled);
+    await status.waitFor();
+    assert.ok((await status.innerText()).trim());
+    const measured = await status.evaluate(node => {
+      const style = getComputedStyle(node);
+      return [style.backgroundColor, style.backgroundImage, style.fontSize, style.lineHeight,
+        style.paddingTop, style.paddingBottom, style.textAlign];
+    });
+    assert.deepEqual(measured, ['rgba(0, 0, 0, 0)', 'none', '13px', '19.5px', '8px', '8px', 'center']);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('narrow desktop Request sheet paints the shared floating surface over the stage [U-005]', {
+  skip: !linux, timeout: 60000,
+}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const {page, errors} = await openSession(t, browser, {kind: 'desktop', viewport: [700, 600]});
+  await visit(page, [['request', 'search']]);
+  const sheet = page.locator('.app-shell[data-narrow-tool-layout="overlay"] .host-workspace-region');
+  await sheet.waitFor();
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(name => applyTheme(name), theme);
+    const paint = await sheet.evaluate(node => {
+      const reference = document.createElement('span');
+      reference.style.background = 'var(--modal-card-bg)';
+      node.append(reference);
+      const expected = getComputedStyle(reference).backgroundColor;
+      reference.remove();
+      return {expected, actual: getComputedStyle(node).backgroundColor};
+    });
+    assert.notEqual(paint.expected, 'rgba(0, 0, 0, 0)', theme);
+    assert.equal(paint.actual, paint.expected, theme);
+  }
+  assert.deepEqual(errors, []);
+});
+
 // The visible grid of the active page and its geometry.
 function measureGrid(card) {
   const shown = n => n.getClientRects().length && n.checkVisibility?.({visibilityProperty: true, opacityProperty: true}) !== false;
