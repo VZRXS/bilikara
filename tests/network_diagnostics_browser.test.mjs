@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { HttpClient, RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
 
-test('Host network preference, authorized byte counters, warning and toolbar geometry', {timeout: 180000}, async () => {
+test('Host network preference, authorized byte counters, warning and toolbar geometry', {timeout: 180000}, async t => {
   const binary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
   const directory = mkdtempSync(path.join(tmpdir(), 'network-diagnostics-'));
   let host, browser;
@@ -38,7 +38,7 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     await host.api('/api/ui-language', {language:'zh'});
     browser = await chromium.launch(process.env.BILIKARA_TEST_BROWSER_EXECUTABLE
       ? { executablePath: process.env.BILIKARA_TEST_BROWSER_EXECUTABLE } : {});
-    const context = await browser.newContext({viewport:{width:1440,height:900}});
+    const context = await browser.newContext({viewport:{width:1440,height:900},hasTouch:true});
     await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
     await context.addInitScript(() => {
       localStorage.setItem('bilikara.update.automatic', 'false');
@@ -49,6 +49,7 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
       }};
     });
     const polls = [];
+    let poor = true;
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.origin !== host.base) return route.abort();
@@ -56,11 +57,14 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
         polls.push(performance.now());
         // No physical receiver in this fixture. Keep the preference/transport real.
         return route.fulfill({json:{ok:true,data:{remote_up:6144,remote_down:256,cast_up:1352663,
-          cast_down:128,download:1048576,receiver:{poor:true,rtt_ms:310,lost:2,samples:10,loss_percent:20}}}});
+          cast_down:128,download:1048576,receiver:poor ? {poor:true,rtt_ms:310,lost:2,samples:10,loss_percent:20}
+            : {poor:false,rtt_ms:10,lost:0,samples:10,loss_percent:0}}}});
       }
       return route.continue();
     });
     const page = await context.newPage();
+    const device = await context.newCDPSession(page);
+    await device.send('Emulation.setTouchEmulationEnabled', {enabled:false});
     page.setDefaultTimeout(10000);
     await page.goto(host.base);
     await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse);
@@ -102,14 +106,50 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     await geometry();
     assert.equal(await page.locator('#network-status-summary').isVisible(), false);
     await page.evaluate(() => { delete document.body.dataset.tauriPlatform; });
+    await device.send('Emulation.setTouchEmulationEnabled', {enabled:true});
     await page.setViewportSize({width:390,height:844});
     await page.waitForFunction(() => BilikaraHostLayout.isPortrait());
     await page.locator('[data-android-page="playback"]').click();
-    await geometry();
+    const access = page.locator('#remote-mini-trigger');
+    for (const width of [412,360]) {
+      await page.setViewportSize({width,height:844});
+      await geometry();
+      const layout = await page.evaluate(() => {
+        const rect = id => document.getElementById(id).getBoundingClientRect();
+        const remote = rect('remote-mini-trigger'), pulse = rect('network-status-button');
+        return {touch:matchMedia('(pointer: coarse)').matches, remote:[remote.width,remote.height],
+          pulse:[pulse.width,pulse.height], gap:pulse.left-remote.right, inset:innerWidth-pulse.right,
+          toolbarInset:parseFloat(getComputedStyle(document.querySelector('.topbar')).paddingRight)};
+      });
+      assert.ok(layout.touch && layout.remote.concat(layout.pulse).every(size => size >= 44), JSON.stringify(layout));
+      assert.ok(layout.gap >= 8 && layout.inset >= 14, JSON.stringify(layout));
+      assert.equal(layout.inset,layout.toolbarInset);
+      t.diagnostic(`${width}px phone toolbar: access ${layout.remote.join('×')}, diagnostics ${layout.pulse.join('×')}, gap ${layout.gap}px, right inset ${layout.inset}px`);
+    }
     await button.click();
     await page.locator('#network-status.is-pinned').waitFor();
     await screenshot('network-android');
-    await button.click();
+    const back = () => page.evaluate(() => window.bilikaraHostBack());
+    assert.equal(await back(),true);
+    assert.equal(await button.getAttribute('aria-expanded'),'false');
+    // Recovery rearms the automatic advice; the next poor sample opens it over the menu.
+    poor = false;
+    await page.locator('#network-status[data-poor="false"]').waitFor();
+    await access.tap();
+    assert.equal(await access.getAttribute('aria-expanded'),'true');
+    poor = true;
+    await page.locator('#network-status.is-pinned').waitFor();
+    assert.equal(await back(),true);
+    assert.equal(await button.getAttribute('aria-expanded'),'false');
+    assert.equal(await access.getAttribute('aria-expanded'),'true');
+    assert.equal(await back(),true);
+    assert.equal(await access.getAttribute('aria-expanded'),'false');
+    const help = page.locator('[aria-describedby="host-av-sync-info"]');
+    await help.tap();
+    assert.equal(await help.getAttribute('aria-expanded'),'true');
+    assert.equal(await back(),true);
+    assert.equal(await help.getAttribute('aria-expanded'),'false');
+    assert.equal(await back(),false,'empty playback page delegates to native navigation');
     for (const name of ['queue','request','users','my']) {
       await page.locator('[data-android-page="'+name+'"]').click();
       await geometry();

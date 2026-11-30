@@ -2,6 +2,17 @@
 (() => {
   "use strict";
   if (document.documentElement.dataset.hostPlatform !== "android") return;
+  window.bilikaraHostBack = () => {
+    const focused = document.activeElement || document.body;
+    const dialog = focused.closest("dialog[open]") || document.querySelector("dialog[open]");
+    // A help bubble may have opened automatically, without moving focus.
+    if ((dialog || document).querySelector(".cache-advanced-info.is-visible") && closeCacheAdvancedInfo()) return true;
+    if (dialog) {
+      if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+      return true;
+    }
+    return !focused.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  };
   const fullscreenRemote = document.getElementById("android-fullscreen-remote-button");
   const displayBridge = window.BilikaraAndroidPresentation;
   if (displayBridge) {

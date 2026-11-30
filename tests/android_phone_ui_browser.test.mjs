@@ -194,8 +194,10 @@ test('Android LAN mode switch enters from a real idle native Host', {timeout:900
 });
 
 test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
-  const {page} = await open(t, chromium, {platformBridge:true,viewport:{width:360,height:760}});
+  const {page,host} = await open(t, chromium, {platformBridge:true,viewport:{width:360,height:760}});
   await go(page,'playback');
+  await host.api('/api/diagnostics/network',{enabled:true});
+  await page.locator('#network-status-button').waitFor();
   const trigger = page.locator('#android-remote-switch');
   for (const lang of ['en','ja','zh']) {
     await page.evaluate(lang=>setLanguage(lang),lang);
@@ -207,6 +209,10 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
     assert.ok(dual.x+dual.width <= 360);
     assert.equal(await trigger.getAttribute('aria-label'),await page.evaluate(()=>t('remoteMode.enter')));
   }
+  const back = () => page.evaluate(()=>window.bilikaraHostBack());
+  await trigger.click();
+  assert.equal(await back(),true);
+  await page.locator('#android-remote-dialog').waitFor({state:'hidden'});
   await trigger.click();
   const target = await scanLanHost(page);
   const confirm = page.locator('#android-remote-enter');
@@ -239,6 +245,8 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
   await confirm.click();
   await page.waitForFunction(()=>typeof finishRoomDelete==='function');
   assert.equal(await confirm.getAttribute('aria-busy'),'true');
+  assert.equal(await back(),true,'the pending dialog consumes Back through its cancel guard');
+  assert.equal(await page.locator('#android-remote-dialog').isVisible(),true);
   assert.equal(await confirm.isDisabled(),true);
   await confirm.evaluate(el=>el.dispatchEvent(new Event('click')));
   assert.equal(await page.locator('#android-remote-cancel').isDisabled(),true);

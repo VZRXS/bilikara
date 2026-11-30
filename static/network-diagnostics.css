@@ -2,7 +2,7 @@
 #network-status { flex: none; width: auto; height: 44px; }
 #network-status-button {
   display: inline-flex; align-items: center; justify-content: center;
-  min-width: 44px; width: auto; height: 44px; padding: 0 10px; border-radius: 14px;
+  min-width: 44px; width: auto; height: 44px; margin: 0; padding: 0 10px; border-radius: 14px;
   color: var(--ink); font-variant-numeric: tabular-nums;
 }
 #network-status[data-poor="true"] #network-status-button { color: var(--danger, #b44d28); }
