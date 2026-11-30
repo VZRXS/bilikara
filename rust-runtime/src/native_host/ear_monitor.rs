@@ -27,6 +27,10 @@ const MAX_CLOCK_RTT_MS: f64 = 20.0;
 pub(crate) const MAX_CALIBRATION_AGE_MS: f64 = 30_000.0;
 const MAX_SAMPLE_SPAN_MS: f64 = 5.0;
 const MAX_FUTURE_MS: f64 = 15.0;
+// Budget 5ms for timer quantization and short-term clock drift which a very
+// small RTT does not encode. This is below the unchanged 15ms hard guard;
+// accepted future estimates are still clamped to receipt, never extrapolated.
+const MIN_FUTURE_TOLERANCE_MS: f64 = 5.0;
 
 #[derive(Debug)]
 pub(crate) enum ObservationTiming {
@@ -97,8 +101,9 @@ pub(crate) fn observation_timing(body: &Value, received: f64) -> ObservationTimi
     if rtt > MAX_CLOCK_RTT_MS {
         return DegradedReceipt("quality");
     }
-    // Reported quality can only narrow this fixed server-side future budget.
-    let future_tolerance = (rtt / 2.0 + span / 2.0 + 1.0).min(MAX_FUTURE_MS);
+    // Client quality cannot extend the fixed server-side future budget.
+    let future_tolerance =
+        (rtt / 2.0 + span / 2.0 + 1.0).clamp(MIN_FUTURE_TOLERANCE_MS, MAX_FUTURE_MS);
     if at > received + future_tolerance {
         return DegradedReceipt("future");
     }
@@ -750,6 +755,42 @@ mod tests {
     }
 
     #[test]
+    fn ear_observation_future_budget_has_a_small_floor_and_keeps_hard_guards() {
+        for (rtt, span, tolerance) in [(0.0, 0.0, 5.0), (2.0, 0.0, 5.0), (20.0, 5.0, 13.5)] {
+            let mut body = calibrated_body(10_000.0 + tolerance);
+            body["observation_timing"]["rtt_ms"] = json!(rtt);
+            body["observation_timing"]["sample_span_ms"] = json!(span);
+            assert!(
+                matches!(
+                    observation_timing(&body, 10_000.0),
+                    ObservationTiming::Sampled {
+                        at: 10_000.0,
+                        age: 0.0,
+                        ..
+                    }
+                ),
+                "a small future estimate is bounded at receipt, rtt={rtt}"
+            );
+            body["observation_timing"]["sampled_host_mono_ms"] = json!(10_000.001 + tolerance);
+            assert!(matches!(
+                observation_timing(&body, 10_000.0),
+                ObservationTiming::DegradedReceipt("future")
+            ));
+            body["observation_timing"]["sampled_host_mono_ms"] = json!(10_015.001);
+            assert!(matches!(
+                observation_timing(&body, 10_000.0),
+                ObservationTiming::Rejected("future")
+            ));
+            body["observation_timing"]["sampled_host_mono_ms"] = json!(10_000.0);
+            body["observation_timing"]["clock_epoch"] = json!("foreign-clock");
+            assert!(matches!(
+                observation_timing(&body, 10_000.0),
+                ObservationTiming::Rejected("epoch")
+            ));
+        }
+    }
+
+    #[test]
     fn ear_observation_timing_boundaries_epoch_and_untrusted_quality() {
         let base = calibrated_body(10_000.0);
         assert!(matches!(
@@ -776,7 +817,7 @@ mod tests {
                 "invalid",
                 false,
             ),
-            ("sampled_host_mono_ms", json!(10_002.1), "future", false),
+            ("sampled_host_mono_ms", json!(10_005.1), "future", false),
             ("sampled_host_mono_ms", json!(f64::MAX), "future", true),
             ("rtt_ms", json!(-1), "invalid", false),
             ("rtt_ms", json!(20.1), "quality", false),

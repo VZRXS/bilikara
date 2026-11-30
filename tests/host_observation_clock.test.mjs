@@ -110,6 +110,48 @@ test('new epoch clears prior mappings and a round never mixes process epochs', a
   f.clock.destroy();
 });
 
+test('calibration reserves two seconds for delivery and promotes a newer mapping before the Host limit', async () => {
+  const f = fixture(); f.capture(); await f.sync();
+  const original = f.clock.best;
+  f.clock.calibrations = [original];
+  f.clock.suspended = true; f.clock.cancelWork();
+  f.time = original.at + 28000;
+  assert.equal(f.capture().timing.status, 'calibrated', '28s capture plus 2s delivery fits the Host 30s budget');
+  f.time += 1;
+  assert.equal(f.capture().timing.status, 'uncalibrated', 'the page must not claim precision in the reserved delivery margin');
+  f.clock.remember([{at: f.time - 1000, rtt: 4, epoch: 'epoch-a', offset: 600}]);
+  const sample = f.capture().timing;
+  assert.equal(sample.status, 'calibrated');
+  assert.equal(sample.calibration_age_ms, 1000);
+  assert.equal(sample.sampled_host_mono_ms, f.time + 600, 'an old minimum cannot hide a still-usable recent probe');
+  f.clock.destroy();
+});
+
+test('an ageing minimum gets a paced four-probe refresh after 20s, before the 28s capture deadline', async () => {
+  const f = fixture([...Array.from({length: 4}, () => ({rtt: 1})), ...Array.from({length: 8}, () => ({rtt: 4}))]);
+  f.capture(); await f.sync(); const original = f.clock.best;
+  await f.advance(23000);
+  assert.equal(f.calls, 9, 'one ordinary warm probe followed by an early four-probe refresh');
+  assert.ok(f.starts[5] - original.at >= 20000 && f.starts[8] - original.at < 28000);
+  assert.ok(f.starts.slice(6).every((at, index) => at - f.starts[index + 5] >= 250));
+  assert.equal(f.clock.best, original, 'a slower refresh does not renew or replace the minimum');
+  assert.equal(f.capture().timing.status, 'calibrated'); f.clock.destroy();
+});
+
+test('a discarded slow warm probe refreshes with multiple samples after 5s even with a young mapping', async () => {
+  const f = fixture([...Array.from({length: 4}, () => ({})), {rtt: 134}, ...Array.from({length: 4}, () => ({rtt: 4}))]);
+  f.capture(); await f.sync();
+  f.time = f.clock.lastAttempt + 15000;
+  f.clock.remember([{at: f.time - 1000, rtt: 1, epoch: 'epoch-a', offset: 500}]);
+  f.clock.synchronize(true); await f.sync();
+  assert.equal(f.calls, 5); assert.equal(f.clock.best.rtt, 1);
+  await f.advance(6000);
+  assert.equal(f.calls, 9, 'bad RTT schedules a multi-probe retry rather than another 15s single probe');
+  assert.ok(f.starts[5] - f.starts[4] >= 5000 && f.starts[5] - f.starts[4] <= 5200);
+  assert.ok(f.clock.calibrations.every(sample => sample.rtt <= 20));
+  assert.equal(f.capture().timing.status, 'calibrated'); f.clock.destroy();
+});
+
 test('permission off stops probes and a later enable can recover from 403', async () => {
   const f = fixture([{status: 403}]);
   assert.equal(f.capture(() => 1, false).timing.status, 'disabled'); assert.equal(f.calls, 0);
@@ -234,7 +276,8 @@ test('a temporary failed warm probe retains a fresh mapping and schedules its ne
   f.capture(); await f.sync(); const best = f.clock.best;
   f.time += 15000; f.capture(); await f.sync();
   assert.equal(f.clock.best, best);
-  assert.ok([...f.timers.values()].some(timer => timer.ms === 15000));
+  assert.ok([...f.timers.values()].some(timer => timer.due === f.clock.lastAttempt + 5000),
+    'an ageing mapping is retried early, with the five-second request budget intact');
   f.clock.destroy();
 });
 
@@ -255,15 +298,20 @@ test('the window promotes the next best live probe when its minimum expires', as
   const f = fixture([...Array.from({length: 4}, () => ({rtt: 2})),
     {rtt: 12, offset: 600}, {rtt: 18, offset: 700}]);
   f.capture(); await f.sync();
+  const original = f.clock.best;
   await f.advance(15001);
   const next = f.clock.calibrations.at(-1);
-  await f.advance(15030);
-  assert.equal(f.calls, 6);
+  // Isolate selection from the newly earlier refresh cadence: keep a newer,
+  // slower reply while the old minimum crosses the page's 28s deadline.
+  f.clock.suspended = true; f.clock.cancelWork();
+  f.time = original.at + 28001;
+  f.clock.remember([{at: f.time - 1, rtt: 18, offset: 700, epoch: 'epoch-a'}]);
+  assert.equal(f.calls, 5);
   assert.equal(f.clock.best, next, 'a retained slower probe beats the latest probe after the old minimum expires');
   assert.equal(f.clock.best.rtt, 12);
   assert.equal(f.capture().timing.sampled_host_mono_ms, f.time + 600);
   assert.ok(f.clock.calibrations.length <= 16);
-  assert.ok(f.clock.calibrations.every(sample => f.time - sample.at <= 30000));
+  assert.ok(f.clock.calibrations.every(sample => f.time - sample.at <= 28000));
   f.clock.destroy();
 });
 

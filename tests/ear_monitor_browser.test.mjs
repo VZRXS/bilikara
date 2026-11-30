@@ -400,6 +400,20 @@ const skipOnU10 = body => async t => {
 
 const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor(sorted.length / 2)]; };
 
+// Failure diagnostics only. Capture a degraded anchor's Host decision promptly,
+// before its next observation overwrites last.
+async function hostTimingDiagnostics(page) {
+  return page.evaluate(async () => {
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 2000);
+    try {
+      const response = await fetch('/api/diagnostics/native', {cache: 'no-store', signal: controller.signal});
+      const payload = await response.json();
+      return {httpStatus: response.status, timing: payload.data?.ear_monitor?.timing ?? null};
+    } catch (error) { return {error: String(error?.message || error)}; }
+    finally { clearTimeout(timer); }
+  }).catch(error => ({error: String(error?.message || error)}));
+}
+
 // Poll (bounded) until the Remote is audibly aligned, then assert a 10-sample window.
 // B2: a valid sample is measured (its anchor's own POST was found) and sampled (the anchor carries the Host page's
 // calibrated sampling instant); its projection error is asserted directly. Degraded (receipt-time) anchors are counted
@@ -425,13 +439,16 @@ async function assertAligned(label, hostPage, remote, engineName, tolerance) {
         videos: [...document.querySelectorAll('video')].map(video => ({item: video.dataset.playerItemId, t: video.currentTime, paused: video.paused, session: video === session?.video})),
         posts: window.__statusPosts.slice(-8).map(entry => ({seq: entry.seq, t: entry.t, phase: entry.phase, timing: entry.timing?.status, ms: entry.done ? Math.round(entry.done - entry.sent) : 'pending',
           ago: Math.round(performance.now() + window.__monoOffset - entry.sent)}))};
-    }))}`);
+    }))}, Host timing ${JSON.stringify(await hostTimingDiagnostics(hostPage))}`);
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  const samples = [], excluded = [], degraded = [], unmeasured = [];
+  const samples = [], excluded = [], degraded = [], unmeasured = [], degradedHostTiming = [];
   for (let attempt = 0; attempt < 30 && samples.length < 10; attempt++) {
     const sample = await alignment(hostPage, remote);
     (sample.hostCorrection || sample.hostSeeking ? excluded : !sample.measured ? unmeasured : sample.source !== 'sampled' ? degraded : samples).push(sample);
+    if (degraded.at(-1) === sample && !degradedHostTiming.some(entry => entry.seq === sample.anchor.seq)) {
+      degradedHostTiming.push({seq: sample.anchor.seq, ...await hostTimingDiagnostics(hostPage)});
+    }
     await new Promise(resolve => setTimeout(resolve, 300));
   }
   const detail = JSON.stringify(samples.map(entry => [Math.round(entry.extrap * 10) / 10, Math.round(entry.residual * 10) / 10,
@@ -440,7 +457,7 @@ async function assertAligned(label, hostPage, remote, engineName, tolerance) {
   console.log(`W1-diag ${engineName} ${label}: extrap ${range(samples.map(entry => entry.extrap))} ms, residual ${range(samples.map(entry => entry.residual))} ms, transport ${range(samples.map(entry => entry.transport).filter(Number.isFinite))} ms, audible ${range(samples.map(entry => entry.audible))} ms, corrections ${excluded.length}, degraded ${degraded.length}, unmeasured ${unmeasured.length}`);
   // 30 attempts for 10 valid samples: at most 20 may be set aside.
   assert.ok(excluded.length + degraded.length + unmeasured.length <= 20,
-    `${label}: at most 20 of 30 samples set aside (corrections ${excluded.length}, degraded ${degraded.length}, unmeasured ${unmeasured.length})`);
+    `${label}: at most 20 of 30 samples set aside (corrections ${excluded.length}, degraded ${degraded.length}, unmeasured ${unmeasured.length}), Host timing decisions ${JSON.stringify(degradedHostTiming)}`);
   if (degraded.length) {
     const statuses = await hostPage.evaluate(seqs => seqs.map(seq => { const post = [...window.__statusPosts].reverse().find(entry => entry.seq === seq);
       return `${seq}:${post?.timing?.status ?? 'none'}${post?.timing?.status === 'calibrated' ? '' : ''}`; }), [...new Set(degraded.map(entry => entry.anchor.seq))]);
@@ -448,7 +465,7 @@ async function assertAligned(label, hostPage, remote, engineName, tolerance) {
       return {count: list.length, outcomes: [...new Set(list.map(entry => entry.outcome))], minMs: ms[0], medianMs: ms[Math.floor(ms.length / 2)], maxMs: ms.at(-1),
         within20: ms.filter(value => value <= 20).length,
         invalidations: window.__hostEvents.filter(entry => ['focus', 'pageshow', 'visibility-visible'].includes(entry.type)).length}; });
-    assert.fail(`${label}: no degraded (receipt-time) anchors in normal running: ${degraded.length} samples, anchor POST timing ${JSON.stringify(statuses)}, Host /clock probes ${JSON.stringify(probes)}`);
+    assert.fail(`${label}: no degraded (receipt-time) anchors in normal running: ${degraded.length} samples, anchor POST timing ${JSON.stringify(statuses)}, Host /clock probes ${JSON.stringify(probes)}, Host timing decisions ${JSON.stringify(degradedHostTiming)}`);
   }
   assert.equal(samples.length, 10, `${label}: 10 measured sampled anchors outside Host corrections (${excluded.length}) and unmeasured (${unmeasured.length}): ${detail}`);
   assert.ok(samples.every(valid), `${label}: every valid sample is measured and sampled`);

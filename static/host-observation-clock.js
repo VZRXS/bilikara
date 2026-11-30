@@ -2,9 +2,12 @@
 (function (global) {
   "use strict";
   const limits = Object.freeze({ samples: 4, probeIntervalMs: 250, maxRttMs: 20, maxCalibrationAgeMs: 30000,
+    calibrationMarginMs: 2000, refreshAgeMs: 20000,
     maxSampleSpanMs: 5, refreshMs: 5000, keepWarmMs: 15000, hiddenWarmMs: 20000,
     historySamples: 16, requestTimeoutMs: 1000, maxBackoffMs: 60000 });
   const finite = value => typeof value === "number" && Number.isFinite(value);
+  // Rust checks calibration age plus POST transit/queueing against 30s.
+  const maxCaptureAgeMs = limits.maxCalibrationAgeMs - limits.calibrationMarginMs;
 
   class HostClock {
     constructor(ctx = {}) {
@@ -27,6 +30,7 @@
       this.nextProbeAt = -Infinity;
       this.retryAt = -Infinity;
       this.backoffMs = limits.refreshMs;
+      this.refreshNeeded = false;
       this.inFlight = null;
       this.destroyed = false;
       this.suspended = false;
@@ -76,6 +80,7 @@
       this.calibrations = [];
       this.lastAttempt = -Infinity;
       this.blocked = false;
+      this.refreshNeeded = false;
     }
 
     setEnabled(enabled) {
@@ -89,8 +94,10 @@
       // Keep each probe's original age: a slower warm reply cannot renew or
       // replace a better mapping, and an expired minimum cannot live forever.
       this.calibrations = this.calibrations.filter(sample => at >= sample.at
-        && at - sample.at <= limits.maxCalibrationAgeMs);
-      this.best = this.calibrations.reduce((best, sample) => !best || sample.rtt < best.rtt ? sample : best, null);
+        && at - sample.at <= maxCaptureAgeMs);
+      // Equal-quality replies prefer the new measured mapping, not an ageing
+      // minimum. Slower replies still cannot replace or renew a better one.
+      this.best = this.calibrations.reduce((best, sample) => !best || sample.rtt <= best.rtt ? sample : best, null);
       return this.best;
     }
 
@@ -104,13 +111,18 @@
       this.timer = null;
       if (this.destroyed || this.suspended || this.blocked || !this.enabled) return;
       // Hidden timers may run much later. Probe once when allowed; never catch
-      // up with bursts or extend a mapping's 30-second quality lifetime.
+      // up with bursts or extend an old mapping's quality lifetime.
+      const now = this.now(), fresh = this.selectBest(now), hidden = this.document?.hidden;
+      const refresh = this.refreshNeeded || !fresh || now - fresh.at >= limits.refreshAgeMs;
+      let delay = hidden ? limits.hiddenWarmMs : refresh ? limits.refreshMs : limits.keepWarmMs;
+      if (!hidden && fresh) delay = Math.min(delay, Math.max(0, fresh.at + limits.refreshAgeMs - now));
+      const due = Math.max(now + delay, this.lastAttempt + (hidden ? limits.hiddenWarmMs : limits.refreshMs), this.retryAt);
       const version = this.version;
       const timer = this.later(() => {
         if (version !== this.version || this.timer !== timer) return;
         this.timer = null;
         this.synchronize(true);
-      }, Math.max(this.document?.hidden ? limits.hiddenWarmMs : limits.keepWarmMs, this.retryAt - this.now()));
+      }, Math.max(0, due - now));
       this.timer = timer;
     }
 
@@ -129,7 +141,7 @@
       let status = "uncalibrated";
       if (!enabled) status = "disabled";
       else if (!finite(span) || span < 0 || span > limits.maxSampleSpanMs) status = "sampling_gap";
-      else if (best && age >= 0 && age <= limits.maxCalibrationAgeMs) status = "calibrated";
+      else if (best && age >= 0 && age <= maxCaptureAgeMs) status = "calibrated";
       const timing = Object.freeze({ version: 1, status,
         sampled_host_mono_ms: status === "calibrated" ? at + best.offset : null,
         clock_epoch: status === "calibrated" ? best.epoch : null,
@@ -149,7 +161,8 @@
       if (this.inFlight) return this.inFlight;
       const started = this.now();
       const fresh = this.selectBest(started);
-      const interval = this.document?.hidden ? limits.hiddenWarmMs : fresh ? limits.keepWarmMs : limits.refreshMs;
+      const refresh = this.refreshNeeded || Boolean(fresh && started - fresh.at >= limits.refreshAgeMs);
+      const interval = this.document?.hidden ? limits.hiddenWarmMs : fresh && !refresh ? limits.keepWarmMs : limits.refreshMs;
       if (this.destroyed || this.suspended || !this.enabled || this.blocked
         || typeof this.request !== "function" || !finite(started)) return Promise.resolve();
       if (started < this.retryAt || started - this.lastAttempt < interval) {
@@ -162,7 +175,7 @@
       const version = this.version;
       const operation = (async () => {
         let epoch = null;
-        const samples = warm || fresh || this.document?.hidden ? 1 : limits.samples;
+        const samples = this.document?.hidden || ((warm || fresh) && !refresh) ? 1 : limits.samples;
         for (let index = 0; index < samples; index++) {
           while (this.now() < this.nextProbeAt) {
             const wait = this.nextProbeAt - this.now();
@@ -193,7 +206,7 @@
             const envelope = await response.json();
             const t1 = this.now();
             if (version !== this.version || this.destroyed) return;
-            if (expired || t1 - t0 > limits.requestTimeoutMs) break;
+            if (expired || t1 - t0 > limits.requestTimeoutMs) { this.refreshNeeded = true; break; }
             const data = envelope?.ok === true ? envelope.data : null;
             if (!data || typeof data.clock_epoch !== "string" || !data.clock_epoch
               || data.clock_epoch.length > 128 || !finite(data.host_mono_ms) || data.host_mono_ms < 0
@@ -204,8 +217,9 @@
             const rtt = t1 - t0;
             this.backoffMs = limits.refreshMs;
             if (rtt <= limits.maxRttMs) {
+              this.refreshNeeded = false;
               this.remember([{ epoch, rtt, at: t1, offset: data.host_mono_ms - (t0 + t1) / 2 }]);
-            }
+            } else this.refreshNeeded = true;
           } finally {
             this.cancelTimer(timeout);
           }
