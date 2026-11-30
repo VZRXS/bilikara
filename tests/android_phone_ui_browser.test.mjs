@@ -303,11 +303,14 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   const identityExit = page.locator('#remote-identity-mode-exit');
   await page.locator('#remote-identity-modal').waitFor({state:'visible'});
   assert.equal(await identityExit.isVisible(),false,'an ordinary browser registration offers no Host exit');
-  const historyOffersExport = () => page.evaluate(() => {
-    document.getElementById('history-view-button').click();
-    return !document.getElementById('history-export-button').classList.contains('hidden');
-  });
-  assert.equal(await historyOffersExport(),true);
+  const checkHistoryExport = async expected => {
+    await page.waitForFunction(() => Boolean(state.data));
+    await page.locator('#history-view-button').evaluate(button => button.click());
+    await page.waitForFunction(visible =>
+      document.getElementById('history-view-button').getAttribute('aria-selected') === 'true' &&
+      !document.getElementById('history-export-button').classList.contains('hidden') === visible, expected);
+  };
+  await checkHistoryExport(true);
   await page.addInitScript(()=>{
     window.remoteModeMessages=[];
     window.BilikaraRemoteMode={postMessage:raw=>remoteModeMessages.push(JSON.parse(raw).action)};
@@ -329,7 +332,7 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   await page.locator('#remote-identity-input').fill('Remote mode tester');
   await page.locator('#remote-identity-submit').click();
   await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
-  assert.equal(await historyOffersExport(),false);
+  await checkHistoryExport(false);
   await page.locator('#remote-menu-toggle').click();
   assert.equal(await page.evaluate(()=>window.bilikaraRemoteBack()),true);
   assert.equal(await page.locator('#remote-menu-toggle').getAttribute('aria-expanded'),'false');
