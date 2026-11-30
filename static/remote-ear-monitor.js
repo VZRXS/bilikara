@@ -452,7 +452,7 @@
       }
     }
 
-    requestJson(url, kind) {
+    requestJson(url, kind, options) {
       return this.request(url, kind, async response => {
         const payload = await response.json();
         if (!response.ok || payload?.ok === false) {
@@ -461,7 +461,7 @@
           throw error;
         }
         return payload.data ?? payload;
-      });
+      }, options);
     }
 
     pauseClock(ms) {
@@ -526,7 +526,10 @@
           await this.pauseClock(limits.clockSampleGapMs);
           if (!current()) return;
           const t0 = this.now();
-          const data = await this.requestJson("/api/ear-monitor/clock", "clock");
+          const previous = samples[samples.length - 1];
+          const options = warmup.report_rtt && previous
+            ? { headers: { "X-Ear-Rtt-Ms": String(Math.round(previous.rtt)) } } : undefined;
+          const data = await this.requestJson("/api/ear-monitor/clock", "clock", options);
           if (!current()) return;
           if (warmup.clock_epoch && data.clock_epoch !== warmup.clock_epoch) throw new Error("clock_epoch_changed");
           samples.push(clockSample(t0, this.now(), data.host_mono_ms));

@@ -11,7 +11,7 @@ export const groups = {
   tooling: ['desktop-build', 'libav-wrapper', 'media-entry', 'native-host-entry', 'native-media-entry'],
   frontend: ['frontend', 'remote-sync', 'host-experience', 'ios-playback', 'media-output', 'app-updates', 'mobile-host', 'android-webview', 'bilibili-video'],
   shared: ['frontend', 'remote-sync', 'host-experience', 'ios-playback', 'media-output', 'app-updates', 'mobile-host', 'android-webview', 'bilibili-video',
-    'native-users', 'native-ratings', 'portable-loudness', 'purek', 'native-transport', 'native-media'],
+    'native-users', 'native-ratings', 'portable-loudness', 'purek', 'network-diagnostics', 'native-transport', 'native-media'],
 };
 
 export function selectTests(suites, scripts, read = file => fs.readFileSync(path.join(root, file), 'utf8')) {

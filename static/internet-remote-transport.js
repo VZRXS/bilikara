@@ -190,10 +190,14 @@
         for (const frame of frames(payload)) {
           await waitForBufferedAmount(channel);
           channel.send(frame);
+          channel.bilikaraFrameSent?.(frame);
         }
       })();
     }
-    for (const frame of frames(payload)) channel.send(frame);
+    for (const frame of frames(payload)) {
+      channel.send(frame);
+      channel.bilikaraFrameSent?.(frame);
+    }
   }
 
   class Decoder {

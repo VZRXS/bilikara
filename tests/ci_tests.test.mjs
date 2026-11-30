@@ -193,7 +193,8 @@ test('CI shared selection retains every public suite test exactly once, includin
   for (const file of ['ios_playback', 'ios_playback_browser', 'media_output_transport', 'media_output_browser',
     'app_update_startup', 'app_update_startup_browser', 'internet_remote_deployment', 'internet_remote_provisioning',
     'shared_host_layout_browser', 'mobile_host_browser', 'fullscreen_player_browser', 'shared_workspace_icon', 'native_desktop_media',
-    'native_transport', 'native_transport_browser', 'mobile_focus_browser', 'android_webview_admission', 'bilibili_video_link', 'bilibili_video_browser']) {
+    'network_diagnostics', 'network_diagnostics_browser', 'native_transport', 'native_transport_browser',
+    'mobile_focus_browser', 'android_webview_admission', 'bilibili_video_link', 'bilibili_video_browser']) {
     assert.ok(plan.files.includes(`tests/${file}.test.mjs`), file);
   }
   // Independently derive the expected union of the original public suite arguments.
@@ -206,7 +207,7 @@ test('CI shared selection retains every public suite test exactly once, includin
     }
   }
   assert.deepEqual(new Set(plan.files), expected);
-  assert.equal(plan.duplicates, 14, 'V7 playback/clock and P0/OEM suites retain their shared aggregate coverage');
+  assert.equal(plan.duplicates, 15, 'V7 playback/clock, P0/OEM and network diagnostics retain their shared aggregate coverage');
   const fast = selectTests(groups.frontend, scripts);
   assert.ok(!fast.files.includes('tests/native_desktop_media.test.mjs'));
   assert.ok(fast.files.includes('tests/ios_playback_browser.test.mjs'));

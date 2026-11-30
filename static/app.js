@@ -12428,6 +12428,7 @@ function acceptHostStateSnapshot(snapshot) {
   });
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
   state.data = snapshot;
+  globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
   const volumeControl = globalThis.BilikaraVolumeControl;
   if (!volumeControl?.receiverMode(snapshot.media_output) ||
       volumeControl.receiverConnection(snapshot.media_output) !== state.receiverVolumeDraft?.connection) {

@@ -33,12 +33,13 @@ required-features = ["native-host"]
 name = "bilikara-updater"
 
 [features]
-native-host = ["dep:axum", "dep:tokio-util", "qrcode/svg", "dep:time", "dep:roxmltree", "dep:rxing", "dep:socket2", "dep:encoding_rs"]
+native-host = ["dep:axum", "dep:http-body-util", "dep:tokio-util", "qrcode/svg", "dep:time", "dep:roxmltree", "dep:rxing", "dep:socket2", "dep:encoding_rs"]
 portable-loudness = ["dep:symphonia"]
 
 [dependencies]
 base64 = "0.22"
 claxon = "0.4"
+http-body-util = { version = "0.1", optional = true }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "fs", "io-util"] }
 tokio-util = { version = "0.7", optional = true, features = ["io"] }

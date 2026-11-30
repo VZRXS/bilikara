@@ -38,6 +38,19 @@ pub(super) fn dispatch(
     body: Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, false))?;
+    if path == "/api/diagnostics/network" {
+        return match *method {
+            Method::GET => with_app(|app| {
+                app.native_authorize(identity, true)?;
+                Ok(network_diagnostics::read(app.native()))
+            }),
+            Method::POST => network_diagnostics::change(context, identity, &body),
+            _ => Err(unavailable()),
+        };
+    }
+    if path == "/api/diagnostics/network/channel" && *method == Method::POST {
+        return network_diagnostics::channel(identity, &body);
+    }
     if path == "/api/ktv/internet-events" && method == Method::GET {
         return with_app(|app| {
             app.native_authorize(identity, true)?;

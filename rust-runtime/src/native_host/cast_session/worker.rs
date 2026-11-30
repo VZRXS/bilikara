@@ -13,6 +13,7 @@ use crate::dlna::{
     purek,
 };
 use crate::experimental_libav::cast_mux::CastSession;
+use crate::native_host::network_diagnostics;
 use std::time::Instant;
 
 // Allow slow receivers (including two 2.5s replies in one poll). Commands can
@@ -1465,6 +1466,9 @@ async fn play_session(
                     result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(&client, cancel)) =>
                         result.unwrap_or(MonitorSample { decision: MonitorDecision::TransientFailure, state: None, operation: None }),
                 };
+                network_diagnostics::observe(id,
+                    sample.operation.as_ref().and_then(|op| op.stages.first()),
+                    sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure);
                 if let Some(op) = &sample.operation {
                     trace.record_operation(Some(connection), Some(out.id), op);
                 }
@@ -1492,6 +1496,10 @@ async fn play_session(
                         _ = command_pending(id) => { next_poll = Instant::now(); continue; },
                         result = tokio::time::timeout(MONITOR_TIMEOUT, client.get_position_info(cancel)) => result,
                     };
+                    if sample.decision == MonitorDecision::Disabled && sample.operation.is_none() {
+                        // Some receivers only implement the position read.
+                        network_diagnostics::observe(id, result.as_ref().ok().and_then(|op| op.stages.first()), result.is_err());
+                    }
                     match result {
                         Ok(op) => {
                             if !op.result.as_ref().is_err_and(|e| e.is_network() || e.is_cancelled()) {
@@ -1787,6 +1795,14 @@ async fn room_health(
         trace.purek(connection, &stage);
     }
     let health = room.poll_health(cancel).await;
+    if network_diagnostics::enabled()
+        && let Some(read) = health
+            .stages
+            .iter()
+            .find(|stage| stage.phase == purek::Phase::Health)
+    {
+        network_diagnostics::observe(id, Some(&read.stage), false);
+    }
     trace.record_purek_operation(connection, &health);
     *health_at = Instant::now() + room.health_interval();
     if !matches!(
@@ -2116,6 +2132,9 @@ async fn play_show(
                     result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(client, cancel)) =>
                         result.unwrap_or(MonitorSample { decision: MonitorDecision::TransientFailure, state: None, operation: None }),
                 };
+                network_diagnostics::observe(id,
+                    sample.operation.as_ref().and_then(|op| op.stages.first()),
+                    sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure);
                 if let Some(op) = &sample.operation {
                     trace.record_operation(Some(connection), Some(r.output), op);
                 }
@@ -3042,12 +3061,17 @@ async fn query_capabilities(
     cancel: &CancellationToken,
 ) -> Vec<String> {
     update(id, |s| s.capability_probe_running = true);
-    let query = record(
-        trace,
-        connection,
-        output,
-        soap(client.get_protocol_info(cancel)).await,
+    // An explicit capability check can measure an idle DLNA receiver too.
+    let reply = soap(client.get_protocol_info(cancel)).await;
+    network_diagnostics::observe(
+        id,
+        reply.stages.first(),
+        reply
+            .result
+            .as_ref()
+            .is_err_and(|e| e.code == ErrorCode::Timeout),
     );
+    let query = record(trace, connection, output, reply);
     let (state, error, sinks) = match query {
         Ok(sinks) => (
             if sinks.is_empty() {

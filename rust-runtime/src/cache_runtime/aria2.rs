@@ -400,6 +400,17 @@ pub(super) fn download(
     }
     let output = Mutex::new([Output::default(), Output::default()]);
     let mut last = None;
+    let mut report = |bytes: (u64, u64), _previous: Option<(u64, u64)>| {
+        #[cfg(feature = "native-host")]
+        if crate::native_host::network_diagnostics::enabled() {
+            let previous = _previous.map_or(0, |(done, _)| done);
+            crate::native_host::network_diagnostics::add(
+                crate::native_host::network_diagnostics::Download,
+                bytes.0.saturating_sub(previous),
+            );
+        }
+        progress(bytes);
+    };
     let result = super::child::supervise(
         command,
         cancel,
@@ -409,7 +420,7 @@ pub(super) fn download(
             let bytes = output.lock().unwrap_or_else(|p| p.into_inner())[0].bytes;
             if bytes != last {
                 if let Some(bytes) = bytes {
-                    progress(bytes);
+                    report(bytes, last);
                 }
                 last = bytes;
             }
@@ -424,7 +435,7 @@ pub(super) fn download(
         stream.line();
     }
     if let Some(bytes) = output[0].bytes {
-        progress(bytes);
+        report(bytes, last);
     }
     drop(files); // secret-bearing inputs removed before validation or retry
     if let Err(error) = result {

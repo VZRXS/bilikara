@@ -359,6 +359,8 @@ pub(super) struct Saved {
     pub language: Option<UiLanguage>,
     #[serde(default)]
     pub purek_auto_discovery: bool,
+    #[serde(default)]
+    pub network_diagnostics: bool,
 }
 
 fn storage_error() -> ApiError {
@@ -424,6 +426,7 @@ pub(super) fn save(
     cache: &CachePolicy,
     language: Option<UiLanguage>,
     purek_auto_discovery: bool,
+    network_diagnostics: bool,
 ) -> Result<(), ApiError> {
     let destination = directory.join("native-preferences.json");
     let pending = directory.join("native-preferences.pending");
@@ -442,6 +445,7 @@ pub(super) fn save(
         cache: cache.clone(),
         language,
         purek_auto_discovery,
+        network_diagnostics,
     })
     .map_err(|_| storage_error())?;
     file.write_all(&bytes)
@@ -480,6 +484,7 @@ pub(super) fn update(
                 &next,
                 app.native().ui_language,
                 app.native().cast.auto_discovery,
+                app.native().network_diagnostics,
             )?;
             app.native().cache_policy = next;
             app.native().revision += 1;
@@ -524,6 +529,7 @@ pub(super) fn language(
                     &session.cache_policy,
                     next,
                     session.cast.auto_discovery,
+                    session.network_diagnostics,
                 )?;
                 session.ui_language = next;
                 session.revision += 1;
@@ -771,9 +777,11 @@ mod tests {
             &CachePolicy::default(),
             Some(UiLanguage::Ja),
             false,
+            false,
         )
         .unwrap();
-        save(&directory, &next, Some(UiLanguage::Ja), true).unwrap();
+        save(&directory, &next, Some(UiLanguage::Ja), true, true).unwrap();
+        assert!(load(&directory, false).unwrap().network_diagnostics);
         assert!(load(&directory, false).unwrap().purek_auto_discovery);
         assert_eq!(load(&directory, false).unwrap().cache, next);
         assert_eq!(
@@ -790,13 +798,13 @@ mod tests {
         assert_eq!(load(&directory, false).unwrap().cache, next);
         for source in ["bbdown", "downkyi"] {
             let selected = next.updated(&json!({"download_source":source})).unwrap();
-            save(&directory, &selected, None, false).unwrap();
+            save(&directory, &selected, None, false, false).unwrap();
             assert_eq!(load(&directory, true).unwrap().cache, selected);
             assert!(load(&directory, false).is_err());
         }
         let mut invalid = next.clone();
         invalid.download_source = "unknown-executor".into();
-        save(&directory, &invalid, None, false).unwrap();
+        save(&directory, &invalid, None, false, false).unwrap();
         assert!(load(&directory, true).is_err());
         fs::write(directory.join("native-preferences.json"), b"invalid").unwrap();
         assert!(load(&directory, false).is_err());

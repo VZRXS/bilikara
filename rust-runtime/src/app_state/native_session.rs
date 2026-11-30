@@ -549,6 +549,7 @@ pub(crate) struct NativeSession {
     pub aria2_available: bool,
     pub player_media: crate::native_host::preferences::PlayerMedia,
     pub media_client: String,
+    pub network_diagnostics: bool,
     pub cache_policy: crate::native_host::preferences::CachePolicy,
     pub cache_usage_bytes: u64,
     pub ui_language: Option<crate::native_host::preferences::UiLanguage>,
@@ -1525,6 +1526,7 @@ impl AppState {
         }
         let session = &self.native_session;
         if host {
+            value["network_diagnostics_enabled"] = json!(session.network_diagnostics);
             value["startup_warning"] = json!(session.startup_warning);
         }
         value["state_epoch"] = json!(session.state_epoch);

@@ -38,6 +38,7 @@ pub mod mobile;
 mod monthly;
 pub(crate) mod native_output;
 mod network;
+pub(crate) mod network_diagnostics;
 pub mod output_platform;
 mod owner_enrichment;
 pub(crate) mod preferences;
@@ -295,6 +296,7 @@ impl HostContext {
 impl Drop for NativeHost {
     fn drop(&mut self) {
         self.context.stop.store(true, Ordering::Release);
+        network_diagnostics::configure(false);
         let _ = with_app(|app| {
             app.notify_analysis(true);
             Ok(())
@@ -528,6 +530,8 @@ fn start_observed(
         }
         session.cache_policy = saved_preferences.cache;
         session.ui_language = saved_preferences.language;
+        session.network_diagnostics = saved_preferences.network_diagnostics;
+        network_diagnostics::configure(session.network_diagnostics);
         session.cast.auto_discovery = saved_preferences.purek_auto_discovery;
         session.remote_access = remote_access;
         Ok(())
@@ -885,7 +889,19 @@ async fn handle_inner(
     }
     // Clock sampling must not queue behind ordinary API admission or slow I/O.
     if path == "/api/ear-monitor/clock" && method == Method::GET {
-        return ear_monitor::clock(identity, address.ip()).await;
+        let rtt = network_diagnostics::enabled()
+            .then(|| {
+                request
+                    .headers()
+                    .get("x-ear-rtt-ms")?
+                    .to_str()
+                    .ok()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .flatten()
+            .filter(|ms| *ms <= 8000);
+        return ear_monitor::clock(identity, address.ip(), rtt).await;
     }
     if path.starts_with("/api/ear-monitor/") {
         return ear_monitor::route(context, identity, address.ip(), request).await;
@@ -979,6 +995,41 @@ async fn handle_inner(
             .unwrap_or(0);
         return event_stream(context, identity, host, resume_key, seq).await;
     }
+    let meter = !host && network_diagnostics::enabled();
+    let request = if meter {
+        request.map(|body| metered_body(body, network_diagnostics::RemoteDown))
+    } else {
+        request
+    };
+    let result = authorized_request(context, identity, host, request, method, path, query).await;
+    if meter {
+        Ok(result
+            .unwrap_or_else(ApiError::response)
+            .map(|body| metered_body(body, network_diagnostics::RemoteUp)))
+    } else {
+        result
+    }
+}
+
+fn metered_body(body: Body, direction: network_diagnostics::Direction) -> Body {
+    use http_body_util::BodyExt;
+    Body::new(body.map_frame(move |frame| {
+        if let Some(data) = frame.data_ref() {
+            network_diagnostics::add(direction, data.len() as u64);
+        }
+        frame
+    }))
+}
+
+async fn authorized_request(
+    context: Arc<HostContext>,
+    identity: Identity,
+    host: bool,
+    request: Request<Body>,
+    method: Method,
+    path: String,
+    query: String,
+) -> Result<Response, ApiError> {
     if path == "/api/cast/self-test/download" && method == Method::GET {
         return cast_session::self_test::download(&identity);
     }
@@ -1302,6 +1353,9 @@ async fn event_stream(
                 Ok(Ok(()))
             ) {
                 break;
+            }
+            if !host {
+                network_diagnostics::add(network_diagnostics::RemoteUp, frame.len() as u64);
             }
             tokio::select! {
                 _ = changed => {},

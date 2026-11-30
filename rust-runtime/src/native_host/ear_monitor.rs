@@ -237,15 +237,29 @@ fn authorize_clock(
         .admit(&identity.token, instant)
 }
 
-pub(super) async fn clock(identity: Identity, address: IpAddr) -> Result<Response, ApiError> {
-    state_task(move |app| authorize_clock(app, &identity, address, Instant::now())).await?;
+pub(super) async fn clock(
+    identity: Identity,
+    address: IpAddr,
+    rtt: Option<u64>,
+) -> Result<Response, ApiError> {
+    let measure = state_task(move |app| {
+        authorize_clock(app, &identity, address, Instant::now())?;
+        let measure =
+            app.native().network_diagnostics && !app.native_authorize(&identity, false)?;
+        if measure && let Some(ms) = rtt {
+            super::network_diagnostics::lan_reply(ms);
+        }
+        Ok(measure)
+    })
+    .await?;
     let epoch = clock_epoch()?;
     // Stamp after authorization: no snapshot serialization or I/O between this
     // sample and the response, and no AppState lock while reading the clock.
-    Ok(json_response(
-        200,
-        json!({"ok":true,"data":{"host_mono_ms":host_mono_ms(),"clock_epoch":epoch}}),
-    ))
+    let mut data = json!({"host_mono_ms":host_mono_ms(),"clock_epoch":epoch});
+    if measure {
+        data["report_rtt"] = json!(true);
+    }
+    Ok(json_response(200, json!({"ok":true,"data":data})))
 }
 
 pub(super) fn heartbeat(revision: u64) -> String {
@@ -533,6 +547,7 @@ impl tokio::io::AsyncRead for AudioReader {
         }
         let bytes = self.buffered.len().min(buffer.remaining());
         buffer.put_slice(&self.buffered.split_to(bytes));
+        super::network_diagnostics::add(super::network_diagnostics::RemoteUp, bytes as u64);
         self.lease.bytes = self.lease.bytes.saturating_add(bytes as u64);
         std::task::Poll::Ready(Ok(()))
     }

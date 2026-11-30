@@ -36,6 +36,7 @@ pub(super) async fn read_header(
                 if size == 0 {
                     return Err(Reason::IncompleteHeader);
                 }
+                crate::native_host::network_diagnostics::add(crate::native_host::network_diagnostics::CastDown, size as u64);
                 bytes.extend_from_slice(&block[..size]);
                 if let Some(end) = (0..bytes.len()).find_map(|i| {
                     bytes[i..].starts_with(b"\n\n").then_some(i + 2)
@@ -349,6 +350,10 @@ impl Writer<'_> {
                 }
                 Ok(Err(_)) => return Err(Reason::WriteError),
             };
+            crate::native_host::network_diagnostics::add(
+                crate::native_host::network_diagnostics::CastUp,
+                size as u64,
+            );
             data = &data[size..];
             deadline = tokio::time::Instant::now() + WRITE_STALL;
             if body {

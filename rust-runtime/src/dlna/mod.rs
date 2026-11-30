@@ -428,6 +428,7 @@ async fn http_request(
         biased;
         _ = cancel.cancelled() => Err(DlnaError::new(ErrorCode::Cancelled)),
         result = async {
+            let sent = soap.as_ref().map_or(0, |(_,_,body)| body.len());
             let request = if let Some((service, action, body)) = soap {
                 client.post(url).header(reqwest::header::CONTENT_TYPE, "text/xml; charset=\"utf-8\"")
                     .header("SOAPACTION", format!("\"{service}#{action}\""))
@@ -438,6 +439,7 @@ async fn http_request(
                     .header(reqwest::header::CONNECTION, "close")
             };
             let mut response = request.send().await.map_err(request_error)?;
+            crate::native_host::network_diagnostics::add(crate::native_host::network_diagnostics::CastUp, sent as u64);
             let status = response.status().as_u16();
             let no_content_head = no_content_head(response.headers());
             if response.content_length().is_some_and(|size| size > limit as u64) {
@@ -445,6 +447,7 @@ async fn http_request(
             }
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|error| request_error(error).status(status))? {
+                crate::native_host::network_diagnostics::add(crate::native_host::network_diagnostics::CastDown, chunk.len() as u64);
                 if chunk.len() > limit.saturating_sub(bytes.len()) {
                     return Err(DlnaError::from(PolicyError::TooLarge).status(status));
                 }

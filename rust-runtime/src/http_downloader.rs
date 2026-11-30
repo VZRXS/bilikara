@@ -177,7 +177,9 @@ where
 {
     download_with_redirects(
         request,
-        None,
+        TransferPurpose::Other {
+            maximum_bytes: None,
+        },
         media_redirects(),
         &AtomicBool::new(false),
         Some(MEDIA_IDLE_TIMEOUT),
@@ -195,7 +197,7 @@ where
 {
     download_with_redirects(
         request,
-        None,
+        TransferPurpose::Cache,
         media_redirects(),
         cancel,
         Some(MEDIA_IDLE_TIMEOUT),
@@ -214,7 +216,9 @@ where
 {
     download_with_redirects(
         request,
-        Some(maximum_bytes),
+        TransferPurpose::Other {
+            maximum_bytes: Some(maximum_bytes),
+        },
         crate::http_client::release_redirects(),
         &AtomicBool::new(false),
         None,
@@ -222,9 +226,15 @@ where
     )
 }
 
+#[derive(Clone, Copy)]
+enum TransferPurpose {
+    Cache,
+    Other { maximum_bytes: Option<u64> },
+}
+
 fn download_with_redirects(
     request: &DownloadRequest,
-    maximum_bytes: Option<u64>,
+    purpose: TransferPurpose,
     redirects: reqwest::redirect::Policy,
     cancel: &AtomicBool,
     idle_timeout: Option<Duration>,
@@ -238,7 +248,11 @@ fn download_with_redirects(
         ));
     }
 
-    let client = Client::new(request, redirects, cancel, idle_timeout)?;
+    let maximum_bytes = match purpose {
+        TransferPurpose::Cache => None,
+        TransferPurpose::Other { maximum_bytes } => maximum_bytes,
+    };
+    let client = Client::new(request, redirects, cancel, idle_timeout, purpose)?;
 
     let mut last_error =
         DownloadError::new(DownloadErrorKind::Network, "all download candidates failed");
@@ -1410,7 +1424,7 @@ mod tests {
             let mut previous = 0;
             let result = download_with_redirects(
                 &input,
-                None,
+                TransferPurpose::Cache,
                 media_redirects(),
                 &AtomicBool::new(false),
                 Some(Duration::from_millis(750)),
@@ -1464,7 +1478,7 @@ mod tests {
             let mut notices = 0;
             let result = download_with_redirects(
                 &input,
-                None,
+                TransferPurpose::Cache,
                 media_redirects(),
                 &cancel,
                 Some(Duration::from_millis(400)),

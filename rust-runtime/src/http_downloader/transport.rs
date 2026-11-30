@@ -7,6 +7,8 @@ use std::io;
 
 #[derive(Clone)]
 pub(super) struct Client<'a> {
+    #[cfg(feature = "native-host")]
+    cache_transfer: bool,
     http: reqwest::Client,
     runtime: Arc<tokio::runtime::Runtime>,
     cancel: &'a AtomicBool,
@@ -23,6 +25,7 @@ impl<'a> Client<'a> {
         redirects: reqwest::redirect::Policy,
         cancel: &'a AtomicBool,
         idle_timeout: Option<Duration>,
+        _purpose: TransferPurpose,
     ) -> Result<Self, DownloadError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -49,6 +52,8 @@ impl<'a> Client<'a> {
                 })?
         };
         Ok(Self {
+            #[cfg(feature = "native-host")]
+            cache_transfer: matches!(_purpose, TransferPurpose::Cache),
             http,
             runtime: Arc::new(runtime),
             cancel,
@@ -165,6 +170,13 @@ impl Read for Response<'_> {
             };
             if !chunk.is_empty() {
                 self.last_data = Instant::now();
+            }
+            #[cfg(feature = "native-host")]
+            if self.client.cache_transfer {
+                crate::native_host::network_diagnostics::add(
+                    crate::native_host::network_diagnostics::Download,
+                    chunk.len() as u64,
+                );
             }
             self.buffer = chunk.to_vec();
             self.offset = 0;

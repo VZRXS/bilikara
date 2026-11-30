@@ -615,6 +615,7 @@ pub(super) fn route(
                     &session.cache_policy,
                     session.ui_language,
                     enabled,
+                    session.network_diagnostics,
                 )?;
                 session.cast.auto_discovery = enabled;
             }

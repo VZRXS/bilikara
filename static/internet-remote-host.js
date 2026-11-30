@@ -15,6 +15,8 @@
   const peerLifecycle = new Map();
 
   const peers = new Map();
+  let measureFrame = null;
+  const countSent = frame => measureFrame?.("up", frame);
   const state = {
     mode: "local",
     internetExpanded: false,
@@ -456,8 +458,10 @@
 
   function wireChannel(peer, channel, lane) {
     peer[lane] = channel;
+    if (measureFrame) channel.bilikaraFrameSent = countSent;
     channel.addEventListener("message", (event) => {
       if (peers.get(peer.id) !== peer) return;
+      measureFrame?.("down", event.data);
       const now = Date.now();
       peer.messageTimes = recentFailures(peer.messageTimes, now);
       let messages;
@@ -1137,6 +1141,14 @@
   }
 
   window.BilikaraInternetRemoteHost = {
+    measureFrames(observer) {
+      measureFrame = observer;
+      for (const peer of peers.values()) {
+        for (const channel of [peer.control, peer.bulk]) {
+          if (channel) channel.bilikaraFrameSent = observer ? countSent : null;
+        }
+      }
+    },
     ownsInvitation: url => Boolean(state.roomId && ["/remote", "/remote.html"].some(path =>
       url.startsWith(`${SIGNAL_ORIGIN}${path}#room=${state.roomId}&`))),
     async stop() {

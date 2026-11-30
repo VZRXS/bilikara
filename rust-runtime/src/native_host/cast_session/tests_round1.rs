@@ -341,6 +341,8 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
             host.wait(|s| s["cast"]["connected"] == true && s["cast"]["phase"] == "active");
         assert_eq!(snapshot["cast"]["owns_playback"], false);
         assert_eq!(snapshot["media_output"]["status"], "waiting");
+        host.post("/api/diagnostics/network", json!({"enabled":true}))
+            .unwrap();
         receiver.state.lock().unwrap().fault_on = Some("GetProtocolInfo");
         receiver.query_hold.store(true, Ordering::Release);
         host.post("/api/cast/probe", json!({})).unwrap();
@@ -363,6 +365,13 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
             "purek_protocol_info"
         );
         assert_eq!(unverified["purek"]["error_code"], Value::Null);
+        let measured =
+            with_app(|app| Ok(crate::native_host::network_diagnostics::read(app.native())))
+                .unwrap();
+        assert!(measured["receiver"]["rtt_ms"].is_number(), "{measured}");
+        assert_eq!(measured["receiver"]["lost"], 0);
+        host.post("/api/diagnostics/network", json!({"enabled":false}))
+            .unwrap();
         host.post("/api/cast/output", json!({"enabled":false}))
             .unwrap();
         host.wait(|s| s["cast"]["busy"] == false);

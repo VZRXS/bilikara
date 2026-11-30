@@ -24,6 +24,7 @@
   <link rel="stylesheet" href="/announcements.css" />
   <link rel="stylesheet" href="/purek-room.css" />
   <link rel="stylesheet" href="/media-output.css" />
+  <link rel="stylesheet" href="/network-diagnostics.css" />
   <link rel="stylesheet" href="/webview-legacy.css" />
   <script src="/webview83.js"></script>
 </head>
@@ -489,6 +490,20 @@
               </div>
             </div>
           </div>
+        </div>
+        <div id="network-status" class="cache-contextual-info-region cache-advanced-info" hidden>
+          <button type="button" id="network-status-button" class="toolbar-button cache-advanced-info-button"
+            aria-expanded="false" aria-describedby="network-status-detail" aria-label="网络诊断" data-i18n-aria-label="network.title">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13h5l3-8 4 14 3-8 2 2h3"/></svg>
+            <span id="network-status-summary" aria-hidden="true"></span>
+          </button>
+          <span id="network-status-detail" class="cache-advanced-tooltip" role="tooltip">
+            <strong data-i18n="network.title">网络诊断</strong>
+            <span id="network-status-readings"></span>
+            <span data-i18n="network.scope">速率以 Host 为准。接收端时延和超时率来自最近的应用层请求。</span>
+            <span id="network-status-advice" data-i18n="network.advice" hidden></span>
+          </span>
         </div>
       </div>
       <div class="window-controls" id="window-controls" hidden aria-label="窗口控制" data-i18n-aria-label="window.controls">
@@ -1070,6 +1085,13 @@
                       <span data-i18n="service.downloadDiagnostics">生成诊断包</span>
                     </button>
                   </div>
+                </div>
+                <div class="cache-panel-row" id="network-diagnostics-row" hidden>
+                  <label class="cache-preview-field" for="network-diagnostics-toggle">
+                    <span data-i18n="network.title">网络诊断</span>
+                    <input type="checkbox" id="network-diagnostics-toggle">
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
                 </div>
                 <div class="cache-panel-row" id="performance-diagnostics-row" hidden>
                   <label class="cache-preview-field" for="performance-freeze">
@@ -2143,6 +2165,7 @@
   <script src="/presentation-sync.js" defer></script>
   <script src="/android-presentation.js" defer></script>
   <script src="/internet-remote-transport.js" defer></script>
+  <script src="/network-diagnostics.js" defer></script>
   <script src="/internet-remote-host.js" defer></script>
   <script src="/host-language.js" defer></script>
   <script src="/volume-control.js" defer></script>
