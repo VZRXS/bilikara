@@ -5,6 +5,7 @@
   const dialog = byId("user-sync-dialog");
   const content = byId("user-sync-list");
   const tab = byId("user-sync-category");
+  const memberSelect = byId("user-sync-member");
   const status = byId("user-sync-status");
   const feedback = byId("user-sync-feedback");
   const tr = key => t(`userSync.${key}`);
@@ -30,10 +31,11 @@
   async function guard(el, work) {
     if (busy || el.disabled) return;
     busy = true;
-    const label = el.textContent;
+    const caption = el.querySelector(".settings-tool-button") || el;
+    const label = caption.textContent;
     el.disabled = true;
     el.setAttribute("aria-busy", "true");
-    el.textContent = tr("busy");
+    caption.textContent = tr("busy");
     feedback.textContent = "";
     byId("user-sync-message").textContent = "";
     try { await work(); }
@@ -43,7 +45,7 @@
     } finally {
       el.disabled = false;
       el.removeAttribute("aria-busy");
-      el.textContent = el.dataset.i18n ? t(el.dataset.i18n) : label;
+      caption.textContent = caption.dataset.i18n ? t(caption.dataset.i18n) : label;
       busy = false;
       sync();
     }
@@ -60,9 +62,12 @@
     const label=tr(code);
     if (status.textContent !== label) status.textContent = label;
     byId("user-sync-toggle").hidden = !enabled && code !== "disabled";
-    const toggle=byId("user-sync-toggle"), action=tr(enabled ? "disable" : "enable");
+    const toggle=byId("user-sync-toggle").firstElementChild, action=tr(enabled ? "disable" : "enable");
     if (!busy && toggle.textContent !== action) toggle.textContent = action;
     ["manage","restore","pick","roster"].forEach(key => { byId("user-sync-" + key).hidden = !enabled; });
+    ["pick","roster"].forEach(key => {
+      byId("user-sync-" + key + "-capacity").hidden = !enabled || !meta.singer_capacity_reached;
+    });
   }
   async function command(action, fields) {
     const stamp = marker;
@@ -74,6 +79,18 @@
     return result;
   }
   function clear(el) { el.textContent = ""; }
+  function showMemberChoices() {
+    clear(memberSelect);
+    const first = new Option(tr("profileName"), "");
+    first.dataset.i18n = "userSync.profileName";
+    memberSelect.add(first);
+    if (choosing) {
+      state.data.session_user_entries.forEach(member => {
+        if (!info.bindings[member.id]) memberSelect.add(new Option(member.name, member.id));
+      });
+    }
+    byId("user-sync-member-label").hidden = memberSelect.options.length === 1;
+  }
   function edit(row, question, submit, name) {
     clear(row);
     const label = document.createElement("label");
@@ -100,7 +117,7 @@
     const result = await command("bind", {singer_id:singer.singer_id, member, version:before});
     await fetchState();
     renderRequesterSelect(state.data.session_users);
-    const id = Object.keys(result.bindings).find(key => result.bindings[key] === singer.singer_id);
+    const id = member || Object.keys(result.bindings).find(key => result.bindings[key] === singer.singer_id);
     const option = Array.from(byId("requester-select").options).find(o => o.dataset.userId === id);
     if (option) {
       byId("requester-select").value = option.value;
@@ -130,9 +147,13 @@
       if (kind === "singers") {
         name.textContent = item.display_name;
         if (choosing) {
+          const bound = Object.keys(info.bindings || {}).find(key => info.bindings[key] === item.singer_id);
           button("use", row, el => {
-            const bound = Object.keys(info.bindings || {}).find(key => info.bindings[key] === item.singer_id);
-            const member = state.data.session_user_entries.find(u => u.name === item.display_name.trim().replace(/\s+/g, " "));
+            if (memberSelect.value) {
+              guard(el, () => choose(item, memberSelect.value));
+              return;
+            }
+            const member = state.data.session_user_entries.find(u => u.name.normalize("NFC").trim() === item.display_name.normalize("NFC").trim());
             if (member && !bound) edit(row, "bind", () => choose(item, member.id));
             else guard(el, () => choose(item, bound));
           });
@@ -163,7 +184,7 @@
       const result = await load();
       if (stamp !== marker || !result.enabled) return;
       info = result; choosing = pick; page = 0; tab.value = "singers";
-      dialog.showModal(); render();
+      showMemberChoices(); dialog.showModal(); render();
     });
   }
   byId("user-sync-toggle").onclick = e => guard(e.currentTarget, async () => {
@@ -171,7 +192,7 @@
   });
   byId("user-sync-restore").onclick = e => guard(e.currentTarget, async () => {
     await command("restore"); await fetchState();
-    if (info && info.enabled) { choosing = false; page = 0; dialog.showModal(); render(); }
+    if (info && info.enabled) { choosing = false; page = 0; showMemberChoices(); dialog.showModal(); render(); }
   });
   ["manage","pick","roster"].forEach(key => {
     byId("user-sync-" + key).onclick = e => open(e.currentTarget, key !== "manage");

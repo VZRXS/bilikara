@@ -90,6 +90,54 @@ fn wait(mut f: impl FnMut() -> bool) {
     }
 }
 
+fn perform_first_song(host: &NativeHost) {
+    api(host, "/api/session-users/add", Some(json!({"name":"小梅"})));
+    for bv in ["BV1xx411c7mD", "BV1z84y1p7oS"] {
+        api(
+            host,
+            "/api/playlist/add",
+            Some(
+                json!({"url":format!("https://www.bilibili.com/video/{bv}"),"requester_name":"小梅"}),
+            ),
+        );
+    }
+    let state = api(host, "/api/state", None);
+    let item = &state["current_item"]["id"];
+    command(json!({"command":"mark_current_item_started","item_id":item}));
+    command(json!({"command":"mark_session_played_threshold","item_id":item}));
+    api(
+        host,
+        "/api/player/next",
+        Some(
+            json!({"expected_queue_version":state["queue_version"],"playback_generation":state["playback_generation"]}),
+        ),
+    );
+}
+
+fn assert_room_names(host: &NativeHost) {
+    let state = api(host, "/api/state", None);
+    assert_eq!(state["current_item"]["requester_name"], "小梅");
+    for field in ["session_played", "session_history"] {
+        let entries = state[field].as_array().unwrap();
+        assert!(!entries.is_empty());
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry["requester_name"] == "小梅")
+        );
+    }
+    for source in ["history", "played"] {
+        let export = api(
+            host,
+            &format!("/api/playlist/export-data?source={source}"),
+            None,
+        );
+        let rows = export["rows"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row["requester"] == "小梅"));
+    }
+}
+
 fn assert_sync_denied(host: &NativeHost) {
     let g = api(host, "/api/user-sync", None)["generation"]
         .as_u64()
@@ -126,10 +174,23 @@ fn retry_after_restart() {
     let h = host(&directory);
     wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
     with_app(|app| imported(app, &json!({"uid":"3145040"}), false)).unwrap();
-    // Retiring before archive leaves only the checkpoint draft. Login seals it.
+    api(&h, "/api/session-users/add", Some(json!({"name":"歌手"})));
+    // Reopening an active session restores the draft, without sending it.
     drop(h);
     command(json!({"command":"shutdown"}));
     let h = host(&directory);
+    wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+    assert!(with_app(|app| Ok(app.sync_store()?.accounts["42"].sealed.is_empty())).unwrap());
+    assert_eq!(
+        api(&h, "/api/user-sync", None)["view"]["sources"][0]["source_uid"],
+        "3145040"
+    );
+    std::fs::write(directory.join("archiving"), b"").unwrap();
+    api(
+        &h,
+        "/api/session/startup-choice",
+        Some(json!({"choice":"new"})),
+    );
     wait(|| api(&h, "/api/user-sync", None)["status"] == "retry");
     let deadline = with_app(|app| Ok(app.sync_store()?.accounts["42"].retry_at)).unwrap();
     assert!(
@@ -174,27 +235,7 @@ fn two_hosts_with_local_d1() {
         .unwrap();
     let a = host(&directory.join("A"));
     wait(|| api(&a, "/api/user-sync", None)["status"] == "ready");
-    api(&a, "/api/session-users/add", Some(json!({"name":"小梅"})));
-    for bv in ["BV1xx411c7mD", "BV1z84y1p7oS"] {
-        api(
-            &a,
-            "/api/playlist/add",
-            Some(
-                json!({"url":format!("https://www.bilibili.com/video/{bv}"),"requester_name":"小梅"}),
-            ),
-        );
-    }
-    let state = api(&a, "/api/state", None);
-    let item = &state["current_item"]["id"];
-    command(json!({"command":"mark_current_item_started","item_id":item}));
-    command(json!({"command":"mark_session_played_threshold","item_id":item}));
-    api(
-        &a,
-        "/api/player/next",
-        Some(
-            json!({"expected_queue_version":state["queue_version"],"playback_generation":state["playback_generation"]}),
-        ),
-    );
+    perform_first_song(&a);
     wait(|| api(&a, "/api/state", None)["gatcha"]["background_busy"] != true);
     api(
         &a,
@@ -240,6 +281,27 @@ fn two_hosts_with_local_d1() {
             .unwrap()
             .is_empty()
     );
+    perform_first_song(&b);
+    let profile = &v["view"]["singers"][0]["singer_id"];
+    let records = api(&b, "/api/user-sync", None);
+    assert_eq!(records["view"]["singers"].as_array().unwrap().len(), 1);
+    assert_eq!(records["view"]["songs"].as_array().unwrap().len(), 2);
+    assert!(
+        records["view"]["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| &s["singer_id"] == profile)
+    );
+    let renamed = api(
+        &b,
+        "/api/user-sync",
+        Some(
+            json!({"action":"rename","generation":v["generation"],"singer_id":profile,"name":"新名字"}),
+        ),
+    );
+    assert_eq!(renamed["view"]["singers"][0]["display_name"], "新名字");
+    assert_room_names(&b);
     api(
         &b,
         "/api/user-sync",
@@ -249,6 +311,7 @@ fn two_hosts_with_local_d1() {
     );
     let v = api(&b, "/api/user-sync", None);
     assert!(v["view"]["songs"].as_array().unwrap().is_empty());
+    assert_room_names(&b);
     api(
         &b,
         "/api/user-sync",

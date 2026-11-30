@@ -16,8 +16,12 @@ test('desktop and Android share private sync settings, singer selection and mana
   const browser=await chromium.launch({headless:true,executablePath:process.env.BILIKARA_BROWSER_EXECUTABLE,
     args:['--disable-background-networking']});
   t.after(()=>browser.close());
-  const singer={singer_id:'10000000-0000-4000-8000-000000000001',display_name:'小梅',last_used_at:1,name_updated_at:1};
-  const cloud={singers:[singer],songs:[],sources:[],favlists:[]};
+  const singer={singer_id:'10000000-0000-4000-8000-000000000001',display_name:'小梅',last_used_at:2,name_updated_at:1};
+  const singers = [singer];
+  for (let i = 2; i <= 30; i++) {
+    singers.push({...singer, last_used_at:1, singer_id: '10000000-0000-4000-8000-'+String(i).padStart(12,'0'), display_name: '歌手 '+i});
+  }
+  const cloud={singers,songs:[],sources:[],favlists:[]};
   const calls=[];
   const worker=await localServer(req=>{calls.push(req.method);return {data:cloud};});
   t.after(()=>worker.close());
@@ -61,11 +65,26 @@ test('desktop and Android share private sync settings, singer selection and mana
         assert.equal(await page.locator('#user-sync-status').innerText(),label);
         const box=await page.locator('#user-sync-manage').boundingBox();
         assert.ok(box && box.height>=44 && box.x>=0 && box.x+box.width<=page.viewportSize().width);
+        const pill = await page.locator('#user-sync-manage .settings-tool-button').evaluate(el => ({
+          height:el.getBoundingClientRect().height, fill:getComputedStyle(el).backgroundColor
+        }));
+        assert.equal(pill.height, 30);
+        assert.notEqual(pill.fill, 'rgba(0, 0, 0, 0)');
       }
       if(evidence && !phone)await page.screenshot({path:path.join(evidence,'desktop-user-sync.png')});
       await page.locator('#user-sync-manage').click();
       const dialog=page.locator('#user-sync-dialog');
-      await dialog.getByText('改名',{exact:true}).click();
+      await dialog.waitFor({state:'visible'});
+      const surface = await dialog.evaluate(el => ({
+        backdrop:getComputedStyle(el,'::backdrop').backgroundColor,
+        blur:getComputedStyle(el).backdropFilter,
+        closeWidth:el.querySelector('.banner-close').getBoundingClientRect().width
+      }));
+      assert.equal(surface.backdrop === 'rgba(0, 0, 0, 0)', !phone);
+      assert.match(surface.blur, /blur\(/);
+      assert.equal(surface.closeWidth, 32);
+      assert.equal(await dialog.locator('button svg.close-icon').count(), 1);
+      await dialog.locator('.user-sync-row').filter({hasText:'小梅'}).getByText('改名',{exact:true}).click();
       await dialog.locator('input').fill('新名字');
       await dialog.getByText('确认',{exact:true}).click();
       await dialog.getByText('新名字',{exact:true}).waitFor();
@@ -75,10 +94,24 @@ test('desktop and Android share private sync settings, singer selection and mana
       await page.locator('#user-sync-close').click();
       if(phone)await page.locator('#android-settings-back').click();
       await go('users');
+      await page.locator('#user-sync-roster-capacity').waitFor({state:'visible'});
+      assert.match(await page.locator('#user-sync-roster-capacity').innerText(), /30.*关联/);
+      assert.equal(await page.locator('#user-sync-pick-capacity').evaluate(el => el.hidden),false);
       await page.locator('#user-sync-roster').click();
-      await dialog.getByText('使用这个名称',{exact:true}).click();
+      await dialog.locator('.user-sync-row').filter({hasText:'新名字'}).getByText('使用这个名称',{exact:true}).click();
       await page.waitForFunction(()=>document.querySelector('#requester-select').value==='新名字');
       assert.equal((await host.api('/api/state')).session_user_entries.length,1);
+      await page.locator('#session-user-input').fill('本场成员');
+      await page.locator('#session-user-form button').click();
+      await page.waitForFunction(()=>state.data.session_users.includes('本场成员'));
+      await page.locator('#user-sync-roster').click();
+      await dialog.locator('#user-sync-member').selectOption({label:'本场成员'});
+      await dialog.locator('.user-sync-row').filter({hasText:'新名字'}).getByText('使用这个名称').click();
+      await page.waitForFunction(()=>document.querySelector('#requester-select').value==='本场成员');
+      const account = await host.api('/api/user-sync');
+      const member = (await host.api('/api/state')).session_user_entries.find(entry => entry.name==='本场成员');
+      assert.equal(account.bindings[member.id], singer.singer_id);
+      assert.equal(Object.keys(account.bindings).length, 2);
       await go('settings');
       await page.locator('#user-sync-toggle').click();
       await page.waitForFunction(()=>document.querySelector('#user-sync-status').textContent==='同步已关闭');

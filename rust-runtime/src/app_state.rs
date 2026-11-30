@@ -5937,11 +5937,12 @@ impl AppState {
                     next.sync_user_ids(&namespace);
                     next.user_sync.items.retain(|id, _| live.contains_key(id));
                     if current.session_played_file != next.session_played_file {
-                        if closes_session && next.user_sync.enabled() {
-                            next.user_sync.account_mut().unwrap().seal();
-                        }
                         for account in next.user_sync.accounts.values_mut() {
-                            std::sync::Arc::make_mut(account).bindings.clear();
+                            let account = std::sync::Arc::make_mut(account);
+                            if closes_session {
+                                account.seal();
+                            }
+                            account.bindings.clear();
                         }
                     }
                     if current.session_user_ids != next.session_user_ids {

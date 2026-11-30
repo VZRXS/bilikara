@@ -242,6 +242,7 @@ impl Account {
         self.sealed
             .extend(std::mem::take(&mut self.draft).batches());
     }
+    #[cfg(any(feature = "native-host", test))]
     pub fn restore(&mut self, mut cloud: Rows) {
         // A read settles an ambiguous DELETE without issuing another one.
         if let Some(id) = self.pending_delete.take() {
@@ -281,6 +282,7 @@ impl Account {
             .retain(|s| cloud.singers.iter().any(|v| v.singer_id == s.singer_id));
         self.view = cloud;
     }
+    #[cfg(feature = "native-host")]
     pub fn acknowledge(&mut self, batch: &Rows) {
         self.confirmed_singers
             .extend(batch.singers.iter().map(|s| s.singer_id.clone()));
@@ -299,6 +301,7 @@ impl Account {
         self.view.merge(&rows);
         self.draft.merge(&rows);
     }
+    #[cfg(feature = "native-host")]
     pub fn rename(&mut self, id: &str, name: &str, now: u64) -> bool {
         let Some(mut singer) = self
             .view
@@ -318,6 +321,7 @@ impl Account {
         self.draft.singer(&singer);
         true
     }
+    #[cfg(any(feature = "native-host", test))]
     pub fn remove(&mut self, id: &str) {
         self.confirmed_singers.remove(id);
         self.view.remove(id);
@@ -328,6 +332,7 @@ impl Account {
         self.sealed.retain(|b| b.count() > 0);
         self.bindings.retain(|_, v| v != id);
     }
+    #[cfg(any(feature = "native-host", test))]
     pub fn prepare_delete(&mut self, id: &str) {
         if id.is_empty() {
             self.sealed.clear();
@@ -341,6 +346,7 @@ impl Account {
         }
         self.pending_delete = Some(id.into());
     }
+    #[cfg(any(feature = "native-host", test))]
     pub fn disable(&mut self) {
         self.disabled = true;
         self.draft = Rows::default();
@@ -348,6 +354,7 @@ impl Account {
         self.failures = 0;
         self.retry_at = 0;
     }
+    #[cfg(any(feature = "native-host", test))]
     pub fn failed(&mut self, now: u64, after: u64) {
         self.failures = self.failures.saturating_add(1);
         self.retry_at = now.saturating_add(after.max(1000 << self.failures.min(12)));
@@ -403,9 +410,11 @@ impl Store {
             .values()
             .all(|v| decimal(&v.uid) && uuid4(&v.singer_id) && uuid4(&v.event_id))
     }
+    #[cfg(feature = "native-host")]
     pub(super) fn durable_eq(&self, other: &Self) -> bool {
         self.items == other.items && self.accounts == other.accounts
     }
+    #[cfg(feature = "native-host")]
     pub fn label(&self) -> &str {
         if self.root.is_empty() {
             "unconfigured"
@@ -432,6 +441,16 @@ impl Store {
                 .as_ref()
                 .is_some_and(|uid| !self.accounts.get(uid).is_some_and(|a| a.disabled))
     }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn singer_capacity_reached(&self) -> bool {
+        self.enabled()
+            && self
+                .active
+                .as_ref()
+                .and_then(|uid| self.accounts.get(uid))
+                .is_some_and(|a| a.view.singers.len() >= 30)
+    }
+    #[cfg(any(feature = "native-host", test))]
     pub fn login(&mut self, uid: Option<String>, status: &str) {
         self.generation += 1;
         if uid.is_none() && status == "pending" {
@@ -442,39 +461,42 @@ impl Store {
         }
         self.resolve_identity(uid, status);
     }
+    #[cfg(any(feature = "native-host", test))]
     pub fn resolve_identity(&mut self, uid: Option<String>, status: &str) {
         self.items.retain(|_, v| Some(&v.uid) == uid.as_ref());
         self.active = uid;
         self.status = status.to_owned();
     }
+    #[cfg(feature = "native-host")]
     pub fn cancel_items(&mut self, singer: Option<&str>) {
         self.items.retain(|_, v| {
             Some(&v.uid) != self.active.as_ref() || singer.is_some_and(|s| s != v.singer_id)
         });
     }
     pub(super) fn request(&mut self, item: &str, member: &str, name: &str, now: u64) {
-        if !self.enabled() || !name_ok(name) {
+        if !self.enabled() {
             return;
         }
         let uid = self.active.clone().unwrap();
         let a = self.account_mut().unwrap();
-        let singer = if let Some(s) = a
+        let name = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name.trim());
+        let existing = a
             .bindings
             .get(member)
             .and_then(|id| a.view.singers.iter().find(|s| s.singer_id == *id))
-        {
+            .or_else(|| a.view.singers.iter().find(|s| s.display_name == name));
+        let singer = if let Some(s) = existing {
             let mut s = s.clone();
             s.last_used_at = s.last_used_at.max(now);
             s
         } else {
-            if a.view.singers.len() >= 30 || a.view.singers.iter().any(|s| s.display_name == name) {
+            if !name_ok(&name) || a.view.singers.len() >= 30 {
                 return;
             }
             let Some(singer_id) = id() else { return };
-            a.bindings.insert(member.into(), singer_id.clone());
             Singer {
                 singer_id,
-                display_name: name.into(),
+                display_name: name.into_owned(),
                 name_updated_at: now,
                 last_used_at: now,
             }
@@ -485,6 +507,7 @@ impl Store {
         {
             return;
         }
+        a.bindings.insert(member.into(), singer.singer_id.clone());
         a.draft.singer(&singer);
         a.view.singer(&singer);
         if let Some(event_id) = id() {

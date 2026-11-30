@@ -85,10 +85,10 @@ impl AppState {
         };
         let a = next.user_sync.account_mut().unwrap();
         if a.bindings
-            .iter()
-            .any(|(k, v)| (k == &id && v != singer_id) || (k != &id && v == singer_id))
+            .get(&id)
+            .is_some_and(|profile| profile != singer_id)
         {
-            return Err(ApiError::new(409, "already_bound", "已绑定其他成员"));
+            return Err(ApiError::new(409, "already_bound", "成员已绑定其他档案"));
         }
         a.bindings.insert(id, singer_id.to_owned());
         let mut s = singer;

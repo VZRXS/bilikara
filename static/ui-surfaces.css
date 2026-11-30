@@ -784,7 +784,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   .song-detail-card, .rating-card, .volume-adjust-popover, .audio-variant-popover,
   .remote-access-card, .remote-identity-card, .binding-sheet-panel, .history-export-dialog,
   .playback-sheet-panel, .remote-menu-panel, .menu-content, .topbar .cache-panel,
-  .presentation-feedback-card,
+  .presentation-feedback-card, .user-sync-dialog,
   .app-shell[data-stage-controls-layout="popup"] .stage-control-tray) {
   background: var(--modal-card-bg);
   border: var(--modal-card-border);
@@ -1043,6 +1043,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   .stage-control-backdrop, .audio-variant-backdrop, .host-workspace-backdrop,
   .song-detail-view),
 :root .history-export-dialog::backdrop,
+:root .user-sync-dialog::backdrop,
 :root .volume-adjust-popover::backdrop {
   background: transparent;
   backdrop-filter: none;
@@ -1061,7 +1062,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop,
   .rating-modal-backdrop, .binding-sheet-backdrop, .playback-sheet-backdrop),
-:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test)::backdrop {
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog)::backdrop {
   background: var(--modal-dim-bg);
 }
 @media (orientation: portrait) and (max-width: 699px) {
@@ -1086,12 +1087,12 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   to { opacity: 0; }
 }
 :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop, .rating-modal-backdrop),
-:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test)[open]::backdrop {
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog)[open]::backdrop {
   animation: remote-backdrop-in 200ms ease-out both;
 }
 :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) .confirm-export-backdrop.closing,
 :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) .closing :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop, .rating-modal-backdrop),
-:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test).closing::backdrop {
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog).closing::backdrop {
   animation: remote-backdrop-out 200ms ease-out forwards;
 }
 :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) .song-detail-view { animation: none; }
@@ -1101,7 +1102,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 @media (prefers-reduced-motion: reduce) {
   :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop,
     .rating-modal-backdrop, .binding-sheet-backdrop, .playback-sheet-backdrop),
-  :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test)::backdrop {
+  :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog)::backdrop {
     animation-duration: 1ms !important;
     transition-duration: 1ms !important;
   }

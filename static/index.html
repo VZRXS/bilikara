@@ -964,9 +964,9 @@
                 <strong id="user-sync-status" role="status" data-i18n="userSync.unconfigured">未配置</strong>
                 <p id="user-sync-privacy" data-i18n="userSync.privacy"></p>
                 <div class="user-sync-tools">
-                  <button type="button" class="toolbar-button" id="user-sync-toggle" hidden></button>
-                  <button type="button" class="toolbar-button" id="user-sync-restore" data-i18n="userSync.restore" hidden>从云端恢复</button>
-                  <button type="button" class="toolbar-button" id="user-sync-manage" data-i18n="userSync.manage" hidden>管理账号记录</button>
+                  <button type="button" id="user-sync-toggle" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button"></span></button>
+                  <button type="button" id="user-sync-restore" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button" data-i18n="userSync.restore">从云端恢复</span></button>
+                  <button type="button" id="user-sync-manage" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button" data-i18n="userSync.manage">管理账号记录</span></button>
                 </div>
                 <p id="user-sync-message" role="status"></p>
               </div>
@@ -1213,6 +1213,7 @@
                 <h3 data-i18n="request.quickTitle">快速点歌</h3>
               </div>
               <button type="button" class="toolbar-button" hidden id="user-sync-pick" data-i18n="userSync.past">选择以前用过的名称</button>
+              <p id="user-sync-pick-capacity" role="status" data-i18n="userSync.capacity" hidden></p>
               <form id="add-form" class="add-form compact-form">
                 <select id="requester-select" name="requester_name"></select>
                 <button type="button" id="requester-empty-button" class="secondary requester-empty-button" hidden
@@ -1447,6 +1448,7 @@
           </div>
 
           <button type="button" class="toolbar-button" hidden id="user-sync-roster" data-i18n="userSync.past">选择以前用过的名称</button>
+          <p id="user-sync-roster-capacity" role="status" data-i18n="userSync.capacity" hidden></p>
           <form id="session-user-form" class="session-user-form">
             <input id="session-user-input" name="session_user" type="text" placeholder="输入用户名"
               data-i18n-placeholder="session.namePlaceholder" autocomplete="off" />
@@ -2206,9 +2208,12 @@
   <script src="/android-export.js" defer></script>
   <script src="/android-playback.js" defer></script>
   <script src="/native-session.js" defer></script>
-  <dialog id="user-sync-dialog" aria-labelledby="user-sync-title">
-    <div class="user-sync-tools"><h2 id="user-sync-title" data-i18n="userSync.manage">管理账号记录</h2>
-      <button type="button" class="toolbar-button" id="user-sync-close" data-i18n="common.close">关闭</button></div>
+  <dialog id="user-sync-dialog" class="user-sync-dialog" aria-labelledby="user-sync-title">
+    <div class="selection-modal-head"><h2 id="user-sync-title" data-i18n="userSync.manage">管理账号记录</h2>
+      <button type="button" class="banner-close" id="user-sync-close" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>
+    <label id="user-sync-member-label" hidden><span data-i18n="userSync.linkMember">关联本场成员</span>
+      <select id="user-sync-member"></select>
+    </label>
     <select id="user-sync-category" aria-label="记录类别" data-i18n-aria-label="userSync.manage">
       <option value="singers" data-i18n="userSync.singers">点歌者</option>
       <option value="songs" data-i18n="userSync.songs">演唱记录</option>

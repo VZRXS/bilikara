@@ -48,6 +48,7 @@ test('two isolated native Hosts restore one archived batch from local D1', {
     assert.ok(req.url.startsWith('/v1/users/42'));
     calls.push(req.method);
     if (retry && req.method==='POST') {
+      assert.ok(existsSync(path.join(home,'retry','archiving')), 'an active draft must survive login without uploading');
       if(!failedBatch){failedBatch=body;return {status:429,headers:{'Retry-After':'3'},data:{error:'rate_limited'}};}
       assert.deepEqual(body,failedBatch);
     } else if (req.method==='POST') {

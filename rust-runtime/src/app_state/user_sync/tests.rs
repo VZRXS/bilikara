@@ -18,6 +18,48 @@ fn song(i: usize) -> Song {
     }
 }
 #[test]
+fn normalized_names_reuse_stable_profiles_even_at_capacity() {
+    let mut store = Store {
+        root: "https://example.invalid".into(),
+        ..Default::default()
+    };
+    store.login(Some("42".into()), "pending");
+    let mut profile = singer(1);
+    profile.display_name = "Café".into();
+    let id = profile.singer_id.clone();
+    store.account_mut().unwrap().restore(Rows {
+        singers: vec![profile],
+        ..Default::default()
+    });
+    store.request("first", "member", "  Cafe\u{301}  ", 2);
+    assert_eq!(store.items["first"].singer_id, id);
+    store.request("alias", "another-room-id", "Café", 3);
+    assert_eq!(store.items["alias"].singer_id, id);
+    assert_eq!(store.accounts["42"].bindings.len(), 2);
+    assert_eq!(store.account_mut().unwrap().view.singers.len(), 1);
+    store.request("second", "other", "茶", 3);
+    assert_ne!(store.items["second"].singer_id, id);
+    assert!(!store.singer_capacity_reached());
+    for i in 3..=30 {
+        store.request(
+            &format!("item{i}"),
+            &format!("member{i}"),
+            &format!("歌手{i}"),
+            4,
+        );
+    }
+    assert!(store.singer_capacity_reached());
+    store.account_mut().unwrap().bindings.clear();
+    store.request("returning", "new-room-member", "Cafe\u{301}", 5);
+    assert_eq!(store.items["returning"].singer_id, id);
+    store.request("over-limit", "new-member", "新成员", 6);
+    assert!(!store.items.contains_key("over-limit"));
+    assert_eq!(store.account_mut().unwrap().view.singers.len(), 30);
+    store.account_mut().unwrap().disable();
+    assert!(!store.singer_capacity_reached());
+}
+
+#[test]
 fn nav_resolution_keeps_only_the_confirmed_accounts_request_attribution() {
     let mut store = Store {
         root: "https://example.invalid".into(),

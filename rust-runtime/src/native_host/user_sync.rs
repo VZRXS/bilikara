@@ -90,7 +90,6 @@ pub(super) fn login(
         let enabled = s.enabled();
         if enabled {
             let account = s.account_mut().unwrap();
-            account.seal();
             account.needs_pull = true;
             if account.retry_at > ms() {
                 s.status = "retry".into();
@@ -129,7 +128,6 @@ pub(super) fn login(
                             s.resolve_identity(uid, status);
                             if s.enabled() {
                                 let account = s.account_mut().unwrap();
-                                account.seal();
                                 account.needs_pull = true;
                             }
                             Ok(s.enabled())
