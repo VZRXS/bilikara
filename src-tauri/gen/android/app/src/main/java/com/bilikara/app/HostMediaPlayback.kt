@@ -121,7 +121,7 @@ class HostMediaPlaybackService : Service() {
   internal fun heldLocks(): List<Boolean> = listOf(wake?.isHeld == true, wifi?.isHeld == true)
 
   private fun notification(lease: Long, playing: Boolean): Notification {
-    val open = PendingIntent.getActivity(this, 0, Intent(this, NativeHostActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    val open = PendingIntent.getActivity(this, 0, Intent(this, LaunchRouterActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     val stop = PendingIntent.getService(this, 1, Intent(this, HostMediaPlaybackService::class.java)
       .setAction(STOP).setData(Uri.parse("bilikara-cast:stop/$lease")).putExtra("lease", lease),
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

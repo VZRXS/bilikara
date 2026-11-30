@@ -3,13 +3,20 @@
 use bilikara_runtime::native_host::{Asset, NativeHost, RemoteExportRenderer};
 use bilikara_runtime::{AppStateRequest, execute_app_state};
 use serde::Serialize;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Manager;
 
 // Operational startup result, not a second application-state authority.
 struct AndroidBootstrap {
     error: Option<String>,
-    host: Option<NativeHost>,
+    host: Mutex<Option<NativeHost>>,
+}
+
+impl AndroidBootstrap {
+    fn with_host<T>(&self, f: impl FnOnce(&NativeHost) -> Result<T, String>) -> Result<T, String> {
+        let host = self.host.lock().unwrap_or_else(|e| e.into_inner());
+        f(host.as_ref().ok_or("Native Host listener is unavailable")?)
+    }
 }
 
 type AndroidHostSetup = (bool, RemoteExportRenderer, String);
@@ -73,11 +80,7 @@ async fn android_alpha_status(
             |error| format!("{}: {}", error.kind, error.message),
         )
     })?;
-    let host = bootstrap
-        .host
-        .as_ref()
-        .ok_or_else(|| "Native Host listener is unavailable".to_owned())?;
-    let bootstrap_url = host.bootstrap_url().to_owned();
+    let bootstrap_url = bootstrap.with_host(|host| Ok(host.bootstrap_url().to_owned()))?;
     let origin = tauri::Url::parse(&bootstrap_url)
         .map_err(|_| "Native Host origin is invalid".to_owned())?
         .origin()
@@ -156,10 +159,12 @@ async fn android_alpha_status(
     .await
     .map_err(|_| "Cannot initialize Android window controls".to_owned())?;
     let window_controls_ready = if let Some((ready, renderer, version)) = bridge {
-        host.set_export_renderer(renderer)?;
-        // Missing version facts disable release popups, never Host startup.
-        let _ = host.set_app_version(&version);
-        ready
+        bootstrap.with_host(|host| {
+            host.set_export_renderer(renderer)?;
+            // Missing version facts disable release popups, never Host startup.
+            let _ = host.set_app_version(&version);
+            Ok(ready)
+        })?
     } else {
         false
     };
@@ -249,7 +254,37 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, String> {
     )
 }
 
+fn exit_android_process() -> ! {
+    // Bionic _exit skips C++ static destructors while HWUI is still running.
+    unsafe extern "C" {
+        safe fn _exit(status: std::ffi::c_int) -> !;
+    }
+    _exit(0)
+}
+
+fn stop_host_and_exit(app: tauri::AppHandle) {
+    let bootstrap = app.state::<OnceLock<AndroidBootstrap>>();
+    let host = bootstrap.get().and_then(|bootstrap| {
+        bootstrap
+            .host
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    });
+    crate::android_exit::finish_host(
+        host,
+        || {
+            let shutdown = execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+            if shutdown.error().is_some() {
+                eprintln!("Android Host could not release AppState");
+            }
+        },
+        || exit_android_process(),
+    );
+}
+
 pub(crate) fn run() {
+    let mut exit = crate::android_exit::LastWindowExit::default();
     tauri::Builder::default()
         .manage(OnceLock::<AndroidBootstrap>::new())
         .invoke_handler(tauri::generate_handler![
@@ -263,11 +298,33 @@ pub(crate) fn run() {
                 Ok(host) => (Some(host), None),
                 Err(error) => (None, Some(error)),
             };
+            let host = Mutex::new(host);
             app.state::<OnceLock<AndroidBootstrap>>()
                 .set(AndroidBootstrap { host, error })
                 .map_err(|_| "Android bootstrap already initialized")?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Android Beta application failed");
+        .build(tauri::generate_context!())
+        .expect("Android Beta application failed")
+        .run(move |app, event| {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                exit.requested(
+                    code,
+                    || api.prevent_exit(),
+                    || {
+                        // Arm before scheduling any work or acquiring Host locks.
+                        if crate::android_exit::arm_watchdog(
+                            crate::android_exit::DRAIN_TIMEOUT,
+                            || exit_android_process(),
+                        )
+                        .is_err()
+                        {
+                            exit_android_process();
+                        }
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || stop_host_and_exit(app));
+                    },
+                );
+            }
+        });
 }

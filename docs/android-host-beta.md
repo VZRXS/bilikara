@@ -316,7 +316,9 @@ recorded separately from local regression results.
 
 播放时持有 PARTIAL_WAKE_LOCK 和 Wi-Fi 锁：API 34+ 使用 LOW_LATENCY（系统在该版本把 HIGH_PERF 也映射为 LOW_LATENCY），API 29–33 使用后台仍有效的 HIGH_PERF（此前 API 29+ 即用 LOW_LATENCY，独立本地 L1 输出同样适用这一变化）。多播锁不再随播放持有，只由 SSDP 发现期间的发现租约持有。暂停时释放 wake/Wi-Fi 锁，恢复时重新获取，保留前台服务以供显式恢复；断开接收端或 Host 关闭时释放服务。低延迟 Wi-Fi 锁仅在连接 Wi-Fi、屏幕亮起且应用前台时由系统启用，不能将持锁视为后台网络保证。通知停止、移除任务、服务失败、热状态 CRITICAL 依次上报停止原因 1–4；每次输出带租约，旧通知和旧回调不能停止新的输出。API 29+ 每 15 秒采样热状态，API 30+ 采样 thermal headroom；未知/NaN 投影为 null。达到 CRITICAL 时停止输出并要求降温后显式重试。热状态不构成设备性能验收。
 
-正常切换应用及配置重建保留同一进程内的 Rust Host。Activity 的暂停、停止和销毁回调用于记录界面状态。若 Android 实际结束进程，或 Tauri 因最后一个 Activity 非配置性销毁而退出，当前进程内的 Host 仍会终止。用户可在 Host 的 `/api/cast/report` 查看会话和前台服务状态、最近停止原因、锁状态、网络类别和接收端事实。媒体 GET 和路由变化见投屏跟踪中的 `http.get` 和路由阶段。
+正常切换应用及配置重建保留同一进程内的 Rust Host。从 Host 根页按返回键退出时，最后一个窗口关闭后，Rust 会停止监听，等待请求和工作线程结束，再释放 AppState 并以 `_exit(0)` 结束进程。若关停阻塞满 6 秒，独立看门狗会强制结束进程。已发布的持久化变更在 AppState 发布前已写入检查点；超时时仍在进行的资源清理可能中断。退出期间重新打开 App，跳板收到旧进程的死亡通知后才启动新的 Host。切换 Remote 也走这条关停路径，跳板在旧进程退出后启动 Remote。Android 强制回收进程时仍可能跳过有序关停。
+
+用户可在 Host 的 `/api/cast/report` 查看会话和前台服务状态、最近停止原因、锁状态、网络类别和接收端事实。媒体 GET 和路由变化见投屏跟踪中的 `http.get` 和路由阶段。
 
 Home、跳往外部扫码 App、锁屏不会由 Activity 回调主动撤销投屏。已启动的服务可以在后台切换资源模式；缺少首次启动资格时显示明确错误。移除任务和通知停止仍明确结束对应投屏租约。拒绝通知不阻止服务启动；Android 13+ 可从系统「正在运行的应用」停止，或回 Host 点断开。服务成功 promotion 前，诊断的 `output_mode`（请求）和 `service_mode`（已应用）可能不同。
 

@@ -12,6 +12,24 @@ import { contains, hasContent, splitOnce, sourceIndex, lastSourceIndex, firstMat
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const TAURI = path.join(ROOT, "src-tauri");
 
+test("Android Host hands the final window to Rust before terminating the process", () => {
+  const entry = readFileSync(path.join(TAURI, "src/android.rs"), "utf8");
+  const handoff = readFileSync(path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app/RemoteModeRestart.kt"), "utf8");
+  assert.match(entry, /RunEvent::ExitRequested\s*\{\s*code, api,[\s\S]*exit\.requested\(\s*code,\s*\|\| api\.prevent_exit\(\)[\s\S]*spawn_blocking\(move \|\| stop_host_and_exit\(app\)\)/);
+  assert.match(entry, /fn exit_android_process\(\) -> !\s*\{[^}]*safe fn _exit[^}]*\}\s*_exit\(0\)/);
+  assert.match(entry, /finish_host\(\s*host,[\s\S]*execute_app_state\(AppStateRequest::Shutdown[\s\S]*\|\| exit_android_process\(\)/);
+  assert.match(entry, /arm_watchdog\([\s\S]*?DRAIN_TIMEOUT,[\s\S]*?exit_android_process\(\)[\s\S]*?spawn_blocking\(move \|\| stop_host_and_exit\(app\)\)/);
+  assert.match(handoff, /message\.what == STOP && stopHandler === handler[\s\S]*activity\.finishAndRemoveTask\(\)/);
+  assert.doesNotMatch(handoff, /killProcess|exitProcess/);
+  const android = path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app");
+  const router = readFileSync(path.join(android, "LaunchRouterActivity.kt"), "utf8");
+  const activity = readFileSync(path.join(android, "MainActivity.kt"), "utf8");
+  assert.match(router, /class LaunchRouterActivity[\s\S]*?if \(HostRelaunch\.defer\(this\)\) \{ finish\(\); return \}/);
+  assert.match(activity, /override fun onDestroy\(\)[\s\S]*?HostRelaunch\.destroyed\(this\)[\s\S]*?super\.onDestroy\(\)/);
+  assert.match(handoff, /if \(intent\.action == REOPEN_HOST\) launchAfterDeath\(\) else requestRemoteStop\(binder\)/);
+  assert.match(handoff, /if \(!gate\.take\(peer\?\.isBinderAlive != false, isFinishing \|\| isDestroyed\)\) return[\s\S]*?NativeHostActivity::class\.java else RemoteModeActivity::class\.java/);
+});
+
 import { cargoDependencies } from './cargo_manifest_support.mjs';
 
 const AndroidAlphaBootstrapTest = {

@@ -48,6 +48,15 @@ open class MainActivity : TauriActivity() {
   override val handleBackNavigation: Boolean = true
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // The router normally catches a reopen. Also cover a Host intent Android
+    // queued before the old window started finishing (including Recents).
+    if (HostRelaunch.defer(this)) {
+      setVisible(false)
+      finish()
+      super.onCreate(savedInstanceState)
+      return
+    }
+    HostRelaunch.attached(this)
     ModeNetworkPolicy.install(null) {
       runOnUiThread { networkReady = true }
     }
@@ -75,7 +84,15 @@ open class MainActivity : TauriActivity() {
     super.onPause()
   }
 
+  override fun finishAfterTransition() {
+    // A return transition can delay isFinishing until after the launcher tap.
+    HostRelaunch.finishing(this)
+    super.finishAfterTransition()
+  }
+
   override fun onDestroy() {
+    // Publish before super forwards the last non-configuration destroy to Tao.
+    HostRelaunch.destroyed(this)
     webViewDiagnostics.destroy()
     hostPresentation.destroy()
     super.onDestroy()

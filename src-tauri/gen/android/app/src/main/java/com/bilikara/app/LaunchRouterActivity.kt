@@ -5,6 +5,52 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import java.lang.ref.WeakReference
+
+internal class HostExitRoute {
+  enum class Launch { NORMAL, WAIT_FOR_DEATH, REMOTE_HANDOFF }
+  private var retiring = false
+
+  fun finishRequested() { retiring = true }
+
+  fun windowDestroyed(changingConfigurations: Boolean) {
+    if (!changingConfigurations) finishRequested()
+  }
+
+  fun launch(finishing: Boolean, remoteHandoff: Boolean) = when {
+    remoteHandoff -> Launch.REMOTE_HANDOFF
+    retiring || finishing -> Launch.WAIT_FOR_DEATH
+    else -> Launch.NORMAL
+  }
+}
+
+/** Main thread, default process only. A fresh process never inherits a closing marker. */
+internal object HostRelaunch {
+  private val route = HostExitRoute()
+  private var host: WeakReference<MainActivity>? = null
+  fun attached(activity: MainActivity) { host = WeakReference(activity) }
+  fun finishing(activity: MainActivity) {
+    if (host?.get() === activity) route.finishRequested()
+  }
+  fun destroyed(activity: MainActivity) {
+    if (host?.get() === activity) {
+      route.windowDestroyed(activity.isChangingConfigurations)
+      host = null
+    }
+  }
+
+  fun defer(activity: Activity): Boolean {
+    val finishing = host?.get()?.isFinishing == true
+    return when (route.launch(finishing, RemoteModeRestart.awaitingStop)) {
+      HostExitRoute.Launch.NORMAL -> false
+      HostExitRoute.Launch.REMOTE_HANDOFF -> true
+      HostExitRoute.Launch.WAIT_FOR_DEATH -> {
+        RemoteModeRestart.reopenHostAfterDeath(activity)
+        true
+      }
+    }
+  }
+}
 
 internal object ModeRoute {
   const val PENDING = -1
@@ -27,7 +73,7 @@ internal object ModeRoute {
 class LaunchRouterActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    if (RemoteModeRestart.awaitingStop) { finish(); return }
+    if (HostRelaunch.defer(this)) { finish(); return }
     val prefs = ModeRoute.preferences(this)
     val recorded = prefs.getInt("task", ModeRoute.PENDING)
     val tasks = getSystemService(ActivityManager::class.java).appTasks.map { it.taskInfo }

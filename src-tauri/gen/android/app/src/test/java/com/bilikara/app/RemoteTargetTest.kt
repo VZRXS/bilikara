@@ -99,4 +99,15 @@ class RemoteTargetTest {
     assertFalse(ModeRoute.restore(true, 17, setOf(18)))
     assertFalse(ModeRoute.restore(false, 17, setOf(17)))
   }
+
+  @Test fun handshakeTimeoutDoesNotCancelAnAcknowledgedHostDrain() {
+    val gate = HandoffGate()
+    assertTrue(gate.timedOut(hostAlive = true))
+    assertFalse(gate.timedOut(hostAlive = false))
+    gate.acknowledgeStop()
+    assertFalse(gate.timedOut(hostAlive = true))
+    assertFalse(gate.take(hostAlive = true, closing = false))
+    assertTrue(gate.take(hostAlive = false, closing = false))
+    assertFalse(gate.take(hostAlive = false, closing = false))
+  }
 }

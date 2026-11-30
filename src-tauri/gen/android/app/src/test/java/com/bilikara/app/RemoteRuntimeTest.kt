@@ -22,7 +22,23 @@ class RemoteRuntimeTest {
   @get:Rule val temporary = TemporaryFolder()
   private fun tool(name: String) = File(System.getProperty("java.home"), "bin/$name").path
 
-  @Test(timeout = 20000) fun oldListenerRetiresBeforeSuccessorBindsTheSamePort() {
+  @Test fun launcherWaitsThroughRootExitButNeverStealsARemoteHandoff() {
+    val route = HostExitRoute()
+    assertEquals(HostExitRoute.Launch.NORMAL, route.launch(finishing = false, remoteHandoff = false))
+    route.windowDestroyed(changingConfigurations = true)
+    assertEquals(HostExitRoute.Launch.NORMAL, route.launch(false, false))
+    assertEquals(HostExitRoute.Launch.WAIT_FOR_DEATH, route.launch(true, false))
+    // After onDestroy there is no Activity left to answer isFinishing.
+    route.windowDestroyed(changingConfigurations = false)
+    assertEquals(HostExitRoute.Launch.WAIT_FOR_DEATH, route.launch(false, false))
+    assertEquals(HostExitRoute.Launch.REMOTE_HANDOFF, route.launch(false, true))
+    assertEquals(HostExitRoute.Launch.NORMAL, HostExitRoute().launch(false, false))
+  }
+
+  @Test(timeout = 20000) fun oldListenerRetiresBeforeSuccessorBindsTheSamePort() = retireThenBind(false)
+  @Test(timeout = 20000) fun relaunchDuringExitTransitionWaitsForOldHostToRetireItself() = retireThenBind(true)
+
+  private fun retireThenBind(reopening: Boolean) {
     val fixture = ListenerFixture::class.java
     val classpath = listOf(fixture, Unit::class.java).joinToString(File.pathSeparator) {
       File(requireNotNull(it.protectionDomain).codeSource.location.toURI()).path
@@ -39,8 +55,16 @@ class RemoteRuntimeTest {
         assertEquals(1L, observed.count)
         assertFalse(gate.take(old.isAlive, false))
         Socket("127.0.0.1", port).use { }
-        old.outputStream.close()
+        if (!reopening) old.outputStream.close()
       })
+      if (reopening) {
+        val route = HostExitRoute()
+        route.finishRequested()
+        assertEquals(HostExitRoute.Launch.WAIT_FOR_DEATH, route.launch(false, false))
+        assertTrue(old.isAlive)
+        assertEquals(1L, observed.count)
+        old.outputStream.close() // simulate completion of the already-running Host drain
+      }
       assertTrue(observed.await(5, TimeUnit.SECONDS))
       assertEquals(0, old.exitValue())
       assertTrue(gate.take(old.isAlive, false))
