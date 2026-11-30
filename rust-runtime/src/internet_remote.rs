@@ -782,6 +782,7 @@ mod tests {
         let response = state.execute(AppStateRequest::Initialize {
             schema_version: 1,
             state: Box::new(AppStateSeed {
+                user_sync: Default::default(),
                 last_playback_generation: 0,
                 queue_departures: Vec::new(),
                 stable_cycle_cursor: None,

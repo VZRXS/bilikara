@@ -38,6 +38,9 @@ pub(super) fn dispatch(
     body: Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, false))?;
+    if path == "/api/user-sync" {
+        return user_sync::route(context, identity, method, &body);
+    }
     if path == "/api/diagnostics/network" {
         return match *method {
             Method::GET => with_app(|app| {
@@ -179,6 +182,7 @@ pub(super) fn dispatch(
                 _ => return Err(ApiError::invalid("请选择继续上一场或开启新一场")),
             };
             let now = now();
+            let archived = !continue_previous && app.native_session_choice_pending();
             app.native_execute(AppStateRequest::ResolveNativeSession {
                 schema_version: 1,
                 continue_previous,
@@ -189,6 +193,9 @@ pub(super) fn dispatch(
                 },
                 now,
             })?;
+            if archived && app.sync_store()?.enabled() {
+                user_sync::archived(context, app.sync_store()?.generation)?;
+            }
             app.native_snapshot(true)
         });
     }
@@ -724,6 +731,10 @@ pub(super) fn dispatch(
                 }
                 failure
             })?;
+        if path == "/api/backup/discard" && result["changed"] == true && app.sync_store()?.enabled()
+        {
+            user_sync::archived(context, app.sync_store()?.generation)?;
+        }
         if path == "/api/player/audio-variant" && result["found"] != true {
             return Err(ApiError::invalid("音轨无效"));
         }

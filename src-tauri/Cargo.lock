@@ -273,6 +273,7 @@ dependencies = [
  "fs2",
  "getrandom 0.3.4",
  "http-body-util",
+ "icu_normalizer",
  "libc",
  "md5",
  "mp4",

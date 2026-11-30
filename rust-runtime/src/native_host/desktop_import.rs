@@ -399,8 +399,15 @@ impl Import {
         }
         let pending = directory.join("desktop-import.pending");
         write_new(&pending, b"desktop-import-v1\n")?;
-        preferences::save(directory, &self.cache, None, false, false)
-            .map_err(|_| failure("destination preferences"))?;
+        preferences::save(
+            directory,
+            &self.cache,
+            None,
+            false,
+            false,
+            preferences::DEFAULT_USER_SYNC_BASE_URL,
+        )
+        .map_err(|_| failure("destination preferences"))?;
         if let Some(cookie) = self.cookie {
             desktop_login::save_cookie(&directory.join("BBDown.data"), &cookie)
                 .map_err(|_| failure("destination credentials"))?;

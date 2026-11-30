@@ -59,6 +59,7 @@ pub(crate) fn prepare_import(mut seed: AppStateSeed) -> Result<AppStateSeed, Str
 impl AppStateData {
     pub(super) fn native_checkpoint(&self) -> AppStateSeed {
         let mut seed = AppStateSeed {
+            user_sync: self.user_sync.checkpoint(),
             last_playback_generation: self.playback_generation,
             queue_departures: self.queue_departures.clone(),
             stable_cycle_cursor: self.stable_cycle_cursor.clone(),

@@ -1,0 +1,21 @@
+# Host 账号同步
+
+在数据目录的 `native-preferences.json` 顶层设置 `user_sync_base_url`，保留已有设置。发行版初始地址为 `https://sync.kevinx96.icu`，开发和测试默认留空。显式填写空字符串也会停用地址，设置页显示「未配置」，Host 不请求同步服务。桌面或开发构建可通过 `BILIKARA_USER_SYNC_URL` 覆盖。调试构建支持 HTTP 回环地址用于本地测试。更改地址后重启 Host。
+
+当前 B 站账号首次登录默认开启同步。Host 从已接受的登录凭据读取 `DedeUserID`，使用已有 nav 结果的入口同时检查 `data.mid`。两者矛盾时暂停同步并提示重新登录。知道 UID 的人可以读写或删除这四类数据。设置里的开关只对当前设备上的该账号有效。关闭会停止采集并丢弃本机待传内容；清空云端数据需要单独确认。
+
+## 归档、恢复与保留
+
+Rust 在点歌时绑定账号、房间成员的稳定 ID 和档案 ID。房间记录继续使用当时的名字。已开始且达到现有 50% 进度阈值的 BV/P 在结束时产生一条演唱记录。明确添加来源或导入收藏夹成功后才记录对应 ID。
+
+本地私有 checkpoint 保存账号视图、本场增量和已封存的待传批次。确认「开启新一场」时，`ResolveNativeSession(continue_previous = false)` 归档上一场。既有 `DiscardBackup` 成功切换到新场次文件时也结算。继续上一场、单首结束、界面恢复或播放心跳均不上传。登录恢复先封存上次遗留的数据，GET 云端镜像，再叠加本机待传数据；可在设置里手工恢复。重新导入收藏夹和重新添加来源都需显式选择，使用现有曲库队列。
+
+上传按档案、演唱、收藏夹、来源的顺序装批，每批合计最多 512 条，按编码后的 JSON 最多 128 KiB。收到成功确认才移除该批。网络失败保留原批和重试时间，下次登录或归档时遵守指数退避及 Retry-After。账号切换使旧任务的本机提交失效。删除和上传串行；删除结果不明时先读取云端核对。其他设备尚未发送的旧数据仍有可能在之后回写。
+
+同一 event_id 首次写入生效。每个 UID 的演唱按结束时间、再按 event_id 文本降序保留最近 10,000 首，满库可继续上传。收藏夹与来源分别按最近导入、添加时间和 ID 降序保留 50 和 500 条。点歌者上限 30，保留已有档案；改名按改名时间、同毫秒按 NFC 名称字节序合并，最近使用时间独立取最大。删除名称会移除该账号关联的演唱，房间历史和导出保留原名。
+
+## 本地验证
+
+- `cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib user_sync` 运行模型和边界测试。
+- `node --test tests/user_sync_e2e.test.mjs` 读取 `BILIKARA_TEST_USER_SYNC_WORKER`（已安装锁定依赖的 Worker 源码目录）与 `BILIKARA_TEST_USER_SYNC_LIB`（上述 Rust lib 测试的可执行文件）。Node 启动本地 Miniflare D1 与不转发请求的 B 站 TLS 夹具，运行两个隔离数据目录的原生 Host。
+- `node --test tests/user_sync_browser.test.mjs` 使用 `BILIKARA_TEST_NATIVE_HOST_BINARY` 和 `BILIKARA_TEST_NATIVE_ALPHA_BINARY`。可用 `BILIKARA_BROWSER_EXECUTABLE` 指定 Chromium，用 `BILIKARA_USER_SYNC_SCREENSHOTS` 指定截图目录。

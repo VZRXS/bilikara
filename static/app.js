@@ -10707,6 +10707,7 @@ function disconnectClient() {
 
 function render() {
   if (state.desktopClosing) return;
+  window.BilikaraUserSync?.sync();
   window.BilikaraAnnouncements?.sync();
   const sessionChoicePending = window.BilikaraNativeSession?.syncSessionChoice();
   const data = state.data;

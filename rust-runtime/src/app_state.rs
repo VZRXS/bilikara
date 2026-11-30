@@ -25,6 +25,9 @@ mod queue_diagnostics;
 #[cfg(test)]
 mod session_user_tests;
 mod session_users;
+pub(crate) mod user_sync;
+#[cfg(feature = "native-host")]
+mod user_sync_host;
 #[cfg(feature = "native-host")]
 pub(crate) use native_persistence::prepare_import;
 pub use queue_diagnostics::{QueueActor, QueueDeparture};
@@ -320,6 +323,8 @@ impl Default for PlayerSettingsSeed {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AppStateSeed {
+    #[serde(default, skip_serializing_if = "user_sync::Store::is_empty")]
+    pub(crate) user_sync: user_sync::Store,
     #[serde(default)]
     pub last_playback_generation: u64,
     #[serde(default)]
@@ -1165,6 +1170,7 @@ impl AppStateResponse {
 
 #[derive(Debug, Clone, PartialEq)]
 struct AppStateData {
+    user_sync: user_sync::Store,
     cast: cast::Preferences,
     queue_departures: Vec<QueueDeparture>,
     stable_cycle_cursor: Option<StableCycleCursor>,
@@ -1989,6 +1995,12 @@ fn validate_backup(backup: &BackupSeed) -> Result<(), ExecuteError> {
 }
 
 fn validate_seed(seed: &AppStateSeed) -> Result<(), ExecuteError> {
+    if !seed.user_sync.validate() {
+        return Err(rejected(
+            "invalid_initial_state",
+            "invalid account sync checkpoint",
+        ));
+    }
     if seed.last_playback_generation >= MAX_SAFE_JSON_INTEGER {
         return Err(rejected(
             "invalid_initial_state",
@@ -2101,6 +2113,7 @@ impl AppStateData {
             .filter(|value| *value <= MAX_SAFE_JSON_INTEGER)
             .ok_or_else(|| rejected("invalid_initial_state", "playback generation exhausted"))?;
         let mut data = Self {
+            user_sync: seed.user_sync,
             cast: Default::default(),
             queue_departures: seed.queue_departures,
             stable_cycle_cursor: seed.stable_cycle_cursor,
@@ -2620,6 +2633,7 @@ fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) {
         .find(|entry| entry.item_id == item_id && entry.ended_at.is_none())
     {
         entry.ended_at = Some(now);
+        data.user_sync.ended(entry, (now * 1000.0) as u64);
     }
 }
 
@@ -3224,6 +3238,7 @@ fn apply_mutation(
             requester_user_id,
             reset_av_delay,
             allow_repeat,
+            now,
             ..
         } => {
             validate_item(&item)?;
@@ -3281,6 +3296,8 @@ fn apply_mutation(
             item.selected_audio_variant_id = selected_audio_variant_id;
             let user_id =
                 requester_user_id.unwrap_or_else(|| data.session_user_ids[&requester].clone());
+            data.user_sync
+                .request(&item.id, &user_id, &requester, (now * 1000.0) as u64);
             data.requester_user_ids.insert(item.id.clone(), user_id);
             item.requester_name = requester;
             item.queue_slot_type = if position == "next" {
@@ -5878,6 +5895,15 @@ impl AppState {
                 #[cfg(feature = "native-host")]
                 let output_audio_selection =
                     matches!(&request, AppStateRequest::SetAudioVariant { .. });
+                let closes_session = matches!(
+                    &request,
+                    AppStateRequest::BeginSession { .. }
+                        | AppStateRequest::ResolveNativeSession {
+                            continue_previous: false,
+                            ..
+                        }
+                        | AppStateRequest::DiscardBackup { .. }
+                );
                 let replaces_live_items = matches!(
                     &request,
                     AppStateRequest::RestoreBackup { .. }
@@ -5909,6 +5935,22 @@ impl AppState {
                     next.audio_supplements
                         .retain(|id, s| live.get(id) == Some(&s.item_incarnation_id));
                     next.sync_user_ids(&namespace);
+                    next.user_sync.items.retain(|id, _| live.contains_key(id));
+                    if current.session_played_file != next.session_played_file {
+                        if closes_session && next.user_sync.enabled() {
+                            next.user_sync.account_mut().unwrap().seal();
+                        }
+                        for account in next.user_sync.accounts.values_mut() {
+                            std::sync::Arc::make_mut(account).bindings.clear();
+                        }
+                    }
+                    if current.session_user_ids != next.session_user_ids {
+                        for account in next.user_sync.accounts.values_mut() {
+                            std::sync::Arc::make_mut(account)
+                                .bindings
+                                .retain(|id, _| next.session_user_ids.values().any(|v| v == id));
+                        }
+                    }
                     if current.session_generation != next.session_generation {
                         next.remote_identities.clear();
                     } else {
@@ -6634,6 +6676,7 @@ mod tests {
 
     fn seed() -> AppStateSeed {
         AppStateSeed {
+            user_sync: Default::default(),
             last_playback_generation: 0,
             queue_departures: Vec::new(),
             stable_cycle_cursor: None,

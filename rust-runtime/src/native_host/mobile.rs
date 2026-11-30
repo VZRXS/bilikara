@@ -57,6 +57,7 @@ pub fn start_diagnosed(directory: &Path, assets: AssetSource) -> Result<NativeHo
     let response = initialize_native_host_for_startup(
         directory,
         AppStateSeed {
+            user_sync: Default::default(),
             last_playback_generation: 0,
             queue_departures: Vec::new(),
             stable_cycle_cursor: None,

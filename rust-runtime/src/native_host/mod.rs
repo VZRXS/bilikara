@@ -29,6 +29,7 @@ mod internet;
 mod library;
 pub(crate) use library::{LibraryDiagnostic, SourceQueue};
 mod login;
+mod user_sync;
 pub(crate) use login::LoginDiagnostic;
 mod admin;
 #[cfg(test)]
@@ -441,7 +442,7 @@ fn start_observed(
     } else {
         login::load(&directory)?
     };
-    let (saved_cookie, cookie_warning) = login::launch_cookie(&directory, saved_cookie);
+    let (saved_cookie, cookie_warning, sync_mid) = login::launch_cookie(&directory, saved_cookie);
     progress.enter(Stage::PreferencesLoad);
     let saved_preferences = preferences::load(&directory, desktop)?;
     let facts = desktop::update_facts();
@@ -529,11 +530,14 @@ fn start_observed(
                 .push_str(" 曲库来源配置损坏，已备份原文件并恢复默认来源");
         }
         session.cache_policy = saved_preferences.cache;
+        session.user_sync_base_url = saved_preferences.user_sync_base_url;
         session.ui_language = saved_preferences.language;
         session.network_diagnostics = saved_preferences.network_diagnostics;
         network_diagnostics::configure(session.network_diagnostics);
         session.cast.auto_discovery = saved_preferences.purek_auto_discovery;
         session.remote_access = remote_access;
+        let root = user_sync::root(&session.user_sync_base_url, desktop);
+        app.sync_runtime()?.root = root;
         Ok(())
     })?;
     progress.enter(Stage::ExportCleanup);
@@ -678,6 +682,12 @@ fn start_observed(
                 });
             }
             return Err(failure);
+        }
+        Ok(())
+    })?;
+    with_app(|app| {
+        if app.sync_store()?.generation == 0 {
+            user_sync::login(&context, app, sync_mid)?;
         }
         Ok(())
     })?;

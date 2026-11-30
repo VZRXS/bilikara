@@ -550,6 +550,7 @@ pub(crate) struct NativeSession {
     pub player_media: crate::native_host::preferences::PlayerMedia,
     pub media_client: String,
     pub network_diagnostics: bool,
+    pub user_sync_base_url: String,
     pub cache_policy: crate::native_host::preferences::CachePolicy,
     pub cache_usage_bytes: u64,
     pub ui_language: Option<crate::native_host::preferences::UiLanguage>,
@@ -1526,6 +1527,8 @@ impl AppState {
         }
         let session = &self.native_session;
         if host {
+            let sync = self.sync_store()?;
+            value["user_sync"] = json!({"generation":sync.generation,"status":sync.label(),"enabled":sync.enabled()});
             value["network_diagnostics_enabled"] = json!(session.network_diagnostics);
             value["startup_warning"] = json!(session.startup_warning);
         }

@@ -10,6 +10,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const CHECKPOINT_VERSION: u32 = 3;
+// Hosts without account records keep the ordinary v3 checkpoint.
+const ACCOUNT_CHECKPOINT_VERSION: u32 = 4;
 const CHECKPOINT_FILE: &str = "host-state.json";
 #[cfg(test)]
 const V1_BACKUP_FILE: &str = "host-state.v1.backup.json";
@@ -314,17 +316,23 @@ impl NativeHostStorage {
                 format!("Checkpoint is incomplete or incompatible: host-state.json: {}; the original file has been preserved", json_error_detail(&error)),
             )
         })?;
-        if ![1, 2, CHECKPOINT_VERSION].contains(&checkpoint.schema_version) {
+        if ![1, 2, CHECKPOINT_VERSION, ACCOUNT_CHECKPOINT_VERSION]
+            .contains(&checkpoint.schema_version)
+        {
             return Err(NativeStorageError::new(
                 "native_storage_version",
                 format!(
-                    "Unsupported host-state.json checkpoint version {}; supported versions: 1, 2, {CHECKPOINT_VERSION}; the original file has been preserved",
+                    "Unsupported host-state.json checkpoint version {}; supported versions: 1, 2, {CHECKPOINT_VERSION}, {ACCOUNT_CHECKPOINT_VERSION}; the original file has been preserved",
                     checkpoint.schema_version
                 ),
             ));
         }
         if (checkpoint.schema_version == 2 && checkpoint.records.len() != 6)
             || (checkpoint.schema_version == 3 && checkpoint.records.len() != 7)
+            || (checkpoint.schema_version == ACCOUNT_CHECKPOINT_VERSION
+                && checkpoint.records.len() != 8)
+            || (checkpoint.records.contains_key("user_sync")
+                != (checkpoint.schema_version == ACCOUNT_CHECKPOINT_VERSION))
         {
             return Err(NativeStorageError::new(
                 "native_storage_invalid",
@@ -406,7 +414,10 @@ impl NativeHostStorage {
             record!(backup),
             record!(gatcha_pool_preferences),
         ];
-        for (field, bytes) in records {
+        let accounts = (checkpoint.schema_version == ACCOUNT_CHECKPOINT_VERSION)
+            .then(|| -> Result<_, NativeStorageError> { Ok(record!(user_sync)) })
+            .transpose()?;
+        for (field, bytes) in records.into_iter().chain(accounts) {
             let mut files = Vec::new();
             for chunk in bytes.chunks(RECORD_CHUNK_BYTES) {
                 let name = format!("{:x}.part", Sha256::digest(chunk));
@@ -478,6 +489,7 @@ impl NativeHostStorage {
                 "previous_session",
                 "backup",
                 "gatcha_pool_preferences",
+                "user_sync",
             ]
             .contains(&field.as_str())
                 || files.is_empty()
@@ -523,10 +535,12 @@ impl NativeHostStorage {
             checkpoint.records.values().flatten().cloned().collect();
         // A v2 backup references immutable chunks too. Keep its dependencies so
         // rollback remains possible after the current history/config changes.
-        if let Ok(bytes) = fs::read(self.directory.join("host-state.v2.backup.json"))
-            && let Ok(backup) = serde_json::from_slice::<Checkpoint>(&bytes)
-        {
-            retained.extend(backup.records.into_values().flatten());
+        for backup_file in ["host-state.v2.backup.json", "host-state.v3.backup.json"] {
+            if let Ok(bytes) = fs::read(self.directory.join(backup_file))
+                && let Ok(backup) = serde_json::from_slice::<Checkpoint>(&bytes)
+            {
+                retained.extend(backup.records.into_values().flatten());
+            }
         }
         let Ok(entries) = fs::read_dir(self.directory.join("host-records")) else {
             return;
@@ -557,8 +571,23 @@ impl NativeHostStorage {
             }
             state.updated_at = now;
         }
+        let version = if state.user_sync.is_empty() {
+            CHECKPOINT_VERSION
+        } else {
+            ACCOUNT_CHECKPOINT_VERSION
+        };
+        if version == ACCOUNT_CHECKPOINT_VERSION
+            && self
+                .last_state
+                .as_ref()
+                .is_some_and(|s| s.user_sync.is_empty())
+            && let Some((previous, bytes)) = Self::read_checkpoint(&self.directory)?
+            && previous.schema_version == CHECKPOINT_VERSION
+        {
+            self.preserve_checkpoint(previous.schema_version, &bytes)?;
+        }
         let mut checkpoint = Checkpoint {
-            schema_version: CHECKPOINT_VERSION,
+            schema_version: version,
             state: state.clone(),
             records: BTreeMap::new(),
         };

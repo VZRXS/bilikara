@@ -350,9 +350,26 @@ pub(crate) enum UiLanguage {
     Ja,
 }
 
+pub(super) const DEFAULT_USER_SYNC_BASE_URL: &str = if cfg!(any(debug_assertions, test)) {
+    ""
+} else {
+    "https://sync.kevinx96.icu"
+};
+fn initial_user_sync_base_url() -> String {
+    DEFAULT_USER_SYNC_BASE_URL.into()
+}
+fn is_default_user_sync_base_url(value: &str) -> bool {
+    value == DEFAULT_USER_SYNC_BASE_URL
+}
+
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Saved {
+    #[serde(
+        default = "initial_user_sync_base_url",
+        skip_serializing_if = "is_default_user_sync_base_url"
+    )]
+    pub user_sync_base_url: String,
     schema_version: u32,
     pub cache: CachePolicy,
     #[serde(default)]
@@ -383,6 +400,7 @@ pub(super) fn load(directory: &Path, desktop: bool) -> Result<Saved, ApiError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Saved {
                 schema_version: 1,
+                user_sync_base_url: initial_user_sync_base_url(),
                 cache: CachePolicy {
                     max_cache_items: if desktop {
                         super::environment::initial_cache_items()
@@ -427,6 +445,7 @@ pub(super) fn save(
     language: Option<UiLanguage>,
     purek_auto_discovery: bool,
     network_diagnostics: bool,
+    user_sync_base_url: &str,
 ) -> Result<(), ApiError> {
     let destination = directory.join("native-preferences.json");
     let pending = directory.join("native-preferences.pending");
@@ -443,6 +462,7 @@ pub(super) fn save(
     let bytes = serde_json::to_vec(&Saved {
         schema_version: 1,
         cache: cache.clone(),
+        user_sync_base_url: user_sync_base_url.into(),
         language,
         purek_auto_discovery,
         network_diagnostics,
@@ -485,6 +505,7 @@ pub(super) fn update(
                 app.native().ui_language,
                 app.native().cast.auto_discovery,
                 app.native().network_diagnostics,
+                &app.native().user_sync_base_url,
             )?;
             app.native().cache_policy = next;
             app.native().revision += 1;
@@ -530,6 +551,7 @@ pub(super) fn language(
                     next,
                     session.cast.auto_discovery,
                     session.network_diagnostics,
+                    &session.user_sync_base_url,
                 )?;
                 session.ui_language = next;
                 session.revision += 1;
@@ -778,9 +800,10 @@ mod tests {
             Some(UiLanguage::Ja),
             false,
             false,
+            "",
         )
         .unwrap();
-        save(&directory, &next, Some(UiLanguage::Ja), true, true).unwrap();
+        save(&directory, &next, Some(UiLanguage::Ja), true, true, "").unwrap();
         assert!(load(&directory, false).unwrap().network_diagnostics);
         assert!(load(&directory, false).unwrap().purek_auto_discovery);
         assert_eq!(load(&directory, false).unwrap().cache, next);
@@ -798,13 +821,13 @@ mod tests {
         assert_eq!(load(&directory, false).unwrap().cache, next);
         for source in ["bbdown", "downkyi"] {
             let selected = next.updated(&json!({"download_source":source})).unwrap();
-            save(&directory, &selected, None, false, false).unwrap();
+            save(&directory, &selected, None, false, false, "").unwrap();
             assert_eq!(load(&directory, true).unwrap().cache, selected);
             assert!(load(&directory, false).is_err());
         }
         let mut invalid = next.clone();
         invalid.download_source = "unknown-executor".into();
-        save(&directory, &invalid, None, false, false).unwrap();
+        save(&directory, &invalid, None, false, false, "").unwrap();
         assert!(load(&directory, true).is_err());
         fs::write(directory.join("native-preferences.json"), b"invalid").unwrap();
         assert!(load(&directory, false).is_err());

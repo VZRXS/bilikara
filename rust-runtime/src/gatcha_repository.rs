@@ -1162,6 +1162,7 @@ fn refresh_favlist(
     if selected.as_ref().is_some_and(HashSet::is_empty) {
         return Err(error("invalid_request", "请选择至少一个收藏夹"));
     }
+    let mut imported_media_ids = Vec::new();
     let existing_folders: HashSet<_> = array(&load_favlist(&paths.favlist_file), "folders")
         .iter()
         .filter_map(Value::as_object)
@@ -1212,6 +1213,7 @@ fn refresh_favlist(
         });
         match result {
             Ok((value, shared)) => {
+                imported_media_ids.push(folder_id.clone());
                 matched += 1;
                 item_count += value["item_count"].as_u64().unwrap_or(0);
                 if !shared {
@@ -1243,7 +1245,7 @@ fn refresh_favlist(
     Ok(
         json!({"uid":uid,"folder_count":folders.len(),"matched_folder_count":matched,
         "item_count":item_count,"updated_at":unix_timestamp(),"entries":dedupe_entries(&additions),
-        "favlist_succeeded":matched,"favlist_errors":errors,
+        "favlist_succeeded":matched,"imported_media_ids":imported_media_ids,"favlist_errors":errors,
         "favlist_error":error_message}),
     )
 }

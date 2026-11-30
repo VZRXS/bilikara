@@ -616,6 +616,7 @@ pub(super) fn route(
                     session.ui_language,
                     enabled,
                     session.network_diagnostics,
+                    &session.user_sync_base_url,
                 )?;
                 session.cast.auto_discovery = enabled;
             }

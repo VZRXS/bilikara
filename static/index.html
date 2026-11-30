@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="/ui-surfaces.css" />
   <link rel="stylesheet" href="/incoming-request.css" />
   <link rel="stylesheet" href="/announcements.css" />
+  <link rel="stylesheet" href="/user-sync.css" />
   <link rel="stylesheet" href="/purek-room.css" />
   <link rel="stylesheet" href="/media-output.css" />
   <link rel="stylesheet" href="/network-diagnostics.css" />
@@ -957,6 +958,19 @@
               </div>
             </section>
 
+            <section class="settings-section" id="user-sync-settings" aria-labelledby="user-sync-heading">
+              <div class="settings-section-heading"><h3 id="user-sync-heading" data-i18n="userSync.title">账号同步</h3></div>
+              <div class="settings-section-card">
+                <strong id="user-sync-status" role="status" data-i18n="userSync.unconfigured">未配置</strong>
+                <p id="user-sync-privacy" data-i18n="userSync.privacy"></p>
+                <div class="user-sync-tools">
+                  <button type="button" class="toolbar-button" id="user-sync-toggle" hidden></button>
+                  <button type="button" class="toolbar-button" id="user-sync-restore" data-i18n="userSync.restore" hidden>从云端恢复</button>
+                  <button type="button" class="toolbar-button" id="user-sync-manage" data-i18n="userSync.manage" hidden>管理账号记录</button>
+                </div>
+                <p id="user-sync-message" role="status"></p>
+              </div>
+            </section>
             <section class="settings-section" aria-labelledby="settings-maintenance-title">
               <div class="settings-section-heading">
                 <h3 id="settings-maintenance-title" data-i18n="service.advancedSettings">高级与系统维护</h3>
@@ -1198,6 +1212,7 @@
                 <p class="section-tag" data-i18n="request.quickTag">Quick Request</p>
                 <h3 data-i18n="request.quickTitle">快速点歌</h3>
               </div>
+              <button type="button" class="toolbar-button" hidden id="user-sync-pick" data-i18n="userSync.past">选择以前用过的名称</button>
               <form id="add-form" class="add-form compact-form">
                 <select id="requester-select" name="requester_name"></select>
                 <button type="button" id="requester-empty-button" class="secondary requester-empty-button" hidden
@@ -1431,6 +1446,7 @@
 
           </div>
 
+          <button type="button" class="toolbar-button" hidden id="user-sync-roster" data-i18n="userSync.past">选择以前用过的名称</button>
           <form id="session-user-form" class="session-user-form">
             <input id="session-user-input" name="session_user" type="text" placeholder="输入用户名"
               data-i18n-placeholder="session.namePlaceholder" autocomplete="off" />
@@ -2190,6 +2206,24 @@
   <script src="/android-export.js" defer></script>
   <script src="/android-playback.js" defer></script>
   <script src="/native-session.js" defer></script>
+  <dialog id="user-sync-dialog" aria-labelledby="user-sync-title">
+    <div class="user-sync-tools"><h2 id="user-sync-title" data-i18n="userSync.manage">管理账号记录</h2>
+      <button type="button" class="toolbar-button" id="user-sync-close" data-i18n="common.close">关闭</button></div>
+    <select id="user-sync-category" aria-label="记录类别" data-i18n-aria-label="userSync.manage">
+      <option value="singers" data-i18n="userSync.singers">点歌者</option>
+      <option value="songs" data-i18n="userSync.songs">演唱记录</option>
+      <option value="favlists" data-i18n="userSync.favlists">收藏夹</option>
+      <option value="sources" data-i18n="userSync.sources">来源</option>
+    </select>
+    <p id="user-sync-limit" data-i18n="userSync.capacity" hidden></p>
+    <div id="user-sync-list"></div><div id="user-sync-pager" hidden>
+      <button id="user-sync-prev" type="button" class="toolbar-button" data-i18n="userSync.prev">上一页</button>
+      <button id="user-sync-next" type="button" class="toolbar-button" data-i18n="userSync.next">下一页</button>
+    </div>
+    <p role="status" id="user-sync-feedback"></p>
+    <button type="button" id="user-sync-clear" class="toolbar-button" data-i18n="userSync.clear">清空账号</button>
+  </dialog>
+  <script src="/user-sync.js" defer></script>
   <script src="/announcements.js" defer></script>
   <script src="/host-layout-preferences.js" defer></script>
   <script src="/android-layout.js" defer></script>

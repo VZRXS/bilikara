@@ -231,6 +231,7 @@ pub(super) fn change(
                 s.ui_language,
                 s.cast.auto_discovery,
                 enabled,
+                &s.user_sync_base_url,
             )?;
             s.network_diagnostics = enabled;
             configure(enabled);
