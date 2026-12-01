@@ -20,7 +20,7 @@ before(async () => {
   desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
 }, {timeout:300000});
 
-async function open(t, platform, {keyboard = false, media = false, expectedHttpErrors = [], channel = '', nativeDock = false} = {}) {
+async function open(t, platform, {keyboard = false, media = false, expectedHttpErrors = [], channel = '', nativeDock = false, userAgent} = {}) {
   const home = mkdtempSync(path.join(tmpdir(),'bilikara-mobile-ui-'));
   let host, browser;
   t.after(async()=>{
@@ -44,7 +44,7 @@ async function open(t, platform, {keyboard = false, media = false, expectedHttpE
   const requestedEngine = process.env.BILIKARA_MOBILE_UI_ENGINE;
   assert.ok(!requestedEngine || ['chromium','webkit'].includes(requestedEngine), 'explicit supported Linux browser');
   browser = await (requestedEngine ? {chromium,webkit}[requestedEngine] : platform === 'ios' ? webkit : chromium).launch({headless:true});
-  const context = await browser.newContext({viewport:platform === 'desktop' ? {width:700,height:600} : {width:393,height:844},hasTouch:true});
+  const context = await browser.newContext({viewport:platform === 'desktop' ? {width:700,height:600} : {width:393,height:844},hasTouch:true, userAgent});
   await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
   await context.addInitScript(({keyboard,nativeDock})=>{
     if (nativeDock) {
@@ -1492,4 +1492,189 @@ test('Android keeps a focused workspace visible when a tablet becomes a phone', 
   await page.setViewportSize({width:393,height:844});
   await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==='portrait');
   assert.equal(await page.locator('#android-host-dock [aria-current="page"]').getAttribute('data-android-page'),'playback');
+});
+
+test('Host song detail opens at full size on the first reduced-motion frame', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'android');
+  await go(page, 'request');
+  await page.locator('[data-request-view="search"]').click();
+  await page.route('**/api/catalog/search?**', route => route.fulfill({json: {ok: true, data: {
+    items: [{bvid: 'BV17x411w7KC', title: 'Rehearsal', url: 'https://www.bilibili.com/video/BV17x411w7KC'}],
+    matched_count: 1, next_offset: 1, has_more: false,
+  }}}));
+  const form = page.locator('#shared-search-form');
+  await form.locator('input').fill('Rehearsal');
+  await form.locator('[type=submit]').click();
+  const cover = page.locator('#shared-search-results .search-result-cover').first();
+  const card = page.locator('.song-detail-view:visible .song-detail-card');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({reducedMotion});
+    const first = await cover.evaluate(button => {
+      button.click();
+      const node = Array.from(document.querySelectorAll('.song-detail-card')).find(card => card.getClientRects().length);
+      const style = getComputedStyle(node);
+      return {opacity: Number(style.opacity), width: node.getBoundingClientRect().width, layout: node.offsetWidth,
+        animations: node.getAnimations().map(animation => animation.effect.getTiming().duration)};
+    });
+
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.opacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1, JSON.stringify(first));
+    } else {
+      assert.ok(first.animations.some(ms => ms > 1), JSON.stringify(first));
+    }
+    await card.locator('.song-detail-close').click();
+    await card.waitFor({state: 'hidden'});
+  }
+});
+
+test('Host selection cards open at their final scale with reduced motion', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'android');
+  await go(page, 'my');
+  const dialog = page.locator('#purek-modal');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({reducedMotion});
+    const first = await page.locator('#purek-open').evaluate(button => {
+      button.click();
+      const modal = document.getElementById('purek-modal'), card = modal.querySelector('.selection-modal-card');
+      const width = card.getBoundingClientRect().width;
+      return {opacity: Number(getComputedStyle(modal).opacity), width, layout: card.offsetWidth,
+        transforms: card.getAnimations().filter(animation => animation.transitionProperty === 'transform')
+          .map(animation => animation.effect.getTiming().duration)};
+    });
+
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.opacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1, JSON.stringify(first));
+    } else {
+      assert.ok(first.transforms.some(ms => ms > 1), JSON.stringify(first));
+    }
+    await dialog.locator('#purek-close').click();
+    await dialog.waitFor({state: 'hidden'});
+  }
+});
+
+test('Rating opens with a visible card and backdrop on the first reduced-motion frame', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'android', {media: true});
+  await go(page, 'queue');
+  const entry = page.locator('#open-rating-button');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({reducedMotion});
+    await entry.focus();
+    const first = await entry.evaluate(button => {
+      button.click();
+      const modal = document.querySelector('.rating-modal:not(.closing)');
+      const card = modal.querySelector('.rating-card');
+      const backdrop = modal.querySelector('.rating-modal-backdrop');
+      return {cardOpacity: Number(getComputedStyle(card).opacity), backdropOpacity: Number(getComputedStyle(backdrop).opacity),
+        width: card.getBoundingClientRect().width, layout: card.offsetWidth,
+        durations: card.getAnimations().map(a => a.effect.getTiming().duration)};
+    });
+
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.cardOpacity, 1);
+      assert.equal(first.backdropOpacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1, JSON.stringify(first));
+    } else {
+      assert.ok(first.durations.some(ms => ms > 1), JSON.stringify(first));
+    }
+    const score = page.locator('.rating-modal:not(.closing) [data-rating-score="4"]');
+    await score.click();
+    assert.equal(await score.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Escape');
+    await page.locator('.rating-modal:visible').waitFor({state: 'hidden'});
+    assert.ok(await entry.evaluate(n => document.activeElement === n));
+  }
+});
+
+test('Compact Host workspaces own the only blur behind song details', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'desktop');
+  for (const [width, height, columns] of [[1440, 900, 'two'], [900, 700, 'compact'], [700, 600, 'compact']]) {
+    await page.setViewportSize({width, height});
+    await page.waitForFunction(expected => document.documentElement.dataset.hostColumns === expected, columns);
+    if (!await page.locator('#host-workspace-request').isVisible()) await page.locator('#work-rail-request').click();
+    await page.evaluate(() => searchDetailController.open({url: 'https://www.bilibili.com/video/BV17x411w7KC', title: 'Rehearsal', duration: 125}));
+    const detail = page.locator('.song-detail-view:visible');
+    const chip = detail.locator('.song-detail-duration');
+    await chip.waitFor();
+    const layers = await chip.evaluate(n => {
+      const blurred = [];
+      for (let ancestor = n; ancestor; ancestor = ancestor.parentElement) {
+        const effect = getComputedStyle(ancestor).backdropFilter;
+        if (effect && effect !== 'none') blurred.push([ancestor.className, effect]);
+      }
+      return blurred;
+    });
+
+    assert.deepEqual(layers, [[columns === 'compact' ? 'host-workspace-region' : 'song-detail-card', 'blur(12px)']]);
+    assert.ok(await labelContrast(chip, 4) >= 4.5);
+    await detail.locator('.song-detail-close').click();
+    await detail.waitFor({state: 'hidden'});
+  }
+});
+
+test('Chromium compatibility styles preserve the shared song detail surface blur', {skip: unavailable}, async t => {
+  const {page, host} = await open(t, 'android', {userAgent: 'Custom OEM WebView'});
+  const bootstrap = new URL(host.bootstrapUrl);
+  bootstrap.searchParams.set('webviewMode', 'legacy');
+  const response = await host.request(bootstrap.href);
+  const route = /http-equiv="refresh" content="0;url=([^"]+)"/i.exec(response.body.toString('utf8'))?.[1];
+  assert.equal(route, '/#bilikara-legacy');
+  await page.goto(new URL(route, host.base).href);
+  // Fragment navigation keeps the current document. Reload the Host at the selected entry.
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset.legacyEngine === '83'
+    && [...document.querySelectorAll('link[rel=stylesheet]')].every(link => link.sheet && link.href.includes('/compat83/'))
+    && typeof state !== 'undefined' && state.hasValidStateResponse);
+  await go(page, 'request');
+  await page.evaluate(() => searchDetailController.open({url: 'https://www.bilibili.com/video/BV17x411w7KC', title: 'Rehearsal', duration: 125}));
+  const chip = page.locator('.song-detail-duration:visible');
+  await chip.waitFor();
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    const layers = await chip.evaluate(n => [n.closest('.song-detail-card'), n].map(el => getComputedStyle(el).backdropFilter));
+
+    assert.deepEqual(layers, ['blur(12px)', 'none']);
+    assert.ok(await labelContrast(chip, 4) >= 4.5);
+  }
+});
+
+test('Selected phone Request tab stays fully visible when labels or viewport dimensions change', {skip: unavailable}, async t => {
+  const {page, host} = await open(t, 'android');
+  await go(page, 'request');
+  const selected = page.locator('#android-request-random');
+  const strip = page.locator('#android-request-tabs .request-subview-tabs');
+  await page.evaluate(() => setLanguage('zh'));
+  await selected.click();
+  async function measure() {
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    });
+    return selected.evaluate(button => {
+      const parent = button.parentElement;
+      const box = button.getBoundingClientRect(), row = parent.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      const ink = text.getBoundingClientRect();
+      return {left: box.left - row.left, right: row.right - box.right, textRight: row.right - ink.right,
+        selected: button.getAttribute('aria-selected'), more: parent.hasAttribute('data-scroll-end'),
+        hit: button.contains(document.elementFromPoint(box.right - 3, box.y + box.height / 2))};
+    });
+  }
+  await page.evaluate(() => setLanguage('en'));
+  const translated = await measure();
+  await page.setViewportSize({width: 360, height: 740});
+  const narrowed = await measure();
+
+  for (const sample of [translated, narrowed]) {
+    assert.equal(sample.selected, 'true');
+    assert.ok(sample.left >= -1 && sample.right >= -1 && sample.textRight >= 0, JSON.stringify(sample));
+    assert.ok(sample.hit && !sample.more, JSON.stringify(sample));
+  }
+  // Reading earlier tabs must survive an unrelated roster snapshot.
+  await strip.evaluate(node => {node.scrollLeft = 0;});
+  await host.api('/api/session-users/add', {name: 'Tab geometry observer'});
+  await page.waitForFunction(() => state.data.session_users.includes('Tab geometry observer'));
+  assert.equal(await strip.evaluate(node => node.scrollLeft), 0);
 });

@@ -1046,6 +1046,12 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) #host-worksp
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags > .android-result-frame:not([hidden]) { grid-row: 2; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags.has-request-session-user-notice > .android-result-frame:not([hidden]) { grid-row: 3; }
 
+/* A detail card inside the floating workspace uses the workspace's blur. */
+:root[data-host-columns="compact"]:not([data-host-layout="portrait"]) .app-shell[data-narrow-tool-layout="overlay"] .host-workspace-region .song-detail-card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* A short landscape compact overlay scrolls the complete Request tool panel.
    Compact/overlay is only eligibility: pagination admits this mode after a
    bounded, uninset measurement cannot fit one complete row plus its footer. */

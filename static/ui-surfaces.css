@@ -790,8 +790,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border: var(--modal-card-border);
   border-radius: var(--floating-panel-radius, 18px);
   box-shadow: var(--rating-card-shadow);
-  backdrop-filter: blur(var(--modal-surface-blur));
   -webkit-backdrop-filter: blur(var(--modal-surface-blur));
+  backdrop-filter: blur(var(--modal-surface-blur));
 }
 
 /* Only the collapsed popup is a floating capsule. Desktop Host and landscape
@@ -1106,6 +1106,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     animation-duration: 1ms !important;
     transition-duration: 1ms !important;
   }
+  :root .rating-modal .rating-modal-backdrop { animation-duration: 0s !important; }
 }
 
 /* Info bubbles share Remote's shape/copy and Host's short fade/slide motion.

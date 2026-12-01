@@ -94,6 +94,14 @@
   const sharedRequestTabs = document.querySelector(".request-subview-tabs");
   let lastVisibleRequestTab = null;
   const requestStrips = [sharedRequestTabs, ...document.querySelectorAll(".request-mode-tabs")];
+  function revealRequestTab(strip, selected) {
+    const row = strip.getBoundingClientRect(), tab = selected.getBoundingClientRect();
+    const style = getComputedStyle(strip);
+    const left = row.left + parseFloat(style.paddingLeft);
+    const right = row.right - parseFloat(style.paddingRight);
+    if (tab.right > right) strip.scrollLeft += Math.ceil(tab.right - right);
+    else if (tab.left < left) strip.scrollLeft -= Math.ceil(left - tab.left);
+  }
   function syncStripEdges(strip) {
     const maximum = strip.scrollWidth - strip.clientWidth;
     strip.toggleAttribute("data-scroll-start", strip.scrollLeft > 1);
@@ -102,7 +110,12 @@
   for (const strip of requestStrips) {
     strip.addEventListener("scroll", () => syncStripEdges(strip), {passive: true});
     if (typeof ResizeObserver === "function") {
-      const observer = new ResizeObserver(() => syncStripEdges(strip));
+      const observer = new ResizeObserver(() => {
+        if (!requestTabs.hidden && requestTabs.contains(strip) && lastVisibleRequestTab?.parentElement === strip) {
+          revealRequestTab(strip, lastVisibleRequestTab);
+        }
+        syncStripEdges(strip);
+      });
       observer.observe(strip);
       for (const tab of strip.children) observer.observe(tab);
     }
@@ -240,9 +253,7 @@
     const strip = contextual ? requestTabs.querySelector(".request-mode-tabs") : sharedRequestTabs;
     const selected = requestTabs.hidden ? null : strip?.querySelector('[aria-selected="true"]');
     if (selected && selected !== lastVisibleRequestTab) {
-      const row = strip.getBoundingClientRect(), tab = selected.getBoundingClientRect();
-      if (tab.right > row.right) strip.scrollLeft += Math.ceil(tab.right - row.right);
-      else if (tab.left < row.left) strip.scrollLeft -= Math.ceil(row.left - tab.left);
+      revealRequestTab(strip, selected);
     }
     lastVisibleRequestTab = selected;
   }
