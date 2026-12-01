@@ -351,6 +351,15 @@ for (const engine of engines) {
         assert.equal(await text(page, '#ear-monitor-status'), await tr(page, key), `${language} ${status}`);
         assert.equal(await page.locator('#ear-monitor-resume').isVisible(), status === 'resume_required', `resume action only for resume_required (${status})`);
       }
+      for (const [enabled, backgroundBlocked, shown] of [[true, true, true], [false, true, false], [true, false, false]]) {
+        await drive(page, {enabled, backgroundBlocked});
+        const notice = page.locator('#ear-monitor-background-blocked');
+        assert.equal(await notice.isVisible(), shown, `${language} background playback notice`);
+        if (shown) {
+          assert.equal(await notice.textContent(), await tr(page, 'earMonitor.backgroundBlocked'));
+          assert.ok(await notice.evaluate(node => node.getBoundingClientRect().height > 0), 'notice occupies rendered space');
+        }
+      }
     }
     await drive(page, {status: 'mystery'});
     assert.equal(await text(page, '#ear-monitor-status'), await tr(page, 'earMonitor.unavailable'), 'unknown status falls back to unavailable');

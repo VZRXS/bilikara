@@ -47,7 +47,7 @@ test('headphone delay help uses the shared focusable info button and complete tr
 function ui() {
   const document = {activeElement: null, createElement: () => ({})};
   const nodes = new Map();
-  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'fallback', 'selection-fallback', 'key-shift', 'error']) {
+  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'fallback', 'selection-fallback', 'background-blocked', 'key-shift', 'error']) {
     nodes.set(`#ear-monitor-${id}`, {
       hidden: false, disabled: false, textContent: '', value: '', dataset: {}, attributes: new Map(),
       hasAttribute(name) { return this.attributes.has(name); },
@@ -119,5 +119,22 @@ test('Remote renders a translated unavailable-selection notice independently of 
     Object.assign(model, {enabled: true, selectionFallback: true, selectedTrackId: ''}); paint();
     assert.equal(notice.hidden, true, 'no track uses the existing no-tracks status instead');
     model.selectedTrackId = 'inst';
+  }
+});
+
+test('background playback denial has a translated enabled-only notice without changing the delay', () => {
+  const {context, model, nodes, paint} = ui(), dictionaries = JSON.parse(read('i18n.json')).languages;
+  const expected = {zh: '浏览器限制后台播放，请保持此页可见。',
+    en: 'Background playback is blocked. Keep this page visible.',
+    ja: 'バックグラウンド再生が制限されています。このページを前面に保ってください。'};
+  for (const [language, message] of Object.entries(expected)) {
+    assert.equal(dictionaries[language]['earMonitor.backgroundBlocked'], message);
+    context.state.language = language;
+    for (const [enabled, blocked, hidden] of [[true, true, false], [false, true, true], [true, false, true]]) {
+      Object.assign(model, {enabled, backgroundBlocked: blocked}); paint();
+      assert.equal(nodes.get('#ear-monitor-background-blocked').hidden, hidden);
+      assert.equal(nodes.get('#ear-monitor-background-blocked').textContent, `${language}:earMonitor.backgroundBlocked`);
+      assert.equal(model.leadMs, 470);
+    }
   }
 });

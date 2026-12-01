@@ -1086,7 +1086,7 @@
                     <button type="button" class="remote-info-button" aria-expanded="false"
                       aria-describedby="ear-monitor-info" data-i18n-aria-label="common.moreInfo"
                       aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                    <span id="ear-monitor-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.help">仅限局域网。用耳机收听，自选音轨，不跟随 Host 变调。正数使耳返提前；蓝牙延迟请手动调整。保持页面在前台，锁屏或来电后可能需要点一下继续。</span>
+                    <span id="ear-monitor-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.help">仅限局域网。用耳机收听，自选音轨，不跟随 Host 变调。正数使耳返提前；蓝牙延迟请手动调整。支持的浏览器可后台收听；播放受限时回到此页重试。</span>
                   </span>
                 </div>
                 <button type="button" id="ear-monitor-toggle" class="primary-button" aria-pressed="false" aria-controls="ear-monitor-settings" data-i18n="earMonitor.enable" disabled>开启耳返</button>
@@ -1122,6 +1122,7 @@
                     <p id="ear-monitor-status" data-i18n="earMonitor.off">耳返已关闭</p>
                     <p id="ear-monitor-fallback" data-i18n="earMonitor.fallback" hidden>未转码，延迟可能不同</p>
                     <p id="ear-monitor-selection-fallback" hidden></p>
+                    <p id="ear-monitor-background-blocked" data-i18n="earMonitor.backgroundBlocked" hidden>浏览器限制后台播放，请保持此页可见。</p>
                     <p id="ear-monitor-key-shift" hidden></p>
                   </div>
                   <button type="button" id="ear-monitor-resume" class="primary-button" data-i18n="earMonitor.resume" hidden>点一下继续</button>

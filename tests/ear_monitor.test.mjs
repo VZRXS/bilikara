@@ -330,11 +330,20 @@ class SimulatedAudio extends EventTarget {
   load() { if (this.src && !this.src.startsWith('blob:')) queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata'))); }
 }
 
-function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode = 'local', storage = new Map(), deviceId = 'phone-a', initial = snapshot() } = {}) {
+function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode = 'local', storage = new Map(), deviceId = 'phone-a', initial = snapshot(), mediaSession } = {}) {
   const clock = new SimulatedTime(), audio = new SimulatedAudio(clock, delay, seekDelay);
+  let frozen = false, wallShift = 0;
+  const appTimers = new Map();
+  const appClock = {now: clock.now, wallNow: () => clock.now() + wallShift, setTimeout(callback, ms) {
+    const run = () => { appTimers.delete(id); callback(); };
+    const id = clock.setTimeout(run, ms);
+    appTimers.set(id, {at: clock.now() + ms, callback: run});
+    if (frozen) clock.clearTimeout(id);
+    return id;
+  }, clearTimeout(id) { appTimers.delete(id); clock.clearTimeout(id); }};
   // Playback-only cases make network waits instantaneous. The clock-quality
   // cases opt into production pacing on the same deterministic virtual timers.
-  if (!pacedClock) clock.sleep = async () => {};
+  if (!pacedClock) appClock.sleep = async () => {};
   const document = Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() });
   const root = { ownerDocument: document, dataset: {} };
   const calls = [], models = [];
@@ -366,7 +375,8 @@ function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode
       : catalog || { items: current.current_item ? [tracksFor(current.current_item)] : [] };
     return { ok: true, status: 200, json: async () => ({ ok: true, data }) };
   };
-  const ctx = { clock, audio, fetch, storage: store, getSnapshot: () => current, getEventSource: () => eventSource,
+  const ctx = { clock: appClock, audio, fetch, mediaSession, MediaMetadata: class { constructor(value) { Object.assign(this, value); } },
+    storage: store, getSnapshot: () => current, getEventSource: () => eventSource,
     onChange: model => models.push(model), t: value => value, deviceId, transportMode };
   const controller = context.BilikaraEarMonitor.mount(root, ctx);
   const settle = async (ms = delay) => {
@@ -376,6 +386,14 @@ function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode
     assert.equal(controller.getState().diagnostics.positioningPending, false, 'event verification has a bounded completion');
   };
   return { controller, clock, audio, calls, models, storage, root, ctx, reads, urls,
+    jumpWall(ms) { wallShift += ms; },
+    freezeAppTimers(value = true) {
+      frozen = value;
+      for (const [id, timer] of appTimers) {
+        if (frozen) clock.clearTimeout(id);
+        else clock.timers.set(id, {...timer, at: Math.max(clock.now(), timer.at)});
+      }
+    },
     mount: () => context.BilikaraEarMonitor.mount(root, ctx),
     setSnapshot(data) { current = data; controller.update(data); }, snapshot: () => current,
     setCatalog(data) { catalog = data; }, tracksFor,
@@ -1550,6 +1568,366 @@ test('internet and absent capability never unlock or fetch ear monitor endpoints
     assert.equal(f.audio.plays.length, 0); assert.equal(f.calls.length, 0);
     assert.equal(f.controller.getState().status, 'unavailable');
   }
+});
+
+const visibility = (f, hidden) => {
+  f.root.ownerDocument.hidden = hidden;
+  f.root.ownerDocument.dispatchEvent(new Event('visibilitychange'));
+};
+const backgroundSong = (f, paused = false) => {
+  const data = snapshot({at: f.clock.now(), position: 0, generation: 2, paused, intent: true, phase: paused ? 'ready-paused' : 'playing'});
+  data.state_revision = f.snapshot().state_revision + 1;
+  data.current_item.id = 'next'; data.current_item.artifact_set_id = 'b'; data.player_status.item_id = 'next';
+  data.player_status.anchor.transition_hold = paused;
+  return data;
+};
+
+test('hidden song start samples without timer gaps and releases output using native events [background]', async t => {
+  const f = fixture({pacedClock: true}); t.after(() => f.controller.destroy());
+  const activation = f.controller.setEnabled(true); await f.clock.advance(2000); await activation; await f.settle();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  const calls = clockCalls(f); delayedClock(f, () => ({rtt: 2}));
+  f.setSnapshot(backgroundSong(f, true)); await f.clock.advance(3000);
+  assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true, 'Host transition hold is still silent');
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(800);
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false, 'frozen application timers cannot leave output ducked');
+  assert.equal(f.audio.src, '/api/ear-monitor/audio/next/b/p1');
+  assert.equal(clockCalls(f) - calls, 5, 'one discarded wake exchange and four contiguous probes');
+  assert.equal(f.controller.getState().diagnostics.clock.active.samples, 4);
+  const seeks = f.audio.seeks.length; await f.clock.advance(15000);
+  assert.equal(f.audio.seeks.length, seeks); assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+});
+
+test('hidden resume falls back to an old qualified clock, then foreground corrects once [background]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  f.setResponder(url => url.includes('/clock') ? Promise.reject(new TypeError('offline')) : undefined);
+  const paused = snapshot({at: f.clock.now(), position: 20, paused: true, intent: false}); paused.state_revision = 2;
+  f.setSnapshot(paused); await f.clock.advance(5000);
+  const resumed = snapshot({at: f.clock.now(), position: 20}); resumed.state_revision = 3;
+  const calls = clockCalls(f); f.setSnapshot(resumed); await f.clock.advance(1000);
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+  assert.equal(f.controller.getState().diagnostics.lastBackgroundClockStart.reason, 'stale_clock');
+  await f.clock.advance(20000);
+  assert.equal(clockCalls(f) - calls, 1, 'failure does not restart periodic background sampling');
+  delayedClock(f, () => ({rtt: 2, offset: 100}));
+  f.freezeAppTimers(false); visibility(f, false); await f.clock.advance(1500); await f.settle();
+  let events = f.controller.getState().diagnostics.events.filter(event => event.reason === 'foreground');
+  assert.equal(events.length, 1); assert.ok(events[0].correctionCount <= 1);
+  assert.equal(f.controller.getState().diagnostics.clock.active.offsetMs, 100);
+  const seeks = f.audio.seeks.length; await f.clock.advance(15000);
+  events = f.controller.getState().diagnostics.events.filter(event => event.reason === 'foreground');
+  assert.equal(events.length, 1); assert.equal(f.audio.seeks.length, seeks);
+  assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+});
+
+test('a hung hidden clock request cannot hold playback; a late reply stays an event candidate [background]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  let release;
+  f.setResponder(url => {
+    if (!url.includes('/clock')) return;
+    return new Promise(resolve => { release = () => resolve({ok: true, status: 200,
+      json: async () => ({ok: true, data: {host_mono_ms: f.clock.now(), clock_epoch: 'clock-a'}})}); });
+  });
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  assert.equal(typeof release, 'function');
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+  const seeks = f.audio.seeks.length, applied = f.controller.getState().diagnostics.clock.applications;
+  delayedClock(f, () => ({rtt: 2, offset: 100})); release(); await f.clock.advance(1000);
+  const state = f.controller.getState();
+  assert.equal(f.audio.seeks.length, seeks, 'a late clock reply never causes a running seek');
+  assert.equal(state.diagnostics.clock.applications, applied);
+  assert.equal(state.diagnostics.clock.pending.offsetMs, 100);
+  assert.equal(state.diagnostics.clock.active.offsetMs, 0);
+  assert.ok(state.diagnostics.events.filter(event => event.background).every(event => event.correctionCount <= 1));
+});
+
+test('hidden clock fallback cannot cross a Host epoch or override permission denial [background]', async t => {
+  for (const denied of [false, true]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+    f.setResponder(url => {
+      if (!url.includes('/clock')) return;
+      if (!denied) return Promise.reject(new TypeError('offline'));
+      return {ok: false, status: 403, json: async () => ({ok: false, code: 'ear_monitor_disabled'})};
+    });
+    const next = backgroundSong(f); if (!denied) next.state_epoch = 'new-host';
+    f.setSnapshot(next); await f.clock.advance(1000);
+    assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
+    if (denied) assert.equal(f.controller.getState().status, 'unavailable', 'permission denial stops an optimistic old-clock start');
+    else assert.equal(f.controller.getState().diagnostics.lastBackgroundClockStart, undefined, 'a new Host cannot reuse the previous clock');
+  }
+});
+
+test('old hidden clocks expire after five minutes without extending their age on reuse [background-clock-safety]', async t => {
+  for (const ageMs of [300000, 300001]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    visibility(f, true); f.freezeAppTimers();
+    const sampledAt = f.controller.getState().diagnostics.clock.active.sampledAt;
+    await f.clock.advance(ageMs - (f.clock.now() - sampledAt));
+    f.setResponder(url => url.includes('/clock') ? Promise.reject(new TypeError('offline')) : undefined);
+    f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+    assert.equal(!f.audio.paused && !f.audio.muted, ageMs === 300000, `clock age ${ageMs}`);
+    assert.equal(f.controller.getState().diagnostics.clock.active.sampledAt, sampledAt, 'reuse never renews the sampling timestamp');
+    if (ageMs > 300000) {
+      assert.equal(f.controller.getState().status, 'aligning');
+      assert.equal(f.controller.getState().diagnostics.lastBackgroundClockStart, undefined);
+    }
+    assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+  }
+});
+
+test('only a forward sleep gap above five seconds invalidates hidden starts with young or old clocks [background-clock-safety]', async t => {
+  for (const ageMs of [2000, 65000]) for (const jumpMs of [5001, 60000]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    visibility(f, true); f.freezeAppTimers(); await f.clock.advance(ageMs);
+    f.jumpWall(jumpMs);
+    f.setResponder(url => url.includes('/clock') ? Promise.reject(new TypeError('offline')) : undefined);
+    f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+    assert.equal(f.audio.paused, true, `monotonic elapsed ${ageMs}, wall jump ${jumpMs}`);
+    assert.equal(f.audio.muted, true); assert.equal(f.controller.getState().status, 'aligning');
+    assert.equal(f.controller.getState().diagnostics.lastBackgroundClockStart, undefined);
+  }
+});
+
+test('hidden fallback tolerates up to five seconds of forward stepping and ignores backward steps [background-clock-safety]', async t => {
+  for (const jumpMs of [4999, 5000, -1001, -60000]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000); f.jumpWall(jumpMs);
+    f.setResponder(url => url.includes('/clock') ? Promise.reject(new TypeError('offline')) : undefined);
+    f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+    assert.equal(f.audio.paused, false, `wall step ${jumpMs}`); assert.equal(f.audio.muted, false);
+  }
+});
+
+test('foreground resume ignores wall steps, applies the existing candidate and never forces a new round [background-clock-safety]', async t => {
+  for (const jumpMs of [1500, 3000, 60000, -1500, -3000, -60000]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    const paused = snapshot({at: f.clock.now(), position: 20, paused: true, intent: false}); paused.state_revision = 2;
+    f.setSnapshot(paused); await f.clock.advance(45000);
+    assert.ok(f.controller.getState().diagnostics.clock.pending, 'a pre-step lifecycle candidate exists');
+    const calls = clockCalls(f), applications = f.controller.getState().diagnostics.clock.applications, plays = f.audio.plays.length;
+    f.jumpWall(jumpMs);
+    const resumed = snapshot({at: f.clock.now(), position: 20}); resumed.state_revision = 3; f.setSnapshot(resumed);
+    assert.equal(f.audio.plays.length, plays + 1, `resume requests play immediately despite wall step ${jumpMs}`);
+    assert.equal(f.controller.getState().diagnostics.clock.applications, applications + 1);
+    await f.settle();
+    assert.equal(clockCalls(f), calls, 'foreground wall steps do not force re-sampling');
+    assert.equal(f.audio.muted, false); assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+  }
+});
+
+test('a wall step during a foreground clock round cannot reject calibration [background-clock-safety]', async t => {
+  const f = fixture({pacedClock: true}); t.after(() => f.controller.destroy());
+  delayedClock(f, i => { if (i === 2) f.jumpWall(60000); return {rtt: 2}; });
+  const activation = f.controller.setEnabled(true); await f.clock.advance(2000); await activation; await f.settle();
+  assert.equal(f.controller.getState().diagnostics.lastClockAttempt.result, 'qualified');
+  assert.equal(f.controller.getState().diagnostics.clock.active.offsetMs, 0);
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+});
+
+test('foreground event positioning ignores a wall step instead of stopping for a new clock [background-clock-safety]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start(); f.jumpWall(60000);
+  const calls = clockCalls(f), seeks = f.audio.seeks.length;
+  f.controller.setLeadMs(450);
+  assert.equal(f.audio.seeks.length, seeks + 1, 'the manual event positions immediately');
+  assert.equal(f.audio.paused, false); await f.settle();
+  assert.equal(clockCalls(f), calls); assert.equal(f.audio.muted, false);
+});
+
+test('a fresh A1 round recovers after sleep without starting on the old mapping [background-clock-safety]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(2000); f.jumpWall(60000);
+  delayedClock(f, () => ({rtt: 2, offset: 60000}));
+  const next = backgroundSong(f); next.player_status.anchor.host_mono_ms += 60000;
+  const calls = clockCalls(f); f.setSnapshot(next); await f.clock.advance(5);
+  assert.equal(f.audio.paused, true, 'no old-clock playback before the new clock qualifies');
+  await f.clock.advance(1000);
+  assert.equal(clockCalls(f) - calls, 5); assert.equal(f.controller.getState().diagnostics.clock.active.offsetMs, 60000);
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+  assert.equal(f.controller.getState().diagnostics.lastBackgroundClockStart, undefined);
+});
+
+test('a pre-sleep pending candidate cannot renew an unsafe clock by being applied later [background-clock-safety]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  delayedClock(f, () => ({rtt: 2})); f.setSnapshot(backgroundSong(f, true)); await f.clock.advance(30);
+  assert.ok(f.controller.getState().diagnostics.clock.pending);
+  const applications = f.controller.getState().diagnostics.clock.applications;
+  f.jumpWall(60000);
+  f.setResponder(url => url.includes('/clock') ? Promise.reject(new TypeError('offline')) : undefined);
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
+  assert.equal(f.controller.getState().diagnostics.clock.applications, applications);
+});
+
+test('a sleep during a clock round rejects its samples and stops an optimistic old-clock start [background-clock-safety]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  delayedClock(f, i => { if (i === 1) f.jumpWall(60000); return {rtt: 2}; });
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  assert.equal(f.controller.getState().diagnostics.lastClockAttempt.result, 'clock_discontinuity');
+  assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
+  assert.doesNotMatch(JSON.stringify(f.controller.getState().diagnostics), /wallMs/, 'wall timestamps remain internal');
+});
+
+test('a running event cannot position from a discontinuous clock and waits for fresh sampling [background-clock-safety]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000); f.jumpWall(60000);
+  f.setResponder(url => url.includes('/clock') ? Promise.reject(new TypeError('offline')) : undefined);
+  const seeks = f.audio.seeks.length;
+  f.controller.setLeadMs(450); await f.clock.advance(1000);
+  assert.equal(f.audio.seeks.length, seeks, 'no seek based on the pre-jump mapping');
+  assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
+  assert.equal(f.controller.getState().leadMs, 450, 'the manual preference is retained');
+});
+
+test('hidden SSE disconnect has a nonextendable 30s grace and short reconnect never restarts audio [background]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start(); visibility(f, true);
+  const plays = f.audio.plays.length, seeks = f.audio.seeks.length, calls = clockCalls(f);
+  f.controller.setConnected(false); await f.clock.advance(20000); f.controller.setConnected(false);
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+  f.controller.setConnected(true); await f.clock.advance(15000);
+  assert.equal(f.audio.plays.length, plays); assert.equal(f.audio.seeks.length, seeks); assert.equal(clockCalls(f), calls);
+  f.controller.setConnected(false); await f.clock.advance(20000); f.controller.setConnected(false); await f.clock.advance(10001);
+  assert.equal(f.audio.paused, true); assert.equal(f.controller.getState().status, 'disconnected');
+});
+
+test('a new Host pause or permission removal ends hidden SSE grace immediately [background]', async t => {
+  for (const permission of [false, true]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start(); visibility(f, true);
+    f.controller.setConnected(false); await f.clock.advance(1000);
+    assert.equal(f.audio.paused, false);
+    const next = snapshot({at: f.clock.now(), position: 10, paused: true, intent: false}); next.state_revision = 2;
+    if (permission) next.capabilities.ear_monitor = false;
+    f.setSnapshot(next);
+    assert.equal(f.audio.paused, true); assert.equal(f.audio.muted, true);
+  }
+});
+
+test('hiding during a foreground positioning seek cannot leave verification output ducked [background]', async t => {
+  const f = fixture({seekDelay: 200}); t.after(() => f.controller.destroy()); await f.start();
+  f.controller.setLeadMs(450);
+  assert.equal(f.controller.getState().diagnostics.positioningPending, true);
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(1000);
+  assert.equal(f.controller.getState().diagnostics.positioningPending, false);
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false); assert.equal(f.audio.volume, 1);
+  const seeks = f.audio.seeks.length; await f.clock.advance(15000);
+  assert.equal(f.audio.seeks.length, seeks); assert.ok(f.audio.rateWrites.every(rate => rate === 1));
+});
+
+test('background play denial retries synchronously on visibility and retains an actionable notice [background]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); f.audio.blocked = true;
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  assert.equal(f.controller.getState().status, 'resume_required'); assert.equal(f.controller.getState().backgroundBlocked, true);
+  f.audio.blocked = false; f.freezeAppTimers(false);
+  const plays = f.audio.plays.length; visibility(f, false);
+  assert.equal(f.audio.plays.length, plays + 1, 'foreground retry calls play in the visibility handler, without a timer');
+  await flush(); await f.settle();
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false); assert.equal(f.controller.getState().backgroundBlocked, true);
+  assert.ok(f.calls.every(call => !call.options.method || call.options.method === 'GET'));
+});
+
+test('Media Session metadata and controls own only local monitoring and are removed on disable [background]', async t => {
+  const handlers = new Map(), mediaSession = {metadata: null, playbackState: 'none', setActionHandler: (name, handler) => handlers.set(name, handler)};
+  const initial = snapshot(); initial.current_item.display_title = 'First song';
+  const f = fixture({mediaSession, initial}); t.after(() => f.controller.destroy()); await f.start();
+  assert.equal(mediaSession.metadata.title, 'First song'); assert.equal(mediaSession.playbackState, 'playing');
+  handlers.get('pause')();
+  assert.equal(f.audio.paused, true); assert.equal(f.controller.getState().enabled, true);
+  const plays = f.audio.plays.length; handlers.get('play')();
+  assert.equal(f.audio.plays.length, plays + 1); await flush(); await f.settle();
+  assert.equal(f.audio.muted, false);
+  const next = backgroundSong(f); next.current_item.display_title = 'Next song'; f.setSnapshot(next); await f.settle();
+  assert.equal(mediaSession.metadata.title, 'Next song');
+  assert.doesNotMatch(JSON.stringify(f.controller.getState().diagnostics), /First song|Next song/);
+  assert.ok(f.calls.every(call => !call.options.method || call.options.method === 'GET'));
+  await f.controller.setEnabled(false);
+  assert.equal(handlers.get('play'), null); assert.equal(handlers.get('pause'), null);
+  assert.equal(mediaSession.metadata, null); assert.equal(mediaSession.playbackState, 'none');
+});
+
+test('a pending background play is retried on foreground without waiting for verification timers [background]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  const nativePlay = f.audio.play.bind(f.audio);
+  f.audio.play = () => {
+    if (f.root.ownerDocument.hidden) {
+      f.audio.plays.push({at: f.clock.now(), src: f.audio.src, muted: f.audio.muted});
+      return new Promise(() => {}); // A browser may defer, rather than reject, background playback.
+    }
+    return nativePlay();
+  };
+  visibility(f, true); f.freezeAppTimers(); f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  const plays = f.audio.plays.length;
+  f.freezeAppTimers(false); visibility(f, false);
+  assert.equal(f.audio.plays.length, plays + 1);
+  await flush(); await f.settle(); assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+});
+
+test('foreground replaces a pending Media Session activation and aborts a hung background clock round [background]', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  let aborted = 0;
+  f.setResponder((url, options) => {
+    if (!url.includes('/clock')) return;
+    return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => {
+      aborted++; reject(Object.assign(new Error('aborted'), {name: 'AbortError'}));
+    }));
+  });
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  const nativePlay = f.audio.play.bind(f.audio);
+  f.audio.play = () => f.root.ownerDocument.hidden ? new Promise(() => {}) : nativePlay();
+  void f.controller.resume(); // The lock-screen media button can also be deferred by the browser.
+  delayedClock(f, () => ({rtt: 2})); f.freezeAppTimers(false); visibility(f, false);
+  assert.equal(aborted, 1, 'foreground does not wait for the throttled request timeout');
+  await f.clock.advance(3000); await f.settle();
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+  assert.equal(f.controller.getState().status, 'aligned');
+  assert.equal(f.controller.getState().diagnostics.clock.active.rttMs, 2);
+});
+
+test('pagehide cancels essential background sampling and ignores a late lock-screen activation [background]', async t => {
+  const unhandled = trackUnhandled(t);
+  for (const activation of [false, true]) {
+    const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+    visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+    let complete, held;
+    if (activation) {
+      f.audio.play = () => new Promise(resolve => { complete = resolve; });
+      void f.controller.resume();
+    } else {
+      held = heldClock(f); f.setSnapshot(backgroundSong(f)); await f.clock.advance(10);
+      assert.equal(held.sent, 1);
+    }
+    f.root.ownerDocument.defaultView.dispatchEvent(new Event('pagehide'));
+    const models = f.models.length, calls = f.calls.length;
+    complete?.(); await f.clock.advance(10000); await settleMicrotasks();
+    if (held) assert.equal(held.aborted, 1);
+    assert.equal(f.calls.length, calls, 'no request from a late result after leaving the page');
+    assert.equal(f.models.length, models, 'no model callback after pagehide');
+  }
+  assert.deepEqual(unhandled, []);
+});
+
+test('foreground autoplay denial does not retry in a loop; a manual resume acknowledges the notice [background]', {timeout: 10000}, async t => {
+  const f = fixture(); t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.audio.blocked = true; f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  visibility(f, false); await f.clock.advance(1000);
+  const plays = f.audio.plays.length; await f.clock.advance(15000);
+  assert.equal(f.audio.plays.length, plays); assert.equal(f.controller.getState().status, 'resume_required');
+  assert.equal(f.controller.getState().backgroundBlocked, true);
+  f.audio.blocked = false; const pending = f.controller.resume();
+  assert.equal(f.audio.plays.length, plays + 1); await f.clock.advance(f.audio.delay + 2); await pending; await f.settle();
+  assert.equal(f.controller.getState().backgroundBlocked, false); assert.equal(f.audio.muted, false);
+});
+
+test('unsupported Media Session actions do not prevent playback and destroy drops owned metadata [background]', async t => {
+  const unsupported = {setActionHandler() {throw new Error('unsupported');}};
+  const f = fixture({mediaSession: unsupported}); t.after(() => f.controller.destroy()); await f.start();
+  assert.equal(f.controller.getState().status, 'aligned');
+  f.controller.destroy(); assert.equal(unsupported.metadata, null); assert.equal(unsupported.playbackState, 'none');
 });
 
 test('SSE reconnect removes old error listeners and calibrates on the new connection', async t => {

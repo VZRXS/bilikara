@@ -11,8 +11,13 @@
     seekProbeMs: 16, seekProbeLimitMs: 2500, maxSeekDelayMs: 2000, seekSmoothing: .25,
     seekSettleTimeupdates: 2, seekTimeupdateProgressMs: 50, seekStallMs: 20, verifyVolume: .0001,
     seekStableWindowMs: 256, seekStableSamples: 8, seekStableSpreadMs: 30, maxSeekClockAdvanceMs: 100,
-    clockSamples: 8, clockMinSamples: 3, clockMaxRttMs: 30, clockSampleGapMs: 100,
+    clockSamples: 8, backgroundClockSamples: 4, clockMinSamples: 3, clockMaxRttMs: 30, clockSampleGapMs: 100,
     clockMinRoundMs: 2000, clockFollowupMs: 5000, clockRetryMs: 5000,
+    // Five minutes bounds the *fallback* window (100 ppm would mean ~30 ms,
+    // not a measured device guarantee). Only a hidden mapping's >5 s forward
+    // wall/monotonic gap suggests suspend. Wall-clock steps never gate foreground.
+    clockReuseMaxAgeMs: 300000, clockDiscontinuityMs: 5000,
+    connectionGraceMs: 30000,
     prepareIntervalMs: 2000, prepareLimitMs: 60000,
   });
   const finite = value => typeof value === "number" && Number.isFinite(value);
@@ -203,6 +208,7 @@
       this.root = root;
       this.ctx = ctx;
       this.now = ctx.clock?.now || (() => global.performance.now());
+      this.wallNow = ctx.clock?.wallNow || (() => global.Date.now());
       this.later = ctx.clock?.setTimeout || global.setTimeout.bind(global);
       this.cancelTimer = ctx.clock?.clearTimeout || global.clearTimeout.bind(global);
       this.fetch = ctx.fetch || global.fetch.bind(global);
@@ -235,6 +241,10 @@
       this.seekDelayMs = null;
       this.seekCompensationMs = null;
       this.positionSequence = 0;
+      this.alignmentVersion = 0;
+      this.backgroundBlocked = false;
+      this.retryOnForeground = false;
+      this.foregroundCorrectionPending = false;
       this.intentStartedHostMs = null;
       this.alignmentPending = null;
       this.recoveryArmed = true;
@@ -268,7 +278,7 @@
           delivery: this.selectedId === track.id && this.activeUrl === this.fallback?.url
             && this.fallback.key === this.selectionKey(track) ? "original_fallback" : track.delivery,
         })),
-        status: this.status, selectionFallback: this.selectionFallback,
+        status: this.status, selectionFallback: this.selectionFallback, backgroundBlocked: this.backgroundBlocked,
         keyShift: finite(this.snapshot?.player_settings?.key_shift) ? this.snapshot.player_settings.key_shift : 0,
         diagnostics: { ...this.diagnostics, positioningPending: Boolean(this.positioning),
           clock: { active: this.activeClock && { ...this.activeClock }, pending: this.pendingClock && { ...this.pendingClock.quality },
@@ -280,6 +290,7 @@
     publish() {
       // A left page or destroyed engine never calls back; pageshow resumes.
       if (this.destroyed || this.pageHidden) return;
+      this.syncMediaSession();
       const model = this.getState(), signature = JSON.stringify(model);
       if (signature === this.published) return;
       this.published = signature;
@@ -288,6 +299,56 @@
     }
 
     setStatus(status) { this.status = status; this.publish(); }
+
+    hidden() { return Boolean((this.root.ownerDocument || global.document)?.hidden); }
+
+    retryForegroundPlayback() {
+      if (this.retryOnForeground && !this.hidden() && !this.pageHidden && this.connected && this.enabled && !this.destroyed) {
+        // A browser may leave the old background play() pending indefinitely.
+        // Its activation must not prevent a fresh foreground play request.
+        if (this.activating) { this.suspendClock(); this.activating = null; }
+        this.retryOnForeground = false; void this.activate({ automatic: true });
+      }
+    }
+
+    syncMediaSession() {
+      const session = this.ctx.mediaSession || global.navigator?.mediaSession;
+      if (!this.enabled || !this.available() || !this.audio || !session || typeof session.setActionHandler !== "function") {
+        this.releaseMediaSession(); return;
+      }
+      if (this.mediaSession !== session) {
+        this.releaseMediaSession(); this.mediaSession = session;
+        for (const [action, handler] of [["play", () => { void this.resume(); }], ["pause", () => this.pauseLocal()]]) {
+          try { session.setActionHandler(action, handler); } catch { /* Unsupported action. */ }
+        }
+      }
+      const title = this.snapshot?.current_item?.display_title || this.snapshot?.current_item?.title || this.ctx.t("earMonitor.title");
+      const metadata = { title, artist: this.ctx.t("earMonitor.title") }, key = JSON.stringify(metadata);
+      const Metadata = this.ctx.MediaMetadata || global.MediaMetadata;
+      if (this.mediaSessionKey !== key && typeof Metadata === "function") {
+        try { this.mediaMetadata = new Metadata(metadata); session.metadata = this.mediaMetadata; this.mediaSessionKey = key; }
+        catch { /* Media metadata is optional. */ }
+      }
+      try {
+        const state = this.audio.paused ? "paused" : "playing";
+        if (session.playbackState !== state) session.playbackState = state;
+      } catch { /* Optional API. */ }
+    }
+
+    releaseMediaSession() {
+      const session = this.mediaSession;
+      if (!session) return;
+      for (const action of ["play", "pause"]) { try { session.setActionHandler(action, null); } catch { /* Unsupported action. */ } }
+      try { if (session.metadata === this.mediaMetadata) session.metadata = null; session.playbackState = "none"; } catch { /* Optional API. */ }
+      this.mediaSession = this.mediaMetadata = this.mediaSessionKey = null;
+    }
+
+    pauseLocal() {
+      if (!this.enabled || this.destroyed) return;
+      this.activationVersion++; this.suspendClock(); this.activating = null;
+      this.retryOnForeground = false; this.foregroundCorrectionPending = false;
+      this.resumeRequired = true; this.stopAudio(); this.setStatus("resume_required");
+    }
 
     listen(target, type, callback) {
       target?.addEventListener?.(type, callback);
@@ -323,7 +384,7 @@
       });
       this.listen(this.audio, "timeupdate", () => {
         const event = this.positioning;
-        if (!event) return;
+        if (!event || event.background) return;
         const actual = this.audio.currentTime;
         if (event.phase === "starting" && finite(event.playOrigin) && this.mediaRunning(event)
           && actual >= (event.startTickTime ?? event.playOrigin) + limits.seekTimeupdateProgressMs / 1000) {
@@ -351,13 +412,26 @@
         if (this.audio.paused && !this.audio.muted && this.mayPlay() && !this.starting && !this.audio.ended) {
           this.resumeRequired = true;
           this.unlocked = false;
+          if (this.hidden()) this.retryOnForeground = true;
           this.setStatus("resume_required");
         }
       });
       const document = this.root.ownerDocument || global.document;
       this.listen(document, "visibilitychange", () => {
-        if (document.hidden) this.suspendClock();
+        if (document.hidden) {
+          this.suspendClock();
+          if (this.activating) this.activationBackground = true;
+          const event = this.positioning;
+          if (event && event.mode !== "paused") {
+            event.background = true; this.foregroundCorrectionPending = true;
+            this.cancelTimer(this.positionProbeTimer); this.positionProbeTimer = null;
+            this.advanceBackgroundPosition(event);
+          }
+        }
         if (!document.hidden && this.enabled) {
+          if (this.backgroundSampling) this.suspendClock();
+          if (this.positioning?.background || (this.activating && this.activationBackground)) this.retryOnForeground = true;
+          this.retryForegroundPlayback();
           void this.synchronize({ silent: true, reason: "foreground" });
           this.scheduleClockFollowup();
           this.update(this.ctx.getSnapshot?.() || this.snapshot);
@@ -372,6 +446,7 @@
       this.listen(view, "pageshow", event => {
         this.pageHidden = false;
         if (!event?.persisted || document.hidden || !this.enabled || this.destroyed) return;
+        this.retryForegroundPlayback();
         void this.synchronize({ silent: true, reason: "pageshow" });
         this.reconcile();
       });
@@ -382,7 +457,7 @@
     suspendClock() {
       this.clockRoundVersion = (this.clockRoundVersion || 0) + 1;
       this.clearClockTimers(); this.pendingClock = null;
-      this.abortRequests("clock"); this.syncing = null;
+      this.abortRequests("clock"); this.syncing = null; this.backgroundSampling = false;
     }
 
     abortRequests(kind = null) {
@@ -483,7 +558,7 @@
 
     scheduleClockFollowup() {
       this.cancelTimer(this.clockFollowupTimer);
-      if (!this.enabled || this.destroyed) return;
+      if (!this.enabled || this.destroyed || this.pageHidden || this.hidden()) return;
       this.clockFollowupTimer = this.later(() => {
         this.clockFollowupTimer = null;
         if (!(this.root.ownerDocument || global.document)?.hidden) void this.synchronize({ silent: true, reason: "wake_followup" });
@@ -493,37 +568,79 @@
     applyPendingClock() {
       const pending = this.pendingClock;
       if (!pending || this.now() - pending.quality.sampledAt >= limits.clockEventRefreshMs) return false;
+      if (this.hidden() && !this.clockContinuous(pending.timeline)) { this.pendingClock = null; return false; }
       if (!this.estimator.synchronize(pending.samples)) return false;
       this.activeClock = { ...pending.quality, appliedAt: this.now(), ageAtApplyMs: this.now() - pending.quality.sampledAt };
+      this.activeClockTimeline = pending.timeline;
       this.pendingClock = null; this.clockError = null; this.clockForStart = false;
+      this.usingBackgroundClock = false;
       this.clockApplications++;
+      return true;
+    }
+
+    clockTimeline() { return { monoMs: this.now(), wallMs: this.wallNow() }; }
+
+    clockContinuous(timeline) {
+      if (!timeline) return false;
+      const monoAge = this.now() - timeline.monoMs, wallAge = this.wallNow() - timeline.wallMs;
+      return finite(monoAge) && finite(wallAge) && wallAge - monoAge <= limits.clockDiscontinuityMs;
+    }
+
+    backgroundClockReusable() {
+      const age = this.activeClock ? this.now() - this.activeClock.sampledAt : -1;
+      return age >= 0 && age <= limits.clockReuseMaxAgeMs && this.clockContinuous(this.activeClockTimeline);
+    }
+
+    sampleBackgroundClock(reason, silent = false) {
+      const key = JSON.stringify([this.alignmentVersion, this.activeUrl]);
+      if (this.backgroundClockAttempt === key) return this.syncing || Promise.resolve();
+      this.backgroundClockAttempt = key;
+      const version = this.activationVersion;
+      return this.synchronize({ silent: silent || Boolean(this.activeClock), reason }).then(() => {
+        if (version !== this.activationVersion || this.backgroundClockAttempt !== key
+          || this.destroyed || this.pageHidden || !this.enabled || !this.connected || !this.available() || !this.hidden()) return;
+        if (this.clockForStart && this.reuseBackgroundClock()) this.reconcile();
+      });
+    }
+
+    reuseBackgroundClock() {
+      if (!this.hidden() || !this.activeClock || this.estimator.offset === null || this.clockError === "unavailable"
+        || this.backgroundClockUnsafe || !this.backgroundClockReusable()) return false;
+      this.clockForStart = false; this.clockError = null;
+      this.usingBackgroundClock = true;
+      this.foregroundCorrectionPending = true;
+      this.diagnostics.lastBackgroundClockStart = { at: this.now(), ageMs: this.now() - this.activeClock.sampledAt, reason: "stale_clock" };
       return true;
     }
 
     synchronize({ silent = false, reason = "connect" } = {}) {
       if (this.syncing) return this.syncing;
+      const background = this.hidden();
       if (!this.enabled || !this.available() || !this.connected || this.destroyed || this.pageHidden
-        || (this.root.ownerDocument || global.document)?.hidden) return Promise.resolve();
+        || (background && !["start_stale", "transition_hold"].includes(reason))) return Promise.resolve();
       const wait = Math.max((this.clockRetryAt || 0) - this.now(), limits.clockMinRoundMs - (this.now() - this.lastSyncAt));
       if (wait > 0) {
         // A toggle or focus change must retain the request budget without
         // losing the retry when its previous lifecycle timer was cancelled.
-        if (!this.clockRetryTimer) this.clockRetryTimer = this.later(() => {
+        if (!background && !this.clockRetryTimer) this.clockRetryTimer = this.later(() => {
           this.clockRetryTimer = null; void this.synchronize({ silent, reason });
         }, wait);
         return Promise.resolve();
       }
       this.lastSyncAt = this.now();
+      this.backgroundSampling = background;
+      this.backgroundClockUnsafe = false;
       this.diagnostics.lastClockAttempt = { at: this.now(), reason, result: "sampling", samples: 0 };
       const version = this.activationVersion, round = this.clockRoundVersion || 0;
       const current = () => version === this.activationVersion && round === (this.clockRoundVersion || 0)
         && this.enabled && this.available() && this.connected && !this.destroyed;
       const operation = (async () => {
         const samples = [];
+        const timeline = this.clockTimeline();
         // Always discard one radio/decoder wake-up exchange, even if it looks fast.
         const warmup = await this.requestJson("/api/ear-monitor/clock", "clock");
-        for (let i = 0; i < limits.clockSamples; i++) {
-          await this.pauseClock(limits.clockSampleGapMs);
+        for (let i = 0; i < (background ? limits.backgroundClockSamples : limits.clockSamples); i++) {
+          if (!background) await this.pauseClock(limits.clockSampleGapMs);
           if (!current()) return;
           const t0 = this.now();
           const previous = samples[samples.length - 1];
@@ -534,6 +651,7 @@
           if (warmup.clock_epoch && data.clock_epoch !== warmup.clock_epoch) throw new Error("clock_epoch_changed");
           samples.push(clockSample(t0, this.now(), data.host_mono_ms));
         }
+        if (this.hidden() && !this.clockContinuous(timeline)) throw new Error("clock_discontinuity");
         const qualified = qualifiedClockSamples(samples);
         this.diagnostics.lastClockAttempt = { at: this.now(), reason, samples: samples.length,
           acceptedSamples: samples.filter(sample => sample && sample.rtt <= limits.clockMaxRttMs).length,
@@ -542,11 +660,17 @@
           warmupDiscarded: true };
         if (!qualified.length) throw new Error("unqualified_clock");
         const best = qualified.reduce((a, b) => a.rtt <= b.rtt ? a : b);
-        this.pendingClock = { samples: qualified, quality: { offsetMs: best.offset, rttMs: best.rtt,
-          samples: qualified.length, totalSamples: samples.length, sampledAt: this.now(), reason, warmupDiscarded: true } };
+        const sampled = this.clockTimeline();
+        this.pendingClock = { samples: qualified, timeline: sampled, quality: { offsetMs: best.offset, rttMs: best.rtt,
+          samples: qualified.length, totalSamples: samples.length, sampledAt: sampled.monoMs, reason, warmupDiscarded: true } };
         this.clockRetryAt = 0; this.clockRetries = 0; this.diagnostics.clockFailures = 0;
         this.diagnostics.lastClockAttempt = { ...this.diagnostics.lastClockAttempt, result: "qualified", rttMs: best.rtt };
         if (this.estimator.offset === null || this.clockForStart || !silent) this.applyPendingClock();
+        if (this.foregroundCorrectionPending && !this.hidden()) {
+          this.applyPendingClock();
+          this.foregroundCorrectionPending = false;
+          if (!this.alignmentPending) this.alignmentPending = "foreground";
+        }
         this.scheduleIntentLimit();
         this.reconcile();
       })().catch(error => {
@@ -555,9 +679,12 @@
         this.diagnostics.lastClockAttempt = { ...this.diagnostics.lastClockAttempt, at: this.now(), reason,
           result: error?.name === "AbortError" ? "aborted" : String(error?.message || "clock_failed"),
           consecutiveFailures: this.diagnostics.clockFailures };
-        if (error.status === 403 || this.estimator.offset === null || this.clockForStart) {
+        this.backgroundClockUnsafe = [401, 403].includes(error.status)
+          || ["clock_epoch_changed", "clock_discontinuity"].includes(error.message);
+        const reused = background && this.clockForStart && !this.backgroundClockUnsafe && this.reuseBackgroundClock();
+        if (!reused && (this.backgroundClockUnsafe || this.estimator.offset === null || this.clockForStart)) {
           this.stopAudio();
-          this.clockError = error.status === 403 ? "unavailable" : "aligning";
+          this.clockError = [401, 403].includes(error.status) ? "unavailable" : "aligning";
           this.setStatus(this.clockError);
         }
         if (error.status !== 403) {
@@ -565,13 +692,14 @@
           this.clockRetries = (this.clockRetries || 0) + 1;
           this.clockRetryAt = this.now() + wait;
           this.cancelTimer(this.clockRetryTimer);
-          this.clockRetryTimer = this.later(() => {
+          if (!background) this.clockRetryTimer = this.later(() => {
             this.clockRetryTimer = null;
             void this.synchronize({ silent, reason });
           }, wait);
         }
+        if (reused) this.reconcile();
       }).finally(() => {
-        if (this.syncing === operation) { this.syncing = null; this.publish(); }
+        if (this.syncing === operation) { this.syncing = null; this.backgroundSampling = false; this.publish(); }
       });
       this.syncing = operation;
       return operation;
@@ -602,7 +730,7 @@
         && finite(snapshot.state_revision) && snapshot.state_revision < this.snapshot.state_revision) return;
       this.bindStream();
       const event = alignmentEvent(this.snapshot, snapshot);
-      if (event) this.alignmentPending = event;
+      if (event) { this.alignmentPending = event; this.alignmentVersion++; this.usingBackgroundClock = false; }
       const sameItem = snapshot.state_epoch === this.snapshot?.state_epoch && snapshot.current_item?.id != null
         && snapshot.current_item.id === this.snapshot?.current_item?.id;
       const programKey = JSON.stringify([snapshot.state_epoch, snapshot.playback_generation, snapshot.current_item?.id]);
@@ -612,6 +740,7 @@
         this.clearClockTimers(); this.activeClock = this.pendingClock = null;
         this.clockRetryAt = 0;
         this.estimator.reset();
+        this.backgroundClockUnsafe = false;
         this.lastSyncAt = -Infinity;
         this.activationVersion++;
         this.abortRequests("clock");
@@ -620,6 +749,7 @@
       const wasAvailable = this.available();
       this.snapshot = snapshot;
       if (wasAvailable && !this.available()) {
+        this.clearConnectionGrace();
         this.clearClockTimers(); this.pendingClock = null;
         // A clock 403 can arrive just ahead of the permission snapshot. The
         // next allowed lifecycle must not inherit that terminal clock error.
@@ -635,6 +765,7 @@
         this.stopAudio(true);
       }
       if (programKey !== this.programKey) {
+        this.clearConnectionGrace();
         this.diagnostics.programTransitions = (this.diagnostics.programTransitions || 0) + 1;
         this.recoveryArmed = true;
         this.intentStartedHostMs = null;
@@ -668,7 +799,10 @@
       else this.intentStartedHostMs = null;
       this.scheduleIntentLimit();
       if (this.enabled && this.available() && this.connected && this.unlocked) {
-        if (this.estimator.offset === null) void this.synchronize();
+        if (this.estimator.offset === null) {
+          if (this.hidden()) { if (event) { this.clockForStart = true; void this.sampleBackgroundClock("start_stale"); } }
+          else void this.synchronize();
+        }
         if (this.loadedCatalog !== this.catalogKey) void this.refreshTracks();
       }
       this.reconcile();
@@ -849,7 +983,8 @@
     }
 
     mayPlay() {
-      return this.enabled && !this.destroyed && this.connected && this.available() && this.unlocked
+      return this.enabled && !this.destroyed && (this.connected || this.inConnectionGrace()) && this.available() && this.unlocked
+        && !this.resumeRequired
         && Boolean(this.activeUrl) && this.target()?.playing === true;
     }
 
@@ -876,6 +1011,10 @@
     // stale session intercept), and its correction budget carries over, so one
     // Host event never gets more than one extra correction.
     positionEvent(reason, target, start = false, late = null) {
+      if (this.hidden() && target.playing && !this.clockContinuous(this.activeClockTimeline)) {
+        this.alignmentPending = reason;
+        this.stopAudio(); this.start(); return;
+      }
       this.cancelPositioning();
       this.lateLanding = null;
       const event = { id: ++this.positionSequence, reason, at: this.now(), version: ++this.startVersion,
@@ -891,6 +1030,11 @@
       if (target.playing) this.duckOutput(); else this.audio.muted = true;
       this.audio.playbackRate = 1;
       this.setStatus("aligning");
+      if (this.hidden() && target.playing) {
+        event.background = true; this.foregroundCorrectionPending = true;
+        this.issueBackgroundSeek(event, target.position + this.expectedSeekCompensationMs() / 1000);
+        return;
+      }
       if (start) {
         // First play and a running seek can establish different media-clock
         // origins. Measure both alignment seeks during muted real playback;
@@ -909,12 +1053,52 @@
       this.starting = { at: event.playAt, version: event.version };
       let playing;
       try { playing = this.audio.play(); } catch (error) { playing = Promise.reject(error); }
-      Promise.resolve(playing).catch(error => {
+      Promise.resolve(playing).then(() => {
+        if (this.positioning === event && event.version === this.startVersion) {
+          event.playResolved = true;
+          if (event.background) this.advanceBackgroundPosition(event);
+        }
+      }).catch(error => {
         if (this.positioning !== event || event.version !== this.startVersion) return;
         if (error.name === "NotAllowedError") {
+          if (this.hidden()) { this.backgroundBlocked = true; this.retryOnForeground = true; }
           this.stopAudio(); this.unlocked = false; this.resumeRequired = true; this.setStatus("resume_required");
         } else if (error.name !== "AbortError") void this.mediaError();
       });
+    }
+
+    issueBackgroundSeek(event, position) {
+      if (this.positioning !== event) return;
+      this.audio.muted = true; this.restoreVolume();
+      event.issuedAt = this.now();
+      if (!this.seek(position)) { this.finishPositioning(event, "seek_failed"); return; }
+      event.seekTarget = this.lastSeekTarget;
+      if (!this.audio.seeking) this.advanceBackgroundPosition(event);
+    }
+
+    // Background timers can be delayed for minutes. Release output from native
+    // play/seek completion instead of waiting at the verification volume. Do
+    // not learn a clock intercept from a muted/transient clock; verify once on
+    // the next foreground event. A delayed start gets at most its one follow-up.
+    advanceBackgroundPosition(event) {
+      if (this.positioning !== event || !event.background || this.audio.seeking || this.pageHidden) return;
+      if (this.audio.paused) { this.playPositioning(event); return; }
+      if (event.playAt !== undefined && !event.playResolved) return;
+      if (!this.target()?.playing || !this.mayPlay()) return;
+      if (event.mode === "start" && !event.backgroundPlayAligned) {
+        event.backgroundPlayAligned = true;
+        event.startDelayMs = this.now() - event.playAt;
+        // A fast background clock reply can join this same real-start event;
+        // a later reply stays a candidate until a future explicit event.
+        const refreshed = !event.corrected && this.applyPendingClock();
+        const needsSeek = refreshed || !finite(event.seekTarget) || event.startDelayMs > limits.startThreshold * 1000;
+        if (needsSeek && !event.corrected) {
+          if (finite(event.seekTarget)) { event.corrected = true; this.diagnostics.positioningCorrections++; }
+          this.issueBackgroundSeek(event, this.target().position + this.expectedSeekCompensationMs() / 1000);
+          return;
+        }
+      }
+      this.finishPositioning(event, "unverified");
     }
 
     issuePositioningSeek(event, position) {
@@ -933,6 +1117,7 @@
     seekLanded() {
       const event = this.positioning;
       if (!event || this.audio.seeking) return;
+      if (event.background) { this.advanceBackgroundPosition(event); return; }
       if (event.phase === "starting") { this.playPositioning(event); return; }
       if (event.landedAt !== null) return;
       event.landedAt = this.now(); event.probeTime = this.audio.currentTime;
@@ -943,7 +1128,7 @@
 
     schedulePositionProbe() {
       const event = this.positioning;
-      if (!event || this.positionProbeTimer) return;
+      if (!event || this.positionProbeTimer || this.hidden()) return;
       // An in-flight seek is given the limit plus its expected physical delay.
       const since = event.landedAt ?? (event.phase === "starting" ? event.playAt ?? event.at
         : event.issuedAt + Math.max(0, finite(event.expectedSeekDelayMs) ? event.expectedSeekDelayMs
@@ -1132,7 +1317,7 @@
         finalErrorMinMs: last?.minErrorMs ?? event.finalErrorMs, finalErrorMaxMs: last?.maxErrorMs ?? event.finalErrorMs,
         seekCompensationMs: last?.compensationMs ?? null,
         seekClockAdvanceMs: last?.compensationMs == null ? null : event.seekDelayMs - last.compensationMs,
-        lateRetry: Boolean(event.lateRetry),
+        lateRetry: Boolean(event.lateRetry), background: Boolean(event.background),
         correctionCount: event.corrected && !event.correctionInherited ? 1 : 0, correctionInherited: Boolean(event.correctionInherited),
         measurements: event.measurements, clock: event.clock };
       this.diagnostics.events = [...this.diagnostics.events, summary].slice(-12);
@@ -1196,7 +1381,10 @@
       if (this.destroyed) return;
       if (!this.enabled) { this.setStatus("off"); return; }
       if (!this.available()) { this.stopAudio(); this.setStatus("unavailable"); return; }
-      if (!this.connected) { this.stopAudio(); this.setStatus("disconnected"); return; }
+      if (!this.connected) {
+        if (this.inConnectionGrace() && this.audio && !this.audio.paused) { this.setStatus(this.target()?.status || "aligned"); return; }
+        this.clearConnectionGrace(); this.stopAudio(); this.setStatus("disconnected"); return;
+      }
       const anchor = anchorFor(this.snapshot);
       if (anchor && anchor.source !== "web") { this.stopAudio(); this.setStatus("output_unavailable"); return; }
       if (this.resumeRequired) { this.setStatus("resume_required"); return; }
@@ -1220,7 +1408,8 @@
           && (!this.activeClock || this.now() - this.activeClock.sampledAt >= limits.clockEventRefreshMs)
           && (!this.pendingClock || this.now() - this.pendingClock.quality.sampledAt >= limits.clockEventRefreshMs)) {
           this.clockHoldProgram = this.programKey;
-          void this.synchronize({ silent: true, reason: "transition_hold" });
+          if (this.hidden()) void this.sampleBackgroundClock("transition_hold", true);
+          else void this.synchronize({ silent: true, reason: "transition_hold" });
         }
         if (!this.audio.paused || this.starting) this.stopAudio();
         if (this.alignmentPending && !target.tentative) {
@@ -1275,11 +1464,23 @@
       this.applyPendingClock();
       const target = this.target();
       if (!target) return;
-      if (!this.activeClock || this.now() - this.activeClock.sampledAt >= limits.clockEventRefreshMs) {
+      if ((!this.activeClock || (this.hidden() && !this.clockContinuous(this.activeClockTimeline))
+        || this.now() - this.activeClock.sampledAt >= limits.clockEventRefreshMs)
+        && !(this.hidden() && this.usingBackgroundClock && this.backgroundClockReusable())) {
         this.clockForStart = true;
         this.diagnostics.staleClockStart = { at: this.now(), ageMs: this.activeClock ? this.now() - this.activeClock.sampledAt : null,
           transition: this.diagnostics.programTransitions };
-        void this.synchronize({ reason: "start_stale" });
+        if (this.hidden()) {
+          void this.sampleBackgroundClock("start_stale");
+          // A background fetch may itself be suspended; do not wait for its
+          // timeout to start with a previously qualified, same-session clock.
+          if (this.reuseBackgroundClock()) {
+            this.recoveryArmed = true;
+            this.positionEvent(this.alignmentPending || "start", target, true);
+            return;
+          }
+        }
+        else void this.synchronize({ reason: "start_stale" });
         this.setStatus("aligning"); return;
       }
       this.recoveryArmed = true;
@@ -1287,6 +1488,11 @@
     }
 
     playing() {
+      if (this.positioning?.background) {
+        this.positioning.playResolved = true;
+        this.advanceBackgroundPosition(this.positioning);
+        return;
+      }
       if (this.mayPlay()) this.probePositioning();
     }
 
@@ -1326,11 +1532,14 @@
       this.chooseTrack();
     }
 
-    activate() {
+    activate({ automatic = false } = {}) {
       if (this.activating) return this.activating;
-      if (!this.available() || !this.connected || this.destroyed) { this.reconcile(); return Promise.resolve(); }
+      if (!this.available() || !this.connected || this.destroyed || this.pageHidden) { this.reconcile(); return Promise.resolve(); }
       this.ensureAudio();
       const version = ++this.activationVersion;
+      this.activationBackground = this.hidden();
+      this.alignmentVersion++; this.usingBackgroundClock = false;
+      if (!automatic) this.backgroundBlocked = false;
       this.resumeRequired = false;
       this.unlocked = false;
       let unlocking;
@@ -1344,21 +1553,25 @@
       } catch (error) { unlocking = Promise.reject(error); }
       finally { if (this.activeUrl) this.audio.muted = true; }
       const operation = Promise.resolve(unlocking).then(async () => {
-        if (version !== this.activationVersion || !this.enabled || this.destroyed) return;
+        if (version !== this.activationVersion || !this.enabled || this.destroyed || this.pageHidden) return;
         this.unlocked = true;
         this.stopAudio();
         this.releaseUnlockSource();
-        await Promise.all([this.synchronize(), this.refreshTracks()]);
+        const recent = this.activeClock && this.now() - this.activeClock.sampledAt < limits.clockMinRoundMs;
+        const sampling = this.hidden() ? this.sampleBackgroundClock("start_stale")
+          : automatic && recent ? Promise.resolve() : this.synchronize();
+        await Promise.all([sampling, this.refreshTracks()]);
         // The page may have been left, or the engine disabled/destroyed, while
         // the first round ran: an obsolete activation schedules and publishes nothing.
         if (version !== this.activationVersion || !this.enabled || this.destroyed || this.pageHidden) return;
         this.scheduleClockFollowup();
         this.reconcile();
       }).catch(() => {
-        if (version !== this.activationVersion || !this.enabled || this.destroyed) return;
+        if (version !== this.activationVersion || !this.enabled || this.destroyed || this.pageHidden) return;
         this.stopAudio();
         this.unlocked = false;
         this.resumeRequired = true;
+        if (this.hidden()) { this.backgroundBlocked = true; this.retryOnForeground = true; }
         this.setStatus("resume_required");
       }).finally(() => {
         if (this.activating === operation) {
@@ -1374,6 +1587,10 @@
     setEnabled(enabled) {
       if (this.destroyed) return Promise.resolve();
       this.enabled = Boolean(enabled);
+      if (!this.enabled) {
+        this.clearConnectionGrace(); this.releaseMediaSession();
+        this.backgroundBlocked = false; this.retryOnForeground = false; this.foregroundCorrectionPending = false;
+      }
       this.persist();
       if (this.enabled) return this.activate();
       this.activationVersion++;
@@ -1399,6 +1616,7 @@
       const leadMs = preferences({ leadMs: value }).leadMs;
       if (leadMs === this.settings.leadMs) return;
       this.settings.leadMs = leadMs;
+      this.alignmentVersion++; this.usingBackgroundClock = false;
       this.persist();
       this.alignmentPending = "lead";
       this.reconcile();
@@ -1408,6 +1626,7 @@
       if (this.destroyed) return;
       if (typeof id !== "string" || !this.tracks.some(track => track.id === id)) return;
       this.settings.selectedTrackId = id;
+      this.alignmentVersion++; this.usingBackgroundClock = false;
       this.selectionFallback = false;
       this.catalogVersion++;
       this.abortRequests("tracks");
@@ -1428,29 +1647,56 @@
 
     resume() { return this.enabled ? this.activate() : Promise.resolve(); }
 
+    inConnectionGrace() {
+      return Boolean(this.connectionGrace && this.hidden() && !this.pageHidden && this.enabled && this.available()
+        && this.unlocked && !this.resumeRequired && this.now() < this.connectionGrace.until
+        && this.programKey === this.connectionGrace.program && this.target()?.playing);
+    }
+
+    clearConnectionGrace() {
+      this.cancelTimer(this.connectionGraceTimer); this.connectionGraceTimer = null; this.connectionGrace = null;
+    }
+
+    disconnectAudio() {
+      this.clearClockTimers(); this.pendingClock = null;
+      this.activationVersion++; this.catalogVersion++;
+      this.abortRequests(); this.syncing = this.loading = this.activating = null;
+      this.loadedCatalog = null; this.clearTrackTimers(); this.stopAudio();
+    }
+
     setConnected(connected) {
       if (this.destroyed || this.connected === Boolean(connected)) return;
+      const preserved = Boolean(this.inConnectionGrace() && this.audio && !this.audio.paused);
+      const grace = !connected && this.hidden() && this.mayPlay() && this.audio && !this.audio.paused && !this.audio.muted
+        && !this.positioning && !this.starting;
       this.connected = Boolean(connected);
       if (!this.connected) {
-        this.clearClockTimers(); this.pendingClock = null;
-        this.activationVersion++;
-        this.catalogVersion++;
-        this.abortRequests();
-        this.syncing = this.loading = this.activating = null;
-        this.loadedCatalog = null;
-        this.clearTrackTimers();
-        this.stopAudio();
+        if (grace) {
+          this.suspendClock();
+          this.connectionGrace = { until: this.now() + limits.connectionGraceMs, program: this.programKey };
+          this.connectionGraceTimer = this.later(() => {
+            this.clearConnectionGrace();
+            if (!this.connected) { this.disconnectAudio(); this.reconcile(); }
+          }, limits.connectionGraceMs);
+        } else this.disconnectAudio();
       } else {
-        this.estimator.reset();
-        this.activeClock = this.pendingClock = null; this.clockRetryAt = 0;
-        this.lastSyncAt = -Infinity;
+        this.clearConnectionGrace();
+        if (!preserved) {
+          this.alignmentVersion++; this.alignmentPending = "reconnect"; this.usingBackgroundClock = false;
+          if (!this.hidden()) {
+            this.estimator.reset(); this.activeClock = this.pendingClock = null; this.clockRetryAt = 0;
+            this.lastSyncAt = -Infinity;
+          }
+        }
         this.update(this.ctx.getSnapshot?.() || this.snapshot);
+        this.retryForegroundPlayback();
       }
       this.reconcile();
     }
 
     destroy() {
       this.destroyed = true;
+      this.clearConnectionGrace(); this.releaseMediaSession();
       this.activationVersion++;
       this.catalogVersion++;
       this.abortRequests();
