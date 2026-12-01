@@ -5879,9 +5879,16 @@ button:active { transform: none !important; }
 .playback-dock-title { line-height: 1.4; }
 .playback-dock-marquee-text { padding-block: 0.12em; }
 @media (prefers-reduced-motion: reduce) {
-  .binding-sheet-panel, .binding-sheet-backdrop { transition-duration: 1ms; }
+  .binding-sheet-panel, .binding-sheet-backdrop { transition: none; }
+  /* The next animation frame adds is-open. A visible sheet already needs its
+     final appearance when the user has disabled motion. */
+  .binding-sheet[aria-hidden="false"] > .binding-sheet-panel,
+  .binding-sheet[aria-hidden="false"] > .binding-sheet-backdrop {
+    opacity: 1;
+    transform: none;
+  }
   .remote-identity-card, .remote-identity-backdrop, .history-export-dialog[open],
-  .history-export-dialog[open]::backdrop, .rating-card, .rating-modal-backdrop { animation-duration: 1ms !important; }
+  .history-export-dialog[open]::backdrop, .rating-card, .rating-modal-backdrop { animation-duration: 0s !important; }
 }
 
 .remote-identity-modal.closing .remote-identity-card { animation: scale-to-center-card 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }

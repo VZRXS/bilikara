@@ -145,6 +145,78 @@ for (const engine of [chromium, webkit]) {
   });
 }
 
+test('Remote scan assistance opens without a transparent reduced-motion frame [UR-037]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    await page.locator('#remote-menu-toggle').click();
+    const scan = page.locator('#ktv-menu-scan');
+    if (!await scan.isVisible()) await page.locator('#ktv-menu-toggle').click();
+    await page.waitForFunction(() => !document.getElementById('ktv-menu-scan').disabled);
+    const first = await scan.evaluate(button => new Promise(resolve => {
+      const dialog = document.getElementById('ktv-remote-modal');
+      const observer = new MutationObserver(() => {
+        if (!dialog.open) return;
+        observer.disconnect();
+        resolve({
+          opacity: Number(getComputedStyle(dialog).opacity),
+          width: dialog.getBoundingClientRect().width, layout: dialog.offsetWidth,
+          durations: dialog.getAnimations().map(a => a.effect.getTiming().duration),
+        });
+      });
+      observer.observe(dialog, { attributes: true, attributeFilter: ['open'] });
+      button.click();
+    }));
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.opacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1);
+    } else {
+      assert.ok(first.durations.some(duration => duration > 1));
+    }
+    await page.locator('#ktv-remote-close').click();
+    await page.locator('#ktv-remote-modal').waitFor({ state: 'hidden' });
+  }
+});
+
+test('Remote rating card and backdrop honor reduced motion on their first frame [UR-038]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#playback-dock').click();
+  await page.waitForFunction(() => !playbackSheetGesture.active);
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    const first = await page.evaluate(() => {
+      const item = {id: 'rating-motion', bvid: 'BV0000000001', display_title: 'Fixture song'};
+      state.data.current_item = item;
+      renderCurrentItem(item);
+      renderCurrentRatingButton(item);
+      elements.openRatingButton.click();
+      const root = document.querySelector('.rating-modal:not(.closing)');
+      const card = root.querySelector('.rating-card');
+      const backdrop = root.querySelector('.rating-modal-backdrop');
+      const duration = node => node.getAnimations().map(a => a.effect.getTiming().duration);
+      return {
+        cardOpacity: Number(getComputedStyle(card).opacity), backdropOpacity: Number(getComputedStyle(backdrop).opacity),
+        width: card.getBoundingClientRect().width, layout: card.offsetWidth,
+        cardMotion: duration(card), backdropMotion: duration(backdrop),
+      };
+    });
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.cardOpacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1);
+      assert.equal(first.backdropOpacity, 1);
+    } else {
+      assert.ok(first.cardMotion.some(ms => ms > 1));
+      assert.ok(first.backdropMotion.some(ms => ms > 1));
+    }
+    await page.locator('.rating-modal .rating-close').click();
+    await page.locator('.rating-modal').waitFor({ state: 'hidden' });
+  }
+});
+
 test('Remote song detail duration stays readable with a single outer blur [UR-022]', {
   skip: nativeLimit, timeout: 60000,
 }, async t => {
@@ -188,6 +260,41 @@ test('Remote dock and queue menus blur only the outer surface [UR-017]', {
       assert.match(await surface.evaluate(n => getComputedStyle(n).backdropFilter), /blur\(/);
       assert.equal(await inner.evaluate(n => getComputedStyle(n).backdropFilter), 'none', theme + ' ' + child);
     }
+  }
+});
+
+test('Remote pool opens at full size on the first reduced-motion frame [UR-036]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.setViewportSize({ width: 360, height: 740 });
+  const dialog = page.locator('#gatcha-pool-config-sheet');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    const sample = await page.locator('#gatcha-pool-config-toggle').evaluate(async button => {
+      button.click();
+      const sheet = document.getElementById('gatcha-pool-config-sheet');
+      const panel = sheet.querySelector('.binding-sheet-panel');
+      const backdrop = sheet.querySelector('.binding-sheet-backdrop');
+      const first = {
+        opacity: Number(getComputedStyle(panel).opacity),
+        backdrop: Number(getComputedStyle(backdrop).opacity),
+        width: panel.getBoundingClientRect().width, layout: panel.offsetWidth,
+      };
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const transforms = panel.getAnimations().filter(a => a.transitionProperty === 'transform');
+      return { first, transforms: transforms.map(a => a.effect.getTiming().duration) };
+    });
+    if (reducedMotion === 'reduce') {
+      assert.equal(sample.first.opacity, 1);
+      assert.equal(sample.first.backdrop, 1);
+      assert.ok(Math.abs(sample.first.width - sample.first.layout) < 1);
+      assert.deepEqual(sample.transforms, []);
+    } else {
+      assert.ok(sample.transforms.some(duration => duration > 1), JSON.stringify(sample));
+    }
+    await page.locator('#gatcha-pool-config-sheet-close').click();
+    await dialog.waitFor({ state: 'hidden' });
   }
 });
 
