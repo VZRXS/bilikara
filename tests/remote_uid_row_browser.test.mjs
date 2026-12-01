@@ -68,6 +68,161 @@ async function settle(page) {
   });
 }
 
+async function sampleResultSwipe(list, direction) {
+  return list.evaluate(async (outgoing, direction) => {
+    const viewport = outgoing.closest('.result-page-viewport');
+    const card = outgoing.querySelector('.search-result-item');
+    card.scrollIntoView({block:'center', behavior:'instant'});
+    const rect = card.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    function touch(type, dx) {
+      const point = {identifier:1, clientX:x + dx, clientY:y};
+      const event = new Event(type, {bubbles:true, cancelable:true});
+      Object.defineProperties(event, {
+        touches:{value:type === 'touchend' ? [] : [point]}, changedTouches:{value:[point]},
+      });
+      card.dispatchEvent(event);
+    }
+    const origin = outgoing.getBoundingClientRect().left;
+    touch('touchstart', 0);
+    touch('touchmove', direction * 80);
+    await frame();
+    const incoming = viewport.querySelector('.result-page-preview');
+    if (!incoming) throw new Error('swipe did not reveal the adjacent results');
+    function positions() {
+      return {old:outgoing.getBoundingClientRect().left - origin, next:incoming.getBoundingClientRect().left - origin,
+        busy:outgoing.getAttribute('aria-busy') === 'true'};
+    }
+    const drag = positions(), frames = [];
+    touch('touchend', direction * 80);
+    const deadline = performance.now() + 2500;
+    while (incoming.isConnected && performance.now() < deadline) {
+      await frame();
+      if (incoming.isConnected) frames.push(positions());
+    }
+    return {drag, frames, pageWidth:outgoing.clientWidth, finished:!incoming.isConnected};
+  }, direction);
+}
+
+for (const engine of [chromium, webkit]) test(`${engine.name()} Remote result pages slide together after touch release [UR-034]`, {
+  skip: process.platform !== 'linux', timeout: 60000,
+}, async t => {
+  const page = await open(t, engine);
+  await page.waitForFunction(() => state.followBrowseData && !state.followBrowseLoading);
+  await page.evaluate(() => {
+    const items = Array.from({length:36}, (_, i) => ({
+      bvid:'BV' + String(i + 1).padStart(10,'0'), title:'Song ' + (i + 1),
+      url:'https://www.bilibili.com/video/BV' + String(i + 1).padStart(10,'0'),
+    }));
+    state.followBrowseSelectedUid = '901';
+    state.followBrowseData = {owners:[{uid:'901',name:'Fixture owner',count:items.length}], items, matched_count:items.length, has_more:false};
+    state.followBrowseLoading = false;
+    renderSourcesFollowBrowse();
+  });
+  const list = page.locator('#sources-follow-results');
+  const pager = page.locator('#remote-sources-uids-panel .result-pager:visible');
+  await list.locator('.search-result-item').first().waitFor();
+  for (const direction of [-1, 1]) {
+    const {drag, frames, pageWidth, finished} = await sampleResultSwipe(list, direction);
+    assert.ok(finished && drag.old * direction > 20);
+    assert.ok(frames.some(f => f.busy), 'sampled a pending commit');
+    assert.ok(frames.some(f => (f.old - drag.old) * direction > 15), 'outgoing page continues sliding after release');
+    const stride = drag.next - drag.old;
+    let last = drag.old;
+    for (const f of frames) {
+      assert.ok((f.old - last) * direction >= -1, 'outgoing page jumped back during commit');
+      const separation = f.next - f.old;
+      assert.ok(Math.abs(separation) >= pageWidth - 1, 'incoming and outgoing page surfaces overlap');
+      assert.ok(Math.abs(separation / stride - 1) <= 0.01, 'page progress differs by more than 1% of a turn');
+      last = f.old;
+    }
+    assert.equal(await pager.getAttribute('data-page'), direction < 0 ? '2' : '1');
+  }
+});
+
+test('phone Remote shows complete primary and Japanese search tab labels [UR-019]', {
+  skip: process.platform !== 'linux', timeout: 60000,
+}, async t => {
+  const page = await open(t, chromium);
+  const back = page.locator('#remote-request-secondary-back');
+  const strip = page.locator('.remote-request-tabs-viewport');
+  for (const width of [360, 393, 320]) {
+    await page.setViewportSize({width, height: 740});
+    for (const language of ['en', 'ja', 'zh']) {
+      await page.evaluate(language => setLanguage(language), language);
+      if (await back.isVisible()) await back.click();
+      const checkLabels = async () => {
+        await settle(page);
+        const clipped = await strip.evaluate(view => {
+          const clip = view.getBoundingClientRect();
+          const panel = view.closest('.request-panel').getBoundingClientRect();
+          const left = Math.max(clip.left, panel.left, 0);
+          const right = Math.min(clip.right, panel.right, document.documentElement.clientWidth);
+          return [...view.querySelectorAll('button')].filter(button => button.getClientRects().length)
+            .filter(button => {
+              const box = button.getBoundingClientRect(), label = document.createRange();
+              label.selectNodeContents(button);
+              return box.height !== 48 || parseFloat(getComputedStyle(button).fontSize) !== 16
+                || [...label.getClientRects()].some(r => r.left < left - 1 || r.right > right + 1
+                  || r.top < box.top || r.bottom > box.bottom);
+            }).map(button => button.textContent.trim());
+        });
+        assert.deepEqual(clipped, [], language + ' at ' + width);
+      };
+      await checkLabels();
+      if (language === 'en' && width === 320) {
+        // Also exercise the wider Linux system font on hosts with different defaults.
+        const font = readFileSync(path.join(root, 'tests/fixtures/fonts/dejavu-sans-bold-navigation.woff2'));
+        const style = await page.addStyleTag({content: `
+          @font-face { font-family: NavigationFixture; font-weight: 700; src: url(data:font/woff2;base64,${font.toString('base64')}); }
+          #remote-request-primary-tabs > button { font-family: NavigationFixture; }
+        `});
+        const loaded = await page.evaluate(async () => (await document.fonts.load('700 16px NavigationFixture')).length);
+        assert.equal(loaded, 1);
+        await checkLabels();
+        await style.evaluate(node => node.remove());
+      }
+      await page.locator('#remote-request-search-tab').click();
+      await checkLabels();
+    }
+  }
+});
+
+test('Remote source pager keeps the range and total visible beside four arrows [UR-020]', {
+  skip: process.platform !== 'linux', timeout: 60000,
+}, async t => {
+  const page = await open(t, chromium);
+  const pager = page.locator('#remote-sources-uids-panel .result-pager:visible');
+  await pager.waitFor({state: 'visible'});
+  for (const width of [393, 375, 374]) {
+    await page.setViewportSize({width, height: 844});
+    const arrows = pager.locator('[data-page-action]:visible');
+    assert.equal(await arrows.count(), width < 375 ? 2 : 4);
+    for (const arrow of await arrows.all()) {
+      const box = await arrow.boundingBox();
+      assert.deepEqual([box.width, box.height], [44, 44]);
+    }
+    for (const language of ['ja', 'zh', 'en']) {
+      await page.evaluate(value => setLanguage(value), language);
+      for (const action of ['next', 'previous']) {
+        await settle(page);
+        const labels = await pager.evaluate(row => {
+          return [...row.querySelectorAll('.result-pager-count, .result-pager-items-total')].map(cell => {
+            const visible = cell.querySelector('[aria-hidden="true"]') || cell;
+            const text = document.createRange();
+            text.selectNodeContents(visible);
+            return {label: visible.textContent, fits: text.getBoundingClientRect().width <= cell.getBoundingClientRect().width + 0.1};
+          });
+        });
+        for (const {label, fits} of labels) assert.ok(label && fits, language + ' at ' + width + ': ' + label);
+        await pager.locator('[data-page-action="' + action + '"]').click();
+      }
+    }
+  }
+});
+
 // Assign each candidate label and measure synchronously, then restore the
 // rendered text. Busy labels come from the same translation keys the Remote uses.
 function measure(page,spec) {

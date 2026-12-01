@@ -1005,6 +1005,49 @@ h1 {
   min-width: 0;
 }
 
+/* The four-arrow pager can use the panel's inner gutters for its counts. */
+@media (min-width: 375px) and (max-width: 420px) {
+  .remote-shell .request-panel .result-pager {
+    margin-inline: -14px;
+    column-gap: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  #remote-request-primary-tabs > button {
+    padding-inline: 4px;
+  }
+
+  /* Keep both Japanese library names readable inside the 48px row. */
+  :root:lang(ja) .remote-shell[data-remote-request-view="search"] #remote-request-secondary-nav {
+    width: 100%;
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+  :root:lang(ja) #remote-request-secondary-back {
+    padding-inline: 4px;
+  }
+  :root:lang(ja) #remote-request-secondary-slot .remote-search-mode-tabs > button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 4px;
+    line-height: 1.1;
+    white-space: normal;
+    text-wrap: balance;
+  }
+}
+
+@media (max-width: 359px) {
+  /* The four English labels can use the panel gutters on the narrowest phones. */
+  :root:lang(en) .remote-request-tabs-viewport[data-active-view="quick"] {
+    margin-inline: -14px;
+    width: auto;
+    max-width: none;
+  }
+  :root:lang(en) #remote-request-primary-tabs > button {
+    padding-inline: 2px;
+  }
+}
+
 .remote-request-secondary-slot > :is(
   .remote-search-mode-tabs,
   .remote-discover-mode-tabs,
@@ -4212,8 +4255,6 @@ body.remote-identity-modal-open {
   height: 46px;
   border-radius: 9px;
   background: var(--playback-dock-bg);
-  backdrop-filter: blur(var(--modal-surface-blur));
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
 }
 
 .playback-dock-copy,
@@ -5719,7 +5760,7 @@ html.remote-modal-scroll-locked {
 /* Disabled and busy controls transform neutralization */
 button:disabled,
 [aria-disabled="true"],
-[aria-busy="true"],
+button[aria-busy="true"],
 .primary-button:disabled,
 .secondary-button:disabled,
 .ghost-button:disabled,
@@ -5729,7 +5770,7 @@ button:disabled,
 
 button:disabled:active,
 [aria-disabled="true"]:active,
-[aria-busy="true"]:active,
+button[aria-busy="true"]:active,
 .primary-button:disabled:active,
 .secondary-button:disabled:active,
 .ghost-button:disabled:active,

@@ -114,6 +114,83 @@ async function paintedBackdrop(label, {sampleParentGap = false} = {}) {
 const nativeLimit = process.platform !== 'linux'
   && 'Linux Chromium/WebKit interaction fixtures; Windows/macOS native WebViews remain separate';
 
+for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} Remote restores keyboard focus after closing scan assistance [UR-029]`, {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const { page } = await open(t, engine, 'remote');
+    await page.setViewportSize({ width: 320, height: 568 });
+    const menu = page.locator('#remote-menu-toggle');
+    await menu.click();
+    await page.locator('#ktv-menu-toggle').click();
+    const scan = page.locator('#ktv-menu-scan');
+    await page.waitForFunction(() => !document.querySelector('#ktv-menu-scan').disabled);
+    await scan.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#ktv-remote-modal');
+    await dialog.waitFor({ state: 'visible' });
+    await page.locator('#ktv-remote-close').focus();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#remote-menu-toggle'),
+      undefined, { timeout: 2500 });
+    const box = await menu.boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0);
+    assert.equal(await menu.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), true);
+    await page.keyboard.press('Enter');
+    assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+  });
+}
+
+test('Remote song detail duration stays readable with a single outer blur [UR-022]', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#remote-request-search-tab').click();
+  await page.evaluate(() => renderSharedSearchResults([{
+    title: 'Fixture song', bvid: 'BV0000000001', url: 'https://www.bilibili.com/video/BV0000000001', duration: 95,
+  }]));
+  await page.locator('#shared-search-results .search-result-cover').click();
+  const chip = page.locator('.song-detail-duration:visible');
+  assert.equal(await chip.innerText(), '1:35');
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    const filters = await chip.evaluate(n => [n.closest('.song-detail-card'), n].map(e => getComputedStyle(e).backdropFilter));
+    assert.match(filters[0], /blur\(/);
+    assert.equal(filters[1], 'none');
+    const paint = await controlContrast(chip, await paintedBackdrop(chip));
+    assert.ok(paint.ratio >= 4.5, theme + ' duration contrast ' + paint.ratio.toFixed(2));
+  }
+});
+
+test('Remote dock and queue menus blur only the outer surface [UR-017]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.evaluate(() => {
+    state.eventSource?.close();
+    const song = {id: 'blur-fixture', display_title: 'Fixture song', requester_name: 'Alice'};
+    state.data.playlist = [song];
+    renderQueue([song]);
+  });
+  await page.locator('.queue-item .menu-toggle').click();
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(value => applyTheme(value), theme);
+    for (const [panel, child] of [
+      ['#playback-dock', '.playback-dock-cover'],
+      ['.queue-panel', '.queue-item .menu-content'],
+    ]) {
+      const surface = page.locator(panel), inner = surface.locator(child);
+      assert.ok(await inner.isVisible());
+      assert.match(await surface.evaluate(n => getComputedStyle(n).backdropFilter), /blur\(/);
+      assert.equal(await inner.evaluate(n => getComputedStyle(n).backdropFilter), 'none', theme + ' ' + child);
+    }
+  }
+});
+
 for (const role of ['host', 'remote']) {
   test(role + ' history row menu honors reduced motion at its first painted frame', {
     skip: nativeLimit, timeout: 60000,

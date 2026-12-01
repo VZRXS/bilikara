@@ -91,7 +91,13 @@
     clearTimeout(expiry);expiry=null;notice="";
     retireActions();clearPrivate();showWeb(null);
     document.documentElement.classList.remove("ktv-modal-open");
-    if(restore){window.scrollTo({top:scrollY,behavior:"instant"});const target=previousFocus?.getClientRects().length&&!previousFocus.closest("[inert]")?previousFocus:byId("remote-menu-toggle");target?.focus({preventScroll:true});}paint();
+    if(restore){
+      window.scrollTo({top:scrollY,behavior:"instant"});
+      const canReturn=previousFocus!==document.body&&previousFocus?.getClientRects().length&&!previousFocus.closest("[inert]")&&!previousFocus.matches(":disabled");
+      const target=canReturn?previousFocus:byId("remote-menu-toggle");
+      target?.focus({preventScroll:true});
+    }
+    paint();
   }
   async function post(operation,fields={},signal,connection=view?.connection_id){
     const controller=signal?null:new AbortController();if(controller)controllers.add(controller);

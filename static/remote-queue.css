@@ -414,7 +414,6 @@
   border-radius: 22px;
   padding: 6px;
   box-shadow: var(--queue-menu-shadow);
-  backdrop-filter: blur(12px);
   z-index: 100;
   display: flex;
   flex-wrap: nowrap;
@@ -425,6 +424,12 @@
 
 .menu-content.no-animate {
   animation: none !important;
+}
+
+/* The queue panel already blurs the page behind these nested menus. */
+#remote-shell .queue-panel .menu-content {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .menu-content button {
