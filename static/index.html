@@ -825,7 +825,7 @@
               <button type="button" class="toolbar-button ghost av-sync-reset-button" id="av-offset-reset-button"
                 data-reset-av-offset disabled data-i18n="common.resetShort">复位</button>
               <button type="button" class="toolbar-button ghost av-sync-lock-button" id="av-delay-lock-button"
-                data-av-delay-lock disabled aria-label="Lock AV delay">
+                data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
                       <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
                       <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
@@ -2008,9 +2008,9 @@
     <div class="selection-modal-card selection-modal-card-single bilikara-secret-card">
       <div class="selection-modal-head host-peer-head">
         <div class="host-peer-heading">
-          <h2>访问验证</h2>
+          <h2 data-i18n="secret.title">访问验证</h2>
         </div>
-        <button type="button" id="bilikara-secret-close" class="banner-close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        <button type="button" id="bilikara-secret-close" data-i18n-aria-label="common.close" class="banner-close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
       <form id="bilikara-secret-form" class="bilikara-secret-form">
         <div class="input-group">
@@ -2019,8 +2019,8 @@
         </div>
         <p class="search-message" id="bilikara-secret-message" role="status"></p>
         <div class="selection-modal-actions">
-          <button type="button" id="bilikara-secret-cancel" class="toolbar-button">取消</button>
-          <button type="submit" id="bilikara-secret-confirm" class="next-button">确认</button>
+          <button type="button" id="bilikara-secret-cancel" data-i18n="common.cancel" class="toolbar-button">取消</button>
+          <button type="submit" id="bilikara-secret-confirm" data-i18n="common.confirm" class="next-button">确认</button>
         </div>
       </form>
     </div>
@@ -2031,21 +2031,21 @@
     <div class="selection-modal-card selection-modal-card-single developer-tag-reset-card">
       <div class="selection-modal-head host-peer-head">
         <div class="host-peer-heading">
-          <h2 id="developer-tag-reset-title">重置标签字段</h2>
+          <h2 id="developer-tag-reset-title" data-i18n="developer.reset">重置标签字段</h2>
         </div>
-        <button type="button" id="developer-tag-reset-close" class="banner-close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        <button type="button" id="developer-tag-reset-close" data-i18n-aria-label="common.close" class="banner-close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
       <p class="selection-modal-text" id="developer-tag-reset-text"></p>
       <div class="developer-tag-reset-fields" id="developer-tag-reset-fields"></div>
-      <div class="developer-tag-reset-note" id="developer-tag-reset-note">
+      <div class="developer-tag-reset-note" id="developer-tag-reset-note" data-i18n="developer.resetNote">
         确认后目标变更：清空 tag_1-5、preserved_2-5，并将 tag_status 改为 0。
       </div>
       <p id="developer-tag-reset-error" class="search-message is-error" role="alert" hidden></p>
       <div class="selection-modal-actions">
-        <button type="button" id="developer-tag-reset-cancel" class="toolbar-button">取消</button>
-        <button type="button" id="developer-tag-reset-delete-mid" class="toolbar-button danger-button hidden">按 MID
+        <button type="button" id="developer-tag-reset-cancel" data-i18n="common.cancel" class="toolbar-button">取消</button>
+        <button type="button" id="developer-tag-reset-delete-mid" data-i18n="developer.deleteByMid" class="toolbar-button danger-button hidden">按 MID
           删除</button>
-        <button type="button" id="developer-tag-reset-confirm" class="next-button">确认重置</button>
+        <button type="button" id="developer-tag-reset-confirm" data-i18n="developer.confirmReset" class="next-button">确认重置</button>
       </div>
     </div>
   </div>

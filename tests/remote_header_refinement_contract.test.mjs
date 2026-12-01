@@ -503,7 +503,7 @@ assert.ok(hasContent((Object.hasOwn(translations, key) ? translations[key] : nul
 },
 async test_remote_brand_accessible_name_and_document_title_are_localized() {
 let expected_label, expected_labels, language, translations;
-expected_labels = {["zh"]: "bilikara 远程控制", ["en"]: "bilikara remote control", ["ja"]: "bilikara リモコン"};
+expected_labels = {["zh"]: "bilikara 远程控制", ["en"]: "bilikara Remote", ["ja"]: "bilikara Remote"};
 for (const [language, expected_label] of iterableValues(Object.entries(expected_labels))) {
 translations = this.translations["languages"][language];
 assert.deepEqual(translations["document.remoteTitle"], "bilikara remote");

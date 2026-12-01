@@ -135,6 +135,143 @@ const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySe
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
 const go = async (page,name) => {await page.locator(`[data-android-page="${name}"]`).click();await settle(page);};
 
+async function assertLabelFits(locator) {
+  await locator.waitFor({state:'visible'});
+  const measured = await locator.evaluate(node => {
+    const label = node.getBoundingClientRect();
+    const control = (node.closest('button') || node).getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return {label:node.textContent, width:label.width, fits:[...range.getClientRects()].every(rect =>
+      rect.left >= control.left - 1 && rect.right <= control.right + 1 &&
+      rect.top >= control.top - 1 && rect.bottom <= control.bottom + 1),
+      clipped:node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1};
+  });
+  assert.ok(measured.width && measured.fits && !measured.clipped, JSON.stringify(measured));
+}
+
+for (const [platform, widths] of [['desktop', [1280, 700]], ['android', [360, 320]]]) {
+  test(`English audience display controls fit the ${platform} Host`, {
+    timeout:90000, skip:platform === 'android' ? !nativePhoneAvailable
+      : process.platform !== 'linux' && !process.env.BILIKARA_TEST_NATIVE_HOST_BINARY,
+  }, async t => {
+    const {page} = await open(t, chromium, {platform, viewport:{width:widths[0],height:800}});
+    await page.evaluate(() => {
+      setLanguage('en');
+      window.BilikaraNativePresentation = {invoke:async command => {
+        if (command === 'get_presentation_displays') return {
+          monitorCount:2, controllerDisplayId:'host', recommendedDisplayId:'tv',
+          displays:[{id:'tv',name:'Living room TV',width:1920,height:1080,scaleFactor:1,selectable:true,identityStable:true}],
+        };
+      }};
+    });
+    const toggle = page.locator('#presentation-settings-toggle');
+    const control = page.locator('#presentation-output-button');
+    const status = page.locator('#presentation-output-status');
+    for (const width of widths) {
+      await page.setViewportSize({width,height:800});
+      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+      for (const [phase, action, message] of [
+        ['inactive','Start audience display','Will play on Living room TV'],
+        ['activating','Stop audience display','Preparing audience display on Living room TV…'],
+        ['active','Stop audience display','Audience display active on Living room TV'],
+      ]) {
+        await page.evaluate(phase => {
+          state.presentationSession.phase = phase;
+          renderPresentationOutputControl();
+        }, phase);
+        assert.equal(await control.getAttribute('aria-label'), action);
+        assert.equal(await status.innerText(), message);
+        await assertLabelFits(status);
+        const label = await status.boundingBox(), button = await control.boundingBox();
+        assert.ok(label.x >= 0 && label.x + label.width <= button.x && button.x + button.width <= width,
+          JSON.stringify({width, phase, label, button}));
+      }
+    }
+  });
+}
+
+test('localized Host navigation fits the 80px desktop rail at normal and minimum width', {
+  timeout:90000, skip:process.platform !== 'linux' && !process.env.BILIKARA_TEST_NATIVE_HOST_BINARY,
+}, async t => {
+  const {page} = await open(t, chromium, {platform:'desktop', viewport:{width:1280,height:800}});
+  for (const width of [1280,700]) {
+    await page.setViewportSize({width,height:800});
+    for (const language of ['ja','en']) {
+      await page.evaluate(language => setLanguage(language), language);
+      assert.equal(Math.round((await page.locator('#work-rail').boundingBox()).width), 80);
+      for (const label of await page.locator('#work-rail .work-rail-label:visible').all()) await assertLabelFits(label);
+      await assertLabelFits(page.locator('#work-rail-users .work-rail-label'));
+    }
+  }
+});
+
+test('localized Android dock, search, categories, favorites and theme fit at 320 and 360px', {
+  timeout:120000, skip:!nativePhoneAvailable,
+}, async t => {
+  const {page} = await open(t, chromium);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  for (const width of [320,360]) for (const language of ['ja','en']) {
+    await page.setViewportSize({width,height:800});
+    await page.evaluate(language => setLanguage(language), language);
+    const dock = page.locator('#android-host-dock button:visible > span:visible');
+    assert.equal(await dock.count(), 5);
+    for (const label of await dock.all()) await assertLabelFits(label);
+    await go(page,'request');
+    for (const view of ['search','sources','discover']) {
+      await page.locator(`[data-request-view="${view}"]:visible`).click();
+      if (view === 'search') {
+        for (const key of ['search.sharedCatalog','search.localLibrary']) {
+          await assertLabelFits(page.locator(`[data-i18n="${key}"]:visible`));
+        }
+      } else if (view === 'sources') {
+        await page.locator('[data-sources-mode="favorites"]:visible').click();
+        const button = page.locator('#modal-pull-favlist-button');
+        await assertLabelFits(button);
+        const input = await page.locator('#modal-favlist-uid-input').boundingBox();
+        const action = await button.boundingBox();
+        assert.ok(action.x >= input.x + input.width - 1 && Math.abs(input.y - action.y) <= 1);
+        assert.equal(action.height,44);
+        if (width === 360 && language === 'en') assert.ok(input.width >= 128, String(input.width));
+      } else {
+        await page.locator('[data-discover-mode="categories"]:visible').click();
+        const history = page.locator('.category-browser-card[data-category-id="history"] .category-browser-card-name');
+        const first = page.locator('.category-browser-card:visible').first();
+        await first.waitFor();
+        while (!await history.isVisible()) {
+          const previous = await first.getAttribute('data-category-id');
+          const next = page.locator('[data-page-action="next"]:visible');
+          assert.ok(await next.isEnabled(), 'History is reachable from the category pager');
+          await next.click();
+          await page.waitForFunction(id => {
+            const card = document.querySelector('[data-category-browser-grid] .category-browser-card');
+            return card && card.dataset.categoryId !== id;
+          }, previous);
+        }
+        await assertLabelFits(history);
+      }
+      await page.locator('#android-request-tabs [data-request-back]').click();
+    }
+    await page.evaluate(() => elements.historyExportButton.click());
+    const csv = page.locator('#confirm-secondary'), image = page.locator('#confirm-ok');
+    await assertLabelFits(csv);
+    await assertLabelFits(image);
+    const boxes = await Promise.all([csv.boundingBox(),image.boundingBox()]);
+    assert.ok(Math.abs(boxes[0].y - boxes[1].y) <= 1 && boxes[0].x + boxes[0].width <= boxes[1].x + 1,
+      'Both export actions fit on one row');
+    await page.evaluate(() => closeConfirm());
+    await go(page,'my');
+    await page.locator('#android-open-settings').click();
+    const light = page.locator('#theme-switch [data-theme="light"]');
+    await light.waitFor({state:'visible'});
+    assert.equal(await light.getAttribute('aria-label'), await page.evaluate(() => t('display.themeLight')));
+    const theme = await page.locator('#theme-switch').boundingBox();
+    assert.ok(theme.x >= 0 && theme.x + theme.width <= width, JSON.stringify({width,language,theme}));
+    await page.locator('#android-settings-back').click();
+    await settle(page);
+  }
+});
+
 async function scanLanHost(page, target = 'http://192.168.55.2:8765/remote') {
   const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0,'M');
   qr.addData(target); qr.make();

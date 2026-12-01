@@ -46,7 +46,10 @@ function fixture() {
     },
   };
   sandbox.window = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(readFileSync(new URL('../static/internet-remote-transport.js', import.meta.url), 'utf8'), context);
   const transport = {
+    errorCopyKey: sandbox.BilikaraInternetTransport.errorCopyKey,
     iceConfiguration: {iceServers:[]},
     createIceProvisioning() { return {reset(){},configuration(){return transport.iceConfiguration;},accept(payload){provisions.push(payload);}}; },
     createConnectionDiagnostics() { return {stage(){},fail(){},channels(){},snapshot(){return {};},capture:async()=>{},dispose(){}}; },
@@ -57,7 +60,6 @@ function fixture() {
     constantTimeTextEqual:(left,right)=>left===right,
   };
   sandbox.BilikaraInternetTransport = transport;
-  const context = vm.createContext(sandbox);
   const source = readFileSync(new URL('../static/internet-remote-host.js',import.meta.url),'utf8');
   vm.runInContext(source.replace(/\}\)\(\);\s*$/u,
     'render = () => {}; setStatus = (message,tone) => window.statuses.push({message,tone}); window.owner = {state,peers,createPeer,closePeer,handlePeerMessage,connectSignaling}; })();'),context);
@@ -106,6 +108,15 @@ test('a queued failure from a retired Host peer cannot close its replacement',as
   reject(new Error('late retired queue failure')); await tick();
   assert.equal(f.owner.peers.get(f.peerId),replacement);
   assert.equal(replacement.pc.connectionState,'new');
+});
+
+test('a failed pong reports the translated transport error and closes its peer', async () => {
+  const f = fixture(), peer = await createOpened(f);
+  f.owner.state.messages = JSON.parse(readFileSync(new URL('../static/i18n.json', import.meta.url), 'utf8')).languages.ja;
+  f.transport.send = () => { throw new Error('DataChannel is not open'); };
+  peer.control.dispatchEvent(Object.assign(new Event('message'), {data: JSON.stringify({type: 'ping'})}));
+  assert.deepEqual({...f.statuses.at(-1)}, {message: 'Remote のメッセージが拒否されました：データチャネルが開いていません。', tone: 'bad'});
+  assert.equal(f.owner.peers.has(f.peerId), false);
 });
 
 test('retired admission is closed before replacement admission and cannot claim success',async()=>{

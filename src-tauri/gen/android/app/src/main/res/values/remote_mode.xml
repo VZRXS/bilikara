@@ -1,8 +1,8 @@
 <resources>
-    <string name="remote_mode_expired">This public room invitation has expired. Ask the Host for a new code.</string>
+    <string name="remote_mode_expired">This Internet room QR code has expired. Ask the Host for a new code.</string>
     <string name="remote_mode_host">Return to Host</string>
     <string name="remote_mode_error">Cannot connect to this Host.</string>
     <string name="remote_mode_scan">Scan again</string>
     <string name="remote_mode_retry">Retry connection</string>
-    <string name="remote_mode_leave_question">Return to this device’s Host?</string>
+    <string name="remote_mode_leave_question">Return to the Host on this device?</string>
 </resources>

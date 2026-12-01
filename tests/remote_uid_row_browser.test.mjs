@@ -13,8 +13,9 @@ import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
 
+const nativeAvailable = process.platform === 'linux' || Boolean(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
 let binary;
-before(async()=>{if(process.platform==='linux')binary=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
+before(async()=>{if(nativeAvailable)binary=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 
 const forms={
   uids:{form:'#sources-follow-uid-form',input:'#sources-follow-uid-input',
@@ -33,10 +34,17 @@ const labels={
 
 async function open(t,engine) {
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-remote-uid-row-'));
-  t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const host=await RunningHost.start(binary,home,[home,path.join(root,'static')],isolatedEnvironment(home),true);
-  t.after(()=>host.close());await host.api('/api/session-users/add',{name:'Fixture singer'});
-  const browser=await engine.launch();t.after(()=>browser.close());
+  let host,browser;
+  t.after(async()=>{
+    try { await browser?.close(); }
+    finally {
+      try { await host?.close(); }
+      finally { rmSync(home,{recursive:true,force:true,maxRetries:5}); }
+    }
+  });
+  host=await RunningHost.start(binary,home,[home,path.join(root,'static')],isolatedEnvironment(home),true);
+  await host.api('/api/session-users/add',{name:'Fixture singer'});
+  browser=await engine.launch();
   const context=await browser.newContext({viewport:{width:360,height:740},hasTouch:true});
   await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
   await context.addInitScript(()=>{localStorage.setItem('bilikara.update.automatic','false');localStorage.setItem('bilikara.ui.language','en');});
@@ -118,7 +126,7 @@ function check(value,{twoLine,englishMinimum}) {
 }
 
 for(const engine of [chromium,webkit])test(`${engine.name()} Remote UID rows keep one row with readable English inputs [G14]`,
-  {skip:process.platform!=='linux',timeout:120000},async t=>{
+  {skip:!nativeAvailable,timeout:120000},async t=>{
     const page=await open(t,engine);
     const scenarios=[
       {width:360,language:'en',twoLine:true,englishMinimum:true},
@@ -147,7 +155,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote UID rows kee
     }
     // Real busy states rendered by the Remote itself at the narrowest row.
     // The UID Add action shows search.adding in all three languages.
-    const adding={en:'Adding...',zh:'添加中...',ja:'追加中...'};
+    const adding={en:'Adding…',zh:'添加中...',ja:'追加中…'};
     const sharedAdding={en:'Processing',zh:'处理中',ja:'処理中'};
     await page.setViewportSize({width:360,height:740});
     for(const language of ['en','zh','ja']){

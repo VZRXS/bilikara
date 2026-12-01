@@ -637,9 +637,19 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
     assert.equal(await page.evaluate(()=>mobileSession===state.hostPlaybackSession),true);
   }
   await go(page,'my');
-  await page.locator('#android-open-settings').scrollIntoViewIfNeeded();
-  const scroll=await page.locator('#android-my-scroll').evaluate(node=>{node.scrollTop=80;return node.scrollTop;});
-  await page.locator('#android-open-settings').click();
+  const scroll=80;
+  const point=await page.locator('#android-open-settings').evaluate((button,offset)=>{
+    const port=document.querySelector('#android-my-scroll');
+    port.scrollTop=offset;
+    const viewport=port.getBoundingClientRect(),rect=button.getBoundingClientRect();
+    const x=rect.left+rect.width/2;
+    const y=(Math.max(viewport.top,rect.top)+Math.min(viewport.bottom,rect.bottom))/2;
+    return {x,y,scrollTop:port.scrollTop,hitsButton:button.contains(document.elementFromPoint(x,y))};
+  },scroll);
+  assert.equal(point.scrollTop,scroll);
+  assert.equal(point.hitsButton,true,'Settings must be reachable at the saved scroll position');
+  // A locator click can scroll a partially visible button before the page receives the event.
+  await page.mouse.click(point.x,point.y);
   await page.locator('#host-workspace-settings').waitFor({state:'visible'});
   await page.locator('#android-settings-back').click();
   await page.locator('#android-my-page').waitFor({state:'visible'});

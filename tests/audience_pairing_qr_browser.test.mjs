@@ -6,6 +6,7 @@ import { chromium, webkit } from 'playwright';
 
 const require = createRequire(import.meta.url);
 const qrcode = require('../static/qrcode-generator.js');
+const { languages } = require('../static/i18n.json');
 const origin = 'http://audience.test';
 const pairing = 'http://192.168.40.11:18080/remote?test=first';
 const replacement = 'http://192.168.40.12:18080/remote?test=second';
@@ -21,7 +22,8 @@ for (const engine of [chromium, webkit]) {
     t.after(() => browser.close());
     for (const native of [false, true]) {
       await t.test(native ? 'iOS presentation bridge' : 'desktop presentation bridge', async () => {
-        const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+        const language = native ? 'ja' : 'en';
+        const page = await browser.newPage({ locale: language, viewport: { width: 960, height: 540 } });
         try {
           const external = [];
           const pageErrors = [];
@@ -70,7 +72,9 @@ for (const engine of [chromium, webkit]) {
             }
           }, { session, native });
           await page.goto(origin + '/controller.html?presentationGeneration=42');
-          assert.equal(await page.title(), 'bilikara Stage');
+          await page.waitForFunction(lang => document.documentElement.lang === lang, language);
+          assert.equal(await page.title(), languages[language]['document.stage']);
+          assert.equal(await page.locator('#controller-shell').getAttribute('aria-label'), languages[language]['controller.outputLabel']);
           await page.waitForFunction(() => !document.querySelector('#controller-exit').disabled);
           await page.addScriptTag({ url: '/qr-decoder.js' });
 
@@ -101,6 +105,7 @@ for (const engine of [chromium, webkit]) {
 
           await send({ preferred_url: pairing, connected_count: 1 }, native);
           await page.waitForFunction(url => document.querySelector('#controller-remote-url-link').href === url, pairing);
+          assert.equal(await page.title(), languages.en['document.stage'], 'the audience window follows the Host language');
           assert.match(await qr.getAttribute('src') || '', /^data:image\/svg\+xml,/, 'generate the QR locally when the Host sends only its pairing address');
           assert.equal(await decode(), pairing);
           if (native) {

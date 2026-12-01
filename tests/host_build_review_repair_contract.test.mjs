@@ -221,7 +221,7 @@ assert.ok(contains("function positionRemoteContextualTooltip(wrap)", this.remote
 languages = this.translations["languages"];
 assert.deepEqual(languages["zh"]["binding.help"], "选择一个分 P 作为视频画面，再选择至少一个分 P 作为可切换的音频。");
 assert.deepEqual(languages["en"]["binding.help"], "Choose one part for the video and at least one part for the audio. You can switch between the selected audio tracks during playback.");
-assert.deepEqual(languages["ja"]["binding.help"], "映像に使うパートを1つ、音声に使うパートを1つ以上選んでください。選んだ音声は再生中に切り替えられます。");
+assert.deepEqual(languages["ja"]["binding.help"], "映像に使うパートを 1 つ、音声に使うパートを 1 つ以上選んでください。選んだ音声は再生中に切り替えられます。");
 },
 async test_queue_and_history_are_direct_and_next_is_queue_current_owned() {
 let current, history, player, queue;
@@ -712,7 +712,7 @@ assert.deepEqual(this.translations["languages"]["zh"]["settings.workspaceTag"], 
 assert.deepEqual(this.translations["languages"]["en"]["settings.workspaceTag"], "设置");
 assert.deepEqual(this.translations["languages"]["ja"]["settings.workspaceTag"], "Settings");
 assert.deepEqual(this.translations["languages"]["zh"]["service.bbdownLogin"], "Bilibili 登录");
-assert.deepEqual(this.translations["languages"]["ja"]["common.resetShort"], "Reset");
+assert.deepEqual(this.translations["languages"]["ja"]["common.resetShort"], "戻す");
 narrow_settings = this.styles.slice(lastSourceIndex(this.styles, "/* Settings keeps the wide layout's"), sourceIndex(this.styles, ".request-quick-view #requester-select[hidden]"));
 assert.ok(contains("flex-direction: row", narrow_settings));
 assert.ok(contains("justify-content: space-between", narrow_settings));

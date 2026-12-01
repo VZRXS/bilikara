@@ -229,7 +229,7 @@
 
   function renderConnectionCopy() {
     const raw = state.connectionMessage;
-    const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : null;
+    const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : lowLevel?.errorCopyKey?.(raw);
     const message = key ? translatedCopy(key, raw) : raw;
     if (androidRoom && state.overlay) {
       const reason = state.overlay.querySelector("[data-room-error]");
@@ -290,13 +290,13 @@
       const actions = state.connectButton.parentElement;
       actions.classList.add("android-room-actions");
       actions.before(error);
-      for (const [key, label, action] of [["remoteMode.rescan", "Scan again", "rescan-remote-mode"],
-        ["remoteMode.exit", "Return to Host", "exit-remote-mode"]]) {
+      for (const [key, label, action] of [["remoteMode.rescan", "重新扫码", "rescan-remote-mode"],
+        ["remoteMode.exit", "返回 Host", "exit-remote-mode"]]) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "ghost-button";
         button.dataset.i18n = key;
-        button.textContent = label;
+        button.textContent = translatedCopy(key, label);
         button.addEventListener("click", () => notifyAndroid(action));
         actions.appendChild(button);
       }
@@ -903,7 +903,7 @@
     const projectedVariants = Array.isArray(item.audio_variants) ? item.audio_variants : [];
     const variants = projectedVariants.length ? projectedVariants : [{
       id: String(item.selected_audio_variant_id || "main"),
-      label: "Main",
+      label: translatedCopy("player.mainTrack", "主音轨"),
       page: Number(item.page || 1),
     }];
     const fallbackPages = variants.map((variant, index) => Number(

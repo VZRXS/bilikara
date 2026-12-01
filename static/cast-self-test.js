@@ -11,7 +11,7 @@
     dialog.className = "selection-modal-card cast-self-test";
     dialog.setAttribute("aria-labelledby", "cast-test-title");
     // Static markup only; device text and diagnostic text use textContent.
-    dialog.innerHTML = `<header class="selection-modal-head"><h2 id="cast-test-title" data-test-text="title"></h2><button type="button" class="banner-close" data-test-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></header>
+    dialog.innerHTML = `<header class="selection-modal-head"><h2 id="cast-test-title" data-test-text="title"></h2><button type="button" class="banner-close" data-test-close data-i18n-aria-label="common.close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></header>
       <p data-test-text="intro"></p><label data-test-device-label><span data-test-text="target"></span><select class="confirm-source" data-test-device></select></label>
       <p data-test-retention hidden></p><p data-test-registration hidden></p><p data-test-room hidden></p><p data-test-status role="status" aria-live="polite" tabindex="-1"></p>
       <form data-test-questions hidden>

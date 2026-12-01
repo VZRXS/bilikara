@@ -28,6 +28,15 @@ export function hostOutputGuards() {
     + part('function holdLocalPlaybackForNetworkOutput()', 'function renderPlayer(currentItem, playbackMode)');
 }
 
+// Queue and history adapters use the transport's closure-local translator.
+export function publicRemoteProjectionSource(client) {
+  const part = (first, next) => {
+    const start = sourceIndex(client, `  function ${first}(`);
+    return client.slice(start, sourceIndex(client, `  function ${next}(`, start));
+  };
+  return part('translatedCopy', 'operationFailure') + part('itemUrl', 'identitySessionId');
+}
+
 // Frontend fixtures return strings, JSON collections and booleans. Keep their
 // assertions explicit about collection membership and empty results.
 export function contains(value, collection) {

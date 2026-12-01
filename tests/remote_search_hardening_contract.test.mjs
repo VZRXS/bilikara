@@ -78,6 +78,7 @@ class MockElement {
   get src() { return this.source; }
 }
 const document = { createElement(tagName) { return new MockElement(tagName); } };
+const t = key => require("./static/i18n.json").languages.en[key];
 function searchResultCoverUrl(item) { return String(item?.cover_url || ""); }
 function formatSearchDuration() { return ""; }
 function firstSearchResultValue() { return ""; }

@@ -1265,7 +1265,7 @@ test('local room close shows Closing throughout its request and preserves the ac
   await page.waitForFunction(()=>!document.querySelector('#internet-remote-restart').disabled);
   const stop=page.locator('#internet-remote-stop');await stop.click();
   await waitFor(()=>closes===1,'local fixture close request');
-  for(const [language,copy] of [['zh','关闭中…'],['en','Closing…'],['ja','停止中…']]) {
+  for(const [language,copy] of [['zh','关闭中…'],['en','Closing…'],['ja','閉じています…']]) {
     await page.evaluate(language=>setLanguage(language),language);
     assert.equal(await stop.textContent(),copy);
     assert.equal(await page.locator('#internet-remote-public-meta').textContent(),copy);

@@ -285,7 +285,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.equal(await popup.locator('[data-feedback-category^=user]').count(), 0);
     assert.equal(await page.evaluate(() => state.presentationActionFeedback.key), renamed, 'User edits remain Host toast operations');
     await page.waitForFunction(() => document.querySelector('#presentation-feedback').classList.contains('hidden'), null, { timeout: 4000 });
-    const localizedLabels = { zh: '音画延迟锁定', en: 'Audio/video delay lock', ja: '音声・映像の遅延ロック' };
+    const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '音声・映像の遅延ロック' };
     const compactGeometry = [];
     for (const [language, label] of Object.entries(localizedLabels)) {
       for (const [index, theme] of ['light', 'dark', 'blue'].entries()) {
@@ -1266,7 +1266,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     });
     assert.equal(await transition.locator('.queue-badge-play').evaluate(node => getComputedStyle(node).display), 'none');
     assert.equal(await transition.locator('.player-delay-play-icon .queue-badge-error').evaluate(node => getComputedStyle(node).display), 'block');
-    for (const [language, heading] of [['zh', '后续点歌列表'], ['en', 'Following Request List'], ['ja', '後続の予約リスト']]) {
+    for (const [language, heading] of [['zh', '后续点歌列表'], ['en', 'Following request list'], ['ja', '後続の予約リスト']]) {
       await page.evaluate(language => { setLanguage(language); renderPresentationHostSurface(); }, language);
       assert.equal(await page.locator('#presentation-host-announcement .player-delay-heading').innerText(), heading);
       assert.equal(await page.locator('#presentation-host-announcement .player-delay-section-title').isVisible(), false);
@@ -1318,7 +1318,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
           const search = document.createElement('div'); search.className = 'search-result-owner owner-badge-label'; search.style.fontSize = '12px';
           renderOwnerBadgeLabel(search, 'UP 主 gypqj');
           const detail = document.createElement('div');
-          window.BilikaraSongDetail.renderOwnerLabel(detail, {}, 'UP 主 gypqj');
+          window.BilikaraSongDetail.renderOwnerLabel(detail, {}, 'UP 主 gypqj', [], t);
           area.append(search, detail); document.body.appendChild(area);
           const rows = [search, detail];
           if (document.documentElement.dataset.uiClient === 'remote') {

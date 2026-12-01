@@ -989,6 +989,7 @@ function setMessageForSource(source, message, isError = false) {
 }
 
 function setAppMessage(message, isError = false) {
+  if (isError && message === "This action requires the desktop application.") message = t("error.desktop");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
     return;
@@ -3121,14 +3122,14 @@ function validControllerSeekTarget(value) {
 
 function seekHostPlayer(video, audio, targetTime) {
   if (!video || !validControllerSeekTarget(targetTime)) {
-    return Promise.reject(new Error("Invalid Controller seek target"));
+    return Promise.reject(new Error(t("error.seekTarget")));
   }
   if (!audio || !isActiveSplitPlayer(video, audio)) {
-    return Promise.reject(new Error("The Host player is not ready for seeking"));
+    return Promise.reject(new Error(t("error.seekPlayer")));
   }
   const playbackSession = state.hostPlaybackSession;
   if (!playbackSession.readyCommitted) {
-    const error = new Error("The Host playback session is not ready for seeking");
+    const error = new Error(t("error.seekSession"));
     error.name = "AbortError";
     return Promise.reject(error);
   }
@@ -3137,8 +3138,8 @@ function seekHostPlayer(video, audio, targetTime) {
       const retired = !isCurrentHostPlaybackSession(playbackSession, video, audio);
       const error = new Error(
         retired
-          ? "The Host playback session retired before seeking completed"
-          : "The Host seek was cancelled before completion",
+          ? t("error.seekRetired")
+          : t("error.seekCanceled"),
       );
       if (retired) {
         error.name = "AbortError";
@@ -3171,7 +3172,7 @@ function seekHostPlayer(video, audio, targetTime) {
 async function acknowledgeControllerCommand(generation, sequence) {
   const invoke = tauriInvoke("presentation");
   if (typeof invoke !== "function") {
-    throw new Error("Tauri presentation commands are unavailable");
+    throw new Error(t("error.presentation"));
   }
   await handlePresentationSession(await invoke("acknowledge_presentation_command", {
     generation,
@@ -3204,7 +3205,7 @@ async function applyControllerCommand(candidate) {
       !Number.isSafeInteger(expectedPlaybackGeneration)
       || expectedPlaybackGeneration < 1
     ) {
-      throw new Error("Invalid Controller playback target");
+      throw new Error(t("error.playbackTarget"));
     }
     const playbackSession = state.hostPlaybackSession;
     if (
@@ -3224,20 +3225,20 @@ async function applyControllerCommand(candidate) {
         if (!video || !audio || !setSplitPlaybackIntent(video, audio, true, {
           source: "presentation-controller-play",
         })) {
-          throw new Error("The Host player is not ready to play");
+          throw new Error(t("error.play"));
         }
         break;
       case "pause":
         if (!video || !audio || !setSplitPlaybackIntent(video, audio, false, {
           source: "presentation-controller-pause",
         })) {
-          throw new Error("The Host player is not ready to pause");
+          throw new Error(t("error.pause"));
         }
         break;
       case "seekRelative": {
         const deltaSeconds = Number(envelope.command.deltaSeconds);
         if (!Number.isFinite(deltaSeconds) || deltaSeconds === 0 || Math.abs(deltaSeconds) > 600) {
-          throw new Error("Invalid Controller relative seek command");
+          throw new Error(t("error.relative"));
         }
         const targetTime = Math.max(0, Number(video?.currentTime || 0) + deltaSeconds);
         await seekHostPlayer(video, audio, targetTime);
@@ -3246,7 +3247,7 @@ async function applyControllerCommand(candidate) {
       case "seekAbsolute": {
         const targetSeconds = Number(envelope.command.targetSeconds);
         if (!validControllerSeekTarget(targetSeconds)) {
-          throw new Error("Invalid Controller absolute seek command");
+          throw new Error(t("error.absolute"));
         }
         await seekHostPlayer(video, audio, targetSeconds);
         break;
@@ -3260,7 +3261,7 @@ async function applyControllerCommand(candidate) {
             && state.hostPlaybackSession?.playbackGeneration === expectedPlaybackGeneration
             && isCurrentHostPlaybackSession(state.hostPlaybackSession)
           ) {
-            throw new Error("The Host could not advance to the next track");
+            throw new Error(t("error.next"));
           }
           cancelledByPlaybackProgramChange = true;
         }
@@ -3274,7 +3275,7 @@ async function applyControllerCommand(candidate) {
           || volumePercent > 500
           || typeof envelope.command.muted !== "boolean"
         ) {
-          throw new Error("Invalid Controller volume command");
+          throw new Error(t("error.volume"));
         }
         await setLocalPlayerVolumeAndMuted(volumePercent / 100, envelope.command.muted, {
           reportError: false,
@@ -3282,7 +3283,7 @@ async function applyControllerCommand(candidate) {
         break;
       }
       default:
-        throw new Error("Unsupported Controller command");
+        throw new Error(t("error.command"));
     }
   } catch (error) {
     if (
@@ -6345,7 +6346,7 @@ async function parseApiResponse(response, requestUrl = "") {
     .test(responseUrl);
 
   if (!jsonContentType) {
-    const error = new Error("Backend returned a non-JSON response");
+    const error = new Error(t("error.nonJson"));
     error.kind = "non_json_response";
     error.status = status;
     error.contentType = contentType;
@@ -6357,7 +6358,7 @@ async function parseApiResponse(response, requestUrl = "") {
   try {
     return await response.json();
   } catch (cause) {
-    const error = new Error("Backend returned invalid JSON");
+    const error = new Error(t("error.invalidJson"));
     error.kind = "invalid_json_response";
     error.status = status;
     error.contentType = contentType;
@@ -6538,7 +6539,7 @@ function renderOwnerBadgeLabel(element, ownerName) {
   }
   const badge = document.createElement("span");
   badge.className = "owner-badge";
-  badge.textContent = "UP";
+  badge.textContent = t("owner.badge");
   badge.setAttribute("aria-hidden", "true");
   const name = document.createElement("span");
   name.className = "owner-badge-name";
@@ -6782,7 +6783,7 @@ function renderRatingPromptContent() {
   title.textContent = t("rating.title");
   const owner = document.createElement("p");
   owner.className = "rating-owner";
-  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners);
+  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
   copy.append(owner);
   if (url) {
     const link = document.createElement("a");
@@ -7391,15 +7392,14 @@ function gatchaUidResultMessage(result, fallbackUid = "") {
   const cache = result?.cache || {};
   const addedCount = Number(cache.added_count || 0);
   const totalCount = Number(cache.total_count || 0);
-  const modeLabel = cache.mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+  const resultKey = cache.mode === "incremental" ? "gatcha.uidResultLatest" : "gatcha.uidResultAll";
   const ownerLabel = result?.name
     ? t("owner.upOwner", { name: result.name })
     : t("owner.uid", { uid: result?.uid || fallbackUid });
   const listAction = result?.added ? t("gatcha.addedToFollow") : t("gatcha.alreadyFollowed");
-  return t("gatcha.uidResult", {
+  return t(resultKey, {
     owner: ownerLabel,
     action: listAction,
-    mode: modeLabel,
     added: addedCount,
     total: totalCount,
   });
@@ -7520,7 +7520,7 @@ async function verifyBilikaraSecret() {
   const bilikaraSecret = String(elements.bilikaraSecretInput?.value || "").trim();
   if (!bilikaraSecret) {
     if (elements.bilikaraSecretMessage) {
-      elements.bilikaraSecretMessage.textContent = "请输入 BILIKARA_ADMIN_SECRET。";
+      elements.bilikaraSecretMessage.textContent = t("secret.prompt");
       elements.bilikaraSecretMessage.classList.add("is-error");
     }
     return;
@@ -7530,7 +7530,7 @@ async function verifyBilikaraSecret() {
     elements.bilikaraSecretConfirm.disabled = true;
   }
   if (elements.bilikaraSecretMessage) {
-    elements.bilikaraSecretMessage.textContent = "验证中...";
+    elements.bilikaraSecretMessage.textContent = t("secret.busy");
     elements.bilikaraSecretMessage.classList.remove("is-error");
   }
   try {
@@ -7541,7 +7541,7 @@ async function verifyBilikaraSecret() {
     closeBilikaraSecretModal();
   } catch {
     if (elements.bilikaraSecretMessage) {
-      elements.bilikaraSecretMessage.textContent = "验证失败。";
+      elements.bilikaraSecretMessage.textContent = t("secret.failed");
       elements.bilikaraSecretMessage.classList.add("is-error");
     }
   } finally {
@@ -7582,7 +7582,7 @@ function renderDeveloperActionFields(fields) {
     name.textContent = key;
     const value = document.createElement("span");
     value.className = "developer-tag-reset-field-value";
-    value.textContent = String(rawValue ?? "") || "空";
+    value.textContent = String(rawValue ?? "") || t("developer.empty");
     row.append(name, value);
     elements.developerTagResetFields.appendChild(row);
   });
@@ -7612,52 +7612,52 @@ function renderDeveloperTagResetModal() {
   const isBlacklistRestore = action === "blacklist-release-restore";
   if (elements.developerTagResetTitle) {
     elements.developerTagResetTitle.textContent = isRejectPage ? t("search.reviewRejectPage") : isReject
-      ? "拒绝并加入黑名单"
+      ? t("developer.reject")
       : isBlacklistRestore
         ? t("search.blacklistReleaseRestore")
         : isBlacklistRelease
           ? t("search.blacklistRelease")
           : isDelete
-            ? "拉黑并删除 D1 条目"
-            : "重置标签字段";
+            ? t("developer.delete")
+            : t("developer.reset");
   }
   if (elements.developerTagResetText) {
-    const title = snapshot.title ? `《${snapshot.title}》` : "当前条目";
+    const title = snapshot.title ? t("developer.entryTitle", { title: snapshot.title }) : t("developer.item");
     elements.developerTagResetText.textContent = isRejectPage
       ? t("search.reviewRejectPageConfirm", { count: snapshot.items.length }) : isReject
-      ? `确认拒绝 ${title} (${snapshot.bvid})，并阻止收藏夹再次写入 D1？`
+      ? t("developer.rejectPrompt", { title, bvid: snapshot.bvid })
       : isBlacklistRestore
-        ? `确认解除 ${title} (${snapshot.bvid}) 的黑名单并恢复删除前记录？`
+        ? t("developer.restorePrompt", { title, bvid: snapshot.bvid })
         : isBlacklistRelease
-          ? `确认解除 ${title} (${snapshot.bvid}) 的黑名单？此操作不会立即恢复视频。`
+          ? t("developer.releasePrompt", { title, bvid: snapshot.bvid })
           : isDelete
-            ? `确认将 ${title} (${snapshot.bvid}) 加入黑名单并从 D1 删除？`
-            : `确认重置 ${title} (${snapshot.bvid}) 的标签字段？`;
+            ? t("developer.deletePrompt", { title, bvid: snapshot.bvid })
+            : t("developer.resetPrompt", { title, bvid: snapshot.bvid });
   }
   renderDeveloperActionFields(isRejectPage
     ? Object.fromEntries(snapshot.items.map(item => [item.bvid, item.title])) : snapshot.fields);
   if (elements.developerTagResetNote) {
     elements.developerTagResetNote.textContent = isRejectPage ? t("search.reviewRejectPageNote") : isReject
-      ? "视频快照会保存在黑名单中；点歌和本地播放不受影响。"
+      ? t("developer.rejectNote")
       : isBlacklistRestore
-        ? "将从黑名单快照恢复 D1 记录，并重新建立名称/歌手浏览索引。"
+        ? t("developer.restoreNote")
         : isBlacklistRelease
-          ? "只解除写入拦截；后续收藏夹刷新可以再次收录该视频。"
+          ? t("developer.releaseNote")
           : isDelete
-            ? "只拉黑当前 BV；后续收藏夹不会重新写入，可在黑名单页解除或恢复。"
-            : "确认后目标变更：清空 tag_1-5、preserved_2-5，并将 tag_status 改为 0。";
+            ? t("developer.deleteNote")
+            : t("developer.resetNote");
   }
   if (elements.developerTagResetConfirm) {
     elements.developerTagResetConfirm.disabled = false;
     elements.developerTagResetConfirm.textContent = isRejectPage ? t("search.reviewRejectConfirm") : isReject
-      ? "确认拒绝"
+      ? t("developer.confirmReject")
       : isBlacklistRestore
         ? t("search.blacklistReleaseRestore")
         : isBlacklistRelease
           ? t("search.blacklistRelease")
           : isDelete
-            ? "确认拉黑并删除"
-            : "确认重置";
+            ? t("developer.confirmDelete")
+            : t("developer.confirmReset");
     elements.developerTagResetConfirm.classList.toggle("danger-button", isDelete || isReject || isRejectPage);
   }
   if (elements.developerTagResetDeleteMid) {
@@ -7665,8 +7665,8 @@ function renderDeveloperTagResetModal() {
     elements.developerTagResetDeleteMid.classList.toggle("hidden", !isDelete || !mid);
     elements.developerTagResetDeleteMid.disabled = false;
     elements.developerTagResetDeleteMid.textContent = mid
-      ? `拉黑 MID ${mid} 的现有稿件`
-      : "按 MID 拉黑现有稿件";
+      ? t("developer.blockMid", { mid })
+      : t("developer.blockByMid");
   }
 }
 
@@ -7712,7 +7712,7 @@ async function deleteDeveloperD1Entry(snapshot) {
   if (reviewCacheExhausted) {
     await loadPendingReviewItems({ force: true });
   }
-  setAppMessage(`已将 ${snapshot.bvid} 加入黑名单并从 D1 删除。`);
+  setAppMessage(t("developer.deleted", { bvid: snapshot.bvid }));
 }
 
 async function rejectPendingReviewEntry(snapshot, { refresh = true } = {}) {
@@ -7726,7 +7726,7 @@ async function rejectPendingReviewEntry(snapshot, { refresh = true } = {}) {
   if (reviewCacheExhausted && refresh) {
     await loadPendingReviewItems({ force: true });
   }
-  if (refresh) setAppMessage(`已拒绝 ${snapshot.bvid} 并加入黑名单。`);
+  if (refresh) setAppMessage(t("developer.rejected", { bvid: snapshot.bvid }));
 }
 
 function openPendingReviewRejectModal() {
@@ -7766,7 +7766,7 @@ async function restoreDeveloperBlacklistEntry(snapshot, restoreVideo) {
 async function deleteDeveloperD1EntriesByMid(snapshot) {
   const mid = String(snapshot.fields?.mid || "").trim();
   if (!mid) {
-    throw new Error("缺少 MID，无法拉黑现有稿件。");
+    throw new Error(t("developer.missingMid"));
   }
   const result = await apiPost("/api/admin-video/delete-mid", {
     mid,
@@ -7786,7 +7786,7 @@ async function deleteDeveloperD1EntriesByMid(snapshot) {
     }
   }
   const deleted = Number(result?.deleted_count ?? result?.changed ?? 0);
-  setAppMessage(`已将 D1 中 MID ${mid} 的 ${deleted} 条现有稿件加入黑名单并删除。`);
+  setAppMessage(t("developer.deletedByMid", { mid, deleted }));
 }
 
 async function resetDeveloperTagFields(snapshot) {
@@ -7794,7 +7794,7 @@ async function resetDeveloperTagFields(snapshot) {
     bvid: snapshot.bvid,
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
   });
-  setAppMessage(`已重置 ${snapshot.bvid} 的标签字段。`);
+  setAppMessage(t("developer.didReset", { bvid: snapshot.bvid }));
 }
 
 async function confirmDeveloperAction() {
@@ -7836,12 +7836,12 @@ async function confirmDeveloperAction() {
     closeDeveloperTagResetModal();
   } catch (error) {
     const fallbackMessage = action === "delete-entry"
-      ? "删除失败。"
+      ? t("developer.deleteFailed")
       : action === "reject-entry" || action === "reject-page"
-        ? "加入黑名单失败。"
+        ? t("developer.blockFailed")
         : action === "blacklist-release" || action === "blacklist-release-restore"
-          ? "解除黑名单失败。"
-          : "重置失败。";
+          ? t("developer.releaseFailed")
+          : t("developer.resetFailed");
     setAppMessage(error?.message || fallbackMessage, true);
     elements.developerTagResetError.textContent = error?.message || fallbackMessage;
     elements.developerTagResetError.hidden = false;
@@ -7932,7 +7932,7 @@ async function confirmDeveloperDeleteMid() {
     state.developerTagResetSaving = false;
     closeDeveloperTagResetModal();
   } catch (error) {
-    setAppMessage(error?.message || "按 MID 拉黑现有稿件失败。", true);
+    setAppMessage(error?.message || t("developer.midFailed"), true);
   } finally {
     state.developerTagResetSaving = false;
     if (elements.developerTagResetConfirm) {
@@ -7993,8 +7993,8 @@ function createDeveloperTagResetButton(item) {
   button.className = "toolbar-button developer-reset-tag-button";
   button.dataset.devAction = "reset-tags";
   button.dataset.item = JSON.stringify(snapshot);
-  button.textContent = "重置";
-  button.title = "重置标签字段";
+  button.textContent = t("common.reset");
+  button.title = t("developer.reset");
   return button;
 }
 
@@ -8008,8 +8008,8 @@ function createDeveloperDeleteButton(item) {
   button.className = "toolbar-button developer-delete-entry-button";
   button.dataset.devAction = "delete-entry";
   button.dataset.item = JSON.stringify(snapshot);
-  button.textContent = "删除";
-  button.title = "拉黑并删除 D1 条目";
+  button.textContent = t("common.delete");
+  button.title = t("developer.delete");
   return button;
 }
 
@@ -8264,7 +8264,7 @@ function createSearchResultItem(item, options = {}) {
   } else {
     const fallback = document.createElement("span");
     fallback.className = "search-result-cover-fallback";
-    fallback.textContent = "Bili";
+    fallback.textContent = t("search.thumbnailFallback");
     cover.appendChild(fallback);
     cover.classList.add("is-empty");
   }
@@ -10147,14 +10147,14 @@ async function previewGatchaUidAddFromInput(input, {
   try {
     const preview = await previewGatchaUid(uid);
     const ownerName = preview?.name || `UID ${preview?.uid || uid}`;
-    const modeLabel = preview?.cache_mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+    const confirmKey = preview?.cache_mode === "incremental" ? "gatcha.confirmPullLatest" : "gatcha.confirmPullAll";
     const followedPrefix = preview?.already_followed ? t("gatcha.alreadyFollowedPrefix") : "";
     const point = anchorPointForEvent(event || {}, anchor || input);
     openConfirm({
       type: "gatcha-uid-add",
       uid: preview?.uid || uid,
       name: ownerName,
-      message: t("gatcha.confirmPullOwner", { owner: ownerName, mode: modeLabel }),
+      message: t(confirmKey, { owner: ownerName }),
       messageTarget,
       clearInputId: input?.id || "",
       ...point,
@@ -12157,7 +12157,7 @@ function renderCachePolicyControls(cachePolicy) {
     : [
       { value: "native", label: "Rust Native" },
       { value: "bbdown", label: "BBDown" },
-      { value: "downkyi", label: "Downkyi (aria2c)" },
+      { value: "downkyi", label: "DownKyi (aria2c)" },
     ];
   const sourceOrder = new Map([["native", 0], ["bbdown", 1], ["downkyi", 2]]);
   sourceChoices.sort((left, right) => (
@@ -16720,6 +16720,7 @@ function renderAvSyncControls(playbackMode, playerSettings) {
     const labelKey = locked
       ? hasLocal ? "player.unlockAvDelayAdjusted" : "player.unlockAvDelay"
       : hasLocal ? "player.lockAvDelayAdjusted" : "player.lockAvDelay";
+    elements.avDelayLockButton.dataset.i18nAriaLabel = labelKey;
     elements.avDelayLockButton.setAttribute("aria-label", t(labelKey));
     elements.avDelayLockButton.title = t(labelKey);
   }

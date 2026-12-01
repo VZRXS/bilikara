@@ -467,7 +467,7 @@
       let messages;
       try { messages = peer.decoders[lane].consume(event.data); }
       catch (error) {
-        setStatus(`Remote 消息被拒绝：${error.message}`, "bad");
+        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
@@ -487,7 +487,7 @@
           }
         }
       } catch (error) {
-        setStatus(`Remote 消息被拒绝：${error.message}`, "bad");
+        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
@@ -501,7 +501,7 @@
         }
       }).catch((error) => {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(`Remote 消息被拒绝：${error.message}`, "bad");
+        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
       });
     });
@@ -632,7 +632,7 @@
         }
       } catch (error) {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(`Remote 发送失败：${error.message}`, "bad");
+        setStatus(tr("transport.sendFailed", "Remote 发送失败：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
       } finally {
         peer.stateSending = false;

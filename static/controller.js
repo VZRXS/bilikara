@@ -96,6 +96,11 @@
     return "zh";
   }
 
+  function updateDocumentTitle(title) {
+    const stage = state.translations["document.stage"] || document.querySelector("title").dataset.fallback;
+    document.title = title ? `${title} · ${stage}` : stage;
+  }
+
   function applyLanguage(language) {
     const nextLanguage = ["zh", "en", "ja"].includes(language) ? language : "zh";
     state.language = nextLanguage;
@@ -115,6 +120,7 @@
       const translated = state.translations[element.dataset.i18nAlt];
       if (translated) element.setAttribute("alt", translated);
     });
+    updateDocumentTitle(state.scene?.title);
     syncExitExpandedWidth();
   }
 
@@ -700,7 +706,7 @@
   function mountNativeSurface(scene) {
     retireVideo();
     document.documentElement.dataset.theme = scene.theme;
-    document.title = scene.title ? `${scene.title} · bilikara Stage` : "bilikara Stage";
+    updateDocumentTitle(scene.title);
     const stage = document.createElement("div");
     stage.className = "native-video-stage";
     stage.dataset.presentationOutputVideo = "native";
@@ -719,14 +725,14 @@
     if(scene.nativeOutput&&retained?.bilikaraNativeOutputRelease){
       retained.bilikaraNativeOutputRelease.source(scene.videoUrl,{period:scene.nativeOutputPeriod,error:()=>setError(t('controller.outputVideoFailed'),'controller.outputVideoFailed')});
       document.documentElement.dataset.theme=scene.theme;
-      document.title=scene.title?`${scene.title} · bilikara Stage`:"bilikara Stage";
+      updateDocumentTitle(scene.title);
       renderOverlay();applyClock();return;
     }
     retireVideo();
     state.lastClockSeekAt = null;
     state.forceClockSeek = true;
     document.documentElement.dataset.theme = scene.theme;
-    document.title = scene.title ? `${scene.title} · bilikara Stage` : "bilikara Stage";
+    updateDocumentTitle(scene.title);
     if (!scene.videoUrl) {
       showEmpty("controller.noSong");
       renderOverlay();
@@ -825,7 +831,7 @@
     } else {
       if (sceneChanged) {
         document.documentElement.dataset.theme = nextScene.theme;
-        document.title = nextScene.title ? `${nextScene.title} · bilikara Stage` : "bilikara Stage";
+        updateDocumentTitle(nextScene.title);
         renderOverlay();
       }
       applyClock();

@@ -156,6 +156,7 @@ functions = (await this.source_slice("function normalizeControllerCommandEnvelop
 script = (`
 const actions = [];
 const acknowledgements = [];
+const t = key => require("./static/i18n.json").languages.en[key];
 const messages = [];
 let publishShouldFail = false;
 const state = {
@@ -264,6 +265,7 @@ let functions, result, script;
 functions = (await this.source_slice("function normalizeControllerCommandEnvelope", "function presentationPlaybackStateModel"));
 script = (`
 const acknowledgements = [];
+const t = key => require("./static/i18n.json").languages.en[key];
 const effects = [];
 let supersedeNext = false;
 const state = {
@@ -377,6 +379,7 @@ let functions, result, script;
 functions = (await this.source_slice("function normalizeControllerCommandEnvelope", "function presentationPlaybackStateModel"));
 script = (`
 const acknowledgements = [];
+const t = key => require("./static/i18n.json").languages.en[key];
 const effects = [];
 let seekBegins = 0;
 let playbackPublishes = 0;
@@ -453,6 +456,7 @@ let functions, result, script;
 functions = (await this.source_slice("function normalizeControllerCommandEnvelope", "function presentationPlaybackStateModel"));
 script = (`
 const acknowledgements = [];
+const t = key => require("./static/i18n.json").languages.en[key];
 const emitted = [1];
 const results = [];
 const errors = [];
@@ -607,6 +611,7 @@ let functions, result, script;
 functions = (await this.source_slice("function normalizeControllerCommandEnvelope", "function presentationPlaybackStateModel"));
 script = (`
 const acknowledgements = [];
+const t = key => require("./static/i18n.json").languages.en[key];
 const state = {
   data: { playback_generation: 41 },
   presentationSession: {

@@ -1,4 +1,4 @@
-import { readSourceText as readFileSync } from './frontend_contract_support.mjs';
+import { publicRemoteProjectionSource, readSourceText as readFileSync } from './frontend_contract_support.mjs';
 // Existing frontend checks transferred to node:test; no Python execution.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ const ROOT = root;
 test('public remux enables a completed supplemental track only for its item incarnation', () => {
   const client = readFileSync(path.join(ROOT, 'static/remote-transport-client.js'), 'utf8');
   const scope = vm.createContext({window: {}, state: {}, identitySessionId: () => '', t: key => key});
-  vm.runInContext(client.slice(client.indexOf('  function itemUrl('), client.indexOf('  function identitySessionId(')), scope);
+  vm.runInContext(publicRemoteProjectionSource(client), scope);
   vm.runInContext(readFileSync(path.join(ROOT, 'static/part-selector.js'), 'utf8'), scope);
   const variant = {id: 'p2', page: 2, label: 'Second'};
   const wire = {
@@ -21,6 +21,7 @@ test('public remux enables a completed supplemental track only for its item inca
     querySelector: () => ({}), removeAttribute() {}, setAttribute() {}};
   function disabled() {
     const local = scope.localState(wire);
+    assert.equal(local.current_item.audio_variants[0].label, '主音轨');
     scope.window.BilikaraPartSelector.paintProgress([{querySelectorAll: () => [button]}], local, local.current_item);
     return button.disabled;
   }
@@ -130,7 +131,7 @@ assert.deepEqual(countOccurrences(this.host_html, "data-i18n=\"internetRemote.pu
 languages = JSON.parse(readFileSync(path.join(path.join(ROOT, "static"), "i18n.json"), "utf8"))["languages"];
 assert.deepEqual(languages["zh"]["internetRemote.publicScanTitle"], "扫码后输入房间密码");
 assert.deepEqual(languages["en"]["internetRemote.publicScanTitle"], "Scan, then enter password");
-assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QRを読み取り、パスワードを入力");
+assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QR を読み取り、パスワードを入力");
 },
 async test_public_and_local_qr_use_complete_images_with_one_shared_quiet_zone() {
 let local_qr_rule, qr_rule, rule;
@@ -214,8 +215,8 @@ assert.deepEqual(languages["en"]["remote.openInBrowser"], "Open Remote");
 assert.deepEqual(languages["en"]["internetRemote.localScanTitle"], "Scan to connect");
 assert.deepEqual(languages["en"]["internetRemote.publicScanTitle"], "Scan, then enter password");
 assert.deepEqual(languages["ja"]["remote.openInBrowser"], "Remote を開く");
-assert.deepEqual(languages["ja"]["internetRemote.localScanTitle"], "QRを読み取って接続");
-assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QRを読み取り、パスワードを入力");
+assert.deepEqual(languages["ja"]["internetRemote.localScanTitle"], "QR を読み取って接続");
+assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QR を読み取り、パスワードを入力");
 render_start = sourceIndex(this.host_app_js, "function renderRemoteAccess");
 render_end = sourceIndex(this.host_app_js, "function renderRemoteQr", render_start);
 render = this.host_app_js.slice(render_start, render_end);

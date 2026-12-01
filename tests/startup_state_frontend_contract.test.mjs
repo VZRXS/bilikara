@@ -68,7 +68,7 @@ async function fetch() {
 }
 function clientHeaders() { return {}; }
 function localizedApiMessage(message) { return String(message || ""); }
-function t() { return "State request failed"; }
+function t(key) { return require("./static/i18n.json").languages.en[key] || "State request failed"; }
 function currentAvOffsetMs() { return 0; }
 function frontendPlaybackMode() { return "local"; }
 function maybeShowIncomingRequestToast() {}

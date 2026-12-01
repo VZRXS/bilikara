@@ -8653,7 +8653,7 @@ async function run() {
     }));
     assert(
       remoteBrandAfterLanguage.title === "bilikara remote"
-        && remoteBrandAfterLanguage.label === "bilikara remote control"
+        && remoteBrandAfterLanguage.label === "bilikara Remote"
         && remoteBrandAfterLanguage.wordmark === "bilikara"
         && remoteBrandAfterLanguage.sameIcon
         && remoteBrandAfterLanguage.iconCount === 1,

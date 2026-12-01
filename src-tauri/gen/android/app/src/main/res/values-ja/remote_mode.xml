@@ -1,5 +1,5 @@
 <resources>
-    <string name="remote_mode_expired">公開ルームの招待は期限切れです。Host から新しいコードを取得してください。</string>
+    <string name="remote_mode_expired">インターネットルームの QR コードは期限切れです。Host から新しいコードを取得してください。</string>
     <string name="remote_mode_host">Host に戻る</string>
     <string name="remote_mode_error">この Host に接続できません。</string>
     <string name="remote_mode_scan">再スキャン</string>

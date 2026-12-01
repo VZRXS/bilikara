@@ -20,11 +20,11 @@ test('i18n source rejects duplicate keys before JSON parsing can hide them', t =
   assert.throws(() => readUniqueJson(file), /Duplicate JSON key: search.sharedPlaceholder/);
 });
 
-test('Host and Remote retain their original three-language placeholder copy', () => {
+test('Host and Remote use the reviewed three-language shared search placeholders', () => {
   const original = {
     zh: ['在 bilikara 共享数据库中搜索', '在 bilikara 共享数据库中搜索'],
-    en: ['Search the bilikara shared database', 'Search in bilikara shared database'],
-    ja: ['bilikara 共有データベースを検索', 'bilikara共有データベースから検索'],
+    en: ['Search the bilikara shared database', 'Search the bilikara shared database'],
+    ja: ['bilikara 共有データベースを検索', 'bilikara 共有データベースから検索'],
   };
   for (const [language, [host, remote]] of Object.entries(original)) {
     assert.equal(translations[language]['search.sharedPlaceholder'], host);

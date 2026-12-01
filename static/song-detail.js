@@ -113,7 +113,7 @@
     );
   }
 
-  function renderOwnerLabel(container, item, name, owners = []) {
+  function renderOwnerLabel(container, item, name, owners = [], translate = global.t) {
     container.classList.add("song-detail-owner");
     const avatarUrl = ownerAvatarFromCachedOwners(item, owners);
     const mark = document.createElement(avatarUrl ? "img" : "span");
@@ -124,7 +124,8 @@
       mark.src = avatarUrl;
     } else {
       mark.className = "song-detail-up-mark owner-badge";
-      mark.textContent = "UP";
+      mark.textContent = translate?.("owner.badge") || "UP";
+      mark.title = translate?.("owner.badgeLabel") || mark.textContent;
     }
     const label = document.createElement("strong");
     label.textContent = name;
@@ -320,7 +321,7 @@
       elements.duration.textContent = duration;
       elements.duration.classList.toggle("hidden", !duration);
       elements.title.textContent = stringValue(item?.title) || stringValue(item?.bvid) || "Bilibili";
-      renderOwnerLabel(elements.owner, item, firstValue(item, ["owner_name", "author"]) || translate("search.detailOwnerUnknown"));
+      renderOwnerLabel(elements.owner, item, firstValue(item, ["owner_name", "author"]) || translate("search.detailOwnerUnknown"), [], translate);
       activeBilibiliUrl = renderBilibiliMetadata(elements, item, translate);
       elements.plays.textContent = formatCompactCount(firstValue(item, ["played_count", "play_count", "play", "view", "views"]));
       const rating = ratingValue(item);

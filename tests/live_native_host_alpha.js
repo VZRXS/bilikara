@@ -32,8 +32,8 @@ async function run() {
     // Only native IPC is stubbed; the destination is the real Rust HTTP server.
     await page.route("http://tauri.localhost/**", async route => {
       const name = new URL(route.request().url()).pathname.slice(1);
-      const mime = name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html";
-      assert.ok(["android-alpha.html", "android-alpha.js", "android-alpha.css"].includes(name));
+      const mime = name.endsWith(".json") ? "application/json" : name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html";
+      assert.ok(["android-alpha.html", "android-alpha.js", "android-alpha.css", "startup-i18n.js", "i18n.json"].includes(name));
       await route.fulfill({contentType: mime, body: await fs.readFile(path.join("static", name))});
     });
     await page.addInitScript(url => {

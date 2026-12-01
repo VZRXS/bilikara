@@ -95,7 +95,7 @@ remote_html = readFileSync(path.join(path.join(ROOT, "static"), "remote.html"), 
 assert.deepEqual(countOccurrences(host_js, "renderOwnerBadgeLabel(owner, ownerName);"), 1);
 assert.deepEqual(countOccurrences(remote_js, "renderOwnerBadgeLabel(owner, ownerName);"), 1);
 for (const source of iterableValues([host_js, remote_js])) {
-assert.ok(contains("window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners);", source));
+assert.ok(contains("window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);", source));
 assert.ok(contains("link.className = \"rating-link song-detail-bilibili-link\";", source));
 assert.ok(contains("link.textContent = t(\"search.openOnBilibili\");", source));
 }
@@ -263,7 +263,7 @@ assert.ok(contains(`event.preventDefault();
 async test_detail_bilibili_link_translation_exists_in_all_languages() {
 let expected, language, translations, value;
 translations = JSON.parse(readFileSync(path.join(path.join(ROOT, "static"), "i18n.json"), "utf8"))["languages"];
-expected = {["zh"]: "跳转 B 站", ["en"]: "Open on Bilibili", ["ja"]: "Bilibiliで開く"};
+expected = {["zh"]: "跳转 B 站", ["en"]: "Open on Bilibili", ["ja"]: "Bilibili で開く"};
 for (const [language, value] of iterableValues(Object.entries(expected))) {
 assert.deepEqual(translations[language]["search.openOnBilibili"], value);
 assert.ok(!contains("search.detailBvidLabel", translations[language]));
@@ -896,16 +896,23 @@ test('shared owner label renders cached identity without changing the item or ac
     const document = {createElement: tag => ({tag, className:'', textContent:''})};
     ${helpers}
     const owners = [{uid:'671767',name:'VZRXS',avatar_url:'https://i1.hdslb.com/avatar.jpg'}];
-    function render(item) {
+    function render(item, ...translator) {
       const before = JSON.stringify(item);
       const label = {classList:{add(){}},replaceChildren(...children){this.children=children;}};
-      renderOwnerLabel(label,item,item.owner_name,owners);
-      return {tag:label.children[0].tag,src:label.children[0].src || '',text:label.children[0].textContent,name:label.children[1].textContent,unchanged:JSON.stringify(item)===before};
+      renderOwnerLabel(label,item,item.owner_name,owners,...translator);
+      const [mark,name] = label.children;
+      return {tag:mark.tag,src:mark.src || '',text:mark.textContent,title:mark.title,name:name.textContent,unchanged:JSON.stringify(item)===before};
     }
-    console.log(JSON.stringify([render({owner_name:'VZRXS',owner_mid:3145040}),render({owner_name:'Someone else',owner_mid:671767})]));
+    const {languages} = require("./static/i18n.json");
+    const stranger = {owner_name:'Someone else',owner_mid:671767};
+    const standalone = render(stranger);
+    global.t = key => languages.ja[key];
+    console.log(JSON.stringify([render({owner_name:'VZRXS',owner_mid:3145040}),render(stranger,key => languages.zh[key]),render(stranger),standalone]));
   `], root);
   assert.deepEqual(JSON.parse(result.stdout), [
     {tag:'img',src:'https://i1.hdslb.com/avatar.jpg',text:'',name:'VZRXS',unchanged:true},
-    {tag:'span',src:'',text:'UP',name:'Someone else',unchanged:true},
+    {tag:'span',src:'',text:'UP',title:'UP 主',name:'Someone else',unchanged:true},
+    {tag:'span',src:'',text:'投',title:'投稿者',name:'Someone else',unchanged:true},
+    {tag:'span',src:'',text:'UP',title:'UP',name:'Someone else',unchanged:true},
   ]);
 });

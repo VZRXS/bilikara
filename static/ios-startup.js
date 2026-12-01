@@ -1,6 +1,10 @@
 (async () => {
   "use strict";
   const status = document.getElementById("bootstrap-status");
+  function showStatus(key, fallback, failed, detail = "") {
+    if (window.BilikaraStartupCopy) window.BilikaraStartupCopy.show(key, fallback, failed, detail);
+    else status.textContent = (failed ? "启动检查失败：" : "") + fallback + detail;
+  }
   const errors = {
     native_storage_invalid: "存档损坏，请保留应用数据后排查。",
     native_storage_version: "存档版本不兼容，请使用对应的应用版本。",
@@ -53,7 +57,7 @@
       || !destination.port || Number(destination.port) === 0 || destination.username || destination.password
       || !/^\/bootstrap\/[A-Za-z0-9_-]{43}$/.test(destination.pathname)
       || destination.search || destination.hash) throw new Error("invalid_host_origin");
-    status.textContent = "本机 Host 已就绪，正在打开…";
+    showStatus("startup.ios.ready", "本机 Host 已就绪，正在打开…");
     // Exchange the process credential for the existing HttpOnly Host cookie.
     // Neither rendering nor readiness claims expose or depend on that secret.
     window.location.replace(destination.href);
@@ -73,6 +77,7 @@
       if (Number.isInteger(error.os_error) && Math.abs(error.os_error) <= 2147483647) facts.push(`os_error=${error.os_error}`);
       detail = ` (${facts.join(", ")})`;
     }
-    status.textContent = "启动检查失败：" + (known ? errors[code] : errors.host_startup_failed) + detail;
+    const key = known ? code : "host_startup_failed";
+    showStatus("startup.ios." + key, errors[key], true, detail);
   }
 })();

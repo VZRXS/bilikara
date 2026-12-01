@@ -671,7 +671,7 @@ function renderOwnerBadgeLabel(element, ownerName) {
   }
   const badge = document.createElement("span");
   badge.className = "owner-badge";
-  badge.textContent = "UP";
+  badge.textContent = t("owner.badge");
   badge.setAttribute("aria-hidden", "true");
   const name = document.createElement("span");
   name.className = "owner-badge-name";
@@ -2541,7 +2541,7 @@ function renderRatingPromptContent() {
   title.textContent = t("rating.title");
   const owner = document.createElement("p");
   owner.className = "rating-owner";
-  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners);
+  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
   copy.append(owner);
   if (url) {
     const link = document.createElement("a");
@@ -3930,13 +3930,12 @@ function gatchaUidResultMessage(result, fallbackUid = "") {
   const cache = result?.cache || {};
   const addedCount = Number(cache.added_count || 0);
   const totalCount = Number(cache.total_count || 0);
-  const modeLabel = cache.mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+  const resultKey = cache.mode === "incremental" ? "gatcha.uidResultLatest" : "gatcha.uidResultAll";
   const ownerLabel = result?.name ? t("gatcha.ownerName", { name: result.name }) : `UID ${result?.uid || fallbackUid}`;
   const listAction = result?.added ? t("gatcha.addedToFollow") : t("gatcha.alreadyFollowed");
-  return t("gatcha.uidResult", {
+  return t(resultKey, {
     owner: ownerLabel,
     action: listAction,
-    mode: modeLabel,
     added: addedCount,
     total: totalCount,
   });
@@ -4131,7 +4130,7 @@ function setSourceManagementLoadingMessage(target, message) {
 function appendSearchResultCoverFallback(cover, stateName) {
   const fallback = document.createElement("span");
   fallback.className = "search-result-cover-fallback";
-  fallback.textContent = "Bili";
+  fallback.textContent = t("search.thumbnailFallback");
   cover.appendChild(fallback);
   cover.classList.add("is-empty");
   cover.classList.toggle("is-error", stateName === "error");
@@ -5575,11 +5574,11 @@ async function addGatchaUidFromInput(input, { messageTarget = "sources-follow" }
   try {
     const preview = await previewGatchaUid(uid);
     const ownerName = preview?.name || `UID ${preview?.uid || uid}`;
-    const modeLabel = preview?.cache_mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+    const confirmKey = preview?.cache_mode === "incremental" ? "gatcha.confirmPullLatest" : "gatcha.confirmPullAll";
     const followedPrefix = preview?.already_followed ? t("gatcha.alreadyFollowedPrefix") : "";
     setSourceManagementMessage(messageTarget, t("gatcha.detectedOwner", { prefix: followedPrefix, owner: ownerName }));
 
-    if (!window.confirm(t("gatcha.confirmPullOwner", { owner: ownerName, mode: modeLabel }))) {
+    if (!window.confirm(t(confirmKey, { owner: ownerName }))) {
       setSourceManagementMessage(messageTarget, t("remote.uidAddCancelled"));
       return;
     }
@@ -7341,6 +7340,7 @@ function renderRemoteAvSyncControls(playbackMode, playerSettings) {
     const labelKey = locked
       ? hasLocal ? "player.unlockAvDelayAdjusted" : "player.unlockAvDelay"
       : hasLocal ? "player.lockAvDelayAdjusted" : "player.lockAvDelay";
+    elements.remoteAvDelayLockButton.dataset.i18nAriaLabel = labelKey;
     elements.remoteAvDelayLockButton.setAttribute("aria-label", t(labelKey));
     elements.remoteAvDelayLockButton.title = t(labelKey);
   }

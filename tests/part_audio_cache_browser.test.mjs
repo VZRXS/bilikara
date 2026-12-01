@@ -5,6 +5,7 @@ import {readFileSync,mkdirSync} from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {chromium,webkit} from 'playwright';
+import {publicRemoteProjectionSource} from './frontend_contract_support.mjs';
 const root=path.resolve(import.meta.dirname,'..');
 const source=name=>readFileSync(path.join(root,'static',name),'utf8');
 const slice=(s,start,end)=>{const a=s.indexOf(start),b=s.indexOf(end,a);assert.ok(a>=0&&b>a);return s.slice(a,b);};
@@ -24,7 +25,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   await page.addStyleTag({content:'body{margin:0;padding:20px}#panel{position:relative;height:740px;max-width:640px;margin:auto}#body{padding-top:250px}#anchor{width:100%}#bar{margin:0}#popover{box-sizing:border-box}#media{display:none}#backdrop{pointer-events:none}'});
   await page.addScriptTag({path:path.join(root,'static/part-selector.js')});
   if(platform==='internet'){
-    await page.addScriptTag({content:slice(source('remote-transport-client.js'),'  function itemUrl(','  function identitySessionId(')+'\nfunction identitySessionId(){return "fixture";}'});
+    await page.addScriptTag({content:publicRemoteProjectionSource(source('remote-transport-client.js'))+'\nfunction identitySessionId(){return "fixture";}'});
   }
   await page.evaluate(({platform,remote})=>{
     document.documentElement.dataset.hostPlatform=platform;

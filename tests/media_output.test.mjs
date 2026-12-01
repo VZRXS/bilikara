@@ -168,7 +168,7 @@ test('R8 14.3 an active standalone pipeline can still return to local without op
 
 test('R8 14.3 disconnected status is localized in all three supported languages',()=>{
   const {languages}=JSON.parse(readFileSync(new URL('../static/i18n.json',import.meta.url),'utf8'));
-  for(const [language,label] of [['zh','未连接设备'],['en','No device connected'],['ja','デバイス未接続']]){
+  for(const [language,label] of [['zh','未连接设备'],['en','No device connected'],['ja','機器未接続']]){
     assert.equal(languages[language]['mediaOutput.status.notConnected'],label);
   }
 });
