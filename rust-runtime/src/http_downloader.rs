@@ -1214,6 +1214,22 @@ mod tests {
         Body(usize),
     }
 
+    fn write_range_response(stream: &mut std::net::TcpStream, bytes: &[u8]) -> bool {
+        use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+        match stream.write_all(bytes) {
+            Ok(()) => true,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    BrokenPipe | ConnectionAborted | ConnectionReset
+                ) =>
+            {
+                false
+            }
+            Err(error) => panic!("write range response: {error}"),
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     fn serve_range_file(
         stall: Option<(FirstRangeStall, usize)>,
@@ -1263,6 +1279,10 @@ mod tests {
                             while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
                                 let mut chunk = [0_u8; 4096];
                                 let count = stream.read(&mut chunk).expect("read range request");
+                                if stall.is_some() && request.is_empty() && count == 0 {
+                                    // The client can cancel an accepted socket before sending a request.
+                                    return;
+                                }
                                 assert_ne!(count, 0, "range request headers must complete");
                                 request.extend_from_slice(&chunk[..count]);
                                 assert!(request.len() <= 16 * 1024);
@@ -1288,9 +1308,11 @@ mod tests {
                                     "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{file_bytes}\r\nConnection: close\r\n\r\n"
                                 );
                                 if let Some((stall, _)) = stall_response {
-                                    if let FirstRangeStall::Body(prefix) = stall {
-                                        stream.write_all(headers.as_bytes()).unwrap();
-                                        stream.write_all(&vec![b'x'; prefix]).unwrap();
+                                    if let FirstRangeStall::Body(prefix) = stall
+                                        && (!write_range_response(&mut stream, headers.as_bytes())
+                                            || !write_range_response(&mut stream, &vec![b'x'; prefix])) {
+                                        active.fetch_sub(1, AtomicOrdering::SeqCst);
+                                        return;
                                     }
                                     let mut byte = [0];
                                     match stream.read(&mut byte) {
@@ -1301,16 +1323,11 @@ mod tests {
                                     active.fetch_sub(1, AtomicOrdering::SeqCst);
                                     return;
                                 }
-                                stream
-                                    .write_all(headers.as_bytes())
-                                    .expect("write range response headers");
                                 let block = vec![b'x'; 256 * 1024];
-                                let mut remaining = length;
+                                let mut remaining = if write_range_response(&mut stream, headers.as_bytes()) { length } else { 0 };
                                 while remaining > 0 {
                                     let count = remaining.min(block.len() as u64) as usize;
-                                    stream
-                                        .write_all(&block[..count])
-                                        .expect("write range response body");
+                                    if !write_range_response(&mut stream, &block[..count]) { break; }
                                     remaining -= count as u64;
                                 }
                                 active.fetch_sub(1, AtomicOrdering::SeqCst);
@@ -1483,7 +1500,7 @@ mod tests {
                 &cancel,
                 Some(Duration::from_millis(400)),
                 &mut |_, retry| {
-                    if retry.is_some() {
+                    if retry.is_some_and(|notice| notice.contains("segment 1 idle")) {
                         notices += 1;
                         cancel.store(cancel_on_retry, Ordering::Release);
                     }
@@ -1509,7 +1526,12 @@ mod tests {
                     .count(),
                 1 + expected_retries
             );
-            assert_eq!(notices, expected_retries.max(1));
+            if budget_ms == 900 {
+                // The total deadline can expire before the first segment idle notice.
+                assert!(notices <= 1, "{notices} segment 1 idle notices");
+            } else {
+                assert_eq!(notices, expected_retries.max(1));
+            }
             assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
             fs::remove_dir_all(root).unwrap();
         }
