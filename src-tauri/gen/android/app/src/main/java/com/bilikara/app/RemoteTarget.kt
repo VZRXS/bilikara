@@ -16,6 +16,10 @@ internal class RemoteTarget private constructor(val address: String, val port: I
   private val publicDocuments = if (isPublic) setOf(entry, entry.replace("/remote#", "/remote.html#"),
     "$PUBLIC_ORIGIN/remote", "$PUBLIC_ORIGIN/remote.html") else emptySet()
   fun allowsDocument(raw: String) = if (isPublic) raw in publicDocuments else allows(raw)
+  fun allowsEarPlayback(sourceOrigin: String, document: String): Boolean {
+    if (isPublic || !allows(sourceOrigin) || !allows(document)) return false
+    return URI(document).rawPath in setOf("/remote", "/remote/", "/remote.html")
+  }
   fun allowsCamera(sourceOrigin: String, document: String) =
     isPublic && (sourceOrigin == origin || sourceOrigin == "$origin/") && allowsDocument(document)
 

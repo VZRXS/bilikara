@@ -56,6 +56,7 @@
         <activity-alias android:name=".MainActivity" android:targetActivity=".LaunchRouterActivity" android:exported="true" />
 
         <service android:name=".HostMediaPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback|connectedDevice" />
+        <service android:name=".RemoteEarPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

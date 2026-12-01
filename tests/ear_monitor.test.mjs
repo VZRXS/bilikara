@@ -330,7 +330,7 @@ class SimulatedAudio extends EventTarget {
   load() { if (this.src && !this.src.startsWith('blob:')) queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata'))); }
 }
 
-function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode = 'local', storage = new Map(), deviceId = 'phone-a', initial = snapshot(), mediaSession } = {}) {
+function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode = 'local', storage = new Map(), deviceId = 'phone-a', initial = snapshot(), mediaSession, playbackBridge } = {}) {
   const clock = new SimulatedTime(), audio = new SimulatedAudio(clock, delay, seekDelay);
   let frozen = false, wallShift = 0;
   const appTimers = new Map();
@@ -358,7 +358,7 @@ function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode
     static revokeObjectURL(url) { urls.revoked.push(url); urls.live.delete(url); }
   }
   const store = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
-  const context = { URL: MediaURL, Blob, URLSearchParams, AbortController };
+  const context = { URL: MediaURL, Blob, URLSearchParams, AbortController, BilikaraRemoteEarPlayback: playbackBridge };
   vm.runInNewContext(source, context);
   const tracksFor = item => ({ item_id: item.id, artifact_set_id: item.artifact_set_id, role: 'current', host_selected_variant_id: 'p1', tracks: [
     { id: 'p1', label: 'Original', state: 'ready', delivery: 'original', mime: 'audio/mp4', codec: 'mp4a.40.2', url: `/api/ear-monitor/audio/${item.id}/${item.artifact_set_id}/p1` },
@@ -404,6 +404,72 @@ function fixture({ delay = 200, seekDelay = 0, pacedClock = false, transportMode
     expected: () => projectAnchor(current, clock.now(), { leadMs: controller.getState().leadMs }).position,
   };
 }
+
+test('Android playback service follows real ear audio across screen-off and notification stop', async t => {
+  const signals = [];
+  const bridge = Object.assign(new EventTarget(), { postMessage: signal => signals.push(signal) });
+  const f = fixture({ playbackBridge: bridge });
+  t.after(() => f.controller.destroy());
+  const pending = f.controller.setEnabled(true);
+  assert.ok(f.audio.plays[0].src.startsWith('blob:'));
+  assert.ok(!signals.includes('playing'));
+  await pending; await f.settle();
+  assert.equal(signals.at(-1), 'playing');
+  f.root.ownerDocument.hidden = true;
+  f.root.ownerDocument.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(signals.at(-1), 'playing');
+  bridge.dispatchEvent(new MessageEvent('message', { data: 'stop' }));
+  assert.equal(f.controller.getState().enabled, false);
+  assert.equal(f.audio.paused, true);
+  assert.equal(signals.at(-1), 'off');
+});
+
+test('Android permanent focus loss stays paused across visibility changes until explicit play', async t => {
+  const signals = [];
+  const bridge = Object.assign(new EventTarget(), { postMessage: signal => signals.push(signal) });
+  const f = fixture({ playbackBridge: bridge });
+  t.after(() => f.controller.destroy());
+  await f.start();
+  assert.equal(signals.at(-1), 'playing');
+  const visible = show => {
+    f.root.ownerDocument.hidden = !show;
+    f.root.ownerDocument.dispatchEvent(new Event('visibilitychange'));
+  };
+  visible(false);
+  f.audio.pause();
+  const starts = f.audio.plays.length;
+  visible(true);
+  await f.clock.advance(10000);
+  assert.equal(f.audio.plays.length, starts, 'permanent loss gives no gain; foreground does not request play');
+  assert.equal(f.controller.getState().status, 'resume_required');
+  assert.equal(signals.at(-1), 'paused');
+  bridge.dispatchEvent(new MessageEvent('message', {data: 'play'}));
+  await f.settle(); await f.settle();
+  assert.equal(signals.at(-1), 'playing');
+  assert.equal(f.audio.muted, false);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 0.1);
+});
+
+test('Android media pause keeps the monitor enabled and only explicit play resumes it', async t => {
+  const signals = [];
+  const bridge = Object.assign(new EventTarget(), { postMessage: signal => signals.push(signal) });
+  const f = fixture({ playbackBridge: bridge });
+  t.after(() => f.controller.destroy());
+  const key = data => bridge.dispatchEvent(new MessageEvent('message', { data }));
+  await f.start();
+  key('pause');
+  assert.equal(f.controller.getState().enabled, true);
+  assert.equal(signals.at(-1), 'paused');
+  const stray = f.audio.play();
+  await f.clock.advance(250); await stray;
+  assert.equal(f.audio.paused, true);
+  key('play');
+  await f.settle(); await f.settle();
+  assert.equal(signals.at(-1), 'playing');
+  key('stop'); key('play');
+  assert.equal(f.controller.getState().enabled, false);
+  assert.equal(signals.at(-1), 'off');
+});
 
 function delayedClock(f, latency) {
   let count = 0;
@@ -1581,6 +1647,75 @@ const backgroundSong = (f, paused = false) => {
   data.player_status.anchor.transition_hold = paused;
   return data;
 };
+
+test('Android service stays active while a new song starts with the screen locked', async t => {
+  const signals = [];
+  const bridge = Object.assign(new EventTarget(), {postMessage: signal => signals.push(signal)});
+  const f = fixture({playbackBridge: bridge, pacedClock: true});
+  t.after(() => f.controller.destroy());
+  const activation = f.controller.setEnabled(true);
+  await f.clock.advance(2000); await activation; await f.settle();
+  assert.equal(signals.at(-1), 'playing');
+  const locked = signals.length;
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  delayedClock(f, () => ({rtt: 2}));
+  f.setSnapshot(backgroundSong(f, true)); await f.clock.advance(3000);
+  assert.equal(f.audio.paused, true);
+  assert.equal(signals.at(-1), 'waiting');
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  assert.equal(f.audio.src, '/api/ear-monitor/audio/next/b/p1');
+  assert.equal(f.audio.paused, false); assert.equal(f.audio.muted, false);
+  assert.deepEqual(signals.slice(locked), ['waiting', 'playing'], 'same native ticket throughout the track change');
+});
+
+test('Android honors the hidden connection grace, then releases its service at expiry', async t => {
+  const signals = [];
+  const bridge = Object.assign(new EventTarget(), {postMessage: signal => signals.push(signal)});
+  const f = fixture({playbackBridge: bridge});
+  t.after(() => f.controller.destroy()); await f.start();
+  assert.equal(signals.at(-1), 'playing');
+  const locked = signals.length;
+  visibility(f, true); f.controller.setConnected(false); await f.clock.advance(20000);
+  assert.equal(f.audio.paused, false);
+  f.controller.setConnected(true);
+  assert.deepEqual(signals.slice(locked), []);
+  f.controller.setConnected(false); await f.clock.advance(30001);
+  assert.equal(f.audio.paused, true);
+  assert.equal(signals.at(-1), 'off');
+});
+
+test('Android transient focus gain realigns while locked without a foreground event', async t => {
+  const signals = [];
+  const bridge = Object.assign(new EventTarget(), {postMessage: signal => signals.push(signal)});
+  const f = fixture({playbackBridge: bridge});
+  t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); await f.clock.advance(65000);
+  f.audio.pause();
+  assert.equal(signals.at(-1), 'paused');
+  delayedClock(f, () => ({rtt: 2}));
+  const gain = f.audio.play(); // Chromium resumes the element after AUDIOFOCUS_GAIN.
+  await f.clock.advance(2000); await gain;
+  assert.equal(signals.at(-1), 'playing');
+  assert.equal(f.audio.muted, false);
+  assert.ok(Math.abs(f.audio.currentTime - f.expected()) < 0.1);
+});
+
+test('Android retries a denied background song on visibility and retires the native session on pagehide', async t => {
+  const signals = [];
+  const bridge = Object.assign(new EventTarget(), {postMessage: signal => signals.push(signal)});
+  const f = fixture({playbackBridge: bridge});
+  t.after(() => f.controller.destroy()); await f.start();
+  visibility(f, true); f.freezeAppTimers(); f.audio.blocked = true;
+  f.setSnapshot(backgroundSong(f)); await f.clock.advance(1000);
+  assert.equal(f.controller.getState().backgroundBlocked, true);
+  assert.equal(signals.at(-1), 'paused');
+  f.audio.blocked = false; f.freezeAppTimers(false); visibility(f, false);
+  await f.clock.advance(2000); await f.settle();
+  assert.equal(signals.at(-1), 'playing');
+  const view = f.root.ownerDocument.defaultView;
+  view.dispatchEvent(new Event('pagehide'));
+  assert.equal(signals.at(-1), 'off');
+});
 
 test('hidden song start samples without timer gaps and releases output using native events [background]', async t => {
   const f = fixture({pacedClock: true}); t.after(() => f.controller.destroy());

@@ -288,6 +288,7 @@
     }
 
     publish() {
+      this.publishAndroidPlayback();
       // A left page or destroyed engine never calls back; pageshow resumes.
       if (this.destroyed || this.pageHidden) return;
       this.syncMediaSession();
@@ -303,7 +304,7 @@
     hidden() { return Boolean((this.root.ownerDocument || global.document)?.hidden); }
 
     retryForegroundPlayback() {
-      if (this.retryOnForeground && !this.hidden() && !this.pageHidden && this.connected && this.enabled && !this.destroyed) {
+      if (this.retryOnForeground && !this.androidPause && !this.hidden() && !this.pageHidden && this.connected && this.enabled && !this.destroyed) {
         // A browser may leave the old background play() pending indefinitely.
         // Its activation must not prevent a fresh foreground play request.
         if (this.activating) { this.suspendClock(); this.activating = null; }
@@ -313,7 +314,7 @@
 
     syncMediaSession() {
       const session = this.ctx.mediaSession || global.navigator?.mediaSession;
-      if (!this.enabled || !this.available() || !this.audio || !session || typeof session.setActionHandler !== "function") {
+      if (this.playbackBridge || !this.enabled || !this.available() || !this.audio || !session || typeof session.setActionHandler !== "function") {
         this.releaseMediaSession(); return;
       }
       if (this.mediaSession !== session) {
@@ -350,6 +351,21 @@
       this.resumeRequired = true; this.stopAudio(); this.setStatus("resume_required");
     }
 
+    publishAndroidPlayback() {
+      if (!this.playbackBridge) return;
+      const eligible = this.enabled && (this.connected || this.inConnectionGrace()) && this.available()
+        && !this.destroyed && !this.pageHidden
+        && this.status !== "unavailable" && this.status !== "output_unavailable";
+      const audible = this.unlocked && this.activeUrl && !this.audio.paused && !this.audio.muted && !this.audio.ended;
+      let signal = "off";
+      if (eligible) signal = this.resumeRequired ? "paused" : audible ? "playing" : "waiting";
+      if (signal === this.androidPlaybackSignal) return;
+      try {
+        this.playbackBridge.postMessage(signal);
+        this.androidPlaybackSignal = signal;
+      } catch { /* The native document can retire before pagehide. */ }
+    }
+
     listen(target, type, callback) {
       target?.addEventListener?.(type, callback);
       this.listeners.push(() => target?.removeEventListener?.(type, callback));
@@ -375,8 +391,26 @@
       this.audio.playsInline = true;
       this.audio.preservesPitch = true;
       this.audio.muted = true;
+      this.playbackBridge = global.BilikaraRemoteEarPlayback;
+      if (this.playbackBridge) {
+        this.listen(this.playbackBridge, "message", event => {
+          if (event.data === "stop") void this.setEnabled(false);
+          if (event.data === "pause" && this.enabled) {
+            this.androidPause = "user";
+            this.pauseLocal();
+          }
+          if (event.data === "play" && this.resumeRequired) void this.resume();
+        });
+        this.listen(this.audio, "play", () => this.androidSystemResume());
+        for (const event of ["playing", "pause", "volumechange", "ended", "emptied"]) {
+          this.listen(this.audio, event, () => this.publishAndroidPlayback());
+        }
+      }
       this.listen(this.audio, "loadedmetadata", () => this.reconcile());
-      this.listen(this.audio, "playing", () => { this.lastPlayingAt = this.now(); this.playing(); });
+      this.listen(this.audio, "playing", () => {
+        if (this.playbackBridge && this.resumeRequired) { this.androidSystemResume(); return; }
+        this.lastPlayingAt = this.now(); this.playing();
+      });
       this.listen(this.audio, "seeked", () => {
         this.alignmentSeeking = false;
         this.seekLanded();
@@ -412,7 +446,13 @@
         if (this.audio.paused && !this.audio.muted && this.mayPlay() && !this.starting && !this.audio.ended) {
           this.resumeRequired = true;
           this.unlocked = false;
-          if (this.hidden()) this.retryOnForeground = true;
+          // Keep the provider's suspended player intact. Chromium abandons
+          // focus for LOSS; only a transient interruption can deliver GAIN
+          // and restart the element without an explicit user play.
+          if (this.playbackBridge) {
+            this.androidPause = "system";
+            this.retryOnForeground = false;
+          } else if (this.hidden()) this.retryOnForeground = true;
           this.setStatus("resume_required");
         }
       });
@@ -442,7 +482,7 @@
       // round running: abort its requests (their rejections are caught and
       // ignored by the obsolete round) and start no retry or follow-up.
       const view = document?.defaultView || global;
-      this.listen(view, "pagehide", () => { this.pageHidden = true; this.suspendClock(); });
+      this.listen(view, "pagehide", () => { this.pageHidden = true; this.publishAndroidPlayback(); this.suspendClock(); });
       this.listen(view, "pageshow", event => {
         this.pageHidden = false;
         if (!event?.persisted || document.hidden || !this.enabled || this.destroyed) return;
@@ -450,6 +490,23 @@
         void this.synchronize({ silent: true, reason: "pageshow" });
         this.reconcile();
       });
+    }
+
+    androidSystemResume() {
+      if (!this.resumeRequired || this.audio.paused) return;
+      if (this.androidPause === "system" && this.enabled && this.connected && this.available() &&
+          !this.pageHidden && !this.destroyed) {
+        this.androidPause = null;
+        this.retryOnForeground = false;
+        this.unlocked = true;
+        this.resumeRequired = false;
+        this.stopAudio();
+        this.alignmentPending = "resume";
+        this.update(this.ctx.getSnapshot?.() || this.snapshot);
+        this.reconcile();
+      } else {
+        this.stopAudio();
+      }
     }
 
     // Ends the current clock round: obsolete rounds never apply, retry or
@@ -1586,6 +1643,7 @@
 
     setEnabled(enabled) {
       if (this.destroyed) return Promise.resolve();
+      this.androidPause = null;
       this.enabled = Boolean(enabled);
       if (!this.enabled) {
         this.clearConnectionGrace(); this.releaseMediaSession();
@@ -1645,7 +1703,10 @@
       void this.refreshTracks();
     }
 
-    resume() { return this.enabled ? this.activate() : Promise.resolve(); }
+    resume() {
+      this.androidPause = null;
+      return this.enabled ? this.activate() : Promise.resolve();
+    }
 
     inConnectionGrace() {
       return Boolean(this.connectionGrace && this.hidden() && !this.pageHidden && this.enabled && this.available()
@@ -1697,6 +1758,7 @@
     destroy() {
       this.destroyed = true;
       this.clearConnectionGrace(); this.releaseMediaSession();
+      this.publishAndroidPlayback();
       this.activationVersion++;
       this.catalogVersion++;
       this.abortRequests();

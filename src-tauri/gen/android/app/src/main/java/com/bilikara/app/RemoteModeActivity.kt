@@ -69,6 +69,8 @@ class RemoteModeActivity : AppCompatActivity() {
   private lateinit var frame: LinearLayout
   private lateinit var fallback: MaterialButton
   private var page: WebView? = null
+  private var earPlayback: RemoteEarPlayback? = null
+  private var resumed = false
   private var attempt = 0
   private var checkingBack = false
   private val deadline = RemoteLoadDeadline({ task, ms -> frame.postDelayed(task, ms) }, { frame.removeCallbacks(it) })
@@ -122,6 +124,37 @@ class RemoteModeActivity : AppCompatActivity() {
         else relayLease.grant(ticket, endpoints.filterNotNull().distinctBy { it.bypass }) { respond(true) }
       }
     }
+  }
+
+  private fun installEarPlaybackBridge(view: WebView) {
+    if (target.isPublic || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+    WebViewCompat.addWebMessageListener(view, "BilikaraRemoteEarPlayback", setOf(target.origin)) { _, msg, origin, main, reply ->
+      if (!main || page !== view || exiting || !target.allowsEarPlayback(origin.toString(), view.url.orEmpty()) ||
+        msg.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+      val signal = msg.data ?: return@addWebMessageListener
+      val playback = earPlayback ?: RemoteEarPlayback(
+        changed = { RemoteEarPlaybackService.update(applicationContext, it) },
+        sendToPage = { reply.postMessage(it) }
+      ).also { earPlayback = it }
+      playback.observe(signal, resumed)
+    }
+  }
+
+  private fun releaseEarPlayback() {
+    earPlayback?.observe("off", false)
+    earPlayback = null
+  }
+
+  override fun onResume() {
+    super.onResume()
+    resumed = true
+    earPlayback?.foregrounded()
+  }
+
+  override fun onPause() {
+    resumed = false
+    // Keep the attached Remote WebView and its audio/clock running on screen-off.
+    super.onPause()
   }
   private fun cameraAllowed(request: PermissionRequest) = !exiting &&
     target.allowsCamera(request.origin.toString(), page?.url.orEmpty()) &&
@@ -202,6 +235,7 @@ class RemoteModeActivity : AppCompatActivity() {
     val view = WebView(this).apply { visibility = View.INVISIBLE }
     page = view
     installTurnBridge(view)
+    installEarPlaybackBridge(view)
     view.settings.apply {
       userAgentString += " bilikaraRemoteMode/1"
       javaScriptEnabled = true
@@ -253,6 +287,7 @@ class RemoteModeActivity : AppCompatActivity() {
       }
       override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
         if (page !== v) return
+        releaseEarPlayback()
         resetRelays()
         cameraRequest?.deny()
         cameraRequest = null
@@ -318,6 +353,7 @@ class RemoteModeActivity : AppCompatActivity() {
   }
 
   private fun discardPage(relaysCleared: (() -> Unit)? = null) {
+    releaseEarPlayback()
     attempt++
     deadline.cancel()
     checkingBack = false
