@@ -81,6 +81,16 @@
   width: 18px;
   height: 18px;
 }
+@media (max-width: 420px) {
+  :root[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) #android-request-tabs :is(.request-subview-tabs, .request-mode-tabs) > button {
+    min-width: 44px;
+    padding-inline: 4px;
+  }
+  :root[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) #android-request-tabs .request-mode-back {
+    min-width: 44px;
+    padding-inline: 4px;
+  }
+}
 :root:not([data-host-layout="portrait"]) .request-mode-back { display: none; }
 /* A title pair and a secondary tab row occupy the same header track. The
    content owns the one gap below it; header/content padding must not stack.
@@ -146,16 +156,14 @@ html[data-host-layout="portrait"] .request-mode-tabs {
   white-space: nowrap;
 }
 
-/* English Remote actions yield at word boundaries once the UID reaches its
-   readable minimum. Auto tracks use the translated text, never label widths.
-   Other languages and Host retain their existing single-line treatment. */
-:root[data-ui-client="remote"]:lang(en) .source-uid-form {
+/* English phone actions wrap at word boundaries once the UID reaches its readable minimum. */
+:root:is([data-ui-client="remote"], [data-host-layout="portrait"]):lang(en) .source-uid-form {
   --source-uid-input-min-width: 128px;
   /* The 44px button minimum must not let an auto track squeeze a whole word. */
   --source-uid-action-track: minmax(min-content, auto);
 }
 @media (max-width: 520px) {
-  :root[data-ui-client="remote"]:lang(en) .source-uid-form > button {
+  :root:is([data-ui-client="remote"], [data-host-layout="portrait"]):lang(en) .source-uid-form > button {
     padding: 2px 4px;
     font-size: var(--remote-peer-action-font-size, 16px);
     line-height: 18px;

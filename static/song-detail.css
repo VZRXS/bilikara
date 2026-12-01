@@ -166,7 +166,6 @@
   color: #fff;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  backdrop-filter: blur(8px);
 }
 
 .song-detail-duration.hidden {

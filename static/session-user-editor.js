@@ -178,7 +178,6 @@
           badge.dataset.index = String(index);
           badge.querySelector(".session-user-number").textContent = String(index + 1);
           badge.querySelector(".session-user-name").textContent = user.name;
-          badge.querySelector(".session-user-checkbox").setAttribute("aria-label", this.t("session.selectUser", { name: user.name }));
           const position = this.list.children[index];
           if (position !== badge) this.list.insertBefore(badge, position || null);
         }
@@ -240,6 +239,7 @@
         badge.draggable = !this.coarse && !this.pointer && !this.busy && this.mode !== "rename";
         badge.classList.toggle("is-selected", selected);
         const checkbox = badge.querySelector(".session-user-checkbox");
+        checkbox.setAttribute("aria-label", this.t("session.selectUser", { name: badge.dataset.name }));
         checkbox.hidden = this.mode !== "select"; checkbox.checked = selected; checkbox.disabled = this.busy;
         badge.querySelector(".session-user-number").hidden = this.mode === "select";
         badge.querySelector(".session-user-name").setAttribute("aria-label", this.mode === "rename" ? this.t("session.renameUser", { name: badge.dataset.name }) : badge.dataset.name);

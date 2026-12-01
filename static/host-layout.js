@@ -92,6 +92,21 @@
   const queueTabs = byId("android-queue-tabs");
   const requestTabs = byId("android-request-tabs");
   const sharedRequestTabs = document.querySelector(".request-subview-tabs");
+  let lastVisibleRequestTab = null;
+  const requestStrips = [sharedRequestTabs, ...document.querySelectorAll(".request-mode-tabs")];
+  function syncStripEdges(strip) {
+    const maximum = strip.scrollWidth - strip.clientWidth;
+    strip.toggleAttribute("data-scroll-start", strip.scrollLeft > 1);
+    strip.toggleAttribute("data-scroll-end", maximum - strip.scrollLeft > 1);
+  }
+  for (const strip of requestStrips) {
+    strip.addEventListener("scroll", () => syncStripEdges(strip), {passive: true});
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(() => syncStripEdges(strip));
+      observer.observe(strip);
+      for (const tab of strip.children) observer.observe(tab);
+    }
+  }
   const requestTabsAnchor = document.createComment("desktop request tabs position");
   sharedRequestTabs.before(requestTabsAnchor);
   const contextualHeads = Array.from(document.querySelectorAll(".request-subview > .request-mode-head"), head => {
@@ -221,6 +236,15 @@
       button.setAttribute("aria-selected", String(active));
       button.tabIndex = active ? 0 : -1;
     }
+    // A content swipe changes selection without focusing the tab or scrolling its row.
+    const strip = contextual ? requestTabs.querySelector(".request-mode-tabs") : sharedRequestTabs;
+    const selected = requestTabs.hidden ? null : strip?.querySelector('[aria-selected="true"]');
+    if (selected && selected !== lastVisibleRequestTab) {
+      const row = strip.getBoundingClientRect(), tab = selected.getBoundingClientRect();
+      if (tab.right > row.right) strip.scrollLeft += Math.ceil(tab.right - row.right);
+      else if (tab.left < row.left) strip.scrollLeft -= Math.ceil(row.left - tab.left);
+    }
+    lastVisibleRequestTab = selected;
   }
 
   function syncVisibility() {
@@ -479,6 +503,10 @@
       ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     const scrolls = Array.from(document.querySelectorAll(".host-workspace-panel, .settings-workspace-body, #cache-panel, .android-my-scroll"))
       .map(node => ({node, top: node.scrollTop, left: node.scrollLeft}));
+    if (next && root.dataset.hostLayout === "landscape") {
+      const panel = focused?.closest("[data-host-workspace-panel]:not([hidden]):not([inert])");
+      if (panel) workspaceActivated(panel.dataset.hostWorkspacePanel);
+    }
     portrait = next;
     root.dataset.hostLayout = portrait ? "portrait" : "landscape";
     dock.hidden = !portrait;

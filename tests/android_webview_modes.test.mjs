@@ -8,6 +8,7 @@ import {chromium,webkit} from 'playwright';
 // These never qualify a historic Android WebView; the actual provider is tested separately.
 async function fixture(t, {legacy = false, missing = false, userAgent, requiredMissing} = {}) {
   const server = createServer((req, res) => {
+    if (req.url === '/accent-palette.css') return res.setHeader('Content-Type', 'text/css').end(readFileSync(new URL('../static/accent-palette.css', import.meta.url)));
     if (req.url.endsWith('/native-fixture.css')) {
       const compiled = req.url.startsWith('/compat83/');
       const vars = compiled ? ':root{--sync-btn-bg:#fff;--ink:#000;--btn-secondary-bg:#fff;--accent:#f00}' : '';
@@ -205,4 +206,31 @@ for(const requiredMissing of ['Web Crypto','AbortController','ResizeObserver','P
   const page=await fixture(t,{legacy:true,userAgent:'Chrome/99.0.4844.88',requiredMissing});
   assert.equal(await page.evaluate(()=>document.documentElement.dataset.webviewMode),'latest');
   assert.equal(await page.evaluate(()=>typeof window.BilikaraWebViewCompatibility),'undefined');
+});
+
+test('compiled source UID controls keep one row on a capable OEM browser', async t => {
+  const page = await fixture(t, {legacy: true, userAgent: 'Custom OEM WebView'});
+  await page.setViewportSize({width: 360, height: 740});
+  await page.waitForFunction(() => document.documentElement.dataset.legacyEngine === '83');
+  for (const sheet of ['styles', 'request-tabs']) {
+    await page.addStyleTag({content: readFileSync(new URL('../static/compat83/' + sheet + '.css', import.meta.url), 'utf8')});
+  }
+  const form = page.locator('.source-uid-form');
+  await form.evaluate(node => {
+    const add = document.createElement('button');
+    add.textContent = 'Add UID';
+    node.insertBefore(add, node.querySelector('.source-refresh-button'));
+  });
+  const boxes = await form.locator('input, button').evaluateAll(nodes => nodes.map(node => {
+    const {x, y, right, height} = node.getBoundingClientRect();
+    return {x, y, right, height};
+  }));
+
+  assert.equal(boxes.length, 3);
+  for (const [i, box] of boxes.entries()) {
+    assert.equal(box.y, boxes[0].y, JSON.stringify(boxes));
+    assert.equal(box.height, 44);
+    if (i) assert.ok(box.x >= boxes[i - 1].right);
+  }
+  assert.ok(boxes[2].right <= 360);
 });

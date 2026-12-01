@@ -1355,3 +1355,141 @@ for(const client of ['android','ios','remote'])test(`${client} Quick Request ret
       assert.ok(connectionAttempts.every(attempt=>attempt.registered&&attempt.status===200),'only registered requests reach the authenticated diagnostic endpoint');
     }
   });
+
+test('Host song detail uses one backdrop blur and keeps the duration readable', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'android');
+  await go(page, 'request');
+  await page.evaluate(() => searchDetailController.open({url: 'https://www.bilibili.com/video/BV17x411w7KC', title: 'Rehearsal', duration: 125}));
+  const chip = page.locator('.song-detail-duration:visible');
+  assert.equal(await chip.innerText(), '2:05');
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    const filters = await chip.evaluate(n => [n.closest('.song-detail-card'), n].map(el => getComputedStyle(el).backdropFilter));
+
+    assert.match(filters[0], /blur\(/);
+    assert.equal(filters[1], 'none');
+    assert.ok(await labelContrast(chip, 4) >= 4.5);
+  }
+});
+
+test('phone Host English source UID rows retain the input and all 44px controls', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'android');
+  await go(page, 'request');
+  await page.locator('[data-request-view="sources"]').click();
+  await page.evaluate(() => setLanguage('en'));
+  for (const width of [360, 393]) {
+    await page.setViewportSize({width, height: width === 360 ? 740 : 844});
+    for (const mode of ['uids', 'favorites']) {
+      await page.locator('[data-sources-mode="' + mode + '"]').click();
+      const form = page.locator('.source-uid-form:visible').first();
+      const [input, ...buttons] = await form.locator('input,button').evaluateAll(nodes => nodes.map(n => {
+        const r = n.getBoundingClientRect();
+        return {width:r.width, height:r.height, top:r.top, right:r.right, font:getComputedStyle(n).fontSize};
+      }));
+
+      assert.ok(input.width >= 128, mode + ' UID input width ' + input.width);
+      assert.ok(buttons.every(b => Math.abs(b.top - input.top) < 1 && Math.abs(b.height - 44) < 0.01 && b.right <= width && b.font === '16px'));
+    }
+  }
+});
+
+test('Host roster checkbox names follow language without losing selection or focus', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'android');
+  await go(page, 'users');
+  await page.locator('#session-user-stage [data-mode="select"]').click();
+  const checkbox = page.locator('#session-user-list input[type="checkbox"]').first();
+  await checkbox.check();
+  await checkbox.focus();
+  for (const lang of ['ja', 'en', 'zh']) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    const expected = await checkbox.evaluate(n => t('session.selectUser', {name:n.closest('[data-name]').dataset.name}));
+
+    assert.equal(await checkbox.getAttribute('aria-label'), expected);
+    assert.ok(await checkbox.isChecked());
+    assert.ok(await checkbox.evaluate(n => n === document.activeElement));
+  }
+});
+
+test('phone Host request tab labels fit or reveal a scrolling cue at the clipped edge', {skip: unavailable}, async t => {
+  const {page}=await open(t,'android');
+  await go(page,'request');
+  for (const width of [360,393]) {
+    await page.setViewportSize({width,height:width === 360 ? 740 : 844});
+    for (const lang of ['en','ja']) {
+      await page.evaluate(lang=>setLanguage(lang),lang);
+      for (const mode of ['primary','search']) {
+        if (mode==='search') await page.locator('[data-request-view="search"]:visible').click();
+        const strip=page.locator('#android-request-tabs [role="tablist"]:visible');
+        for (const end of [false,true]) {
+          await strip.evaluate((n,end)=>{n.scrollLeft=end ? n.scrollWidth : 0;},end);
+          await strip.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+          const edges=await strip.evaluate((n,end)=>{
+            const tabs=[...n.querySelectorAll('button')].filter(b=>b.getClientRects().length);
+            const tab=end ? tabs.at(-1) : tabs[0], range=document.createRange();
+            range.selectNodeContents(tab);
+            const rect=n.getBoundingClientRect(),ink=range.getBoundingClientRect(),style=getComputedStyle(n);
+            return {overflow:n.scrollWidth-n.clientWidth,mask:style.maskImage,
+              start:parseFloat(style.getPropertyValue('--tab-fade-start'))||0,end:parseFloat(style.getPropertyValue('--tab-fade-end'))||0,
+              fits:ink.left>=rect.left-1 && ink.right<=rect.right+1,hit:tab.contains(document.elementFromPoint(ink.x+ink.width/2,ink.y+ink.height/2)),
+              font:getComputedStyle(tab).fontSize,height:tab.getBoundingClientRect().height};
+          },end);
+
+          assert.ok(edges.fits && edges.hit && edges.height>=44 && edges.font==='16px', JSON.stringify(edges));
+          if (edges.overflow>1) {
+            assert.match(edges.mask,/linear-gradient/);
+            assert.ok((end ? edges.start : edges.end)>0 && (end ? edges.end : edges.start)===0);
+          }
+        }
+      }
+      await page.locator('[data-request-back]:visible').click();
+    }
+  }
+});
+
+test('English phone current requester remains legible beside reachable queue actions', {skip:unavailable}, async t => {
+  const {page} = await open(t,'android',{media:true});
+  await go(page,'queue');
+  await page.evaluate(()=>setLanguage('en'));
+  for (const width of [360,393]) {
+    await page.setViewportSize({width,height:width===360?740:844});
+    const badge=page.locator('#queue-current-requester');
+    assert.match(await badge.innerText(),/Alice/);
+    const geometry=await badge.evaluate(n=>{
+      const rect=n.getBoundingClientRect(),range=document.createRange();
+      range.selectNodeContents(n);
+      const text=range.getBoundingClientRect(), actions=document.querySelector('.queue-current-actions').getBoundingClientRect();
+      return {visible:text.left>=rect.left-1 && text.right<=rect.right+1,overlap:Math.min(rect.right,actions.right)>Math.max(rect.left,actions.left) && Math.min(rect.bottom,actions.bottom)>Math.max(rect.top,actions.top)};
+    });
+
+    assert.ok(geometry.visible && !geometry.overlap,JSON.stringify(geometry));
+    for(const action of await page.locator('.queue-current-actions button:visible').all()) {
+      assert.ok(await action.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+    }
+  }
+});
+
+test('Android keeps a focused workspace visible when a tablet becomes a phone', {skip: unavailable}, async t => {
+  const {page}=await open(t,'android');
+  await page.setViewportSize({width:1180,height:820});
+  await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==='landscape');
+  await page.locator('[data-request-view="quick"]').click();
+  const field=page.locator('#url-input');
+  await field.fill('Rehearsal / 下書き');
+  await field.evaluate(n=>n.setSelectionRange(2,7));
+  const length=await page.evaluate(()=>history.length);
+  await page.setViewportSize({width:360,height:740});
+  await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==='portrait');
+  const observed=await field.evaluate(n=>({visible:n.checkVisibility() && n.getBoundingClientRect().width>0,
+    focused:n===document.activeElement, text:n.value, selection:[n.selectionStart,n.selectionEnd],
+    page:document.querySelector('#android-host-dock [aria-current="page"]')?.dataset.androidPage}));
+
+  assert.deepEqual(observed,{visible:true,focused:true,text:'Rehearsal / 下書き',selection:[2,7],page:'request'});
+  assert.equal(await page.evaluate(()=>history.length),length);
+  await go(page,'playback');
+  await page.setViewportSize({width:1180,height:820});
+  await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==='landscape');
+  await page.evaluate(()=>document.activeElement?.blur());
+  await page.setViewportSize({width:393,height:844});
+  await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==='portrait');
+  assert.equal(await page.locator('#android-host-dock [aria-current="page"]').getAttribute('data-android-page'),'playback');
+});

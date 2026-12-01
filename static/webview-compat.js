@@ -80,7 +80,8 @@
 
   var cleanups = [], scheduled = false;
   var inertMissing = !("inert" in HTMLElement.prototype);
-  var hasMissing = !CSS.supports("selector(:has(*))");
+  // Compiled 83 sheets keep only the attribute form of relational selectors.
+  var needsRelationMarkers = window.BilikaraWebViewCompatibility.engine === 83 || !CSS.supports("selector(:has(*))");
   var viewportMissing = !CSS.supports("height: 100dvh");
   var containerMissing = !CSS.supports("container-type: size");
   var colorsMissing = !CSS.supports("color: color-mix(in srgb, black, white)");
@@ -332,7 +333,7 @@
     rule[2] = rule[2].replace(/:is\(/g, ":-webkit-any(");
   });
   function synchronizeRelations() {
-    if (!hasMissing) return;
+    if (!needsRelationMarkers) return;
     var values = new Map();
     relations.forEach(function (rule) {
       document.querySelectorAll(rule[1]).forEach(function (node) {
@@ -363,7 +364,7 @@
       attributeFilter: ["inert", "hidden", "class", "aria-expanded", "disabled", "tabindex", "href", "contenteditable", "data-theme"], characterData: true });
   }
   if (document.readyState === "loading") listen(document, "DOMContentLoaded", start, { once: true }); else start();
-  if (hasMissing) ["pointerover", "pointerout", "pointerdown", "pointerup", "pointercancel"].forEach(function (type) {
+  if (needsRelationMarkers) ["pointerover", "pointerout", "pointerdown", "pointerup", "pointercancel"].forEach(function (type) {
     listen(document, type, schedule, true);
   });
   function resizeViewport() {

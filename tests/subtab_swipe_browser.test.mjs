@@ -43,6 +43,50 @@ async function swipe(page,{direction=1,target='',dx,dy=2,cancel=false,multi=fals
   },{direction,target,dx,dy,cancel,multi,edge,preview,remote});
 }
 
+test('phone content swipes bring the selected Request tab fully into view', {
+  skip: process.platform !== 'linux', timeout: 60000,
+}, async t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-active-phone-tab-'));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true}); } }
+  });
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  browser = await chromium.launch();
+  const context = await browser.newContext({viewport: {width: 360, height: 740}, hasTouch: true});
+  await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  await context.route('**/*', r => new URL(r.request().url()).origin === host.base ? r.continue() : r.abort());
+  const page = await context.newPage();
+  await page.goto(host.base);
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse);
+  await page.locator('[data-android-page="request"]').click();
+  async function assertVisibleTab(tab) {
+    const position = await tab.evaluate(async n => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const box = n.getBoundingClientRect(), row = n.parentElement.getBoundingClientRect();
+      return {left: box.left - row.left, right: row.right - box.right,
+        hit: n.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))};
+    });
+    assert.ok(position.hit && position.left >= -0.5 && position.right >= -0.5, JSON.stringify(position));
+  }
+  for (const [width, height] of [[360, 740], [393, 844]]) {
+    await page.setViewportSize({width, height});
+    await page.evaluate(() => setLanguage('en'));
+    await page.locator('[data-request-view="quick"]').click();
+    await page.locator('[data-request-view="sources"]').click();
+    await page.locator('[data-sources-mode="favorites"]').click();
+    assert.equal((await swipe(page)).after, 'request.random');
+    await assertVisibleTab(page.locator('#android-request-random'));
+    await page.evaluate(() => setLanguage('ja'));
+    await page.locator('[data-request-view="search"]').click();
+    await page.locator('[data-search-mode="shared"]').click();
+    assert.equal((await swipe(page)).after, 'request.search.local');
+    await assertVisibleTab(page.locator('[data-search-mode="local"]'));
+    await page.locator('#android-request-tabs [data-request-back]').click();
+  }
+});
+
 async function fixedSwipe(page,options) {
   // Let any previous *content* transition finish before comparing the fixed
   // origin, including Queue/History panels and their outgoing transitions.

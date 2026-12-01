@@ -365,6 +365,10 @@ html[data-host-layout="portrait"] .queue-current-next {
   padding: 0 12px;
   font-size: 12px;
 }
+@media (max-width: 393px) {
+  html[data-host-layout="portrait"]:lang(en) .queue-current-requester { grid-column: 2 / -1; }
+  html[data-host-layout="portrait"]:lang(en) .queue-current-actions { grid-column: 2 / -1; grid-row: 3; }
+}
 /* Match the requester's visual height without shrinking the touch target. */
 html[data-host-layout="portrait"] .queue-current-next::before {
   content: "";
@@ -720,6 +724,15 @@ html[data-host-layout="portrait"] .request-subview-tabs {
   overflow-x: auto;
   scrollbar-width: none;
 }
+
+html[data-host-layout="portrait"] #android-request-tabs :is([data-scroll-start], [data-scroll-end]) {
+  --tab-fade-start: 0px;
+  --tab-fade-end: 0px;
+  -webkit-mask-image: linear-gradient(to right, transparent, black var(--tab-fade-start), black calc(100% - var(--tab-fade-end)), transparent);
+  mask-image: linear-gradient(to right, transparent, black var(--tab-fade-start), black calc(100% - var(--tab-fade-end)), transparent);
+}
+html[data-host-layout="portrait"] #android-request-tabs [data-scroll-start] { --tab-fade-start: 10px; }
+html[data-host-layout="portrait"] #android-request-tabs [data-scroll-end] { --tab-fade-end: 10px; }
 
 /* Compact navigation reuses request-tabs.css; only hierarchy lives here. */
 html[data-host-layout="portrait"] .request-mode-head { flex-wrap: nowrap; gap: 0; border-bottom: 0; }
