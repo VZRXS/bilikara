@@ -622,6 +622,55 @@ async function authorizeRemoteFixture(owner) {
   assert.equal(owner.state.sessionReady, true);
 }
 
+test('one established Remote peer loss keeps one reconnect timer in any close order', async () => {
+  for (const order of [['control','bulk','peer'], ['bulk','peer','control'], ['peer','control','bulk']]) {
+    const {owner,sandbox}=ownerFixture('remote');
+    await owner.acceptOffer({type:'offer',sdp:'fixture'});
+    await authorizeRemoteFixture(owner);
+    const {control,bulk,peer}=owner.state;
+    const lose={
+      control:()=>control.close(), bulk:()=>bulk.close(),
+      peer:()=>{peer.connectionState='failed'; peer.dispatchEvent(new Event('connectionstatechange'));},
+    };
+    lose[order[0]]();
+    const timer=owner.state.reconnectTimer;
+    assert.ok(timer);
+    for (const kind of order.slice(1)) lose[kind]();
+    assert.equal(timer.cancelled,false);
+    assert.equal(owner.state.reconnectTimer,timer);
+    assert.equal(owner.state.reconnectAttempts,1);
+
+    timer.fn();
+    await owner.acceptOffer({type:'offer',sdp:'replacement'});
+    attachRemoteLanes(owner);
+    owner.state.bulk.close(); // Replacement failed before authentication/state/identity completed.
+    assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code,'transport_failed');
+    assert.equal(owner.state.reconnectTimer,null);
+  }
+});
+
+test('offline peer loss waits for online and room expiry still cancels a pending reconnect', async () => {
+  const {owner,sandbox}=ownerFixture('remote');
+  await owner.acceptOffer({type:'offer',sdp:'fixture'});
+  await authorizeRemoteFixture(owner);
+  const {control,bulk,socket}=owner.state;
+  sandbox.navigator.onLine=false;
+  owner.scheduleReconnect(); // The offline event may precede either channel's close.
+  bulk.close();
+  control.close();
+  socket.dispatchEvent(event('message',{data:JSON.stringify({type:'host.leave'})}));
+  assert.equal(owner.state.connectionIsError,false);
+  assert.equal(owner.state.reconnectTimer,null);
+
+  sandbox.navigator.onLine=true;
+  owner.scheduleReconnect();
+  const timer=owner.state.reconnectTimer;
+  assert.ok(timer);
+  socket.dispatchEvent(event('close',{code:4003}));
+  assert.equal(timer.cancelled,true);
+  assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code,'room_expired');
+});
+
 test('KTV rebound waits for same-page proof, ignores stale replies and reports the Host ending', async () => {
   const {owner, sandbox} = ownerFixture('remote');
   const events = [];

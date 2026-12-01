@@ -62,6 +62,7 @@
     password: "",
     authorized: false,
     sessionReady: false,
+    peerRecovering: false,
     authSent: false,
     handshakeTimer: null,
     signalingCloseTimer: null,
@@ -351,6 +352,7 @@
     stopHeartbeat();
     state.authorized = false;
     state.sessionReady = false;
+    state.peerRecovering = false;
     state.authSent = false;
     global.dispatchEvent(new Event("remote-invitation-changed"));
     // A first join can fail while fetching an oversized initial snapshot. Keep
@@ -452,7 +454,7 @@
         const ice = state.ice;
         ice.addCandidate(message.payload).catch((error) => { if (state.ice === ice) fail(error); });
       }
-      else if (message.type === "host.leave" && !state.sessionReady) fail(Object.assign(new Error("Host 不在线。"), { code: "host_offline" }));
+      else if (message.type === "host.leave" && !state.sessionReady && !state.peerRecovering) fail(Object.assign(new Error("Host 不在线。"), { code: "host_offline" }));
     });
     socket.addEventListener("close", (event) => {
       if (state.socket !== socket) return;
@@ -497,8 +499,7 @@
       if (state.peer !== peer) return;
       if (peer.connectionState === "connected") void state.diagnostic?.capture();
       if (["failed", "closed"].includes(peer.connectionState)) {
-        if (state.sessionReady) scheduleReconnect();
-        else fail(Object.assign(new Error("设备连接失败。请检查网络和房间中继配置。"), { code: "transport_failed" }));
+        handlePeerLoss();
       }
     });
     peer.addEventListener("iceconnectionstatechange", () => {
@@ -554,8 +555,7 @@
     });
     channel.addEventListener("close", () => {
       if (state[lane] !== channel || state.peer !== peer) return;
-      if (state.sessionReady) scheduleReconnect();
-      else fail(Object.assign(new Error("设备连接失败。请检查网络和房间中继配置。"), { code: "transport_failed" }));
+      handlePeerLoss();
     });
   }
 
@@ -1471,9 +1471,19 @@
     setConnectionStatus(configurationMessage || String(error?.message || error || "连接失败"), true);
   }
 
+  function handlePeerLoss() {
+    // Both lanes and the peer can report the same loss after readiness has been cleared.
+    if (state.peerRecovering) return;
+    if (state.sessionReady) scheduleReconnect();
+    else fail(Object.assign(new Error("设备连接失败。请检查网络和房间中继配置。"), { code: "transport_failed" }));
+  }
+
   function scheduleReconnect() {
     if (leavingRoom) return;
-    if (state.sessionReady) releaseTurn();
+    if (state.sessionReady) {
+      state.peerRecovering = true;
+      releaseTurn();
+    }
     const wasAuthorized = state.authorized;
     state.sessionReady = false;
     stopHeartbeat();

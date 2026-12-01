@@ -1372,10 +1372,7 @@ async function assertFirstPlayAt(page, position) {
   }
 }
 
-const hostedRoomEntries=[['/remote.html',200],['/remote',200],['/remote.html',307],['/remote.html',308]];
-for (const [initialPath, entryStatus] of hostedRoomEntries) test(
-  `hosted Android room via ${initialPath} (${entryStatus}) retries, joins both RTC lanes and retires presence`,
-  {timeout:90000}, async t=>{
+async function hostedRoomPage(t, initialPath, entryStatus) {
     const origin='https://rtc.kevinx96.icu';
     const room='R'.repeat(27);
     const entry=origin+initialPath+'#room='+room+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+300000);
@@ -1446,24 +1443,26 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
         static OPEN=1;
         constructor(url){
           super(); signals.push(url);
+          this.androidAttempt=window.BilikaraRemoteMode ? signals.length : 0;
           this.readyState=1;
           queueMicrotask(async()=>{
             this.dispatchEvent(new Event('open'));
-            if(signals.length===1){this.close(4004);return;}
-            if(signals.length===2){this.dispatchEvent(new Event('error'));return;}
+            if(this.androidAttempt===1){this.close(4004);return;}
+            if(this.androidAttempt===2){this.dispatchEvent(new Event('error'));return;}
             const config={expires_at:Date.now()+60000,ice_servers:[{username:'ephemeral',credential:'ephemeral-secret',
               urls:['turn:relay.example.org:3478?transport=udp','turns:relay.example.org:443']}]};
-            if(signals.length===5) this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',payload:config})}));
+            if(this.androidAttempt===5) this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',payload:config})}));
             this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',from:'a-peer',
               payload:{...config,ice_servers:[{...config.ice_servers[0],urls:['turns:foreign.example.org:443']}]}})}));
             const peer=this.peer=new LocalPeer({iceServers:[]});
+            window.closeHostPeer=()=>peer.close();
             const wire=window.BilikaraInternetTransport;
             for (const label of ['bilikara-control','bilikara-bulk']) {
               const channel=peer.createDataChannel(label);
               const decoder=new wire.Decoder();
               channel.onmessage=event=>{
                 for(const msg of decoder.consume(event.data)){
-                  if(msg.type==='auth') wire.send(channel,msg.password==='room-password'?{type:'auth.ok'}:{type:'auth.failed',reason:'wrong_password'});
+                  if(msg.type==='auth') wire.send(channel,msg.password==='room-password' && !window.rejectRoomAuth?{type:'auth.ok'}:{type:'auth.failed',reason:'wrong_password'});
                   if(msg.type==='request'){
                     const {id,kind,body}=msg.envelope;
                     const data=kind==='state.get'?{state_revision:1,playlist:[],capabilities:{ktv_page_presence:true}}:
@@ -1484,7 +1483,7 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
         }
         send(raw){
           const {type,payload}=JSON.parse(raw);
-          if(type==='answer' && signals.length===3) window.unanswered=true;
+          if(type==='answer' && this.androidAttempt===3) window.unanswered=true;
           else if(type==='answer') this.peer.setRemoteDescription(payload);
         }
         close(code=1000){
@@ -1494,6 +1493,47 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
       };
     });
     const page=await context.newPage();
+    return {page,entry,origin,room,requests,redirect};
+}
+
+test('public Remote reconnects both RTC lanes on the same favorites draft and stops on auth rejection',
+  {timeout:45000}, async t=>{
+    const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
+    await page.goto(entry.replace('#','?browser#'));
+    const overlay=page.locator('.internet-remote-join-overlay');
+    await overlay.locator('input[name=identity]').fill('Singer');
+    await overlay.locator('input[name=password]').fill('room-password');
+    await overlay.locator('button[type=submit]').click();
+    await page.waitForFunction(()=>presences.length===1);
+    await page.locator('#remote-request-sources-tab').click();
+    const favorites=page.locator('#remote-sources-favorites-tab');
+    await favorites.click();
+    const draft=page.locator('#sources-favlist-uid-input');
+    await draft.fill('314159');
+    await page.evaluate(()=>window.closeHostPeer());
+    // A visible join form here means the second close cancelled the automatic retry.
+    await page.waitForFunction(()=>presences.length===2 || !document.querySelector('.internet-remote-join-overlay').classList.contains('hidden'));
+    assert.equal(await overlay.isVisible(),false);
+    const {signalsSeen,bindings}=await page.evaluate(()=>({signalsSeen:signals.length,bindings:presences}));
+    assert.equal(signalsSeen,2);
+    assert.equal(bindings[1].page_key,bindings[0].page_key);
+    assert.equal(bindings[1].connection_id,'fixture-connection');
+    assert.ok(bindings[1].seq>bindings[0].seq);
+    assert.equal(await favorites.getAttribute('aria-selected'),'true');
+    assert.equal(await draft.isVisible(),true);
+    assert.equal(await draft.inputValue(),'314159');
+
+    await page.evaluate(()=>{window.rejectRoomAuth=true; window.closeHostPeer();});
+    await overlay.waitFor({state:'visible'});
+    assert.equal(await page.evaluate(()=>BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code),'wrong_password');
+    assert.equal(await page.evaluate(()=>signals.length),3);
+});
+
+const hostedRoomEntries=[['/remote.html',200],['/remote',200],['/remote.html',307],['/remote.html',308]];
+for (const [initialPath, entryStatus] of hostedRoomEntries) test(
+  `hosted Android room via ${initialPath} (${entryStatus}) retries, joins both RTC lanes and retires presence`,
+  {timeout:90000}, async t=>{
+    const {page,entry,origin,room,requests,redirect}=await hostedRoomPage(t,initialPath,entryStatus);
     const response=await page.goto(entry);
     assert.equal(response.status(),200);
     assert.deepEqual(requests,redirect?['/remote.html','/remote']:[initialPath]);
