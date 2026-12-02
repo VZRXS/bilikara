@@ -109,6 +109,37 @@ async fn switch_stops_on_discovery_restores_on_exhaustion_and_cancellation_and_b
 }
 
 #[test]
+fn dual_band_and_virtual_bssids_count_once_and_select_only_the_strongest_other_radio() {
+    let home_24 = [0x10, 1, 2, 3, 4, 0];
+    let home_5 = [0x12, 1, 2, 3, 4, 0xf0];
+    let home_virtual = [0x10, 1, 2, 3, 4, 7];
+    let other_24 = [0x10, 1, 2, 3, 5, 0];
+    let other_5 = [0x12, 1, 2, 3, 5, 9];
+    assert_eq!(
+        network_platform::physical_ap_count([home_24, home_5, home_virtual]),
+        1
+    );
+    assert_eq!(
+        network_platform::physical_ap_count([home_24, home_5, other_5, other_24]),
+        2
+    );
+    let radios = [
+        (home_24, -50),
+        (home_virtual, -42),
+        (home_5, -28),
+        (other_24, -80),
+        (other_5, -61),
+    ];
+    let entries = |rows: &[([u8; 6], i32)]| {
+        rows.iter()
+            .map(|&(bssid, rssi_dbm)| Candidate { bssid, rssi_dbm })
+            .collect()
+    };
+    assert!(candidates(entries(&radios[..3]), home_24).is_empty());
+    assert_eq!(candidates(entries(&radios), home_24), [other_5]);
+}
+
+#[test]
 fn classify_discovery_and_rank_only_distinct_alternative_aps() {
     for (cancelled, ok, renderer, gated, expected) in [
         (false, true, false, false, "empty"),

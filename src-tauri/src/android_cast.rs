@@ -3,7 +3,7 @@
 use bilikara_runtime::cast_platform::{
     self, CastPlatform, InitializationFailure, NetworkFacts, PlatformError, WifiObservation,
 };
-use bilikara_runtime::network_platform::{self, Scan, WifiPlatform};
+use bilikara_runtime::network_platform::{self, Scan, WifiPlatform, android_scan};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JClass, JObject, JValue},
@@ -16,7 +16,7 @@ struct AndroidCast {
     class: GlobalRef,
 }
 impl AndroidCast {
-    fn wifi_values<const N: usize>(&self, method: &str, timeout: Option<i64>) -> Option<[i64; N]> {
+    fn wifi_values(&self, method: &str, timeout: Option<i64>) -> Vec<i64> {
         self.call(|env, class| {
             let object = match timeout {
                 Some(ms) => env.call_static_method(class, method, "(J)[J", &[JValue::Long(ms)])?,
@@ -24,15 +24,16 @@ impl AndroidCast {
             }
             .l()?;
             let array = jni::objects::JLongArray::from(object);
-            if env.get_array_length(&array)? != N as i32 {
-                return Ok(None);
+            let length = env.get_array_length(&array)? as usize;
+            // HostNetwork sends at most u16::MAX rows, four longs per active scan row.
+            if length > 2 + 4 * usize::from(u16::MAX) {
+                return Ok(Vec::new());
             }
-            let mut values = [0; N];
+            let mut values = vec![0; length];
             env.get_long_array_region(&array, 0, &mut values)?;
-            Ok(Some(values))
+            Ok(values)
         })
-        .ok()
-        .flatten()
+        .unwrap_or_default()
     }
     fn call<T>(
         &self,
@@ -105,17 +106,7 @@ impl CastPlatform for AndroidCast {
         .unwrap_or_default()
     }
     fn wifi_observation(&self) -> WifiObservation {
-        let Some([mac, freq, rssi, count]) = self.wifi_values("wifiObservation", None) else {
-            return WifiObservation::default();
-        };
-        WifiObservation {
-            bssid: (0..=0xffff_ffff_ffff)
-                .contains(&mac)
-                .then(|| mac.to_be_bytes()[2..].try_into().unwrap()),
-            frequency_mhz: u32::try_from(freq).ok(),
-            rssi_dbm: i32::try_from(rssi).ok(),
-            same_ssid_ap_count: u16::try_from(count).ok(),
-        }
+        android_scan::observation(&self.wifi_values("wifiObservation", None))
     }
 }
 
@@ -124,7 +115,7 @@ impl WifiPlatform for AndroidCast {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let timeout = remaining.as_millis().min(8000) as i64;
         let values = self.wifi_values("detectSameSsid", Some(timeout));
-        super::android_wifi::scan_result(values, Instant::now())
+        android_scan::scan_result(&values, Instant::now())
     }
 }
 

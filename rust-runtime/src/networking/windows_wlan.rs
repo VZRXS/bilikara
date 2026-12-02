@@ -2,7 +2,7 @@
 use crate::cast_platform::WifiObservation;
 use crate::network_platform::{
     self, Association, Band, Candidate, Capability, Scan, ScanSource, ScanStatus, SwitchError,
-    WifiPlatform,
+    WifiPlatform, valid_bssid,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,9 +47,6 @@ impl Link {
 fn same_guid(a: &GUID, b: &GUID) -> bool {
     (a.data1, a.data2, a.data3, a.data4) == (b.data1, b.data2, b.data3, b.data4)
 }
-fn valid_bssid(mac: [u8; 6]) -> bool {
-    mac != [0; 6] && mac != [2, 0, 0, 0, 0, 0] && mac[0] & 1 == 0
-}
 #[derive(Clone, Copy)]
 struct Radio {
     bssid: [u8; 6],
@@ -70,12 +67,15 @@ struct Survey {
     at: Instant,
 }
 impl Survey {
+    fn ap_count(&self) -> u16 {
+        network_platform::physical_ap_count(self.rows.iter().map(|row| row.bssid))
+    }
     fn summary(&self) -> Scan {
         let current = self.rows.iter().find(|r| r.bssid == self.link.bssid);
         Scan {
             source: ScanSource::WindowsScan,
             status: ScanStatus::Ok,
-            ap_count: Some(self.rows.len() as u16),
+            ap_count: Some(self.ap_count()),
             current_band: current.and_then(|r| band(r.frequency)),
             strongest_band: self
                 .rows
@@ -161,7 +161,7 @@ impl WifiPlatform for WindowsWifi {
                 if let Some(s) = cache.survey.as_ref().filter(|s| {
                     s.at.elapsed() < Duration::from_secs(60) && s.link.same_profile(&link)
                 }) {
-                    facts.same_ssid_ap_count = Some(s.rows.len() as u16);
+                    facts.same_ssid_ap_count = Some(s.ap_count());
                 } else {
                     cache.survey = None;
                 }

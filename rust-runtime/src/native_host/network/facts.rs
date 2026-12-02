@@ -72,7 +72,7 @@ impl Observation {
         };
         let bssid_hash = wifi
             .bssid
-            .filter(|bytes| *bytes != [2, 0, 0, 0, 0, 0] && *bytes != [0; 6] && bytes[0] & 1 == 0)
+            .filter(|bytes| crate::network_platform::valid_bssid(*bytes))
             .map(|bytes| {
                 format!(
                     "{:x}",

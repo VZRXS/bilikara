@@ -29,17 +29,15 @@ pub(super) fn outcome(
 }
 
 fn candidates(mut entries: Vec<Candidate>, original: [u8; 6]) -> Vec<[u8; 6]> {
-    entries.sort_by_key(|ap| std::cmp::Reverse(ap.rssi_dbm));
-    let mut selected = Vec::new();
-    for ap in entries {
-        if ap.bssid != original && !selected.contains(&ap.bssid) {
-            selected.push(ap.bssid);
-            if selected.len() == 4 {
-                break;
-            }
-        }
-    }
-    selected
+    entries.sort_unstable_by_key(|ap| (std::cmp::Reverse(ap.rssi_dbm), ap.bssid));
+    let mut visited =
+        std::collections::BTreeSet::from([network_platform::physical_ap_key(original)]);
+    entries
+        .into_iter()
+        .filter(|ap| visited.insert(network_platform::physical_ap_key(ap.bssid)))
+        .take(4)
+        .map(|ap| ap.bssid)
+        .collect()
 }
 
 trait Search {

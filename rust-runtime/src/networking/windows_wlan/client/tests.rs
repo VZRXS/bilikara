@@ -60,7 +60,7 @@ fn bss_selection_requires_exact_ssid_and_infrastructure_and_deduplicates_radios(
         at: Instant::now(),
     };
     let scan = survey.summary();
-    assert_eq!(scan.ap_count, Some(2));
+    assert_eq!(scan.ap_count, Some(1));
     assert!(matches!(scan.current_band, Some(Band::Ghz24)));
     assert!(matches!(scan.strongest_band, Some(Band::Ghz5)));
 }

@@ -32,19 +32,34 @@ internal class NetworkEvents<N>(private val notify: (Int) -> Unit) {
 
 internal fun bssidNumber(value: String?): Long? {
   if (value == null || !MAC.matches(value)) return null
-  val number = value.replace(":", "").toLong(16)
-  return number.takeIf { it != 0L && it != 0x020000000000L && it and 0x010000000000L == 0L }
+  return value.replace(":", "").toLong(16)
 }
 private val MAC = Regex("(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
 
-internal data class WifiAccessPoint(val ssid: String, val bssid: Long, val mhz: Int, val rssi: Int, val seenMs: Long)
-internal data class WifiScanSummary(val count: Int, val strongestMhz: Int, val seenMs: Long)
+internal class WifiAccessPoint(val ssid: String, val bssid: Long, val mhz: Int, val rssi: Int, val seenMs: Long)
+internal fun currentSsidRows(ssid: String?, points: List<WifiAccessPoint>, now: Long): List<WifiAccessPoint> {
+  if (ssid.isNullOrEmpty() || ssid == WifiManager.UNKNOWN_SSID) return emptyList()
+  val rows = points.filter { it.ssid == ssid && now - it.seenMs in 0..60_000L }
+  return if (rows.size <= 65535) rows else emptyList()
+}
 
-internal fun summarizeAccessPoints(ssid: String?, points: List<WifiAccessPoint>, now: Long): WifiScanSummary? {
-  if (ssid.isNullOrEmpty() || ssid == WifiManager.UNKNOWN_SSID) return null
-  val matching = points.filter { it.ssid == ssid && now - it.seenMs in 0..60_000L }
-  val strongest = matching.maxByOrNull { it.rssi } ?: return null
-  return WifiScanSummary(matching.distinctBy { it.bssid }.size, strongest.mhz, matching.maxOf { it.seenMs })
+// Private JNI. Cache observations need only BSSIDs; active scans also need
+// frequency, RSSI and sample age so Rust can select from valid radios.
+internal fun observationResult(mac: Long, mhz: Int, rssi: Int, rows: List<WifiAccessPoint>): LongArray =
+  longArrayOf(mac, mhz.toLong(), rssi.toLong()) + LongArray(rows.size) { rows[it].bssid }
+
+internal fun scanResult(status: Long, rows: List<WifiAccessPoint>, current: Int, now: Long): LongArray {
+  val result = LongArray(2 + 4 * rows.size)
+  result[0] = status
+  result[1] = current.toLong()
+  rows.forEachIndexed { index, row ->
+    val offset = 2 + 4 * index
+    result[offset] = row.bssid
+    result[offset + 1] = row.mhz.toLong()
+    result[offset + 2] = row.rssi.toLong()
+    result[offset + 3] = now - row.seenMs
+  }
+  return result
 }
 
 /** Process-owned JNI adapter. Only created in the Host process. */
@@ -73,33 +88,32 @@ internal class HostNetwork(private val context: Context) {
   private fun connection(): WifiInfo? = wifi?.connectionInfo
 
   @Suppress("DEPRECATION")
-  private fun summary(info: WifiInfo): WifiScanSummary? {
+  private fun scanRows(info: WifiInfo): List<WifiAccessPoint> {
     val points = wifi.scanResults.mapNotNull { result ->
       val address = bssidNumber(result.BSSID) ?: return@mapNotNull null
       val ssid = if (Build.VERSION.SDK_INT >= 33) result.wifiSsid?.toString()
         else result.SSID?.takeIf { it.isNotEmpty() }?.let { "\"$it\"" }
       ssid?.let { WifiAccessPoint(it, address, result.frequency, result.level, result.timestamp / 1000) }
     }
-    return summarizeAccessPoints(info.ssid, points, SystemClock.elapsedRealtime())
+    return currentSsidRows(info.ssid, points, SystemClock.elapsedRealtime())
   }
 
   // Private JNI tuple. Only Rust's session-salted hash leaves the process.
   fun observation(): LongArray {
-    val empty = longArrayOf(-1, -1, -127, -1)
+    val empty = longArrayOf()
     if (!context.wifiDetectionGranted() || !context.wifiLocationEnabled()) return empty
     val info = connection() ?: return empty
     val mac = bssidNumber(info.bssid) ?: return empty
-    val cached = try { summary(info) } catch (_: SecurityException) { null }
-    return longArrayOf(mac, info.frequency.toLong(), info.rssi.toLong(), cached?.count?.toLong() ?: -1)
+    val cached = try { scanRows(info) } catch (_: SecurityException) { emptyList() }
+    return observationResult(mac, info.frequency, info.rssi, cached)
   }
 
   /** Called on a Rust detection worker, never on the callback/UI thread. A
    * successful startScan only queues the scan; wait for the OS completion. */
   @Suppress("DEPRECATION")
   fun detect(timeoutMs: Long): LongArray {
-    fun result(status: Long, scan: WifiScanSummary? = null, current: Int = 0) =
-      longArrayOf(status, scan?.count?.toLong() ?: -1, scan?.strongestMhz?.toLong() ?: 0, current.toLong(),
-        scan?.let { (SystemClock.elapsedRealtime() - it.seenMs).coerceAtLeast(0) } ?: 0)
+    fun result(status: Long, scan: List<WifiAccessPoint> = emptyList(), current: Int = 0) =
+      scanResult(status, scan, current, SystemClock.elapsedRealtime())
     if (!context.wifiDetectionGranted()) return result(1)
     if (!context.wifiLocationEnabled()) return result(2)
     val manager = wifi ?: return result(4)
@@ -125,9 +139,9 @@ internal class HostNetwork(private val context: Context) {
         if (!context.wifiDetectionGranted()) return result(1)
         if (!context.wifiLocationEnabled()) return result(2)
         val info = connection() ?: return result(5)
-        val scan = summary(info)
+        val scan = scanRows(info)
         if (!queued) return result(3, scan, info.frequency)
-        if (!updated || scan == null) return result(5)
+        if (!updated || scan.isEmpty()) return result(5)
         return result(0, scan, info.frequency)
       } finally { context.unregisterReceiver(receiver) }
     } catch (_: SecurityException) {
