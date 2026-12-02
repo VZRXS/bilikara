@@ -3,6 +3,7 @@ package com.bilikara.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.WebMessageCompat
@@ -14,6 +15,7 @@ import org.json.JSONObject
 internal class HostPlatform(private val activity: AppCompatActivity,
   private val updatePreferenceName: String = "bilikara-update-preferences-v1",
   private val diagnostics: HostWebViewDiagnostics = HostWebViewDiagnostics(activity),
+  private val wifiDetection: HostWifiDetection? = null,
   private val openVideo: (Intent) -> Unit = activity::startActivity) {
   private var installed = false
   private val updater = HostUpdate(activity)
@@ -35,6 +37,16 @@ internal class HostPlatform(private val activity: AppCompatActivity,
       val id = input.optString("id")
       if (!id.matches(Regex("[A-Za-z0-9_-]{1,64}"))) return@addWebMessageListener
       val result = JSONObject().put("id", id)
+      val action = input.optString("action")
+      if (action == "request-wifi-detection-permission") {
+        fun respond(state: WifiPermissionState?, failure: String?) {
+          if (state != null) result.put("ok", true).put("data", state.json())
+          else result.put("ok", false).put("code", failure).put("error", failure)
+          runCatching { reply.postMessage(result.toString()) }
+        }
+        if (wifiDetection == null) respond(null, "permission_unavailable") else wifiDetection.permission(::respond)
+        return@addWebMessageListener
+      }
       if (input.optString("action") == "install-update") {
         updater.install(input.optJSONObject("package") ?: JSONObject()) { data, error ->
           if (error == null) result.put("ok", true).put("data", data)
@@ -53,6 +65,12 @@ internal class HostPlatform(private val activity: AppCompatActivity,
       }
       try {
         val data = when (input.optString("action")) {
+          "open-wifi-settings" -> JSONObject().put("opened", true).put("panel",
+            openHostWifiSettings(Build.VERSION.SDK_INT) { setting -> activity.startActivity(Intent(setting)) })
+          "open-location-settings" -> {
+            activity.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            JSONObject().put("opened", true)
+          }
           "open-room-authorization" -> {
             HostRoomAuthorization(activity).open(input.optString("url"))
           }
@@ -129,7 +147,12 @@ internal class HostPlatform(private val activity: AppCompatActivity,
       } catch (_: HostRoomAuthorization.WeChatUnavailable) {
         result.put("ok", false).put("code", "purek_wechat_unavailable").put("error", "WeChat unavailable")
       } catch (_: Exception) {
-        result.put("ok", false).put("error", "Android 系统操作失败，请确认有可用的浏览器或系统组件")
+        val code = when (action) {
+          "open-wifi-settings" -> "wifi_settings_unavailable"
+          "open-location-settings" -> "location_settings_unavailable"
+          else -> null
+        }
+        result.put("ok", false).put("code", code).put("error", code ?: "Android 系统操作失败，请确认有可用的浏览器或系统组件")
       }
       reply.postMessage(result.toString())
     }

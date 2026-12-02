@@ -1,13 +1,14 @@
 //! JNI-only cast resource bridge. Retain the packaged class and JVM, never an
 //! Activity/WebView. HostCastPlatform retains only the Application and weak UI.
 use bilikara_runtime::cast_platform::{
-    self, CastPlatform, InitializationFailure, NetworkFacts, PlatformError,
+    self, CastPlatform, InitializationFailure, NetworkFacts, PlatformError, WifiObservation,
 };
+use bilikara_runtime::network_platform::{self, Scan, WifiPlatform};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JClass, JObject, JValue},
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 use tauri::Manager;
 
 struct AndroidCast {
@@ -15,6 +16,24 @@ struct AndroidCast {
     class: GlobalRef,
 }
 impl AndroidCast {
+    fn wifi_values<const N: usize>(&self, method: &str, timeout: Option<i64>) -> Option<[i64; N]> {
+        self.call(|env, class| {
+            let object = match timeout {
+                Some(ms) => env.call_static_method(class, method, "(J)[J", &[JValue::Long(ms)])?,
+                None => env.call_static_method(class, method, "()[J", &[])?,
+            }
+            .l()?;
+            let array = jni::objects::JLongArray::from(object);
+            if env.get_array_length(&array)? != N as i32 {
+                return Ok(None);
+            }
+            let mut values = [0; N];
+            env.get_long_array_region(&array, 0, &mut values)?;
+            Ok(Some(values))
+        })
+        .ok()
+        .flatten()
+    }
     fn call<T>(
         &self,
         action: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> jni::errors::Result<T>,
@@ -85,13 +104,48 @@ impl CastPlatform for AndroidCast {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
     }
+    fn wifi_observation(&self) -> WifiObservation {
+        let Some([mac, freq, rssi, count]) = self.wifi_values("wifiObservation", None) else {
+            return WifiObservation::default();
+        };
+        WifiObservation {
+            bssid: (0..=0xffff_ffff_ffff)
+                .contains(&mac)
+                .then(|| mac.to_be_bytes()[2..].try_into().unwrap()),
+            frequency_mhz: u32::try_from(freq).ok(),
+            rssi_dbm: i32::try_from(rssi).ok(),
+            same_ssid_ap_count: u16::try_from(count).ok(),
+        }
+    }
+}
+
+impl WifiPlatform for AndroidCast {
+    fn detect(&self, deadline: Instant) -> Scan {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let timeout = remaining.as_millis().min(8000) as i64;
+        let values = self.wifi_values("detectSameSsid", Some(timeout));
+        super::android_wifi::scan_result(values, Instant::now())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_bilikara_app_HostCastPlatform_nativeNetworkChanged(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    kind: jni::sys::jint,
+) {
+    let _ = std::panic::catch_unwind(|| bilikara_runtime::native_host::network_changed(kind));
 }
 
 pub(super) fn initialize(app: &tauri::App) {
-    cast_platform::initialize_optional(|| initialize_candidate(app));
+    cast_platform::initialize_optional(|| {
+        let platform = initialize_candidate(app)?;
+        let _ = network_platform::install_wifi_platform(platform.clone());
+        Ok(platform)
+    });
 }
 
-fn initialize_candidate(app: &tauri::App) -> Result<Arc<dyn CastPlatform>, InitializationFailure> {
+fn initialize_candidate(app: &tauri::App) -> Result<Arc<AndroidCast>, InitializationFailure> {
     let window = app
         .get_webview_window("main")
         .ok_or(InitializationFailure::InitializationFailed)?;
@@ -99,7 +153,7 @@ fn initialize_candidate(app: &tauri::App) -> Result<Arc<dyn CastPlatform>, Initi
     window
         .with_webview(move |webview| {
             webview.jni_handle().exec(move |env, activity, _| {
-                let result = (|| -> jni::errors::Result<Arc<dyn CastPlatform>> {
+                let result = (|| -> jni::errors::Result<Arc<AndroidCast>> {
                     // Resolve with the Activity's app class loader on its JNI thread;
                     // FindClass on a later attached Rust worker cannot find app classes.
                     let activity_class = env.get_object_class(activity)?;

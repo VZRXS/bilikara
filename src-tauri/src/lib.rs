@@ -49,6 +49,8 @@ mod android_media;
 mod android_local;
 #[cfg(target_os = "android")]
 mod android_samples;
+#[cfg(target_os = "android")]
+mod android_wifi;
 
 #[cfg(target_os = "ios")]
 mod ios;

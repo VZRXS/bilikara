@@ -94,6 +94,7 @@ class HostBridgeRoleTest {
                 };
                 BilikaraHostWindow.postMessage('enter');
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'role-test',action:'environment'}));
+                BilikaraHostPlatform.postMessage(JSON.stringify({id:'wifiPermission',action:'request-wifi-detection-permission'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'videoSuccess',action:'open-bilibili-video',url:'https://www.bilibili.com/video/BV1yyjzzCEQn'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'videoFailure',action:'open-bilibili-video',url:'https://www.bilibili.com/video/BV1yyjzzCEQn?p=2'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'videoDenied',action:'open-bilibili-video',url:'https://account.bilibili.com/login'}));
@@ -118,6 +119,11 @@ class HostBridgeRoleTest {
             if (path in listOf("/", "/index.html")) {
               assertEquals("entered", replies.getString("window"))
               assertTrue(replies.getBoolean("platform"))
+              // This Activity has no permission launcher. A Host page gets the
+              // typed error without ever opening a real device permission dialog.
+              val permission = replies.getJSONObject("wifiPermission")
+              assertFalse(permission.getBoolean("ok"))
+              assertEquals("permission_unavailable", permission.getString("code"))
               assertTrue(replies.getJSONObject("videoSuccess").getBoolean("ok"))
               assertFalse(replies.getJSONObject("videoFailure").getBoolean("ok"))
               assertFalse(replies.getJSONObject("videoDenied").getBoolean("ok"))
@@ -136,6 +142,7 @@ class HostBridgeRoleTest {
             } else {
               assertFalse("Window authority on $path", replies.has("window"))
               assertFalse("Platform authority on $path", replies.has("platform"))
+              assertFalse("Wi-Fi permission authority on $path", replies.has("wifiPermission"))
               assertFalse(replies.has("videoSuccess")); assertFalse(replies.has("videoFailure")); assertFalse(replies.has("videoDenied"))
               assertTrue(videoIntents.isEmpty())
               assertFalse("WebView diagnostic authority on $path", replies.has("diagnosticsDenied"))

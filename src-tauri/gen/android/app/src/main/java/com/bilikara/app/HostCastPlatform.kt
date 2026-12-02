@@ -24,6 +24,10 @@ import java.lang.ref.WeakReference
 object HostCastPlatform {
   private lateinit var context: Context
   private lateinit var multicast: MulticastLeases
+  private lateinit var network: HostNetwork
+  @JvmStatic @Keep external fun nativeNetworkChanged(kind: Int)
+  @JvmStatic @Keep fun wifiObservation(): LongArray = network.observation()
+  @JvmStatic @Keep fun detectSameSsid(timeoutMs: Long): LongArray = network.detect(timeoutMs)
   private var activity = WeakReference<Activity>(null)
   @Volatile private var activityState = "initializing"
   private val main = Handler(Looper.getMainLooper())
@@ -32,6 +36,8 @@ object HostCastPlatform {
   fun initialize(host: Activity): Boolean {
     if (::context.isInitialized) return false
     context = host.applicationContext
+    network = HostNetwork(context)
+    network.register(::nativeNetworkChanged)
     activity = WeakReference(host)
     HostMediaPlayback.foreground = (host as? LifecycleOwner)?.lifecycle?.currentState
       ?.isAtLeast(Lifecycle.State.RESUMED) == true
