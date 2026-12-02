@@ -1427,7 +1427,7 @@ async function hostedRoomPage(t, initialPath, entryStatus) {
       window.RTCPeerConnection=class extends LocalPeer {
         constructor(config){
           super({iceServers:[]});
-          if (signals.length===5 && config.iceServers.length) throw Error('premature ICE configuration');
+          if (window.BilikaraRemoteMode && signals.length===5 && config.iceServers.length) throw Error('premature ICE configuration');
         }
         setConfiguration(config){
           if(window.applyTurn) throw Error('TURN configured before native acknowledgement');
@@ -1447,8 +1447,15 @@ async function hostedRoomPage(t, initialPath, entryStatus) {
           this.readyState=1;
           queueMicrotask(async()=>{
             this.dispatchEvent(new Event('open'));
+            if (window.hostAbsent) {
+              window.returnHost=()=>{
+                window.hostAbsent=false;
+                this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'host.join'})}));
+              };
+              return;
+            }
             if(this.androidAttempt===1){this.close(4004);return;}
-            if(this.androidAttempt===2){this.dispatchEvent(new Event('error'));return;}
+            if(this.androidAttempt===2){this.dispatchEvent(new Event('error'));this.close(1006);return;}
             const config={expires_at:Date.now()+60000,ice_servers:[{username:'ephemeral',credential:'ephemeral-secret',
               urls:['turn:relay.example.org:3478?transport=udp','turns:relay.example.org:443']}]};
             if(this.androidAttempt===5) this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',payload:config})}));
@@ -1527,6 +1534,46 @@ test('public Remote reconnects both RTC lanes on the same favorites draft and st
     await overlay.waitFor({state:'visible'});
     assert.equal(await page.evaluate(()=>BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code),'wrong_password');
     assert.equal(await page.evaluate(()=>signals.length),3);
+
+    // Retry from the failure UI using the saved identity and password.
+    await page.evaluate(()=>{window.rejectRoomAuth=false; window.hostAbsent=true;});
+    await page.clock.install();
+    const retry=page.locator('#remote-issue-reconnect');
+    await retry.click();
+    assert.equal(await retry.getAttribute('aria-busy'),'true');
+    assert.equal(await retry.isDisabled(),true);
+    assert.equal(await page.evaluate(()=>signals.length),4);
+    await page.locator('#remote-menu-reconnect').evaluate(button=>button.click());
+    assert.equal(await page.evaluate(()=>signals.length),4);
+    await page.clock.fastForward(18000);
+    assert.equal(await retry.isDisabled(),true);
+    await page.clock.fastForward(2001);
+    await page.waitForFunction(()=>!document.querySelector('#remote-issue-reconnect').disabled);
+    assert.equal(await retry.isVisible(),true);
+    await page.evaluate(()=>{window.hostAbsent=false;});
+    await retry.click();
+    await retry.waitFor({state:'hidden'});
+    await overlay.waitFor({state:'hidden'});
+    assert.equal(await page.evaluate(()=>signals.length),5);
+    assert.equal(await draft.inputValue(),'314159');
+});
+
+test('public Remote rejoins immediately when the signaling Worker announces the returning Host', async t=>{
+  const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
+  await page.goto(entry.replace('#','?browser#'));
+  const form=page.locator('.internet-remote-join-overlay form');
+  await form.locator('input[name=identity]').fill('Singer');
+  await form.locator('input[name=password]').fill('room-password');
+  await form.locator('button[type=submit]').click();
+  await page.waitForFunction(()=>presences.length===1);
+  await page.evaluate(()=>{window.hostAbsent=true; window.closeHostPeer();});
+  await page.waitForFunction(()=>typeof window.returnHost==='function');
+  assert.equal(await page.evaluate(()=>{
+    window.returnHost();
+    return signals.length;
+  }),3,'the Worker sees the replacement socket in the same turn');
+  await page.waitForFunction(()=>presences.length===2);
+  assert.equal(await form.isVisible(),false);
 });
 
 const hostedRoomEntries=[['/remote.html',200],['/remote',200],['/remote.html',307],['/remote.html',308]];
@@ -1553,11 +1600,11 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
     assert.equal((await rescan.boundingBox()).height,44);
     await rescan.click();
     assert.ok(await page.evaluate(()=>actions.includes('rescan-remote-mode')));
-    await submit.click();
-    await page.waitForFunction(()=>document.querySelector('[data-room-error]').textContent===t('internetRemote.signalingUnavailable'));
     await page.clock.install();
     await submit.click();
     await page.waitForFunction(()=>window.unanswered);
+    assert.equal(await submit.isDisabled(),true);
+    assert.equal(await page.evaluate(()=>signals.length),3,'the transient close retries within the same join');
     await page.clock.fastForward(21000);
     await page.waitForFunction(()=>document.querySelector('[data-room-error]').textContent===t('internetRemote.transportTimeout'));
     await submit.click();

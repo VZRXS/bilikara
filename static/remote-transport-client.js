@@ -12,6 +12,14 @@
   const identityUserStorageKey = `${identityStorageKey}.${roomId}.userId`;
   const heartbeatIntervalMs = 2_000;
   const heartbeatTimeoutMs = 8_000;
+  const FIRST_JOIN_RETRY_LIMIT = 3;
+  const RECOVERY_LIMIT_MS = 15 * 60_000;
+  const expiresAt = Number(fragment.get("expires"));
+  const roomDeadline = Number.isFinite(expiresAt) && fragment.has("expires") ? expiresAt : Infinity;
+  // Unlike peerRecovering (duplicate close events for one peer), this budget spans offers and sockets.
+  let recoveryStartedAt = null;
+  let hasBeenReady = false;
+  let autoRetryStopped = false;
   const playlistAddRequestTimeoutMs = 60_000;
 
   function jsonResponse(payload, status = 200) {
@@ -123,9 +131,13 @@
   let joinDeadline = null;
   let joining = false;
   function armJoinDeadline() {
-    if (!androidRoom || !joining || document.hidden || joinDeadline !== null) return;
-    joinDeadline = setTimeout(() => fail(Object.assign(new Error("设备连接超时。网络可能限制直连，请联系房间管理员检查中继配置。"),
-      {code:"transport_timeout"})), 65_000);
+    if (!joining || recoveryStartedAt !== null || (androidRoom && document.hidden) || joinDeadline !== null) return;
+    const timer = setTimeout(() => {
+      if (joinDeadline === timer && withinBudget()) {
+        fail(Object.assign(new Error("设备连接超时。网络可能限制直连，请联系房间管理员检查中继配置。"), {code:"transport_timeout"}));
+      }
+    }, Math.min(65_000, remainingBudget()));
+    joinDeadline = timer;
   }
   let leavingRoom = false;
 
@@ -231,14 +243,15 @@
   function renderConnectionCopy() {
     const raw = state.connectionMessage;
     const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : lowLevel?.errorCopyKey?.(raw);
-    const message = key ? translatedCopy(key, raw) : raw;
+    const message = raw === "remote.waitingHost" ? translatedCopy(raw, "正在等待 Host 恢复…（已等待 {n} 分钟）")
+      .replace("{n}", String(Math.floor((Date.now() - recoveryStartedAt) / 60_000))) : key ? translatedCopy(key, raw) : raw;
     if (androidRoom && state.overlay) {
       const reason = state.overlay.querySelector("[data-room-error]");
       reason.hidden = !state.connectionIsError;
       reason.textContent = state.connectionIsError ? message : "";
     }
     if (message) global.dispatchEvent(new CustomEvent("remote-connection-message", {
-      detail: { message, isError: state.connectionIsError },
+      detail: { message, isError: state.connectionIsError, recovering: recoveryStartedAt !== null || autoRetryStopped },
     }));
     if (state.connectButton) {
       const busy = state.connectButton.hasAttribute("aria-busy") && !state.connectionIsError;
@@ -319,6 +332,8 @@
       state.password = password;
       localStorage.setItem(identityStorageKey, identity);
       state.reconnectAttempts = 0;
+      autoRetryStopped = false;
+      recoveryStartedAt = null;
       state.connectButton.disabled = true;
       state.connectButton.setAttribute("aria-busy", "true");
       connectSignaling();
@@ -388,30 +403,53 @@
     state.pending.clear();
   }
 
+  function remainingBudget() {
+    return Math.min(roomDeadline, recoveryStartedAt === null ? Infinity : recoveryStartedAt + RECOVERY_LIMIT_MS) - Date.now();
+  }
+
+  function withinBudget() {
+    if (remainingBudget() > 0) return true;
+    const expired = Date.now() >= roomDeadline;
+    fail(Object.assign(new Error(expired ? "房间已过期，请向 Host 获取新链接。" : "无法自动恢复连接，请重新连接。"),
+      {code: expired ? "room_expired" : "host_offline"}));
+    return false;
+  }
+
+  function retryAbsentHost() {
+    const socket = state.socket;
+    state.socket = null;
+    resetPeer();
+    socket?.close(1000, "Retry signaling");
+    scheduleReconnect();
+  }
+
   function stageDeadline(stage, timeoutMs, message, code) {
     clearTimeout(state.handshakeTimer);
     state.diagnostic?.stage(stage);
     const epoch = state.epoch;
-    state.handshakeTimer = setTimeout(() => {
-      if (state.epoch === epoch && !state.sessionReady) fail(Object.assign(new Error(message), { code }));
-    }, timeoutMs);
+    const timer = setTimeout(() => {
+      if (state.handshakeTimer !== timer || state.epoch !== epoch || state.sessionReady || !withinBudget()) return;
+      if (recoveryStartedAt !== null && (stage === "signaling" || stage === "waiting_offer")) retryAbsentHost();
+      else fail(Object.assign(new Error(message), { code }));
+    }, Math.min(timeoutMs, remainingBudget()));
+    state.handshakeTimer = timer;
   }
 
   function connectSignaling() {
-    if (leavingRoom) return;
+    if (leavingRoom || autoRetryStopped || !withinBudget()) return;
     if (!lowLevel || typeof RTCPeerConnection !== "function") {
       setConnectionStatus("当前浏览器不支持此公网连接。", true);
       state.connectButton.disabled = !androidRoom;
       if (androidRoom) state.connectButton.removeAttribute("aria-busy");
       return;
     }
-    joining = true;
-    armJoinDeadline();
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(joinToken)) {
       setConnectionStatus("房间链接无效，请重新扫描 Host 二维码。", true);
       state.connectButton.disabled = true;
       return;
     }
+    joining = true;
+    armJoinDeadline();
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = null;
     const previousSocket = state.socket;
@@ -421,20 +459,20 @@
     iceProvisioning.reset();
     state.diagnostic = lowLevel.createConnectionDiagnostics();
     state.diagnostic.stage("signaling");
-    setConnectionStatus(state.reconnectAttempts ? "正在重新连接…" : "正在连接…");
+    setConnectionStatus(recoveryStartedAt !== null ? "remote.waitingHost" : "正在连接…");
     let socket;
     try {
       socket = new WebSocket(signalingUrl(), ["bilikara-v1", `remote.${joinToken}.${peerId}`]);
     } catch (error) {
-      if (!androidRoom) throw error;
-      fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
+      if (recoveryStartedAt !== null) retryAbsentHost();
+      else fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
       return;
     }
     state.socket = socket;
     stageDeadline("signaling", 20_000, "信令暂时不可用。", "signaling_timeout");
     socket.addEventListener("open", () => {
       if (state.socket !== socket) return;
-      setConnectionStatus("等待 Host…");
+      setConnectionStatus(recoveryStartedAt !== null ? "remote.waitingHost" : "等待 Host…");
       stageDeadline("waiting_offer", 20_000, "Host 不在线。", "host_offline");
     });
     socket.addEventListener("message", (event) => {
@@ -445,6 +483,11 @@
       if (message.type === "ice.config" && !Object.hasOwn(message, "from")) {
         try { iceProvisioning.accept(message.payload); } catch (error) { fail(error); }
       }
+      else if (message.type === "host.join" && !Object.hasOwn(message, "from")
+        && recoveryStartedAt !== null && !state.sessionReady && (!state.peer || state.peerRecovering) && navigator.onLine) {
+        // The Worker announces existing Remotes to a returning Host only when they rejoin.
+        connectSignaling();
+      }
       else if (message.type === "offer" && message.from) {
         const operation = acceptOffer(message.payload);
         const epoch = state.epoch;
@@ -454,23 +497,39 @@
         const ice = state.ice;
         ice.addCandidate(message.payload).catch((error) => { if (state.ice === ice) fail(error); });
       }
-      else if (message.type === "host.leave" && !state.sessionReady && !state.peerRecovering) fail(Object.assign(new Error("Host 不在线。"), { code: "host_offline" }));
+      else if (message.type === "host.leave" && !state.sessionReady && !state.peerRecovering) {
+        if (recoveryStartedAt !== null) retryAbsentHost();
+        else fail(Object.assign(new Error("Host 不在线。"), { code: "host_offline" }));
+      }
     });
     socket.addEventListener("close", (event) => {
       if (state.socket !== socket) return;
       state.socket = null;
+      if (event.code === 4002) {
+        fail(Object.assign(new Error("连接失败"), {code:"protocol_error"}));
+        return;
+      }
       if ([4003, 4004].includes(event.code)) {
         fail(Object.assign(new Error(event.code === 4003 ? "房间已过期，请向 Host 获取新链接。" :
           androidRoom ? "房间不存在或已关闭，请向 Host 获取新码。" : "房间链接无效，请重新扫描 Host 二维码。"),
           { code: event.code === 4003 ? "room_expired" : "protocol_error" }));
         return;
       }
-      if (!state.authorized && state.password) scheduleReconnect();
+      if (state.authorized || !state.password || !withinBudget()) return;
+      if (recoveryStartedAt !== null) {
+        retryAbsentHost();
+      } else if (state.reconnectAttempts >= FIRST_JOIN_RETRY_LIMIT) {
+        fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
+      } else {
+        resetPeer({preserveDiagnostic:true});
+        setConnectionStatus("正在重新连接…");
+        if (navigator.onLine) scheduleSignalingRetry(state.reconnectAttempts, retryFirstJoinNow);
+      }
     });
     socket.addEventListener("error", () => {
       if (state.socket !== socket) return;
-      if (androidRoom && joinDeadline !== null) fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
-      else setConnectionStatus("信令暂时不可用。", true);
+      // The following close carries the terminal room/protocol code, if any.
+      if (state.authorized) setConnectionStatus("信令暂时不可用。", true);
     });
   }
 
@@ -604,7 +663,6 @@
       state.authorized = true;
       armInvitationExpiry();
       global.dispatchEvent(new Event("remote-invitation-changed"));
-      state.reconnectAttempts = 0;
       const epoch = state.epoch, socket = state.socket;
       setConnectionStatus("正在同步状态和身份…");
       stageDeadline("sync", 20_000, "Host 响应超时", "sync_failed");
@@ -628,6 +686,10 @@
         state.identity = String(response.data?.name || state.identity);
         if (response?.data?.state) publishState(response.data.state);
         rememberIdentity();
+        if (!withinBudget()) return;
+        recoveryStartedAt = null;
+        hasBeenReady = true;
+        state.reconnectAttempts = 0;
         state.sessionReady = true;
         joining = false;
         clearTimeout(joinDeadline);
@@ -650,6 +712,7 @@
         renderConnectionCopy();
         state.readyResolve?.();
         state.readyResolve = null;
+        global.dispatchEvent(new Event("remote-connection-ready"));
         state.signalingCloseTimer = setTimeout(() => {
           if (state.epoch === epoch && state.socket === socket) socket?.close(1000, "WebRTC connected");
         }, 1_000);
@@ -742,7 +805,7 @@
     if (document.visibilityState === "hidden") return;
     if (state.authorized && state.control?.readyState === "open") {
       probeHeartbeat({ freshGrace: true });
-    } else if (state.password) {
+    } else if (state.password && !state.handshakeTimer) {
       scheduleReconnect();
     }
   }
@@ -1451,6 +1514,8 @@
   }
 
   function fail(error) {
+    autoRetryStopped = true;
+    recoveryStartedAt = null;
     joining = false;
     clearTimeout(joinDeadline);
     joinDeadline = null;
@@ -1469,6 +1534,7 @@
     state.connectButton && (state.connectButton.disabled = false);
     state.connectButton?.removeAttribute("aria-busy");
     setConnectionStatus(configurationMessage || String(error?.message || error || "连接失败"), true);
+    global.dispatchEvent(new Event("remote-connection-failed"));
   }
 
   function handlePeerLoss() {
@@ -1479,7 +1545,8 @@
   }
 
   function scheduleReconnect() {
-    if (leavingRoom) return;
+    if (leavingRoom || autoRetryStopped) return;
+    if (hasBeenReady && recoveryStartedAt === null) recoveryStartedAt = Date.now();
     if (state.sessionReady) {
       state.peerRecovering = true;
       releaseTurn();
@@ -1496,23 +1563,55 @@
     if (wasAuthorized) {
       for (const listener of [...listeners]) listener({ type: "error" });
     }
-    if (!state.password || !navigator.onLine || state.reconnectTimer) return;
-    ensureReadyPromise();
-    if (state.reconnectAttempts >= 8) {
-      const socket = state.socket;
-      state.socket = null;
-      resetPeer();
-      socket?.close(1000, "Reconnect exhausted");
-      state.overlay?.classList.remove("hidden");
-      setConnectionStatus("无法自动恢复连接，请重新连接。", true);
-      return;
+    if (!navigator.onLine) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
     }
-    const delay = Math.min(30_000, 800 * (2 ** state.reconnectAttempts));
+    if (recoveryStartedAt === null || !state.password || !withinBudget() || !navigator.onLine || state.reconnectTimer) return;
+    ensureReadyPromise();
+    setConnectionStatus("remote.waitingHost");
+    scheduleSignalingRetry(state.reconnectAttempts, connectSignaling);
     state.reconnectAttempts += 1;
-    state.reconnectTimer = setTimeout(connectSignaling, delay);
+  }
+
+  function scheduleSignalingRetry(attempt, retry) {
+    const base = Math.min(30_000, 800 * (2 ** Math.min(6, attempt)));
+    const delay = Math.round(base * (0.8 + 0.4 * Math.random()));
+    const timer = setTimeout(() => {
+      if (state.reconnectTimer !== timer) return;
+      state.reconnectTimer = null;
+      if (navigator.onLine) retry();
+    }, Math.min(delay, remainingBudget()));
+    state.reconnectTimer = timer;
+  }
+
+  function retryFirstJoinNow() {
+    if (!joining || state.authorized || state.socket || !state.password || !navigator.onLine) return;
+    state.reconnectAttempts += 1;
+    connectSignaling();
+  }
+
+  function reconnectNow() {
+    if (leavingRoom) return false;
+    if (!state.password) {
+      ensureJoinOverlay();
+      state.overlay.classList.remove("hidden");
+      return false;
+    }
+    autoRetryStopped = false;
+    if (hasBeenReady && recoveryStartedAt === null) recoveryStartedAt = Date.now();
+    state.reconnectAttempts = 0;
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+    if (!withinBudget() || !navigator.onLine) return false;
+    connectSignaling();
+    return Boolean(state.socket);
   }
 
   function disconnect() {
+    autoRetryStopped = true;
+    recoveryStartedAt = null;
+    hasBeenReady = false;
     joining = false;
     clearTimeout(joinDeadline);
     joinDeadline = null;
@@ -1557,7 +1656,10 @@
     return state.readyPromise;
   }
 
-  global.addEventListener("online", scheduleReconnect);
+  global.addEventListener("online", () => {
+    if (!autoRetryStopped && recoveryStartedAt !== null) reconnectNow();
+    else retryFirstJoinNow();
+  });
   global.addEventListener("offline", scheduleReconnect);
   global.addEventListener("pageshow", refreshHeartbeatAfterForeground);
   document.addEventListener("visibilitychange", refreshHeartbeatAfterForeground);
@@ -1609,6 +1711,7 @@
     fetch: fetchInternet,
     createStateSource,
     disconnect,
+    reconnectNow,
     ...(androidRoom ? {leaveAndroidRoom} : {}),
     isSupported: () => Boolean(lowLevel && typeof RTCPeerConnection === "function"),
   });

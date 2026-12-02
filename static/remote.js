@@ -377,6 +377,9 @@ const elements = {
   languageSwitch: document.getElementById("language-switch"),
   themeSwitch: document.getElementById("theme-switch"),
   remoteMenuToggle: document.getElementById("remote-menu-toggle"),
+  menuReconnect: document.getElementById("remote-menu-reconnect"),
+  issueReconnect: document.getElementById("remote-issue-reconnect"),
+  toastMessage: document.getElementById("remote-toast-message"),
   remoteMenuPanel: document.getElementById("remote-menu-panel"),
   remoteConnectionIndicator: document.getElementById("remote-connection-indicator"),
   remoteConnectionStatusIndicator: document.getElementById("remote-connection-status-indicator"),
@@ -1470,6 +1473,24 @@ function syncRemoteConnectionIndicator(phase) {
 function renderRemoteConnectionStatus() {
   const phase = normalizeRemoteConnectionPhase(state.remoteConnectionPhase);
   const statusText = t(remoteConnectionStatusKey(phase));
+  if (elements.menuReconnect) {
+    const busy = Boolean(state.finishManualReconnect);
+    const transport = window.BilikaraRemoteTransport;
+    const supported = transport?.mode !== "internet" || typeof transport.reconnectNow === "function";
+    elements.menuReconnect.hidden = !supported || !(busy || phase === "offline" || phase === "reconnecting");
+    for (const button of [elements.menuReconnect, elements.issueReconnect]) {
+      if (!button) continue;
+      button.disabled = busy;
+      if (busy) button.setAttribute("aria-busy", "true");
+      else button.removeAttribute("aria-busy");
+      button.dataset.i18n = busy ? "remote.reconnecting" : "remote.reconnect";
+      setTextContent(button, button.dataset.i18n);
+    }
+    if (state.toastOffersReconnect) {
+      if (phase === "connected" && !busy) setAppMessage("");
+      else if (state.remoteOfflineToast) setTextContent(elements.toastMessage, "remote.connectionOfflineToast");
+    }
+  }
   syncRemoteConnectionIndicator(phase);
   setTextContent(elements.remoteConnectionStatusValue, remoteConnectionStatusKey(phase));
   setTextContent(elements.remoteConnectionStatusText, remoteConnectionStatusKey(phase));
@@ -1655,8 +1676,52 @@ function renderRemoteQr(url, targets = []) {
 }
 
 window.addEventListener("remote-connection-message", (event) => {
-  setAppMessage(event.detail?.message, event.detail?.isError);
+  setAppMessage(event.detail?.message, event.detail?.isError, event.detail?.recovering || Boolean(state.finishManualReconnect));
 });
+
+window.addEventListener("remote-connection-failed", () => {
+  state.finishManualReconnect?.(false);
+  setRemoteConnectionPhase("offline");
+});
+window.addEventListener("remote-connection-ready", () => {
+  state.finishManualReconnect?.(true);
+  state.remoteReconnectNeedsSnapshot = false;
+  clearRemoteIssue("remote-connection-offline");
+  setRemoteConnectionPhase("connected");
+});
+
+async function reconnectRemote() {
+  if (state.finishManualReconnect) return;
+  const transport = window.BilikaraRemoteTransport;
+  let timer;
+  const completion = new Promise(resolve => {
+    state.finishManualReconnect = resolve;
+    timer = window.setTimeout(() => resolve(false), 20_000);
+  });
+  state.remoteReconnectNeedsSnapshot = true;
+  renderRemoteConnectionStatus();
+  let connected = false;
+  try {
+    if (transport?.mode === "internet") {
+      if (!transport.reconnectNow?.()) state.finishManualReconnect(false);
+    } else {
+      clearEventStreamReconnectTimer();
+      state.eventStreamRetryMs = eventStreamInitialRetryMs;
+      connectStateStream(); // Replaces the old EventSource before opening the new one.
+    }
+    connected = await completion;
+  } finally {
+    window.clearTimeout(timer);
+    state.finishManualReconnect = null;
+    if (!connected) {
+      setRemoteConnectionPhase("offline");
+      if (!state.toastOffersReconnect || !elements.appToast.classList.contains("is-error")) {
+        setAppMessage(t("remote.connectionOfflineToast"), true, true);
+      }
+    }
+    renderRemoteConnectionStatus();
+  }
+}
 
 window.addEventListener("remote-operation-message", (event) => {
   setAppMessage(event.detail?.message, event.detail?.isError);
@@ -1666,7 +1731,7 @@ function setFormMessage(message, isError = false) {
   setAppMessage(message, isError);
 }
 
-function setAppMessage(message, isError = false) {
+function setAppMessage(message, isError = false, offerReconnect = false) {
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
     return;
@@ -1677,13 +1742,21 @@ function setAppMessage(message, isError = false) {
   }
   const toastParent = document.querySelector("dialog[open]") || document.body;
   if (elements.appToast.parentElement !== toastParent) toastParent.append(elements.appToast);
-  elements.appToast.textContent = message || "";
+  (elements.toastMessage || elements.appToast).textContent = message || "";
+  const transport = window.BilikaraRemoteTransport;
+  state.toastOffersReconnect = Boolean(offerReconnect && (transport?.mode !== "internet" || transport.reconnectNow));
+  state.remoteOfflineToast = state.toastOffersReconnect && message === t("remote.connectionOfflineToast");
+  if (elements.issueReconnect) elements.issueReconnect.hidden = !state.toastOffersReconnect;
+  elements.appToast.classList.toggle("has-reconnect-action", state.toastOffersReconnect);
   elements.appToast.classList.toggle("is-error", Boolean(isError));
   elements.appToast.classList.toggle("hidden", !message);
-  if (message) {
+  if (message && !state.toastOffersReconnect) {
     state.appToastTimer = window.setTimeout(() => {
       elements.appToast.classList.add("hidden");
       state.appToastTimer = null;
+      if (remoteIssueSignatureSet().has("remote-connection-offline")) {
+        setAppMessage(t("remote.connectionOfflineToast"), true, true);
+      }
     }, 2800);
   }
 }
@@ -3129,7 +3202,7 @@ function reportRemoteIssue(signature, message, isError = true) {
   }
   remoteIssueSignatureSet().add(normalizedSignature);
   if (typeof setAppMessage === "function") {
-    setAppMessage(message, isError);
+    setAppMessage(message, isError, normalizedSignature === "remote-connection-offline");
   }
   return true;
 }
@@ -3139,7 +3212,11 @@ function clearRemoteIssue(signature) {
   if (!normalizedSignature) {
     return false;
   }
-  return remoteIssueSignatureSet().delete(normalizedSignature);
+  const cleared = remoteIssueSignatureSet().delete(normalizedSignature);
+  if (cleared && normalizedSignature === "remote-connection-offline" && state.remoteOfflineToast && !state.finishManualReconnect) {
+    setAppMessage("");
+  }
+  return cleared;
 }
 
 function clearRemoteIssueByPrefix(prefix, keepSignature = "") {
@@ -3162,6 +3239,7 @@ function clearRemoteIssueByPrefix(prefix, keepSignature = "") {
 }
 
 function noteRemoteFallbackSuccess() {
+  if (state.remoteReconnectNeedsSnapshot) return;
   clearRemoteConnectionOfflineTimer();
   state.remoteConnectionFailureStartedAt = null;
   clearRemoteIssue("remote-connection-offline");
@@ -3599,6 +3677,10 @@ function connectStateStream() {
       }
       if (!state.eventStreamHealthy) reportNativeRemoteConnection("connected");
       state.eventStreamHealthy = true;
+      if (window.BilikaraRemoteTransport?.mode !== "internet") {
+        state.finishManualReconnect?.(true);
+        state.remoteReconnectNeedsSnapshot = false;
+      }
       armNativeEventStreamWatchdog(source);
       state.eventStreamRetryMs = eventStreamInitialRetryMs;
       clearStateFallbackTimer();
@@ -3630,6 +3712,7 @@ function connectStateStream() {
     // A dropped stream is not leaving: Rust keeps the KTV presence through a
     // bounded grace and the reconnecting stream rebinds to it.
     window.BilikaraKtvRemote?.away();
+    if (window.BilikaraRemoteTransport?.mode !== "internet") state.finishManualReconnect?.(false);
     const nextPhase = remoteConnectionRecoveryPhase();
     closeEventStream();
     if (typeof setRemoteConnectionPhase === "function") {
@@ -9901,6 +9984,8 @@ if (modeExit && typeof modeBridge?.postMessage === "function" &&
   window.addEventListener("pageshow", showModeExit);
 }
 
+elements.menuReconnect?.addEventListener("click", reconnectRemote);
+elements.issueReconnect?.addEventListener("click", reconnectRemote);
 elements.remoteMenuToggle?.addEventListener("click", () => {
   setRemoteMenuOpen(!state.remoteMenuOpen);
 });

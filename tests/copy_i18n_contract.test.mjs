@@ -123,7 +123,7 @@ const source = fs.readFileSync("static/remote-transport-client.js", "utf8").repl
 const notices = [];
 const sandbox = {
   CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
-  dispatchEvent: event => notices.push(event.detail),
+  dispatchEvent: event => { if (event.type === "remote-connection-message") notices.push(event.detail); },
   fetch: () => {}, location: {hash: "#room=synthetic", origin: "https://example.test"},
   localStorage: {getItem: () => "", setItem: () => {}, removeItem: () => {}}, URLSearchParams,
   TextEncoder, crypto: require("node:crypto").webcrypto, btoa, Event,

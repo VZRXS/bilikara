@@ -71,6 +71,7 @@
           >
             <div class="remote-menu-status-row remote-contextual-info-region" id="remote-connection-status-row" role="status">
               <span class="remote-menu-status-label" data-i18n="remote.connectionStatusLabel">连接状态</span>
+              <button type="button" id="remote-menu-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
               <span class="remote-menu-status-info">
                 <span id="remote-connection-status-value" class="remote-menu-status-value" aria-hidden="true" data-i18n="remote.connectionConnecting">正在连接</span>
                 <span class="info-trigger-wrap remote-menu-status-info-trigger">
@@ -1153,7 +1154,9 @@
       </section>
     </div>
 
-    <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"></div>
+    <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"><span id="remote-toast-message"></span>
+      <button type="button" id="remote-issue-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
+    </div>
 
     <div id="remote-identity-modal" class="remote-identity-modal hidden" role="dialog" aria-modal="true" aria-labelledby="remote-identity-title">
       <div class="remote-identity-backdrop" id="remote-identity-backdrop"></div>

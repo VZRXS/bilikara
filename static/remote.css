@@ -590,6 +590,25 @@ h1 {
   text-transform: uppercase;
 }
 
+.remote-reconnect-button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--switch-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.remote-reconnect-button[hidden] { display: none; }
+.remote-reconnect-button:disabled { cursor: wait; }
+#remote-issue-reconnect { margin-inline-start: 6px; pointer-events: auto; }
+
 .remote-menu-status-info {
   flex: 0 0 auto;
   display: inline-flex;
@@ -2497,6 +2516,10 @@ select:disabled {
 
 .app-toast {
   z-index: var(--remote-layer-toast);
+}
+
+.app-toast.has-reconnect-action {
+  pointer-events: none;
 }
 
 .queue-state {
