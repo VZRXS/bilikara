@@ -77,6 +77,11 @@ monitoring returns 503 (`network_unavailable`). Host-only
 `POST /api/network/settings` accepts the boolean `auto_switch_same_ssid`
 and returns `data.settings`. Enabling it on an unsupported platform returns
 409 (`network_switch_unsupported`). Until detection runs, `same_ssid` is null.
+Host-only `POST /api/network/same-ssid/detect {}` returns `data.accepted`.
+Read the result from `network.same_ssid`. Concurrent detection returns 409
+(`network_detect_busy`), and an unavailable detection adapter returns 501
+(`network_switch_unsupported`). Permission and location failures appear in
+the scan status. An automatic scan after empty discovery uses the same adapter.
 Authenticated Remotes receive 403 on both routes.
 
 The Markdown and ZIP diagnostics include interface types, private IPv4 subnets

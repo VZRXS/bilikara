@@ -288,6 +288,20 @@ fn node_receiver_live_output_integration() {
         .unwrap()
         .join("tests/fixtures/bbdown");
     let l1 = std::env::var_os("BILIKARA_TEST_PUREK_L1").is_some();
+    // This ignored fixture runs as the sole test in its own native process.
+    if std::env::var_os("BILIKARA_TEST_PUREK_MONITOR").is_some()
+        && std::env::var_os("BILIKARA_TEST_PUREK_EOF").is_none()
+    {
+        crate::cast_platform::install(Arc::new(
+            crate::cast_platform::test_support::RecordingPlatform::default(),
+        ))
+        .unwrap();
+        with_app(|app| {
+            app.native().cast.fixture_network_wait = Some(Duration::from_secs(3));
+            Ok(())
+        })
+        .unwrap();
+    }
     let original_audio = std::env::var_os("BILIKARA_TEST_PUREK_AUDIO")
         .map(PathBuf::from)
         .unwrap_or_else(|| fixtures.join("audio.m4a"));

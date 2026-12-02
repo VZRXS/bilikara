@@ -19,7 +19,12 @@ try{
   assert.deepEqual(Object.keys(s.media_output).sort(),['schema_version','target','requested_target','status','available','authorized','can_manage','experimental','qualified','busy','desired_playing','position','duration','transition_remaining_ms','pipeline_level','volume_control','receiver_volume','volume_error','pipeline_reason','audio_track_switch','picture','composite_encoder','composite_reason','receiver_capabilities','stream_generation','producer_eof','preview_tail_sequence','offset_mode','last_error','measured_adjust_latency_ms','position_source','thermal_status','thermal_headroom','failure'].sort());
   // Check the exact projected fields so the adapter cannot leak internal cast state.
   const keys=(value,expected)=>assert.deepEqual(Object.keys(value).sort(),expected.split(' ').sort());
-  keys(s.purek,'auto_discovery busy connected room_name room_kind connection_type discovered error_code error_stage capabilities output revision state_epoch');
+  keys(s.purek,'auto_discovery auto_reconnect busy connected room_name room_kind connection_type discovered discovery_hint discovery_outcome error_code error_stage capabilities output phase revision state_epoch waiting_network');
+  assert.equal(s.purek.phase,'active');
+  assert.equal(s.purek.auto_reconnect,null);
+  assert.equal(s.purek.waiting_network,null);
+  assert.equal(s.purek.discovery_hint,null);
+  assert.equal(s.purek.discovery_outcome,null,'direct connect did not start discovery');
   keys(s.purek.output,'schema_version target_room_id generation status capabilities pipeline_level offset_mode last_error measured_adjust_latency_ms');
   keys(s.purek.output.capabilities,'has_av_transport has_rendering_control has_connection_manager protocol_info_state protocol_info_error supports_play supports_pause supports_seek supports_live_stream supports_midstream_param_change supports_runtime_av_offset supports_track_switch supports_pitch_shift sink_formats');
   keys(s.ktv_assistance,'devices session recovery host_epoch revision candidate_owned authorization_link_available');
@@ -48,6 +53,9 @@ try{
   keys(s.player_control_command,'seq action item_id playback_generation delta_seconds target_seconds issued_at play_intent');
   assert.equal(s.player_control_command.play_intent,false);
   assert.equal(s.cast.auto_reconnect.attempt,1);
+  assert.equal(s.purek.phase,'recovering');
+  assert.deepEqual(s.purek.auto_reconnect,{attempt:1,limit:3});
+  assert.equal(s.purek.waiting_network,null);
   f.refuse=false;await f.status('streaming');await waitFor(()=>f.media.length>=3,'real automatically reconnected bytes');
   assert.equal(f.position,37,'receiver resumes the same song at its last position');
   f.position=119;await waitFor(async()=>(await f.state()).cast.position===119,'near-end observation');f.transport='STOPPED';

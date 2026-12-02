@@ -6,6 +6,38 @@ import {waitFor} from './native_host_support.mjs';
 const eof=process.env.BILIKARA_TEST_PUREK_EOF==='1';
 const f=await fixture({vendor:process.env.BILIKARA_TEST_PUREK_DLNA!=='1'});
 
+async function waitForNetworkExpiry(firstAttempt, description){
+  const attempts=new Set([firstAttempt.cast.auto_reconnect.attempt]);
+  const waiting=await waitFor(async()=>{
+    const state=await f.state();
+    if(state.cast.auto_reconnect)attempts.add(state.cast.auto_reconnect.attempt);
+    return state.cast.phase==='waiting_network'&&state;
+  },description,31000);
+  assert.equal(waiting.cast.connected,false);
+  assert.equal(waiting.cast.busy,false);
+  assert.equal(waiting.cast.auto_reconnect,null);
+  assert.deepEqual([...attempts],[1,2,3]);
+  assert.equal(waiting.cast.waiting_network.cause,firstAttempt.cast.error_code);
+  assert.equal(waiting.cast.waiting_network.limit_ms,3000);
+  assert.ok(waiting.cast.waiting_network.remaining_ms>0&&waiting.cast.waiting_network.remaining_ms<=3000);
+  assert.equal(waiting.media_output.pipeline_reason,'waiting_network');
+  assert.equal(waiting.media_output.target,'local');
+  const outputMode=async()=>(await f.client.api('/api/cast/report')).lifecycle.platform.output_mode;
+  assert.equal(await outputMode(),'retained','the paused platform output lease survives all three attempts');
+  const expired=await waitFor(async()=>{
+    const state=await f.state();
+    return state.cast.error_code==='cast_network_wait_expired'&&state;
+  },'network wait deadline releases the retained receiver',8000);
+  assert.equal(expired.cast.phase,'recovering');
+  assert.equal(expired.cast.waiting_network,null);
+  assert.equal(expired.cast.auto_reconnect,null);
+  assert.equal(expired.cast.busy,false);
+  assert.equal(expired.playback_generation,waiting.playback_generation);
+  assert.deepEqual(expired.cast.resume,waiting.cast.resume);
+  assert.equal(await outputMode(),'stopped','expiry releases the platform output lease');
+  return expired;
+}
+
 async function verifyStartupDelivery(){
   const before=await f.state();
   const run=async missed=>{
@@ -35,7 +67,7 @@ async function verifyStartupDelivery(){
   assert.equal(report.diagnostics.cast.output.code,'cast_receiver_stalled');
   f.options.pullWhileStopped=true;
   const received=f.media.length;
-  const exhausted=await waitFor(async()=>{const s=await f.state();return s.cast.error_code==='cast_reconnect_exhausted'&&s;},'GET without playback cannot renew the reconnect budget',31000);
+  const exhausted=await waitForNetworkExpiry(stalled,'GET without playback cannot renew the reconnect budget');
   assert.equal(exhausted.playback_generation,before.playback_generation);
   assert.equal(exhausted.cast.resume.is_paused,true);
   assert.equal(f.media.length,received+3,'all three automatic attempts fetched their file but stayed STOPPED');
@@ -133,13 +165,7 @@ try{
     assert.equal(s.player_control_command.play_intent,false);
     assert.deepEqual(s.cast.auto_reconnect,{attempt:1,limit:3});
     f.offline=true;
-    const attempts=new Set([1]);
-    const exhausted=await waitFor(async()=>{
-      const current=await f.state();
-      if(current.cast.auto_reconnect)attempts.add(current.cast.auto_reconnect.attempt);
-      return current.cast.error_code==='cast_reconnect_exhausted'&&current;
-    },'bounded recovery leaves local playback paused',31000);
-    assert.deepEqual([...attempts],[1,2,3]);
+    const exhausted=await waitForNetworkExpiry(s,'bounded recovery leaves local playback paused');
     assert.equal(exhausted.cast.auto_reconnect,null);assert.equal(exhausted.cast.busy,false);
     assert.equal(exhausted.playback_generation,generation);assert.equal(exhausted.cast.resume.position,119);
     assert.equal(exhausted.cast.resume.is_paused,true);

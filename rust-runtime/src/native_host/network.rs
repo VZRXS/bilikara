@@ -35,6 +35,7 @@ pub struct NetworkChange {
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub(super) wifi: network_switch::State,
     change: NetworkChange,
     pub(super) port: Port,
     pub(super) preferences: HostNetworkFile,
@@ -42,6 +43,9 @@ pub(crate) struct State {
     facts: Value,
 }
 impl State {
+    pub(super) fn generation(&self) -> u64 {
+        self.change.generation
+    }
     pub(crate) fn snapshot(&self) -> Value {
         json!({
             "generation": self.change.generation,
@@ -49,9 +53,9 @@ impl State {
             "last_reason": self.change.last_reason,
             "port": self.port,
             "settings": {"auto_switch_same_ssid": self.preferences.auto_switch_same_ssid},
-            "switch_capability": "unsupported",
-            "same_ssid": null,
-            "switch": null
+            "switch_capability": self.wifi.capability,
+            "same_ssid": self.wifi.same_ssid(Instant::now()),
+            "switch": self.wifi.progress(Instant::now())
         })
     }
     pub(super) fn diagnostics(&self) -> Value {
@@ -62,7 +66,7 @@ impl State {
             "port_status": self.port.status,
             "network_facts": self.facts,
             "discovery_outcome": null,
-            "switch_result": null
+            "switch_result": self.wifi.last_result
         })
     }
 }
@@ -240,6 +244,9 @@ pub(super) fn refresh_now(
     }
     let _guard = context.network.enter_refresh(reason)?;
     let seen = Observation::collect(context);
+    let capability = crate::network_platform::wifi()
+        .map(|p| p.capability())
+        .unwrap_or_default();
     *context
         .allowed_hosts
         .write()
@@ -254,6 +261,12 @@ pub(super) fn refresh_now(
             return Err(unavailable());
         }
         let session = app.native();
+        if session.network.wifi.expire(Instant::now())
+            || session.network.wifi.capability != capability
+        {
+            session.network.wifi.capability = capability;
+            session.revision += 1;
+        }
         let changed = publish(session, seen, access, reason);
         let snapshot = NetworkSnapshot {
             network: session.network.snapshot(),
@@ -303,7 +316,12 @@ pub(super) fn settings(context: &HostContext, body: Value) -> Result<Value, ApiE
     context
         .network
         .check_ready(context.stop.load(Ordering::Acquire))?;
-    if requested.auto_switch_same_ssid {
+    if requested.auto_switch_same_ssid
+        && with_app(|app| {
+            Ok(app.native().network.wifi.capability
+                == crate::network_platform::Capability::Unsupported)
+        })?
+    {
         return Err(ApiError::new(
             409,
             "network_switch_unsupported",

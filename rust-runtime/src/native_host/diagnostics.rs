@@ -374,6 +374,7 @@ fn artifact(
         let mut events = app.native_diagnostics();
         events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
         events["network"] = app.native().network.diagnostics();
+        events["network"]["discovery_outcome"] = json!(app.native().cast.discovery_outcome);
         Ok((
             app.native_core_snapshot()?,
             events,

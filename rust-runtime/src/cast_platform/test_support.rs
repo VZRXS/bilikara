@@ -1,7 +1,11 @@
 //! Thread-scoped registry: tests exercise production acquire/install paths without
 //! replacing the process platform or affecting concurrent tests/worker threads.
 use super::*;
-use std::{cell::RefCell, collections::BTreeSet, sync::Mutex};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
 
 thread_local! {
     static REGISTRY: RefCell<Option<Arc<OnceLock<Installed>>>> = const { RefCell::new(None) };
@@ -24,6 +28,8 @@ pub(crate) fn scoped<T>(action: impl FnOnce() -> T) -> T {
 pub(crate) struct RecordingPlatform {
     active: Mutex<BTreeSet<u64>>,
     pub events: Mutex<Vec<(u64, bool)>>,
+    pub output_events: Mutex<Vec<(u64, bool)>>,
+    output_modes: Mutex<BTreeMap<u64, ServiceOutputMode>>,
     pub facts_reads: std::sync::atomic::AtomicUsize,
     pub on_begin: Option<fn()>,
 }
@@ -58,11 +64,42 @@ impl CastPlatform for RecordingPlatform {
         assert!(self.active.lock().unwrap().remove(&id));
         self.events.lock().unwrap().push((id, false));
     }
-    fn output_active(&self, _: u64, _: bool) -> Result<(), PlatformError> {
+    fn output_active(&self, id: u64, active: bool) -> Result<(), PlatformError> {
+        self.output_mode(id, if active { 2 } else { 0 })
+    }
+    fn output_mode(&self, id: u64, mode: i32) -> Result<(), PlatformError> {
+        let mut modes = self.output_modes.lock().unwrap();
+        match mode {
+            0 => {
+                modes.remove(&id);
+            }
+            1 => {
+                modes.insert(id, ServiceOutputMode::Retained);
+            }
+            2 => {
+                modes.insert(id, ServiceOutputMode::Playing);
+            }
+            _ => panic!("unexpected output lease mode {mode}"),
+        }
+        self.output_events.lock().unwrap().push((id, mode != 0));
         Ok(())
     }
     fn network_facts(&self) -> NetworkFacts {
         self.facts_reads.fetch_add(1, Ordering::Relaxed);
-        NetworkFacts::default()
+        let modes = self.output_modes.lock().unwrap();
+        let output_mode = if modes
+            .values()
+            .any(|mode| *mode == ServiceOutputMode::Playing)
+        {
+            ServiceOutputMode::Playing
+        } else if modes.is_empty() {
+            ServiceOutputMode::Stopped
+        } else {
+            ServiceOutputMode::Retained
+        };
+        NetworkFacts {
+            output_mode: Some(output_mode),
+            ..Default::default()
+        }
     }
 }

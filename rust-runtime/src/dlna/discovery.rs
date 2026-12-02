@@ -58,8 +58,17 @@ pub async fn discover(
     cancel: &CancellationToken,
     publish: impl FnMut(DiscoveryUpdate),
 ) -> Operation<Vec<Renderer>> {
+    discover_for(SEARCH_WINDOW, cancel, publish).await
+}
+
+pub(crate) async fn discover_for(
+    window: Duration,
+    cancel: &CancellationToken,
+    publish: impl FnMut(DiscoveryUpdate),
+) -> Operation<Vec<Renderer>> {
     let _multicast = crate::cast_platform::DiscoveryLease::acquire();
-    let (interfaces, policy, options) = discovery_setup();
+    let (interfaces, policy, mut options) = discovery_setup();
+    options.window = options.window.min(window);
     discover_on(interfaces, policy, options, cancel, publish).await
 }
 

@@ -44,6 +44,7 @@ pub(super) fn legacy_error(code: &str) -> &str {
         "soap_fault" => "purek_receiver_fault",
         "cast_backend_unavailable" => "purek_output_backend_unavailable",
         "cast_receiver_unreachable"
+        | "cast_network_wait_expired"
         | "cast_reconnect_exhausted"
         | "cast_receiver_stalled"
         | "cast_transport_stopped" => "purek_output_interrupted",
@@ -131,6 +132,9 @@ impl State {
     }
 
     pub(crate) fn pipeline_reason(&self) -> Option<&'static str> {
+        if self.phase == Phase::WaitingNetwork {
+            return Some("waiting_network");
+        }
         if self.owns_playback && self.composited.is_some() {
             return self.composite_fallback;
         }
@@ -160,7 +164,7 @@ impl State {
             "requested_target":if self.output_enabled || self.self_test_owns_output() {"purek"} else {"local"},
             "status":status,"available":super::media::output_available(),
             "authorized":self.connected,"can_manage":host,"experimental":true,"qualified":false,
-            "busy":self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output(),
+            "busy":self.phase != Phase::WaitingNetwork && (self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output()),
             "desired_playing":self.output_enabled && !self.paused,"position":self.position,"duration":self.duration,
             "transition_remaining_ms":0,"pipeline_level":self.pipeline_level(),
             "volume_control":self.volume_control(),
@@ -390,12 +394,14 @@ impl State {
             .selected
             .as_ref()
             .and_then(|key| self.renderers.iter().find(|r| renderer_key(r) == *key));
-        json!({"auto_discovery":self.auto_discovery,"busy":self.room_busy || self.pending.is_some() || self.control_busy,
+        json!({"auto_discovery":self.auto_discovery,"busy":self.phase != Phase::WaitingNetwork && (self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy),
+            "phase":self.projected_phase(),"auto_reconnect":self.auto_reconnect_snapshot(),
+            "waiting_network":self.wait_snapshot(),"discovery_outcome":self.discovery_outcome,"discovery_hint":self.discovery_hint,
             "connected":self.connected,"room_name":self.room.as_ref().map(|r| &r.name),
             "connection_type":self.room.as_ref().map(super::super::purek::Room::connection_type),
             "room_kind":self.room.as_ref().and_then(super::super::purek::Room::room_kind),
             "discovered":self.renderers.iter().map(|r|r.description.name.chars().take(100).collect::<String>()).collect::<Vec<_>>(),
-            "error_code":self.room_error_projection().map(|(code,_)|code),
+            "error_code":if self.error_code.as_deref() == Some("cast_network_wait_expired") {self.error_code.as_deref()} else {self.room_error_projection().map(|(code,_)|code)},
             "error_stage":self.room_error_projection().map(|(_,stage)|stage),
             "capabilities":{"dlna_sender":false,"airplay":"system"},
             "output":{"schema_version":1,"target_room_id":self.connection_id,"generation":self.generation.max(self.room_generation),

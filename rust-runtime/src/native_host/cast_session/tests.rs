@@ -1195,6 +1195,27 @@ fn platform_callback_fences_old_output() {
 }
 
 #[test]
+fn rediscovery_matches_udn_after_address_change_and_rejects_a_reused_address() {
+    let fixture = Receiver::new();
+    let old = fixture.renderer();
+    let expected = preference_key(&old).unwrap();
+    let mut wrong = old.clone();
+    wrong.description.id = "uuid:other-room".into();
+    let mut moved = old.clone();
+    moved.description.location = "http://192.168.4.52:8000/description".into();
+    assert!(rediscovered_receiver(vec![wrong.clone()], &expected).is_none());
+    let matched = rediscovered_receiver(vec![wrong, moved.clone()], &expected).unwrap();
+    let mut state = State::default();
+    state.admit_renderer(&old);
+    state.admit_renderer(&matched);
+    assert_eq!(state.renderers.len(), 1);
+    assert_eq!(
+        state.renderers[0].description.location,
+        moved.description.location
+    );
+}
+
+#[test]
 fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
@@ -1232,10 +1253,84 @@ fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
     .unwrap();
     worker::restore(12, Some("timeout".into()));
     let exhausted = host.snapshot();
-    assert_eq!(exhausted["cast"]["error_code"], "cast_reconnect_exhausted");
+    assert_eq!(exhausted["cast"]["phase"], "waiting_network");
+    assert_eq!(
+        exhausted["cast"]["waiting_network"]["cause"],
+        "cast_receiver_unreachable"
+    );
+    assert_eq!(exhausted["cast"]["waiting_network"]["limit_ms"], 600000);
+    assert_eq!(exhausted["cast"]["waiting_network"]["attempts"], 0);
+    assert_eq!(
+        exhausted["media_output"]["pipeline_reason"],
+        "waiting_network"
+    );
+    assert_eq!(exhausted["media_output"]["target"], "local");
     assert_eq!(exhausted["cast"]["busy"], false);
+    assert_eq!(exhausted["media_output"]["busy"], false);
+    assert_eq!(exhausted["purek"]["busy"], false);
     assert!(exhausted["cast"]["auto_reconnect"].is_null());
     assert_eq!(exhausted["cast"]["resume"], paused["cast"]["resume"]);
+    // This test drives the worker clock itself. Observe the real route's wake
+    // permit before advancing the deadline without starting a second worker.
+    let (wake, room_generation) = with_app(|app| {
+        let state = &mut app.native().cast;
+        state.worker_started = true;
+        Ok((
+            state
+                .reconnect
+                .as_ref()
+                .unwrap()
+                .wait
+                .as_ref()
+                .unwrap()
+                .wake
+                .clone(),
+            state.room_generation,
+        ))
+    })
+    .unwrap();
+    let accepted = host.post("/api/cast/retry-now", json!({})).unwrap();
+    assert_eq!(accepted, json!({"accepted":true,"operation_id":12}));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_millis(100), wake.notified())
+            .await
+            .unwrap()
+    });
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.worker_started = false;
+        assert_eq!(state.room_generation, room_generation);
+        assert_eq!(
+            state.platform_output_id,
+            Some(state.held_output.as_ref().unwrap().id())
+        );
+        state.pending.take();
+        state.reconnect.as_mut().unwrap().deadline = Instant::now();
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("timeout".into()));
+    let expired = host.snapshot();
+    assert_eq!(expired["cast"]["phase"], "recovering");
+    assert_eq!(expired["cast"]["error_code"], "cast_network_wait_expired");
+    assert!(expired["cast"]["waiting_network"].is_null());
+    assert!(with_app(|app| Ok(app.native().cast.held_output.is_none())).unwrap());
+    assert_eq!(
+        host.post("/api/cast/retry-now", json!({}))
+            .unwrap_err()
+            .code,
+        "cast_not_waiting"
+    );
+    assert_eq!(
+        host.post("/api/cast/retry-now", json!({"device_key":"unexpected"}))
+            .unwrap_err()
+            .status,
+        400
+    );
 
     casting();
     worker::restore(12, Some("cast_receiver_unreachable".into()));
@@ -1253,6 +1348,68 @@ fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
     let voluntary = host.snapshot();
     assert!(voluntary["cast"]["auto_reconnect"].is_null());
     assert_eq!(voluntary["cast"]["resume"]["is_paused"], false);
+}
+
+#[test]
+fn disconnect_while_waiting_for_network_releases_platform_output() {
+    use crate::cast_platform::{self, test_support};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    test_support::scoped(|| {
+        let platform = Arc::new(test_support::RecordingPlatform::default());
+        cast_platform::install(platform.clone()).unwrap();
+        let host = Host::new();
+        let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.operation = 1;
+            cast.playback_generation = generation;
+            cast.owns_playback = true;
+            cast.output_enabled = true;
+            cast.connected = true;
+            cast.selected = Some("receiver".into());
+            Ok(())
+        })
+        .unwrap();
+        worker::restore(1, Some("cast_receiver_unreachable".into()));
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.pending.take();
+            cast.reconnect.as_mut().unwrap().deadline = Instant::now();
+            Ok(())
+        })
+        .unwrap();
+        worker::restore(1, Some("timeout".into()));
+        let waiting = host.snapshot();
+        assert_eq!(waiting["cast"]["phase"], "waiting_network");
+        assert_eq!(waiting["cast"]["busy"], false);
+        let lease = with_app(|app| {
+            let cast = &app.native().cast;
+            let id = cast.held_output.as_ref().unwrap().id();
+            assert_eq!(cast.platform_output_id, Some(id));
+            Ok(id)
+        })
+        .unwrap();
+        let retained = platform.output_events.lock().unwrap().clone();
+        assert!(!retained.is_empty() && retained.iter().all(|event| *event == (lease, true)));
+
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+        assert_eq!(idle["cast"]["waiting_network"], Value::Null);
+        assert_eq!(idle["cast"]["error_code"], Value::Null);
+        with_app(|app| {
+            let cast = &app.native().cast;
+            assert!(cast.held_output.is_none());
+            assert_eq!(cast.platform_output_id, None);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            &platform.output_events.lock().unwrap()[retained.len()..],
+            &[(lease, false)]
+        );
+    });
 }
 
 #[test]

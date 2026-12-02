@@ -35,6 +35,8 @@ mod media_routing;
 pub mod native_host;
 mod native_host_storage;
 mod native_video;
+#[cfg(feature = "native-host")]
+pub mod network_platform;
 mod networking;
 pub mod playlist_export;
 #[cfg(feature = "portable-loudness")]

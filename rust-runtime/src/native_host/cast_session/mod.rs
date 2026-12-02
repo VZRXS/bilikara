@@ -15,6 +15,7 @@ pub(crate) use receiver_volume::Level as ReceiverLevel;
 pub(super) mod self_test;
 mod show;
 mod splice;
+mod wifi_search;
 mod worker;
 pub(crate) use projection::output_command;
 
@@ -27,6 +28,7 @@ pub(crate) enum Phase {
     Connecting,
     Active,
     Recovering,
+    WaitingNetwork,
 }
 
 #[derive(Clone)]
@@ -45,6 +47,7 @@ pub(crate) enum PairingRoom {
 pub(crate) enum Request {
     Discover(Option<String>),
     Reconnect,
+    WaitNetwork,
     Connect {
         output: crate::cast_platform::OutputLease,
         renderer: Option<Box<Renderer>>,
@@ -67,8 +70,17 @@ pub(crate) struct Reconnect {
     was_paused: bool,
     attempt: usize,
     deadline: std::time::Instant,
+    wait: Option<WaitNetwork>,
 }
 
+const WAIT_NETWORK_LIMIT: Duration = Duration::from_secs(600);
+#[derive(Clone)]
+struct WaitNetwork {
+    wake: Arc<tokio::sync::Notify>,
+    attempts: u32,
+    last_attempt: std::time::Instant,
+    network_generation: u64,
+}
 const RECONNECT_BACKOFF: [u64; 3] = [1, 2, 4];
 #[derive(Clone, Debug)]
 pub(crate) enum Control {
@@ -108,6 +120,11 @@ pub(crate) struct State {
     pub(super) switching_track: bool,
     pub connection_id: Option<String>,
     pub reconnect: Option<Reconnect>,
+    #[cfg(test)]
+    pub(super) fixture_network_wait: Option<Duration>,
+    pub(super) held_output: Option<crate::cast_platform::OutputLease>,
+    pub(super) discovery_outcome: Option<&'static str>,
+    pub(super) discovery_hint: Option<&'static str>,
     pub(super) address_confirmed: bool,
     pub connection_cancel: Option<CancellationToken>,
     pub offset_mode: bilikara_rust::output_audio::OffsetMode,
@@ -179,6 +196,20 @@ pub(crate) struct State {
     pub worker_mutation: bool,
 }
 impl State {
+    fn admit_renderer(&mut self, renderer: &Renderer) {
+        let key = renderer_key(renderer);
+        self.authorization_required
+            .retain(|row| !row.same_device(renderer));
+        if let Some(existing) = self.renderers.iter_mut().find(|r| renderer_key(r) == key) {
+            *existing = renderer.clone();
+        } else {
+            self.renderers.push(renderer.clone());
+        }
+        self.selected = Some(key);
+        self.discovery_outcome = None;
+        self.discovery_hint = None;
+        self.connected = true;
+    }
     pub(super) fn discovered_pairing_location(&self, key: Option<&str>) -> Option<&str> {
         let key = key.or(self.selected.as_deref());
         let mut matches = self.renderers.iter().filter(|renderer| {
@@ -212,8 +243,10 @@ impl State {
             })
             .cloned()
             .unwrap_or_default();
-        json!({"self_test":self.self_test.snapshot(),"phase":if self.reconnect.is_some() {Phase::Recovering} else {self.phase},"owns_playback":self.owns_playback,
-            "auto_reconnect":self.reconnect.as_ref().map(|r|json!({"attempt":r.attempt,"limit":RECONNECT_BACKOFF.len()})),
+        let waiting = self.phase == Phase::WaitingNetwork;
+        json!({"self_test":self.self_test.snapshot(),"phase":self.projected_phase(),"owns_playback":self.owns_playback,
+            "auto_reconnect":self.auto_reconnect_snapshot(),"waiting_network":self.wait_snapshot(),
+            "discovery_outcome":self.discovery_outcome,"discovery_hint":self.discovery_hint,
             "network_hint":self.network_facts.network_hint(),"network_facts":self.network_facts,
             "connected":self.connected,"output_enabled":self.output_enabled,
             "pipeline_running":self.pipeline_running,"pipeline_result":self.pipeline_result,
@@ -228,9 +261,56 @@ impl State {
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
             "picture":preference.picture,"compositing":crate::cast_compositor::capability(),
-            "busy":self.reconnect.is_some() || self.control_busy || self.pending.is_some() || self.pipeline_running,"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
+            "busy":!waiting && (self.reconnect.is_some() || self.control_busy || self.pending.is_some() || self.pipeline_running),"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
+    }
+    fn projected_phase(&self) -> Phase {
+        if self.phase != Phase::WaitingNetwork && self.reconnect.is_some() {
+            Phase::Recovering
+        } else {
+            self.phase
+        }
+    }
+    fn auto_reconnect_snapshot(&self) -> Option<Value> {
+        self.reconnect
+            .as_ref()
+            .filter(|r| r.wait.is_none())
+            .map(|r| json!({"attempt":r.attempt,"limit":RECONNECT_BACKOFF.len()}))
+    }
+    fn network_wait_limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.fixture_network_wait {
+            return limit;
+        }
+        WAIT_NETWORK_LIMIT
+    }
+    fn wait_snapshot(&self) -> Option<Value> {
+        let retry = self.reconnect.as_ref()?;
+        let wait = retry.wait.as_ref()?;
+        Some(
+            json!({"remaining_ms":retry.deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64,
+            "limit_ms":self.network_wait_limit().as_millis() as u64,"attempts":wait.attempts,"cause":retry.cause}),
+        )
+    }
+    pub(super) fn update_discovery_hint(&mut self, count: Option<u16>) {
+        self.discovery_hint = matches!(self.discovery_outcome, Some("empty" | "failed")).then_some(
+            if count.is_some_and(|n| n >= 2) {
+                "same_ssid_multi_ap"
+            } else {
+                "generic"
+            },
+        );
     }
     fn replace(&mut self, request: Request, phase: Phase) {
+        if matches!(request, Request::Discover(_)) {
+            self.discovery_outcome = None;
+            self.discovery_hint = None;
+            self.renderers.clear();
+            self.authorization_required.clear();
+        } else if self.phase == Phase::Discovering {
+            self.discovery_outcome = Some("cancelled");
+            self.discovery_hint = None;
+        }
+        self.held_output = None;
         self.reconnect = None;
         if matches!(&request, Request::Connect { .. }) {
             self.duration = 0.0;
@@ -350,6 +430,11 @@ fn preference_key(renderer: &Renderer) -> Option<String> {
 fn renderer_key(renderer: &Renderer) -> String {
     preference_key(renderer).unwrap_or_else(|| renderer.context.device_key.clone())
 }
+fn rediscovered_receiver(devices: Vec<Renderer>, expected: &str) -> Option<Renderer> {
+    devices
+        .into_iter()
+        .find(|r| preference_key(r).as_deref() == Some(expected))
+}
 
 /// Disconnect's room policy. Only a Host-prepared, authorized Pure K room may
 /// survive a `retain_room` request (device self-test). A room still staged by
@@ -461,6 +546,14 @@ pub(super) fn route(
     }
     with_app(|app| {
         app.native_authorize(identity, path != "/api/cast/command")?;
+        if path == "/api/cast/retry-now" && !body.as_object().is_some_and(serde_json::Map::is_empty)
+        {
+            return Err(ApiError::new(
+                400,
+                "invalid",
+                "Expected an empty retry request",
+            ));
+        }
         if method != Method::POST || !body.is_object() {
             return Err(ApiError::invalid("Cast requires POST JSON"));
         }
@@ -573,12 +666,30 @@ pub(super) fn route(
             }
             return app.native_snapshot(true);
         }
+        if path == "/api/cast/retry-now" && app.native().cast.phase != Phase::WaitingNetwork {
+            return Err(ApiError::new(
+                409,
+                "cast_not_waiting",
+                "Cast is not waiting for a network",
+            ));
+        }
         if (app.native().cast.pipeline_running || app.native().cast.self_test.running)
             && path != "/api/cast/disconnect"
         {
             return Err(ApiError::new(409, "cast_busy", "Pipeline test is running"));
         }
         match path {
+            "/api/cast/retry-now" => {
+                let state = &app.native().cast;
+                let wait = state
+                    .reconnect
+                    .as_ref()
+                    .and_then(|r| r.wait.as_ref())
+                    .ok_or_else(|| {
+                        ApiError::new(409, "cast_not_waiting", "Cast is not waiting for a network")
+                    })?;
+                wait.wake.notify_one();
+            }
             "/api/cast/output" => {
                 let enabled = body["enabled"]
                     .as_bool()
@@ -636,7 +747,10 @@ pub(super) fn route(
                 state.control_busy = true;
             }
             "/api/cast/discover" => {
-                if app.native().cast.connected || app.native().cast.owns_playback {
+                if app.native().cast.connected
+                    || app.native().cast.owns_playback
+                    || app.native().cast.reconnect.is_some()
+                {
                     return Err(ApiError::new(
                         409,
                         "cast_busy",

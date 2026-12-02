@@ -143,62 +143,22 @@ pub(super) fn run(context: Arc<HostContext>) {
                             biased;
                             _ = cancel.cancelled() => Err(error("cancelled")),
                             _ = tokio::time::sleep(Duration::from_secs(RECONNECT_BACKOFF[retry.attempt - 1])) =>
-                                prepare_reconnect(id, &retry),
+                                prepare_reconnect(id, &retry, None),
                         };
                         if let Err(e) = result {
                             restore(id, Some(e.code));
                         }
                     }
                 }
+                Request::WaitNetwork => {
+                    if let Some(retry) = retry && let Err(e) = wait_network(&context, id, &retry, &cancel).await {
+                        restore(id, Some(e.code));
+                    }
+                }
                 Request::Disconnect => {
                     restore(id, None);
                 }
-                Request::Discover(location) => {
-                    if let Ok(trace) = SessionTrace::new(
-                        platform(),
-                        diagnostics::TargetKind::Generic,
-                        env!("CARGO_PKG_VERSION"),
-                        std::env::consts::OS,
-                    ) {
-                        let trace = Arc::new(trace);
-                        let connection = trace.begin_connection();
-                        update(id, |s| s.trace = Some(trace.clone()));
-                        let result = if let Some(location) = location {
-                            record(
-                                &trace,
-                                connection,
-                                None,
-                                load_renderer(&location, &cancel).await,
-                            )
-                            .map(|r| vec![r])
-                        } else {
-                            let result = discovery::discover(&cancel, |event| {
-                                trace.discovery(connection, &event);
-                                match event {
-                                    discovery::DiscoveryUpdate::Renderers(renderers) => {
-                                        update(id, |s| s.renderers = renderers);
-                                    }
-                                    discovery::DiscoveryUpdate::AuthorizationRequired(gated) => {
-                                        update(id, |s| s.authorization_required = gated);
-                                    }
-                                    _ => {}
-                                }
-                            })
-                            .await;
-                            result.result.map_err(|e| error(e.code.as_str()))
-                        };
-                        trace.finish(cancel.is_cancelled());
-                        let facts = crate::cast_platform::network_facts();
-                        update(id, |s| {
-                            s.network_facts = facts;
-                            s.phase = Phase::Idle;
-                            match result {
-                                Ok(r) => s.renderers = r,
-                                Err(e) => s.error_code = Some(e.code),
-                            }
-                        });
-                    }
-                }
+                Request::Discover(location) => discover(&context, id, location, &cancel).await,
                 Request::Connect {
                     output,
                     renderer,
@@ -269,7 +229,7 @@ pub(super) fn run(context: Arc<HostContext>) {
                             Ok(())
                         });
                     }
-                    restore(id, result.err().map(|e| e.code));
+                    restore_with_output(id, result.err().map(|e| e.code), Some(output));
                 }
             }
             cancel.cancel();
@@ -282,12 +242,95 @@ pub(super) fn run(context: Arc<HostContext>) {
             let state = &mut app.native().cast;
             state.pending = None;
             state.reconnect = None;
+            state.held_output = None;
             state.worker_started = false;
             Ok(state.operation)
         }) {
             restore(id, None);
         }
     });
+}
+
+async fn discover(
+    context: &HostContext,
+    id: u64,
+    location: Option<String>,
+    cancel: &CancellationToken,
+) {
+    if let Ok(trace) = SessionTrace::new(
+        platform(),
+        diagnostics::TargetKind::Generic,
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+    ) {
+        let trace = Arc::new(trace);
+        let connection = trace.begin_connection();
+        update(id, |s| s.trace = Some(trace.clone()));
+        let result = if let Some(location) = location {
+            record(
+                &trace,
+                connection,
+                None,
+                load_renderer(&location, cancel).await,
+            )
+            .map(|r| vec![r])
+        } else {
+            let result = discovery::discover(cancel, |event| {
+                trace.discovery(connection, &event);
+                match event {
+                    discovery::DiscoveryUpdate::Renderers(renderers) => {
+                        update(id, |s| s.renderers = renderers);
+                    }
+                    discovery::DiscoveryUpdate::AuthorizationRequired(gated) => {
+                        update(id, |s| s.authorization_required = gated);
+                    }
+                    _ => {}
+                }
+            })
+            .await;
+            result.result.map_err(|e| error(e.code.as_str()))
+        };
+        let facts = crate::cast_platform::network_facts();
+        let empty = result.as_ref().is_ok_and(|r| r.is_empty());
+        let outcome = update(id, |s| {
+            s.network_facts = facts;
+            let outcome = wifi_search::outcome(
+                cancel.is_cancelled(),
+                result.is_ok(),
+                !empty,
+                !s.authorization_required.is_empty(),
+            );
+            if let Ok(r) = result {
+                s.renderers = r;
+            } else if let Err(e) = result {
+                s.error_code = Some(e.code);
+            }
+            s.discovery_outcome = Some(outcome);
+            s.update_discovery_hint(None);
+            outcome
+        });
+        if outcome == Some("empty") && !cancel.is_cancelled() {
+            wifi_search::on_empty(context, id, cancel, &trace, connection).await;
+        }
+        let _ = with_app(|app| {
+            let session = app.native();
+            if session.cast.operation == id {
+                session.cast.phase = Phase::Idle;
+                session
+                    .cast
+                    .update_discovery_hint(session.network.wifi.ap_count());
+                session.revision += 1;
+            }
+            Ok(())
+        });
+        trace.finish(cancel.is_cancelled());
+    } else {
+        update(id, |s| {
+            s.phase = Phase::Idle;
+            s.discovery_outcome = Some("failed");
+            s.update_discovery_hint(None);
+        });
+    }
 }
 
 fn reconnect_current(app: &mut crate::app_state::AppState, r: &Reconnect) -> bool {
@@ -362,7 +405,158 @@ fn confirm_takeover(
     Ok(())
 }
 
-fn prepare_reconnect(id: u64, retry: &Reconnect) -> Result<(), ApiError> {
+async fn wait_for_retry(
+    wait: &WaitNetwork,
+    deadline: Instant,
+    mut changes: tokio::sync::watch::Receiver<network::NetworkChange>,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    let mut next_poll = wait.last_attempt + Duration::from_secs(30);
+    loop {
+        let change = *changes.borrow_and_update();
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(error("cast_network_wait_expired"));
+        }
+        if change.generation != wait.network_generation
+            && (wait.attempts == 0
+                || change.last_reason == network::RefreshReason::Manual
+                || now >= wait.last_attempt + Duration::from_secs(10))
+        {
+            break;
+        }
+        if now >= next_poll {
+            if change.lan_available {
+                break;
+            }
+            next_poll = now + Duration::from_secs(30);
+        }
+        let mut wake_at = deadline.min(next_poll);
+        if change.generation != wait.network_generation {
+            wake_at = wake_at.min(wait.last_attempt + Duration::from_secs(10));
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(error("cancelled")),
+            _ = wait.wake.notified() => break,
+            event = changes.changed() => if event.is_err() { return Err(error("stopped")); },
+            _ = tokio::time::sleep_until(wake_at.into()) => {}
+        }
+    }
+    Ok(())
+}
+
+async fn wait_network(
+    context: &HostContext,
+    id: u64,
+    retry: &Reconnect,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    let wait = retry
+        .wait
+        .as_ref()
+        .ok_or_else(|| error("cast_not_waiting"))?;
+    wait_for_retry(wait, retry.deadline, context.subscribe_network(), cancel).await?;
+    let generic = with_app(|app| {
+        let generation = app.native().network.generation();
+        let state = &mut app.native().cast;
+        if state.operation != id || cancel.is_cancelled() {
+            return Err(error("cancelled"));
+        }
+        let wait = state
+            .reconnect
+            .as_mut()
+            .and_then(|r| r.wait.as_mut())
+            .ok_or_else(|| error("cast_not_waiting"))?;
+        wait.attempts += 1;
+        wait.last_attempt = Instant::now();
+        wait.network_generation = generation;
+        state.phase = Phase::Recovering;
+        let generic = state
+            .room
+            .as_ref()
+            .is_some_and(|r| r.authorization.is_none());
+        app.native().revision += 1;
+        Ok(generic)
+    })?;
+    // The hash used by preference_key is a stable canonical UDN. A gated Pure K
+    // room must go through its original credential and address revalidation.
+    let renderer = if generic {
+        discovery::discover_for(Duration::from_secs(10), cancel, |_| {})
+            .await
+            .result
+            .ok()
+            .and_then(|devices| rediscovered_receiver(devices, &retry.device))
+    } else {
+        None
+    };
+    if cancel.is_cancelled() {
+        return Err(error("cancelled"));
+    }
+    prepare_reconnect(id, retry, renderer)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn waiting_wakes_on_network_manual_or_online_poll_and_keeps_the_original_deadline() {
+    use network::{NetworkChange, RefreshReason};
+    let now = Instant::now();
+    let (tx, rx) = tokio::sync::watch::channel(NetworkChange::default());
+    let mut wait = WaitNetwork {
+        wake: Arc::default(),
+        attempts: 1,
+        last_attempt: now - Duration::from_secs(31),
+        network_generation: 0,
+    };
+    let stop = CancellationToken::new();
+    let deadline = now + WAIT_NETWORK_LIMIT;
+    let tick = Duration::from_millis(10);
+    assert!(
+        tokio::time::timeout(tick, wait_for_retry(&wait, deadline, rx.clone(), &stop))
+            .await
+            .is_err()
+    );
+    tx.send_modify(|s| s.lan_available = true);
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    wait.last_attempt = now;
+    tx.send_modify(|s| {
+        s.generation += 1;
+        s.last_reason = RefreshReason::WindowsNotify;
+    });
+    assert!(
+        tokio::time::timeout(tick, wait_for_retry(&wait, deadline, rx.clone(), &stop))
+            .await
+            .is_err()
+    );
+    wait.wake.notify_one();
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    wait.attempts = 0;
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    wait.attempts = 1;
+    tx.send_modify(|s| s.last_reason = RefreshReason::Manual);
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_retry(&wait, now, rx, &stop)
+            .await
+            .unwrap_err()
+            .code,
+        "cast_network_wait_expired"
+    );
+}
+
+fn prepare_reconnect(
+    id: u64,
+    retry: &Reconnect,
+    renderer: Option<Renderer>,
+) -> Result<(), ApiError> {
     with_app(|app| {
         let current = reconnect_current(app, retry);
         let s = &mut app.native().cast;
@@ -377,9 +571,12 @@ fn prepare_reconnect(id: u64, retry: &Reconnect) -> Result<(), ApiError> {
             .authorization
             .clone()
             .map(|room| PairingRoom::Prepared(Box::new(room)));
-        let location = qr.is_none().then(|| room.description.to_string());
-        let output =
-            crate::cast_platform::OutputLease::acquire_retained().map_err(|e| error(e.code()))?;
+        let location = (qr.is_none() && renderer.is_none()).then(|| room.description.to_string());
+        let output = match s.held_output.take() {
+            Some(lease) => lease,
+            None => crate::cast_platform::OutputLease::acquire_retained()
+                .map_err(|e| error(e.code()))?,
+        };
         s.platform_output_id = Some(output.id());
         s.output_enabled = true;
         s.position = retry.position;
@@ -389,7 +586,7 @@ fn prepare_reconnect(id: u64, retry: &Reconnect) -> Result<(), ApiError> {
         s.room_busy = true;
         s.pending = Some(Request::Connect {
             output,
-            renderer: None,
+            renderer: renderer.map(Box::new),
             qr,
             location,
             confirmed: s.address_confirmed,
@@ -414,12 +611,20 @@ fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), 
 }
 
 pub(super) fn restore(id: u64, failure: Option<String>) {
+    restore_with_output(id, failure, None);
+}
+fn restore_with_output(
+    id: u64,
+    failure: Option<String>,
+    output: Option<crate::cast_platform::OutputLease>,
+) {
     let _ = with_app(|app| {
         let generation = app
             .native_cast_input()
             .ok()
             .map(|input| input.playback_generation);
         let local_output_active = app.native().local_output.controller.owns_playback;
+        let network_generation = app.native().network.generation();
         let state = &mut app.native().cast;
         let mut hand_back = state.owns_playback || state.resume.is_some();
         let mut failure = failure;
@@ -451,6 +656,7 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
                     handback_position_observed: false,
                     was_paused: state.paused,
                     attempt: 0,
+                    wait: None,
                     deadline: Instant::now() + Duration::from_secs(30),
                 });
             }
@@ -481,7 +687,15 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
                                 | "cast_purek_http"
                         )
                     );
-                    if transient
+                    let now = Instant::now();
+                    let timeout = now >= r.deadline;
+                    let transient =
+                        transient || (failure.as_deref() == Some("cancelled") && timeout);
+                    if r.wait.is_some() && timeout {
+                        failure = Some("cast_network_wait_expired".into());
+                        hand_back = false;
+                    } else if transient
+                        && r.wait.is_none()
                         && r.attempt < RECONNECT_BACKOFF.len()
                         && Instant::now() < r.deadline
                     {
@@ -490,8 +704,34 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
                         state.reconnect = Some(r);
                         state.pending = Some(Request::Reconnect);
                         state.cancel = CancellationToken::new();
-                    } else {
-                        failure = Some("cast_reconnect_exhausted".into());
+                    } else if transient {
+                        let lease = output
+                            .or_else(|| state.held_output.take())
+                            .map(Ok)
+                            .unwrap_or_else(crate::cast_platform::OutputLease::acquire_retained);
+                        match lease.and_then(|lease| {
+                            lease.set_paused(true)?;
+                            Ok(lease)
+                        }) {
+                            Ok(lease) => {
+                                if r.wait.is_none() {
+                                    r.deadline = now + state.network_wait_limit();
+                                    r.wait = Some(WaitNetwork {
+                                        wake: Arc::default(),
+                                        attempts: 0,
+                                        last_attempt: now,
+                                        network_generation,
+                                    });
+                                }
+                                state.held_output = Some(lease);
+                                failure = Some(r.cause.clone());
+                                state.reconnect = Some(r);
+                                state.pending = Some(Request::WaitNetwork);
+                                state.cancel = CancellationToken::new();
+                                hand_back = false;
+                            }
+                            Err(e) => failure = Some(e.code().into()),
+                        }
                     }
                 } else {
                     // The local program or prepared room changed during backoff.
@@ -512,18 +752,24 @@ pub(super) fn restore(id: u64, failure: Option<String>) {
             state
                 .receiver_volume
                 .reset_connection(state.reconnect.is_some());
-            state.platform_output_id = None;
+            if state.reconnect.is_none() {
+                state.held_output = None;
+            }
+            state.platform_output_id = state.held_output.as_ref().map(|lease| lease.id());
             state.connected = false;
             state.connection_id = None;
             state.room_busy = false;
             state.output_enabled = false;
             state.pipeline_running = false;
             state.error_code = state.platform_stop_error.map(str::to_owned).or(failure);
-            state.phase = if matches!(
+            state.phase = if state.held_output.is_some() {
+                Phase::WaitingNetwork
+            } else if matches!(
                 state.error_code.as_deref(),
                 Some(
                     "cast_receiver_unreachable"
                         | "cast_reconnect_exhausted"
+                        | "cast_network_wait_expired"
                         | "cast_receiver_stalled"
                         | "cast_transport_stopped"
                 )
@@ -697,7 +943,7 @@ async fn connect(
                 }
                 let state = &mut app.native().cast;
                 state.address_confirmed = confirmed;
-                state.connected = true;
+                state.admit_renderer(&renderer);
                 state.room_busy = false;
                 state.connection_cancel = None;
                 state.connection_id = Some(token()?);
@@ -706,6 +952,9 @@ async fn connect(
                 }
                 if let Some(room) = state.room.as_mut().filter(|r| r.authorization.is_none()) {
                     room.name = renderer.description.name.chars().take(100).collect();
+                    if let Ok(location) = url::Url::parse(&renderer.description.location) {
+                        room.description = location;
+                    }
                 }
                 if state.room.is_none() {
                     state.room = Some(super::super::purek::Room {
@@ -803,7 +1052,7 @@ pub(super) async fn handoff(
         state.cancel = cancel.clone();
         state.mux_stop = Arc::new(AtomicBool::new(false));
         state.owns_playback = true;
-        state.connected = true;
+        state.admit_renderer(&renderer);
         // Self-tests use ordinary LAN admission. A previous receiver's
         // explicit address confirmation does not carry over to this one.
         state.address_confirmed = false;
@@ -956,18 +1205,6 @@ async fn play_session(
         let state = &mut app.native().cast;
         if state.operation != id {
             return Err(error("cancelled"));
-        }
-        state.selected = Some(renderer_key(&renderer));
-        // A paired receiver is a normal device now; drop its scan-authorization row.
-        state
-            .authorization_required
-            .retain(|gated| !gated.same_device(&renderer));
-        if !state
-            .renderers
-            .iter()
-            .any(|r| renderer_key(r) == renderer_key(&renderer))
-        {
-            state.renderers.push(renderer.clone());
         }
         state.mode = mode;
         state.pure_mode = pure_mode;

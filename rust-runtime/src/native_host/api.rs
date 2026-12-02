@@ -38,6 +38,17 @@ pub(super) fn dispatch(
     body: Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, false))?;
+    if path == "/api/network/same-ssid/detect" {
+        with_app(|app| app.native_authorize(identity, true))?;
+        if method != Method::POST || !body.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err(ApiError::new(
+                400,
+                "invalid",
+                "Expected an empty detection request",
+            ));
+        }
+        return network_switch::detect(context);
+    }
     if matches!(path, "/api/network/refresh" | "/api/network/settings") {
         with_app(|app| app.native_authorize(identity, true))?;
         if method != Method::POST {

@@ -46,6 +46,7 @@ pub mod mobile;
 mod monthly;
 pub(crate) mod native_output;
 pub(crate) mod network;
+mod network_switch;
 pub use network::{NetworkChange, RefreshReason, network_changed, windows_network_changed};
 pub(crate) mod network_diagnostics;
 pub mod output_platform;
