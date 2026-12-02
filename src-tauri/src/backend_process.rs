@@ -565,12 +565,9 @@ pub(crate) fn launch(
             return;
         }
     };
-    resolution.args.extend(vec![
-        "--no-browser".to_string(),
-        "--headless".to_string(),
-        "--port".to_string(),
-        "0".to_string(),
-    ]);
+    resolution
+        .args
+        .extend(["--no-browser".to_string(), "--headless".to_string()]);
     let diagnostic_command_path = command_path_for_diagnostics(&resolution.command);
     let candidate_exists = diagnostic_command_path.is_file();
     let candidate_executable = path_has_executable_bit(&diagnostic_command_path);

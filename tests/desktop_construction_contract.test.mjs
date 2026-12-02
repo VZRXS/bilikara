@@ -15,6 +15,20 @@ function release(name, check) { test(`release: ${name}`, t => check(fixtures.sce
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const opposite = target => target.startsWith('x86_64') ? target.replace('x86_64', 'aarch64') : target.replace('aarch64', 'x86_64');
 
+test('shell delegates port selection to the native Host and restricts location settings to the main window', () => {
+  const read = file => readFileSync(path.join(root, 'src-tauri', file), 'utf8');
+  const backend = read('src/backend_process.rs');
+  assert.ok(backend.includes('"--no-browser".to_string()') && backend.includes('"--headless".to_string()'));
+  assert.doesNotMatch(backend, /"--port"/);
+  const platform = read('src/platform.rs');
+  const command = platform.slice(platform.indexOf('fn open_location_settings('), platform.indexOf('fn windows_open('));
+  assert.ok(command.includes('authorize_window(&window, &backend, &["main"])'));
+  assert.ok(command.includes('windows_open("ms-settings:privacy-location")'));
+  assert.ok(read('build.rs').includes('"open_location_settings"'));
+  assert.ok(read('src/desktop.rs').includes('platform::open_location_settings'));
+  assert.ok(json(path.join(root, 'src-tauri/capabilities/main.json')).permissions.includes('allow-open-location-settings'));
+});
+
 test('POSIX inventory retains native symlink permissions and exact relative targets', {
   skip: process.platform === 'win32' ? 'POSIX package links; Windows directory layout has no such links' : false,
 }, t => {

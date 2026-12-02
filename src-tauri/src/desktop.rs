@@ -96,6 +96,7 @@ pub(crate) fn run() {
             backend_process::start_desktop_update,
             backend_process::cancel_desktop_update,
             platform::open_external_web_url,
+            platform::open_location_settings,
             crate::bilibili_login::open_bilibili_login,
             backend_download::save_backend_download,
             crate::performance_environment::performance_environment,

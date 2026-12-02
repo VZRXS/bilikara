@@ -35,6 +35,7 @@ fn main() {
         "start_desktop_update",
         "cancel_desktop_update",
         "open_external_web_url",
+        "open_location_settings",
         "open_bilibili_login",
         "get_presentation_displays",
         "performance_environment",

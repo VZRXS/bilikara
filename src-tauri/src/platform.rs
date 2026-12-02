@@ -256,6 +256,39 @@ fn external_web_url(value: &str) -> Result<tauri::Url, String> {
 }
 
 #[tauri::command]
+pub(crate) fn open_location_settings(
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, crate::backend_process::BackendProcess>,
+) -> Result<(), String> {
+    crate::presentation::authorize_window(&window, &backend, &["main"])?;
+    #[cfg(target_os = "windows")]
+    {
+        windows_open("ms-settings:privacy-location")
+            .then_some(())
+            .ok_or_else(|| "location_settings_unavailable".into())
+    }
+    #[cfg(not(target_os = "windows"))]
+    Err("unsupported".into())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_open(value: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let value: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            value.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    result as isize > 32
+}
+
+#[tauri::command]
 pub(crate) fn open_external_web_url(
     window: tauri::WebviewWindow,
     backend: tauri::State<'_, crate::backend_process::BackendProcess>,
@@ -266,23 +299,7 @@ pub(crate) fn open_external_web_url(
     // System handlers receive one validated URL argument, never a shell command.
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        let value: Vec<u16> = std::ffi::OsStr::new(url.as_str())
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                value.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        };
-        if result as isize <= 32 {
+        if !windows_open(url.as_str()) {
             return Err("system browser could not open the URL".into());
         }
     }
