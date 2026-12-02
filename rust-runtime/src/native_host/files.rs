@@ -257,6 +257,7 @@ mod tests {
             port: 0,
             desktop: false,
             bind_address: std::net::Ipv4Addr::UNSPECIFIED,
+            network: Default::default(),
             allowed_hosts: Default::default(),
             bbdown: None,
             aria2: std::sync::Mutex::new(None),

@@ -159,7 +159,9 @@ unavailable; Host startup continues. Per-device cast preferences live in the
 separate `cast-devices.json` beside `host-state.json`, never in the checkpoint;
 they are not written before native startup is Ready, and the desktop import tool
 neither converts nor validates them (a native directory copy carries the file
-unchanged). Self-test sample B ships in the desktop resource directory
+unchanged). The same storage and Ready boundary applies to `host-network.json`,
+which holds the preferred listener port and same-SSID switch preference.
+Self-test sample B ships in the desktop resource directory
 (`cast-samples/`, outside the frontend dist) and as Android APK assets unless
 `bilikara.includeCastSamples=false`. See `docs/purek-media-output.md`.
 Home Dolphinstar QR codes use the bare official Remote URL and a strict private

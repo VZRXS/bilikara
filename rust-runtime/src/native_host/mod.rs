@@ -40,11 +40,13 @@ pub(crate) use login::LoginDiagnostic;
 mod admin;
 #[cfg(test)]
 mod cast_scan_gate_tests;
+mod host_network_store;
 mod maintenance;
 pub mod mobile;
 mod monthly;
 pub(crate) mod native_output;
-mod network;
+pub(crate) mod network;
+pub use network::{NetworkChange, RefreshReason, network_changed, windows_network_changed};
 pub(crate) mod network_diagnostics;
 pub mod output_platform;
 mod owner_enrichment;
@@ -187,6 +189,7 @@ pub(crate) struct HostContext {
     export_renderer: std::sync::OnceLock<RemoteExportRenderer>,
     port: u16,
     desktop: bool,
+    network: network::Control,
     bind_address: std::net::Ipv4Addr,
     allowed_hosts: std::sync::RwLock<Vec<std::net::IpAddr>>,
     bbdown: Option<crate::cache_runtime::bbdown::Executable>,
@@ -214,6 +217,11 @@ impl NativeHost {
     }
     pub fn local_port(&self) -> u16 {
         self.context.port
+    }
+    /// Internal consumers (including cast recovery) can observe the newest generation
+    /// without keeping the Host alive or queuing obsolete interface events.
+    pub fn subscribe_network(&self) -> tokio::sync::watch::Receiver<NetworkChange> {
+        self.context.subscribe_network()
     }
     pub fn json_client(&self) -> NativeJsonClient {
         self.json_client.clone()
@@ -303,6 +311,7 @@ impl HostContext {
 impl Drop for NativeHost {
     fn drop(&mut self) {
         self.context.stop.store(true, Ordering::Release);
+        self.context.network.wake(network::RefreshReason::Poll);
         network_diagnostics::configure(false);
         let _ = with_app(|app| {
             app.notify_analysis(true);
@@ -434,16 +443,15 @@ fn start_observed(
     // live attempt after the validated restart reset.
     maintenance::collect(&cache_root, true)
         .map_err(|e| ApiError::io("cache_storage", "无法清理旧媒体缓存", e))?;
+    let preferences = host_network_store::HostNetworkFile::load(&directory);
     progress.enter(Stage::ListenerBind);
-    let (listeners, bind_address) = environment::listeners(desktop)?;
-    let port = listeners[0]
-        .local_addr()
-        .map_err(|_| ApiError::invalid("无法确定 Host 端口"))?
-        .port();
+    let (listeners, bind_address, listener_port) =
+        environment::listeners(desktop, preferences.port)?;
+    let port = listener_port.value;
     progress.enter(Stage::AccessSetup);
     let host_token = token()?;
     let state_epoch = token()?;
-    let remote_access = network::remote_access(port, &network::bound_addresses(bind_address))?;
+    let network = network::Control::new()?;
     progress.enter(Stage::LoginLoad);
     let saved_cookie = if desktop {
         login::load_desktop(&directory)?
@@ -543,7 +551,8 @@ fn start_observed(
         session.network_diagnostics = saved_preferences.network_diagnostics;
         network_diagnostics::configure(session.network_diagnostics);
         session.cast.auto_discovery = saved_preferences.purek_auto_discovery;
-        session.remote_access = remote_access;
+        session.network.port = listener_port;
+        session.network.preferences = preferences;
         let root = user_sync::root(&session.user_sync_base_url, desktop);
         app.sync_runtime()?.root = root;
         Ok(())
@@ -563,7 +572,8 @@ fn start_observed(
         port,
         desktop,
         bind_address,
-        allowed_hosts: std::sync::RwLock::new(crate::networking::local_transport_addresses()),
+        network,
+        allowed_hosts: std::sync::RwLock::default(),
         shutdown_token,
         desktop_installation: if desktop {
             desktop::installation()
@@ -575,6 +585,7 @@ fn start_observed(
         aria2_prepare: std::sync::Mutex::new(()),
         workers: std::sync::Mutex::new(Vec::new()),
     });
+    network::refresh_now(&context, network::RefreshReason::Startup)?;
     progress.enter(Stage::WorkerStart);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -700,6 +711,7 @@ fn start_observed(
         Ok(())
     })?;
     progress.enter(Stage::Ready);
+    network::ready(&context);
     Ok(host)
 }
 
@@ -1089,12 +1101,15 @@ async fn authorized_request(
         .try_acquire_owned()
         .map_err(|_| ApiError::new(429, "busy", "Host 请求较多，请稍后重试"))?;
     let body = if method == Method::POST {
-        if !request
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .starts_with("application/json")
+        let empty_refresh =
+            path == "/api/network/refresh" && !request.headers().contains_key("content-type");
+        if !empty_refresh
+            && !request
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .starts_with("application/json")
         {
             return Err(ApiError::new(415, "content_type", "仅支持 JSON 请求"));
         }
@@ -1119,7 +1134,13 @@ async fn authorized_request(
         .await
         .map_err(|_| ApiError::new(408, "timeout", "请求接收超时"))?
         .map_err(|_| ApiError::new(413, "body_too_large", "请求过大"))?;
-        serde_json::from_slice(&bytes).map_err(|_| ApiError::invalid("JSON 格式无效"))?
+        if path == "/api/network/refresh" && bytes.is_empty() {
+            json!({})
+        } else if empty_refresh {
+            return Err(ApiError::new(415, "content_type", "仅支持 JSON 请求"));
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| ApiError::invalid("JSON 格式无效"))?
+        }
     } else {
         json!({})
     };

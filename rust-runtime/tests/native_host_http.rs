@@ -39,6 +39,11 @@ fn standalone_host_http_preserves_auth_identity_queue_and_media_boundaries() {
     let untouched = directory.join("media/artifacts/not-an-owned-identity");
     std::fs::create_dir_all(&untouched).unwrap();
     std::fs::write(untouched.join("keep.txt"), b"do not remove unknown data").unwrap();
+    std::fs::write(
+        directory.join("host-network.json"),
+        b"corrupt network settings",
+    )
+    .unwrap();
     let host = NativeHost::start(
         &directory,
         Arc::new(|path| match path {
@@ -280,6 +285,75 @@ fn standalone_host_http_preserves_auth_identity_queue_and_media_boundaries() {
     assert_eq!(snapshot["data"]["session_users"], json!(["Alice"]));
     assert_eq!(snapshot["data"]["capabilities"]["native_host"], true);
     assert!(!snapshot.to_string().contains("host-token"));
+    let network = &snapshot["data"]["network"];
+    assert_eq!(
+        network["port"],
+        json!({"value":host.local_port(),"status":"new","previous":null})
+    );
+    assert_eq!(network["settings"], json!({"auto_switch_same_ssid":false}));
+    assert_eq!(network["switch_capability"], "unsupported");
+    assert_eq!(network.get("same_ssid"), Some(&Value::Null));
+    assert!(network["switch"].is_null());
+    let mut changes = host.subscribe_network();
+    let before = *changes.borrow_and_update();
+    let refreshed = client
+        .post(format!("{base}/api/network/refresh"))
+        .header("cookie", &cookie)
+        .header("x-bilikara-client", "test-host")
+        .send()
+        .unwrap();
+    assert_eq!(refreshed.status(), 200);
+    let refreshed: Value = refreshed.json().unwrap();
+    assert_eq!(
+        refreshed["data"]["network"]["generation"],
+        before.generation + 1
+    );
+    assert_eq!(refreshed["data"]["network"]["last_reason"], "manual");
+    assert_eq!(
+        refreshed["data"]["remote_access"],
+        snapshot["data"]["remote_access"]
+    );
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(
+        changes.borrow_and_update().generation,
+        before.generation + 1
+    );
+    assert_eq!(
+        post(
+            "/api/network/settings",
+            json!({"auto_switch_same_ssid":"true"}),
+            &cookie
+        )
+        .status(),
+        400
+    );
+    let unavailable = post(
+        "/api/network/settings",
+        json!({"auto_switch_same_ssid":true}),
+        &cookie,
+    );
+    assert_eq!(unavailable.status(), 409);
+    assert_eq!(
+        unavailable.json::<Value>().unwrap()["code"],
+        "network_switch_unsupported"
+    );
+    assert_eq!(
+        post(
+            "/api/network/settings",
+            json!({"auto_switch_same_ssid":false}),
+            &cookie
+        )
+        .json::<Value>()
+        .unwrap()["data"],
+        json!({"settings":{"auto_switch_same_ssid":false}})
+    );
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("host-network.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings,
+        json!({"schema_version":1,"port":host.local_port(),"auto_switch_same_ssid":false})
+    );
     let remote_url = snapshot["data"]["remote_access"]["local_url"]
         .as_str()
         .unwrap();
@@ -396,6 +470,20 @@ fn standalone_host_http_preserves_auth_identity_queue_and_media_boundaries() {
         .json()
         .unwrap();
     assert!(snapshot["data"].get("remote_access").is_none());
+    assert!(snapshot["data"].get("network").is_none());
+    assert_eq!(
+        post("/api/network/refresh", json!({}), &remote_cookie).status(),
+        403
+    );
+    assert_eq!(
+        post(
+            "/api/network/settings",
+            json!({"auto_switch_same_ssid":false}),
+            &remote_cookie
+        )
+        .status(),
+        403
+    );
     assert!(snapshot["data"]["bbdown"].get("login").is_none());
     // Device locale initializes the Host once; Remote peers cannot read/change it.
     let read_language = |credential: &str| {
@@ -892,6 +980,7 @@ fn standalone_host_http_preserves_auth_identity_queue_and_media_boundaries() {
     .unwrap();
     let markdown = diagnostic["data"]["markdown"].as_str().unwrap();
     assert!(markdown.contains("rust-native"));
+    assert!(markdown.contains("## Host network") && markdown.contains("wifi_bssid_hash"));
     assert!(!markdown.contains(cookie.split('=').nth(1).unwrap()));
     assert!(!markdown.contains("bilibili-login.json"));
     for path in os_paths {

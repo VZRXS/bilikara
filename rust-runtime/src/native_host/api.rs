@@ -38,6 +38,23 @@ pub(super) fn dispatch(
     body: Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, false))?;
+    if matches!(path, "/api/network/refresh" | "/api/network/settings") {
+        with_app(|app| app.native_authorize(identity, true))?;
+        if method != Method::POST {
+            return Err(unavailable());
+        }
+        return if path == "/api/network/settings" {
+            network::settings(context, body)
+        } else {
+            if !body.as_object().is_some_and(serde_json::Map::is_empty) {
+                return Err(ApiError::invalid("Expected an empty refresh request"));
+            }
+            Ok(json!(network::refresh_now(
+                context,
+                network::RefreshReason::Manual
+            )?))
+        };
+    }
     if path == "/api/user-sync" {
         return user_sync::route(context, identity, method, &body);
     }

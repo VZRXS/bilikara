@@ -35,14 +35,53 @@ slow/disconnected streams still time out. This does not grant Host management or
 media access: those still require the private loopback Host session. Public-room
 passwords and signaling are separate and unchanged.
 
-The native Host checks local network interfaces every five seconds without
-Internet probes. Changed LAN addresses and their QR image are published together
-through AppState; unchanged addresses do not regenerate the QR or advance the
-state revision. Host polling updates all entry surfaces automatically. With no
+The native Host stores its listener preference in `host-network.json` beside
+`host-state.json`. Version 1 stores `schema_version`, `port` and
+`auto_switch_same_ssid` (default false). Native directory imports carry this file
+with the directory. Legacy conversion and checkpoint validation do not interpret it.
+Missing or malformed preferences allow startup with defaults. The first automatic
+bind tries up to eight random ports in 20000–29999, then asks the OS for a port.
+Subsequent launches reuse the saved port. If it cannot bind, the Host chooses
+another port and atomically saves it after Ready. A nonzero `--port` overrides
+the saved port. A standalone Host also accepts a nonzero `BILIKARA_PORT` when
+there is no nonzero CLI override. A shell-managed Host ignores inherited
+`BILIKARA_PORT`. An explicit override lasts for the launch and a bind failure
+is reported to the caller.
+
+The native Host checks local interfaces on platform notification or after five
+seconds of inactivity, without Internet probes. Notifications within a 200 ms
+window share a refresh. Changed LAN addresses and their QR image are published
+together through AppState. Changes to the address set, ranked LAN links,
+default network type or available BSSID hash advance the Host-only
+`network.generation`. A manual refresh always advances it. The Host reuses the
+QR image while the entry URLs are unchanged. With no
 LAN address, entry links and copy actions are disabled until one returns.
 The HTTP Host check accepts the advertised addresses, including public campus,
 link-local and CGNAT IPv4 addresses, and loopback. Other addresses, hostnames and
 cross-origin requests remain rejected.
+
+Host snapshots and SSE include `network.generation`, `lan_available`,
+`last_reason`, `port`, `settings.auto_switch_same_ssid`,
+`switch_capability`, `same_ssid` and `switch`. Port status is `new`, `persisted`,
+`fallback` or `explicit`. Only `fallback` supplies the old port in
+`port.previous`. Reasons are `startup`, `poll`, `manual`,
+`android_callback`, `windows_notify` and `switch`. Platforms without an
+AP switch implementation report `unsupported` and a null switch operation.
+Rust cast consumers subscribe through `HostContext::subscribe_network()` for
+the latest generation, LAN availability and reason.
+
+Host-only `POST /api/network/refresh` accepts an empty body or `{}` and
+returns `data.network` and `data.remote_access` from the same publication.
+Concurrent refresh returns HTTP 409 (`network_refresh_busy`), and unavailable
+monitoring returns 503 (`network_unavailable`). Host-only
+`POST /api/network/settings` accepts the boolean `auto_switch_same_ssid`
+and returns `data.settings`. Enabling it on an unsupported platform returns
+409 (`network_switch_unsupported`). Until detection runs, `same_ssid` is null.
+Authenticated Remotes receive 403 on both routes.
+
+The Markdown and ZIP diagnostics include interface types, private IPv4 subnets
+at /24 granularity, and optional Wi-Fi band, RSSI bucket and same-SSID AP count.
+A BSSID is hashed with a per-Host-session salt. Unavailable facts are null.
 
 Addresses come from the OS interface and routing tables: IP Helper on Windows,
 `getifaddrs` with sysfs and `/proc/net/route` on Linux and Android, and
@@ -1541,7 +1580,7 @@ metadata during this audit, so no speculative endpoint change was made.
 | Legacy input | Native behavior |
 | --- | --- |
 | `BILIKARA_HOST` | Bind to the requested local IPv4 address or IPv4 hostname; an explicit LAN bind retains a separate loopback listener for the shell. Default: all IPv4 interfaces. |
-| `BILIKARA_PORT` / `--port` | Standalone native launch accepts 0–65535; an explicit CLI argument wins. The desktop shell continues to pass `--port 0` for automatic allocation. |
+| `BILIKARA_PORT` / `--port` | A nonzero CLI port wins. Only a standalone Host uses a nonzero environment port. With neither override, the Host uses its automatic port policy. |
 | `BILIKARA_MAX_CACHE_ITEMS` | First-run default, clamped to 1–5; saved preferences take precedence. Unset defaults to 3. |
 | `BILIKARA_APP_RELEASE_API_FALLBACKS` | Additional stable release metadata URLs. |
 | `BILIKARA_APP_RELEASES_API_FALLBACKS` | Additional preview release metadata URLs. Both lists accept comma, semicolon or newline separators and HTTP(S) only. |

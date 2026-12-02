@@ -728,6 +728,14 @@ fn build_markdown(inputs: MarkdownInputs<'_>) -> String {
             ));
         }
     }
+    if let Some(network) = runtime.pointer("/diagnostics/network") {
+        lines.extend([
+            String::new(),
+            "## Host network".to_owned(),
+            String::new(),
+            json_code_block(network),
+        ]);
+    }
     lines.extend([
         String::new(),
         "## Recent Tasks".to_owned(),

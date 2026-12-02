@@ -65,6 +65,7 @@ fn health_while_stalled(assets: AssetSource, release: &Stall, stalled: impl Fn()
         port,
         desktop: true,
         bind_address: std::net::Ipv4Addr::LOCALHOST,
+        network: Default::default(),
         allowed_hosts: Default::default(),
         bbdown: None,
         aria2: Mutex::new(None),

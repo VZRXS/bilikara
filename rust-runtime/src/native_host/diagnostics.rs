@@ -373,6 +373,7 @@ fn artifact(
         app.native_authorize(identity, true)?;
         let mut events = app.native_diagnostics();
         events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
+        events["network"] = app.native().network.diagnostics();
         Ok((
             app.native_core_snapshot()?,
             events,

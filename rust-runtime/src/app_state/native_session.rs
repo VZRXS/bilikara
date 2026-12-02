@@ -583,6 +583,7 @@ pub(crate) struct NativeSession {
     pub login: RuntimeStatusService,
     pub login_generation: Option<u64>,
     pub remote_access: Value,
+    pub network: crate::native_host::network::State,
     // Live LAN SSE streams grouped by device, excluding Host and WebRTC peers.
     lan_connections: HashMap<String, usize>,
     pub revision: u64,
@@ -631,6 +632,12 @@ impl std::fmt::Debug for NativeSession {
 }
 
 impl NativeSession {
+    pub(crate) fn host_remote_access(&self) -> Value {
+        let mut access = self.remote_access.clone();
+        access["connected_count"] = json!(self.lan_connections.len());
+        access
+    }
+
     pub(crate) fn installed_app_version(&self) -> Option<String> {
         self.updates.version_label().or_else(|| {
             (!self.announcements.version.is_empty()).then(|| self.announcements.version.clone())
@@ -1761,8 +1768,8 @@ impl AppState {
                 login["message"] = json!("Bilibili 已登录（设备私有存储）");
             }
             value["bbdown"]["login"] = login;
-            value["remote_access"] = session.remote_access.clone();
-            value["remote_access"]["connected_count"] = json!(session.lan_connections.len());
+            value["remote_access"] = session.host_remote_access();
+            value["network"] = session.network.snapshot();
         }
         Ok(value)
     }

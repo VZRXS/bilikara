@@ -119,6 +119,18 @@ fn child(mode: &str, directory: &Path) {
         .text()
         .unwrap();
     assert!(page.contains("data-native-host=\"true\""));
+    let network = client
+        .get(format!("{origin}/api/state"))
+        .send()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .unwrap()["data"]["network"]
+        .clone();
+    let status = if mode == "fresh" { "new" } else { "persisted" };
+    assert_eq!(
+        network["port"],
+        json!({"status":status,"value":host.local_port(),"previous":null})
+    );
     let remote = reqwest::blocking::Client::builder()
         .no_proxy()
         .cookie_store(true)
@@ -225,6 +237,7 @@ fn run_child(mode: &str, directory: &Path) {
         ])
         .env("BILIKARA_MOBILE_STARTUP_TEST_MODE", mode)
         .env("BILIKARA_MOBILE_STARTUP_TEST_DIR", directory)
+        .env_remove("BILIKARA_PORT")
         .env("BILIKARA_CF_API_URL", "")
         .env("BILIKARA_CATALOG_SHEETS_URL", "")
         .stdin(Stdio::null())
@@ -280,8 +293,13 @@ fn mobile_startup_preserves_state_and_authentication() {
     )
     .unwrap();
     run_child("fresh", &data);
+    let first_network_file = std::fs::read(data.join("host-network.json")).unwrap();
     for _ in 0..10 {
         run_child("restore", &data);
+        assert_eq!(
+            std::fs::read(data.join("host-network.json")).unwrap(),
+            first_network_file
+        );
     }
     run_child("abrupt", &data);
     run_child("restore", &data);

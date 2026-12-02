@@ -19,6 +19,15 @@ pub enum DefaultNetwork {
     Other,
 }
 
+/// Transient OS observations, never serialized. Adapters may leave any field unknown.
+#[derive(Default)]
+pub struct WifiObservation {
+    pub bssid: Option<[u8; 6]>,
+    pub frequency_mhz: Option<u32>,
+    pub rssi_dbm: Option<i32>,
+    pub same_ssid_ap_count: Option<u16>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WifiLockMode {
@@ -141,6 +150,9 @@ pub trait CastPlatform: Send + Sync {
         self.output_active(lease_id, mode != 0)
     }
     fn network_facts(&self) -> NetworkFacts;
+    fn wifi_observation(&self) -> WifiObservation {
+        WifiObservation::default()
+    }
 }
 
 type Installed = Result<Arc<dyn CastPlatform>, InitializationFailure>;
@@ -221,6 +233,14 @@ pub fn network_facts() -> NetworkFacts {
             ..Default::default()
         },
     }
+}
+
+#[cfg(feature = "native-host")]
+pub(crate) fn wifi_observation() -> WifiObservation {
+    installed()
+        .and_then(Result::ok)
+        .map(|p| p.wifi_observation())
+        .unwrap_or_default()
 }
 
 pub struct DiscoveryLease {

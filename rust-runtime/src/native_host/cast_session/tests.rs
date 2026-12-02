@@ -564,6 +564,7 @@ impl Host {
             port: 0,
             desktop: false,
             bind_address: std::net::Ipv4Addr::LOCALHOST,
+            network: Default::default(),
             allowed_hosts: Default::default(),
             bbdown: None,
             aria2: Mutex::new(None),

@@ -9,6 +9,47 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+pub(crate) fn regular_sidecar(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(io::Error::other("Storage must be a regular file")),
+    }
+}
+
+#[cfg(feature = "native-host")]
+pub(crate) fn publish_sidecar(directory: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let pending = path.with_extension("pending");
+    regular_sidecar(path)?;
+    regular_sidecar(&pending)?;
+    let result = (|| {
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&pending)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&pending, path)?;
+        // Rename commits the transaction even when directory sync fails.
+        if crate::native_host_storage::sync_directory(directory).is_err() {
+            eprintln!("[native-storage] committed; directory sync failed");
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(pending);
+    }
+    result
+}
+
 const CHECKPOINT_VERSION: u32 = 3;
 // Hosts without account records keep the ordinary v3 checkpoint.
 const ACCOUNT_CHECKPOINT_VERSION: u32 = 4;

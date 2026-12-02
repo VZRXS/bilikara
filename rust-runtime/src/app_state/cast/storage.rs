@@ -1,13 +1,16 @@
 //! Optional preferences under the existing NativeHostStorage lifetime lock.
 //! A corrupt file never prevents Host startup and is never overwritten.
 use super::Preferences;
+#[cfg(feature = "native-host")]
+use crate::native_host_storage::publish_sidecar;
+use crate::native_host_storage::regular_sidecar as regular;
+#[cfg(feature = "native-host")]
+use std::path::PathBuf;
 use std::{
     fs,
     io::{self, Read},
     path::Path,
 };
-#[cfg(feature = "native-host")]
-use std::{io::Write, path::PathBuf};
 
 const LIMIT: u64 = 256 * 1024;
 #[derive(Debug)]
@@ -16,13 +19,6 @@ pub(crate) struct Storage {
     directory: PathBuf,
     #[cfg(feature = "native-host")]
     protected: bool,
-}
-fn regular(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err(io::Error::other("Cast storage must be a regular file")),
-    }
 }
 fn read(path: &Path) -> io::Result<Preferences> {
     regular(path)?;
@@ -85,45 +81,13 @@ impl Storage {
             let backup = self.directory.join("cast-devices.v1.backup.json");
             regular(&backup)?;
             if !backup.exists() {
-                self.publish(&backup, &fs::read(&path)?)?;
+                publish_sidecar(&self.directory, &backup, &fs::read(&path)?)?;
             }
         }
         let bytes = serde_json::to_vec(preferences)?;
         if bytes.len() as u64 > LIMIT {
             return Err(io::Error::other("Cast preferences too large"));
         }
-        self.publish(&path, &bytes)
-    }
-
-    #[cfg(feature = "native-host")]
-    fn publish(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let pending = path.with_extension("pending");
-        regular(&pending)?;
-        let result = (|| {
-            let mut options = fs::OpenOptions::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            }
-            let mut file = options
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&pending)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&pending, path)?;
-            // Rename commits the transaction even when directory sync fails.
-            if crate::native_host_storage::sync_directory(&self.directory).is_err() {
-                eprintln!("[cast-storage] committed; directory sync failed");
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(pending);
-        }
-        result
+        publish_sidecar(&self.directory, &path, &bytes)
     }
 }
