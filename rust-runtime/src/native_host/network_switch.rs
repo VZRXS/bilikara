@@ -76,11 +76,15 @@ fn begin() -> Result<(), ApiError> {
 }
 
 fn finish(scan: Option<Scan>) {
+    let capability = network_platform::wifi().map(|platform| platform.capability());
     let _ = with_app(|app| {
         let session = app.native();
         let wifi = &mut session.network.wifi;
         wifi.detecting = false;
         if let Some(scan) = scan {
+            if let Some(capability) = capability {
+                wifi.capability = capability;
+            }
             wifi.scan = Some(scan);
             session.cast.update_discovery_hint(wifi.ap_count());
             session.revision += 1;

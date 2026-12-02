@@ -85,6 +85,9 @@ impl SwitchError {
     }
 }
 pub trait WifiPlatform: Send + Sync {
+    fn observation(&self) -> Option<crate::cast_platform::WifiObservation> {
+        None
+    }
     /// Read cached OS capability only. Detection must never request permission.
     fn capability(&self) -> Capability {
         Capability::Unsupported

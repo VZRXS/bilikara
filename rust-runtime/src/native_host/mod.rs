@@ -453,6 +453,10 @@ fn start_observed(
     let host_token = token()?;
     let state_epoch = token()?;
     let network = network::Control::new()?;
+    #[cfg(windows)]
+    if desktop {
+        crate::networking::windows_wlan::install();
+    }
     progress.enter(Stage::LoginLoad);
     let saved_cookie = if desktop {
         login::load_desktop(&directory)?

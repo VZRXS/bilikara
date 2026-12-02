@@ -217,6 +217,10 @@ pub(super) fn start_monitor(context: &Arc<HostContext>) -> Result<(), ApiError> 
     context
         .spawn("native-lan-monitor", move || {
             let _lifetime = lifetime;
+            #[cfg(windows)]
+            let _interface_events = ctx
+                .desktop
+                .then(crate::networking::windows_events::subscribe);
             while !ctx.stop.load(Ordering::Acquire) {
                 let Some(reason) = wait_reason(&rx, POLL, COALESCE) else {
                     break;

@@ -24,7 +24,9 @@ impl Observation {
             context.bind_address,
             &networking::local_interfaces(),
             crate::cast_platform::network_facts(),
-            crate::cast_platform::wifi_observation(),
+            crate::network_platform::wifi()
+                .and_then(|p| p.observation())
+                .unwrap_or_else(crate::cast_platform::wifi_observation),
             &context.network.salt,
         )
     }

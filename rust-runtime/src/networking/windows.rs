@@ -227,6 +227,37 @@ fn ipv4(address: &windows_sys::Win32::Networking::WinSock::SOCKET_ADDRESS) -> Op
         .then(|| Ipv4Addr::from(unsafe { sockaddr.sin_addr.S_un.S_addr }.to_ne_bytes()))
 }
 
+#[cfg(all(windows, feature = "native-host"))]
+pub(crate) fn windows_version() -> Option<(u32, u32, u32)> {
+    #[repr(C)]
+    struct Version {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(version: *mut Version) -> i32;
+    }
+    let mut version = Version {
+        size: std::mem::size_of::<Version>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        service_pack: [0; 128],
+    };
+    // SAFETY: matches OSVERSIONINFOW; the system fills this writable structure.
+    if unsafe { RtlGetVersion(&mut version) } == 0 {
+        Some((version.major, version.minor, version.build))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
