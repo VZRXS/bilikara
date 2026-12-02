@@ -294,6 +294,8 @@ const state = {
   poolConfigOpener: null,
   poolConfigRequester: "",
   startupWarningSeen: "",
+  networkPortFallbackSeen: "",
+  networkRefreshUnsupported: false,
   bilikaraSecretOpener: null,
   developerTagResetOpener: null,
   ratingPromptOpener: null,
@@ -10721,6 +10723,8 @@ function render() {
   // Runtime preferences and LAN invitations do not depend on the restored
   // session. Keep them visible while Rust waits for the Host's choice, without
   // mounting its player or rendering the unresolved queue/roster.
+  const networkTools = document.getElementById("host-network-tools");
+  if (networkTools) networkTools.hidden = !Number.isSafeInteger(data.network?.generation) || state.networkRefreshUnsupported;
   window.BilikaraPureK?.sync(data.purek);
   syncMediaOutputComponents();
   renderCacheSettings(data.bbdown, data.ffmpeg, data.cache_policy);
@@ -12434,6 +12438,18 @@ function acceptHostStateSnapshot(snapshot) {
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
   state.data = snapshot;
   globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
+  const network = snapshot.network;
+  if (Number.isSafeInteger(network?.generation)) {
+    globalThis.BilikaraInternetRemoteHost?.syncNetworkGeneration(network.generation);
+    const port = network.port;
+    if (port?.status === "fallback" && Number.isInteger(port.previous) && Number.isInteger(port.value)) {
+      const pair = `${port.previous}/${port.value}`;
+      if (state.networkPortFallbackSeen !== pair) {
+        state.networkPortFallbackSeen = pair;
+        setAppMessage(t("network.portFallback", {previous: port.previous, port: port.value}));
+      }
+    }
+  }
   const volumeControl = globalThis.BilikaraVolumeControl;
   if (!volumeControl?.receiverMode(snapshot.media_output) ||
       volumeControl.receiverConnection(snapshot.media_output) !== state.receiverVolumeDraft?.connection) {
@@ -22570,6 +22586,29 @@ async function copyRemoteAction(button, link) {
   }
 }
 
+async function refreshHostNetwork(event) {
+  const button = event.currentTarget;
+  await runRequestBusyAction(button, t("network.refreshing"), async () => {
+    button.dataset.i18n = "network.refreshing";
+    button.textContent = t(button.dataset.i18n);
+    try {
+      await apiPost("/api/network/refresh");
+    } catch (error) {
+      if (error.status === 404 || error.code === "unsupported") {
+        state.networkRefreshUnsupported = true;
+        document.getElementById("host-network-tools").hidden = true;
+      } else {
+        const key = {network_refresh_busy: "network.refreshBusy", network_unavailable: "network.monitorUnavailable"}[error.code];
+        setAppMessage(t(key || "network.refreshFailed"), true);
+      }
+    } finally {
+      button.dataset.i18n = "network.refresh";
+      button.textContent = t(button.dataset.i18n);
+    }
+  });
+}
+
+document.getElementById("host-network-refresh")?.addEventListener("click", refreshHostNetwork);
 elements.remotePopoverCopyLink?.addEventListener("click", () => {
   void copyRemoteAction(elements.remotePopoverCopyLink, elements.remotePopoverUrlLink);
 });

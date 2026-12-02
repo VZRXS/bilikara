@@ -9,7 +9,7 @@ test('network diagnostics is Host-only and all visible strings exist in three la
   assert.match(html, /id="network-status"[^>]*hidden/);
   assert.match(html, /id="network-diagnostics-row" hidden/);
   assert.doesNotMatch(asset('remote.html'), /network-(diagnostics|status)/);
-  const keys = new Set((asset('network-diagnostics.js') + html).match(/network\.[A-Za-z]+/g));
+  const keys = new Set((asset('network-diagnostics.js') + html).match(/network(?:\.[A-Za-z]+)+/g));
   const {languages} = JSON.parse(asset('i18n.json'));
   for (const lang of ['zh','en','ja']) for (const key of keys) assert.ok(languages[lang][key],lang+' '+key);
 });

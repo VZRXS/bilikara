@@ -108,6 +108,13 @@
                   </div>
                 </div>
               </div>
+              <div class="cache-contextual-info-region" id="host-network-tools" hidden>
+                <button type="button" class="toolbar-button ghost settings-tool-button" id="host-network-refresh" data-i18n="network.refresh">刷新网络</button>
+                <span class="cache-advanced-info">
+                  <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="host-network-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                  <span class="cache-advanced-tooltip" id="host-network-help" role="tooltip" data-i18n="network.refreshHelp"></span>
+                </span>
+              </div>
               </section>
               <div class="internet-remote-divider" aria-hidden="true"></div>
               <section class="remote-access-entry remote-access-entry--public">
@@ -1153,6 +1160,18 @@
                   <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="purek-open" data-i18n="ktv.requestScan" aria-haspopup="dialog" aria-controls="purek-modal">请求 Remote 扫码</button>
                 </span>
               </div>
+              <div id="cast-wifi-settings" class="cache-contextual-info-region" hidden>
+                <label class="cache-preview-field" for="cast-wifi-toggle">
+                  <span id="cast-wifi-label"></span>
+                  <input type="checkbox" role="switch" id="cast-wifi-toggle" aria-describedby="cast-wifi-help">
+                  <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                </label>
+                <span class="cache-advanced-info">
+                  <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-wifi-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                  <span class="cache-advanced-tooltip" id="cast-wifi-help" role="tooltip"></span>
+                </span>
+              </div>
+              <button type="button" class="toolbar-button settings-tool-button" id="cast-location-settings" data-i18n="network.openLocationSettings" hidden></button>
               <div data-media-output="settings" hidden></div>
               <div class="purek-output" id="purek-output" hidden>
                 <span id="purek-output-name"></span>
@@ -2103,8 +2122,19 @@
             <button type="button" class="toolbar-button purek-action" id="cast-discover" data-i18n="cast.discover">查找设备</button>
           </div>
           <p id="cast-status" role="status" aria-live="polite"></p>
+          <div class="purek-assistance-actions" id="cast-wait-actions" hidden>
+            <button type="button" class="toolbar-button purek-action" id="cast-wait-reconnect" data-i18n="cast.retryNow"></button>
+            <button type="button" class="toolbar-button purek-action" id="cast-wait-disconnect" data-i18n="purek.disconnect"></button>
+          </div>
+          <p id="cast-switch-status" role="status" hidden></p>
+          <p id="cast-switch-warning" hidden></p>
           <div id="cast-devices"></div>
           <p id="cast-empty" data-i18n="cast.empty"></p>
+          <p id="cast-empty-hint" role="status" hidden></p>
+          <p id="cast-detection-status" role="status" hidden></p>
+          <button type="button" class="toolbar-button purek-action" id="cast-detect-wifi" data-i18n="network.sameSsid.detect" hidden></button>
+          <button type="button" class="toolbar-button purek-action" id="cast-open-location" data-i18n="network.openLocationSettings" hidden></button>
+          <button type="button" class="toolbar-button purek-action" id="cast-open-wifi" data-i18n="network.openWifiSettings" hidden></button>
           <p id="cast-gated-mismatch" class="cast-mode-label" role="status" hidden></p>
           <button type="button" class="toolbar-button purek-action" id="cast-cancel-operation" data-i18n="common.cancel" hidden>取消</button>
         </section>

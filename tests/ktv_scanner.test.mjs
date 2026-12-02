@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import vm from 'node:vm';
+import {sourceIndex} from './frontend_contract_support.mjs';
 import {screenPhoto} from './qr_photo_fixture.mjs';
 const require=createRequire(import.meta.url),qr=require('../static/qrcode-generator.js'),jsQR=require('../static/qr-decoder.js');
 const source=readFileSync(new URL('../static/ktv-scanner.js',import.meta.url),'utf8');
@@ -282,12 +283,17 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
  const {scanner}=environment();
  const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
   officialOwner:'',officialUrl:homePrefix+'fixture',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
-  state:{data:{}},byId:node,cast:()=>({}),canReconnect:()=>false,paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
+  state:{data:{}},byId:node,paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
   scanner:{setDisabled(){}},modal:{classList:{toggle(){}}},selfTest:null};
- vm.runInNewContext(input.slice(input.indexOf('  function paint(){'),input.indexOf('  const errorKey=')),context);
- vm.runInNewContext(input.slice(input.indexOf('  const errorKey='),input.indexOf('  let actionError='))+';globalThis.errorTextForTest=errorText;',context);
+ const part=(source,first,next)=>{
+  const start=sourceIndex(source,first);
+  return source.slice(start,sourceIndex(source,next,start));
+ };
+ vm.runInNewContext(part(input,'  const cast=','  let selfTest='),context);
+ vm.runInNewContext(part(input,'  function paint(){','  const errorKey='),context);
+ vm.runInNewContext(part(input,'  const errorKey=','  let actionError=')+';globalThis.errorTextForTest=errorText;',context);
  const remoteInput=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),remote={window:context.window,room:{room_kind:'home'}};
- vm.runInNewContext(remoteInput.slice(remoteInput.indexOf('  function message('),remoteInput.indexOf('  function showError(')),remote);
+ vm.runInNewContext(part(remoteInput,'  function message(','  function showError('),remote);
  const help=node('purek-dialog-acquisition-help');
  for(const [language,labels]of Object.entries(languages)){
   context.t=key=>labels[key]||key;context.snapshot.room_kind='home';context.paint();

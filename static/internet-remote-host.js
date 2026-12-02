@@ -40,6 +40,7 @@
     socket: null,
     reconnectTimer: null,
     expiryTimer: null,
+    roomDeadline: 0,
     stopped: true,
     stateRevision: 0,
     playbackStatus: null,
@@ -873,6 +874,44 @@
     render();
   }
 
+  let networkGeneration = null;
+  let lastNetworkReconnect = -Infinity;
+
+  function scheduleSignalingReconnect(delay, reconnect) {
+    clearTimeout(state.reconnectTimer);
+    const timer = setTimeout(() => {
+      if (state.reconnectTimer !== timer) return;
+      state.reconnectTimer = null;
+      reconnect();
+    }, delay);
+    state.reconnectTimer = timer;
+  }
+
+  function reconnectForNetworkChange() {
+    if (state.stopped || !state.roomId || state.expired) return;
+    if (state.roomDeadline && performance.now() >= state.roomDeadline) {
+      expireRoom();
+      return;
+    }
+    lastNetworkReconnect = performance.now();
+    connectSignaling();
+  }
+
+  function syncNetworkGeneration(generation) {
+    if (!Number.isSafeInteger(generation) || generation === networkGeneration) return;
+    const previous = networkGeneration;
+    networkGeneration = generation;
+    if (previous === null || state.stopped || !state.roomId || state.expired) return;
+    const delay = 3000 - (performance.now() - lastNetworkReconnect);
+    if (delay > 0) {
+      scheduleSignalingReconnect(Math.ceil(delay), reconnectForNetworkChange);
+    } else {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+      reconnectForNetworkChange();
+    }
+  }
+
   function connectSignaling() {
     if (state.stopped || !state.roomId) return;
     recordDiagnostic("signaling.connect", "started");
@@ -923,8 +962,7 @@
       });
       state.socket = null;
       if (!state.stopped && event.code !== 4003) {
-        clearTimeout(state.reconnectTimer);
-        state.reconnectTimer = setTimeout(connectSignaling, 1500);
+        scheduleSignalingReconnect(1500, connectSignaling);
       } else if (!state.stopped) {
         expireRoom();
       }
@@ -1043,6 +1081,7 @@
       state.qrImage = "";
       state.qrError = false;
       state.qrLoading = true;
+      state.roomDeadline = performance.now() + workerLifetime;
       state.expiryTimer = setTimeout(expireRoom, workerLifetime + 1_000);
       recordDiagnostic("room.create", "created", {
         httpStatus: response.status,
@@ -1112,6 +1151,7 @@
     const roomId = state.roomId;
     const hostToken = state.hostToken;
     if (strict && roomId) await releaseRoom(roomId, hostToken, true);
+    lastNetworkReconnect = -Infinity;
     state.stopped = true;
     iceProvisioning.reset();
     clearTimeout(state.reconnectTimer);
@@ -1126,6 +1166,7 @@
     state.joinToken = "";
     state.hostPeerId = "";
     state.expiresAt = 0;
+    state.roomDeadline = 0;
     state.expired = false;
     state.password = "";
     state.lifetimeHours = 0;
@@ -1141,6 +1182,7 @@
   }
 
   window.BilikaraInternetRemoteHost = {
+    syncNetworkGeneration,
     measureFrames(observer) {
       measureFrame = observer;
       for (const peer of peers.values()) {

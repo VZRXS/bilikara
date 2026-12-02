@@ -14,9 +14,13 @@
   // their code is the only way forward; nothing here sends authorization.
   const gatedRows=new Map();let gatedTarget="";
   const cast=()=>state.data?.cast||{};
-  const canReconnect=()=>cast().phase==="recovering"&&!cast().connected&&!cast().busy
-    &&["cast_receiver_unreachable","cast_reconnect_exhausted","cast_receiver_stalled","cast_transport_stopped"].includes(cast().error_code);
-  const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnect());
+  const waitingForNetwork = () => cast().phase === "waiting_network";
+  const canRetryNow = () => waitingForNetwork() && !cast().connected;
+  const canReconnectFresh = () => cast().phase === "recovering" && !cast().connected && !cast().busy &&
+    ["cast_receiver_unreachable", "cast_reconnect_exhausted", "cast_receiver_stalled", "cast_transport_stopped",
+      "cast_network_wait_expired"].includes(cast().error_code);
+  const switching = () => ["scanning","connecting","searching","restoring"].includes(state.data?.network?.switch?.phase);
+  const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnectFresh());
   const castError=code=>{const key=`cast.error.${code||"unknown"}`,value=t(key);return value===key?t("cast.error.unknown"):value;};
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
   let selfTest=null,nativeTransition=null,networkRequestPending=false;
@@ -91,14 +95,179 @@
     }
     if(acceptHostStateSnapshot(value))render();
   }
+  let waitSample = null, waitDeadline = 0, waitTimer = null;
+  function paintWaitingStatus() {
+    const remaining = cast().waiting_network?.remaining_ms;
+    if (!waitingForNetwork() || !Number.isFinite(remaining)) {
+      clearInterval(waitTimer);
+      waitSample = waitTimer = null;
+      return;
+    }
+    if (remaining !== waitSample) {
+      waitSample = remaining;
+      waitDeadline = performance.now() + remaining;
+    }
+    const minutes = Math.ceil(Math.max(0, waitDeadline - performance.now()) / 60000);
+    text(byId("cast-status"), t("cast.waitingNetworkHint", {minutes}));
+    if (opened && waitTimer === null) waitTimer = setInterval(paintWaitingStatus, 1000);
+  }
+
+  const androidHost = () => document.documentElement.dataset.hostPlatform === "android";
+  let wifiAction = null, settingsUnavailable = false, detectionUnavailable = false;
+  let permissionHint = "";
+  const unavailableAndroidActions = new Set();
+  const hasAndroidAction = name => typeof window.BilikaraAndroidPlatform?.[name] === "function" && !unavailableAndroidActions.has(name);
+
+  async function androidAction(name) {
+    try {
+      return await window.BilikaraAndroidPlatform[name]();
+    } catch (error) {
+      if (!error?.code) unavailableAndroidActions.add(name);
+      throw error;
+    }
+  }
+
+  async function detectSameSsid() {
+    const status = state.data?.network?.same_ssid?.status;
+    permissionHint = "";
+    if (!status || status === "needs_permission") {
+      const permission = await androidAction("requestWifiDetectionPermission");
+      if (!permission?.granted) {
+        permissionHint = permission?.can_ask_again === false ? "permissionSettings" : "needsPermission";
+        return;
+      }
+      if (!permission.location_enabled) {
+        permissionHint = "locationOff";
+        return;
+      }
+    }
+    try {
+      await request("/api/network/same-ssid/detect");
+      await refresh();
+    } catch (error) {
+      if (error.status === 404 || error.code === "network_switch_unsupported") detectionUnavailable = true;
+      throw error;
+    }
+  }
+
+  function paintWifi() {
+    const network = state.data?.network || {};
+    const android = androidHost(), capability = network.switch_capability;
+    const desktop = document.documentElement.dataset.hostPlatform === "desktop";
+    const available = desktop && !settingsUnavailable && ["supported","needs_permission"].includes(capability);
+    const needsPermission = capability === "needs_permission";
+    byId("cast-wifi-settings").hidden = !available;
+    const toggle = byId("cast-wifi-toggle"), enabled = network.settings?.auto_switch_same_ssid === true;
+    toggle.checked = enabled;
+    toggle.disabled = wifiAction !== null;
+    const label = wifiAction === toggle ? "purek.working" : "cast.autoSwitch.label";
+    text(byId("cast-wifi-label"), t(label));
+    const help = [t("cast.autoSwitch.help")];
+    if (needsPermission) help.push(t("cast.autoSwitch.needsPermission"));
+    text(byId("cast-wifi-help"), help.join(" "));
+    const location = byId("cast-location-settings");
+    location.hidden = !desktop || !(needsPermission || network.same_ssid?.status === "needs_permission");
+    location.disabled = wifiAction !== null;
+    text(location, t(wifiAction === location ? "purek.working" : "network.openLocationSettings"));
+    paintSwitchProgress(network, android, enabled);
+    paintDiscoveryHint(android, available, enabled);
+  }
+
+  function paintSwitchProgress(network, android, enabled) {
+    const result = network.switch;
+    const resultKeys = {found:"found", restored:"restored", restore_failed:"restoreFailed", cancelled:"cancelled", failed:"failed"};
+    let message = "";
+    if (switching()) {
+      message = t(result.phase === "restoring" ? "cast.autoSwitch.restoring" :
+        result.phase === "scanning" ? "cast.autoSwitch.scanning" : "cast.autoSwitch.progress", result);
+    } else if (resultKeys[result?.result]) {
+      message = t(`cast.autoSwitch.${resultKeys[result.result]}`);
+      if (result.error === "network_switch_permission") message += " " + t("cast.autoSwitch.needsPermission");
+      if (result.error === "network_switch_location_off") message += " " + t("cast.autoSwitch.locationOff");
+    }
+    const status = byId("cast-switch-status");
+    text(status, message);
+    status.hidden = !message;
+    const warning = byId("cast-switch-warning"), count = state.data?.remote_access?.connected_count || 0;
+    warning.hidden = !(enabled && !android && network.switch_capability === "supported" && count > 0 && !cast().connected && !waitingForNetwork());
+    if (!warning.hidden) text(warning, t("cast.autoSwitch.remoteWarning", {count}));
+  }
+
+  function paintDiscoveryHint(android, available, enabled) {
+    const value = cast();
+    const empty = value.discovery_outcome === "empty" && !value.renderers?.length &&
+      !value.authorization_required?.length && value.phase !== "discovering" && !waitingForNetwork();
+    const network = state.data?.network, scan = network?.same_ssid;
+    const count = scan?.status === "ok" && Number.isInteger(scan.ap_count) ? scan.ap_count : null;
+    const band = scan?.status === "ok" && ["2.4","5","6"].includes(scan.strongest_band) ? scan.strongest_band : "";
+    const same = value.discovery_hint === "same_ssid_multi_ap";
+    const hint = byId("cast-empty-hint");
+    hint.hidden = !empty;
+    if (empty) {
+      const lines = [];
+      if (same) {
+        lines.push(count >= 2 ? t("cast.emptyHint.sameSsid", {count}) : t("cast.emptyHint.multiple"));
+        if (available && !enabled) lines.push(t("cast.emptyHint.enable"));
+      } else lines.push(t("cast.emptyHint.generic"));
+      lines.push(t("cast.emptyHint.purek"));
+      text(hint, lines.join(" "));
+    }
+
+    const detection = android && empty && Boolean(network) && scan?.status !== "unsupported" && !detectionUnavailable;
+    if (!detection || (scan && scan.status !== "needs_permission")) permissionHint = "";
+    const needsPrompt = !scan || scan.status === "needs_permission";
+    const detect = byId("cast-detect-wifi");
+    detect.hidden = !detection || (needsPrompt && !hasAndroidAction("requestWifiDetectionPermission"));
+    detect.disabled = wifiAction !== null;
+    text(detect,t(wifiAction === detect ? "network.sameSsid.detecting" : "network.sameSsid.detect"));
+
+    const status = permissionHint || {needs_permission:"needsPermission",location_off:"locationOff",throttled:"throttled",failed:"failed"}[scan?.status];
+    const location = byId("cast-open-location"), wifi = byId("cast-open-wifi");
+    location.hidden = !detection || status !== "locationOff" || !hasAndroidAction("openLocationSettings");
+    wifi.hidden = !detection || scan?.status !== "ok" || !hasAndroidAction("openWifiSettings");
+    for (const [button,key] of [[location,"network.openLocationSettings"],[wifi,"network.openWifiSettings"]]) {
+      button.disabled = wifiAction !== null;
+      text(button,t(wifiAction === button ? "purek.working" : key));
+    }
+    const note = byId("cast-detection-status");
+    let message = "";
+    if (detection && status) message = t(`network.sameSsid.${status}`);
+    else if (detection && count !== null) {
+      const summary = same && count >= 2
+        ? (band ? t("cast.emptyHint.band",{band}) : "")
+        : t(band ? "network.sameSsid.result" : "network.sameSsid.resultCount",{count,band});
+      message = [summary,t("cast.autoSwitch.androidHelp")].filter(Boolean).join(" ");
+    }
+    text(note,message);
+    note.hidden = !message;
+  }
+
+  async function wifiActionClick(button, work) {
+    if (wifiAction || button.disabled) return;
+    wifiAction = button;
+    button.setAttribute("aria-busy", "true");
+    paintWifi();
+    try { await work(); }
+    catch (error) {
+      if (button === byId("cast-wifi-toggle") && (error?.status === 404 || ["unsupported","network_switch_unsupported"].includes(error?.code)))
+        settingsUnavailable = true;
+      const key = error?.code === "network_switch_permission" ? "cast.autoSwitch.needsPermission" : "cast.autoSwitch.failed";
+      setAppMessage(t(key), true);
+    } finally {
+      wifiAction = null;
+      button.removeAttribute("aria-busy");
+      paintWifi();
+    }
+  }
+
   function paintReceivers(){
     const value=cast(),devices=Array.isArray(value.renderers)?value.renderers:[];
-    const blocked=pending||castWorking()||selfTest?.busy()||value.self_test?.running||active();
+    const blocked=pending||waitingForNetwork()||switching()||castWorking()||selfTest?.busy()||value.self_test?.running||active();
     const discover=byId("cast-discover");
     discover.disabled=Boolean(blocked||snapshot?.connected);
     text(discover,t(discover.hasAttribute("aria-busy")?"purek.working":"cast.discover"));
     const cancel=byId("cast-cancel-operation");
-    cancel.hidden=canReconnect()||!["discovering","connecting","recovering"].includes(value.phase);
+    cancel.hidden=!switching()&&(canReconnectFresh()||!["discovering","connecting","recovering"].includes(value.phase));
     cancel.disabled=actions.has(cancel)||(value.phase==="recovering"&&!value.auto_reconnect);
     text(cancel,t(actions.has(cancel)?"purek.working":"common.cancel"));
     const hint=["cellular_default","wifi_unvalidated","vpn_active","multicast_unavailable","battery_restricted"].includes(value.network_hint)?t(`cast.network.${value.network_hint}`):"";
@@ -109,7 +278,16 @@
     const waitKey=["song","cache","cache_failed"].includes(output?.waiting_reason)?`cast.waiting.${output.waiting_reason}`:"mediaOutput.status.waiting";
     const phaseKey=output?.status==="waiting"?waitKey:value.phase==="active"&&!casting?"purek.connected":`cast.phase.${value.phase}`;
     const statusText=value.auto_reconnect?t("cast.autoReconnect",value.auto_reconnect):value.error_code?castError(value.error_code):value.phase&&value.phase!=="idle"?t(phaseKey):"";
-    text(status,[statusText,hint].filter(Boolean).join(" · "));
+    if (!waitingForNetwork() || !Number.isFinite(value.waiting_network?.remaining_ms))
+      text(status,waitingForNetwork()?t("cast.phase.waiting_network"):[statusText,hint].filter(Boolean).join(" · "));
+    paintWaitingStatus();
+    paintWifi();
+    byId("cast-wait-actions").hidden = !waitingForNetwork();
+    const retry = byId("cast-wait-reconnect"), disconnect = byId("cast-wait-disconnect");
+    retry.disabled = pending || !canRetryNow();
+    disconnect.disabled = actions.has(disconnect);
+    text(retry,t(actions.has(retry)?"cast.retryingNow":"cast.retryNow"));
+    text(disconnect,t(actions.has(disconnect)?"purek.working":"purek.disconnect"));
     status.hidden=!status.textContent;
     const keys=new Set(devices.map(device=>device.device_key));
     for(const [key,row]of rows)if(!keys.has(key)){row.remove();rows.delete(key);}
@@ -275,10 +453,12 @@
     const recovery=assistance.recovery?.available===true;
     byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
     const reconnecting=Boolean(cast().auto_reconnect);
-    const entryKey=reconnecting?"purek.manage":canReconnect()?"cast.reconnect":connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
+    const waiting=waitingForNetwork();
+    if (waiting) text(byId("ktv-host-room-status"), t("cast.phase.waiting_network"));
+    const entryKey=reconnecting?"purek.manage":canRetryNow()||canReconnectFresh()?"cast.reconnect":connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
     byId("purek-open").setAttribute("aria-haspopup",connected&&!mobile&&!reconnecting?"false":"dialog");
     byId("purek-open").dataset.i18n=entryKey;byId("purek-open").textContent=t(entryKey);byId("purek-open").disabled=pending||(!reconnecting&&snapshot?.busy===true);
-    const dialogKey=snapshot?.connected?"purek.manage":mobile?(snapshot?.room_name?"purek.title":"ktv.scan"):"ktv.selectDevice";
+    const dialogKey=waiting||snapshot?.connected?"purek.manage":mobile?(snapshot?.room_name?"purek.title":"ktv.scan"):"ktv.selectDevice";
     byId("purek-dialog-title").dataset.i18n=dialogKey;byId("purek-dialog-title").textContent=t(dialogKey);
     const help=byId("purek-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
     byId("purek-authorization-step").hidden=!snapshot?.room_name;
@@ -294,8 +474,8 @@
     byId("purek-output-hint").hidden=!connected;byId("purek-media-controls").hidden=!connected;
     const probe=byId("purek-probe");probe.hidden=!connected;probe.disabled=pending||snapshot?.busy===true||output?.pipeline_level!=null;
     probe.textContent=t(probe.hasAttribute("aria-busy")?"purek.working":"purek.output.probe");
-    const submit=byId("purek-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery);submit.disabled=pending||reconnecting||snapshot?.busy===true||assistance.session?.status==="connecting"||!connected&&active()&&assistance.candidate_owned!==true;
-    submit.textContent=t(pending?"purek.working":canReconnect()?"cast.reconnect":connected?"purek.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
+    const submit=byId("purek-submit");submit.hidden=waitingForNetwork()||!snapshot?.room_name||(!connected&&recovery);submit.disabled=pending||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true||assistance.session?.status==="connecting"||!connected&&active()&&assistance.candidate_owned!==true;
+    submit.textContent=t(pending?"purek.working":canReconnectFresh()?"cast.reconnect":connected?"purek.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
     byId("purek-cancel").hidden=submit.hidden;
     byId("purek-cancel").parentElement.hidden=submit.hidden;
     modal.classList.toggle("is-actions-empty",submit.hidden);
@@ -306,7 +486,7 @@
     const stored=!connected&&!pending&&String(snapshot?.error_code||"").startsWith("purek_")&&snapshot?.error_stage?snapshot.error_code:"";
     if(actionError||stored){const value=errorText(actionError||stored);if(byId("purek-error").textContent!==value)byId("purek-error").textContent=value;byId("purek-error").hidden=false;storedShown=!actionError;}
     else if(storedShown){byId("purek-error").hidden=true;storedShown=false;}
-    byId("ktv-host-local-scan").hidden=!mobile;
+    byId("ktv-host-local-scan").hidden=!mobile||waiting;
     scanner.setDisabled(pending);
     byId("ktv-host-authorization").hidden=connected||home||!officialUrl&&!candidateKey();
     byId("ktv-host-load-authorization").hidden=!!officialUrl||!candidateKey();
@@ -315,7 +495,7 @@
     byId("ktv-host-copy-authorization").disabled=pending;
     byId("ktv-host-authorization-url").hidden=!officialUrl;
     byId("ktv-host-authorization-url").value=officialUrl;
-    byId("purek-dlna-entry").hidden=connected;
+    byId("purek-dlna-entry").hidden=connected||waiting;
     byId("purek-dlna-url").disabled=pending||active();
     byId("purek-dlna-connect").disabled=pending||active();
     byId("purek-address-confirmed").disabled=pending||active();
@@ -383,7 +563,12 @@
       .flatMap(n=>n===shell?[...n.children].filter(child=>child!==banner):[n]).map(n=>[n,n.inert]);inert.forEach(([n])=>{n.inert=true;});
     modal.classList.remove("hidden");paint();byId("purek-close").focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-open");
   }
-  function close({force=false}={}){if(!opened||(localPrepare||selfTest?.busy()||cast().self_test?.running)&&!force)return;stopScan();gatedTarget="";officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("purek-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];previousFocus?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-close");}
+  function close({force=false}={}){if(!opened||(localPrepare||selfTest?.busy()||cast().self_test?.running)&&!force)return;
+    if (switching() && !force) void cancelCastOperation();
+    stopScan();
+    clearInterval(waitTimer);
+    waitTimer = null;
+    gatedTarget="";officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("purek-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];previousFocus?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-close");}
   // Opens the existing acquisition: the local scanner on a mobile Host, the
   // Remote assistance chooser on desktop. Pairing still waits for a scan.
   function scanGated(address){
@@ -397,7 +582,7 @@
     setQrResult(null);
     await action(byId("purek-open"),()=>scanner.open());
   }
-  byId("purek-open").addEventListener("click",()=>{if(cast().auto_reconnect){show();return;}if(snapshot?.connected&&!mobile){void action(byId("purek-open"),()=>castAction("disconnect"));return;}show();if(mobile&&!snapshot?.room_name)void openScanner();if(!mobile)void action(byId("purek-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
+  byId("purek-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("purek-open"),()=>castAction("disconnect"));return;}show();if(mobile&&!snapshot?.room_name)void openScanner();if(!mobile)void action(byId("purek-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
   byId("purek-output-manage").addEventListener("click",()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();show();});
   byId("purek-close").addEventListener("click",close);byId("purek-cancel").addEventListener("click",close);
   let backdrop=false;
@@ -482,7 +667,26 @@
     });
   });
   byId("cast-discover").addEventListener("click",event=>void action(event.currentTarget,()=>castAction("discover")));
-  byId("cast-cancel-operation").addEventListener("click",event=>void action(event.currentTarget,()=>castAction("disconnect"),{cancel:true}));
+  function cancelCastOperation() {
+    return action(byId("cast-cancel-operation"), () => castAction("disconnect"), {cancel:true});
+  }
+  byId("cast-cancel-operation").addEventListener("click", () => void cancelCastOperation());
+  byId("cast-wait-reconnect").addEventListener("click", event => void action(event.currentTarget, () => castAction("retry-now")));
+  byId("cast-wait-disconnect").addEventListener("click", event => void action(event.currentTarget, () => castAction("disconnect"), {cancel:true}));
+  byId("cast-wifi-toggle").addEventListener("change", event => {
+    const toggle = event.currentTarget, enabled = toggle.checked;
+    void wifiActionClick(toggle, async () => {
+      await request("/api/network/settings", {auto_switch_same_ssid: enabled});
+      await refresh();
+    });
+  });
+  byId("cast-detect-wifi").addEventListener("click", event => void wifiActionClick(event.currentTarget, detectSameSsid));
+  byId("cast-open-wifi").addEventListener("click", event => void wifiActionClick(event.currentTarget,
+    () => androidAction("openWifiSettings")));
+  byId("cast-open-location").addEventListener("click", event => void wifiActionClick(event.currentTarget,
+    () => androidAction("openLocationSettings")));
+  byId("cast-location-settings").addEventListener("click", event => void wifiActionClick(event.currentTarget,
+    () => window.BilikaraDesktopPlatform.openLocationSettings()));
   byId("cast-devices").addEventListener("click",event=>{
     const button=event.target.closest("button"),row=button?.closest("[data-cast-device]");
     if(!row||button.disabled)return;

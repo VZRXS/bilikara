@@ -948,7 +948,6 @@ async function awayAssistance(t){
   const client=new HttpClient(server.base);await client.request('/remote');await client.api('/api/remote-identity/register',{name:'Phone'});
   const rc=await browserContext(t,chromium,server);await rc.addCookies([...client.cookies].map(([name,value])=>({name,value,url:server.base})));
   const remote=await rc.newPage();remote.on('pageerror',e=>errors.push(e.message));
-  await remote.addInitScript(()=>{window.__toasts=[];new MutationObserver(()=>{const n=document.getElementById('app-toast');if(n&&!n.classList.contains('hidden')&&n.textContent)__toasts.push(n.textContent);}).observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});});
   await remote.goto(server.base+'/remote');await remote.waitForFunction(()=>state.data&&state.eventStreamHealthy&&window.BilikaraKtvRemote);
   await remote.evaluate(()=>setLanguage('zh'));
   const connection=await waitFor(async()=>(await server.api('/api/ktv/host')).devices[0]?.connection_id,'Remote presence');
@@ -1055,8 +1054,18 @@ test('chromium LAN Remote keeps a rebound connection when a status read fails af
 
 test('chromium LAN Remote names a Host cancellation during its away grace instead of an expiry',{skip:process.platform!=='linux',timeout:150000},async t=>{
   const {server,host,remote,connection,request,errors}=await awayAssistance(t);
+  await remote.locator('#remote-toast-message').evaluate(message=>{
+    const toast=message.closest('#app-toast');
+    window.__toasts=[];
+    new MutationObserver(()=>{
+      if(!toast.classList.contains('hidden')&&message.textContent)__toasts.push(message.textContent);
+    }).observe(toast,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
+  });
   await leave(server,remote);
-  const snapshot=await server.api('/api/ktv/host');
+  const snapshot=await waitFor(async()=>{
+    const view=await server.api('/api/ktv/host');
+    return view.session?.request_id===request&&view.session.remote_presence==='away'&&view;
+  },'the assistance is in its away grace before the Host cancels');
   await server.api('/api/ktv/host',{operation:'cancel',request_id:request,host_epoch:snapshot.host_epoch});
   await host.waitForFunction(()=>document.querySelector('#ktv-host-session').textContent===t('ktv.session.canceled'));
   await remote.unroute('**/api/events**');
@@ -1064,7 +1073,8 @@ test('chromium LAN Remote names a Host cancellation during its away grace instea
   const [cancelled,expired]=await remote.evaluate(()=>[t('ktv.error.host_cancelled'),t('ktv.error.away_expired')]);
   await remote.waitForFunction(text=>__toasts.includes(text),cancelled,{timeout:15000});
   assert.ok(!(await remote.evaluate(()=>__toasts)).includes(expired),'a Host cancellation is not reported as an expiry');
-  assert.notEqual((await server.api('/api/ktv/host')).devices[0]?.connection_id,connection,'the returning page has a new connection');
+  const rebound=await waitFor(async()=>(await server.api('/api/ktv/host')).devices[0]?.connection_id,'the returning page is registered');
+  assert.notEqual(rebound,connection,'the returning page has a new connection');
   assert.equal(await remote.locator('#ktv-remote-modal').evaluate(n=>n.open),false);
   assert.deepEqual(errors,[]);
 });

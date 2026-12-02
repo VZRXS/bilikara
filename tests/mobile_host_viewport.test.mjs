@@ -162,6 +162,29 @@ test('Android system/export adapters require Android identity even when bridge-s
   }
 });
 
+test('Android Wi-Fi guidance uses fixed native actions and allows two minutes for permission', async () => {
+  const calls = [], timeouts = [];
+  const bridge = {postMessage:wire => calls.push(JSON.parse(wire))};
+  const context = {
+    BilikaraHostPlatform:bridge,
+    document:{documentElement:{dataset:{hostPlatform:'android',nativeHost:'true'}},getElementById:() => null},
+    setTimeout:(_fn,ms) => timeouts.push(ms), clearTimeout() {}
+  };
+  vm.runInNewContext(readFileSync(new URL('../static/android-platform.js',import.meta.url),'utf8'),context);
+  for (const [method,action,ms] of [
+    ['requestWifiDetectionPermission','request-wifi-detection-permission',120000],
+    ['openLocationSettings','open-location-settings',30000],
+    ['openWifiSettings','open-wifi-settings',30000]
+  ]) {
+    const result = context.BilikaraAndroidPlatform[method]();
+    const {id,...body} = calls.at(-1);
+    assert.deepEqual(body,{action});
+    assert.equal(timeouts.at(-1),ms);
+    bridge.onmessage({data:JSON.stringify({id,ok:false,code:'permission_unavailable'})});
+    await assert.rejects(result,{code:'permission_unavailable'});
+  }
+});
+
 test('Android playback workarounds require both the native platform and the engine identity', () => {
   const app = readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
   const fragment = app.slice(app.indexOf('function isAndroidNativePlaybackRuntime()'),app.indexOf('function clearSplitAudioClockRecovery('));

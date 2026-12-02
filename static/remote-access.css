@@ -98,6 +98,13 @@
   padding-right: 9px;
 }
 
+#host-network-tools:not([hidden]) {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+#host-network-tools .cache-advanced-info { margin-inline-start: 6px; }
+
 /* Keep the LAN QR on one fixed card-relative axis in the local-only preview,
    the two-entry preview, and the expanded stacked management view. */
 .remote-access-entry--local .remote-access-qr {

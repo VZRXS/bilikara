@@ -24,7 +24,12 @@ function fixture() {
   class Socket extends EventTarget {
     static OPEN = 1;
     constructor() { super(); this.readyState = 1; this.frames = []; }
-    send(wire) { this.frames.push(JSON.parse(wire)); }
+    send(wire) {
+      const frame = JSON.parse(wire);
+      assert.deepEqual(Object.keys(frame).sort(), ['payload','to','type']);
+      assert.ok(['offer','answer','candidate','ice-restart','leave'].includes(frame.type), frame.type);
+      this.frames.push(frame);
+    }
     close() { this.readyState = 3; }
   }
   const sandbox = {
@@ -193,6 +198,37 @@ test('Host accepts ICE provisioning only from its current service socket',()=>{
   deliver(current,{type:'ice.config',payload});
   assert.deepEqual(JSON.parse(JSON.stringify(f.provisions)),[payload]);
   assert.equal(retired.readyState,3,'replacement signaling closes the owned retired socket');
+});
+
+test('network generations replace open signaling without sending frames and coalesce within three seconds', () => {
+  const f = fixture(), sync = f.sandbox.BilikaraInternetRemoteHost.syncNetworkGeneration;
+  let now = 100;
+  f.sandbox.performance = {now:() => now};
+  const original = f.owner.state.socket;
+  sync(1);
+  sync(1);
+  assert.equal(f.owner.state.socket, original);
+  sync(2);
+  const next = f.owner.state.socket;
+  assert.notEqual(next, original);
+  assert.equal(original.readyState, 3);
+  assert.deepEqual(original.frames, []);
+  now += 100;
+  sync(3);
+  const stale = f.timers.at(-1);
+  now += 200;
+  sync(4);
+  const current = f.timers.at(-1);
+  assert.equal(current.ms, 2700);
+  assert.ok(stale.cleared);
+  stale.fn();
+  assert.equal(f.owner.state.socket, next);
+  now += current.ms;
+  current.fn();
+  assert.notEqual(f.owner.state.socket, next);
+  assert.deepEqual(next.frames, []);
+  sync(4);
+  assert.equal(f.timers.at(-1),current);
 });
 
 test('already queued retired timeout/open callbacks cannot affect a replacement',async()=>{

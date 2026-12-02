@@ -15,7 +15,7 @@
     if (result.ok) request.resolve(result.data);
     else {
       const error = new Error(result.error || "Android 系统操作失败");
-      if (result.code === "purek_wechat_unavailable") error.code = result.code;
+      if (typeof result.code === "string" && /^[a-z_]{1,64}$/.test(result.code)) error.code = result.code;
       request.reject(error);
     }
   };
@@ -50,6 +50,9 @@
     openQrWebLink: url => call("open-qr-web-link", {url}),
     openBilibiliVideo: url => call("open-bilibili-video", {url}),
     openRoomAuthorization: url => call("open-room-authorization", {url}),
+    openWifiSettings: () => call("open-wifi-settings"),
+    openLocationSettings: () => call("open-location-settings"),
+    requestWifiDetectionPermission: () => call("request-wifi-detection-permission", {}, 120000),
     environment: () => call("environment"),
     webviewDiagnostics: () => call("webview-diagnostics"),
     installUpdate: candidate => call("install-update", {package:candidate}, 540000),

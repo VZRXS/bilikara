@@ -2,6 +2,14 @@
 .settings-section-card.purek-settings {padding-block:14px;}
 .purek-settings[hidden], #purek-modal [hidden] { display: none !important; }
 .purek-heading { justify-content: flex-start; gap: 6px; }
+#cast-wifi-settings:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 30px;
+}
+#cast-wifi-settings > * + * { margin-inline-start: 6px; }
+#cast-empty-hint, #cast-detection-status, #cast-switch-status, #cast-switch-warning { text-align: center; }
 .purek-heading h3 { margin: 0; }
 .purek-scan-tool {position:relative;display:inline-flex;align-items:center;min-height:44px;margin-inline-start:auto;}
 #purek-open {position:relative;}
