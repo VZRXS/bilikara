@@ -125,11 +125,9 @@ static int l1_seek(L1Source *s,int64_t target) {
     avcodec_flush_buffers(s->decoder);swr_close(s->swr);ret=swr_init(s->swr);
     s->count=s->head=0;s->draining=s->done=s->input.eof=0;return ret;
 }
-static int32_t l1_read(void *opaque,uint32_t track,int64_t start,uint32_t frames,float *out) {
-    L1Audio *a=opaque;
-    if(track>=a->request->tracks||!frames||frames>16384||!out||
+static int32_t l1_source_read(L1Source *s,int64_t start,uint32_t frames,float *out) {
+    if(!frames||frames>16384||!out||
        start < -INT64_C(604800)*L1_RATE||start>INT64_C(604800)*L1_RATE) return BM_INVALID_REQUEST;
-    L1Source *s=&a->sources[track];
     memset(out,0,frames*2*sizeof(float));
     int64_t end=start+frames;
     if(end<=0) return BM_OK;
@@ -155,6 +153,75 @@ static int32_t l1_read(void *opaque,uint32_t track,int64_t start,uint32_t frames
     }
     return BM_OK;
 }
+static int32_t l1_read(void *opaque,uint32_t track,int64_t start,uint32_t frames,float *out) {
+    L1Audio *a=opaque;
+    if(track>=a->request->tracks) return BM_INVALID_REQUEST;
+    return l1_source_read(&a->sources[track],start,frames,out);
+}
+
+/* Local PCM uses the same bounded descriptor decoder and timestamp checks as
+ * L1 but never instantiates an encoder or a transport. One worker owns it. */
+typedef struct {
+    BmRequest request;
+    L1Source source;
+    void *voice;
+    float input[16384*2];
+    int64_t next;
+    int primed;
+} LocalPcm;
+
+void bm_local_pcm_close_v1(void *handle) {
+    LocalPcm *pcm=handle;
+    if(!pcm) return;
+    bm_stretch_free_v1(pcm->voice);
+    l1_source_close(&pcm->source);
+    av_free(pcm);
+}
+void *bm_local_pcm_open_v1(const BmRequest *request) {
+    if(!request || swresample_version()!=LIBSWRESAMPLE_VERSION_INT ||
+       strcmp(swresample_configuration(),BM_BUILD_CONFIG) || !compatible()) return NULL;
+    LocalPcm *pcm=av_mallocz(sizeof(*pcm));
+    if(!pcm) return NULL;
+    pcm->request=*request;
+    if(l1_source_open(&pcm->source,&pcm->request)!=BM_OK) {
+        bm_local_pcm_close_v1(pcm);return NULL;
+    }
+    return pcm;
+}
+int64_t bm_local_pcm_end_v1(void *handle) {
+    LocalPcm *pcm=handle;
+    if(!pcm) return 0;
+    AVStream *stream=pcm->source.input.format->streams[0];
+    if(stream->duration<=0) return 0;
+    int64_t duration=av_rescale_q(stream->duration,stream->time_base,(AVRational){1,L1_RATE});
+    int64_t start=stream->start_time==AV_NOPTS_VALUE?0:
+        av_rescale_q(stream->start_time,stream->time_base,(AVRational){1,L1_RATE});
+    int64_t max=INT64_C(21600)*L1_RATE;
+    return duration>0 && duration<=max && start<=max-duration && start>=-duration ? start+duration : 0;
+}
+int32_t bm_local_pcm_read_v1(void *handle,int64_t start,uint32_t count,float key,float *out) {
+    LocalPcm *pcm=handle;
+    if(!pcm || !out || !count || count>4096 || !isfinite(key) || fabsf(key)>12 ||
+       start < -INT64_C(21600)*L1_RATE || start > INT64_C(21605)*L1_RATE) return BM_INVALID_REQUEST;
+    if(!pcm->primed || pcm->next!=start) {
+        bm_stretch_free_v1(pcm->voice);
+        pcm->voice=bm_stretch_new_v1();
+        pcm->primed=0;
+        uint32_t latency=bm_stretch_latency_v1(pcm->voice);
+        if(!latency || latency>16384) return BM_BACKEND_FAILURE;
+        int32_t status=l1_source_read(&pcm->source,start,latency,pcm->input);
+        if(status) return status;
+        status=bm_stretch_prime_v1(pcm->voice,pcm->input,latency,key);
+        if(status) return status;
+        pcm->primed=1;
+    }
+    int32_t status=l1_source_read(&pcm->source,start+bm_stretch_latency_v1(pcm->voice),count,pcm->input);
+    if(status) return status;
+    status=bm_stretch_process_v1(pcm->voice,pcm->input,count,out,count,key);
+    if(!status) pcm->next=start+count;
+    return status;
+}
+
 static void l1_release(LiveInput *in) {
     L1Audio *a=in->state;if(!a) return;
     for(int n=0;n<2;n++) l1_source_close(&a->sources[n]);

@@ -303,6 +303,11 @@ typedef struct {
     uint32_t status, complete, sample_rate, channels;
     uint64_t packets, bytes, frames; /* audible 48 kHz frames, excluding padding */
 } BmEarResult;
+/* Borrowed descriptor/cancellation context must outlive this opaque stream. */
+BM_EXPORT void *bm_local_pcm_open_v1(const BmRequest *request);
+BM_EXPORT int64_t bm_local_pcm_end_v1(void *handle);
+BM_EXPORT int32_t bm_local_pcm_read_v1(void *handle, int64_t start, uint32_t count, float key, float *out);
+BM_EXPORT void bm_local_pcm_close_v1(void *handle);
 BM_EXPORT uint32_t bm_ear_info_v1(uint32_t size, BmEarInfo *info);
 BM_EXPORT uint32_t bm_ear_audio_v1(const BmEarRequest *, BmEarResult *);
 
