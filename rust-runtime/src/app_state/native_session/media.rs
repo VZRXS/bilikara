@@ -28,9 +28,12 @@ impl AppState {
         {
             return None;
         }
-        let audio = item.audio_variants.iter()
+        let audio = item
+            .audio_variants
+            .iter()
             .find(|variant| variant["id"] == item.selected_audio_variant_id)?
-            .get("audio_url")?.as_str()?;
+            .get("audio_url")?
+            .as_str()?;
         Some((&item.video_media_url, audio))
     }
 
@@ -91,7 +94,8 @@ fn android_local_input_is_bound_to_claim_track_and_generation() {
     item.audio_variants = serde_json::from_value(json!([
         {"id":"original","audio_url":"/media/artifacts/fixture/original.m4a"},
         {"id":"other","audio_url":"/media/artifacts/fixture/other.m4a"}
-    ])).unwrap();
+    ]))
+    .unwrap();
     let claim = app.native_session.claim.as_mut().unwrap();
     claim.incarnation = item.item_incarnation_id.clone();
     claim.artifact = item.artifact_set_id.clone();
@@ -104,13 +108,28 @@ fn android_local_input_is_bound_to_claim_track_and_generation() {
     };
     assert_eq!(
         app.android_local_input(&host.client, identity.playback_generation, &identity),
-        Some(("/media/artifacts/fixture/video.mp4", "/media/artifacts/fixture/original.m4a"))
+        Some((
+            "/media/artifacts/fixture/video.mp4",
+            "/media/artifacts/fixture/original.m4a"
+        ))
     );
-    assert!(app.android_local_input("another-client", generation, &identity).is_none());
-    assert!(app.android_local_input(&host.client, generation + 1, &identity).is_none());
+    assert!(
+        app.android_local_input("another-client", generation, &identity)
+            .is_none()
+    );
+    assert!(
+        app.android_local_input(&host.client, generation + 1, &identity)
+            .is_none()
+    );
     identity.selected_audio_variant_id = "other".into();
-    assert!(app.android_local_input(&host.client, generation, &identity).is_none());
+    assert!(
+        app.android_local_input(&host.client, generation, &identity)
+            .is_none()
+    );
     identity.selected_audio_variant_id = "original".into();
     app.native_session.claim = None;
-    assert!(app.android_local_input(&host.client, generation, &identity).is_none());
+    assert!(
+        app.android_local_input(&host.client, generation, &identity)
+            .is_none()
+    );
 }

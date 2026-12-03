@@ -66,7 +66,8 @@ fn embedded_cast_framework_rejects_an_external_binary() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let directory = std::env::temp_dir().join(format!("bilikara-ios-cast-{}-{unique}", std::process::id()));
+    let directory =
+        std::env::temp_dir().join(format!("bilikara-ios-cast-{}-{unique}", std::process::id()));
     let bundle = directory.join("bilikara.app");
     let binary = bundle.join(FRAMEWORK_BINARY);
     std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
@@ -77,6 +78,9 @@ fn embedded_cast_framework_rejects_an_external_binary() {
     assert_eq!(bundle_binary(&bundle), Err("companion_load_failed"));
     std::fs::remove_file(&binary).unwrap();
     std::fs::write(&binary, b"fixture").unwrap();
-    assert_eq!(bundle_binary(&bundle).unwrap(), binary.canonicalize().unwrap());
+    assert_eq!(
+        bundle_binary(&bundle).unwrap(),
+        binary.canonicalize().unwrap()
+    );
     std::fs::remove_dir_all(directory).unwrap();
 }

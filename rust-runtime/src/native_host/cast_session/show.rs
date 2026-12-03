@@ -548,8 +548,14 @@ impl Generator {
                             } else {
                                 let ended = with_app(|app| {
                                     let cast = &app.native().cast;
-                                    if (cast.operation, cast.generation) != self.identity || self.cancelled() {
-                                        return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
+                                    if (cast.operation, cast.generation) != self.identity
+                                        || self.cancelled()
+                                    {
+                                        return Err(ApiError::new(
+                                            409,
+                                            "cancelled",
+                                            "Cast output replaced",
+                                        ));
                                     }
                                     app.native_execute(AppStateRequest::FinalizeCurrentPlayback {
                                         schema_version: 1,
@@ -664,11 +670,12 @@ impl Generator {
             && !matches!(machine, Some(Machine::Transition { generation, .. } | Machine::Failed { generation, .. }) if *generation == snap.playback_generation && seek.is_none())
         {
             // The first program continues where the Host stood.
-            let position = seek.unwrap_or(if machine.is_none() && self.started_generation.is_none() {
-                host_position
-            } else {
-                0.0
-            });
+            let position =
+                seek.unwrap_or(if machine.is_none() && self.started_generation.is_none() {
+                    host_position
+                } else {
+                    0.0
+                });
             *machine = Some(Machine::Program {
                 generation: snap.playback_generation,
                 item: c.item_incarnation_id.clone(),

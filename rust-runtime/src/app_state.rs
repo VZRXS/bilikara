@@ -4257,9 +4257,16 @@ fn apply_mutation(
                 false,
             ))
         }
-        AppStateRequest::FinalizeCurrentPlayback { expected_playback_generation, now, .. } => {
+        AppStateRequest::FinalizeCurrentPlayback {
+            expected_playback_generation,
+            now,
+            ..
+        } => {
             if expected_playback_generation != data.playback_generation {
-                return Err(rejected("playback_generation_mismatch", "Playback changed before EOS"));
+                return Err(rejected(
+                    "playback_generation_mismatch",
+                    "Playback changed before EOS",
+                ));
             }
             let Some(item_id) = data.current_identity().map(str::to_owned) else {
                 return Ok(MutationResult::unchanged(mutation_value(false)));

@@ -44,9 +44,9 @@ mod android_compositor;
 #[cfg(any(target_os = "android", test))]
 mod android_exit;
 #[cfg(target_os = "android")]
-mod android_media;
-#[cfg(target_os = "android")]
 mod android_local;
+#[cfg(target_os = "android")]
+mod android_media;
 #[cfg(target_os = "android")]
 mod android_samples;
 

@@ -21,9 +21,9 @@ pub mod ear_audio;
 pub mod live_audio;
 pub mod live_ts;
 pub(crate) mod load_cache;
-mod pcm;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub(crate) mod local_pcm;
+mod pcm;
 mod scan;
 pub use pcm::LoudnessMeasurement;
 pub use scan::{PacketScan, PacketSummary, ScanSelection, ScanTerminal, TimestampBounds};

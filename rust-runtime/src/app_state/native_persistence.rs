@@ -1374,7 +1374,10 @@ mod tests {
         let mut reopened = AppState::default();
         let restored = snapshot(reopened.initialize_native(&directory.0, seed()));
         assert_eq!(restored.session_played, committed.session_played);
-        assert_eq!(reopened.execute(eos(eos_at + 10.0)).error().unwrap().kind, "playback_generation_mismatch");
+        assert_eq!(
+            reopened.execute(eos(eos_at + 10.0)).error().unwrap().kind,
+            "playback_generation_mismatch"
+        );
         let promoted = snapshot(reopened.execute(AppStateRequest::AdvanceToNext {
             schema_version: 1,
             expected_playback_generation: restored.playback_generation,
