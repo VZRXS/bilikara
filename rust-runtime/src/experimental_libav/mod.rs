@@ -21,7 +21,10 @@ pub mod ear_audio;
 pub mod live_audio;
 pub mod live_ts;
 pub(crate) mod load_cache;
-#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+#[cfg(any(
+    all(target_os = "android", any(feature = "native-host", test)),
+    all(test, target_os = "linux")
+))]
 pub(crate) mod local_pcm;
 mod pcm;
 mod scan;
