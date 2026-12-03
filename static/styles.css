@@ -11659,6 +11659,7 @@ body.is-presentation-control-host #player-frame > .empty-state {
   pointer-events: none;
 }
 
+html[data-native-video="active"][data-host-platform="android"] .presentation-host-controls:not([hidden]),
 body.is-presentation-control-host .presentation-host-controls {
   width: 100%;
   max-width: 100%;

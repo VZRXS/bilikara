@@ -29,9 +29,59 @@
       ? bridge : null;
   }
 
+  let androidBridge = null;
+  let executionSequence = 0;
+  function androidTransport() {
+    const port = globalThis.BilikaraAndroidLocal;
+    if (!port?.postMessage) return null;
+    if (androidBridge?.port === port) return androidBridge;
+    let sequence = 0;
+    const pending = new Map();
+    port.onmessage = ({ data }) => {
+      let message;
+      try { message = JSON.parse(data); } catch { return; }
+      if (message.observation) {
+        for (const listener of observers) {
+          try { listener(message.observation); } catch { /* Observers own failures. */ }
+        }
+      }
+      pending.get(message.id)?.(message.result);
+    };
+    androidBridge = {
+      port,
+      call(method, body) {
+        return new Promise((resolve, reject) => {
+          const id = ++sequence;
+          const timer = setTimeout(() => {
+            pending.delete(id);
+            reject(failure("android-bridge-timeout"));
+          }, method === "command" ? 12000 : 2500);
+          pending.set(id, result => {
+            clearTimeout(timer);
+            pending.delete(id);
+            resolve(result);
+          });
+          try { port.postMessage(JSON.stringify({ id, method, body })); }
+          catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
+        });
+      },
+    };
+    return androidBridge;
+  }
+
   function tauriInvoke() {
     const bridge = testBridge();
     if (bridge) return bridge.invoke;
+    const android = androidTransport();
+    if (android) return (command, args = {}) => {
+      switch (command) {
+        case "get_media_engine_status": return android.call("status");
+        case "set_media_engine_preference": return android.call("preference", args);
+        case "set_media_engine_surface": return android.call("surface", args.surface);
+        case "media_engine_command": return android.call("command", args.command);
+        default: return Promise.resolve(null);
+      }
+    };
     const invoke = globalThis.__TAURI__?.core?.invoke;
     return typeof invoke === "function" ? invoke : null;
   }
@@ -56,7 +106,9 @@
   async function setPreference(engine) {
     const invoke = tauriInvoke();
     if (!invoke) throw failure("unavailable");
-    return invoke("set_media_engine_preference", { engine });
+    const result = await invoke("set_media_engine_preference", { engine });
+    if (result?.accepted === false) throw failure(String(result.code || "preference-rejected"));
+    return result;
   }
 
   async function command(payload) {
@@ -84,6 +136,7 @@
   const observers = new Set();
   function ensureListener() {
     if (listenerPromise) return listenerPromise;
+    if (androidTransport() && !testBridge()) return Promise.resolve(true);
     const listen = tauriListen();
     if (!listen) return Promise.resolve(false);
     listenerPromise = Promise.resolve(listen(OBSERVATION_EVENT, (event) => {
@@ -215,7 +268,9 @@
 
   /* One controller per claimed program. All commands carry the full identity;
    * observations for any other identity are ignored. */
-  function createController({ program, settings, onObservation = () => {} }) {
+  function createController({ program, settings, engine = "gstreamer", clientId, onObservation = () => {} }) {
+    const execution = engine === "android" ? `${Date.now()}-${++executionSequence}` : null;
+    const binding = execution ? { execution_id: execution } : {};
     const bound = Object.freeze(Object.fromEntries(fields.map(key => [key, program[key]])));
     const now = () => performance.now();
     const state = {
@@ -256,10 +311,12 @@
     };
 
     function accept(observation) {
-      if (state.disposed || !same(observation?.program, bound)) return false;
+      if (state.disposed || !same(observation?.program, bound)
+        || (execution && observation.execution_id !== execution)) return false;
       const seq = Number(observation.seq);
       if (!Number.isSafeInteger(seq) || seq <= state.seq) return false;
       state.seq = seq;
+      if (Number.isSafeInteger(observation.frames_rendered)) state.frames = observation.frames_rendered;
       const type = String(observation.type || "");
       const previousPlaying = state.playing;
       if (Number.isFinite(observation.position)) {
@@ -319,7 +376,7 @@
 
     const send = async (payload) => {
       if (state.disposed) return { accepted: false, code: "disposed" };
-      return command(payload);
+      return command({ ...payload, ...binding });
     };
 
     const controller = {
@@ -347,6 +404,7 @@
         const result = await send({
           op: "load", program: bound, video_url: videoUrl, audio_url: audioUrl,
           start_seconds: Math.max(0, Number(startSeconds) || 0), play: Boolean(play),
+          ...(execution ? { client_id: clientId } : {}),
         });
         if (!result.accepted) {
           state.failure = String(result.code || "load-rejected");
@@ -388,7 +446,7 @@
           });
       },
       async applySettings({ volume, muted, keyShift, avDelayMs }) {
-        const payload = { op: "settings" };
+        const payload = { op: "settings", ...(execution ? { program: bound, ...binding } : {}) };
         if (Number.isFinite(volume)) { payload.volume = Math.max(0, Math.min(4, volume)); state.volume = payload.volume; }
         if (typeof muted === "boolean") { payload.muted = muted; state.muted = muted; }
         if (Number.isFinite(keyShift)) payload.key_shift = Math.max(-12, Math.min(12, keyShift));
@@ -398,8 +456,9 @@
       },
       async stop() {
         if (state.disposed) return false;
-        const result = await command({ op: "stop", program: bound });
         controller.dispose();
+        if (!state.loadRequested && execution) return true;
+        const result = await command({ op: "stop", program: bound, ...binding });
         return Boolean(result.accepted);
       },
       dispose() {
@@ -418,13 +477,13 @@
   }
 
   /* Same domain contract as the Legacy adapter (docs/media-backend.md). */
-  function createGStreamerPlaybackAdapter({ program, current, controller, capabilities = {} }) {
+  function createNativePlaybackAdapter({ program, current, controller, engine = "gstreamer", capabilities = {} }) {
     const backend = globalThis.BilikaraMediaBackend;
     return backend.createLegacyPlaybackAdapter({
       program,
       current,
       capabilities: { independentAudio: true, pitch: true, signedAvDelay: true,
-        output: "native-composited", ...capabilities, engine: "gstreamer" },
+        output: "native-composited", ...capabilities, engine },
       ports: {
         load: () => controller.loadPort?.() ?? false,
         play: () => controller.play(),
@@ -452,7 +511,8 @@
     subscribe,
     createSurfaceTracker,
     createController,
-    createGStreamerPlaybackAdapter,
+    createNativePlaybackAdapter,
+    createGStreamerPlaybackAdapter: createNativePlaybackAdapter,
     same,
   });
 })();

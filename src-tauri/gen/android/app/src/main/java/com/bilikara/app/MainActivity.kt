@@ -16,6 +16,7 @@ open class MainActivity : TauriActivity() {
   private var networkReady = false
   private val webViewDiagnostics = HostWebViewDiagnostics(this)
   private val hostWindowControls = HostWindowControls(this)
+  private val hostLocalPlayback = HostLocalPlayback(this)
   private val hostExports = HostExports(this)
   private val hostPlatform = HostPlatform(this, diagnostics = webViewDiagnostics)
   private val hostPresentation by lazy { HostPresentation(this) }
@@ -39,6 +40,7 @@ open class MainActivity : TauriActivity() {
     hostExports.install(webView, origin)
     hostPlatform.install(webView, origin)
     hostPresentation.install(webView, origin)
+    hostLocalPlayback.install(webView, origin)
     return hostWindowControls.install(webView, origin)
   }
 
@@ -70,6 +72,7 @@ open class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     HostMediaPlayback.foreground = true
+    hostLocalPlayback.foreground(true)
     hostPresentation.setForeground(true)
   }
 
@@ -80,6 +83,7 @@ open class MainActivity : TauriActivity() {
 
   override fun onPause() {
     HostMediaPlayback.foreground = false
+    hostLocalPlayback.foreground(false)
     hostPresentation.setForeground(false)
     super.onPause()
   }
@@ -94,6 +98,7 @@ open class MainActivity : TauriActivity() {
     // Publish before super forwards the last non-configuration destroy to Tao.
     HostRelaunch.destroyed(this)
     webViewDiagnostics.destroy()
+    hostLocalPlayback.destroy()
     hostPresentation.destroy()
     super.onDestroy()
   }

@@ -12,17 +12,20 @@ import {root,runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
 
+let alpha;
+const fixtureHost = () => alpha ??= process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || buildNativeAlpha();
+
 // Deterministic in-page engine following the bridge protocol of
 // static/native-playback.js and src-tauri/src/native_media.rs.
-function installFakeEngine() {
+function installFakeEngine(engine = "gstreamer") {
   const fields=['playback_generation','item_id','item_incarnation_id','selected_audio_variant_id','artifact_set_id'];
   const same=(a,b)=>Boolean(a&&b&&fields.every(k=>a[k]===b[k]));
-  const listeners=new Set(),log=[];let seq=0,seekId=0,current=null,preference='gstreamer',failLoad=false;
-  const status=()=>({platform:'linux',preference,default_engine:'gstreamer',configured:preference,
+  const listeners=new Set(),log=[];let seq=0,seekId=0,current=null,preference=engine==='android'?'legacy':engine,failLoad=false;
+  const status=()=>engine==='android'?{platform:'android',configured:preference,android:{available:true}}:({platform:'linux',preference,default_engine:'gstreamer',configured:preference,
     gstreamer:{available:true,qualification:'browser-test',reason:null,version:'test',missing:[]}});
   const emit=(program,type,extra={})=>{
     const observation={seq:++seq,program,type,position:current?.position??0,duration:current?.duration??null,
-      intent_playing:Boolean(current?.intent),at_ms:Date.now(),...extra};
+      intent_playing:Boolean(current?.intent),at_ms:Date.now(),execution_id:current?.execution,...extra};
     log.push({observation:{type,generation:program.playback_generation,seq:observation.seq,position:observation.position}});
     for(const handler of [...listeners])handler({payload:observation});
     return observation;
@@ -39,7 +42,7 @@ function installFakeEngine() {
     if(c.op==='load'){
       if(failLoad)return{accepted:false,code:'test-load-failure'};
       if(current&&current.program.playback_generation>c.program.playback_generation)return{accepted:false,code:'stale-program'};
-      current={program:c.program,position:c.start_seconds||0,duration:Number(window.__fakeEngineDuration||60),intent:Boolean(c.play),playing:false};
+      current={program:c.program,execution:c.execution_id,position:c.start_seconds||0,duration:Number(window.__fakeEngineDuration||60),intent:Boolean(c.play),playing:false};
       const loaded=current;
       setTimeout(()=>{if(current!==loaded)return;emit(loaded.program,'loading');emit(loaded.program,'ready');
         if(loaded.intent){loaded.playing=true;emit(loaded.program,'playing');}else emit(loaded.program,'paused');},40);
@@ -59,6 +62,24 @@ function installFakeEngine() {
       case'stop':current=null;setTimeout(()=>emit(active.program,'stopped'),5);return{accepted:true,seek_id:null};
       default:return{accepted:false,code:'unsupported'};
     }
+  }
+  if(engine==='android'){
+    listeners.add(({payload})=>port.onmessage?.({data:JSON.stringify({observation:payload})}));
+    const port={postMessage(raw){
+      const {id,method,body}=JSON.parse(raw);
+      const reply=result=>port.onmessage?.({data:JSON.stringify({id,result})});
+      if(method==='status')reply(status());
+      if(method==='preference'){preference=body.engine;reply(status());}
+      if(method==='surface')reply({});
+      if(method==='command'){
+        if(body.op==='stop'&&window.__holdNativeStop){
+          window.__releaseNativeStop=()=>reply(command(body));
+        } else reply(command(body));
+      }
+    }};
+    window.BilikaraAndroidLocal=port;
+    window.__fakeEngine={log,emit,current:()=>current};
+    return;
   }
   window.__BILIKARA_MEDIA_ENGINE_TEST_BRIDGE__={
     async invoke(name,args){
@@ -89,7 +110,7 @@ async function media(home) {
 
 test('native session executes claimed programs while Rust AppState owns every transition',{timeout:240000},async()=>{
   const home=mkdtempSync(path.join(tmpdir(),'native-playback-')),{video,audio}=await media(home);
-  const host=await RunningHost.start(await buildNativeAlpha(),home,[home,path.join(root,'static'),video,audio,'3'],isolatedEnvironment(home),true);
+  const host=await RunningHost.start(await fixtureHost(),home,[home,path.join(root,'static'),video,audio,'3'],isolatedEnvironment(home),true);
   let browser;
   try {
     browser=await chromium.launch({headless:true});
@@ -213,4 +234,51 @@ test('native session executes claimed programs while Rust AppState owns every tr
     assert.equal(afterFallback.playback_generation,before);assert.equal(afterFallback.history.length,1);
     assert.deepEqual(errors,[]);
   } finally {await browser?.close();await host.close();}
+});
+
+test('Android opt-in uses the shared claim and Legacy waits for native retirement',{timeout:240000},async()=>{
+  const home=mkdtempSync(path.join(tmpdir(),'android-native-playback-')),{video,audio}=await media(home);
+  const host=await RunningHost.start(await fixtureHost(),home,[home,path.join(root,'static'),video,audio,'2'],isolatedEnvironment(home),true);
+  let browser;
+  try {
+    browser=await chromium.launch({headless:true});
+    const context=await browser.newContext({viewport:{width:412,height:850},hasTouch:true});
+    await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+    await context.route('**/*',route=>new URL(route.request().url()).origin===host.base?route.continue():route.abort());
+    await context.addInitScript(installFakeEngine,'android');
+    const page=await context.newPage();
+    await page.goto(host.base);
+    await page.waitForFunction(()=>state.mediaEngineStatus?.configured==='legacy'
+      &&state.hostPlaybackSession?.video instanceof HTMLVideoElement);
+    const first=await host.api('/api/state');
+    await page.evaluate(()=>changeMediaEnginePreference('android'));
+    try {
+      await page.waitForFunction(()=>state.hostPlaybackSession?.engine==='android'&&state.hostPlaybackSession.phase==='playing');
+    } catch (error) {
+      const debug = await page.evaluate(()=>({
+        status:state.mediaEngineStatus, fallback:state.mediaEngineFallback,
+        phase:state.hostPlaybackSession?.phase, engine:state.hostPlaybackSession?.engine,
+        intent:state.hostPlaybackSession?.logicalPlayIntent, commands:__fakeEngine.log,
+      }));
+      throw new Error(JSON.stringify(debug), {cause:error});
+    }
+    assert.equal(await page.locator('#player-frame video,#player-frame audio').count(),0);
+    await page.evaluate(()=>{
+      window.__holdNativeStop=true;
+      __fakeEngine.emit(state.hostPlaybackSession.mediaBackend.program,'error',{code:'android-test-backend',fatal:true});
+    });
+    await page.waitForFunction(()=>window.__releaseNativeStop&&state.mediaEngineFallback);
+    assert.equal(await page.locator('#player-frame video[src],#player-frame audio[src]').count(),0,
+      'Legacy cannot load a source until native teardown acknowledges');
+    await page.evaluate(()=>window.__releaseNativeStop());
+    await page.waitForFunction(()=>state.hostPlaybackSession?.video instanceof HTMLVideoElement
+      &&state.hostPlaybackSession.loadingStarted);
+    const after=await host.api('/api/state');
+    assert.equal(after.playback_generation,first.playback_generation);
+    assert.equal(after.current_item.id,first.current_item.id);
+    assert.deepEqual(after.history,first.history);
+  } finally {
+    await browser?.close();
+    await host.close();
+  }
 });

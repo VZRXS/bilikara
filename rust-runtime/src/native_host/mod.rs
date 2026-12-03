@@ -1,5 +1,7 @@
 //! Opt-in native Host transport. Desktop's Python adapter does not start this
 //! listener. HTTP is a projection/command adapter to the process-wide AppState.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub mod android_local;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android_media;
 #[cfg(any(target_os = "android", test))]
@@ -408,6 +410,8 @@ fn start_observed(
         .canonicalize()
         .map_err(|e| ApiError::io("storage", "Host 私有目录不可用", e))?;
     let cache_root = directory.join(if desktop { "cache" } else { "media" });
+    #[cfg(target_os = "android")]
+    android_local::configure(&cache_root);
     let previous_cache = directory.join("media");
     if desktop && !cache_root.exists() && previous_cache.exists() {
         // AppState already holds the data-root lock. Preserve old preview cache

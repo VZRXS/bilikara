@@ -1,0 +1,304 @@
+package com.bilikara.app
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.annotation.Keep
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+/** The Activity owns only the stage, native worker and device-local selection. */
+@Keep
+internal class HostLocalPlayback(private val activity: MainActivity) {
+  private val main = Handler(Looper.getMainLooper())
+  private val prefs by lazy { activity.getSharedPreferences("host-local-playback", Context.MODE_PRIVATE) }
+  private var worker: Handler? = null
+  private var thread: HandlerThread? = null
+  private var player: AndroidLocalPlayer? = null // worker thread only
+  private var webView: WebView? = null
+  private var texture: TextureView? = null
+  private var matte: View? = null
+  private var waitingExecution: String? = null
+  private var surface: Surface? = null
+  private var originalBackground: android.graphics.drawable.Drawable? = null
+  private var geometry: JSONObject? = null
+  private var width = 0
+  private var height = 0
+  @Volatile private var foreground = false
+  @Volatile private var destroyed = false
+  private var settings = AndroidLocalPlayer.Settings()
+  private val capable by lazy {
+    runCatching { nativeAvailable() }.getOrDefault(false)
+  }
+
+  external fun nativeAvailable(): Boolean
+  private external fun nativeOpen(client: String, program: String): Int
+  private external fun nativeValid(): Boolean
+  private external fun nativeAudioEnd(): Long
+  private external fun nativeRead(start: Long, key: Float, frames: Int, target: FloatArray): Boolean
+  private external fun nativeClose()
+
+  private fun startWorker(): Handler {
+    worker?.let { return it }
+    val executor = HandlerThread("bilikara-local-playback")
+    executor.start()
+    thread = executor
+    return Handler(executor.looper).also { worker = it }
+  }
+
+  fun install(web: WebView, origin: String) {
+    if (webView != null || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+    val expected = Uri.parse(origin)
+    if (expected.scheme != "http" || expected.host != "127.0.0.1" || expected.port <= 0) return
+    webView = web
+    originalBackground = web.background
+    WebViewCompat.addWebMessageListener(web, "BilikaraAndroidLocal", setOf(origin)) {
+        _, message, source, mainFrame, reply ->
+      if (!mainFrame || source != expected || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+      val page = Uri.parse(web.url.orEmpty())
+      if (page.scheme != expected.scheme || page.authority != expected.authority ||
+          page.path !in listOf("/", "/index.html")) return@addWebMessageListener
+      val raw = message.data ?: return@addWebMessageListener
+      if (raw.length > 16384 || destroyed) return@addWebMessageListener
+      val request = runCatching { JSONObject(raw) }.getOrNull() ?: return@addWebMessageListener
+      val id = request.optInt("id")
+      if (id <= 0) return@addWebMessageListener
+      val body = request.optJSONObject("body") ?: JSONObject()
+      when (request.optString("method")) {
+        "status" -> {
+          if (available() && prefs.getBoolean("native", false)) ensureStage(web)
+          answer(reply, id, status())
+        }
+        "preference" -> {
+          val engine = body.optString("engine")
+          if (engine == "legacy" || engine == "android" && available()) {
+            prefs.edit().putBoolean("native", engine == "android").apply()
+            if (engine == "android") ensureStage(web)
+            answer(reply, id, status())
+          } else answer(reply, id, error("android-native-unavailable"))
+        }
+        "surface" -> {
+          geometry = body
+          if (available() && prefs.getBoolean("native", false)) ensureStage(web)
+          layoutStage()
+          answer(reply, id, JSONObject())
+        }
+        "command" -> dispatch(id, body, reply)
+      }
+    }
+  }
+
+  private fun available() = capable && webView?.parent is FrameLayout
+  private fun status(): JSONObject {
+    val available = available()
+    return JSONObject().put("configured", if (available && prefs.getBoolean("native", false)) "android" else "legacy")
+      .put("platform", "android")
+      .put("android", JSONObject().put("available", available).put("qualification", "experimental"))
+  }
+
+  private fun answer(reply: JavaScriptReplyProxy, id: Int, result: JSONObject) {
+    val message = JSONObject().put("id", id).put("result", result).toString()
+    main.post { if (!destroyed) runCatching { reply.postMessage(message) } }
+  }
+
+  private fun event(reply: JavaScriptReplyProxy, data: JSONObject) {
+    val message = JSONObject().put("observation", data).toString()
+    main.post { if (!destroyed) runCatching { reply.postMessage(message) } }
+  }
+
+  private fun error(code: String) = JSONObject().put("accepted", false).put("code", code)
+  private fun accepted() = JSONObject().put("accepted", true)
+
+  private fun dispatch(id: Int, command: JSONObject, reply: JavaScriptReplyProxy) {
+    if (!available()) { answer(reply, id, error("android-native-unavailable")); return }
+    val op = command.optString("op")
+    if (op == "load" && !prefs.getBoolean("native", false)) {
+      answer(reply, id, error("android-native-disabled"))
+      return
+    }
+    if (op == "load" && surface == null) {
+      val execution = command.optString("execution_id")
+      waitingExecution = execution
+      webView?.let(::ensureStage)
+      var tries = 0
+      val wait = object : Runnable {
+        override fun run() {
+          if (destroyed || waitingExecution != execution) {
+            answer(reply, id, error("cancelled"))
+          } else if (surface != null) {
+            waitingExecution = null
+            dispatch(id, command, reply)
+          } else if (++tries < 80) {
+            main.postDelayed(this, 25)
+          } else {
+            waitingExecution = null
+            answer(reply, id, error("android-surface-unavailable"))
+          }
+        }
+      }
+      main.post(wait)
+      return
+    }
+    if (op == "stop" && waitingExecution == command.optString("execution_id")) waitingExecution = null
+    // Surface capture happens on the owning UI thread. Its destruction is
+    // forwarded in order and invalidates that execution rather than reusing it.
+    val target = surface
+    val executor = startWorker()
+    executor.post {
+      val result = try {
+        when (op) {
+          "load" -> {
+            require(player == null && target != null && target.isValid)
+            val identity = command.getJSONObject("program")
+            val epoch = command.getString("execution_id")
+            val token = command.getString("client_id")
+            require(epoch.length in 1..128 && token.length in 1..128)
+            val fd = nativeOpen(token, identity.toString())
+            check(fd >= 0)
+            player = AndroidLocalPlayer(
+              executor, identity, epoch, target, ParcelFileDescriptor.adoptFd(fd), settings, nativeAudioEnd(),
+              { nativeValid() }, { start, key, frames, pcm -> nativeRead(start, key, frames, pcm) },
+              { data -> event(reply, data) }, { w, h -> main.post { width = w; height = h; layoutStage() } },
+              { closePlayer() },
+            )
+            player!!.start(command.optDouble("start_seconds", 0.0), command.optBoolean("play") && foreground,
+              command.optBoolean("play"))
+            accepted()
+          }
+          "settings" -> {
+            if (player != null && !matches(command)) error("stale-program")
+            else {
+              settings = settings.updated(command)
+              player?.settings(settings)
+              accepted()
+            }
+          }
+          "stop" -> {
+            if (matches(command)) closePlayer()
+            // A missing or different execution confirms the old audio is gone.
+            accepted()
+          }
+          "play", "pause", "seek" -> {
+            val current = player
+            if (current == null || !matches(command)) error("stale-program")
+            else when (op) {
+              "seek" -> accepted().put("seek_id", current.seek(command.getDouble("seconds"),
+                (command.opt("play") as? Boolean), foreground))
+              else -> { current.intent(op == "play", foreground); accepted() }
+            }
+          }
+          else -> error("unsupported-command")
+        }
+      } catch (_: Exception) {
+        if (op == "load" && player == null || matches(command)) {
+          player?.failure("android-execution-failed")
+          closePlayer()
+        }
+        error("android-command-failed")
+      }
+      answer(reply, id, result)
+    }
+  }
+
+  private fun matches(command: JSONObject): Boolean = player?.matches(command) == true
+
+  private fun closePlayer() {
+    val previous = player
+    player = null
+    try { previous?.close() } finally { nativeClose() }
+  }
+
+  fun foreground(active: Boolean) {
+    foreground = active
+    worker?.post { player?.foreground(active) }
+  }
+
+  fun destroy() {
+    destroyed = true
+    texture?.let { (it.parent as? ViewGroup)?.removeView(it) }
+    matte?.let { (it.parent as? ViewGroup)?.removeView(it) }
+    worker?.post { closePlayer(); thread?.quitSafely() }
+  }
+
+  private fun ensureStage(web: WebView) {
+    if (texture != null) return
+    val parent = web.parent as? FrameLayout ?: return
+    val view = TextureView(activity)
+    view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+      override fun onSurfaceTextureAvailable(value: SurfaceTexture, width: Int, height: Int) {
+        surface = Surface(value)
+      }
+      override fun onSurfaceTextureSizeChanged(value: SurfaceTexture, width: Int, height: Int) = Unit
+      override fun onSurfaceTextureUpdated(value: SurfaceTexture) = Unit
+      override fun onSurfaceTextureDestroyed(value: SurfaceTexture): Boolean {
+        val retired = surface
+        surface = null
+        val executor = worker
+        if (executor == null) { retired?.release(); return true }
+        executor.post {
+          player?.failure("android-surface-lost")
+          closePlayer()
+          retired?.release()
+          value.release()
+        }
+        return false
+      }
+    }
+    val background = View(activity).apply { setBackgroundColor(Color.BLACK) }
+    parent.addView(background, parent.indexOfChild(web), FrameLayout.LayoutParams(1, 1))
+    matte = background
+    parent.addView(view, parent.indexOfChild(web), FrameLayout.LayoutParams(1, 1))
+    texture = view
+  }
+
+  private fun layoutStage() {
+    val frame = geometry ?: return
+    val web = webView ?: return
+    val view = texture ?: return
+    val visible = frame.optBoolean("visible")
+    @Suppress("DEPRECATION") val scale = web.scale.takeIf { it.isFinite() && it > 0f }
+      ?: web.resources.displayMetrics.density
+    val w = if (visible) frame.optDouble("width", 1.0).times(scale).roundToInt().coerceIn(1, web.width.coerceAtLeast(1)) else 1
+    val h = if (visible) frame.optDouble("height", 1.0).times(scale).roundToInt().coerceIn(1, web.height.coerceAtLeast(1)) else 1
+    val params = view.layoutParams as FrameLayout.LayoutParams
+    if (params.width != w || params.height != h) {
+      params.width = w
+      params.height = h
+      view.layoutParams = params
+    }
+    view.x = web.x + if (visible) (frame.optDouble("x", 0.0) * scale).toFloat() else 0f
+    view.y = web.y + if (visible) (frame.optDouble("y", 0.0) * scale).toFloat() else 0f
+    matte?.let {
+      if (it.layoutParams.width != w || it.layoutParams.height != h) {
+        it.layoutParams = FrameLayout.LayoutParams(w, h)
+      }
+      it.x = view.x
+      it.y = view.y
+      it.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+    }
+    val matrix = Matrix()
+    if (width > 0 && height > 0) {
+      val ratio = width.toFloat() / height
+      val stageRatio = w.toFloat() / h
+      matrix.setScale(minOf(1f, ratio / stageRatio), minOf(1f, stageRatio / ratio), w / 2f, h / 2f)
+    }
+    view.setTransform(matrix)
+    if (visible) web.setBackgroundColor(Color.TRANSPARENT) else web.background = originalBackground
+  }
+}

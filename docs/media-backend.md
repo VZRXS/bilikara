@@ -168,3 +168,40 @@ hot-plug and long-session acceptance on real hardware are separate from the
 virtual-output tests (see the platform qualification in the
 [v0.9 Preview 1 release notes](releases/v0.9.0-preview.1.md)). [Round A validation](round-a-validation.md) records the earlier
 prototype results that this engine replaces.
+
+### Android native local playback (experimental)
+
+Choose **Android native (experimental)** under *Playback engine* on an
+eligible Android Host. New installations use Legacy. Android uses
+MediaExtractor and MediaCodec for video, the APK's libav/Signalsmith component
+for independently cached audio, and a stereo 48 kHz AudioTrack. The Linux
+GStreamer implementation depends on a different plugin, sink and compositor
+chain. Both implementations use the same native controller and AppState
+program claim in the Host page.
+
+The Android main-frame bridge opens only the exact claimed item's cache files
+through Rust. Rust pins both inputs until the worker releases the codec, sink
+and PCM reader. Android MediaCodec renders to a TextureView beneath the Host
+stage. The WebView supplies geometry, controls and overlays. AudioTrack's
+consumed-frame counter drives presentation time; PCM queued ahead of that
+counter cannot confirm playback or EOS. Positive AV Delay inserts opening
+silence; negative delay gives audio its lead with the first video frame held.
+Seeking and delay edits discard queued PCM before rebasing the clock. Changing
+tracks claims the replacement generation and keeps the existing logical
+position. The native worker reports EOS after decoder completion and sink
+drain; the normal Host transition checks the generation and submits Next.
+
+Android Activity pause stops the sink and resume respects the saved play
+intent. Independent Audience mode uses the existing Legacy presentation path.
+A native execution stops and acknowledges retirement before the same program
+can start in Legacy. If teardown cannot be confirmed, the Host keeps playback
+stopped rather than starting a competing sink. Network output keeps its
+existing Rust session and service.
+
+Hardware acceptance should exercise AAC and FLAC tracks, repeated seek and
+resume, both signs of delay, track changes during playback and while paused,
+EOS/Next with a transition delay, and fallback under codec failure. Check
+portrait, landscape, fullscreen overlays, background/foreground, display
+handoff and DLNA/Pure K on the same build. Measure output synchronization on
+speaker and Bluetooth routes. Android-local native rendering on a separate
+Audience display remains gated.

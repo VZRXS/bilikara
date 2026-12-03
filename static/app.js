@@ -2238,6 +2238,10 @@ function applyPresentationCompositionDom(generation, composition) {
     && state.presentationSession.mode === "localDualScreen"
     && ["activating", "active"].includes(state.presentationSession.phase);
   state.presentationAppliedComposition = active ? "stageOnly" : "combined";
+  const local = state.hostPlaybackSession;
+  if (local?.engine === "android" && selectedMediaEngine() === "legacy") {
+    remountCurrentHostPlaybackSession(local, { reason: "presentation" });
+  }
   state.playerFullscreenInteraction?.sync();
   state.presentationCompositionGeneration = generation;
   document.body?.classList.toggle("is-presentation-control-host", active || ["purek","native"].includes(state.data?.media_output?.target));
@@ -3479,7 +3483,7 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
   const active = network || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
     : false);
-  const showTransport = active;
+  const showTransport = active || session?.engine === "android";
   const layoutChanged = document.body?.classList.contains("is-presentation-control-host") !== active;
   document.body?.classList.toggle("is-presentation-control-host", active);
   if (layoutChanged && typeof schedulePersistentStageMeasurement === "function") schedulePersistentStageMeasurement();
@@ -4055,7 +4059,7 @@ function toggleMountedLocalPlayback() {
 async function handlePresentationHostControl(action, button) {
   const network = networkOutputOwnsPlayback();
   if (
-    (!network && !presentationCompositionActive() && !usesIosApplicationTransport())
+    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && state.hostPlaybackSession?.engine !== "android")
     || state.presentationHostControlBusy
     || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
     || !button
@@ -16885,14 +16889,21 @@ function retireHostPlaybackSession(
     }
   }
 
-  const retiredMedia = session.engine === "gstreamer"
+  const retiredMedia = session.native
     ? []
     : [session.video, session.audio].filter(Boolean);
-  if (session.engine === "gstreamer") {
+  if (session.native) {
     const controller = session.native;
     session.native = null;
     session.nativeStage = null;
-    void controller?.stop();
+    const stopping = controller.stop();
+    if (session.engine === "android") {
+      const retirement = stopping.then(stopped => {
+        if (stopped && state.androidLocalRetirement === retirement) state.androidLocalRetirement = null;
+        return stopped;
+      });
+      state.androidLocalRetirement = retirement;
+    }
     deactivateNativeVideoSurface();
   }
   retiredMedia.forEach((media) => {
@@ -17180,7 +17191,7 @@ function mountHostPlaybackSessionElements(session, currentItem, mountData) {
   return { video, audio };
 }
 
-// ---- Native GStreamer execution (desktop preview) --------------------------
+// ---- Local native execution ------------------------------------------------
 // The engine executes the exact claimed program; AppState still decides every
 // transition. A native session uses media-element shaped facades so status
 // reports, presentation publication and Remote progress stay engine neutral.
@@ -17189,19 +17200,35 @@ function nativePlaybackModule() {
   return globalThis.BilikaraNativePlayback || null;
 }
 
-function nativePlaybackEngineSelected() {
+function selectedMediaEngine() {
   const status = state.mediaEngineStatus;
-  return Boolean(
-    nativePlaybackModule()?.available()
-    && status?.gstreamer?.available
-    && status.configured === "gstreamer"
-    && !state.mediaEngineFallback
-    && !networkOutputOwnsPlayback()
-  );
+  if (!nativePlaybackModule()?.available() || state.mediaEngineFallback || networkOutputOwnsPlayback()) return "legacy";
+  if (status?.configured === "android" && status.android?.available
+    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "android";
+  return status?.configured === "gstreamer" && status.gstreamer?.available ? "gstreamer" : "legacy";
+}
+
+function nativePlaybackEngineSelected() {
+  return selectedMediaEngine() !== "legacy";
 }
 
 function activeMediaEngine(session = state.hostPlaybackSession) {
-  return session?.engine === "gstreamer" ? "gstreamer" : "legacy";
+  return session?.native ? session.engine : "legacy";
+}
+
+function awaitAndroidNativeRetirement(session, load) {
+  const retirement = state.androidLocalRetirement;
+  if (!retirement) return null;
+  if (!session.androidRetirementWaiting) {
+    session.androidRetirementWaiting = true;
+    retirement.then(stopped => {
+      session.androidRetirementWaiting = false;
+      if (!isCurrentHostPlaybackSession(session, session.video, session.audio)) return;
+      if (stopped) load(session);
+      else setAppMessage(t("playbackEngine.switchFailed"), true);
+    });
+  }
+  return true;
 }
 
 async function hydrateMediaEngineStatus() {
@@ -17238,7 +17265,7 @@ function nativePlaybackSettings() {
 // Volume, mute, key shift and signed AV delay follow the same Rust/local
 // settings that drive Legacy; changes are pushed only when they differ.
 function syncNativePlaybackSettings(session = state.hostPlaybackSession) {
-  const controller = session?.engine === "gstreamer" ? session.native : null;
+  const controller = session?.native;
   if (!controller || controller.disposed) return false;
   const settings = nativePlaybackSettings();
   const key = JSON.stringify(settings);
@@ -17319,8 +17346,11 @@ function shouldMountNativeHostPlayback(session) {
 function mountNativeHostPlaybackSession(session, currentItem, mountData) {
   const native = nativePlaybackModule();
   const program = Object.freeze({ ...session.playbackProgram, playback_generation: session.playbackGeneration });
+  const engine = selectedMediaEngine();
   const controller = native.createController({
     program,
+    engine,
+    clientId: state.clientId,
     settings: nativePlaybackSettings(),
     onObservation: observation => handleNativePlaybackObservation(session, observation),
   });
@@ -17329,7 +17359,7 @@ function mountNativeHostPlaybackSession(session, currentItem, mountData) {
   stage.dataset.playerRole = "native-video";
   stage.dataset.playerItemId = currentItem.id;
   stage.setAttribute("aria-hidden", "true");
-  session.engine = "gstreamer";
+  session.engine = engine;
   session.native = controller;
   session.nativeStage = stage;
   session.nativeSettingsKey = JSON.stringify(nativePlaybackSettings());
@@ -17339,20 +17369,24 @@ function mountNativeHostPlaybackSession(session, currentItem, mountData) {
   controller.audio.dataset.playerItemId = currentItem.id;
   session.mountData = mountData;
   controller.loadPort = () => beginNativeHostPlaybackLoading(session);
-  session.mediaBackend = native.createGStreamerPlaybackAdapter({
+  session.mediaBackend = native.createNativePlaybackAdapter({
     program,
+    engine,
     controller,
     current: () => (isCurrentHostPlaybackSession(session, controller.video, controller.audio) ? program : null),
   });
   replaceHostPlayerView(stage);
   activateNativeVideoSurface(stage);
+  if (engine === "android") renderPresentationHostSurface(session);
   return { video: controller.video, audio: controller.audio };
 }
 
 function beginNativeHostPlaybackLoading(session) {
+  const wait = awaitAndroidNativeRetirement(session, beginNativeHostPlaybackLoading);
+  if (wait) return wait;
   if (
     !isCurrentHostPlaybackSession(session, session?.video, session?.audio)
-    || session.engine !== "gstreamer"
+    || !session.native
     || session.phase !== "binding"
     || session.loadingStarted
     || !session.mountData?.videoUrl
@@ -17381,7 +17415,7 @@ function beginNativeHostPlaybackLoading(session) {
 function commitNativeHostPlaybackReady(session) {
   if (
     state.hostPlaybackSession !== session
-    || session.engine !== "gstreamer"
+    || !session.native
     || session.readyCommitted
     || !isCurrentHostPlaybackSession(session, session.video, session.audio)
   ) {
@@ -17408,7 +17442,7 @@ function commitNativeHostPlaybackReady(session) {
 }
 
 function handleNativePlaybackObservation(session, observation) {
-  if (!isCurrentHostPlaybackSession(session, session.video, session.audio) || session.engine !== "gstreamer") {
+  if (!isCurrentHostPlaybackSession(session, session.video, session.audio) || !session.native) {
     return;
   }
   const itemId = session.video.dataset.playerItemId || "";
@@ -17478,7 +17512,7 @@ async function handleNativePlaybackEnded(session) {
 
 function setNativePlaybackIntent(session, shouldPlay, { source = "", userGesture = false } = {}) {
   const controller = session?.native;
-  if (!controller || session.engine !== "gstreamer") return false;
+  if (!controller) return false;
   const itemId = session.video.dataset.playerItemId || "";
   const nextIntent = Boolean(shouldPlay);
   const changedIntent = session.logicalPlayIntent !== nextIntent;
@@ -17512,7 +17546,7 @@ function setNativePlaybackIntent(session, shouldPlay, { source = "", userGesture
 
 function beginNativePlayerSeek(session, options = {}) {
   const controller = session?.native;
-  if (!controller || session.engine !== "gstreamer") return false;
+  if (!controller) return false;
   const itemId = session.video.dataset.playerItemId || "";
   const resumeAfterSeek = Boolean(options.resumeAfterSeek && !shouldHoldCurrentItemForTransition(itemId));
   const updateIntent = options.updateIntent !== false;
@@ -17559,9 +17593,9 @@ function recoverNativePlaybackStall(session) {
 
 // Bounded fallback: one Legacy replacement of the same claimed program at the
 // preserved position. The fallback stays in effect until the user explicitly
-// selects GStreamer again, so a failing engine can never cause a retry loop.
+// selects the native engine again.
 function failNativeHostPlayback(session, code) {
-  if (state.hostPlaybackSession !== session || session.engine !== "gstreamer") return false;
+  if (state.hostPlaybackSession !== session || !session.native) return false;
   const reason = String(code || "native-error").slice(0, 120);
   state.mediaEngineFallback = { reason, at: Date.now() };
   recordPlaybackTrace("native-fallback", reason);
@@ -17578,7 +17612,7 @@ function remountCurrentHostPlaybackSession(session = state.hostPlaybackSession, 
   const currentItem = state.data?.current_item;
   if (!session || state.hostPlaybackSession !== session || !currentItem) return false;
   const position = Number(session.video?.currentTime || 0);
-  const restore = session.readyCommitted || session.engine === "gstreamer";
+  const restore = session.readyCommitted || Boolean(session.native);
   state.hostPlaybackSessionCarry = {
     generation: session.playbackGeneration,
     statusSequence: Number(session.statusSequence || 0),
@@ -17604,11 +17638,19 @@ function renderMediaEngineSettings() {
   const detail = document.getElementById("playback-engine-status");
   if (!row || !select || !detail) return;
   const status = state.mediaEngineStatus;
-  const available = Boolean(status?.gstreamer?.available);
-  const configured = status?.configured === "gstreamer" && available ? "gstreamer" : "legacy";
+  const gstAvailable = Boolean(status?.gstreamer?.available);
+  const androidAvailable = Boolean(status?.android?.available);
+  const available = gstAvailable || androidAvailable;
+  const configured = status?.[status.configured]?.available ? status.configured : "legacy";
+  const androidOption = select.querySelector('option[value="android"]');
+  if (androidOption) {
+    androidOption.hidden = status?.platform !== "android";
+    androidOption.disabled = !androidAvailable;
+  }
   const gstOption = select.querySelector('option[value="gstreamer"]');
   if (gstOption) {
-    gstOption.disabled = !available;
+    gstOption.disabled = !gstAvailable;
+    gstOption.hidden = status?.platform === "android";
     gstOption.textContent = t("playbackEngine.gstreamer");
   }
   const legacyOption = select.querySelector('option[value="legacy"]');
@@ -17629,7 +17671,7 @@ function renderMediaEngineSettings() {
     text = t("playbackEngine.fallbackStatus").replace("{reason}", state.mediaEngineFallback.reason);
   } else {
     text = t("playbackEngine.activeStatus").replace("{engine}",
-      t(active === "gstreamer" ? "playbackEngine.gstreamer" : "playbackEngine.legacy"));
+      t(`playbackEngine.${active}`));
   }
   if (detail.textContent !== text) detail.textContent = text;
   row.dataset.activeEngine = active;
@@ -17650,7 +17692,7 @@ function bindMediaEngineSettings() {
 async function changeMediaEnginePreference(engine) {
   const native = nativePlaybackModule();
   const select = document.getElementById("playback-engine-select");
-  if (!native?.available() || state.mediaEngineSwitchInFlight || !["gstreamer", "legacy"].includes(engine)) return;
+  if (!native?.available() || state.mediaEngineSwitchInFlight || !["android", "gstreamer", "legacy"].includes(engine)) return;
   state.mediaEngineSwitchInFlight = true;
   select?.setAttribute("aria-busy", "true");
   renderMediaEngineSettings();
@@ -17659,7 +17701,7 @@ async function changeMediaEnginePreference(engine) {
     // An explicit choice clears an earlier automatic fallback.
     state.mediaEngineFallback = null;
     const session = state.hostPlaybackSession;
-    const wanted = nativePlaybackEngineSelected() ? "gstreamer" : "legacy";
+    const wanted = selectedMediaEngine();
     if (session && activeMediaEngine(session) !== wanted && isCurrentHostPlaybackSession(session, session.video, session.audio)) {
       // Deliberate switch: reload the current track at its logical position.
       remountCurrentHostPlaybackSession(session, { reason: "switch" });
@@ -17689,6 +17731,8 @@ function setupNativeHostPlaybackSession(session, currentItem) {
 }
 
 function beginHostPlaybackSessionElementLoading(session) {
+  const wait = awaitAndroidNativeRetirement(session, beginHostPlaybackSessionElementLoading);
+  if (wait) return wait;
   if (
     !isCurrentHostPlaybackSession(session, session?.video, session?.audio)
     || session.phase !== "binding"
@@ -17794,8 +17838,10 @@ function reconcileHostPlaybackSession(currentItem) {
       && state.manualTransitionHoldItemId
     )
   );
+  // Engine handoff already retired the old renderer. Rebind its countdown
+  // to the new session before the old timer's identity guard can discard it.
   const preservedTransitionGeneration = (
-    existing
+    (existing || state.hostPlaybackSessionCarry?.generation === playbackGeneration)
     && hasLocalAdvanceDelayOverlay()
     && state.localAdvanceDelayItemId === currentItem.id
     && state.manualTransitionHoldItemId === currentItem.id
@@ -17858,8 +17904,10 @@ function syncMediaOutputComponents() {
       if(acceptHostStateSnapshot(snapshot))render();
       window.BilikaraPureK?.settleOutput?.();
     },
-    beforeNetwork:()=>{
+    beforeNetwork:async()=>{
       if(state.presentationSession?.mode !== "networkRenderer" && state.presentationSession?.phase !== "inactive") throw {outputKey:"mediaOutput.closeDisplay"};
+      const local = state.hostPlaybackSession;
+      if (local?.engine === "android") await local.native.pause();
     },
   });
 }
@@ -17873,7 +17921,7 @@ function holdLocalPlaybackForNetworkOutput() {
     state.localPlaybackStartGeneration=Number(state.localPlaybackStartGeneration||0)+1;
     if(session) {clearSplitPlaybackStartupWatchdog(session);if(session.readyCommitted)setHostPlaybackSessionPhase(session,"paused");}
   }
-  if (session?.engine === "gstreamer" && session.native) void session.native.pause();
+  if (session?.native) void session.native.pause();
   for (const media of elements.playerFrame.querySelectorAll('video:not([data-player-role="native-output"]),audio')) {
     media.bilikaraAudioClock?.stop();
     if(!media.paused) {media.dataset.bilikaraInternalPause="true";media.pause();}
@@ -17891,8 +17939,23 @@ function renderPlayer(currentItem, playbackMode) {
       error:()=>setAppMessage(t('mediaOutput.error'),true),
     });
   }
-  void state.nativeOutputPreview?.sync(state.data,presentationCompositionActive());
   const network=networkOutputOwnsPlayback();
+  const local = state.hostPlaybackSession;
+  if (network && local?.engine === "android" && local.native) {
+    retireHostPlaybackSession(local, { releaseProgramOwnership: false, preserveAdvanceDelayOverlay: true });
+  }
+  const retirement = state.androidLocalRetirement;
+  if (network && retirement) {
+    if (state.androidNetworkPreviewFence !== retirement) {
+      state.androidNetworkPreviewFence = retirement;
+      retirement.then(stopped => {
+        if (stopped) render();
+        else setAppMessage(t("playbackEngine.switchFailed"), true);
+      });
+    }
+    return;
+  }
+  void state.nativeOutputPreview?.sync(state.data,presentationCompositionActive());
   if (network) {
     holdLocalPlaybackForNetworkOutput();
     renderPresentationHostSurface();
@@ -17904,7 +17967,11 @@ function renderPlayer(currentItem, playbackMode) {
   const reconciliation = reconcileHostPlaybackSession(currentItem);
   if (reconciliation.kind !== "mounted") {
     const retained=reconciliation.session;
-    if (retained?.engine === "gstreamer") {
+    if (retained?.engine === "android" && selectedMediaEngine() === "legacy" && retained.native) {
+      remountCurrentHostPlaybackSession(retained, { reason: "presentation" });
+      return;
+    }
+    if (retained?.native) {
       syncNativePlaybackSettings(retained);
       updateNativeVideoHoles();
     }
@@ -17915,7 +17982,7 @@ function renderPlayer(currentItem, playbackMode) {
     return;
   }
   const { session, video, audio } = reconciliation;
-  if (session.engine === "gstreamer") {
+  if (session.native) {
     setupNativeHostPlaybackSession(session, currentItem);
     return;
   }
@@ -18353,7 +18420,7 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
     } else {
       const playbackSession = state.hostPlaybackSession;
       // A native session has no media elements; its facades are the pair.
-      const nativePair = playbackSession?.engine === "gstreamer" ? activeLocalPlayerElements() : null;
+      const nativePair = playbackSession?.native ? activeLocalPlayerElements() : null;
       const video = nativePair ? nativePair.video : elements.playerFrame.querySelector("video");
       const audio = nativePair
         ? nativePair.audio
