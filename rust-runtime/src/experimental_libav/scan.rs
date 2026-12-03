@@ -68,6 +68,7 @@ impl LibavMetadataProbe {
     pub fn packet_scan_available(&self) -> bool {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -77,6 +78,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -97,6 +99,7 @@ impl LibavMetadataProbe {
     ) -> Result<PacketScan, ProbeError> {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -106,6 +109,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -119,6 +123,7 @@ impl LibavMetadataProbe {
     }
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -171,6 +176,7 @@ impl LibavMetadataProbe {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -181,6 +187,7 @@ pub(super) struct Capability {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -218,6 +225,7 @@ impl Capability {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -228,6 +236,7 @@ struct OwnedScan<'a> {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -242,6 +251,7 @@ impl Drop for OwnedScan<'_> {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"

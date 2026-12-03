@@ -81,17 +81,29 @@ export function prepareIosBranding(root = repository) {
   return {source: sourceFile, icons: expected.size};
 }
 
-export function configureIosAssetCompilation(root = repository, run = command) {
+export function configureIosAssetCompilation(root = repository, run = command, castFramework = null) {
   const project = path.dirname(path.dirname(generatedDirectory(root)));
   regular(path.join(project, 'project.yml'));
   const spec = path.join(project, 'bilikara-branding.generated.json');
   try {requireBrand(lstatSync(spec).isFile() && !lstatSync(spec).isSymbolicLink(), 'ios_branding_project_settings_invalid');}
   catch (error) {if (error.code !== 'ENOENT') throw error;}
-  // Include the complete generated project. Only compiler options are added;
-  // identity, sources, frameworks, entitlements and signing stay in project.yml.
+  // Include the complete generated project. Keep its identity, sources,
+  // entitlements and signing while adding the compiler option and optional embed.
   const overrides = {include: ['project.yml'], settings: {base: {
     ASSETCATALOG_OTHER_FLAGS: '$(inherited) --standalone-icon-behavior all',
   }}};
+  if (castFramework) {
+    requireBrand(path.isAbsolute(castFramework) && path.basename(castFramework) === 'BilikaraMedia.framework'
+      && lstatSync(castFramework).isDirectory(), 'ios_cast_framework_path');
+    for (const file of ['BilikaraMedia', 'Info.plist']) {
+      requireBrand(lstatSync(path.join(castFramework, file)).isFile(), 'ios_cast_framework_file');
+    }
+    // Tauri's generated application target is named after the Cargo package.
+    // The embed-only dependency lets Rust discover and negotiate it at launch.
+    overrides.targets = {bilikara_iOS: {
+      dependencies: [{framework: castFramework, link: false, embed: true, codeSign: true}],
+    }};
+  }
   writeFileSync(spec, JSON.stringify(overrides, null, 2) + '\n', 'utf8');
   run('xcodegen', ['generate', '--spec', spec]);
   return spec;

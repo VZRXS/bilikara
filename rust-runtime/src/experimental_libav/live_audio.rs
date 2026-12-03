@@ -40,6 +40,7 @@ pub struct Control {
     test,
     any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "windows",
         target_os = "macos"
@@ -501,6 +502,7 @@ impl LibavMetadataProbe {
     pub fn live_l1_available(&self) -> bool {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -510,6 +512,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -529,6 +532,7 @@ impl LibavMetadataProbe {
     ) -> Result<(), ProbeError> {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -540,6 +544,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -555,6 +560,7 @@ impl LibavMetadataProbe {
     pub fn composite_kinds(&self) -> u32 {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -564,6 +570,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -630,6 +637,7 @@ impl LibavMetadataProbe {
     ) -> Result<Option<CompositeReport>, ProbeError> {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -671,6 +679,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
@@ -684,6 +693,7 @@ impl LibavMetadataProbe {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "windows",
     target_os = "macos"

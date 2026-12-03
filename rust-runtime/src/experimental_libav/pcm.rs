@@ -8,6 +8,7 @@ impl LibavMetadataProbe {
     pub fn loudness_available(&self) -> bool {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -17,6 +18,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -33,6 +35,7 @@ impl LibavMetadataProbe {
     ) -> Result<LoudnessMeasurement, ProbeError> {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -42,6 +45,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -57,6 +61,7 @@ impl LibavMetadataProbe {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -270,6 +275,7 @@ mod native {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"

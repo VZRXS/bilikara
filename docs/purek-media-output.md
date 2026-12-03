@@ -734,7 +734,9 @@ Host-only `/api/player/output-preview` 返回当前 generation、period 和私�
 仅 producer EOF 不能推进队列；播放列表写入 ENDLIST 后，当前 generation 的实际 ended 观察才可推进。
 双屏时 Host 画面静音，Audience 负责播放带处理音频的同一管线。
 
-iOS 尚未打包 L1 companion，独立管线返回明确不可用并保留普通 Web 播放。
+iOS 可通过[实验性设备构建](../media-libav/REBUILD.md#ios-cast-companion-artifact-check)
+打包 L0/L1 投屏组件。组件只供接收端投屏使用。独立本机 HLS 管线在 iOS 仍返回不可用，
+普通 Web 播放继续由 WebKit 执行。
 软件转码、浏览器或接收器夹具不能替代真实 DLNA／AirPlay 资格验收。
 
 浏览器展示按能力和播放器实现准入：Safari/WKWebView 优先使用系统 HLS；

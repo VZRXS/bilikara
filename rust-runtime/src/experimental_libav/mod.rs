@@ -7,6 +7,7 @@
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -30,6 +31,7 @@ pub use remux::{CopyProfile, CopyRemuxRequest, CopyRemuxResult, FlacStreamInfo};
 use crate::MediaError;
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -140,6 +142,7 @@ pub struct LibavMetadataProbe {
     info: BackendInfo,
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -147,6 +150,7 @@ pub struct LibavMetadataProbe {
     probe: wire::Probe,
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -154,6 +158,7 @@ pub struct LibavMetadataProbe {
     release: wire::Release,
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -161,6 +166,7 @@ pub struct LibavMetadataProbe {
     _library: wire::Library,
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -168,6 +174,7 @@ pub struct LibavMetadataProbe {
     scan: Result<scan::Capability, ProbeError>,
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -175,6 +182,7 @@ pub struct LibavMetadataProbe {
     remux: Result<remux::Capability, ProbeError>,
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -202,6 +210,7 @@ impl LibavMetadataProbe {
         TEST_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -256,6 +265,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -283,6 +293,7 @@ impl LibavMetadataProbe {
     ) -> Result<Metadata, ProbeError> {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -292,6 +303,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -306,6 +318,7 @@ impl LibavMetadataProbe {
 
     #[cfg(any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -349,6 +362,7 @@ impl LibavMetadataProbe {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -387,6 +401,7 @@ pub(crate) fn open_input(source: &Path) -> Result<std::fs::File, ProbeError> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -400,6 +415,7 @@ fn media_error(kind: MediaErrorKind, message: &str) -> ProbeError {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -415,6 +431,7 @@ fn input_error(error: std::io::Error) -> ProbeError {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -425,6 +442,7 @@ fn backend_error(message: &str) -> ProbeError {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -441,6 +459,7 @@ pub(crate) struct Callback<'a> {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -484,6 +503,7 @@ impl<'a> Callback<'a> {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -503,6 +523,7 @@ extern "C" fn cancellation_callback(opaque: *mut std::ffi::c_void) -> i32 {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -513,6 +534,7 @@ struct OwnedResult<'a> {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -529,6 +551,7 @@ impl Drop for OwnedResult<'_> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -545,6 +568,7 @@ fn text<const N: usize>(value: &wire::Text<N>) -> Result<String, ProbeError> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -597,6 +621,7 @@ fn convert_info(i: &wire::Info) -> Result<BackendInfo, ProbeError> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -619,6 +644,7 @@ fn status_error(status: u32, message: String) -> ProbeError {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -637,6 +663,7 @@ fn ticks_us(value: i64, base: TimeBase) -> Result<i64, ProbeError> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -647,6 +674,7 @@ fn known<T: Copy>(bits: u32, bit: u32, value: T) -> Option<T> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -758,7 +786,8 @@ mod tests;
         target_os = "linux",
         target_os = "macos",
         target_os = "windows",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )
 ))]
 mod negotiation_tests;

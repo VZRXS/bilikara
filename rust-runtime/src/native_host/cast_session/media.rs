@@ -162,8 +162,18 @@ fn open_companion() -> Result<LibavMetadataProbe, &'static str> {
         // Explicit test-only same-build companion, never an HTTP input.
         return load_companion(Path::new(&path));
     }
+    #[cfg(target_os = "ios")]
+    let path = super::super::ios_cast_media::companion()?;
+    #[cfg(not(target_os = "ios"))]
     let path = crate::media_routing::output_companion().ok_or("companion_not_available")?;
     load_companion(path)
+}
+
+pub(super) fn output_available() -> bool {
+    #[cfg(target_os = "ios")]
+    return super::super::ios_cast_media::companion().is_ok();
+    #[cfg(not(target_os = "ios"))]
+    crate::media_routing::output_companion().is_some()
 }
 
 fn load_companion(path: &Path) -> Result<LibavMetadataProbe, &'static str> {

@@ -83,6 +83,22 @@ test('asset compiler flags belong to the generated Xcode project before any buil
   assert.equal(readFileSync(path.join(project, 'project.yml'), 'utf8'), original);
 });
 
+test('iOS cast candidates embed the framework without linking it into startup', t => {
+  const root = fixture(t), project = path.join(root, 'src-tauri/gen/apple');
+  const original = 'name: bilikara\ntargets:\n  bilikara_iOS:\n    platform: iOS\n';
+  writeFileSync(path.join(project, 'project.yml'), original, 'utf8');
+  const framework = path.join(root, 'BilikaraMedia.framework');
+  mkdirSync(framework);
+  for (const file of ['BilikaraMedia', 'Info.plist']) writeFileSync(path.join(framework, file), '');
+  const spec = configureIosAssetCompilation(root, () => {}, framework);
+  const config = JSON.parse(readFileSync(spec, 'utf8'));
+  assert.deepEqual(config.targets.bilikara_iOS.dependencies, [
+    {framework, link:false, embed:true, codeSign:true},
+  ]);
+  assert.equal(readFileSync(path.join(project, 'project.yml'), 'utf8'), original);
+  assert.equal(JSON.parse(readFileSync(configureIosAssetCompilation(root, () => {}), 'utf8')).targets, undefined);
+});
+
 test('actual Tauri icon generation uses the sole logo and never rewrites desktop/Android project assets', {timeout: 60000}, t => {
   const root = fixture(t), unrelated = path.join(root, 'src-tauri/gen/android/app/src/main/res');
   mkdirSync(unrelated, {recursive: true}); writeFileSync(path.join(unrelated, 'keep'), 'existing Android icon');

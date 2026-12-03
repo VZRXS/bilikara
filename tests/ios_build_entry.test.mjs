@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
-import {iosCheckInvocation, iosInvocation, iosReleaseVersion} from '../scripts/ios.mjs';
+import {iosCastFramework, iosCheckInvocation, iosInvocation, iosReleaseVersion} from '../scripts/ios.mjs';
 
 test('only valid release tags set the embedded numeric iOS version', () => {
   assert.equal(iosReleaseVersion({GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'v0.9.0'}), null);
@@ -15,6 +15,17 @@ test('only valid release tags set the embedded numeric iOS version', () => {
 });
 
 const apple = {iphoneos: "/fixture/SDK 真机 '$(literal)'", iphonesimulator: '/fixture/Simulator SDK'};
+test('the cast framework is opt-in and applies only to a single device target', () => {
+  const framework = path.resolve('中文 test', 'BilikaraMedia.framework');
+  const env = {BILIKARA_IOS_CAST_FRAMEWORK:framework};
+  assert.equal(iosCastFramework('build', ['--target', 'aarch64'], {}), null);
+  assert.equal(iosCastFramework('build', ['--target=aarch64'], env), framework);
+  for (const args of [[], ['--target','aarch64-sim'], ['--','--target','aarch64'],
+    ['--target','aarch64','--target','x86_64']]) {
+    assert.throws(() => iosCastFramework('build', args, env), /device build/);
+  }
+});
+
 test('iOS development retains a packaged origin and forwards locked Cargo arguments through Xcode', () => {
   const args = ['--open', '--', '--locked', '--offline'];
   const env = {RUSTUP_TOOLCHAIN: '1.97.0', BINDGEN_EXTRA_CLANG_ARGS: '-DUSER_FLAG=1'};

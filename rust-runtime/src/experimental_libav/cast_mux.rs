@@ -86,7 +86,8 @@ impl LibavMetadataProbe {
             target_os = "linux",
             target_os = "macos",
             target_os = "windows",
-            target_os = "android"
+            target_os = "android",
+            target_os = "ios"
         ))]
         {
             native::Capability::load(&self._library).is_ok()
@@ -95,7 +96,8 @@ impl LibavMetadataProbe {
             target_os = "linux",
             target_os = "macos",
             target_os = "windows",
-            target_os = "android"
+            target_os = "android",
+            target_os = "ios"
         )))]
         {
             false
@@ -111,7 +113,8 @@ impl LibavMetadataProbe {
             target_os = "linux",
             target_os = "macos",
             target_os = "windows",
-            target_os = "android"
+            target_os = "android",
+            target_os = "ios"
         ))]
         {
             native::preflight(self, video, stop)
@@ -120,7 +123,8 @@ impl LibavMetadataProbe {
             target_os = "linux",
             target_os = "macos",
             target_os = "windows",
-            target_os = "android"
+            target_os = "android",
+            target_os = "ios"
         )))]
         {
             let _ = (video, stop);
@@ -182,7 +186,8 @@ impl LibavMetadataProbe {
             target_os = "linux",
             target_os = "macos",
             target_os = "windows",
-            target_os = "android"
+            target_os = "android",
+            target_os = "ios"
         ))]
         {
             native::run(self, inputs, output, pacing, max_bytes, stop, callback)
@@ -191,7 +196,8 @@ impl LibavMetadataProbe {
             target_os = "linux",
             target_os = "macos",
             target_os = "windows",
-            target_os = "android"
+            target_os = "android",
+            target_os = "ios"
         )))]
         {
             let _ = (inputs, output.path(), pacing, max_bytes, stop, callback);
@@ -205,7 +211,8 @@ impl LibavMetadataProbe {
     target_os = "linux",
     target_os = "macos",
     target_os = "windows",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 ))]
 mod native {
     use super::*;

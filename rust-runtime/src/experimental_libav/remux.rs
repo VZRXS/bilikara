@@ -94,6 +94,7 @@ impl LibavMetadataProbe {
     pub fn copy_profile_available(&self, profile: CopyProfile) -> bool {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -106,6 +107,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -139,6 +141,7 @@ impl LibavMetadataProbe {
     ) -> Result<CopyRemuxResult, ProbeError> {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -154,6 +157,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -169,6 +173,7 @@ impl LibavMetadataProbe {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -176,6 +181,7 @@ impl LibavMetadataProbe {
 use super::{backend_error, media_error, wire};
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -183,6 +189,7 @@ use super::{backend_error, media_error, wire};
 use crate::MediaErrorKind;
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -196,6 +203,7 @@ use std::{
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -207,6 +215,7 @@ pub(super) struct Capability {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -270,6 +279,7 @@ impl Capability {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -280,6 +290,7 @@ struct OwnedResult<'a> {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -295,6 +306,7 @@ impl Drop for OwnedResult<'_> {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -305,6 +317,7 @@ fn io_error(_: std::io::Error) -> ProbeError {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -315,6 +328,7 @@ struct Scratch {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -368,6 +382,7 @@ impl Scratch {
 }
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -382,6 +397,7 @@ impl Drop for Scratch {
 /// parser. Bounded envelope only: not sample-offset or full decode validation.
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -396,6 +412,7 @@ pub(crate) fn layout(
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -460,6 +477,7 @@ pub(crate) fn layout_facts(
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -507,6 +525,7 @@ fn contract(
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -515,6 +534,7 @@ const MP4_TIMESTAMP_TOLERANCE_MS: i128 = 200;
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -550,6 +570,7 @@ fn same_bounds(a: &super::PacketSummary, b: &super::PacketSummary) -> bool {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"
@@ -779,6 +800,7 @@ mod tests;
     test,
     any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"

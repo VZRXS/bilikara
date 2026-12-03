@@ -158,7 +158,7 @@ impl State {
         let mut projection = json!({"schema_version":1,
             "target":if self.owns_playback {"purek"} else {"local"},
             "requested_target":if self.output_enabled || self.self_test_owns_output() {"purek"} else {"local"},
-            "status":status,"available":crate::media_routing::output_companion().is_some(),
+            "status":status,"available":super::media::output_available(),
             "authorized":self.connected,"can_manage":host,"experimental":true,"qualified":false,
             "busy":self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output(),
             "desired_playing":self.output_enabled && !self.paused,"position":self.position,"duration":self.duration,

@@ -4,6 +4,7 @@ use super::{LibavMetadataProbe, ProbeError};
     test,
     any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -16,6 +17,7 @@ impl LibavMetadataProbe {
     pub fn live_ts_available(&self) -> bool {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -25,6 +27,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -46,6 +49,7 @@ impl LibavMetadataProbe {
     ) -> Result<(), ProbeError> {
         #[cfg(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -55,6 +59,7 @@ impl LibavMetadataProbe {
         }
         #[cfg(not(any(
             target_os = "android",
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
@@ -72,6 +77,7 @@ impl LibavMetadataProbe {
     test,
     any(
         target_os = "android",
+        target_os = "ios",
         target_os = "linux",
         target_os = "macos",
         target_os = "windows"
@@ -172,6 +178,7 @@ mod tests {
 
 #[cfg(any(
     target_os = "android",
+    target_os = "ios",
     target_os = "linux",
     target_os = "macos",
     target_os = "windows"

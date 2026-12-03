@@ -57,6 +57,11 @@ async fn ios_host_status(
 
 fn initialize(app: &tauri::App) -> Result<NativeHost, Failure> {
     crate::ios_audio::configure().map_err(|code| Failure::new(Stage::AudioSession, None, code))?;
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(bundle) = executable.parent()
+    {
+        bilikara_runtime::native_host::configure_ios_cast_media(bundle);
+    }
     // Tauri maps app_data_dir to Library/Application Support/<bundle identifier>
     // on iOS. Keep durable data out of Documents and temporary directories.
     let directory = app.path().app_data_dir().map_err(|_| {

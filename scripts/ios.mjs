@@ -73,6 +73,22 @@ export function iosCheckInvocation(apple, inherited = process.env) {
     '--lib', '--target', 'aarch64-apple-ios', ...build.args.slice(build.args.indexOf('--') + 1)], env: build.env};
 }
 
+export function iosCastFramework(action, args, env) {
+  const framework = env.BILIKARA_IOS_CAST_FRAMEWORK;
+  if (framework === undefined) return null;
+  const separator = args.indexOf('--');
+  const appArgs = args.slice(0, separator < 0 ? args.length : separator);
+  const targets = appArgs.flatMap((arg, index) => {
+    if (arg === '--target' || arg === '-t') return [appArgs[index + 1]];
+    if (arg.startsWith('--target=')) return [arg.slice('--target='.length)];
+    return [];
+  });
+  if (action !== 'build' || targets.length !== 1 || targets[0] !== 'aarch64' || !path.isAbsolute(framework)) {
+    throw new Error('The cast framework needs an absolute path and an explicit iOS device build (--target aarch64).');
+  }
+  return framework;
+}
+
 function main() {
   const [action = 'doctor', ...args] = process.argv.slice(2);
   try {
@@ -97,8 +113,17 @@ function main() {
       if (action === 'check' && args.length) throw new Error('ios check does not accept extra arguments');
       verifyIconSources();
       if (['dev', 'build'].includes(action)) {
+        const framework = iosCastFramework(action, args, process.env);
+        if (framework) {
+          const executable = path.join(framework, 'BilikaraMedia');
+          const platform = probe('xcrun', ['vtool', '-show-build', executable]).match(/^\s*platform\s+(\S+)/gm);
+          const arch = probe('xcrun', ['lipo', '-archs', executable]);
+          if (arch !== 'arm64' || platform?.length !== 1 || !/^\s*platform\s+IOS$/.test(platform[0])) {
+            throw new Error('The cast framework must be a thin ARM64 iPhoneOS binary.');
+          }
+        }
         prepareIosBranding();
-        configureIosAssetCompilation();
+        configureIosAssetCompilation(root, undefined, framework);
       }
       const invocation = action === 'check' ? iosCheckInvocation(apple) : iosInvocation(action, args, apple);
       const child = spawn(action === 'check' ? 'cargo' : process.execPath, invocation.args,

@@ -93,6 +93,20 @@ the companion from current sources after restoring the C-only cache.
 
 ## iOS cast companion artifact check
 
+To build and embed the experimental device companion, use Xcode's iPhoneOS
+SDK, GnuPG, and the pinned signed source directory from the existing native
+source kit. The output directory's parent must exist.
+
+```sh
+bash media-libav/build-ios-cast.sh /absolute/source /absolute/output/BilikaraMedia.framework
+BILIKARA_IOS_CAST_FRAMEWORK=/absolute/output/BilikaraMedia.framework \
+  node scripts/ios.mjs build --debug --target aarch64 --no-sign --ci
+```
+
+The generated Xcode project embeds the framework as an optional dependency.
+Keep the pinned source archive, build script and shim with the corresponding
+source and relinking materials when preparing a distributable build.
+
 The casting candidate expects the device build of the companion at
 `Frameworks/BilikaraMedia.framework/BilikaraMedia` within the app. Its install
 name is `@rpath/BilikaraMedia.framework/BilikaraMedia`. Build the framework with
