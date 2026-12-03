@@ -10,7 +10,7 @@ import test, {before} from 'node:test';
 import {chromium, webkit} from 'playwright';
 import {root, runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
-import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {RunningHost, isolatedEnvironment, readPlaybackCheckpoint, waitFor} from './native_host_support.mjs';
 
 let alpha;
 before(async()=>{
@@ -481,8 +481,19 @@ for (const [platform,useWebKit] of cases) {
         await page.waitForTimeout(250);
         assert.equal(next.length,0,'Pausing the tail cancels automatic completion');
         assert.ok(Math.abs(await page.evaluate(()=>window.endingPair.clock.time())-paused)<.03);
+        const nextCommitted = page.waitForResponse(response =>
+          new URL(response.url()).pathname === '/api/player/next' && response.ok());
         await page.evaluate(()=>toggleMountedLocalPlayback());
-        await page.waitForFunction(()=>state.data.current_item.id==='fixture-second');
+        await nextCommitted;
+        const checkpoint = () => waitFor(() => readPlaybackCheckpoint(home), 'stable playback checkpoint');
+        const committed = await checkpoint();
+        assert.equal(committed.current, 'fixture-second');
+        assert.equal(committed.played.length, 1);
+        assert.equal(committed.played[0].item_id, 'fixture-first');
+        assert.ok(committed.played[0].ended_at >= committed.played[0].played_at);
+        await page.waitForFunction(()=>state.data.current_item?.id === 'fixture-second'
+          && shouldHoldCurrentItemForTransition());
+        assert.deepEqual(await checkpoint(), committed, 'the countdown leaves the persisted play times alone');
         assert.equal(next.length,1,'Output completion advances exactly once');
         const tail=await page.evaluate(()=>{clearInterval(window.tailTimer);return window.tailSamples;});
         const audibleTail=tail.filter(s=>s.item==='fixture-first' && s.pcm.db!==null && s.pcm.db>-80 && (s.inputEnded || s.sourceEnded));
@@ -491,6 +502,13 @@ for (const [platform,useWebKit] of cases) {
         assert.ok(audibleTail.some(s=>s.observed?.observed_phase==='playing'),'Remote status remains playing while queued output is audible');
         await page.evaluate(()=>{window.endingPair.audio.dispatchEvent(new Event('seeked'));window.endingPair.audio.dispatchEvent(new Event('ended'));});
         await page.waitForTimeout(150);assert.equal(next.length,1,'Retired media callbacks cannot advance the new song');
+        const started = await waitFor(() => {
+          const saved = readPlaybackCheckpoint(home);
+          return saved?.played.length === 2 && saved;
+        }, 'the incoming confirmed playback is persisted');
+        assert.deepEqual(started.played[0], committed.played[0]);
+        assert.equal(started.played[1].item_id, 'fixture-second');
+        assert.ok(started.played[1].played_at > started.played[0].ended_at);
       }
       await page.screenshot({path:path.join(evidence,`${evidenceName}-playback.png`)});
       const finalSnapshot=await host.api('/api/state');

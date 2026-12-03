@@ -355,7 +355,7 @@ pub(super) async fn start(
                 stream,
                 producer: Some(producer),
                 offset_us: 0,
-                marked: None,
+                started_generation: None,
             }
             .run()
         })
@@ -487,8 +487,8 @@ struct Generator {
     producer: Option<LiveProducer>,
     /// Session microseconds where the next segment starts.
     offset_us: i64,
-    /// The program already reported as started: (generation, item id).
-    marked: Option<(u64, String)>,
+    /// The playback generation already reported as started.
+    started_generation: Option<u64>,
 }
 
 fn neutral_control() -> Control {
@@ -546,6 +546,25 @@ impl Generator {
                                 let _ = worker::advance(self.identity.0, *generation);
                                 machine = None;
                             } else {
+                                let ended = with_app(|app| {
+                                    let cast = &app.native().cast;
+                                    if (cast.operation, cast.generation) != self.identity || self.cancelled() {
+                                        return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
+                                    }
+                                    app.native_execute(AppStateRequest::FinalizeCurrentPlayback {
+                                        schema_version: 1,
+                                        expected_playback_generation: *generation,
+                                        now: now(),
+                                    })
+                                });
+                                match ended {
+                                    Err(error) if error.code == "playback_generation_mismatch" => {
+                                        machine = None;
+                                        continue;
+                                    }
+                                    Err(error) => break Err(error),
+                                    Ok(_) => {}
+                                }
                                 machine = Some(Machine::Transition {
                                     generation: *generation,
                                     until_us: self.offset_us + i64::from(delay) * 1_000_000,
@@ -645,7 +664,7 @@ impl Generator {
             && !matches!(machine, Some(Machine::Transition { generation, .. } | Machine::Failed { generation, .. }) if *generation == snap.playback_generation && seek.is_none())
         {
             // The first program continues where the Host stood.
-            let position = seek.unwrap_or(if machine.is_none() && self.marked.is_none() {
+            let position = seek.unwrap_or(if machine.is_none() && self.started_generation.is_none() {
                 host_position
             } else {
                 0.0
@@ -788,7 +807,8 @@ impl Generator {
         let shared = self.shared.clone();
         let stream = self.stream.clone();
         let mut producer = self.producer.take().expect("producer");
-        let mut mark = None;
+        let mut mark_error = None;
+        let started_generation = &mut self.started_generation;
         let plan = &self.plan;
         let platform_request = match &plan.video {
             Video::External(_) => Some(cast_compositor::Request {
@@ -926,22 +946,6 @@ impl Generator {
                             return false;
                         };
                         let session_us = offset_us + time_us;
-                        if !started {
-                            started = true;
-                            shared.record(Record {
-                                session_us,
-                                item: item.as_ref().map(|i| i.id.clone()),
-                                origin_us: if source == CompositeSource::Play {
-                                    origin_us + time_us
-                                } else {
-                                    segment.start_us
-                                },
-                                moving: source == CompositeSource::Play,
-                            });
-                            if let (CompositeSource::Play, Some(item)) = (source, &item) {
-                                mark = Some((watched.generation, item.id.clone()));
-                            }
-                        }
                         let due = match super::l1::pacing_due(session_us, LEAD) {
                             Ok(due) => due,
                             Err(error) => {
@@ -1013,6 +1017,50 @@ impl Generator {
                             push_failed = true;
                             return false;
                         }
+                        if !started {
+                            started = true;
+                            shared.record(Record {
+                                session_us,
+                                item: item.as_ref().map(|i| i.id.clone()),
+                                origin_us: if source == CompositeSource::Play {
+                                    origin_us + time_us
+                                } else {
+                                    segment.start_us
+                                },
+                                moving: source == CompositeSource::Play,
+                            });
+                        }
+                        // Confirm the first playable keyframe accepted on an
+                        // admitted URI, keeping receiver buffering separate.
+                        if key
+                            && source == CompositeSource::Play
+                            && let Some(item) = &item
+                            && *started_generation != Some(watched.generation)
+                        {
+                            match with_app(|app| {
+                                let cast = &app.native().cast;
+                                if (cast.operation, cast.generation) != identity
+                                    || !cast.owns_playback
+                                    || stream.cancellation().load(Ordering::Acquire)
+                                    || !app.native_cast_program_matches(watched.generation)
+                                {
+                                    return Ok(false);
+                                }
+                                app.native_execute(AppStateRequest::MarkCurrentItemStarted {
+                                    schema_version: 1,
+                                    item_id: item.id.clone(),
+                                    now: now(),
+                                })?;
+                                Ok(true)
+                            }) {
+                                Ok(true) => *started_generation = Some(watched.generation),
+                                Ok(false) => {}
+                                Err(error) => {
+                                    mark_error = Some(error);
+                                    return false;
+                                }
+                            }
+                        }
                         true
                     }
                 },
@@ -1065,20 +1113,11 @@ impl Generator {
         if let Some(last) = last_time {
             self.offset_us = offset_us + last + SEGMENT_GAP_US;
         }
-        if let Some(mark) = mark
-            && self.marked.as_ref() != Some(&mark)
-        {
-            let _ = with_app(|app| {
-                app.native_execute(AppStateRequest::MarkCurrentItemStarted {
-                    schema_version: 1,
-                    item_id: mark.1.clone(),
-                    now: now(),
-                })
-            });
-            self.marked = Some(mark);
-        }
         if self.cancelled() {
             return Outcome::Cancelled;
+        }
+        if let Some(error) = mark_error {
+            return Outcome::Failed(error);
         }
         if push_failed {
             return Outcome::Failed(ApiError::new(

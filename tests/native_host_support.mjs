@@ -1,10 +1,27 @@
 // Test transport only. The package gate remains in xtask/native_package.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
+export function readPlaybackCheckpoint(directory) {
+  const manifest = path.join(directory, 'host-state.json');
+  const before = readFileSync(manifest, 'utf8');
+  const {state, records} = JSON.parse(before);
+  try {
+    const played = records?.session_played
+      ? JSON.parse(Buffer.concat(records.session_played.map(name =>
+        readFileSync(path.join(directory, 'host-records', name)))))
+      : state.session_played;
+    return {current: state.current_item?.id, played};
+  } catch (error) {
+    // A concurrent checkpoint can retire a previously referenced record.
+    if (error.code === 'ENOENT' && readFileSync(manifest, 'utf8') !== before) return null;
+    throw error;
+  }
+}
 
 export function isolatedEnvironment(home) {
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:BILIKARA_|BB_DOWN|ARIA2C_|FFMPEG_|FFPROBE_|PYTHON|CARGO_|RUSTUP_|RUSTFLAGS|NODE_|LD_LIBRARY_PATH|DYLD_)/i.test(key)));

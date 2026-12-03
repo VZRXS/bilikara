@@ -7,7 +7,10 @@ import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fixture} from './cast_receiver_support.mjs';
-import {waitFor} from './native_host_support.mjs';
+import {readPlaybackCheckpoint,waitFor} from './native_host_support.mjs';
+
+const home = process.env.BILIKARA_TEST_PUREK_HOME;
+const savedPlayback = () => readPlaybackCheckpoint(home);
 
 const f=await fixture({vendor:true,maxMediaBytes:64*1024*1024});
 try{
@@ -60,11 +63,32 @@ try{
   await delay(1500);
   // A seek near the end: the song ends, the 3 s card, then the next song.
   const first=(await f.state()).current_item.id;
+  const open = await waitFor(() => savedPlayback()?.played.find(entry =>
+    entry.item_id === first && entry.ended_at == null), 'outgoing playback was persisted');
   await f.command('seek-absolute',{target_seconds:7});mark('seek');
+  const ended = await waitFor(() => {
+    const saved = savedPlayback();
+    if (!saved) return false;
+    assert.equal(saved.current, first, 'outgoing timestamp must be on disk before the transition promotes Next');
+    assert.deepEqual(saved.played.filter(entry => entry.item_id !== first), []);
+    return saved.played.find(entry => entry.item_id === first && entry.ended_at != null);
+  }, 'ended_at committed during the L2 transition', 15000);
+  assert.equal(ended.played_at, open.played_at);
+  assert.ok(ended.ended_at >= open.played_at);
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id!==first&&s;},'the show advances to the next song',30000);
   mark('next-song');
   assert.equal(s.media_output.pipeline_level,'L2');
-  await delay(3000);
+  const [started] = await Promise.all([
+    waitFor(() => {
+      const saved = savedPlayback();
+      if (!saved) return false;
+      assert.deepEqual(saved.played.filter(entry => entry.item_id === first), [ended]);
+      return saved.played.find(entry => entry.item_id === s.current_item.id);
+    }, 'incoming playback is confirmed on the same live URI'),
+    delay(3000),
+  ]);
+  assert.ok(started.played_at > ended.ended_at);
+  assert.equal(started.ended_at, null);
   assert.equal(f.uri,uri);assert.equal(setActions(),sets,'one URI for the whole show');
   for(const action of ['Pause','Seek'])assert.ok(!f.actions.includes(action),`${action} never reaches the receiver`);
   // Back to pure media: the show ends (its capture completes) and the

@@ -740,6 +740,14 @@ pub enum AppStateRequest {
         item_id: String,
         now: f64,
     },
+    // The native producer can finish playback before it promotes the next
+    // item. No HTTP, Remote or FFI client may supply this observation.
+    #[serde(skip_deserializing)]
+    FinalizeCurrentPlayback {
+        schema_version: u32,
+        expected_playback_generation: u64,
+        now: f64,
+    },
     MarkSessionPlayedThreshold {
         schema_version: u32,
         item_id: String,
@@ -918,6 +926,7 @@ impl AppStateRequest {
             | Self::RestartPlaybackProgram { schema_version }
             | Self::ApplyPlayerStatusObservation { schema_version, .. }
             | Self::MarkCurrentItemStarted { schema_version, .. }
+            | Self::FinalizeCurrentPlayback { schema_version, .. }
             | Self::MarkSessionPlayedThreshold { schema_version, .. }
             | Self::AppendHistory { schema_version, .. }
             | Self::AppendSessionPlayed { schema_version, .. }
@@ -978,6 +987,7 @@ impl AppStateRequest {
             | Self::ResetPlayer { now, .. }
             | Self::ApplyPlayerStatusObservation { now, .. }
             | Self::MarkCurrentItemStarted { now, .. }
+            | Self::FinalizeCurrentPlayback { now, .. }
             | Self::MarkSessionPlayedThreshold { now, .. }
             | Self::AppendHistory { now, .. }
             | Self::AppendSessionPlayed { now, .. }
@@ -2625,7 +2635,7 @@ fn record_session_played(
     Ok(())
 }
 
-fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) {
+fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) -> bool {
     if let Some(entry) = data
         .session_played
         .iter_mut()
@@ -2634,7 +2644,9 @@ fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) {
     {
         entry.ended_at = Some(now);
         data.user_sync.ended(entry, (now * 1000.0) as u64);
+        return true;
     }
+    false
 }
 
 fn mark_current_playback_started(data: &mut AppStateData, now: f64) -> Result<(), ExecuteError> {
@@ -4244,6 +4256,19 @@ fn apply_mutation(
                 json!({"changed": true, "found": true}),
                 false,
             ))
+        }
+        AppStateRequest::FinalizeCurrentPlayback { expected_playback_generation, now, .. } => {
+            if expected_playback_generation != data.playback_generation {
+                return Err(rejected("playback_generation_mismatch", "Playback changed before EOS"));
+            }
+            let Some(item_id) = data.current_identity().map(str::to_owned) else {
+                return Ok(MutationResult::unchanged(mutation_value(false)));
+            };
+            if mark_session_played_ended(data, &item_id, now) {
+                Ok(MutationResult::changed(mutation_value(true), false))
+            } else {
+                Ok(MutationResult::unchanged(mutation_value(false)))
+            }
         }
         AppStateRequest::MarkSessionPlayedThreshold { item_id, .. } => {
             let mut changed = false;

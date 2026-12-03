@@ -6,8 +6,8 @@ import path from 'node:path';
 import net from 'node:net';
 import { root, runNative } from './desktop_construction_support.mjs';
 import { nativeTarget, suffix } from './desktop_construction_expectations.mjs';
-import { buildNativeHost } from './native_runtime_artifacts.mjs';
-import { HttpClient, isolatedEnvironment, RunningHost, waitFor } from './native_host_support.mjs';
+import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
+import { HttpClient, isolatedEnvironment, readPlaybackCheckpoint, RunningHost, waitFor } from './native_host_support.mjs';
 import { localServer, videoFixture } from './video_service_fixture.mjs';
 import { csvRows, zipEntries } from './native_export_support.mjs';
 
@@ -18,6 +18,79 @@ assert.ok(path.isAbsolute(executable) && existsSync(executable), 'declared nativ
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function home(t) { const result = mkdtempSync(path.join(tmpdir(), 'native business 中文 $() & ')); t.after(() => rmSync(result, { recursive: true, force: true })); return result; }
 const start = (directory, env = isolatedEnvironment(directory), assets = path.join(root, 'static')) => RunningHost.start(executable, directory, ['--headless', '--port', '0', '--data-dir', path.join(directory, 'data'), '--static-dir', assets], env);
+
+test('manual Next persists A before B starts, even if the Host restarts during the hold', {timeout:300000}, async t => {
+  const directory = home(t);
+  const fixtures = path.join(root, 'tests/fixtures/bbdown');
+  const alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  const args = [directory, path.join(root, 'static'), path.join(fixtures, 'video.mp4'),
+    path.join(fixtures, 'audio.m4a'), '3'];
+  const startFixture = (extra = {}) => RunningHost.start(alpha, directory, args, {
+    ...isolatedEnvironment(directory), ...extra,
+  }, true);
+  const checkpoint = () => waitFor(() => readPlaybackCheckpoint(directory), 'stable playback checkpoint');
+  let host = await startFixture();
+  const headers = {'X-Bilikara-Client':'timestamp-fixture'};
+  const claim = async state => {
+    const {item_incarnation_id, artifact_set_id} = state.current_item;
+    assert.equal((await host.api('/api/player/claim-program', {
+      playback_generation:state.playback_generation, item_incarnation_id, artifact_set_id,
+    }, headers)).claimed, true);
+    return state;
+  };
+  const observe = (state, phase, sequence, time = 0) => host.api('/api/player/status', {
+    item_id:state.current_item.id, playback_generation:state.playback_generation, status_sequence:sequence,
+    observed_phase:phase, is_paused:phase !== 'playing', current_time:time, duration:90,
+    transition_hold:phase === 'ready-paused',
+  }, headers);
+  const next = state => host.api('/api/player/next', {
+    playback_generation:state.playback_generation, expected_queue_version:state.queue_version,
+  });
+  try {
+    await host.api('/api/player/advance-delay', {delay_seconds:3});
+    const first = await claim(await host.api('/api/state'));
+    await observe(first, 'playing', 1, 1);
+    const before = (await checkpoint()).played[0];
+    const second = await next(first);
+    const committed = await checkpoint();
+    assert.equal(committed.current, 'fixture-second');
+    assert.equal(committed.played.length, 1);
+    assert.equal(committed.played[0].item_id, 'fixture-first');
+    assert.equal(committed.played[0].played_at, before.played_at);
+    assert.ok(committed.played[0].ended_at >= before.played_at);
+    await claim(second);
+    await observe(second, 'ready-paused', 1);
+    assert.equal((await host.request('/api/player/next', {playback_generation:first.playback_generation})).status, 409);
+    assert.deepEqual(await checkpoint(), committed);
+
+    // Interrupt the hold through a real process exit and reopen the checkpoint.
+    host.kill();
+    await host.finished;
+    host = null;
+    host = await startFixture({BILIKARA_NATIVE_FIXTURE_REPUBLISH:'1'});
+    const restored = await host.api('/api/session/startup-choice', {choice:'continue'});
+    await claim(restored);
+    assert.deepEqual(await checkpoint(), committed);
+    await observe(restored, 'failed', 1);
+    assert.deepEqual(await checkpoint(), committed, 'B startup failure cannot create a play');
+    await observe(restored, 'playing', 2, .1);
+    const started = (await checkpoint()).played;
+    assert.equal(started.length, 2);
+    assert.deepEqual(started[0], committed.played[0]);
+    assert.equal(started[1].item_id, 'fixture-second');
+    assert.ok(started[1].played_at >= started[0].ended_at);
+
+    // Skip the next hold before the third song confirms playback.
+    const third = await claim(await next(restored));
+    assert.equal(third.current_item.id, 'fixture-third');
+    await observe(third, 'ready-paused', 1);
+    const held = await checkpoint();
+    assert.equal(held.played.length, 2);
+    assert.ok(held.played[1].ended_at >= started[1].played_at);
+    assert.equal((await next(third)).current_item, null);
+    assert.deepEqual((await checkpoint()).played, held.played);
+  } finally { if (host) await host.close(); }
+});
 
 test('ear-monitor audio uses real Range/HEAD, rejects ordinary originals and bounds live responses', {timeout:300000}, async t => {
   const {default:http} = await import('node:http');

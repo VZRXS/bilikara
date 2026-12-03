@@ -1340,6 +1340,53 @@ mod tests {
     }
 
     #[test]
+    fn eos_finalization_during_cast_transition_persists_before_promotion_and_is_idempotent() {
+        let directory = TestDirectory::new();
+        let mut state = AppState::default();
+        let mut initial = seed();
+        initial.current_item = Some(item("first"));
+        initial.playlist = vec![item("second")];
+        let current = snapshot(state.initialize_native(&directory.0, initial));
+        snapshot(state.execute(AppStateRequest::MarkCurrentItemStarted {
+            schema_version: 1,
+            item_id: "first".into(),
+            now: 40.0,
+        }));
+        let eos = |now| AppStateRequest::FinalizeCurrentPlayback {
+            schema_version: 1,
+            expected_playback_generation: current.playback_generation,
+            now,
+        };
+        // This timestamp exposed a one-ULP change with serde_json's default
+        // float parser when a checkpoint was read back and committed again.
+        let eos_at = 1_796_261_913.564_424_3;
+        let ended = snapshot(state.execute(eos(eos_at)));
+        assert_eq!(ended.current_item.as_ref().unwrap().id, "first");
+        assert_eq!(ended.playback_generation, current.playback_generation);
+        let committed = saved(&directory);
+        assert_eq!(committed.session_played.len(), 1);
+        assert_eq!(committed.session_played[0].ended_at, Some(eos_at));
+        let bytes = directory.bytes();
+        snapshot(state.execute(eos(eos_at + 1.0)));
+        assert_eq!(directory.bytes(), bytes);
+
+        drop(state);
+        let mut reopened = AppState::default();
+        let restored = snapshot(reopened.initialize_native(&directory.0, seed()));
+        assert_eq!(restored.session_played, committed.session_played);
+        assert_eq!(reopened.execute(eos(eos_at + 10.0)).error().unwrap().kind, "playback_generation_mismatch");
+        let promoted = snapshot(reopened.execute(AppStateRequest::AdvanceToNext {
+            schema_version: 1,
+            expected_playback_generation: restored.playback_generation,
+            expected_queue_version: None,
+            reset_av_delay: false,
+            now: eos_at + 11.0,
+        }));
+        assert_eq!(promoted.current_item.unwrap().id, "second");
+        assert_eq!(saved(&directory).session_played, committed.session_played);
+    }
+
+    #[test]
     fn runtime_only_changes_do_not_rewrite_checkpoint_and_reset_cannot_revive_backup() {
         let directory = TestDirectory::new();
         let mut state = AppState::default();
