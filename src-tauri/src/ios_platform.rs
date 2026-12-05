@@ -69,7 +69,7 @@ pub(crate) struct BridgeIvars {
     document: RefCell<DocumentSession>,
     dock: RefCell<Option<crate::ios_dock::NativeDock>>,
     back: crate::ios_back_gesture::NativeBack,
-    media: RefCell<Option<crate::apple_native_media::Bridge>>,
+    media: RefCell<Option<crate::native_local_worker::NativeBridge>>,
 }
 
 define_class!(
@@ -180,7 +180,7 @@ define_class!(
                 if request.action == "native-media" {
                     let result = ivars.media.borrow_mut().as_mut()
                         .map(|media| media.request(request.native_media.unwrap()))
-                        .unwrap_or_else(|| serde_json::json!({"accepted":false,"code":"ios-native-unavailable"}));
+                        .unwrap_or_else(|| serde_json::json!({"accepted":false,"code":"native-unavailable","retirement_pending":false}));
                     reply_data(&view, &request.document_id, request.id, Some(result));
                     return;
                 }
@@ -419,7 +419,7 @@ pub(crate) fn install(
         fullscreen: RefCell::new(None),
         document: RefCell::new(DocumentSession::default()),
         dock: RefCell::new(None),
-        media: RefCell::new(crate::apple_native_media::Bridge::new(view)),
+        media: RefCell::new(crate::native_local_worker::NativeBridge::new(view)),
     });
     // SAFETY: NSObject initialization and a unique handler name on the new
     // main view's controller. The controller retains the delegate, which holds

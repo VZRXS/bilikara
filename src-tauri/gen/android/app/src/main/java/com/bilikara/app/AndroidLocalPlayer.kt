@@ -150,7 +150,7 @@ internal class AndroidLocalPlayer(
   }
 
   fun foreground(value: Boolean) {
-    try { intent(desired, value) } catch (_: Exception) { failure("android-lifecycle-failed"); retire() }
+    try { intent(desired, value) } catch (_: Exception) { failure("native-lifecycle-failed"); retire() }
   }
 
   fun intent(play: Boolean, foreground: Boolean) {
@@ -297,7 +297,7 @@ internal class AndroidLocalPlayer(
         }
       }
       if (!ended && (play || !initialFrame) && now - lastAdvance > 5000) {
-        failure("android-playback-stalled")
+        failure("native-playback-stalled")
         retire()
         return
       }
@@ -307,7 +307,7 @@ internal class AndroidLocalPlayer(
       }
       handler.postDelayed(tick, if (play || !initialFrame) 5 else 100)
     } catch (_: Exception) {
-      failure("android-decode-or-sink-failed")
+      failure("native-decode-or-sink-failed")
       retire()
     }
   }
@@ -330,13 +330,15 @@ internal class AndroidLocalPlayer(
     }
   }
 
-  fun close() {
+  /** True once the AudioTrack is released; decoder and file always close. */
+  fun close(): Boolean {
     closed = true
     handler.removeCallbacks(tick)
-    runCatching { releaseSink() }
+    val released = runCatching { releaseSink() }.isSuccess
     runCatching { codec?.release() }
     codec = null
     runCatching { extractor.release() }
     runCatching { source.close() }
+    return released
   }
 }

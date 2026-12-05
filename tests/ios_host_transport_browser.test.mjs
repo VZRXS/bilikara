@@ -49,6 +49,8 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: iOS n
       if(message.action==='request-json'){
         nativeHostJson(message.json_request).then(reply=>BilikaraIosPlatform._receive({...message,ok:true,data:reply}));
       }else if(message.action==='sync-dock')queueMicrotask(()=>BilikaraIosPlatform._receive({...message,ok:false}));
+      // The shell answers every native-media request; this is its reply without a native stage.
+      else if(message.action==='native-media')queueMicrotask(()=>BilikaraIosPlatform._receive({...message,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
     }}}};
   });
   await context.addInitScript(readFileSync(path.join(ui,'static/ios-platform.js'),'utf8')

@@ -28,6 +28,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum EnginePreference {
     Gstreamer,
     Legacy,
+    Windows,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -105,6 +106,9 @@ pub(crate) struct EngineStatus {
     default_engine: EnginePreference,
     configured: EnginePreference,
     gstreamer: GstreamerStatus,
+    /// A replaced document's program has not yet been confirmed retired.
+    /// Replacement playback (native or Legacy) waits for false.
+    retirement_pending: bool,
 }
 
 fn platform_name() -> &'static str {
@@ -172,16 +176,21 @@ fn status(app: &tauri::AppHandle, preference: Option<EnginePreference>) -> Engin
     } else {
         EnginePreference::Legacy
     };
+    #[cfg(target_os = "linux")]
+    let retirement_pending = app.state::<linux::NativeMedia>().retirement_pending();
+    #[cfg(not(target_os = "linux"))]
+    let retirement_pending = false;
     EngineStatus {
         platform: platform_name(),
         preference,
         default_engine,
         configured: preference.unwrap_or(default_engine),
         gstreamer,
+        retirement_pending,
     }
 }
 
-fn preference_path(window: &tauri::WebviewWindow) -> Result<PathBuf, String> {
+pub(crate) fn preference_path(window: &tauri::WebviewWindow) -> Result<PathBuf, String> {
     crate::window_lifecycle::host_ui_preference_path(window, PREFERENCE_FILE)
 }
 
@@ -224,6 +233,9 @@ pub(crate) fn set_media_engine_preference(
 ) -> Result<EngineStatus, String> {
     let path = preference_path(&window)?;
     let current = status(window.app_handle(), None);
+    if engine == EnginePreference::Windows {
+        return Err("Windows Native preference requires the native document bridge".into());
+    }
     if engine == EnginePreference::Gstreamer && !current.gstreamer.available {
         return Err("GStreamer is unavailable on this device".into());
     }
@@ -281,40 +293,53 @@ fn authorize(window: &tauri::WebviewWindow, labels: &[&str]) -> Result<(), Strin
     presentation::authorize_window(window, &backend, labels)
 }
 
+/// Runs off the UI thread: a pipeline state change can take up to the engine's
+/// reply deadline. The page serializes these invokes, so order is preserved.
 #[tauri::command]
-pub(crate) fn media_engine_command(
+pub(crate) async fn media_engine_command(
     window: tauri::WebviewWindow,
     command: Value,
 ) -> Result<Value, String> {
     authorize(&window, &["main"])?;
     #[cfg(target_os = "linux")]
     {
-        let backend = window.state::<BackendProcess>();
-        let base = backend
-            .backend_url()
-            .map_err(|()| "backend address unavailable".to_string())?
-            .ok_or("backend not ready")?;
-        let cookie = backend.host_cookie();
-        let state = window.state::<linux::NativeMedia>();
-        Ok(
-            match state.command(window.app_handle(), &base, cookie, &command) {
-                Ok(seek_id) => json!({"accepted": true, "seek_id": seek_id}),
-                Err(code) => {
-                    crate::desktop_diagnostics::append_desktop_diagnostic(
-                        "media_engine_command_rejected",
-                        json!({"op": command["op"].as_str().unwrap_or(""), "code": code})
-                            .to_string(),
-                    );
-                    json!({"accepted": false, "code": code})
-                }
-            },
-        )
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || linux_command(&app, &command))
+            .await
+            .map_err(|error| error.to_string())?
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = command;
         Ok(json!({"accepted": false, "code": "not-qualified-on-platform"}))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_command(app: &tauri::AppHandle, command: &Value) -> Result<Value, String> {
+    // Only a load needs the Host address; a stop or settings change must not
+    // fail merely because the Host is restarting.
+    let (base, cookie) = if command["op"] == "load" {
+        let backend = app.state::<BackendProcess>();
+        let base = backend
+            .backend_url()
+            .map_err(|()| "backend address unavailable".to_string())?
+            .ok_or("backend not ready")?;
+        (base, backend.host_cookie())
+    } else {
+        (String::new(), None)
+    };
+    let state = app.state::<linux::NativeMedia>();
+    Ok(match state.command(app, &base, cookie, command) {
+        Ok(seek_id) => json!({"accepted": true, "seek_id": seek_id}),
+        Err(code) => {
+            crate::desktop_diagnostics::append_desktop_diagnostic(
+                "media_engine_command_rejected",
+                json!({"op": command["op"].as_str().unwrap_or(""), "code": code}).to_string(),
+            );
+            json!({"accepted": false, "code": code})
+        }
+    })
 }
 
 #[tauri::command]
@@ -363,6 +388,7 @@ mod linux {
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
     use tauri::{Emitter, Manager};
     use webkit2gtk::WebViewExt;
 
@@ -583,6 +609,10 @@ mod linux {
         engine: Mutex<Option<Engine>>,
         pub(crate) surfaces: Arc<Surfaces>,
         capability: OnceLock<Capability>,
+        /// Settings received before the first load start with the engine.
+        pending_settings: Mutex<SettingsPatch>,
+        /// Replaced documents whose program is not yet confirmed retired.
+        retiring: AtomicU64,
     }
 
     impl Default for NativeMedia {
@@ -591,7 +621,18 @@ mod linux {
                 engine: Mutex::new(None),
                 surfaces: Arc::new(Surfaces::default()),
                 capability: OnceLock::new(),
+                pending_settings: Mutex::new(SettingsPatch::default()),
+                retiring: AtomicU64::new(0),
             }
+        }
+    }
+
+    fn patch(command: &Value) -> SettingsPatch {
+        SettingsPatch {
+            volume: command["volume"].as_f64(),
+            muted: command["muted"].as_bool(),
+            key_shift: command["key_shift"].as_f64().map(|v| v as f32),
+            av_delay_ms: command["av_delay_ms"].as_i64(),
         }
     }
 
@@ -642,6 +683,14 @@ mod linux {
                 )
                 .map_err(|error| format!("engine-start:{error}"))?,
             );
+            let pending = std::mem::take(&mut *self.pending_settings.lock().unwrap());
+            if pending != SettingsPatch::default()
+                && let Some(started) = engine.as_ref()
+            {
+                started
+                    .command(Command::Settings(pending))
+                    .map_err(|error| error.code)?;
+            }
             Ok(())
         }
 
@@ -675,10 +724,24 @@ mod linux {
                 return Err("invalid-command-field".into());
             }
             if op != "load" && self.engine.lock().unwrap().is_none() {
-                return if op == "settings" {
-                    Ok(None)
-                } else {
-                    Err("no-program".into())
+                return match op {
+                    // Applied when the first load starts the engine, so the
+                    // first program never plays with default settings.
+                    "settings" => {
+                        let next = patch(command);
+                        let mut pending = self.pending_settings.lock().unwrap();
+                        pending.volume = next.volume.or(pending.volume);
+                        pending.muted = next.muted.or(pending.muted);
+                        pending.key_shift = next.key_shift.or(pending.key_shift);
+                        pending.av_delay_ms = next.av_delay_ms.or(pending.av_delay_ms);
+                        Ok(None)
+                    }
+                    // Nothing executes, so the named program is already retired.
+                    "stop" => {
+                        identity(&command["program"])?;
+                        Ok(None)
+                    }
+                    _ => Err("no-program".into()),
                 };
             }
             let translated = match op {
@@ -711,23 +774,85 @@ mod linux {
                     seconds: command["seconds"].as_f64().ok_or("invalid-seek")?,
                     play: command["play"].as_bool(),
                 },
-                _ => Command::Settings(SettingsPatch {
-                    volume: command["volume"].as_f64(),
-                    muted: command["muted"].as_bool(),
-                    key_shift: command["key_shift"].as_f64().map(|v| v as f32),
-                    av_delay_ms: command["av_delay_ms"].as_i64(),
-                }),
+                _ => Command::Settings(patch(command)),
             };
             if op == "load" {
                 self.ensure_engine(app)?;
             }
             let engine = self.engine.lock().unwrap();
+            if op == "stop" && engine.is_none() {
+                return Ok(None);
+            }
             engine
                 .as_ref()
                 .ok_or_else(|| "no-engine".to_string())?
                 .command(translated)
                 .map(|receipt| receipt.seek_id)
                 .map_err(|error| error.code)
+        }
+
+        pub(crate) fn retirement_pending(&self) -> bool {
+            self.retiring.load(Ordering::Acquire) > 0
+        }
+
+        /// The main document is being replaced. Its stage stops painting at
+        /// once and its program retires in the background; status reports
+        /// `retirement_pending` until the engine confirms no program executes.
+        pub(crate) fn retire_document(&self, app: &tauri::AppHandle) {
+            if let Some(main) = app.get_webview_window("main") {
+                let hidden = SurfaceRequest {
+                    visible: false,
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                };
+                let _ = self.set_surface(&main, hidden);
+            }
+            if self.engine.lock().unwrap().is_none() {
+                return;
+            }
+            self.retiring.fetch_add(1, Ordering::AcqRel);
+            let app = app.clone();
+            let spawned = std::thread::Builder::new()
+                .name("bilikara-media-retire".into())
+                .spawn(move || {
+                    let media = app.state::<NativeMedia>();
+                    let mut delay = Duration::from_millis(50);
+                    // A failed pipeline stop is retried, never assumed.
+                    while media.retire_current().is_err() {
+                        std::thread::sleep(delay);
+                        delay = (delay * 2).min(Duration::from_secs(2));
+                    }
+                    media.retiring.fetch_sub(1, Ordering::AcqRel);
+                });
+            if spawned.is_err() {
+                // Keep the fence: an unconfirmed program must not be replaced.
+                crate::desktop_diagnostics::append_desktop_diagnostic(
+                    "media_engine_retire_thread_failed",
+                    String::new(),
+                );
+            }
+        }
+
+        fn retire_current(&self) -> Result<(), String> {
+            let engine = self.engine.lock().unwrap();
+            let Some(engine) = engine.as_ref() else {
+                return Ok(());
+            };
+            // Bounded: a snapshot that lags the engine returns to the backoff.
+            for _ in 0..8 {
+                let Some(program) = engine.snapshot().program else {
+                    return Ok(());
+                };
+                match engine.command(Command::Stop { program }) {
+                    Ok(_) => {}
+                    // A newer program replaced it in the meantime; retire that one.
+                    Err(error) if error.code == "stale-program" || error.code == "no-program" => {}
+                    Err(error) => return Err(error.code),
+                }
+            }
+            Err("retirement-unconfirmed".into())
         }
 
         pub(crate) fn set_surface(

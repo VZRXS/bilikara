@@ -1,11 +1,17 @@
 //! Opt-in native Host transport. Desktop's Python adapter does not start this
 //! listener. HTTP is a projection/command adapter to the process-wide AppState.
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", all(test, target_os = "linux")))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "macos",
+    target_os = "windows",
+    all(test, target_os = "linux")
+))]
 pub mod android_local;
-#[cfg(target_os = "macos")]
-mod desktop_local;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android_media;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod desktop_local;
 #[cfg(any(target_os = "android", test))]
 pub use android_media::{android_media_unavailable, configure_android_media};
 #[cfg(any(target_os = "ios", all(test, unix)))]
@@ -199,8 +205,8 @@ pub(crate) struct HostContext {
     aria2: std::sync::Mutex<Option<crate::cache_runtime::aria2::Executable>>,
     aria2_prepare: std::sync::Mutex<()>,
     shutdown_token: Option<String>,
-    #[cfg(target_os = "macos")]
-    local_media: std::sync::Mutex<Option<desktop_local::Lease>>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    local_media: std::sync::Mutex<desktop_local::LeaseSlot<desktop_local::Lease>>,
     desktop_installation: Option<crate::update_installer::native::Installation>,
     workers: std::sync::Mutex<Vec<thread::JoinHandle<()>>>,
 }
@@ -584,8 +590,8 @@ fn start_observed(
         network,
         allowed_hosts: std::sync::RwLock::default(),
         shutdown_token,
-        #[cfg(target_os = "macos")]
-        local_media: std::sync::Mutex::new(None),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        local_media: std::sync::Mutex::default(),
         desktop_installation: if desktop {
             desktop::installation()
         } else {
@@ -973,18 +979,25 @@ async fn handle_inner(
             return Err(ApiError::new(403, "shutdown", "关闭凭证无效"));
         }
         if path == "/api/app/native-local-media" {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
-                let bytes = axum::body::to_bytes(request.into_body(), 8192).await
+                let bytes = axum::body::to_bytes(request.into_body(), 8192)
+                    .await
                     .map_err(|_| ApiError::invalid("Invalid native local media operation"))?;
                 let body = serde_json::from_slice(&bytes)
                     .map_err(|_| ApiError::invalid("Invalid native local media operation"))?;
-                let result = tokio::task::spawn_blocking(move || desktop_local::request(&context, body))
-                    .await.map_err(|_| ApiError::invalid("Native local media operation failed"))??;
+                let result =
+                    tokio::task::spawn_blocking(move || desktop_local::request(&context, body))
+                        .await
+                        .map_err(|_| ApiError::invalid("Native local media operation failed"))??;
                 return Ok(json_response(200, json!({"ok":true,"data":result})));
             }
-            #[cfg(not(target_os = "macos"))]
-            return Err(ApiError::new(503, "native_local_unavailable", "Native local media unavailable"));
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            return Err(ApiError::new(
+                503,
+                "native_local_unavailable",
+                "Native local media unavailable",
+            ));
         }
         if path == "/api/app/export-status" {
             let language = state_task(|app| Ok(app.native().ui_language)).await?;

@@ -3,7 +3,13 @@
 use super::*;
 
 impl AppState {
-    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", all(test, target_os = "linux")))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos",
+        target_os = "windows",
+        all(test, target_os = "linux")
+    ))]
     pub(crate) fn android_local_input(
         &self,
         client: &str,

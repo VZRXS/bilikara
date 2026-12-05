@@ -2133,6 +2133,18 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   align-items: center;
 }
 
+/* The full-width engine select keeps its translated name visible; its status
+   is a separate muted line below it and reserves nothing when empty. */
+.playback-engine-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.playback-engine-row .playback-engine-status {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
 .cache-panel-row-double {
   display: flex;
   flex-wrap: wrap;
@@ -10981,6 +10993,11 @@ body.is-tauri-fullscreen-active .left-column {
   backdrop-filter: none;
 }
 
+/* Compact layout's card insets must also clear in native fullscreen. */
+:root[data-host-columns="compact"] body.is-tauri-fullscreen-active .left-column > .player-panel.is-tauri-fullscreen {
+  padding: 0;
+}
+
 .left-column > .player-panel:fullscreen .stage-controls-toggle,
 .left-column > .player-panel:fullscreen .stage-control-backdrop,
 .left-column > .player-panel:fullscreen .stage-control-tray,
@@ -11659,8 +11676,8 @@ body.is-presentation-control-host #player-frame > .empty-state {
   pointer-events: none;
 }
 
-html[data-native-video="active"][data-host-platform="android"] .presentation-host-controls:not([hidden]),
-html[data-native-video="active"][data-tauri-platform="macos"] .presentation-host-controls:not([hidden]),
+/* Every native engine (no WebView video controls) uses the transport row. */
+html[data-native-video="active"] .presentation-host-controls:not([hidden]),
 body.is-presentation-control-host .presentation-host-controls {
   width: 100%;
   max-width: 100%;
@@ -12364,7 +12381,7 @@ html .volume-adjust-popover::backdrop {
 .bbdown-login-link[hidden] { display: none; }
 .bbdown-login-link[aria-busy="true"] { opacity: .55; cursor: wait; }
 
-/* Native GStreamer stage (desktop preview). The shell composites the decoded
+/* Native local playback stage. The shell composites the decoded
    frame beneath pixels this page leaves transparent. Backgrounds that cover
    the stage move to pseudo-elements carrying an even-odd hole, so every DOM
    overlay (controls, QR, notices, feedback cards) still paints above video. */
@@ -12387,10 +12404,16 @@ html[data-native-video="active"] body::before {
   clip-path: var(--native-video-hole, none);
 }
 
-/* The Linux shell paints a solid app-shell colour; keep that look on the
-   holed background layer instead. */
-html[data-native-video="active"] body[data-tauri-platform="linux"] .app-shell {
+/* Desktop shell fills belong behind the hole as well. */
+html[data-native-video="active"] body[data-tauri-platform="linux"] .app-shell,
+html[data-native-video="active"] body[data-tauri-platform="windows"] .app-shell {
   background: transparent;
+}
+
+html[data-native-video="active"] body[data-tauri-platform="windows"]::before {
+  background:
+    radial-gradient(circle at top left, var(--bg-glow), transparent 28%),
+    linear-gradient(140deg, var(--bg) 0%, var(--bg-middle) 45%, var(--bg-deep) 100%);
 }
 
 html[data-native-video="active"] body[data-tauri-platform="linux"]::before {

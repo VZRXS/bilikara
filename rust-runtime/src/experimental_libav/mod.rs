@@ -25,10 +25,11 @@ pub(crate) mod load_cache;
     all(target_os = "android", any(feature = "native-host", test)),
     all(target_os = "ios", any(feature = "native-host", test)),
     target_os = "macos",
+    target_os = "windows",
     all(test, target_os = "linux")
 ))]
 pub(crate) mod local_pcm;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use local_pcm::LocalPcm;
 mod pcm;
 mod scan;

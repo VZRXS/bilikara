@@ -21,6 +21,7 @@ import androidx.webkit.WebViewFeature
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 /** The Activity owns only the stage, native worker and device-local selection. */
@@ -35,6 +36,12 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
   private var texture: TextureView? = null
   private var matte: View? = null
   private var waitingExecution: String? = null
+  // The page document whose requests are served (main thread). A newer
+  // document retires the previous one's execution before it is served.
+  private var document: String? = null
+  // Retirements whose audio release is not confirmed; fences replacements.
+  private val retiring = AtomicInteger(0)
+  @Volatile private var activeExecution: String? = null
   private var surface: Surface? = null
   private var originalBackground: android.graphics.drawable.Drawable? = null
   private var geometry: JSONObject? = null
@@ -80,6 +87,17 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
       val id = request.optInt("id")
       if (id <= 0) return@addWebMessageListener
       val body = request.optJSONObject("body") ?: JSONObject()
+      val from = request.optString("document")
+      if (from.isEmpty() || from.length > 128) return@addWebMessageListener
+      if (request.optString("method") == "document") {
+        retireDocument(from, reply, id)
+        return@addWebMessageListener
+      }
+      // A replaced document's late requests can never reach the new execution.
+      if (from != document) {
+        answer(reply, id, error("native-document-unavailable"))
+        return@addWebMessageListener
+      }
       when (request.optString("method")) {
         "status" -> {
           if (available() && prefs.getBoolean("native", false)) ensureStage(web)
@@ -91,7 +109,7 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
             prefs.edit().putBoolean("native", engine == "android").apply()
             if (engine == "android") ensureStage(web)
             answer(reply, id, status())
-          } else answer(reply, id, error("android-native-unavailable"))
+          } else answer(reply, id, error("native-unavailable"))
         }
         "surface" -> {
           geometry = body
@@ -107,9 +125,34 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
   private fun available() = capable && webView?.parent is FrameLayout
   private fun status(): JSONObject {
     val available = available()
+    val reason = when {
+      !capable -> "native-companion-unavailable"
+      !available -> "native-stage-unavailable"
+      else -> JSONObject.NULL
+    }
     return JSONObject().put("configured", if (available && prefs.getBoolean("native", false)) "android" else "legacy")
       .put("platform", "android")
-      .put("android", JSONObject().put("available", available).put("qualification", "experimental"))
+      .put("retirement_pending", retiring.get() > 0)
+      .put("active_execution", activeExecution ?: JSONObject.NULL)
+      .put("android", JSONObject().put("available", available).put("qualification", "experimental")
+        .put("reason", reason))
+  }
+
+  // Adopt a new page document. Its requests are served only after the
+  // previous document's execution and audio sink are released on the worker.
+  private fun retireDocument(next: String, reply: JavaScriptReplyProxy, id: Int) {
+    document = next
+    waitingExecution = null
+    val executor = worker
+    if (executor == null) { answer(reply, id, accepted()); return }
+    retiring.incrementAndGet()
+    executor.post {
+      // An unconfirmed release keeps the fence; Legacy must not compete with it.
+      if (closePlayer()) {
+        retiring.decrementAndGet()
+        answer(reply, id, accepted())
+      } else answer(reply, id, retirementPending())
+    }
   }
 
   private fun answer(reply: JavaScriptReplyProxy, id: Int, result: JSONObject) {
@@ -123,13 +166,20 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
   }
 
   private fun error(code: String) = JSONObject().put("accepted", false).put("code", code)
+  private fun retirementPending() = error("native-retirement-pending").put("retirement_pending", true)
   private fun accepted() = JSONObject().put("accepted", true)
 
   private fun dispatch(id: Int, command: JSONObject, reply: JavaScriptReplyProxy) {
-    if (!available()) { answer(reply, id, error("android-native-unavailable")); return }
     val op = command.optString("op")
+    // A stop is always served: retirement must stay confirmable even when
+    // the stage became unavailable after the execution started.
+    if (op != "stop" && !available()) { answer(reply, id, error("native-unavailable")); return }
     if (op == "load" && !prefs.getBoolean("native", false)) {
-      answer(reply, id, error("android-native-disabled"))
+      answer(reply, id, error("native-disabled"))
+      return
+    }
+    if (op == "load" && retiring.get() > 0) {
+      answer(reply, id, retirementPending())
       return
     }
     if (op == "load" && surface == null) {
@@ -148,7 +198,7 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
             main.postDelayed(this, 25)
           } else {
             waitingExecution = null
-            answer(reply, id, error("android-surface-unavailable"))
+            answer(reply, id, error("native-surface-unavailable"))
           }
         }
       }
@@ -169,20 +219,25 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
             val epoch = command.getString("execution_id")
             val token = command.getString("client_id")
             require(epoch.length in 1..128 && token.length in 1..128)
+            // The load carries its settings atomically.
+            command.optJSONObject("settings")?.let { settings = AndroidLocalPlayer.Settings().updated(it) }
             val fd = nativeOpen(token, identity.toString())
             check(fd >= 0)
             player = AndroidLocalPlayer(
               executor, identity, epoch, target, ParcelFileDescriptor.adoptFd(fd), settings, nativeAudioEnd(),
               { nativeValid() }, { start, key, frames, pcm -> nativeRead(start, key, frames, pcm) },
               { data -> event(reply, data) }, { w, h -> main.post { width = w; height = h; layoutStage() } },
-              { closePlayer() },
+              { retireFailed() },
             )
+            activeExecution = epoch
             player!!.start(command.optDouble("start_seconds", 0.0), command.optBoolean("play") && foreground,
               command.optBoolean("play"))
             accepted()
           }
           "settings" -> {
-            if (player != null && !matches(command)) error("stale-program")
+            // Only the executing program accepts updates; a retired or
+            // delayed execution cannot change the next one's settings.
+            if (!matches(command)) error("stale-program")
             else {
               settings = settings.updated(command)
               player?.settings(settings)
@@ -190,9 +245,9 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
             }
           }
           "stop" -> {
-            if (matches(command)) closePlayer()
-            // A missing or different execution confirms the old audio is gone.
-            accepted()
+            // Idempotent. A missing or different execution has no sink here.
+            if (!matches(command) || closePlayer()) accepted()
+            else { retiring.incrementAndGet(); retirementPending() }
           }
           "play", "pause", "seek" -> {
             val current = player
@@ -203,14 +258,14 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
               else -> { current.intent(op == "play", foreground); accepted() }
             }
           }
-          else -> error("unsupported-command")
+          else -> error("native-unsupported-command")
         }
       } catch (_: Exception) {
         if (op == "load" && player == null || matches(command)) {
-          player?.failure("android-execution-failed")
-          closePlayer()
+          player?.failure("native-execution-failed")
+          retireFailed()
         }
-        error("android-command-failed")
+        error("native-command-failed")
       }
       answer(reply, id, result)
     }
@@ -218,10 +273,16 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
 
   private fun matches(command: JSONObject): Boolean = player?.matches(command) == true
 
-  private fun closePlayer() {
+  /** Worker only. True once the sink is released; pins follow the decoder. */
+  private fun closePlayer(): Boolean {
     val previous = player
     player = null
-    try { previous?.close() } finally { nativeClose() }
+    activeExecution = null
+    return try { previous?.close() ?: true } finally { nativeClose() }
+  }
+
+  private fun retireFailed() {
+    if (!closePlayer()) retiring.incrementAndGet()
   }
 
   fun foreground(active: Boolean) {
@@ -252,8 +313,8 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
         val executor = worker
         if (executor == null) { retired?.release(); return true }
         executor.post {
-          player?.failure("android-surface-lost")
-          closePlayer()
+          player?.failure("native-surface-lost")
+          retireFailed()
           retired?.release()
           value.release()
         }

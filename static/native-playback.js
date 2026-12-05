@@ -1,4 +1,5 @@
-/* Native GStreamer playback engine bridge for the desktop Host.
+/* Native playback engine bridge for the Host (GStreamer, Android, iOS,
+ * macOS and Windows).
  *
  * Rust AppState remains the business authority. The Host page binds one
  * already-claimed program to the native engine through this module; the
@@ -6,12 +7,31 @@
  * observation only: the existing generation-checked Host transition requests
  * Next. Video frames are composited by the shell beneath the transparent
  * stage and never cross JavaScript IPC.
+ *
+ * Retirement contract: a stopped execution (or a replaced document) counts as
+ * retired only when its backend confirms that the audio sink is gone. A lost
+ * reply, a timeout or an unconfirmed close never resolves the retirement as
+ * failed: the bridge keeps re-confirming (idempotent stop, status query) so a
+ * delayed acknowledgement releases the fence. A backend that is unavailable
+ * never started an execution and does not fence Legacy playback.
  */
 (() => {
   "use strict";
   const OBSERVATION_EVENT = "media-engine://observation";
   const fields = ["playback_generation", "item_id", "item_incarnation_id",
     "selected_audio_variant_id", "artifact_set_id"];
+  const EXECUTION_ENGINES = ["android", "ios", "macos", "windows"];
+  const COMMAND_TIMEOUT_MS = 12000;
+  const SEEK_SETTLE_TIMEOUT_MS = 15000;
+  // Consecutive poll failures for this long during playback are a lost
+  // transport, reported like a fatal engine error.
+  const TRANSPORT_LOSS_MS = 4000;
+  // Every engine reports position at least every 250 ms while playing and
+  // reports its own stalls after 5 s; silence this long is a lost engine.
+  const OBSERVATION_SILENCE_MS = 15000;
+  const RETRY_MIN_MS = 60;
+  const RETRY_MAX_MS = 1000;
+  const RESTOP_EVERY = 6;
 
   function same(left, right) {
     return Boolean(left && right && fields.every(key => left[key] === right[key]));
@@ -21,8 +41,48 @@
     return Object.assign(new Error(code), { name: "NativePlaybackError", code });
   }
 
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  function newDocumentId() {
+    return globalThis.crypto?.randomUUID?.() || (Date.now() + "-" + Math.random());
+  }
+
+  /* Status bodies of every native transport share `retirement_pending` and,
+   * for executions, `active_execution`. Anything else is not a confirmation. */
+  function retiredIn(status, execution = null) {
+    if (!status || typeof status !== "object" || status.retirement_pending !== false) return false;
+    return !execution || status.active_execution !== execution;
+  }
+
+  /* Polls `check(attempt)` until it confirms retirement. Never settles false:
+   * replacement playback stays fenced while the backend cannot confirm, and a
+   * later confirmation (delayed reply, recovered device) releases it. */
+  function untilRetired(check) {
+    return (async () => {
+      let delay = RETRY_MIN_MS;
+      for (let attempt = 0; ; attempt += 1) {
+        let confirmed = false;
+        try { confirmed = await check(attempt); } catch { confirmed = false; }
+        if (confirmed === true) return true;
+        await sleep(delay);
+        delay = Math.min(delay * 2, RETRY_MAX_MS);
+      }
+    })();
+  }
+
+  const transportObservers = new Set();
+  function onTransportLost(observer) {
+    transportObservers.add(observer);
+    return () => transportObservers.delete(observer);
+  }
+  function transportLost(code) {
+    for (const observer of [...transportObservers]) {
+      try { observer(code); } catch { /* Observers own failures. */ }
+    }
+  }
+
   // Browser tests may install a deterministic engine bridge before the page
-  // loads; production pages only ever use the Tauri shell bridge.
+  // loads; production pages only ever use the shell bridges.
   function testBridge() {
     const bridge = globalThis.__BILIKARA_MEDIA_ENGINE_TEST_BRIDGE__;
     return bridge && typeof bridge.invoke === "function" && typeof bridge.listen === "function"
@@ -37,68 +97,85 @@
     if (androidBridge?.port === port) return androidBridge;
     let sequence = 0;
     const pending = new Map();
+    // Every request names this document; the activity retires an execution
+    // owned by an earlier document of the same WebView before serving it.
+    const document = newDocumentId();
     port.onmessage = ({ data }) => {
       let message;
       try { message = JSON.parse(data); } catch { return; }
       if (message.observation) {
-        for (const listener of observers) {
+        for (const listener of [...observers]) {
           try { listener(message.observation); } catch { /* Observers own failures. */ }
         }
       }
       pending.get(message.id)?.(message.result);
     };
-    androidBridge = {
-      port,
-      call(method, body) {
-        return new Promise((resolve, reject) => {
-          const id = ++sequence;
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            reject(failure("android-bridge-timeout"));
-          }, method === "command" ? 12000 : 2500);
-          pending.set(id, result => {
-            clearTimeout(timer);
-            pending.delete(id);
-            resolve(result);
-          });
-          try { port.postMessage(JSON.stringify({ id, method, body })); }
-          catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
-        });
-      },
-    };
+    const call = (method, body) => new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(failure("native-command-timeout"));
+      }, method === "command" || method === "document" ? COMMAND_TIMEOUT_MS : 2500);
+      pending.set(id, result => {
+        clearTimeout(timer);
+        pending.delete(id);
+        resolve(result);
+      });
+      try { port.postMessage(JSON.stringify({ id, method, body, document })); }
+      catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
+    });
+    androidBridge = { port, call, status: () => call("status") };
+    void call("document", null).catch(() => {});
     return androidBridge;
   }
 
   let iosBridge = null;
-  let appleDesktopPlatform = null;
-  function desktopAppleTransport() {
+  let desktopMediaPlatform = null;
+  function desktopNativeTransport() {
     const invoke = globalThis.__TAURI__?.core?.invoke;
     if (typeof invoke !== "function"
       || globalThis.document?.documentElement?.dataset?.hostPlatform !== "desktop"
-      || !/Macintosh|Mac OS X/i.test(String(globalThis.navigator?.userAgent || ""))) return null;
-    if (appleDesktopPlatform) return appleDesktopPlatform;
-    const document = globalThis.crypto?.randomUUID?.() || (Date.now() + "-" + Math.random());
+      || !/Macintosh|Mac OS X|Windows/i.test(String(globalThis.navigator?.userAgent || ""))) return null;
+    if (desktopMediaPlatform) return desktopMediaPlatform;
+    const document = newDocumentId();
     const send = (method, body) => invoke("apple_native_media_request", { document, request: {method, body} });
-    const ready = Promise.resolve(send("document", null));
-    ready.catch(() => {});
+    // Document admission waits while a previous document's sink is not yet
+    // confirmed retired, and retries transport failures. It settles only as
+    // admitted or as an explicitly unavailable backend (nothing to retire).
+    const admission = (async () => {
+      let delay = RETRY_MIN_MS;
+      for (;;) {
+        let result = null;
+        try { result = await send("document", null); } catch { result = null; }
+        if (result?.accepted === true) return result;
+        if (result && result.retirement_pending === false) return result;
+        await sleep(delay);
+        delay = Math.min(delay * 2, RETRY_MAX_MS);
+      }
+    })();
     globalThis.addEventListener?.("pagehide", () => { void send("retire", null).catch(() => {}); }, {once:true});
-    appleDesktopPlatform = {
+    let surfaceSequence = 0;
+    desktopMediaPlatform = {
       available: () => true,
       async nativeMedia(method, body) {
-        const admitted = await ready;
-        if (admitted?.accepted !== true) throw failure(admitted?.code || "apple-document-unavailable");
+        if (method === "surface") body = { ...body, sequence: ++surfaceSequence };
+        const admitted = await admission;
+        if (admitted?.accepted !== true) {
+          if (method === "status") return { ...admitted };
+          throw failure(admitted?.code || "native-unavailable");
+        }
         return send(method, body);
       }
     };
-    return appleDesktopPlatform;
+    return desktopMediaPlatform;
   }
   function iosTransport() {
-    const platform = globalThis.BilikaraIosPlatform || desktopAppleTransport();
+    const platform = globalThis.BilikaraIosPlatform || desktopNativeTransport();
     if (!platform?.available?.() || typeof platform.nativeMedia !== "function") return null;
     if (iosBridge?.platform === platform) return iosBridge;
     const pending = new Map();
     const early = new Map();
-    let timer = null, polling = false;
+    let timer = null, polling = false, admission = Promise.resolve(), failingSince = 0;
     const schedule = () => {
       if (timer !== null || polling || (!pending.size && !observers.size)) return;
       timer = setTimeout(poll, 60);
@@ -109,7 +186,9 @@
       polling = true;
       try {
         const response = await platform.nativeMedia("poll", null);
-        for (const message of response?.messages || []) {
+        if (!Array.isArray(response?.messages)) throw failure("native-invalid-poll");
+        failingSince = 0;
+        for (const message of response.messages) {
           if (message.observation) {
             for (const listener of [...observers]) {
               try { listener(message.observation); } catch { /* Observers own failures. */ }
@@ -126,7 +205,16 @@
             }
           }
         }
-      } catch { /* The exact document bridge or command deadline owns failure. */ }
+      } catch {
+        // Commands own their deadlines; a sustained failure while observers
+        // depend on the poll is a lost engine for the active execution.
+        const now = Date.now();
+        if (!failingSince) failingSince = now;
+        else if (now - failingSince >= TRANSPORT_LOSS_MS) {
+          failingSince = now;
+          transportLost("native-transport-lost");
+        }
+      }
       finally {
         polling = false;
         schedule();
@@ -134,9 +222,17 @@
     }
     iosBridge = {
       platform, schedule,
+      status: () => platform.nativeMedia("status", null),
       async call(method, body) {
-        const result = await platform.nativeMedia(method, body);
-        if (method === "surface" && result?.accepted === false) throw failure(result.code || "ios-surface");
+        // Desktop IPC can schedule independent invokes on different threads.
+        // Serialize admission in UI order; release the fence once a ticket
+        // arrives, without waiting for the worker's asynchronous completion.
+        const request = method === "command"
+          ? admission.then(() => platform.nativeMedia(method, body))
+          : platform.nativeMedia(method, body);
+        if (method === "command") admission = request.then(() => {}, () => {});
+        const result = await request;
+        if (method === "surface" && result?.accepted === false) throw failure(result.code || "native-surface-unavailable");
         if (method !== "command" || !Number.isSafeInteger(result?.ticket)) return result;
         const ticket = result.ticket;
         if (early.has(ticket)) {
@@ -147,8 +243,8 @@
         return new Promise((resolve, reject) => {
           const timeout = setTimeout(() => {
             pending.delete(ticket);
-            reject(failure("ios-native-command-timeout"));
-          }, 12000);
+            reject(failure("native-command-timeout"));
+          }, COMMAND_TIMEOUT_MS);
           pending.set(ticket, {resolve, timeout});
           schedule();
         });
@@ -157,6 +253,9 @@
     return iosBridge;
   }
 
+  // GStreamer commands run off the shell's UI thread. Issue them one at a
+  // time so the engine sees them in the page's order.
+  let gstreamerCommands = Promise.resolve();
   function tauriInvoke() {
     const bridge = testBridge();
     if (bridge) return bridge.invoke;
@@ -182,7 +281,13 @@
       }
     };
     const invoke = globalThis.__TAURI__?.core?.invoke;
-    return typeof invoke === "function" ? invoke : null;
+    if (typeof invoke !== "function") return null;
+    return (command, args) => {
+      if (command !== "media_engine_command") return invoke(command, args);
+      const result = gstreamerCommands.then(() => invoke(command, args));
+      gstreamerCommands = result.then(() => {}, () => {});
+      return result;
+    };
   }
 
   function tauriListen() {
@@ -202,6 +307,25 @@
     }
   }
 
+  /* Status reader of the transport that reports document retirement. */
+  function documentStatus() {
+    if (testBridge()) return null;
+    const android = androidTransport();
+    if (android) return () => android.status();
+    const ios = iosTransport();
+    if (ios) return () => ios.status();
+    const invoke = globalThis.__TAURI__?.core?.invoke;
+    return typeof invoke === "function" ? () => invoke("get_media_engine_status") : null;
+  }
+
+  /* Resolves true once no execution of an earlier document can still own an
+   * audio sink. It never resolves false (see the retirement contract). */
+  function confirmDocumentRetired() {
+    const read = documentStatus();
+    if (!read) return null;
+    return untilRetired(async () => retiredIn(await read()));
+  }
+
   async function setPreference(engine) {
     const invoke = tauriInvoke();
     if (!invoke) throw failure("unavailable");
@@ -217,7 +341,7 @@
       const result = await invoke("media_engine_command", { command: payload });
       return result && typeof result === "object" ? result : { accepted: false, code: "invalid-response" };
     } catch (error) {
-      return { accepted: false, code: String(error?.message || error || "invoke-failed") };
+      return { accepted: false, code: String(error?.code || error?.message || error || "invoke-failed") };
     }
   }
 
@@ -262,15 +386,20 @@
   /* Stage geometry for the shell compositor. Rectangles are CSS pixels of the
    * WebView; the shell applies the page zoom. Updates are coalesced per frame
    * and sent only when the visible rectangle changes. */
-  function createSurfaceTracker(element, { label = "stage", onMeasure = null } = {}) {
+  function createSurfaceTracker(element, { label = "stage", onMeasure = null, onError = null } = {}) {
     const invoke = tauriInvoke();
     let frame = null, lastKey = "", disposed = false, observer = null;
     const send = (surface) => {
       if (!invoke) return;
-      const key = JSON.stringify(surface);
+      // A monitor move or WebView zoom can change device pixels with the
+      // same CSS rectangle. The shell still needs to recalculate the native bounds.
+      const key = JSON.stringify([surface, window.devicePixelRatio]);
       if (key === lastKey) return;
       lastKey = key;
-      invoke("set_media_engine_surface", { surface }).catch(() => { lastKey = ""; });
+      invoke("set_media_engine_surface", { surface }).catch(error => {
+        lastKey = "";
+        if (!disposed) onError?.(error);
+      });
     };
     const measure = () => {
       frame = null;
@@ -370,20 +499,41 @@
     return target;
   }
 
+  /* Wire settings (absolute values, clamped like the engines). */
+  function mergeSettings(target, { volume, muted, keyShift, avDelayMs } = {}) {
+    if (Number.isFinite(volume)) target.volume = Math.max(0, Math.min(4, volume));
+    if (typeof muted === "boolean") target.muted = muted;
+    if (Number.isFinite(keyShift)) target.key_shift = Math.max(-12, Math.min(12, keyShift));
+    if (Number.isFinite(avDelayMs)) target.av_delay_ms = Math.max(-5000, Math.min(5000, Math.round(avDelayMs)));
+    return target;
+  }
+  function settingsEqual(requested, acknowledged) {
+    return Boolean(acknowledged)
+      && Object.keys(requested).every(key => requested[key] === acknowledged[key]);
+  }
+
   /* One controller per claimed program. All commands carry the full identity;
    * observations for any other identity are ignored. */
   function createController({ program, settings, engine = "gstreamer", clientId, onObservation = () => {} }) {
-    const execution = ["android", "ios", "macos"].includes(engine) ? `${Date.now()}-${++executionSequence}` : null;
+    const execution = EXECUTION_ENGINES.includes(engine) ? `${Date.now()}-${++executionSequence}` : null;
     const binding = execution ? { execution_id: execution } : {};
     const bound = Object.freeze(Object.fromEntries(fields.map(key => [key, program[key]])));
     const now = () => performance.now();
     const state = {
       ready: false, intent: false, playing: false, ended: false, failure: null,
       position: 0, positionAt: now(), duration: NaN, seq: 0, disposed: false,
-      lastSeekId: 0, settledSeekId: 0, waiters: [], volume: 1, muted: false,
-      frames: 0, loadRequested: false,
+      lastSeekId: 0, settledSeekId: 0, waiters: [], frames: 0,
+      loadRequested: false, loadAccepted: false,
     };
-    let unsubscribe = null;
+    // Requested settings are what the Host wants; acknowledged ones are what
+    // the engine accepted. A failed update keeps the request for a retry.
+    const tuning = {
+      requested: mergeSettings({}, settings || {}),
+      acknowledged: null,
+      failure: null,
+      chain: Promise.resolve(true),
+    };
+    let unsubscribe = null, transportUnsubscribe = null, silence = null;
     const facades = {};
 
     const dispatch = (type) => {
@@ -399,19 +549,50 @@
       return Math.max(0, value);
     };
 
+    // A seek settles true only for its own id; an older seek superseded by a
+    // later settlement resolves false, like a cancelled Legacy seek.
     const resolveWaiters = () => {
       const remaining = [];
       for (const waiter of state.waiters) {
-        if (state.settledSeekId >= waiter.id) waiter.resolve(true);
+        if (state.settledSeekId >= waiter.id) waiter.resolve(state.settledSeekId === waiter.id);
         else remaining.push(waiter);
       }
       state.waiters = remaining;
     };
 
-    const rejectWaiters = (reason) => {
-      for (const waiter of state.waiters) waiter.resolve(false);
+    const rejectWaiters = () => {
+      const waiters = state.waiters;
       state.waiters = [];
-      void reason;
+      for (const waiter of waiters) waiter.resolve(false);
+    };
+
+    const quiet = () => {
+      if (silence !== null) clearTimeout(silence);
+      silence = null;
+    };
+    // Report a lost engine or transport exactly like a fatal engine error;
+    // the Host's bounded fallback still waits for confirmed retirement.
+    function lost(code) {
+      if (state.disposed || state.failure || !state.loadRequested) return;
+      quiet();
+      state.failure = code;
+      const wasPlaying = state.playing;
+      state.playing = false;
+      state.intent = false;
+      rejectWaiters();
+      if (wasPlaying) dispatch("pause");
+      dispatch("error");
+      try {
+        onObservation(Object.freeze({
+          type: "error", fatal: true, code, program: bound, synthetic: true,
+          ...(execution ? { execution_id: execution } : {}),
+        }));
+      } catch { /* ignore */ }
+    }
+    const watch = () => {
+      quiet();
+      if (state.disposed || !state.playing || state.settledSeekId < state.lastSeekId) return;
+      silence = setTimeout(() => lost("native-observation-timeout"), OBSERVATION_SILENCE_MS);
     };
 
     function accept(observation) {
@@ -445,6 +626,7 @@
           break;
         case "paused":
           state.playing = false;
+          if (observation.intent === false) state.intent = false;
           break;
         case "seek-settled":
           state.settledSeekId = Math.max(state.settledSeekId, Number(observation.seek_id) || 0);
@@ -461,7 +643,7 @@
             state.failure = String(observation.code || "native-error");
             state.playing = false;
             state.intent = false;
-            rejectWaiters(state.failure);
+            rejectWaiters();
           }
           break;
         case "stopped":
@@ -470,6 +652,7 @@
         default:
           break;
       }
+      watch();
       if (previousPlaying !== state.playing) dispatch(state.playing ? "play" : "pause");
       if (type === "position" || type === "seek-settled") dispatch("timeupdate");
       if (type === "eos") dispatch("ended");
@@ -483,8 +666,64 @@
       return command({ ...payload, ...binding });
     };
 
+    // Serialized: each update carries the complete requested values, so an
+    // older reply can never overwrite a newer acknowledgement.
+    function pushSettings() {
+      const run = async () => {
+        for (;;) {
+          if (state.disposed) return false;
+          // An execution's load carries its settings atomically.
+          if (execution && !state.loadAccepted) return true;
+          const snapshot = { ...tuning.requested };
+          if (settingsEqual(snapshot, tuning.acknowledged)) return true;
+          const result = await send({ op: "settings", ...(execution ? { program: bound } : {}), ...snapshot });
+          if (state.disposed) return false;
+          if (!result.accepted) {
+            tuning.failure = String(result.code || "settings-rejected");
+            return false;
+          }
+          tuning.acknowledged = snapshot;
+          tuning.failure = null;
+        }
+      };
+      tuning.chain = tuning.chain.then(run, run);
+      return tuning.chain;
+    }
+
+    // Stop is idempotent on every engine. Retirement is confirmed by the stop
+    // reply or by backend status; a lost reply re-stops periodically.
+    async function retire() {
+      const payload = { op: "stop", program: bound, ...binding };
+      const stopped = await command(payload);
+      if (stopped.accepted) return true;
+      // A repeated stop must not hold the status checks behind its own
+      // deadline: at most one is in flight and its acceptance also confirms.
+      let restopping = false, restopped = false;
+      return untilRetired(async (attempt) => {
+        if (restopped) return true;
+        if (execution) {
+          const transport = androidTransport() || iosTransport();
+          if (retiredIn(await transport?.status?.(), execution)) return true;
+        } else {
+          // GStreamer executes one program; a newer load already retired it.
+          const current = await snapshot();
+          if (current && typeof current === "object" && !same(current.engine?.program, bound)) return true;
+        }
+        if (!restopping && attempt % RESTOP_EVERY === RESTOP_EVERY - 1) {
+          restopping = true;
+          void command(payload).then((again) => {
+            restopping = false;
+            if (again.accepted) restopped = true;
+          });
+        }
+        return restopped;
+      });
+    }
+
+    let stopping = null;
     const controller = {
       program: bound,
+      execution,
       position,
       duration: () => state.duration,
       intentPlaying: () => state.intent,
@@ -493,8 +732,10 @@
       ready: () => state.ready,
       failure: () => state.failure,
       seeking: () => state.settledSeekId < state.lastSeekId,
-      volume: () => Math.min(1, state.volume),
-      muted: () => state.muted,
+      volume: () => Math.min(1, (tuning.acknowledged ?? tuning.requested).volume ?? 1),
+      muted: () => Boolean((tuning.acknowledged ?? tuning.requested).muted),
+      settingsFailure: () => tuning.failure,
+      settingsAcknowledged: () => settingsEqual(tuning.requested, tuning.acknowledged),
       framesRendered: () => state.frames,
       accept,
       async load({ videoUrl, audioUrl, startSeconds = 0, play = false }) {
@@ -502,21 +743,39 @@
         state.loadRequested = true;
         state.intent = Boolean(play);
         unsubscribe = subscribe(accept);
+        transportUnsubscribe = onTransportLost(lost);
         await ensureListener();
         if (state.disposed) return false;
-        if (settings) await controller.applySettings(settings);
+        // GStreamer settings are engine-wide: they must be acknowledged before
+        // the program starts, never silently dropped.
+        if (!execution && Object.keys(tuning.requested).length && !(await pushSettings())) {
+          if (!state.disposed) state.failure = tuning.failure || "native-settings-rejected";
+          return false;
+        }
+        if (state.disposed) return false;
+        const applied = { ...tuning.requested };
+        const observed = state.seq;
         const result = await send({
           op: "load", program: bound, video_url: videoUrl, audio_url: audioUrl,
           start_seconds: Math.max(0, Number(startSeconds) || 0), play: Boolean(play),
-          ...(execution ? { client_id: clientId } : {}),
+          ...(execution ? { client_id: clientId, settings: applied } : {}),
         });
+        if (state.disposed) return false;
         if (!result.accepted) {
           state.failure = String(result.code || "load-rejected");
           return false;
         }
+        if (execution) {
+          state.loadAccepted = true;
+          tuning.acknowledged = applied;
+          if (!settingsEqual(tuning.requested, applied)) void pushSettings();
+        }
         if (Number.isSafeInteger(result.seek_id)) state.lastSeekId = Math.max(state.lastSeekId, result.seek_id);
-        state.position = Math.max(0, Number(startSeconds) || 0);
-        state.positionAt = now();
+        // A reply delivered after newer observations must not rewind them.
+        if (state.seq === observed) {
+          state.position = Math.max(0, Number(startSeconds) || 0);
+          state.positionAt = now();
+        }
         return true;
       },
       async play() {
@@ -533,9 +792,10 @@
         return Boolean(result.accepted);
       },
       /* Accurate seek; `play` (when boolean) atomically sets the resulting
-       * intent. Resolves true once this or a later seek settled. */
+       * intent. Resolves true once this seek settled, false when it was
+       * rejected, superseded, unsettled within the deadline or disposed. */
       seek(seconds, play = null) {
-        if (!Number.isFinite(seconds) || seconds < 0) return Promise.resolve(false);
+        if (state.disposed || !Number.isFinite(seconds) || seconds < 0) return Promise.resolve(false);
         if (typeof play === "boolean") state.intent = play;
         state.position = seconds;
         state.positionAt = now();
@@ -543,33 +803,40 @@
         dispatch("seeking");
         return send({ op: "seek", program: bound, seconds, play: typeof play === "boolean" ? play : null })
           .then((result) => {
-            if (!result.accepted || !Number.isSafeInteger(result.seek_id)) return false;
+            if (state.disposed || !result.accepted || !Number.isSafeInteger(result.seek_id)) return false;
             state.lastSeekId = Math.max(state.lastSeekId, result.seek_id);
-            if (state.settledSeekId >= result.seek_id) return true;
-            return new Promise(resolve => state.waiters.push({ id: result.seek_id, resolve }));
+            if (state.settledSeekId >= result.seek_id) return state.settledSeekId === result.seek_id;
+            return new Promise((resolve) => {
+              const waiter = { id: result.seek_id };
+              const timer = setTimeout(() => {
+                state.waiters = state.waiters.filter(entry => entry !== waiter);
+                resolve(false);
+              }, SEEK_SETTLE_TIMEOUT_MS);
+              waiter.resolve = (value) => { clearTimeout(timer); resolve(value); };
+              state.waiters.push(waiter);
+            });
           });
       },
-      async applySettings({ volume, muted, keyShift, avDelayMs }) {
-        const payload = { op: "settings", ...(execution ? { program: bound, ...binding } : {}) };
-        if (Number.isFinite(volume)) { payload.volume = Math.max(0, Math.min(4, volume)); state.volume = payload.volume; }
-        if (typeof muted === "boolean") { payload.muted = muted; state.muted = muted; }
-        if (Number.isFinite(keyShift)) payload.key_shift = Math.max(-12, Math.min(12, keyShift));
-        if (Number.isFinite(avDelayMs)) payload.av_delay_ms = Math.max(-5000, Math.min(5000, Math.round(avDelayMs)));
-        const result = await command(payload);
-        return Boolean(result.accepted);
+      /* Resolves true once the engine acknowledged these values. */
+      applySettings(patch) {
+        if (state.disposed) return Promise.resolve(false);
+        mergeSettings(tuning.requested, patch || {});
+        return pushSettings();
       },
-      async stop() {
-        if (state.disposed) return false;
+      /* Resolves true once the backend confirmed retirement (see contract). */
+      stop() {
+        if (stopping) return stopping;
         controller.dispose();
-        if (!state.loadRequested && execution) return true;
-        const result = await command({ op: "stop", program: bound, ...binding });
-        return Boolean(result.accepted);
+        stopping = state.loadRequested ? retire() : Promise.resolve(true);
+        return stopping;
       },
       dispose() {
         if (state.disposed) return;
         state.disposed = true;
+        quiet();
         unsubscribe?.();
-        rejectWaiters("disposed");
+        transportUnsubscribe?.();
+        rejectWaiters();
       },
       get disposed() { return state.disposed; },
     };
@@ -609,6 +876,7 @@
     OBSERVATION_EVENT,
     available: () => Boolean(tauriInvoke()),
     status,
+    confirmDocumentRetired,
     setPreference,
     command,
     snapshot,

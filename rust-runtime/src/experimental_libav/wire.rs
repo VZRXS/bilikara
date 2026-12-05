@@ -245,4 +245,4 @@ pub(super) use posix::Library;
 #[path = "windows.rs"]
 mod windows;
 #[cfg(target_os = "windows")]
-pub(super) use windows::Library;
+pub(super) use windows::{Library, OwnedDescriptor};

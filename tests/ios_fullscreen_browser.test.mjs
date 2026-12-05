@@ -37,6 +37,9 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
         const request = JSON.parse(value);
         if (request.action === 'sync-dock') {
           queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:false}));
+        } else if (request.action === 'native-media') {
+          // The shell answers every native-media request; this is its reply without a native stage.
+          queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
         } else if (request.id > 0) iosNativeRequests.push(request);
       }}}};
       // Prove the in-app path works when arbitrary-container fullscreen is absent.

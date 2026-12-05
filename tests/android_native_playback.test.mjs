@@ -9,10 +9,13 @@ const program = {playback_generation:9, item_id:'item', item_incarnation_id:'inc
 
 test('the Android bridge binds observations and retirement to the exact execution', async () => {
   const commands = [];
+  const documents = new Set();
   let finishStop;
   const port = {postMessage(raw) {
-    const {id, method, body} = JSON.parse(raw);
+    const {id, method, body, document} = JSON.parse(raw);
     const respond = result => this.onmessage({data:JSON.stringify({id, result})});
+    documents.add(document);
+    if (method === 'document') { respond({accepted:true}); return; }
     if (method === 'status') { respond({platform:'android', configured:'legacy', android:{available:true}}); return; }
     commands.push(body);
     if (body.op === 'stop') finishStop = () => respond({accepted:true});
@@ -34,7 +37,10 @@ test('the Android bridge binds observations and retirement to the exact executio
   const first = await open();
   const firstLoad = commands.at(-1);
   assert.equal(firstLoad.client_id, 'host');
-  assert.equal(commands.at(-2).execution_id, firstLoad.execution_id);
+  // Settings travel with the load, never as a separate pre-load command.
+  assert.equal(firstLoad.settings.key_shift, 4);
+  assert.deepEqual(commands.map(command => command.op), ['load']);
+  assert.equal(documents.size, 1, 'every request names the page document');
   const emit = observation => port.onmessage({data:JSON.stringify({observation})});
   const message = {program, execution_id:firstLoad.execution_id, seq:1, type:'ready', duration:20};
   emit({...message, program:{...program, playback_generation:8}});

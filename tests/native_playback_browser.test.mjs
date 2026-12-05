@@ -21,8 +21,10 @@ function installFakeEngine(engine = "gstreamer") {
   const fields=['playback_generation','item_id','item_incarnation_id','selected_audio_variant_id','artifact_set_id'];
   const same=(a,b)=>Boolean(a&&b&&fields.every(k=>a[k]===b[k]));
   const listeners=new Set(),log=[];let seq=0,seekId=0,current=null,preference=engine==='android'?'legacy':engine,failLoad=false;
-  const status=()=>engine==='android'?{platform:'android',configured:preference,android:{available:true}}:({platform:'linux',preference,default_engine:'gstreamer',configured:preference,
-    gstreamer:{available:true,qualification:'browser-test',reason:null,version:'test',missing:[]}});
+  // Both shells report whether a replaced document's execution still owns a sink.
+  const status=()=>engine==='android'?{platform:'android',configured:preference,android:{available:true},
+    retirement_pending:false,active_execution:current?.execution??null}:({platform:'linux',preference,default_engine:'gstreamer',configured:preference,
+    gstreamer:{available:true,qualification:'browser-test',reason:null,version:'test',missing:[]},retirement_pending:false});
   const emit=(program,type,extra={})=>{
     const observation={seq:++seq,program,type,position:current?.position??0,duration:current?.duration??null,
       intent_playing:Boolean(current?.intent),at_ms:Date.now(),execution_id:current?.execution,...extra};
@@ -48,6 +50,7 @@ function installFakeEngine(engine = "gstreamer") {
         if(loaded.intent){loaded.playing=true;emit(loaded.program,'playing');}else emit(loaded.program,'paused');},40);
       return{accepted:true,seek_id:null};
     }
+    if(c.op==='stop'&&!current)return{accepted:true,seek_id:null};
     if(!current||!same(c.program,current.program))return{accepted:false,code:'stale-program'};
     const active=current;
     switch(c.op){
@@ -68,6 +71,7 @@ function installFakeEngine(engine = "gstreamer") {
     const port={postMessage(raw){
       const {id,method,body}=JSON.parse(raw);
       const reply=result=>port.onmessage?.({data:JSON.stringify({id,result})});
+      if(method==='document')reply({accepted:true});
       if(method==='status')reply(status());
       if(method==='preference'){preference=body.engine;reply(status());}
       if(method==='surface')reply({});
@@ -86,7 +90,7 @@ function installFakeEngine(engine = "gstreamer") {
       if(name==='get_media_engine_status')return status();
       if(name==='set_media_engine_preference'){preference=args.engine;return status();}
       if(name==='media_engine_command')return command(args.command);
-      if(name==='set_media_engine_surface'){log.push({surface:args.surface.visible});return null;}
+      if(name==='set_media_engine_surface'){log.push({surface:args.surface.visible,rect:args.surface});return null;}
       if(name==='get_media_engine_snapshot')return{engine:current&&{program:current.program}};
       throw new Error('unsupported test command '+name);
     },
@@ -114,7 +118,7 @@ test('native session executes claimed programs while Rust AppState owns every tr
   let browser;
   try {
     browser=await chromium.launch({headless:true});
-    const context=await browser.newContext({viewport:{width:1280,height:800}});
+    const context=await browser.newContext({viewport:{width:1280,height:800},deviceScaleFactor:1.25});
     await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
     await context.route('**/*',route=>new URL(route.request().url()).origin===host.base?route.continue():route.abort());
     await context.addInitScript(installFakeEngine);
@@ -138,7 +142,7 @@ test('native session executes claimed programs while Rust AppState owns every tr
     const {pngRgba}=await import('../scripts/png-rgba.mjs');
     await page.waitForTimeout(300);
     const frameBox=await page.locator('#player-frame').boundingBox();
-    const alpha=async(x,y)=>pngRgba(await page.screenshot({omitBackground:true,clip:{x,y,width:1,height:1}})).pixels[3];
+    const alpha=async(x,y)=>pngRgba(await page.screenshot({omitBackground:true,scale:'css',clip:{x:Math.floor(x),y:Math.floor(y),width:1,height:1}})).pixels[3];
     assert.equal(await alpha(frameBox.x+frameBox.width/2,frameBox.y+frameBox.height/2),0,'native stage is transparent');
     assert.equal(await alpha(10,10),255,'page outside the stage stays opaque');
     // The Linux shell's own app-shell colour must not cover the stage either.
@@ -146,7 +150,75 @@ test('native session executes claimed programs while Rust AppState owns every tr
     await page.waitForTimeout(100);
     assert.equal(await alpha(frameBox.x+frameBox.width/2,frameBox.y+frameBox.height/2),0,'Linux shell stage is transparent');
     assert.equal(await alpha(10,10),255,'Linux shell page stays opaque');
-    await page.evaluate(old=>{if(old===undefined)delete document.body.dataset.tauriPlatform;else document.body.dataset.tauriPlatform=old;},platform);
+    await page.evaluate(()=>{document.body.dataset.tauriPlatform='windows';});
+    assert.equal(await alpha(frameBox.x+frameBox.width/2,frameBox.y+frameBox.height/2),0,'Windows shell stage is transparent');
+    assert.equal(await alpha(10,10),255,'Windows shell page stays opaque');
+    const surfaceCount=await page.evaluate(()=>{
+      const count=__fakeEngine.log.filter(e=>e.surface).length;
+      Object.defineProperty(window,'devicePixelRatio',{configurable:true,value:1.75});
+      window.dispatchEvent(new Event('resize'));
+      return count;
+    });
+    await page.waitForFunction(count=>__fakeEngine.log.filter(e=>e.surface).length>count,surfaceCount);
+
+    await page.setViewportSize({width:1100,height:720});
+    await page.evaluate(()=>{
+      document.body.classList.add('is-tauri-fullscreen-active');
+      elements.playerPanel.classList.add('is-tauri-fullscreen');
+    });
+    const fullscreen=await page.waitForFunction(()=>{
+      const panel=elements.playerPanel.getBoundingClientRect();
+      const stage=state.hostPlaybackSession.nativeStage.getBoundingClientRect();
+      const surface=__fakeEngine.log.filter(e=>e.surface).at(-1)?.rect;
+      const fields=['x','y','width','height'];
+      return surface && fields.every(key=>Math.abs(surface[key]-stage[key])<.02)
+        && panel.width===innerWidth && panel.height===innerHeight
+        && {stageWidth:stage.width,stageHeight:stage.height, frame:elements.playerFrame.getBoundingClientRect().toJSON()};
+    },null,{timeout:5000});
+    const {stageWidth,stageHeight,frame}=await fullscreen.jsonValue();
+    assert.ok(stageWidth>=1098 && stageHeight>=718, `fullscreen stage fills the viewport inside its own border (${stageWidth}×${stageHeight}, frame ${JSON.stringify(frame)})`);
+    const fullscreenFrame=await page.locator('#player-frame').boundingBox();
+    const middle={x:fullscreenFrame.x+fullscreenFrame.width/2,y:fullscreenFrame.y+fullscreenFrame.height/2};
+    assert.equal(await alpha(middle.x,middle.y),0,'resized fullscreen stage is transparent');
+    await page.evaluate(()=>{
+      const overlay=document.createElement('button');
+      overlay.id='native-stage-overlay-fixture';
+      overlay.style='position:absolute;left:calc(50% - 20px);top:calc(50% - 20px);width:40px;height:40px;z-index:10;background:red';
+      overlay.onclick=()=>overlay.dataset.clicked='true';
+      elements.playerFrame.append(overlay);
+    });
+    assert.equal(await alpha(middle.x,middle.y),255,'DOM overlay paints over the native stage hole');
+    const overlay=page.locator('#native-stage-overlay-fixture');
+    await overlay.click();
+    assert.equal(await overlay.getAttribute('data-clicked'),'true');
+    await overlay.evaluate(node=>node.remove());
+
+    // Only keyboard focus keeps the hidden fullscreen transport shown; a
+    // focus without a visible indicator (a clicked button) does not pin it.
+    const transport=()=>page.evaluate(()=>({opacity:getComputedStyle(elements.presentationHostControls).opacity,
+      focused:elements.playerPanel.classList.contains('is-native-transport-focused'),
+      visible:document.activeElement?.matches(':focus-visible')??false,id:document.activeElement?.id}));
+    await page.evaluate(()=>elements.playerPanel.classList.remove('is-native-transport-revealed'));
+    await page.waitForFunction(()=>getComputedStyle(elements.presentationHostControls).opacity==='0');
+    await page.evaluate(()=>document.getElementById('presentation-host-play').focus({focusVisible:false}));
+    await page.waitForTimeout(200);
+    assert.deepEqual(await transport(),{opacity:'0',focused:false,visible:false,id:'presentation-host-play'});
+    await page.evaluate(()=>{document.activeElement.blur();document.getElementById('presentation-host-play').focus({focusVisible:true});});
+    await page.waitForFunction(()=>getComputedStyle(elements.presentationHostControls).opacity==='1');
+    assert.deepEqual(await transport(),{opacity:'1',focused:true,visible:true,id:'presentation-host-play'});
+    await page.evaluate(()=>document.activeElement.blur());
+    await page.waitForFunction(()=>getComputedStyle(elements.presentationHostControls).opacity==='0');
+    assert.equal((await transport()).focused,false);
+
+    await page.evaluate(old=>{
+      document.body.classList.remove('is-tauri-fullscreen-active');
+      elements.playerPanel.classList.remove('is-tauri-fullscreen');
+      if(old===undefined)delete document.body.dataset.tauriPlatform;
+      else document.body.dataset.tauriPlatform=old;
+      delete window.devicePixelRatio;
+    },platform);
+    await page.setViewportSize({width:1280,height:800});
+    await page.waitForFunction(width=>Math.abs(elements.playerFrame.getBoundingClientRect().width-width)<1,frameBox.width);
     // A layout change without a window resize moves the stage: the holes follow
     // the surface tracker, so the old hole region is opaque again.
     await page.evaluate(()=>{document.querySelector('#player-frame').style.marginTop='60px';});

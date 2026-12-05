@@ -18,7 +18,7 @@
     "ios:build:sim": "node scripts/ios.mjs build --debug --target aarch64-sim --no-sign --ci",
     "ios:build:device": "node scripts/ios.mjs build --debug --target aarch64 --ci",
     "test:bilibili-video": "node --test tests/bilibili_video_link.test.mjs tests/bilibili_video_jvm.test.mjs tests/bilibili_video_browser.test.mjs",
-    "test:ios-bootstrap": "node --test tests/ios_bootstrap.test.mjs tests/ios_platform.test.mjs tests/ios_native_playback.test.mjs",
+    "test:ios-bootstrap": "node --test tests/ios_bootstrap.test.mjs tests/ios_platform.test.mjs tests/ios_native_playback.test.mjs tests/native_playback_lifecycle.test.mjs",
     "test:ios-fullscreen": "node --test tests/ios_platform.test.mjs tests/ios_fullscreen_browser.test.mjs",
     "test:ios-build": "node --test tests/ios_build_entry.test.mjs tests/ios_branding.test.mjs",
     "test:ios-signing": "node --test tests/ios_signing.test.mjs",
@@ -88,7 +88,7 @@
     "test:native-relay": "node tests/run_native_relay.mjs --output .tmp/internet-remote-relay",
     "prepare:webview83": "node scripts/build_webview83.mjs",
     "test:ktv-assistance": "node --test tests/ktv_scanner.test.mjs tests/ktv_scanner_worker_browser.test.mjs tests/ktv_assistance.test.mjs tests/ktv_assistance_browser.test.mjs",
-    "test:media-core": "node --test tests/android_native_playback.test.mjs tests/media_backend.test.mjs tests/legacy_media_backend_browser.test.mjs tests/native_playback_browser.test.mjs tests/media_round_a_browser.test.mjs tests/media_timing_observer.test.mjs"
+    "test:media-core": "node --test tests/windows_native_playback.test.mjs tests/android_native_playback.test.mjs tests/native_playback_lifecycle.test.mjs tests/media_backend.test.mjs tests/legacy_media_backend_browser.test.mjs tests/native_playback_browser.test.mjs tests/media_round_a_browser.test.mjs tests/media_timing_observer.test.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.3",

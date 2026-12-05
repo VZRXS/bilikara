@@ -55,6 +55,8 @@ for(const engine of [chromium,webkit])for(const platform of ['ios','android'])te
     }};
     window.webkit={messageHandlers:{bilikaraPlatform:{postMessage(raw){const r=JSON.parse(raw);
       if(r.action==='open-bilibili-video'){videoRequests.push(r);if(videoHold)return;}
+      // The shell answers every native-media request; this is its reply without a native stage.
+      if(r.action==='native-media')return queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
       if(r.id>0)queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:r.action!=='sync-dock'&&!videoOpenFailure,data:{opened:true}}));
     }}}};
   });

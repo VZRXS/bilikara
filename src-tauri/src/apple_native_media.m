@@ -30,7 +30,9 @@ typedef NSColor BKStageColor;
 #include <fcntl.h>
 #include <sys/param.h>
 
-enum { BK_RATE = 48000, BK_CHUNK = 1024, BK_BUFFERS = 4 };
+// Twelve buffers keep about 250 ms ahead of the device, so a slow decode or
+// command on the shared worker cannot starve the queue.
+enum { BK_RATE = 48000, BK_CHUNK = 1024, BK_BUFFERS = 12 };
 
 @interface BKNativeStage : NSObject {
 @public
@@ -45,8 +47,8 @@ enum { BK_RATE = 48000, BK_CHUNK = 1024, BK_BUFFERS = 4 };
 #endif
     BOOL originalOpaque, transparent, visible, enabled;
     atomic_uint_fast64_t generation, deliveredGeneration, delivered;
-    atomic_bool queued, foreground, interrupted, failed;
-    id inactiveObserver, activeObserver, interruptionObserver;
+    atomic_bool queued, foreground, interrupted, failed, pauseRequested, audioReset, windowClosed;
+    id inactiveObserver, activeObserver, interruptionObserver, routeObserver, servicesObserver, windowCloseObserver;
 }
 @end
 
@@ -56,6 +58,9 @@ enum { BK_RATE = 48000, BK_CHUNK = 1024, BK_BUFFERS = 4 };
     if (inactiveObserver) [center removeObserver:inactiveObserver];
     if (activeObserver) [center removeObserver:activeObserver];
     if (interruptionObserver) [center removeObserver:interruptionObserver];
+    if (routeObserver) [center removeObserver:routeObserver];
+    if (servicesObserver) [center removeObserver:servicesObserver];
+    if (windowCloseObserver) [center removeObserver:windowCloseObserver];
 }
 @end
 
@@ -118,6 +123,9 @@ void *bk_apple_stage_create(void *raw) {
     atomic_init(&s->delivered, 0);
     atomic_init(&s->queued, false);
     atomic_init(&s->failed, false);
+    atomic_init(&s->pauseRequested, false);
+    atomic_init(&s->audioReset, false);
+    atomic_init(&s->windowClosed, false);
 #if TARGET_OS_IPHONE
     atomic_init(&s->foreground, UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
 #else
@@ -162,11 +170,43 @@ void *bk_apple_stage_create(void *raw) {
             atomic_store(&state->interrupted, true);
         else {
             NSNumber *options = note.userInfo[AVAudioSessionInterruptionOptionKey];
-            atomic_store(&state->interrupted, false);
             if (!(options.unsignedIntegerValue & AVAudioSessionInterruptionOptionShouldResume))
-                atomic_store(&state->failed, true);
+                atomic_store(&state->pauseRequested, true);
+            atomic_store(&state->interrupted, false);
         }
     }];
+    s->routeObserver = [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        BKNativeStage *state = weak;
+        if (!state) return;
+        NSNumber *reason = note.userInfo[AVAudioSessionRouteChangeReasonKey];
+        if (reason.unsignedIntegerValue == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
+            reason.unsignedIntegerValue == AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
+            atomic_store(&state->audioReset, true);
+    }];
+    s->servicesObserver = [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        (void)note;
+        BKNativeStage *state = weak;
+        if (state) {
+            // Apple's media-service restart invalidates the existing queue and
+            // requires a new explicit user start.
+            atomic_store(&state->pauseRequested, true);
+            atomic_store(&state->audioReset, true);
+            atomic_store(&state->interrupted, false);
+        }
+    }];
+#else
+    if (w.window) {
+        __weak BKNativeStage *weak = s;
+        s->windowCloseObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSWindowWillCloseNotification object:w.window queue:NSOperationQueue.mainQueue
+            usingBlock:^(NSNotification *note) {
+                (void)note;
+                BKNativeStage *state = weak;
+                if (state) atomic_store(&state->windowClosed, true);
+            }];
+    }
 #endif
     return (__bridge_retained void *)s;
 }
@@ -228,6 +268,10 @@ uint64_t bk_apple_stage_reset(void *raw, bool enabled) {
     BKNativeStage *s = stage_ref(raw);
     uint64_t token = atomic_fetch_add(&s->generation, 1) + 1;
     atomic_store(&s->failed, false);
+    if (!enabled) {
+        atomic_store(&s->pauseRequested, false);
+        atomic_store(&s->audioReset, false);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (atomic_load(&s->generation) != token) return;
         [s->display flushAndRemoveImage];
@@ -240,7 +284,14 @@ bool bk_apple_stage_active(void *raw) {
     BKNativeStage *s = stage_ref(raw);
     return atomic_load(&s->foreground) && !atomic_load(&s->interrupted);
 }
-bool bk_apple_stage_failed(void *raw) { return atomic_load(&stage_ref(raw)->failed); }
+bool bk_apple_stage_take_pause(void *raw) { return atomic_exchange(&stage_ref(raw)->pauseRequested, false); }
+bool bk_apple_stage_take_audio_reset(void *raw) { return atomic_exchange(&stage_ref(raw)->audioReset, false); }
+bool bk_apple_stage_failed(void *raw) {
+    BKNativeStage *s = stage_ref(raw);
+    // A weak reference can be read on the worker without calling a UIKit or
+    // AppKit view method. The notification covers a retained but closed window.
+    return !s->web || atomic_load(&s->windowClosed) || atomic_load(&s->failed);
+}
 static uint64_t stage_delivered(BKNativeStage *s) {
     uint64_t token = atomic_load(&s->generation);
     if (atomic_load(&s->deliveredGeneration) != token) return 0;
@@ -383,8 +434,12 @@ int32_t bk_apple_video_tick(void *raw, void *surface, uint64_t token, int64_t ta
             if (stage_present(s, token, v->last)) return 1;
         }
         CMSampleBufferRef candidate = NULL;
+        // Bound synchronous decode per tick; the worker services audio and
+        // commands between ticks and catches up on the next one.
+        CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
         for (int i = 0; i < 8; ++i) {
             if (v->eof) break;
+            if (i > 0 && CFAbsoluteTimeGetCurrent() - started > 0.008) break;
             if (!v->next) v->next = [v->output copyNextSampleBuffer];
             if (!v->next) {
                 AVAssetReaderStatus status = v->reader.status;
@@ -424,6 +479,7 @@ typedef struct {
     AudioQueueTimelineRef timeline;
     AudioQueueBufferRef buffers[BK_BUFFERS];
     atomic_uint freeMask;
+    bool timelineValid;
 } BKNativeAudio;
 
 static void audio_done(void *opaque, AudioQueueRef queue, AudioQueueBufferRef buffer) {
@@ -436,17 +492,32 @@ static void audio_done(void *opaque, AudioQueueRef queue, AudioQueueBufferRef bu
         }
     }
 }
-void bk_apple_audio_close(void *raw) {
+// Idempotent. True only once the queue is synchronously disposed. Otherwise
+// the callback storage stays alive and the Rust worker keeps retrying, with
+// replacement audio fenced until it succeeds.
+bool bk_apple_audio_close(void *raw) {
     BKNativeAudio *a = raw;
-    if (!a) return;
+    if (!a) return true;
     if (a->queue) {
+        // Stop is best effort; synchronous disposal is the confirmation.
         AudioQueueStop(a->queue, true);
-        if (a->timeline) AudioQueueDisposeTimeline(a->queue, a->timeline);
-        AudioQueueDispose(a->queue, true);
+        if (a->timeline) {
+            AudioQueueDisposeTimeline(a->queue, a->timeline);
+            a->timeline = NULL;
+        }
+        if (AudioQueueDispose(a->queue, true) != noErr) return false;
+        a->queue = NULL;
     }
     free(a);
+    return true;
 }
-void *bk_apple_audio_open(void) {
+static void *audio_open_failed(BKNativeAudio *a, void **unconfirmed) {
+    // A partial queue that cannot be disposed is handed back for retry.
+    if (!bk_apple_audio_close(a) && unconfirmed) *unconfirmed = a;
+    return NULL;
+}
+void *bk_apple_audio_open(void **unconfirmed) {
+    if (unconfirmed) *unconfirmed = NULL;
     BKNativeAudio *a = calloc(1, sizeof(*a));
     if (!a) return NULL;
     atomic_init(&a->freeMask, (1u << BK_BUFFERS) - 1);
@@ -457,13 +528,11 @@ void *bk_apple_audio_open(void) {
         .mBytesPerFrame = 2 * sizeof(float), .mChannelsPerFrame = 2, .mBitsPerChannel = 32
     };
     if (AudioQueueNewOutput(&format, audio_done, a, NULL, NULL, 0, &a->queue) ||
-        AudioQueueCreateTimeline(a->queue, &a->timeline)) {
-        bk_apple_audio_close(a); return NULL;
-    }
+        AudioQueueCreateTimeline(a->queue, &a->timeline))
+        return audio_open_failed(a, unconfirmed);
     for (unsigned i = 0; i < BK_BUFFERS; ++i) {
-        if (AudioQueueAllocateBuffer(a->queue, BK_CHUNK * 2 * sizeof(float), &a->buffers[i])) {
-            bk_apple_audio_close(a); return NULL;
-        }
+        if (AudioQueueAllocateBuffer(a->queue, BK_CHUNK * 2 * sizeof(float), &a->buffers[i]))
+            return audio_open_failed(a, unconfirmed);
     }
     return a;
 }
@@ -490,7 +559,10 @@ bool bk_apple_audio_start(void *raw) {
     @autoreleasepool {
 #if TARGET_OS_IPHONE
         NSError *error = nil;
-        if (![AVAudioSession.sharedInstance setActive:YES error:&error]) return false;
+        AVAudioSession *session = AVAudioSession.sharedInstance;
+        if (![session.category isEqualToString:AVAudioSessionCategoryPlayback] &&
+            ![session setCategory:AVAudioSessionCategoryPlayback error:&error]) return false;
+        if (![session setActive:YES error:&error]) return false;
 #endif
         return AudioQueueStart(((BKNativeAudio *)raw)->queue, NULL) == noErr;
     }
@@ -499,12 +571,22 @@ bool bk_apple_audio_pause(void *raw) { return AudioQueuePause(((BKNativeAudio *)
 bool bk_apple_audio_gain(void *raw, float gain) {
     return AudioQueueSetParameter(((BKNativeAudio *)raw)->queue, kAudioQueueParam_Volume, gain) == noErr;
 }
+// Device-consumed frames, -1 when no sample time is available, -2 when the
+// queue's timeline restarted (device, route or format change) after it had
+// been rendering. The old sample times no longer map to submitted PCM, so the
+// worker rebuilds the queue at the last consumed position.
 int64_t bk_apple_audio_clock(void *raw) {
     BKNativeAudio *a = raw;
     AudioTimeStamp stamp = {0};
     Boolean discontinuity = false;
-    if (AudioQueueGetCurrentTime(a->queue, a->timeline, &stamp, &discontinuity) ||
-        !(stamp.mFlags & kAudioTimeStampSampleTimeValid) || !isfinite(stamp.mSampleTime) ||
+    if (AudioQueueGetCurrentTime(a->queue, a->timeline, &stamp, &discontinuity)) return -1;
+    if (discontinuity) {
+        bool lost = a->timelineValid;
+        a->timelineValid = false;
+        if (lost) return -2;
+    }
+    if (!(stamp.mFlags & kAudioTimeStampSampleTimeValid) || !isfinite(stamp.mSampleTime) ||
         stamp.mSampleTime < 0 || stamp.mSampleTime > 21610.0 * BK_RATE) return -1;
+    if (stamp.mSampleTime > 0) a->timelineValid = true;
     return (int64_t)stamp.mSampleTime;
 }

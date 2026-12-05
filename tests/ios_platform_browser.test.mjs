@@ -28,7 +28,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
           queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:false}));
         } else if (request.action === 'native-media') {
           // The shell answers every native-media request; this is its reply without a native stage.
-          queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:true,data:{accepted:false,code:'ios-native-unavailable'}}));
+          queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
         } else if (request.id > 0) iosNativeRequests.push(request);}}}};
     });
     const source = readFileSync(new URL('../static/ios-platform.js', import.meta.url), 'utf8');
@@ -94,7 +94,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS export dialo
       localStorage.setItem('bilikara.update.automatic','false');window.iosExports=[];
       window.webkit={messageHandlers:{bilikaraPlatform:{postMessage(raw){const r=JSON.parse(raw);
         if(r.action==='sync-dock')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:false}));
-        if(r.action==='native-media')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{accepted:false,code:'ios-native-unavailable'}}));
+        if(r.action==='native-media')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
         if(r.action==='save-history')iosExports.push(r);
       }}}};
     });

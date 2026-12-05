@@ -10,8 +10,14 @@ fn main() {
             .flag("-fblocks")
             .flag("-Wno-deprecated-declarations")
             .compile("bilikara_apple_native_media");
-        for framework in ["AVFoundation", "AudioToolbox", "CoreMedia",
-                          "CoreVideo", "QuartzCore", "WebKit"] {
+        for framework in [
+            "AVFoundation",
+            "AudioToolbox",
+            "CoreMedia",
+            "CoreVideo",
+            "QuartzCore",
+            "WebKit",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         if target_os == "ios" {
@@ -24,6 +30,31 @@ fn main() {
     let windows_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if windows_msvc {
+        println!("cargo:rerun-if-changed=src/windows_native_media.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .file("src/windows_native_media.cpp")
+            .flag("/std:c++17")
+            .flag("/EHsc")
+            .compile("bilikara_windows_native_media");
+        for library in [
+            "mfplat",
+            "mfreadwrite",
+            "mfuuid",
+            "ole32",
+            "uuid",
+            "user32",
+            "d3d11",
+            "dcomp",
+            "comctl32",
+            "dwmapi",
+            "delayimp",
+        ] {
+            println!("cargo:rustc-link-lib={library}");
+        }
+        for library in ["mfplat.dll", "mfreadwrite.dll"] {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{library}");
+        }
         // tauri-build embeds Common Controls v6 in application binaries only.
         // Native HWND/WebView tests need the same activation context in the lib
         // test executable; otherwise Windows fails before running any tests.

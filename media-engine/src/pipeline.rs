@@ -663,12 +663,13 @@ impl ProgramPipeline {
             .count()
     }
 
-    pub fn shutdown(&self) {
+    pub fn shutdown(&self) -> Result<(), gst::StateChangeError> {
         self.present.store(false, Ordering::Release);
-        let _ = self.pipeline.set_state(gst::State::Null);
+        self.pipeline.set_state(gst::State::Null)?;
         if let Some(bus) = self.pipeline.bus() {
             bus.unset_sync_handler();
         }
+        Ok(())
     }
 }
 

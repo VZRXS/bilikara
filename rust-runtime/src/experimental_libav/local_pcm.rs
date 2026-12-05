@@ -5,11 +5,13 @@ use std::{
     ffi::c_void,
     fs::File,
     mem::transmute,
-    os::fd::AsRawFd,
     path::Path,
     ptr::NonNull,
     time::{Duration, Instant},
 };
+
+#[cfg(not(target_os = "windows"))]
+use std::os::fd::AsRawFd;
 
 type Open = unsafe extern "C" fn(*const wire::Request) -> *mut c_void;
 type Read = unsafe extern "C" fn(*mut c_void, i64, u32, f32, *mut f32) -> i32;
@@ -23,6 +25,9 @@ pub struct LocalPcm {
     close: Close,
     deadline: Box<Cell<Instant>>,
     _file: File,
+    // Close the CRT descriptor before unloading the companion.
+    #[cfg(target_os = "windows")]
+    _descriptor: wire::OwnedDescriptor,
     _library: LibavMetadataProbe,
 }
 
@@ -60,8 +65,18 @@ impl LocalPcm {
         let library = unsafe { LibavMetadataProbe::load(path) }.ok()?;
         let (open, read, end, close) = Self::symbols(&library)?;
         let deadline = Box::new(Cell::new(Instant::now() + Duration::from_secs(5)));
+        #[cfg(target_os = "windows")]
+        let descriptor = unsafe {
+            // The C stream borrows this descriptor through close. LocalPcm
+            // drops it before its library; on open failure it drops first too.
+            library._library.descriptor(&file).ok()?.into_owned()
+        };
+        #[cfg(target_os = "windows")]
+        let fd = descriptor.fd;
+        #[cfg(not(target_os = "windows"))]
+        let fd = file.as_raw_fd();
         let request = wire::Request {
-            fd: file.as_raw_fd(),
+            fd,
             cancelled: expired,
             opaque: (&*deadline as *const Cell<Instant>).cast_mut().cast(),
         };
@@ -73,6 +88,8 @@ impl LocalPcm {
             close,
             deadline,
             _file: file,
+            #[cfg(target_os = "windows")]
+            _descriptor: descriptor,
             _library: library,
         })
     }

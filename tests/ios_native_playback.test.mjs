@@ -14,22 +14,27 @@ function fixture() {
   const set = (fn, delay) => { const id = ++next; tasks.set(id, {fn, delay}); return id; };
   const clear = id => tasks.delete(id);
   const flush = async () => { for (let i=0; i<16; i++) await Promise.resolve(); };
+  // Run the next poll or retirement backoff; command and seek deadlines stay pending.
   async function tick() {
     await flush();
-    const item = [...tasks].find(([, value]) => value.delay === 60);
+    const item = [...tasks].find(([, value]) => value.delay > 0 && value.delay <= 1000);
     if (!item) return false;
     tasks.delete(item[0]);
     await item[1].fn();
     await flush();
     return true;
   }
+  let retirementPending = false, admissionBlock = null;
   const root = {BilikaraIosPlatform: {
     available: () => true,
     nativeMedia: async (method, body) => {
-      if (method === 'status') return {platform:'ios', configured:'ios', ios:{available:true}};
+      if (method === 'status') return {platform:'ios', configured:'ios', ios:{available:true}, retirement_pending:retirementPending};
       if (method === 'command') {
         const ticket = ++seq;
         commands.push({ticket, body});
+        const block = admissionBlock;
+        admissionBlock = null;
+        if (block) await block;
         return {ticket};
       }
       if (method === 'poll') return {messages: messages.splice(0)};
@@ -39,7 +44,13 @@ function fixture() {
     },
   }};
   new Function('globalThis', 'setTimeout', 'clearTimeout', source)(root, set, clear);
-  return {api:root.BilikaraNativePlayback, tick, flush, commands, messages};
+  return {api:root.BilikaraNativePlayback, tick, flush, commands, messages,
+    setRetirementPending(value) { retirementPending = value; },
+    holdAdmission() {
+      let release;
+      admissionBlock = new Promise(resolve => { release = resolve; });
+      return release;
+    }};
 }
 
 test('iOS bridge receives status, commands and observations, and awaits actual stop acknowledgement', async () => {
@@ -102,7 +113,7 @@ test('iOS uses the exact same execution identity checks, seeks and stop contract
 
 test('iOS adapter uses shared PCM and a bounded native stage rather than a second media business engine', () => {
   const read = p => readFileSync(new URL('../'+p, import.meta.url), 'utf8');
-  const rust = read('src-tauri/src/apple_native_media.rs');
+  const rust = read('src-tauri/src/native_local_worker.rs');
   const apple = read('src-tauri/src/apple_native_media.m');
   const app = read('static/app.js');
   assert.match(rust, /native_host::android_local::\{LocalProgram, available\}/);
@@ -111,25 +122,25 @@ test('iOS adapter uses shared PCM and a bounded native stage rather than a secon
   assert.match(rust, /input\.read\(/);
   assert.match(apple, /AVAssetReaderTrackOutput/);
   assert.match(apple, /AudioQueueGetCurrentTime/);
-  assert.match(apple, /BK_BUFFERS = 4/);
+  assert.match(apple, /BK_BUFFERS = 12/);
   assert.match(apple, /deliveredGeneration/);
   assert.match(app, /configured === "ios" && status\.ios\?\.available/);
-  assert.match(app, /\["android", "ios", "macos"\]\.includes\(session\.engine\)/);
+  assert.match(app, /awaitNativeRetirement\(session, beginHostPlaybackSessionElementLoading\)/);
 });
 
 
 test('macOS shares the Apple worker, decoder, audio clock and private pinned-input boundary', () => {
   const read = p => readFileSync(new URL('../'+p, import.meta.url), 'utf8');
-  const rust = read('src-tauri/src/apple_native_media.rs');
+  const rust = read('src-tauri/src/native_local_worker.rs');
   const apple = read('src-tauri/src/apple_native_media.m');
-  const input = read('src-tauri/src/apple_desktop_input.rs');
-  const bridge = read('src-tauri/src/apple_desktop_bridge.rs');
+  const input = read('src-tauri/src/desktop_local_input.rs');
+  const bridge = read('src-tauri/src/desktop_local_bridge.rs');
   const server = read('rust-runtime/src/native_host/desktop_local.rs');
   const route = read('rust-runtime/src/native_host/mod.rs');
   const build = read('src-tauri/build.rs');
   const recipe = read('media-libav/build-posix-libraries.sh');
   const js = read('static/native-playback.js');
-  assert.match(rust, /Playback::open\(&self.source,/);
+  assert.match(rust, /Playback::open\(\s*&self.source,/);
   assert.match(apple, /TARGET_OS_IPHONE/);
   assert.match(apple, /AppKit\/AppKit.h/);
   assert.match(apple, /AVAssetReaderTrackOutput/);
@@ -140,6 +151,58 @@ test('macOS shares the Apple worker, decoder, audio clock and private pinned-inp
   assert.match(bridge, /authorize_window\(&window, &backend, &\["main"\]\)/);
   assert.match(build, /"ios" \| "macos"/);
   assert.match(recipe, /--enable-encoder=h264_videotoolbox/);
-  assert.match(js, /desktopAppleTransport/);
-  assert.match(js, /"android", "ios", "macos"\].includes\(engine\)/);
+  assert.match(js, /desktopNativeTransport/);
+  assert.match(js, /EXECUTION_ENGINES = \["android", "ios", "macos", "windows"\]/);
+  assert.match(js, /EXECUTION_ENGINES\.includes\(engine\)/);
+});
+
+
+test('document handoff waits for the native worker to release its audio sink', async () => {
+  const f = fixture();
+  f.setRetirementPending(true);
+  let finished = false;
+  const waiting = f.api.confirmDocumentRetired().then(result => { finished = true; return result; });
+  await f.flush();
+  await f.tick();
+  assert.equal(finished, false);
+  f.setRetirementPending(false);
+  await f.tick();
+  assert.equal(await waiting, true);
+});
+
+test('a stop during load admission retires the execution and its settings travel with the load', async () => {
+  const f = fixture();
+  const controller = f.api.createController({program, engine:'ios', clientId:'host', settings:{volume:0.4}});
+  const loading = controller.load({videoUrl:'/media/video', audioUrl:'/media/audio', play:true});
+  await f.flush();
+  const load = f.commands[0];
+  assert.equal(load.body.op, 'load');
+  assert.deepEqual(load.body.settings, {volume:0.4});
+  const stopping = controller.stop();
+  assert.equal(controller.stop(), stopping);
+  await f.flush();
+  const stop = f.commands[1];
+  assert.equal(stop.body.op, 'stop');
+  f.messages.push({ticket:load.ticket, result:{accepted:true}}, {ticket:stop.ticket, result:{accepted:true}});
+  await f.tick();
+  assert.equal(await stopping, true);
+  assert.equal(await loading, false, 'a disposed controller never reports the old execution started');
+  assert.deepEqual(f.commands.map(({body}) => body.op), ['load','stop']);
+});
+
+
+test('Apple/Windows transport orders command admission without waiting for native completion', async () => {
+  const f = fixture();
+  const release = f.holdAdmission();
+  const first = f.api.command({op:'play', program, execution_id:'owner'});
+  const second = f.api.command({op:'pause', program, execution_id:'owner'});
+  await f.flush();
+  assert.deepEqual(f.commands.map(({body}) => body.op), ['play']);
+  release();
+  await f.flush();
+  assert.deepEqual(f.commands.map(({body}) => body.op), ['play','pause']);
+  f.messages.push(...f.commands.map(({ticket}) => ({ticket, result:{accepted:true}})));
+  await f.tick();
+  assert.equal((await first).accepted, true);
+  assert.equal((await second).accepted, true);
 });

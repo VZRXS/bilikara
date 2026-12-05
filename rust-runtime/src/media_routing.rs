@@ -39,7 +39,10 @@ pub(crate) fn loudness_companion() -> Option<&'static Path> {
     capability(CONFIGURATION.get()?).ok()
 }
 
-#[cfg(all(feature = "native-host", any(target_os = "android", target_os = "macos")))]
+#[cfg(all(
+    feature = "native-host",
+    any(target_os = "android", target_os = "macos", target_os = "windows")
+))]
 pub(crate) fn local_playback_companion() -> Option<&'static Path> {
     capability(CONFIGURATION.get()?).ok()
 }

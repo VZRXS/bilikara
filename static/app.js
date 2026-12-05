@@ -527,6 +527,8 @@ const state = {
   translationsLoaded: false,
   theme: "light",
   mediaEngineStatus: null,
+  nativeDocumentRetirement: null,
+  localNativeRetirement: null,
   mediaEngineFallback: null,
   mediaEngineSwitchInFlight: false,
   hostPlaybackSessionCarry: null,
@@ -2241,7 +2243,7 @@ function applyPresentationCompositionDom(generation, composition) {
     && ["activating", "active"].includes(state.presentationSession.phase);
   state.presentationAppliedComposition = active ? "stageOnly" : "combined";
   const local = state.hostPlaybackSession;
-  if (["android", "ios", "macos"].includes(local?.engine) && selectedMediaEngine() === "legacy") {
+  if (["android", "ios", "macos", "windows"].includes(local?.engine) && selectedMediaEngine() === "legacy") {
     remountCurrentHostPlaybackSession(local, { reason: "presentation" });
   }
   state.playerFullscreenInteraction?.sync();
@@ -3485,8 +3487,11 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
   const active = network || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
     : false);
-  const showTransport = active || ["android", "ios", "macos"].includes(session?.engine);
-  const layoutChanged = document.body?.classList.contains("is-presentation-control-host") !== active;
+  // Native engines have no WebView video controls; every one of them uses
+  // the shared transport row (GStreamer on Linux included).
+  const showTransport = active || ["android", "ios", "macos", "windows", "gstreamer"].includes(session?.engine);
+  const layoutChanged = document.body?.classList.contains("is-presentation-control-host") !== active
+    || Boolean(elements.presentationHostControls && elements.presentationHostControls.hidden === showTransport);
   document.body?.classList.toggle("is-presentation-control-host", active);
   if (layoutChanged && typeof schedulePersistentStageMeasurement === "function") schedulePersistentStageMeasurement();
   const currentItem = state.data?.current_item || null;
@@ -3863,6 +3868,7 @@ async function togglePlayerFullscreen() {
       if (revision !== state.playerFullscreenRevision) return;
       if (changed || entering) {
         const active = changed ? entering : !entering;
+        elements.playerPanel?.classList.remove("is-native-transport-revealed");
         elements.playerPanel?.classList.toggle("is-tauri-fullscreen", active);
         document.body?.classList.toggle("is-tauri-fullscreen-active", active);
       }
@@ -3897,7 +3903,7 @@ async function syncNativePlayerFullscreen(appWindow) {
   try {
     const active = await appWindow.isFullscreen();
     if (!active && !state.playerFullscreenTransitioning && revision === state.playerFullscreenRevision) {
-      elements.playerPanel.classList.remove("is-tauri-fullscreen");
+      elements.playerPanel.classList.remove("is-tauri-fullscreen", "is-native-transport-revealed");
       document.body?.classList.remove("is-tauri-fullscreen-active");
       handleFullscreenChange();
     }
@@ -4061,7 +4067,7 @@ function toggleMountedLocalPlayback() {
 async function handlePresentationHostControl(action, button) {
   const network = networkOutputOwnsPlayback();
   if (
-    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos"].includes(state.hostPlaybackSession?.engine))
+    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos", "windows"].includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
     || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
     || !button
@@ -5139,8 +5145,9 @@ function syncNarrowToolLayout() {
   const presentationActive = ["purek","native"].includes(state.data?.media_output?.target) || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
     : false);
-  const presentationControlsHeight = presentationActive
-    && elements.presentationHostControls
+  // The transport row also shows for native local engines; a hidden or
+  // undisplayed row measures zero.
+  const presentationControlsHeight = elements.presentationHostControls
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect?.().height || 0
     : 0;
@@ -5846,8 +5853,9 @@ function fitPersistentStage() {
   const variantHeight = elements.audioVariantAnchor && !elements.audioVariantAnchor.hidden
     ? elements.audioVariantAnchor.getBoundingClientRect().height
     : 0;
-  const presentationControlsHeight = presentationActive
-    && elements.presentationHostControls
+  // Native local engines show the same transport row below the stage; its
+  // height is reserved whenever it is displayed, not only for dual-screen.
+  const presentationControlsHeight = elements.presentationHostControls
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect().height
     : 0;
@@ -16908,18 +16916,18 @@ function retireHostPlaybackSession(
   const retiredMedia = session.native
     ? []
     : [session.video, session.audio].filter(Boolean);
+  let nativeRetirement = null;
   if (session.native) {
     const controller = session.native;
     session.native = null;
     session.nativeStage = null;
-    const stopping = controller.stop();
-    if (["android", "ios", "macos"].includes(session.engine)) {
-      const retirement = stopping.then(stopped => {
-        if (stopped && state.androidLocalRetirement === retirement) state.androidLocalRetirement = null;
-        return stopped;
-      });
-      state.androidLocalRetirement = retirement;
-    }
+    // Settles only once the backend confirms the sink is gone; every
+    // replacement (native, Legacy, network preview) waits for it.
+    nativeRetirement = controller.stop().then(() => {
+      if (state.localNativeRetirement === nativeRetirement) state.localNativeRetirement = null;
+      return true;
+    });
+    state.localNativeRetirement = nativeRetirement;
     deactivateNativeVideoSurface();
   }
   retiredMedia.forEach((media) => {
@@ -16944,7 +16952,12 @@ function retireHostPlaybackSession(
   if (state.hostPlaybackSession === session) {
     state.hostPlaybackSession = null;
   }
-  if (releaseProgramOwnership) acknowledgeRetiredHostPlaybackSession(session);
+  if (releaseProgramOwnership) {
+    // AppState may hand a released program to another client, so a native
+    // sink must be confirmed retired before ownership is released.
+    if (nativeRetirement) void nativeRetirement.then(() => acknowledgeRetiredHostPlaybackSession(session));
+    else acknowledgeRetiredHostPlaybackSession(session);
+  }
   return true;
 }
 
@@ -17225,6 +17238,8 @@ function selectedMediaEngine() {
     && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "ios";
   if (status?.configured === "macos" && status.macos?.available
     && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "macos";
+  if (status?.configured === "windows" && status.windows?.available
+    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "windows";
   return status?.configured === "gstreamer" && status.gstreamer?.available ? "gstreamer" : "legacy";
 }
 
@@ -17236,16 +17251,26 @@ function activeMediaEngine(session = state.hostPlaybackSession) {
   return session?.native ? session.engine : "legacy";
 }
 
-function awaitAndroidNativeRetirement(session, load) {
-  const retirement = state.androidLocalRetirement;
+const NATIVE_RETIREMENT_NOTICE_MS = 3000;
+
+// A pending native retirement never fails: the native bridge keeps
+// confirming it, so a delayed acknowledgement or recovered device lets the
+// waiting load continue. A long wait is explained once to the user.
+function awaitNativeRetirement(session, load) {
+  const retirement = state.localNativeRetirement || state.nativeDocumentRetirement;
   if (!retirement) return null;
-  if (!session.androidRetirementWaiting) {
-    session.androidRetirementWaiting = true;
-    retirement.then(stopped => {
-      session.androidRetirementWaiting = false;
+  if (!session.nativeRetirementWaiting) {
+    session.nativeRetirementWaiting = true;
+    const notice = window.setTimeout(() => {
+      if (session.nativeRetirementWaiting && isCurrentHostPlaybackSession(session, session.video, session.audio)) {
+        setAppMessage(t("playbackEngine.retirementPending"), true);
+      }
+    }, NATIVE_RETIREMENT_NOTICE_MS);
+    retirement.then(() => {
+      window.clearTimeout(notice);
+      session.nativeRetirementWaiting = false;
       if (!isCurrentHostPlaybackSession(session, session.video, session.audio)) return;
-      if (stopped) load(session);
-      else setAppMessage(t("playbackEngine.switchFailed"), true);
+      load(session);
     });
   }
   return true;
@@ -17282,8 +17307,12 @@ function nativePlaybackSettings() {
   };
 }
 
+const NATIVE_SETTINGS_RETRY_MS = 1000;
+const NATIVE_SETTINGS_RETRIES = 5;
+
 // Volume, mute, key shift and signed AV delay follow the same Rust/local
-// settings that drive Legacy; changes are pushed only when they differ.
+// settings that drive Legacy; changes are pushed only when they differ. A
+// rejected update keeps the request unacknowledged and is retried.
 function syncNativePlaybackSettings(session = state.hostPlaybackSession) {
   const controller = session?.native;
   if (!controller || controller.disposed) return false;
@@ -17291,16 +17320,37 @@ function syncNativePlaybackSettings(session = state.hostPlaybackSession) {
   const key = JSON.stringify(settings);
   if (key === session.nativeSettingsKey) return false;
   session.nativeSettingsKey = key;
-  void controller.applySettings(settings);
+  controller.applySettings(settings).then((applied) => {
+    if (session.native !== controller || controller.disposed) return;
+    if (applied) {
+      session.nativeSettingsRetries = 0;
+      return;
+    }
+    if (session.nativeSettingsKey === key) session.nativeSettingsKey = null;
+    recordPlaybackTrace("native-settings-rejected", controller.settingsFailure?.() || "");
+    const retries = Number(session.nativeSettingsRetries || 0);
+    if (retries >= NATIVE_SETTINGS_RETRIES) return;
+    session.nativeSettingsRetries = retries + 1;
+    window.setTimeout(() => syncNativePlaybackSettings(session), NATIVE_SETTINGS_RETRY_MS);
+  });
   return true;
 }
 
-function activateNativeVideoSurface(stage) {
+function activateNativeVideoSurface(stage, engine = "") {
   deactivateNativeVideoSurface();
   const native = nativePlaybackModule();
   if (!native || !stage) return;
   document.documentElement.dataset.nativeVideo = "active";
-  state.nativeSurfaceTracker = native.createSurfaceTracker(stage, { label: "host", onMeasure: () => updateNativeVideoHoles() });
+  // Desktop engines overlay their fullscreen transport; mobile keep their own.
+  if (engine) document.documentElement.dataset.nativeVideoEngine = engine;
+  state.nativeSurfaceTracker = native.createSurfaceTracker(stage, {
+    label: "host",
+    onMeasure: () => updateNativeVideoHoles(),
+    onError: error => {
+      const session = state.hostPlaybackSession;
+      if (session?.nativeStage === stage) failNativeHostPlayback(session, error?.code || "native-surface-unavailable");
+    },
+  });
   updateNativeVideoHoles();
 }
 
@@ -17309,6 +17359,9 @@ function deactivateNativeVideoSurface() {
   state.nativeSurfaceTracker = null;
   if (document.documentElement.dataset.nativeVideo) {
     delete document.documentElement.dataset.nativeVideo;
+  }
+  if (document.documentElement.dataset.nativeVideoEngine) {
+    delete document.documentElement.dataset.nativeVideoEngine;
   }
   document.documentElement.style.removeProperty("--native-video-hole");
   elements.playerPanel?.style.removeProperty("--native-video-panel-hole");
@@ -17395,13 +17448,15 @@ function mountNativeHostPlaybackSession(session, currentItem, mountData) {
     current: () => (isCurrentHostPlaybackSession(session, controller.video, controller.audio) ? program : null),
   });
   replaceHostPlayerView(stage);
-  activateNativeVideoSurface(stage);
-  if (["android", "ios", "macos"].includes(engine)) renderPresentationHostSurface(session);
+  activateNativeVideoSurface(stage, engine);
+  if (["android", "ios", "macos", "windows"].includes(engine)) renderPresentationHostSurface(session);
+  // The engine status names the engine that now plays.
+  renderMediaEngineSettings();
   return { video: controller.video, audio: controller.audio };
 }
 
 function beginNativeHostPlaybackLoading(session) {
-  const wait = awaitAndroidNativeRetirement(session, beginNativeHostPlaybackLoading);
+  const wait = awaitNativeRetirement(session, beginNativeHostPlaybackLoading);
   if (wait) return wait;
   if (
     !isCurrentHostPlaybackSession(session, session?.video, session?.audio)
@@ -17486,6 +17541,11 @@ function handleNativePlaybackObservation(session, observation) {
       }
       break;
     case "paused":
+      if (observation.intent === false) {
+        session.logicalPlayIntent = false;
+        state.localShouldBePlaying = false;
+        session.presentationFeedbackPlayPending = false;
+      }
       if (session.readyCommitted && session.phase === "playing") setHostPlaybackSessionPhase(session, "paused");
       break;
     case "eos":
@@ -17661,7 +17721,8 @@ function renderMediaEngineSettings() {
   const androidAvailable = Boolean(status?.android?.available);
   const iosAvailable = Boolean(status?.ios?.available);
   const macosAvailable = Boolean(status?.macos?.available);
-  const available = gstAvailable || androidAvailable || iosAvailable || macosAvailable;
+  const windowsAvailable = Boolean(status?.windows?.available);
+  const available = gstAvailable || androidAvailable || iosAvailable || macosAvailable || windowsAvailable;
   const configured = status?.[status.configured]?.available ? status.configured : "legacy";
   const androidOption = select.querySelector('option[value="android"]');
   if (androidOption) {
@@ -17680,10 +17741,16 @@ function renderMediaEngineSettings() {
     macosOption.disabled = !macosAvailable;
     macosOption.textContent = t("playbackEngine.macos");
   }
+  const windowsOption = select.querySelector('option[value="windows"]');
+  if (windowsOption) {
+    windowsOption.hidden = status?.platform !== "windows";
+    windowsOption.disabled = !windowsAvailable;
+    windowsOption.textContent = t("playbackEngine.windows");
+  }
   const gstOption = select.querySelector('option[value="gstreamer"]');
   if (gstOption) {
     gstOption.disabled = !gstAvailable;
-    gstOption.hidden = ["android", "ios", "macos"].includes(status?.platform);
+    gstOption.hidden = ["android", "ios", "macos", "windows"].includes(status?.platform);
     gstOption.textContent = t("playbackEngine.gstreamer");
   }
   const legacyOption = select.querySelector('option[value="legacy"]');
@@ -17691,22 +17758,38 @@ function renderMediaEngineSettings() {
   if (!state.mediaEngineSwitchInFlight) select.value = configured;
   select.disabled = !available || state.mediaEngineSwitchInFlight;
   const active = activeMediaEngine();
-  let text;
+  // The platform's own native engine: GStreamer exists only on Linux.
+  const platformEngine = ["android", "ios", "macos", "windows"].includes(status?.platform) ? status.platform : "gstreamer";
+  const engineName = engine => t(`playbackEngine.${engine}`);
+  // The status confirms which engine actually plays and, when the selected
+  // native engine is not in use, why. A Legacy choice in use needs no line.
+  let text = "";
   if (!status) {
     text = t("playbackEngine.unavailablePlatform");
   } else if (!available) {
-    text = status.gstreamer?.reason === "runtime-plugins-missing"
-      ? t("playbackEngine.unavailableRuntime")
-      : status.gstreamer?.reason === "webview-renderer-unsupported"
-        ? t("playbackEngine.unavailableRenderer")
-        : t("playbackEngine.unavailablePlatform");
+    const reason = status[platformEngine]?.reason;
+    text = platformEngine !== "gstreamer"
+      ? t("playbackEngine.unavailableNative").replace("{engine}", engineName(platformEngine)).replace("{reason}", reason || "unavailable")
+      : reason === "runtime-plugins-missing"
+        ? t("playbackEngine.unavailableRuntime")
+        : reason === "webview-renderer-unsupported"
+          ? t("playbackEngine.unavailableRenderer")
+          : t("playbackEngine.unavailablePlatform");
   } else if (state.mediaEngineFallback) {
-    text = t("playbackEngine.fallbackStatus").replace("{reason}", state.mediaEngineFallback.reason);
-  } else {
-    text = t("playbackEngine.activeStatus").replace("{engine}",
-      t(`playbackEngine.${active}`));
+    text = t("playbackEngine.fallbackStatus")
+      .replace("{engine}", engineName(configured === "legacy" ? platformEngine : configured))
+      .replace("{reason}", state.mediaEngineFallback.reason);
+  } else if (configured !== "legacy" && active !== configured) {
+    const dualScreen = state.presentationSession?.mode === "localDualScreen" && state.presentationSession.phase !== "inactive";
+    text = (dualScreen ? t("playbackEngine.dualScreenStatus")
+      : networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
+        : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
+          : t("playbackEngine.selectedStatus")).replace("{engine}", engineName(configured));
+  } else if (active !== "legacy") {
+    text = t("playbackEngine.activeStatus").replace("{engine}", engineName(active));
   }
   if (detail.textContent !== text) detail.textContent = text;
+  if (detail.hidden !== !text) detail.hidden = !text;
   row.dataset.activeEngine = active;
   row.dataset.configuredEngine = configured;
   row.dataset.fallback = state.mediaEngineFallback ? "true" : "false";
@@ -17725,7 +17808,7 @@ function bindMediaEngineSettings() {
 async function changeMediaEnginePreference(engine) {
   const native = nativePlaybackModule();
   const select = document.getElementById("playback-engine-select");
-  if (!native?.available() || state.mediaEngineSwitchInFlight || !["android", "ios", "macos", "gstreamer", "legacy"].includes(engine)) return;
+  if (!native?.available() || state.mediaEngineSwitchInFlight || !["android", "ios", "macos", "windows", "gstreamer", "legacy"].includes(engine)) return;
   state.mediaEngineSwitchInFlight = true;
   select?.setAttribute("aria-busy", "true");
   renderMediaEngineSettings();
@@ -17764,7 +17847,7 @@ function setupNativeHostPlaybackSession(session, currentItem) {
 }
 
 function beginHostPlaybackSessionElementLoading(session) {
-  const wait = awaitAndroidNativeRetirement(session, beginHostPlaybackSessionElementLoading);
+  const wait = awaitNativeRetirement(session, beginHostPlaybackSessionElementLoading);
   if (wait) return wait;
   if (
     !isCurrentHostPlaybackSession(session, session?.video, session?.audio)
@@ -17940,7 +18023,7 @@ function syncMediaOutputComponents() {
     beforeNetwork:async()=>{
       if(state.presentationSession?.mode !== "networkRenderer" && state.presentationSession?.phase !== "inactive") throw {outputKey:"mediaOutput.closeDisplay"};
       const local = state.hostPlaybackSession;
-      if (["android", "ios", "macos"].includes(local?.engine) && local.native) {
+      if (["android", "ios", "macos", "windows"].includes(local?.engine) && local.native) {
         await local.native.pause();
       }
     },
@@ -17976,16 +18059,22 @@ function renderPlayer(currentItem, playbackMode) {
   }
   const network=networkOutputOwnsPlayback();
   const local = state.hostPlaybackSession;
-  if (network && ["android", "ios", "macos"].includes(local?.engine) && local.native) {
+  if (network && local?.native) {
     retireHostPlaybackSession(local, { releaseProgramOwnership: false, preserveAdvanceDelayOverlay: true });
   }
-  const retirement = state.androidLocalRetirement;
+  const retirement = state.localNativeRetirement || state.nativeDocumentRetirement;
   if (network && retirement) {
-    if (state.androidNetworkPreviewFence !== retirement) {
-      state.androidNetworkPreviewFence = retirement;
-      retirement.then(stopped => {
-        if (stopped) render();
-        else setAppMessage(t("playbackEngine.switchFailed"), true);
+    // The network preview cannot start a second local sink before the native
+    // one is confirmed retired.
+    if (state.nativeNetworkPreviewFence !== retirement) {
+      state.nativeNetworkPreviewFence = retirement;
+      const notice = window.setTimeout(() => {
+        if (state.nativeNetworkPreviewFence === retirement) setAppMessage(t("playbackEngine.retirementPending"), true);
+      }, NATIVE_RETIREMENT_NOTICE_MS);
+      retirement.then(() => {
+        window.clearTimeout(notice);
+        if (state.nativeNetworkPreviewFence === retirement) state.nativeNetworkPreviewFence = null;
+        render();
       });
     }
     return;
@@ -18002,7 +18091,7 @@ function renderPlayer(currentItem, playbackMode) {
   const reconciliation = reconcileHostPlaybackSession(currentItem);
   if (reconciliation.kind !== "mounted") {
     const retained=reconciliation.session;
-    if (["android", "ios", "macos"].includes(retained?.engine) && selectedMediaEngine() === "legacy" && retained.native) {
+    if (["android", "ios", "macos", "windows"].includes(retained?.engine) && selectedMediaEngine() === "legacy" && retained.native) {
       remountCurrentHostPlaybackSession(retained, { reason: "presentation" });
       return;
     }
@@ -23038,7 +23127,7 @@ window.addEventListener("bilikara:ios-fullscreen-reset", () => {
   if (document.documentElement.dataset.nativeHost !== "true"
       || document.documentElement.dataset.hostPlatform !== "ios") return;
   state.playerFullscreenRevision += 1;
-  elements.playerPanel?.classList.remove("is-tauri-fullscreen");
+  elements.playerPanel?.classList.remove("is-tauri-fullscreen", "is-native-transport-revealed");
   document.body?.classList.remove("is-tauri-fullscreen-active");
   handleFullscreenChange();
 });
@@ -23322,6 +23411,34 @@ state.playerFullscreenInteraction = window.BilikaraFullscreenControls.bindPlayer
   revealControls: revealMountedPlayerControlsForUserInteraction,
 });
 
+// Like the WebView video controls, a native stage's fullscreen transport is
+// absent on entry, appears after deliberate input and hides with the idle
+// cursor (CSS); keyboard focus inside it keeps it visible.
+["pointermove", "pointerdown", "keydown"].forEach((name) => {
+  elements.playerPanel?.addEventListener(name, (event) => {
+    if (!state.hostPlaybackSession?.native || !isPlayerPanelFullscreen()) return;
+    if (state.playerFullscreenInteraction?.allowsReveal(event)) {
+      elements.playerPanel.classList.add("is-native-transport-revealed");
+    }
+  }, { capture: true, passive: true });
+});
+// Keyboard focus inside that transport keeps it visible; a clicked button does
+// not pin it. Mark it here rather than with :has(:focus-visible), a relation
+// the legacy WebView adapter cannot mirror.
+function syncNativeTransportFocus() {
+  const panel = elements.playerPanel;
+  if (!panel) return;
+  const active = document.activeElement;
+  let keyboard = false;
+  if (active?.closest?.(".presentation-host-controls") && panel.contains(active)) {
+    try { keyboard = active.matches(":focus-visible"); } catch { keyboard = false; }
+  }
+  panel.classList.toggle("is-native-transport-focused", keyboard);
+}
+["focusin", "focusout", "keyup"].forEach((name) => {
+  elements.playerPanel?.addEventListener(name, syncNativeTransportFocus, { passive: true });
+});
+
 elements.playerFullscreenButton?.addEventListener("click", async () => {
   setPlayerFullscreenRemotePinned(false);
   await togglePlayerFullscreen();
@@ -23338,6 +23455,16 @@ elements.presentationOutputButton?.addEventListener("click", toggleLocalPresenta
 
 elements.playerFrame?.addEventListener("click", (event) => {
   if (event.target.closest("button, input, select, textarea, a")) {
+    return;
+  }
+  // A native stage passes pointer input through to the frame itself; a click
+  // there toggles playback like a click on the WebView video.
+  if (
+    state.hostPlaybackSession?.native
+    && (event.target === elements.playerFrame || event.target.closest(".native-video-stage"))
+    && !isAndroidNativePlaybackRuntime()
+  ) {
+    queuePlayerFrameSingleClick();
     return;
   }
   if (!event.target.closest("video")) {
@@ -25284,6 +25411,16 @@ async function startPolling() {
   await initializeLocalPresentation();
   // Select the execution engine before the first program can be mounted.
   bindMediaEngineSettings();
+  // A replaced document's native execution must be confirmed retired before
+  // this document starts any playback. Unavailable engines confirm at once.
+  const documentRetirement = nativePlaybackModule()?.confirmDocumentRetired?.();
+  if (documentRetirement) {
+    const retirement = documentRetirement.then(() => {
+      if (state.nativeDocumentRetirement === retirement) state.nativeDocumentRetirement = null;
+      return true;
+    });
+    state.nativeDocumentRetirement = retirement;
+  }
   try { await hydrateMediaEngineStatus(); } catch { state.mediaEngineStatus = null; }
   try {
     await fetchState();

@@ -247,6 +247,20 @@ fn superseded_segment_and_retired_pipeline_cannot_complete_current_program() {
         })
     );
     assert_eq!(h.engine.snapshot().pipelines_created, 2);
+    assert_eq!(
+        h.engine.command(Command::Stop { program: first }),
+        Err(bilikara_media_engine::CommandError {
+            code: "stale-program".into()
+        })
+    );
+    assert_eq!(h.engine.snapshot().program.as_ref(), Some(&second));
+    h.engine
+        .command(Command::Stop {
+            program: second.clone(),
+        })
+        .unwrap();
+    h.engine.command(Command::Stop { program: second }).unwrap();
+    assert!(h.engine.snapshot().program.is_none());
 }
 
 #[test]

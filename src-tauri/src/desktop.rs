@@ -74,7 +74,20 @@ pub(crate) fn run() {
     let startup_log_for_setup = startup_log.clone();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
-    let builder = builder.manage(crate::native_media::NativeMedia::default());
+    let builder = builder
+        .manage(crate::native_media::NativeMedia::default())
+        .on_page_load(|webview, payload| {
+            // A reloaded or navigated Host document cannot leave its program
+            // playing under the next one.
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+            {
+                use tauri::Manager;
+                let app = webview.app_handle();
+                app.state::<crate::native_media::NativeMedia>()
+                    .retire_document(app);
+            }
+        });
     let run_result = builder
         .manage(presentation::PresentationState::default())
         .manage(crate::bilibili_login::LoginWindows::default())
@@ -120,7 +133,7 @@ pub(crate) fn run() {
             crate::native_media::media_engine_command,
             crate::native_media::set_media_engine_surface,
             crate::native_media::get_media_engine_snapshot,
-            crate::apple_desktop_bridge::apple_native_media_request,
+            crate::desktop_local_bridge::apple_native_media_request,
         ])
         .setup(move |app| {
             let startup_log = startup_log_for_setup.clone();

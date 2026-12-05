@@ -159,6 +159,55 @@ back once to Legacy for the same claimed program at the preserved position. The
 fallback stays in effect, and is shown in Settings, until the user explicitly
 selects GStreamer again; there is no retry loop and no application restart.
 
+### Retirement and recovery contract (every native engine)
+
+- **Retirement is confirmed, never assumed.** An execution, or the execution
+  of a replaced page document, is retired only when its backend reports the
+  audio sink gone. Every replacement waits for that: another native load,
+  Legacy, the network-output preview and the AppState ownership release
+  (`/api/player/retire-program`). Stop is idempotent. A lost reply, a command
+  timeout or a pending sink close is re-confirmed through status
+  (`retirement_pending`, `active_execution`) or a repeated stop; the wait never
+  ends as failed, so a delayed acknowledgement releases it. After three
+  seconds the Host shows `playbackEngine.retirementPending`.
+- **Unavailable is not pending.** A backend that cannot run (no companion,
+  stage or Host; unsupported platform) answers `native-unavailable` with a
+  `reason` and `retirement_pending:false`. It never started an execution and
+  never fences Legacy. `native-retirement-pending` (with
+  `retirement_pending:true`) means a sink exists that is not yet confirmed
+  retired. Fatal execution errors use `native-*` codes on every platform.
+- **Unconfirmed sink close.** A sink whose stop/dispose fails (including the
+  partial sink of a failed open) is kept by the worker and retried every
+  250 ms. No new sink opens while one is pending; retirement completes once a
+  retry succeeds.
+- **Commands and observations.** Load carries its settings atomically. The
+  controller keeps requested and acknowledged settings apart; a rejected
+  update stays requested and the Host retries it. Each update carries the
+  complete values and updates are serialized. A load reply delivered after
+  newer observations does not rewind them. A seek resolves true only for its
+  own settlement; a superseded, unsettled (15 s) or disposed seek resolves
+  false. Workers settle seeks that reach the stream end without a picture and
+  seeks issued while the stage is suspended. Stopped execution IDs are
+  tombstoned, so delayed load, settings, play, pause and seek commands for
+  them are `stale-program`. Bounded event queues drop observations before
+  command replies. Poll failures for 4 s or no observation for 15 s during
+  playback become fatal `native-transport-lost` /
+  `native-observation-timeout`, followed by the same fenced Legacy fallback.
+- **Audio clock and recovery.** Position comes from the device-consumed
+  frame count, never from submitted PCM. Device time that passes beyond the
+  submitted PCM is underrun silence and does not count as program audio. A
+  lost device timeline is rebuilt at the last consumed position, keeping
+  signed AV delay, key shift, volume, mute and play intent. Causes include an
+  invalidated device, a default-output change, an AudioQueue discontinuity and
+  an iOS route or media-services reset. The rebuild is reported as a
+  non-fatal `native-audio-route-changed` error observation. EOS still needs
+  both video end and audio drain.
+- **Page documents.** Desktop Apple/Windows and iOS bridges fence by
+  document epoch. Android names the document in every request and retires the
+  previous document's execution before serving a new one. Linux retires the
+  running program when the main WebView starts loading a new page; its status
+  reports `retirement_pending` until the engine confirms.
+
 ### Rollback
 
 Selecting Legacy / Compatibility Mode restores the WebView split player; the
@@ -195,8 +244,8 @@ Android Activity pause stops the sink and resume respects the saved play
 intent. Independent Audience mode uses the existing Legacy presentation path.
 A native execution stops and acknowledges retirement before the same program
 can start in Legacy. If teardown cannot be confirmed, the Host keeps playback
-stopped rather than starting a competing sink. Network output keeps its
-existing Rust session and service.
+stopped rather than starting a competing sink, and keeps confirming (see the
+retirement contract). Network output keeps its existing Rust session and service.
 
 Hardware acceptance should exercise AAC and FLAC tracks, repeated seek and
 resume, both signs of delay, track changes during playback and while paused,
@@ -224,14 +273,24 @@ buffer queue and sample-time audio master. Signed offsets, pitch changes,
 seek, pause, volume and drained EOS follow the existing Native Playback
 contract. UIKit work stays on main; no media pixels or caller paths cross
 the WK bridge. A document epoch and execution identity fence replies,
-observations and teardown. The shared mobile retirement fence waits for
-native audio disposal before mounting Legacy or a network preview.
+observations and teardown. The Host waits for native audio disposal before mounting Legacy, another
+native execution, or a local network preview. A new Apple or Windows Host
+document also waits for the previous document's worker to confirm retirement.
+A missing or timed-out stop acknowledgement keeps replacement playback
+fenced while the bridge re-confirms through status. A failed AudioQueue
+disposal is retried by the worker; new audio stays fenced until it succeeds.
+An AudioQueue timeline discontinuity after rendering starts rebuilds the
+queue at the last consumed position. Decode work per worker tick is bounded,
+and twelve 1024-frame buffers keep about 250 ms ahead of the device.
 
 Independent external Audience uses the existing mobile Legacy fallback
 rather than a second native decoder; the single native Host path does not
 claim independent dual-screen frame sharing. System mirroring is different.
 The iOS adapter pauses and releases its audio queue when the app becomes
-inactive or audio is interrupted. Background playback is not promised.
+inactive or audio is interrupted. An output-route change rebuilds the queue at
+the last consumed position. An interruption without permission to resume or a
+media-services reset clears play intent and waits for a new Play action.
+Background playback is not promised.
 
 Apple SDK compilation, output-frame orientation/color, audio clock behavior,
 interruption/route changes, stage transparency and thermal/long-session
@@ -240,7 +299,7 @@ performance remain unqualified until real device and receiver tests.
 
 ### Shared Apple Native candidate (macOS/iOS)
 
-Both Apple platforms use `apple_native_media.rs` and
+Both Apple platforms use `native_local_worker.rs` and
 `apple_native_media.m`: one AVAssetReader decoder, sample-buffer display
 layer, bounded AudioQueue output and audio-master timeline. The separate
 iOS Host remains in-process; the macOS shell obtains the exact current
@@ -252,3 +311,53 @@ use the shared libav VideoToolbox L2 path where the bundled encoder admits
 it. Legacy remains default for these unqualified Native candidates.
 Independent Audience still uses Legacy. Apple SDK, packaging, audio-clock,
 physical frame delivery and receiver acceptance remain outstanding.
+
+### Windows Native candidate
+
+Windows uses the same document/command worker, exact program claim,
+libav/Signalsmith PCM, signed delay, settings and drained EOS contract as
+Apple. Windows and macOS share the private desktop lease transport. The shell
+assigns an ID before acquisition, so a lost reply can be retried for the same
+claim. Retirement occurs after the decoder and PCM handles close. The Host
+pins the files until an exact release and rejects an acquire delayed past
+release. Unacknowledged releases are retried and reconciled before another
+open. A confirmed invalid lease stops playback. Transient transport failures
+have a bounded retry window.
+
+Media Foundation reads the duplicated authorized file handle using one
+outstanding asynchronous sample request. The shared worker polls completed
+samples, including flush completion on seek, and can continue to service
+audio and commands while a read is outstanding. Source opening and position
+changes still call Media Foundation synchronously. Shutdown flushes an
+outstanding read and waits for completion, at most 2 s, and closes the
+authorized file handle explicitly before the lease releases its pins. WASAPI
+uses shared-mode stereo 48 kHz PCM, per-stream volume and about 250 ms of
+queued PCM. Playback time comes from `IAudioClock` (device position, endpoint
+latency included), not from buffer padding. An invalidated endpoint or a
+default render device change rebuilds the stream on the current default
+device. A stream counts as closed only after `Stop` succeeds or reports a
+vanished endpoint.
+
+The stage is a DirectComposition visual in a separate borderless surface
+window kept at the stage rectangle directly beneath the transparent main
+window; it never activates or takes input and is hidden while the main window
+is hidden, minimized or cloaked (another virtual desktop). A visual bound to
+the Wry container itself is clipped by its WebView2 child window, so it can
+never show there. The WebView's transparent stage exposes the surface, with
+DOM controls painted in the WebView above it. The surface follows main-window
+moves, resizes and activation synchronously. CSS rectangles are converted
+using WebView zoom and window DPI. The desktop bridge discards geometry updates that arrive out of
+order. At rest the stage is detached. The native renderer tries a
+hardware D3D11 device and then WARP, uploads one RGB32 picture for presentation
+and letterboxes in the compositor. GOP preroll does not need RGB32 copies in
+the shell, though the Media Foundation reader still produces that format.
+The reader has no explicit DXVA device binding and presentation still
+uploads from CPU memory. Presentation failure enters the existing fenced Legacy fallback. Legacy remains the
+default. Independent Audience continues to use its existing playback path.
+
+The Windows GNU Rust check and standalone x64 PE media-adapter link are
+cross-toolchain checks. Browser tests can verify the Windows CSS alpha hole,
+overlay hit testing, geometry updates and fullscreen layout. Product link on
+MSVC x64 and ARM64, WebView2 composition and visible native pixels, monitor
+DPI and the OS fullscreen transition, audible output, synchronization and
+device changes still require Windows validation.

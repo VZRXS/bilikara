@@ -427,7 +427,7 @@ impl Runtime {
                 }
                 Ok(Message::Pipeline(event)) => self.pipeline_event(event),
                 Ok(Message::Shutdown(reply)) => {
-                    self.retire_current(false);
+                    let _ = self.retire_current(false);
                     let _ = reply.send(());
                     break;
                 }
@@ -436,7 +436,7 @@ impl Runtime {
             }
             self.tick();
         }
-        self.retire_current(false);
+        let _ = self.retire_current(false);
     }
 
     fn observe(&mut self, kind: ObservationKind) {
@@ -560,8 +560,12 @@ impl Runtime {
             }
             Command::Settings(patch) => self.settings(patch).map(|()| none),
             Command::Stop { program } => {
+                if self.current.is_none() {
+                    program.validate().map_err(CommandError::new)?;
+                    return Ok(none);
+                }
                 self.require_current(&program)?;
-                self.retire_current(true);
+                self.retire_current(true)?;
                 Ok(none)
             }
         }
@@ -587,7 +591,7 @@ impl Runtime {
         }
         // The previous pipeline retires before the new one opens its device:
         // there is never more than one executing program.
-        self.retire_current(false);
+        self.retire_current(false)?;
         let token = self.next_token;
         self.next_token += 1;
         let initial_seek = start_seconds > 0.05;
@@ -776,9 +780,14 @@ impl Runtime {
         Ok(())
     }
 
-    fn retire_current(&mut self, report: bool) {
+    fn retire_current(&mut self, report: bool) -> Result<(), CommandError> {
+        if let Some(active) = &self.current {
+            active
+                .pipeline
+                .shutdown()
+                .map_err(|_| CommandError::new("pipeline-stop-failed"))?;
+        }
         if let Some(active) = self.current.take() {
-            active.pipeline.shutdown();
             self.frame_sink.clear();
             if report {
                 self.observe_retired(active.program, ObservationKind::Stopped);
@@ -786,6 +795,7 @@ impl Runtime {
                 self.publish_snapshot();
             }
         }
+        Ok(())
     }
 
     fn fail(&mut self, code: &str, detail: String) {
@@ -1028,8 +1038,10 @@ impl Runtime {
         active.intent_playing = false;
         active.phase = Phase::Ended;
         active.phase_since = Instant::now();
+        // The drain watchdog completes a program whose sinks did not all
+        // report EOS; that end is not a drained one.
         self.observe(ObservationKind::Eos {
-            drained: true,
+            drained: !watchdog,
             watchdog,
         });
     }

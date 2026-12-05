@@ -50,6 +50,10 @@ mod android_media;
 #[cfg(target_os = "android")]
 mod android_samples;
 
+#[cfg(desktop)]
+mod desktop_local_bridge;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod desktop_local_input;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]
@@ -66,12 +70,6 @@ mod ios_export;
 mod ios_fullscreen;
 #[cfg(target_os = "ios")]
 mod ios_http;
-#[cfg(any(target_os = "ios", target_os = "macos"))]
-mod apple_native_media;
-#[cfg(target_os = "macos")]
-mod apple_desktop_input;
-#[cfg(desktop)]
-mod apple_desktop_bridge;
 #[cfg(target_os = "ios")]
 mod ios_platform;
 #[cfg(target_os = "ios")]
@@ -82,6 +80,10 @@ mod ios_presentation_policy;
 mod ios_scene_accessory;
 #[cfg(any(target_os = "ios", test))]
 mod mobile_navigation;
+#[cfg(any(test, target_os = "ios", target_os = "macos", target_os = "windows"))]
+mod native_local_worker;
+#[cfg(any(test, target_os = "ios", target_os = "macos", target_os = "windows"))]
+mod native_media_clock;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

@@ -56,6 +56,8 @@ pub(crate) struct BackendProcess {
     shutdown_token: String,
     host_cookie: Arc<Mutex<Option<String>>>,
     active_downloads: Arc<AtomicUsize>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) retired_local_media: Arc<Mutex<std::collections::BTreeSet<u64>>>,
     pub(crate) export_close_prompt: Arc<AtomicBool>,
     pub(crate) close_approved: Arc<AtomicBool>,
     pub(crate) force_export_exit: Arc<AtomicBool>,
@@ -92,7 +94,7 @@ impl BackendProcess {
         request_update(self, &format!("/api/app/bilibili-login/{operation}"), body)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn local_media(&self, body: serde_json::Value) -> Result<serde_json::Value, String> {
         request_update(self, "/api/app/native-local-media", body)
     }
@@ -389,8 +391,8 @@ fn request_update(
         .map_err(|_| "backend unavailable")?;
     stream
         .set_read_timeout(Some(Duration::from_secs(
-            if route == "/api/app/native-local-media" && body["op"] == "valid" {
-                1
+            if route == "/api/app/native-local-media" {
+                if body["op"] == "acquire" { 2 } else { 1 }
             } else if route == "/api/app/bilibili-login/complete" {
                 12
             } else if route == "/api/app/update/activate" {
@@ -662,6 +664,8 @@ pub(crate) fn launch(
         shutdown_token: shutdown_token.clone(),
         host_cookie: host_cookie.clone(),
         active_downloads: Arc::new(AtomicUsize::new(0)),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        retired_local_media: Arc::default(),
         export_close_prompt: Arc::new(AtomicBool::new(false)),
         close_approved: Arc::new(AtomicBool::new(false)),
         force_export_exit: Arc::new(AtomicBool::new(false)),
@@ -995,6 +999,8 @@ mod tests {
             shutdown_token: "fixture-capability".into(),
             host_cookie: Arc::new(Mutex::new(None)),
             active_downloads: Arc::new(AtomicUsize::new(0)),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            retired_local_media: Arc::default(),
             export_close_prompt: Arc::new(AtomicBool::new(false)),
             close_approved: Arc::new(AtomicBool::new(false)),
             force_export_exit: Arc::new(AtomicBool::new(false)),
