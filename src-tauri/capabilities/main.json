@@ -53,6 +53,7 @@
     "allow-set-media-engine-preference",
     "allow-media-engine-command",
     "allow-set-media-engine-surface",
-    "allow-get-media-engine-snapshot"
+    "allow-get-media-engine-snapshot",
+    "allow-apple-native-media-request"
   ]
 }

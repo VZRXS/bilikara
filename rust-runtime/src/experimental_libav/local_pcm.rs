@@ -16,7 +16,7 @@ type Read = unsafe extern "C" fn(*mut c_void, i64, u32, f32, *mut f32) -> i32;
 type End = unsafe extern "C" fn(*mut c_void) -> i64;
 type Close = unsafe extern "C" fn(*mut c_void);
 
-pub(crate) struct LocalPcm {
+pub struct LocalPcm {
     handle: NonNull<c_void>,
     read: Read,
     end: End,
@@ -32,7 +32,7 @@ extern "C" fn expired(opaque: *mut c_void) -> i32 {
 }
 
 impl LocalPcm {
-    pub(crate) fn available(path: &Path) -> bool {
+    pub fn available(path: &Path) -> bool {
         // Only the shell-negotiated native companion is supplied in production.
         unsafe { LibavMetadataProbe::load(path) }.is_ok_and(|probe| Self::symbols(&probe).is_some())
     }
@@ -56,7 +56,7 @@ impl LocalPcm {
         }
     }
 
-    pub(crate) fn open(path: &Path, file: File) -> Option<Self> {
+    pub fn open(path: &Path, file: File) -> Option<Self> {
         let library = unsafe { LibavMetadataProbe::load(path) }.ok()?;
         let (open, read, end, close) = Self::symbols(&library)?;
         let deadline = Box::new(Cell::new(Instant::now() + Duration::from_secs(5)));
@@ -77,11 +77,11 @@ impl LocalPcm {
         })
     }
 
-    pub(crate) fn end_frames(&self) -> i64 {
+    pub fn end_frames(&self) -> i64 {
         unsafe { (self.end)(self.handle.as_ptr()) }
     }
 
-    pub(crate) fn read(&mut self, start: i64, key: f32, output: &mut [f32]) -> bool {
+    pub fn read(&mut self, start: i64, key: f32, output: &mut [f32]) -> bool {
         if output.is_empty() || !output.len().is_multiple_of(2) || output.len() > 8192 {
             return false;
         }

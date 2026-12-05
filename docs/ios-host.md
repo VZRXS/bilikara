@@ -907,11 +907,21 @@ Local-network access still requires the user's approval. The standard app
 does not request Apple's restricted multicast entitlement, so SSDP discovery
 can be unavailable on a device. Manual DLNA description URL entry and authorized
 Pure K QR use the same Rust connection path and still require LAN access.
-No L2 compositor is registered for iOS. Adding it would require an Apple
-VideoToolbox frame composition/encode adapter for the existing Rust compositor
-contract and physical receiver validation.
-The separate local HLS preview, WebKit audio, and cache routes continue to use
-their existing backends. The ordinary build can omit the framework.
+The shared L2 continuous Cast Session can select the iOS companion's
+VideoToolbox H.264 encoder at 1080p, with software MPEG-2 at 720p as a
+receiver-compatible fallback. It reuses the exact Rust timeline, L1 audio,
+overlays and output transport. This build wiring is experimental and still
+requires an actual Apple SDK build and iPhone/receiver validation for
+VideoToolbox availability, output formats, power/thermal behavior, pacing and
+continuity. No independent iOS L2 state machine or compositor is introduced.
+The opt-in iOS Native Playback candidate reuses Android's exact AppState
+claim/cache pins and libav/Signalsmith PCM reader. AVAssetReader and
+AVSampleBufferDisplayLayer provide native video, and AudioQueue supplies the
+audio master. The main-frame WK bridge uses the existing shared Native
+Playback contract. Legacy remains the default; independent external Audience
+temporarily uses the existing mobile Legacy path. Apple compile/link and
+physical playback qualification remain outstanding. The separate local HLS preview, WebKit audio, and cache routes continue
+to use their existing backends. Standard ARM64 iOS device builds include the verified framework; simulator builds do not.
 
 Use a known receiver description URL on the same LAN for the first device check.
 Local network permission, discovery, and the receiver's HTTP GET are distinct

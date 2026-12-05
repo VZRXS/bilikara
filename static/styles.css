@@ -11660,6 +11660,7 @@ body.is-presentation-control-host #player-frame > .empty-state {
 }
 
 html[data-native-video="active"][data-host-platform="android"] .presentation-host-controls:not([hidden]),
+html[data-native-video="active"][data-tauri-platform="macos"] .presentation-host-controls:not([hidden]),
 body.is-presentation-control-host .presentation-host-controls {
   width: 100%;
   max-width: 100%;

@@ -220,6 +220,7 @@ dependencies = [
  "bilikara-media-engine",
  "bilikara_runtime",
  "block2",
+ "cc",
  "core-foundation 0.10.1",
  "core-graphics",
  "gtk",

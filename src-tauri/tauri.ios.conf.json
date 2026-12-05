@@ -3,7 +3,7 @@
   "bundle": {
     "iOS": {
       "minimumSystemVersion": "15.0",
-      "frameworks": ["AVFAudio"]
+      "frameworks": ["AVFAudio", "AVFoundation", "AudioToolbox", "CoreMedia", "CoreVideo"]
     }
   },
   "build": {

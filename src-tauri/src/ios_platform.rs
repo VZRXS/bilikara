@@ -69,6 +69,7 @@ pub(crate) struct BridgeIvars {
     document: RefCell<DocumentSession>,
     dock: RefCell<Option<crate::ios_dock::NativeDock>>,
     back: crate::ios_back_gesture::NativeBack,
+    media: RefCell<Option<crate::apple_native_media::Bridge>>,
 }
 
 define_class!(
@@ -139,6 +140,9 @@ define_class!(
                     request.action == "retire",
                 );
                 if matches!(request.action.as_str(), "document" | "retire") {
+                    if let Some(media) = ivars.media.borrow_mut().as_mut() {
+                        media.retire_document();
+                    }
                     crate::ios_export::cancel(
                         &request.document_id,
                         None,
@@ -171,6 +175,13 @@ define_class!(
                             ivars.export_cache.clone(),
                         );
                     }
+                    return;
+                }
+                if request.action == "native-media" {
+                    let result = ivars.media.borrow_mut().as_mut()
+                        .map(|media| media.request(request.native_media.unwrap()))
+                        .unwrap_or_else(|| serde_json::json!({"accepted":false,"code":"ios-native-unavailable"}));
+                    reply_data(&view, &request.document_id, request.id, Some(result));
                     return;
                 }
                 if request.action == "request-json" {
@@ -408,6 +419,7 @@ pub(crate) fn install(
         fullscreen: RefCell::new(None),
         document: RefCell::new(DocumentSession::default()),
         dock: RefCell::new(None),
+        media: RefCell::new(crate::apple_native_media::Bridge::new(view)),
     });
     // SAFETY: NSObject initialization and a unique handler name on the new
     // main view's controller. The controller retains the delegate, which holds

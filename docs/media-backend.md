@@ -205,3 +205,50 @@ portrait, landscape, fullscreen overlays, background/foreground, display
 handoff and DLNA/Pure K on the same build. Measure output synchronization on
 speaker and Bluetooth routes. Android-local native rendering on a separate
 Audience display remains gated.
+
+
+### iOS native local playback (experimental candidate)
+
+The ARM64 device build contains the same LocalProgram claim, immutable cache
+pins, companion ABI and libav/Signalsmith PCM processing as Android. The Host
+can select **iOS native (experimental)** in Playback engine; Legacy remains
+the default. The embedded companion must negotiate successfully and the
+owned UIKit stage must be attached. Simulator/compile-only builds without
+the companion keep Legacy.
+
+The iOS shell owns a single dedicated media worker. AVFoundation's
+AVAssetReader decodes the authorized cached video; the bounded
+AVSampleBufferDisplayLayer stage sits beneath the main WKWebView. AudioQueue
+consumes stereo 48 kHz float PCM from the shared reader, with a fixed four
+buffer queue and sample-time audio master. Signed offsets, pitch changes,
+seek, pause, volume and drained EOS follow the existing Native Playback
+contract. UIKit work stays on main; no media pixels or caller paths cross
+the WK bridge. A document epoch and execution identity fence replies,
+observations and teardown. The shared mobile retirement fence waits for
+native audio disposal before mounting Legacy or a network preview.
+
+Independent external Audience uses the existing mobile Legacy fallback
+rather than a second native decoder; the single native Host path does not
+claim independent dual-screen frame sharing. System mirroring is different.
+The iOS adapter pauses and releases its audio queue when the app becomes
+inactive or audio is interrupted. Background playback is not promised.
+
+Apple SDK compilation, output-frame orientation/color, audio clock behavior,
+interruption/route changes, stage transparency and thermal/long-session
+performance remain unqualified until real device and receiver tests.
+
+
+### Shared Apple Native candidate (macOS/iOS)
+
+Both Apple platforms use `apple_native_media.rs` and
+`apple_native_media.m`: one AVAssetReader decoder, sample-buffer display
+layer, bounded AudioQueue output and audio-master timeline. The separate
+iOS Host remains in-process; the macOS shell obtains the exact current
+program's pinned artifacts through the existing private parent-child
+shutdown-token boundary. The same libav PCM ABI processes audio locally.
+macOS uses AppKit and WKWebView transparency instead of UIKit, and does
+not suspend playback on ordinary application focus changes. Both platforms
+use the shared libav VideoToolbox L2 path where the bundled encoder admits
+it. Legacy remains default for these unqualified Native candidates.
+Independent Audience still uses Legacy. Apple SDK, packaging, audio-clock,
+physical frame delivery and receiver acceptance remain outstanding.

@@ -18,7 +18,7 @@
     "ios:build:sim": "node scripts/ios.mjs build --debug --target aarch64-sim --no-sign --ci",
     "ios:build:device": "node scripts/ios.mjs build --debug --target aarch64 --ci",
     "test:bilibili-video": "node --test tests/bilibili_video_link.test.mjs tests/bilibili_video_jvm.test.mjs tests/bilibili_video_browser.test.mjs",
-    "test:ios-bootstrap": "node --test tests/ios_bootstrap.test.mjs tests/ios_platform.test.mjs",
+    "test:ios-bootstrap": "node --test tests/ios_bootstrap.test.mjs tests/ios_platform.test.mjs tests/ios_native_playback.test.mjs",
     "test:ios-fullscreen": "node --test tests/ios_platform.test.mjs tests/ios_fullscreen_browser.test.mjs",
     "test:ios-build": "node --test tests/ios_build_entry.test.mjs tests/ios_branding.test.mjs",
     "test:ios-signing": "node --test tests/ios_signing.test.mjs",

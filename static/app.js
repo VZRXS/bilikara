@@ -2241,7 +2241,7 @@ function applyPresentationCompositionDom(generation, composition) {
     && ["activating", "active"].includes(state.presentationSession.phase);
   state.presentationAppliedComposition = active ? "stageOnly" : "combined";
   const local = state.hostPlaybackSession;
-  if (local?.engine === "android" && selectedMediaEngine() === "legacy") {
+  if (["android", "ios", "macos"].includes(local?.engine) && selectedMediaEngine() === "legacy") {
     remountCurrentHostPlaybackSession(local, { reason: "presentation" });
   }
   state.playerFullscreenInteraction?.sync();
@@ -3485,7 +3485,7 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
   const active = network || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
     : false);
-  const showTransport = active || session?.engine === "android";
+  const showTransport = active || ["android", "ios", "macos"].includes(session?.engine);
   const layoutChanged = document.body?.classList.contains("is-presentation-control-host") !== active;
   document.body?.classList.toggle("is-presentation-control-host", active);
   if (layoutChanged && typeof schedulePersistentStageMeasurement === "function") schedulePersistentStageMeasurement();
@@ -4061,7 +4061,7 @@ function toggleMountedLocalPlayback() {
 async function handlePresentationHostControl(action, button) {
   const network = networkOutputOwnsPlayback();
   if (
-    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && state.hostPlaybackSession?.engine !== "android")
+    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos"].includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
     || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
     || !button
@@ -16913,7 +16913,7 @@ function retireHostPlaybackSession(
     session.native = null;
     session.nativeStage = null;
     const stopping = controller.stop();
-    if (session.engine === "android") {
+    if (["android", "ios", "macos"].includes(session.engine)) {
       const retirement = stopping.then(stopped => {
         if (stopped && state.androidLocalRetirement === retirement) state.androidLocalRetirement = null;
         return stopped;
@@ -17221,6 +17221,10 @@ function selectedMediaEngine() {
   if (!nativePlaybackModule()?.available() || state.mediaEngineFallback || networkOutputOwnsPlayback()) return "legacy";
   if (status?.configured === "android" && status.android?.available
     && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "android";
+  if (status?.configured === "ios" && status.ios?.available
+    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "ios";
+  if (status?.configured === "macos" && status.macos?.available
+    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "macos";
   return status?.configured === "gstreamer" && status.gstreamer?.available ? "gstreamer" : "legacy";
 }
 
@@ -17355,7 +17359,6 @@ function shouldMountNativeHostPlayback(session) {
   return Boolean(
     nativePlaybackEngineSelected()
     && session?.playbackProgram?.artifact_set_id
-    && globalThis.document?.documentElement?.dataset?.hostPlatform !== "ios"
   );
 }
 
@@ -17393,7 +17396,7 @@ function mountNativeHostPlaybackSession(session, currentItem, mountData) {
   });
   replaceHostPlayerView(stage);
   activateNativeVideoSurface(stage);
-  if (engine === "android") renderPresentationHostSurface(session);
+  if (["android", "ios", "macos"].includes(engine)) renderPresentationHostSurface(session);
   return { video: controller.video, audio: controller.audio };
 }
 
@@ -17656,17 +17659,31 @@ function renderMediaEngineSettings() {
   const status = state.mediaEngineStatus;
   const gstAvailable = Boolean(status?.gstreamer?.available);
   const androidAvailable = Boolean(status?.android?.available);
-  const available = gstAvailable || androidAvailable;
+  const iosAvailable = Boolean(status?.ios?.available);
+  const macosAvailable = Boolean(status?.macos?.available);
+  const available = gstAvailable || androidAvailable || iosAvailable || macosAvailable;
   const configured = status?.[status.configured]?.available ? status.configured : "legacy";
   const androidOption = select.querySelector('option[value="android"]');
   if (androidOption) {
     androidOption.hidden = status?.platform !== "android";
     androidOption.disabled = !androidAvailable;
   }
+  const iosOption = select.querySelector('option[value="ios"]');
+  if (iosOption) {
+    iosOption.hidden = status?.platform !== "ios";
+    iosOption.disabled = !iosAvailable;
+    iosOption.textContent = t("playbackEngine.ios");
+  }
+  const macosOption = select.querySelector('option[value="macos"]');
+  if (macosOption) {
+    macosOption.hidden = status?.platform !== "macos";
+    macosOption.disabled = !macosAvailable;
+    macosOption.textContent = t("playbackEngine.macos");
+  }
   const gstOption = select.querySelector('option[value="gstreamer"]');
   if (gstOption) {
     gstOption.disabled = !gstAvailable;
-    gstOption.hidden = status?.platform === "android";
+    gstOption.hidden = ["android", "ios", "macos"].includes(status?.platform);
     gstOption.textContent = t("playbackEngine.gstreamer");
   }
   const legacyOption = select.querySelector('option[value="legacy"]');
@@ -17708,7 +17725,7 @@ function bindMediaEngineSettings() {
 async function changeMediaEnginePreference(engine) {
   const native = nativePlaybackModule();
   const select = document.getElementById("playback-engine-select");
-  if (!native?.available() || state.mediaEngineSwitchInFlight || !["android", "gstreamer", "legacy"].includes(engine)) return;
+  if (!native?.available() || state.mediaEngineSwitchInFlight || !["android", "ios", "macos", "gstreamer", "legacy"].includes(engine)) return;
   state.mediaEngineSwitchInFlight = true;
   select?.setAttribute("aria-busy", "true");
   renderMediaEngineSettings();
@@ -17923,7 +17940,9 @@ function syncMediaOutputComponents() {
     beforeNetwork:async()=>{
       if(state.presentationSession?.mode !== "networkRenderer" && state.presentationSession?.phase !== "inactive") throw {outputKey:"mediaOutput.closeDisplay"};
       const local = state.hostPlaybackSession;
-      if (local?.engine === "android") await local.native.pause();
+      if (["android", "ios", "macos"].includes(local?.engine) && local.native) {
+        await local.native.pause();
+      }
     },
   });
 }
@@ -17957,7 +17976,7 @@ function renderPlayer(currentItem, playbackMode) {
   }
   const network=networkOutputOwnsPlayback();
   const local = state.hostPlaybackSession;
-  if (network && local?.engine === "android" && local.native) {
+  if (network && ["android", "ios", "macos"].includes(local?.engine) && local.native) {
     retireHostPlaybackSession(local, { releaseProgramOwnership: false, preserveAdvanceDelayOverlay: true });
   }
   const retirement = state.androidLocalRetirement;
@@ -17983,7 +18002,7 @@ function renderPlayer(currentItem, playbackMode) {
   const reconciliation = reconcileHostPlaybackSession(currentItem);
   if (reconciliation.kind !== "mounted") {
     const retained=reconciliation.session;
-    if (retained?.engine === "android" && selectedMediaEngine() === "legacy" && retained.native) {
+    if (["android", "ios", "macos"].includes(retained?.engine) && selectedMediaEngine() === "legacy" && retained.native) {
       remountCurrentHostPlaybackSession(retained, { reason: "presentation" });
       return;
     }

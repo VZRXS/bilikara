@@ -640,6 +640,8 @@ mod tests {
             aria2: std::sync::Mutex::new(None),
             aria2_prepare: std::sync::Mutex::new(()),
             shutdown_token: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            local_media: std::sync::Mutex::default(),
             desktop_installation: None,
             workers: std::sync::Mutex::new(Vec::new()),
         };

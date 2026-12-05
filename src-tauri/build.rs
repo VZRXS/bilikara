@@ -1,4 +1,26 @@
 fn main() {
+    // Native iOS system adapters only. Rust owns playback identity, DSP,
+    // scheduling and transport; this file supplies AVFoundation/AudioQueue.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if matches!(target_os.as_str(), "ios" | "macos") {
+        println!("cargo:rerun-if-changed=src/apple_native_media.m");
+        cc::Build::new()
+            .file("src/apple_native_media.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .flag("-Wno-deprecated-declarations")
+            .compile("bilikara_apple_native_media");
+        for framework in ["AVFoundation", "AudioToolbox", "CoreMedia",
+                          "CoreVideo", "QuartzCore", "WebKit"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+        if target_os == "ios" {
+            println!("cargo:rustc-link-lib=framework=UIKit");
+            println!("cargo:rustc-link-lib=framework=AVFAudio");
+        } else {
+            println!("cargo:rustc-link-lib=framework=AppKit");
+        }
+    }
     let windows_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if windows_msvc {
@@ -58,6 +80,7 @@ fn main() {
         "media_engine_command",
         "set_media_engine_surface",
         "get_media_engine_snapshot",
+        "apple_native_media_request",
     ]);
     let mut attributes = tauri_build::Attributes::new().app_manifest(app_manifest);
     if windows_msvc {

@@ -23,9 +23,13 @@ pub mod live_ts;
 pub(crate) mod load_cache;
 #[cfg(any(
     all(target_os = "android", any(feature = "native-host", test)),
+    all(target_os = "ios", any(feature = "native-host", test)),
+    target_os = "macos",
     all(test, target_os = "linux")
 ))]
 pub(crate) mod local_pcm;
+#[cfg(target_os = "macos")]
+pub use local_pcm::LocalPcm;
 mod pcm;
 mod scan;
 pub use pcm::LoudnessMeasurement;

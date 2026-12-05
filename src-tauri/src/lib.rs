@@ -66,6 +66,12 @@ mod ios_export;
 mod ios_fullscreen;
 #[cfg(target_os = "ios")]
 mod ios_http;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod apple_native_media;
+#[cfg(target_os = "macos")]
+mod apple_desktop_input;
+#[cfg(desktop)]
+mod apple_desktop_bridge;
 #[cfg(target_os = "ios")]
 mod ios_platform;
 #[cfg(target_os = "ios")]

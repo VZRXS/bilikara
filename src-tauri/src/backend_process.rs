@@ -92,6 +92,11 @@ impl BackendProcess {
         request_update(self, &format!("/api/app/bilibili-login/{operation}"), body)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn local_media(&self, body: serde_json::Value) -> Result<serde_json::Value, String> {
+        request_update(self, "/api/app/native-local-media", body)
+    }
+
     pub(crate) fn export_in_progress(&self) -> bool {
         self.active_downloads.load(Ordering::Acquire) > 0
     }
@@ -384,7 +389,9 @@ fn request_update(
         .map_err(|_| "backend unavailable")?;
     stream
         .set_read_timeout(Some(Duration::from_secs(
-            if route == "/api/app/bilibili-login/complete" {
+            if route == "/api/app/native-local-media" && body["op"] == "valid" {
+                1
+            } else if route == "/api/app/bilibili-login/complete" {
                 12
             } else if route == "/api/app/update/activate" {
                 // The updater has a bounded 10s readiness handshake; leave time

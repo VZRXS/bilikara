@@ -71,6 +71,8 @@ fn health_while_stalled(assets: AssetSource, release: &Stall, stalled: impl Fn()
         aria2: Mutex::new(None),
         aria2_prepare: Mutex::new(()),
         shutdown_token: None,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        local_media: std::sync::Mutex::default(),
         desktop_installation: None,
         workers: Mutex::new(Vec::new()),
     });

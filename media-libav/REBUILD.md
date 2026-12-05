@@ -116,8 +116,12 @@ cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
 
 Omit `--source-dir` to download the pinned upstream files. Ordinary device
 builds also accept `BILIKARA_LIBAV_SOURCE_DIR` for an offline source directory.
-The Android and iOS builder verify the same source digest and signer and pass
-one codec profile to FFmpeg. iPhoneOS uses static FFmpeg archives within a
+The Android and iOS builder verify the same source digest and signer and
+share the L0/L1 codec profile. iPhoneOS additionally enables the shared
+VideoToolbox H.264 and MPEG-2 encoders for experimental composited L2;
+H.264 is preferred at 1080p and MPEG-2 is a 720p fallback where the receiver
+permits it. Android retains its own MediaCodec L2 path. Apple SDK linking,
+hardware behavior, encoder selection and both modes require device qualification. iPhoneOS uses static FFmpeg archives within a
 dynamically loaded, embed-only framework to keep Apple signing and dependency
 resolution within one framework. The target is ARM64 iPhoneOS 15.0, and the
 install name is `@rpath/BilikaraMedia.framework/BilikaraMedia`.
@@ -130,3 +134,6 @@ app under the user's Apple authorization. Both Bundle lanes verify architecture,
 platform, imports, dyld L0/L1 exports and the source kit. The unsigned lane
 requires unsigned code and the Ad Hoc lane verifies both signatures. Runtime
 negotiates the ABI and receiver capabilities independently of packaging.
+The iOS framework exports the common L2 video and local PCM entrypoints.
+This does not yet provide a native iOS Host playback renderer or audio sink;
+The shared Apple Native candidate is connected; compilation and physical playback verification remain required.

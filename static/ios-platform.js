@@ -147,6 +147,11 @@
       return true;
     },
     syncDock: data => call("sync-dock", {dock: data}),
+    // Native media control is available only in this admitted Host document.
+    nativeMedia: async (method, body) => {
+      await documentReady;
+      return call("native-media", {native_media: {method, body}}, method === "command" ? 12000 : 2500);
+    },
     _backGesture: data => {
       if (retired || data?.document_id !== documentId
         || !["began", "changed", "ended", "cancelled"].includes(data.phase)

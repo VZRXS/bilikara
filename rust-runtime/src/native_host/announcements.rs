@@ -84,6 +84,8 @@ mod tests {
             aria2: Default::default(),
             aria2_prepare: Default::default(),
             shutdown_token: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            local_media: std::sync::Mutex::default(),
             desktop_installation: None,
             workers: Default::default(),
         };

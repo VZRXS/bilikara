@@ -120,6 +120,7 @@ pub(crate) fn run() {
             crate::native_media::media_engine_command,
             crate::native_media::set_media_engine_surface,
             crate::native_media::get_media_engine_snapshot,
+            crate::apple_desktop_bridge::apple_native_media_request,
         ])
         .setup(move |app| {
             let startup_log = startup_log_for_setup.clone();

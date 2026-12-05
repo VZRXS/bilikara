@@ -63,6 +63,7 @@ pub(crate) struct Request {
     pub dock: Option<Dock>,
     pub export: Option<ExportOptions>,
     pub json_request: Option<serde_json::Value>,
+    pub native_media: Option<serde_json::Value>,
 }
 
 impl Request {
@@ -87,11 +88,34 @@ impl Request {
                     | "sync-dock"
                     | "save-history"
                     | "request-json"
+                    | "native-media"
             )
         {
             return Err("ios_platform_request");
         }
         let fields_valid = match request.action.as_str() {
+            "native-media" => {
+                request.url.is_none()
+                    && request.active.is_none()
+                    && request.native_media.as_ref().is_some_and(|value| {
+                        value.as_object().is_some_and(|fields| {
+                            fields.len() <= 2
+                                && fields
+                                    .keys()
+                                    .all(|key| matches!(key.as_str(), "method" | "body"))
+                        }) && value["method"].as_str().is_some_and(|method| {
+                            matches!(
+                                method,
+                                "status"
+                                    | "preference"
+                                    | "surface"
+                                    | "command"
+                                    | "poll"
+                                    | "snapshot"
+                            )
+                        })
+                    })
+            }
             "request-json" => {
                 request.url.is_none()
                     && request.active.is_none()
@@ -132,6 +156,7 @@ impl Request {
             || (request.action != "sync-dock" && request.dock.is_some())
             || (request.action != "save-history" && request.export.is_some())
             || (request.action != "request-json" && request.json_request.is_some())
+            || (request.action != "native-media" && request.native_media.is_some())
             || (request.action != "request-json" && body.len() > 8192)
         {
             return Err("ios_platform_request");
@@ -513,6 +538,23 @@ mod tests {
             assert!(login_url(url).is_err(), "{url}");
         }
     }
+    #[test]
+    fn native_media_transport_is_main_document_bound_and_rejects_other_actions() {
+        let mut req = serde_json::json!({
+            "schema_version": 1, "document_id": "b".repeat(32), "id": 3,
+            "action": "native-media", "native_media": {"method": "status", "body": null}
+        });
+        assert!(Request::parse(&req.to_string()).is_ok());
+        req["native_media"]["method"] = serde_json::json!("arbitrary-call");
+        assert!(Request::parse(&req.to_string()).is_err());
+        req["native_media"]["method"] = serde_json::json!("command");
+        req["native_media"]["extra"] = serde_json::json!("not a method/body field");
+        assert!(Request::parse(&req.to_string()).is_err());
+        req["native_media"].as_object_mut().unwrap().remove("extra");
+        req["action"] = serde_json::json!("cancel");
+        assert!(Request::parse(&req.to_string()).is_err());
+    }
+
     #[test]
     fn json_transport_is_typed_and_cannot_add_ui_or_export_fields() {
         let base = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":7,

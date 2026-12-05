@@ -69,6 +69,94 @@
     return androidBridge;
   }
 
+  let iosBridge = null;
+  let appleDesktopPlatform = null;
+  function desktopAppleTransport() {
+    const invoke = globalThis.__TAURI__?.core?.invoke;
+    if (typeof invoke !== "function"
+      || globalThis.document?.documentElement?.dataset?.hostPlatform !== "desktop"
+      || !/Macintosh|Mac OS X/i.test(String(globalThis.navigator?.userAgent || ""))) return null;
+    if (appleDesktopPlatform) return appleDesktopPlatform;
+    const document = globalThis.crypto?.randomUUID?.() || (Date.now() + "-" + Math.random());
+    const send = (method, body) => invoke("apple_native_media_request", { document, request: {method, body} });
+    const ready = Promise.resolve(send("document", null));
+    ready.catch(() => {});
+    globalThis.addEventListener?.("pagehide", () => { void send("retire", null).catch(() => {}); }, {once:true});
+    appleDesktopPlatform = {
+      available: () => true,
+      async nativeMedia(method, body) {
+        const admitted = await ready;
+        if (admitted?.accepted !== true) throw failure(admitted?.code || "apple-document-unavailable");
+        return send(method, body);
+      }
+    };
+    return appleDesktopPlatform;
+  }
+  function iosTransport() {
+    const platform = globalThis.BilikaraIosPlatform || desktopAppleTransport();
+    if (!platform?.available?.() || typeof platform.nativeMedia !== "function") return null;
+    if (iosBridge?.platform === platform) return iosBridge;
+    const pending = new Map();
+    const early = new Map();
+    let timer = null, polling = false;
+    const schedule = () => {
+      if (timer !== null || polling || (!pending.size && !observers.size)) return;
+      timer = setTimeout(poll, 60);
+    };
+    async function poll() {
+      timer = null;
+      if (polling) return;
+      polling = true;
+      try {
+        const response = await platform.nativeMedia("poll", null);
+        for (const message of response?.messages || []) {
+          if (message.observation) {
+            for (const listener of [...observers]) {
+              try { listener(message.observation); } catch { /* Observers own failures. */ }
+            }
+          } else if (Number.isSafeInteger(message.ticket)) {
+            const request = pending.get(message.ticket);
+            if (request) {
+              pending.delete(message.ticket);
+              clearTimeout(request.timeout);
+              request.resolve(message.result);
+            } else {
+              if (early.size >= 32) early.delete(early.keys().next().value);
+              early.set(message.ticket, message.result);
+            }
+          }
+        }
+      } catch { /* The exact document bridge or command deadline owns failure. */ }
+      finally {
+        polling = false;
+        schedule();
+      }
+    }
+    iosBridge = {
+      platform, schedule,
+      async call(method, body) {
+        const result = await platform.nativeMedia(method, body);
+        if (method === "surface" && result?.accepted === false) throw failure(result.code || "ios-surface");
+        if (method !== "command" || !Number.isSafeInteger(result?.ticket)) return result;
+        const ticket = result.ticket;
+        if (early.has(ticket)) {
+          const reply = early.get(ticket);
+          early.delete(ticket);
+          return reply;
+        }
+        return new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            pending.delete(ticket);
+            reject(failure("ios-native-command-timeout"));
+          }, 12000);
+          pending.set(ticket, {resolve, timeout});
+          schedule();
+        });
+      },
+    };
+    return iosBridge;
+  }
+
   function tauriInvoke() {
     const bridge = testBridge();
     if (bridge) return bridge.invoke;
@@ -79,6 +167,17 @@
         case "set_media_engine_preference": return android.call("preference", args);
         case "set_media_engine_surface": return android.call("surface", args.surface);
         case "media_engine_command": return android.call("command", args.command);
+        default: return Promise.resolve(null);
+      }
+    };
+    const ios = iosTransport();
+    if (ios) return (command, args = {}) => {
+      switch (command) {
+        case "get_media_engine_status": return ios.call("status", null);
+        case "set_media_engine_preference": return ios.call("preference", args);
+        case "set_media_engine_surface": return ios.call("surface", args.surface);
+        case "media_engine_command": return ios.call("command", args.command);
+        case "get_media_engine_snapshot": return ios.call("snapshot", null);
         default: return Promise.resolve(null);
       }
     };
@@ -137,6 +236,11 @@
   function ensureListener() {
     if (listenerPromise) return listenerPromise;
     if (androidTransport() && !testBridge()) return Promise.resolve(true);
+    const ios = !testBridge() && iosTransport();
+    if (ios) {
+      ios.schedule();
+      return Promise.resolve(true);
+    }
     const listen = tauriListen();
     if (!listen) return Promise.resolve(false);
     listenerPromise = Promise.resolve(listen(OBSERVATION_EVENT, (event) => {
@@ -269,7 +373,7 @@
   /* One controller per claimed program. All commands carry the full identity;
    * observations for any other identity are ignored. */
   function createController({ program, settings, engine = "gstreamer", clientId, onObservation = () => {} }) {
-    const execution = engine === "android" ? `${Date.now()}-${++executionSequence}` : null;
+    const execution = ["android", "ios", "macos"].includes(engine) ? `${Date.now()}-${++executionSequence}` : null;
     const binding = execution ? { execution_id: execution } : {};
     const bound = Object.freeze(Object.fromEntries(fields.map(key => [key, program[key]])));
     const now = () => performance.now();

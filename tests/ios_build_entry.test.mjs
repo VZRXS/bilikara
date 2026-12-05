@@ -83,6 +83,15 @@ test('CI checks the actual iOS crate with SDK binding arguments and no export/si
     'Tauri initializes the iOS manifest feature selection before direct Cargo validation');
 });
 
+test('iOS adds only the playback frameworks missing from the Tauri project template', () => {
+  const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.ios.conf.json', import.meta.url), 'utf8'));
+  const frameworks = config.bundle.iOS.frameworks;
+  assert.deepEqual(frameworks, ['AVFAudio', 'AVFoundation', 'AudioToolbox', 'CoreMedia', 'CoreVideo']);
+  // XcodeGen rejects duplicate SDK dependencies. Tauri supplies these.
+  assert.ok(!frameworks.includes('QuartzCore'));
+  assert.ok(!frameworks.includes('WebKit'));
+});
+
 // Source-contract checks; the real iPhoneOS encoder and receiver still need Apple/TV tests.
 test('iOS L2 extends the shared mobile codec profile instead of forking Cast Session', () => {
   const ios = readFileSync(new URL('../xtask/src/ios_libav.rs', import.meta.url), 'utf8');
@@ -91,7 +100,8 @@ test('iOS L2 extends the shared mobile codec profile instead of forking Cast Ses
   assert.match(shared, /--enable-encoder=aac/);
   assert.match(ios, /--enable-encoder=aac,h264_videotoolbox,mpeg2video/);
   assert.match(ios, /--enable-videotoolbox/);
-  for (const symbol of ['bm_l2_info_v1', 'bm_live_l2_v1']) {
+  for (const symbol of ['bm_l2_info_v1', 'bm_live_l2_v1',
+    'bm_local_pcm_open_v1', 'bm_local_pcm_read_v1', 'bm_local_pcm_end_v1', 'bm_local_pcm_close_v1']) {
     assert.ok(exports.includes(symbol), symbol);
   }
   const cast = readFileSync(new URL('../rust-runtime/src/native_host/cast_session/show.rs', import.meta.url), 'utf8');
