@@ -61,10 +61,14 @@ impl Plan {
     }
 }
 
-/// The video codec a composited cast sends from this build: H.264 from a
-/// platform compositor or Media Foundation, else software MPEG-2.
+/// Expected codec before the encoder is started. Windows Media Foundation and
+/// Apple VideoToolbox prefer H.264; the shared L2 planner can still fall back
+/// to MPEG-2 on a compatible receiver when a hardware encoder fails.
 pub(super) fn expected_codec() -> &'static str {
-    if cast_compositor::capability().is_some() || cfg!(target_os = "windows") {
+    if cast_compositor::capability().is_some()
+        || cfg!(target_os = "windows")
+        || cfg!(any(target_os = "ios", target_os = "macos"))
+    {
         "h264"
     } else {
         "mpeg2"

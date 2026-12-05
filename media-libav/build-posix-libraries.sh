@@ -54,6 +54,10 @@ else
       extra=(--extra-ldflags=@libav-linker-flags.rsp)
     fi
   fi
+  # Match iPhoneOS L2: use the shared libav VideoToolbox encoder on Apple.
+  if [ "$(uname -s)" = Darwin ]; then
+    extra+=(--enable-videotoolbox --enable-encoder=h264_videotoolbox)
+  fi
   ./configure --prefix="$prefix" --disable-autodetect --disable-debug --disable-doc \
     --disable-programs --disable-static --enable-shared --disable-x86asm --disable-avdevice \
     --disable-swscale --enable-swresample --disable-network "${extra[@]}" \

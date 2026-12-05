@@ -35,7 +35,9 @@ xcrun --sdk iphoneos clang++ "${flags[@]}" -std=c++17 -c "$repo/stretch.cpp" -o 
 xcrun --sdk iphoneos clang++ "${flags[@]}" -dynamiclib -Wl,-no_adhoc_codesign \
   -Wl,-install_name,@rpath/BilikaraMedia.framework/BilikaraMedia '-Wl,-exported_symbol,_bm_*' \
   "$work/probe.o" "$work/stretch.o" "$prefix/lib/libavformat.a" "$prefix/lib/libavcodec.a" \
-  "$prefix/lib/libswresample.a" "$prefix/lib/libavutil.a" -o "$framework/BilikaraMedia"
+  "$prefix/lib/libswresample.a" "$prefix/lib/libavutil.a" \
+  -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
+  -o "$framework/BilikaraMedia"
 cat >"$framework/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

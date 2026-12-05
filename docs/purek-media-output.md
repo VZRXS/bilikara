@@ -635,7 +635,8 @@ companion 缺少 L1 时使用 T3。
 | --- | --- | --- |
 | Android | MediaCodec 解码 → GLES → MediaCodec 编码（含定格和卡片） | 模拟器设备测试；硬件编码器、发热和耗电需真机 |
 | Windows | `h264_mf`（硬件 MFT 优先） | 需要 Windows 机器或 CI；本机只能确认构建配置 |
-| Linux、macOS | 软件 MPEG-2 720p（macOS 的 VideoToolbox 尚未接入构建） | 本机端到端测试（模拟接收端） |
+| Linux | 软件 MPEG-2 720p | 本机端到端测试（模拟接收端） |
+| macOS、iOS | 共享 libav VideoToolbox H.264 1080p；兼容 MPEG-2 720p 回退 | Apple 构建及真实接收端尚未验证 |
 
 模拟接收端测试和本机 MPEG-2 结果不能当作电视兼容性证据：电视是否接受 MPEG-2 TS、长时间连续流和片段边界
 的时间戳跳变、硬件编码器的码率控制，都需要真机验证。
@@ -748,7 +749,11 @@ iOS 的[标准 ARM64 设备构建](../media-libav/REBUILD.md#ios-cast-companion-
 libav/Signalsmith 实现。iOS 只提供 app 内 framework 的可信路径，Rust Cast Session 与桌面
 和 Android 共用 ABI 准入、能力报告、接收端会话和传输。组件只供接收端投屏使用。
 独立本机 HLS 在 iOS 仍返回不可用，普通 Web 播放由 WebKit 执行。
-iOS 尚未提供向共享 L2 管线交付 H.264 帧的 Apple 平台合成/编码适配器。
+iOS companion 使用相同的 Rust L2 连续流、卡片、L1 音频和时间轴管线，
+额外编入 FFmpeg 的 VideoToolbox H.264 编码（优先 1080p）及软件 MPEG-2
+（回退 720p）；不另建 iOS 投屏实现。H.264 编码启动失败时，只在接收端允许
+MPEG-2 TS 的条件下回退；否则沿用现有纯媒体回退。该 Apple 硬编与软件路径
+均未完成真实 iPhone/接收端的编译、功耗、热量、同步和长时间验收。
 标准签名未申请组播权限，真机若无法 SSDP 发现，可在局域网权限允许时手动输入描述 URL。
 软件转码、浏览器或接收器夹具不能替代真实 DLNA／AirPlay 资格验收。
 

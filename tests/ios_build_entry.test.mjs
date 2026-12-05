@@ -82,3 +82,18 @@ test('CI checks the actual iOS crate with SDK binding arguments and no export/si
   assert.ok(init >= 0 && init < step.indexOf('node scripts/ios.mjs check'),
     'Tauri initializes the iOS manifest feature selection before direct Cargo validation');
 });
+
+// Source-contract checks; the real iPhoneOS encoder and receiver still need Apple/TV tests.
+test('iOS L2 extends the shared mobile codec profile instead of forking Cast Session', () => {
+  const ios = readFileSync(new URL('../xtask/src/ios_libav.rs', import.meta.url), 'utf8');
+  const shared = readFileSync(new URL('../xtask/src/mobile_libav.rs', import.meta.url), 'utf8');
+  const exports = readFileSync(new URL('../media-libav/cast-exports.txt', import.meta.url), 'utf8').trim().split(/\r?\n/);
+  assert.match(shared, /--enable-encoder=aac/);
+  assert.match(ios, /--enable-encoder=aac,h264_videotoolbox,mpeg2video/);
+  assert.match(ios, /--enable-videotoolbox/);
+  for (const symbol of ['bm_l2_info_v1', 'bm_live_l2_v1']) {
+    assert.ok(exports.includes(symbol), symbol);
+  }
+  const cast = readFileSync(new URL('../rust-runtime/src/native_host/cast_session/show.rs', import.meta.url), 'utf8');
+  assert.match(cast, /TranscodeCodec::Mpeg2/);
+});

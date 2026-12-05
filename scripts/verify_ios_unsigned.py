@@ -24,7 +24,13 @@ CAST_SOURCE_SHA = 'cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f
 CAST_SOURCE_KIT = 'BilikaraMedia-source-kit.zip'
 CAST_EXPORTS = {'_' + name for name in
                 (Path(__file__).resolve().parents[1] / 'media-libav/cast-exports.txt').read_text().splitlines()}
-CAST_SYSTEM_LIBRARIES = {'/usr/lib/libSystem.B.dylib', '/usr/lib/libc++.1.dylib'}
+CAST_SYSTEM_LIBRARIES = {
+    '/usr/lib/libSystem.B.dylib', '/usr/lib/libc++.1.dylib',
+    '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation',
+    '/System/Library/Frameworks/CoreMedia.framework/CoreMedia',
+    '/System/Library/Frameworks/CoreVideo.framework/CoreVideo',
+    '/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox',
+}
 
 
 def require(condition, message):
@@ -120,9 +126,10 @@ def verify_cast_source(ipa, licenses):
         require(required <= set(kit.namelist()) and all(kit.getinfo(name).file_size > 0 for name in required),
                 'Incomplete iOS cast rebuild kit')
         require(hashlib.sha256(kit.read(archive)).hexdigest() == CAST_SOURCE_SHA, 'Unexpected FFmpeg source archive')
-        for feature in ('AAC_ENCODER', 'H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER'):
+        for feature in ('AAC_ENCODER', 'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER',
+                        'H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER'):
             require(f'#define CONFIG_{feature} 1'.encode() in kit.read('records/config_components.h').splitlines(),
-                    f'Missing native L0/L1 build capability: {feature}')
+                    f'Missing native iOS cast build capability: {feature}')
     return digest
 
 

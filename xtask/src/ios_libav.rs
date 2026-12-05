@@ -2,6 +2,20 @@
 use crate::{Result, libav_prepare as paths, mobile_libav as media};
 use std::{env, ffi::OsString, fs, path::PathBuf, process::Command};
 
+// L0/L1 reuse the identical Android/iOS codec profile. iOS additionally
+// admits the shared L2 VideoToolbox H.264 encoder with a software MPEG-2
+// fallback, without duplicating session, mux, overlay or audio implementation.
+fn ios_cast_configure() -> Vec<&'static str> {
+    media::CAST_CONFIGURE
+        .iter()
+        .map(|&flag| match flag {
+            "--enable-encoder=aac" => "--enable-encoder=aac,h264_videotoolbox,mpeg2video",
+            other => other,
+        })
+        .chain(std::iter::once("--enable-videotoolbox"))
+        .collect()
+}
+
 pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Err("iOS media requires Xcode and the iPhoneOS SDK".into());
@@ -38,7 +52,7 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
         .arg(root.join("media-libav/build-ios-cast.sh"))
         .arg(work.path())
         .arg(media::VERSION)
-        .args(media::CAST_CONFIGURE);
+        .args(ios_cast_configure());
     media::execute(build, &work.path().join("build.log"), 3600)?;
 
     let framework = work.path().join("BilikaraMedia.framework");
@@ -73,4 +87,24 @@ Re-embed and sign the app with your own authorization on iOS.
     fs::rename(framework, &out)?;
     println!("{}", out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ios_l2_encoder_extends_the_shared_mobile_codec_profile() {
+        let ios = ios_cast_configure();
+        assert!(media::CAST_CONFIGURE.contains(&"--enable-encoder=aac"));
+        assert!(
+            !media::CAST_CONFIGURE
+                .iter()
+                .any(|flag| flag.contains("mpeg2video"))
+        );
+        assert!(ios.contains(&"--enable-encoder=aac,h264_videotoolbox,mpeg2video"));
+        assert!(ios.contains(&"--enable-videotoolbox"));
+        assert!(ios.contains(&"--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus"));
+        assert_eq!(ios.len(), media::CAST_CONFIGURE.len() + 1);
+    }
 }

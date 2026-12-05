@@ -86,7 +86,8 @@ class IosCastPackagingTests(unittest.TestCase):
                          'media-libav/build-ios-cast.sh', 'media-libav/cast-exports.txt', 'xtask/src/ios_libav.rs',
                          'xtask/src/mobile_libav.rs', 'xtask/Cargo.lock', 'REBUILD-IOS.md'):
                 archive.writestr(name, 'fixture')
-            features = ['H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER']
+            features = ['H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER',
+                        'H264_VIDEOTOOLBOX_ENCODER', 'MPEG2VIDEO_ENCODER']
             if not omit_encoder:
                 features.append('AAC_ENCODER')
             archive.writestr('records/config_components.h', '\n'.join(f'#define CONFIG_{name} 1' for name in features))
