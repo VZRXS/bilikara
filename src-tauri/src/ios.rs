@@ -99,31 +99,10 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, Failure> {
     if let Ok(cache) = app.path().app_cache_dir() {
         crate::ios_export::clean_stale(&cache.join("playlist-export-documents"));
     }
-    // Rendering stays in the shared Rust service. The bundled font is copied
-    // to private cache only on first export; an I/O failure remains retryable.
-    let export_assets = app.asset_resolver();
-    let cache = app.path().app_cache_dir().map_err(|e| e.to_string());
+    // Rendering stays in the shared Rust service, as on Android and desktop.
     let version = app.package_info().version.to_string();
-    let ready = std::sync::OnceLock::new();
-    host.set_export_renderer(Arc::new(move |spec, output| {
-        let cache = cache
-            .as_ref()
-            .map_err(Clone::clone)?
-            .join("playlist-export-font");
-        let path = cache.join("SourceHanSans-VF.ttf");
-        if ready.get().is_none()
-            && serde_json::from_str::<serde_json::Value>(spec).is_ok_and(|s| s["format"] != "csv")
-        {
-            std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-            let font = export_assets
-                .get("fonts/SourceHanSans-VF.ttf".to_owned())
-                .ok_or("Bundled export font unavailable")?;
-            std::fs::write(&path, font.bytes).map_err(|e| e.to_string())?;
-            let _ = ready.set(());
-        }
-        bilikara_runtime::native_host::render_rust_export(spec, output, &path, &version)
-    }))
-    .map_err(|e| Failure::new(Stage::WorkerStart, None, &e))?;
+    host.set_export_renderer(crate::mobile_export::renderer(app.handle(), version))
+        .map_err(|e| Failure::new(Stage::WorkerStart, None, &e))?;
     Ok(host)
 }
 

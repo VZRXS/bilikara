@@ -20,6 +20,9 @@ signed release. The technical bootstrap names `android-alpha.html` and
   records, clears current singers/queue/session records, and retains global
   history, login and settings. Export's source selector includes every archived
   session, grouped by date, as well as current-session and all-history records.
+  Host saves and Remote downloads render CSV and images in the shared Rust
+  export service with the bundled font, the same output as desktop and iOS;
+  the Android shell only saves the finished file through the document picker.
   Archives remain in the authoritative Rust checkpoint, not a parallel store.
   There is a 1,000 archive / existing checkpoint-size safety limit; reaching it
   reports an error and preserves records, never silently deletes an old session.

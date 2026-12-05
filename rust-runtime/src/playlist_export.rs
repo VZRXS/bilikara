@@ -231,4 +231,74 @@ mod tests {
         assert!(csv.ends_with("\r\n"));
         assert_eq!(artifact.mime_type, "text/csv; charset=utf-8");
     }
+
+    fn png_size(bytes: &[u8]) -> (u32, u32) {
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        (word(16), word(20))
+    }
+
+    // Every platform (desktop, Android, iOS) renders images here: Unicode rows,
+    // one page per page size, an empty export still has one page, and the
+    // largest page size stays a single PNG.
+    #[test]
+    fn images_render_unicode_and_stream_every_page_including_empty_history() {
+        let font_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../static/fonts/SourceHanSans-VF.ttf");
+        let row = ExportEntry {
+            title: "【カラオケ】僕らのLIVE 君とのLIFE · 测试长标题".into(),
+            display_title: "【カラオケ】僕らのLIVE 君とのLIFE · 测试长标题".into(),
+            requester_name: "Kevin".into(),
+            owner_name: "测试 UP".into(),
+            owner_mid: "42".into(),
+            resolved_url: "https://www.bilibili.com/video/BV1z84y1p7oS".into(),
+            part_title: "P1".into(),
+            timestamp: Some(1_789_210_000.0),
+            ..Default::default()
+        };
+        let export = |rows: usize, page_size: usize| {
+            export_image(&ImageExportRequest {
+                entries: vec![row.clone(); rows],
+                font_path: font_path.clone(),
+                title: "bilikara 歌单导出".into(),
+                page_size,
+                app_version: "0.9.0".into(),
+            })
+            .unwrap()
+        };
+        let five = export(5, 50);
+        assert_eq!(five.mime_type, "image/png");
+        assert!(five.missing_glyphs.is_empty(), "{:?}", five.missing_glyphs);
+        let (width, five_height) = png_size(&five.bytes);
+        let pages = export(61, 50);
+        assert_eq!(pages.mime_type, "application/zip");
+        let mut zip = zip::ZipArchive::new(Cursor::new(pages.bytes)).unwrap();
+        assert_eq!(zip.len(), 2);
+        let mut heights = Vec::new();
+        for index in 0..2 {
+            let mut entry = zip
+                .by_name(&format!("bilikara-playlist-page-{:02}.png", index + 1))
+                .unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            let (page_width, height) = png_size(&bytes);
+            assert_eq!(page_width, width);
+            heights.push(height);
+        }
+        // Pages hold 50 and 11 rows; every row adds the same height.
+        assert_eq!((heights[0] - heights[1]) % 39, 0);
+        let row_height = (heights[0] - heights[1]) / 39;
+        assert!(row_height > 0);
+        let base = heights[1] - 11 * row_height;
+        assert_eq!(five_height, base + 5 * row_height);
+        let largest = export(200, 200);
+        assert_eq!(largest.mime_type, "image/png");
+        assert_eq!(png_size(&largest.bytes), (width, base + 200 * row_height));
+        // An empty history still produces one complete page.
+        let empty = export(0, 200);
+        assert_eq!(empty.mime_type, "image/png");
+        let (empty_width, empty_height) = png_size(&empty.bytes);
+        assert_eq!(empty_width, width);
+        assert!(empty_height >= base && empty_height <= five_height);
+    }
 }

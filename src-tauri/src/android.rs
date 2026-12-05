@@ -1,6 +1,6 @@
 //! Android's in-process Rust Host. The shell resolves private storage and serves
 //! the existing bundled Host/Remote assets; it owns no playlist business rules.
-use bilikara_runtime::native_host::{Asset, NativeHost, RemoteExportRenderer};
+use bilikara_runtime::native_host::{Asset, NativeHost};
 use bilikara_runtime::{AppStateRequest, execute_app_state};
 use serde::Serialize;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,7 +19,7 @@ impl AndroidBootstrap {
     }
 }
 
-type AndroidHostSetup = (bool, RemoteExportRenderer, String);
+type AndroidHostSetup = (bool, String);
 
 // Fixed native UI action from the packaged startup document only. No URL or
 // provider name comes from JavaScript; Android resolves its active component.
@@ -92,10 +92,6 @@ async fn android_alpha_status(
         .with_webview(move |webview| {
             webview.jni_handle().exec(move |env, activity, view| {
                 let result: Result<AndroidHostSetup, jni::errors::Error> = (|| {
-                    let vm = env.get_java_vm()?;
-                    // Retain the class, not Activity/WebView, for HTTP workers.
-                    let class = env.get_object_class(activity)?;
-                    let class = env.new_global_ref(class)?;
                     let version = env
                         .call_method(activity, "installedAppVersion", "()Ljava/lang/String;", &[])?
                         .l()?;
@@ -114,34 +110,7 @@ async fn android_alpha_status(
                             ],
                         )?
                         .z()?;
-                    let renderer: RemoteExportRenderer = Arc::new(move |spec, path| {
-                        let mut env = vm
-                            .attach_current_thread()
-                            .map_err(|_| "export_attach".to_owned())?;
-                        let result = env.with_local_frame(8, |env| -> jni::errors::Result<i32> {
-                            let spec = env.new_string(spec)?;
-                            let path = env.new_string(path.to_string_lossy())?;
-                            let class: &jni::objects::JClass<'_> = class.as_obj().into();
-                            env.call_static_method(
-                                class,
-                                "renderRemoteExport",
-                                "(Ljava/lang/String;Ljava/lang/String;)I",
-                                &[
-                                    jni::objects::JValue::Object(&spec),
-                                    jni::objects::JValue::Object(&path),
-                                ],
-                            )?
-                            .i()
-                        });
-                        if result.is_err() {
-                            let _ = env.exception_clear();
-                        }
-                        match result {
-                            Ok(0) => Ok(()),
-                            _ => Err("export_render".into()),
-                        }
-                    });
-                    Ok((ready, renderer, version))
+                    Ok((ready, version))
                 })();
                 if result.is_err() {
                     let _ = env.exception_clear();
@@ -158,9 +127,17 @@ async fn android_alpha_status(
     })
     .await
     .map_err(|_| "Cannot initialize Android window controls".to_owned())?;
-    let window_controls_ready = if let Some((ready, renderer, version)) = bridge {
+    // Exports render in the shared Rust service with the bundled font, as on
+    // desktop and iOS; this does not depend on the Activity bridge.
+    let app = window.app_handle();
+    let version = bridge.as_ref().map_or_else(
+        || app.package_info().version.to_string(),
+        |(_, version)| version.clone(),
+    );
+    bootstrap
+        .with_host(|host| host.set_export_renderer(crate::mobile_export::renderer(app, version)))?;
+    let window_controls_ready = if let Some((ready, version)) = bridge {
         bootstrap.with_host(|host| {
-            host.set_export_renderer(renderer)?;
             // Missing version facts disable release popups, never Host startup.
             let _ = host.set_app_version(&version);
             Ok(ready)

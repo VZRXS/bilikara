@@ -9,10 +9,6 @@ import androidx.annotation.Keep
 // Keep the original Java class and inherited JNI methods for native callers.
 class NativeHostActivity : MainActivity()
 open class MainActivity : TauriActivity() {
-  companion object {
-    @JvmStatic @Keep
-    fun renderRemoteExport(spec: String, destination: String): Int = PlaylistExport.renderRemote(spec, destination)
-  }
   private var networkReady = false
   private val webViewDiagnostics = HostWebViewDiagnostics(this)
   private val hostWindowControls = HostWindowControls(this)

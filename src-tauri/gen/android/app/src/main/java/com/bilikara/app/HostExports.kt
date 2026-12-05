@@ -73,7 +73,7 @@ internal class HostExports(private val activity: AppCompatActivity) {
     }
   }
   private data class Pending(val request: ExportRequest, val reply: JavaScriptReplyProxy,
-    var document: PlaylistExport? = null)
+    var file: java.io.File? = null)
   private var pending: Pending? = null
   private var installed = false
   private val picker = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -87,11 +87,9 @@ internal class HostExports(private val activity: AppCompatActivity) {
       Thread({
         try {
           activity.contentResolver.openOutputStream(uri, "w")?.use { stream ->
-            requireNotNull(job.document).writeTo(stream)
+            requireNotNull(job.file).inputStream().use { it.copyTo(stream) }
           } ?: error("No output stream")
           activity.runOnUiThread { complete(job, "saved") }
-        } catch (_: OutOfMemoryError) {
-          activity.runOnUiThread { complete(job, "failed", "导出图片内存不足，请减少每页歌曲数或改用 CSV") }
         } catch (_: Exception) {
           activity.runOnUiThread { complete(job, "failed", "无法保存导出文件，请检查剩余空间或重新选择位置") }
         }
@@ -102,7 +100,8 @@ internal class HostExports(private val activity: AppCompatActivity) {
   private fun complete(job: Pending, status: String, error: String = "") {
     if (pending !== job) return
     pending = null
-    job.document = null
+    job.file?.delete()
+    job.file = null
     reply(job.reply, job.request.id, status, error)
   }
 
@@ -134,42 +133,61 @@ internal class HostExports(private val activity: AppCompatActivity) {
         pending = job
         val cookie = CookieManager.getInstance().getCookie(origin).orEmpty()
         Thread({
+          var file: java.io.File? = null
           try {
             // Construct the sole allowed endpoint ourselves, with the Host's
-            // HttpOnly session. No credentials ever cross the JS bridge.
-            val connection = URL("$origin/api/playlist/export-data?source=${request.source}").openConnection() as HttpURLConnection
-            val payload = try {
+            // HttpOnly session. No credentials ever cross the JS bridge. The
+            // shared Rust service renders the file, as on desktop and iOS.
+            val query = "format=${request.format}&source=${Uri.encode(request.source)}&page_size=${request.pageSize}"
+            val connection = URL("$origin/api/playlist/export?$query").openConnection() as HttpURLConnection
+            val (mime, name) = try {
               connection.instanceFollowRedirects = false
               connection.connectTimeout = 5000
-              connection.readTimeout = 30000
+              // The Host renders the whole file before its response starts.
+              connection.readTimeout = 180000
               connection.setRequestProperty("Cookie", cookie)
               connection.setRequestProperty("Origin", origin)
-              require(connection.responseCode == 200) { "Export HTTP failure" }
-              connection.inputStream.use { inputStream ->
-                val bytes = ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                  val count = inputStream.read(buffer)
-                  if (count < 0) break
-                  require(bytes.size() + count <= 17 * 1024 * 1024) { "Export too large" }
-                  bytes.write(buffer, 0, count)
+              if (connection.responseCode != 200) throw ExportFailure(hostMessage(connection))
+              val mime = connection.contentType.orEmpty().substringBefore(';').trim()
+              require(mime in listOf("text/csv", "image/png", "application/zip")) { "Unexpected export type" }
+              val name = requireNotNull(Regex("filename=\"(bilikara-[A-Za-z0-9._-]{1,160}\\.(?:csv|png|zip))\"")
+                .find(connection.getHeaderField("Content-Disposition").orEmpty())?.groupValues?.get(1))
+              val directory = java.io.File(activity.cacheDir, "host-exports").apply { mkdirs() }
+              // Only one Host export is pending; earlier files are abandoned leftovers.
+              directory.listFiles()?.forEach { it.delete() }
+              val target = java.io.File.createTempFile("bilikara-export-", ".tmp", directory)
+              file = target
+              connection.inputStream.use { input ->
+                target.outputStream().use { output ->
+                  val buffer = ByteArray(64 * 1024)
+                  var total = 0L
+                  while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= 256L * 1024 * 1024) { "Export too large" }
+                    output.write(buffer, 0, count)
+                  }
                 }
-                JSONObject(bytes.toString("UTF-8"))
               }
+              mime to name
             } finally { connection.disconnect() }
-            require(payload.optBoolean("ok"))
-            val document = PlaylistExport.fromSnapshot(request, payload.getJSONObject("data"))
+            val target = requireNotNull(file)
             activity.runOnUiThread {
               if (pending === job) {
-                job.document = document
+                job.file = target
                 try {
                   picker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(document.mime).putExtra(Intent.EXTRA_TITLE, document.filename))
+                    .setType(mime).putExtra(Intent.EXTRA_TITLE, name))
                 } catch (_: Exception) { complete(job, "failed", "无法打开系统文件保存窗口") }
-              }
+              } else target.delete()
             }
+          } catch (failure: ExportFailure) {
+            file?.delete()
+            activity.runOnUiThread { complete(job, "failed", failure.message.orEmpty()) }
           } catch (_: Exception) {
-            activity.runOnUiThread { complete(job, "failed", "无法读取导出记录，请返回 Host 后重试；记录过大时请选择本场记录") }
+            file?.delete()
+            activity.runOnUiThread { complete(job, "failed", "无法生成导出文件，请返回 Host 后重试；记录过大时请减少每页歌曲数或改用 CSV") }
           }
         }, "bilikara-export-prepare").start()
       }
@@ -178,6 +196,23 @@ internal class HostExports(private val activity: AppCompatActivity) {
     return true
   }
 }
+
+private class ExportFailure(message: String) : Exception(message)
+
+/** The Host's own bounded error text, or a generic retry hint. */
+private fun hostMessage(connection: HttpURLConnection): String = try {
+  val body = connection.errorStream?.use { stream ->
+    val bytes = ByteArray(4096)
+    var size = 0
+    while (size < bytes.size) {
+      val count = stream.read(bytes, size, bytes.size - size)
+      if (count < 0) break
+      size += count
+    }
+    String(bytes, 0, size, Charsets.UTF_8)
+  }.orEmpty()
+  JSONObject(body).optString("error").take(200).ifEmpty { null }
+} catch (_: Exception) { null } ?: "无法生成导出文件，请返回 Host 后重试"
 
 internal data class ExportRequest(val id: String, val format: String, val source: String, val pageSize: Int) {
   companion object {

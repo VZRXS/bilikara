@@ -78,6 +78,8 @@ mod ios_presentation;
 mod ios_presentation_policy;
 #[cfg(target_os = "ios")]
 mod ios_scene_accessory;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile_export;
 #[cfg(any(target_os = "ios", test))]
 mod mobile_navigation;
 #[cfg(any(test, target_os = "ios", target_os = "macos", target_os = "windows"))]
