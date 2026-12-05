@@ -171,7 +171,15 @@ fn open_companion() -> Result<LibavMetadataProbe, &'static str> {
 
 pub(super) fn output_available() -> bool {
     #[cfg(target_os = "ios")]
-    return super::super::ios_cast_media::companion().is_ok();
+    {
+        // The installed framework is immutable. Preserve a cheap availability
+        // check for snapshots while retaining the shared negotiation path.
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        return super::super::ios_cast_media::companion().is_ok_and(|path| {
+            *AVAILABLE
+                .get_or_init(|| load_companion(path).is_ok_and(|probe| probe.cast_mux_available()))
+        });
+    }
     #[cfg(not(target_os = "ios"))]
     crate::media_routing::output_companion().is_some()
 }

@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
-import {iosCastFramework, iosCheckInvocation, iosInvocation, iosReleaseVersion} from '../scripts/ios.mjs';
+import {iosBuildNeedsCastMedia, iosCheckInvocation, iosInvocation, iosReleaseVersion} from '../scripts/ios.mjs';
 
 test('only valid release tags set the embedded numeric iOS version', () => {
   assert.equal(iosReleaseVersion({GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'v0.9.0'}), null);
@@ -15,15 +15,18 @@ test('only valid release tags set the embedded numeric iOS version', () => {
 });
 
 const apple = {iphoneos: "/fixture/SDK 真机 '$(literal)'", iphonesimulator: '/fixture/Simulator SDK'};
-test('the cast framework is opt-in and applies only to a single device target', () => {
-  const framework = path.resolve('中文 test', 'BilikaraMedia.framework');
-  const env = {BILIKARA_IOS_CAST_FRAMEWORK:framework};
-  assert.equal(iosCastFramework('build', ['--target', 'aarch64'], {}), null);
-  assert.equal(iosCastFramework('build', ['--target=aarch64'], env), framework);
-  for (const args of [[], ['--target','aarch64-sim'], ['--','--target','aarch64'],
-    ['--target','aarch64','--target','x86_64']]) {
-    assert.throws(() => iosCastFramework('build', args, env), /device build/);
+test('ordinary device builds require the cast framework and Simulator builds omit it', () => {
+  for (const args of [[], ['--target', 'aarch64'], ['--target=aarch64'], ['-t', 'aarch64']]) {
+    assert.equal(iosBuildNeedsCastMedia('build', args), true);
   }
+  for (const target of ['aarch64-sim', 'x86_64']) {
+    assert.equal(iosBuildNeedsCastMedia('build', ['--target', target]), false);
+  }
+  assert.equal(iosInvocation('build', [], apple, {}).args.includes('aarch64'), true);
+  assert.equal(iosBuildNeedsCastMedia('dev', []), false);
+  assert.equal(iosBuildNeedsCastMedia('check', []), false);
+  assert.throws(() => iosBuildNeedsCastMedia('build', ['--target', 'aarch64', '--target', 'aarch64-sim']), /separate invocations/);
+  assert.throws(() => iosBuildNeedsCastMedia('build', ['--target', 'aarch64', 'aarch64-sim']), /separate invocations/);
 });
 
 test('iOS development retains a packaged origin and forwards locked Cargo arguments through Xcode', () => {

@@ -130,6 +130,8 @@ jobs:
       - name: Setup iOS build tools
         id: ios-environment
         uses: ./.github/actions/ios-toolchain
+        with:
+          cast-media: 'true'
 
       - name: Check Ad Hoc signing inputs
         env:

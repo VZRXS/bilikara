@@ -109,6 +109,9 @@ function verify(ipa,receipt,stage) {
     const platforms=[...command('xcrun',['vtool','-show-build',path.join(app,executable)]).matchAll(/^\s*platform\s+(\S+)/gm)].map(match=>match[1]);
     requireSigning(platforms.length===1 && platforms[0]==='IOS','ios_device_platform');
     command('codesign',['--verify','--deep','--strict',app]);
+    command('codesign',['--verify','--strict',path.join(app,'Frameworks','BilikaraMedia.framework')]);
+    const castCompanion=JSON.parse(command('python3',[path.join(root,'scripts/verify_ios_unsigned.py'), 'cast', ipa,
+      '--objdump', command('xcrun',['--find','llvm-objdump']), '--signed'],120000));
     const entitlements=path.join(temporary,'entitlements.plist');
     writeFileSync(entitlements,command('codesign',['--display','--entitlements','-', '--xml',app]),{mode:0o600,encoding:'utf8'});
     validateSignedEntitlements(inspectPlist('entitlements',entitlements).entitlements,profile);
@@ -126,7 +129,7 @@ function verify(ipa,receipt,stage) {
     const result={schema_version:1,commit:process.env.GITHUB_SHA ?? null,bundleId,signing:'apple-adhoc',architecture:'arm64',
       sha256:digest,profileExpiresAt:profile.expiresAt,registeredDeviceCount:profile.deviceCount,
       xcode:command('xcodebuild',['-version']),rust:command('rustc',['--version']),node:process.version,
-      installation:'not_tested',playback:'unverified'};
+      castCompanion,installation:'not_tested',playback:'unverified'};
     writeFileSync(path.join(stage,'build-info.json'),JSON.stringify(result,null,2),'utf8');
     return {signing:result.signing,sha256:digest,installation:result.installation};
   });

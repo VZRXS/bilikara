@@ -225,7 +225,7 @@ and [local-network privacy](https://developer.apple.com/documentation/technotes/
 | QuickJS | iOS device/simulator bindgen enabled; actual C compilation and execution require the corresponding SDK. |
 | Export/fonts | Shared renderer is present; mobile renderer registration, font discovery, system sharing and temporary-file ownership remain to be implemented/verified. |
 | Automatic volume | The iOS shell selects the statically linked Rust AAC-LC/FLAC scanner. First enable must actually decode the current cached audio before confirming availability; old sidecars or a saved enable preference cannot qualify a new process. Device energy, interruptions and long playback remain unqualified. |
-| libav / Pure K / DLNA | Opt-in device builds can embed the ARM64 cast framework. The Host loads it only from the app bundle and negotiates L0/L1. A missing or incompatible framework leaves WebKit and Host startup available. |
+| libav / Pure K / DLNA | Standard ARM64 device builds embed the shared cast framework. The Host loads it only from the app bundle and the common Cast Session negotiates L0/L1. A missing or incompatible framework leaves WebKit and Host startup available. |
 | Updates | iOS rejects the Android APK workflow. Version checks, installation guidance and upgrade retention require a separate iOS implementation. |
 | Audio session | A narrow Rust/Objective-C adapter selects `AVAudioSessionCategoryPlayback` before Host startup and reports fixed startup errors. It does not activate audio at launch or request a microphone. Actual activation and routing remain device checks. |
 | Lifecycle / audience | A scene-bound UIKit adapter discovers independent external scenes and opens the shared muted audience compositor only on explicit activation. Host audio and Rust state remain authoritative. Physical AirPlay/HDMI, interruptions and background playback still require device qualification. |
@@ -900,9 +900,16 @@ dialog accepts a plain DLNA description URL through Rust preparation/connect,
 while official Pure K authorization keeps its existing separate step. A missing
 companion displays an explicit cause and keeps playback local. An admitted,
 explicit output request still goes through Rust's existing authority/codec
-checks. For an experimental ARM64 device build, use the
+checks. Standard ARM64 device builds construct and verify the framework using the
 [iOS cast companion recipe](../media-libav/REBUILD.md#ios-cast-companion-artifact-check).
 The framework serves the network receiver through the shared Rust Cast Session.
+Local-network access still requires the user's approval. The standard app
+does not request Apple's restricted multicast entitlement, so SSDP discovery
+can be unavailable on a device. Manual DLNA description URL entry and authorized
+Pure K QR use the same Rust connection path and still require LAN access.
+No L2 compositor is registered for iOS. Adding it would require an Apple
+VideoToolbox frame composition/encode adapter for the existing Rust compositor
+contract and physical receiver validation.
 The separate local HLS preview, WebKit audio, and cache routes continue to use
 their existing backends. The ordinary build can omit the framework.
 

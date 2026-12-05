@@ -6,12 +6,14 @@ mod bbdown;
 mod compliance;
 mod config;
 mod files;
+mod ios_libav;
 mod libav;
 mod libav_cache;
 mod libav_prepare;
 #[cfg(test)]
 mod libav_prerequisite_tests;
 mod macos;
+mod mobile_libav;
 mod native_package;
 mod release;
 #[cfg(test)]
@@ -60,6 +62,9 @@ fn run() -> Result<()> {
     }
     if action == "verify-android-apk" {
         return android_apk::run(args.collect());
+    }
+    if action == "ios-libav" {
+        return ios_libav::run(args.collect());
     }
     if action == "android-libav" {
         return android_libav::run(args.collect());

@@ -81,7 +81,7 @@ export function prepareIosBranding(root = repository) {
   return {source: sourceFile, icons: expected.size};
 }
 
-export function configureIosAssetCompilation(root = repository, run = command, castFramework = null) {
+export function configureIosAssetCompilation(root = repository, run = command, castFramework = null, signCastFramework = true) {
   const project = path.dirname(path.dirname(generatedDirectory(root)));
   regular(path.join(project, 'project.yml'));
   const spec = path.join(project, 'bilikara-branding.generated.json');
@@ -101,7 +101,7 @@ export function configureIosAssetCompilation(root = repository, run = command, c
     // Tauri's generated application target is named after the Cargo package.
     // The embed-only dependency lets Rust discover and negotiate it at launch.
     overrides.targets = {bilikara_iOS: {
-      dependencies: [{framework: castFramework, link: false, embed: true, codeSign: true}],
+      dependencies: [{framework: castFramework, link: false, embed: true, codeSign: signCastFramework}],
     }};
   }
   writeFileSync(spec, JSON.stringify(overrides, null, 2) + '\n', 'utf8');

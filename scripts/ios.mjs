@@ -3,7 +3,8 @@
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import {readFileSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {configureIosAssetCompilation, prepareIosBranding, verifyIconSources} from './ios-branding.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -56,6 +57,9 @@ export function iosInvocation(action, args, apple, inherited = process.env) {
     // prevent the independent Host from resolving its embedded resources.
     tauriArgs.push('--no-dev-server');
   }
+  if (iosBuildNeedsCastMedia(action, args) && !iosBuildTargets(args).length) {
+    tauriArgs.push('--target', 'aarch64');
+  }
   if (action !== 'init') {
     if (!cargoArgs.includes('--locked')) cargoArgs.push('--locked');
     tauriArgs.push('--', ...cargoArgs, ...cargoConfig);
@@ -73,24 +77,54 @@ export function iosCheckInvocation(apple, inherited = process.env) {
     '--lib', '--target', 'aarch64-apple-ios', ...build.args.slice(build.args.indexOf('--') + 1)], env: build.env};
 }
 
-export function iosCastFramework(action, args, env) {
-  const framework = env.BILIKARA_IOS_CAST_FRAMEWORK;
-  if (framework === undefined) return null;
+function iosAppArgs(args) {
   const separator = args.indexOf('--');
-  const appArgs = args.slice(0, separator < 0 ? args.length : separator);
-  const targets = appArgs.flatMap((arg, index) => {
-    if (arg === '--target' || arg === '-t') return [appArgs[index + 1]];
+  return separator < 0 ? args : args.slice(0, separator);
+}
+
+function iosBuildTargets(args) {
+  const appArgs = iosAppArgs(args);
+  return appArgs.flatMap((arg, index) => {
+    if (arg === '--target' || arg === '-t') {
+      const targets = [];
+      for (const next of appArgs.slice(index + 1)) {
+        if (next.startsWith('-')) break;
+        targets.push(next);
+      }
+      if (!targets.length) throw new Error('Missing iOS build target.');
+      return targets;
+    }
     if (arg.startsWith('--target=')) return [arg.slice('--target='.length)];
     return [];
   });
-  if (action !== 'build' || targets.length !== 1 || targets[0] !== 'aarch64' || !path.isAbsolute(framework)) {
-    throw new Error('The cast framework needs an absolute path and an explicit iOS device build (--target aarch64).');
+}
+
+export function iosBuildNeedsCastMedia(action, args) {
+  if (action !== 'build') return false;
+  const targets = iosBuildTargets(args);
+  const device = targets.length === 0 || targets.some(target => !['aarch64-sim', 'x86_64'].includes(target));
+  if (device && targets.length > 1) throw new Error('Build iPhoneOS and Simulator in separate invocations.');
+  return device;
+}
+
+function buildCastFramework(directory) {
+  const framework = path.join(directory, 'BilikaraMedia.framework');
+  const args = ['run', '--manifest-path', path.join(root, 'xtask/Cargo.toml'), '--locked',
+    '--target', 'host-tuple', '--', 'ios-libav', '--out', framework];
+  if (process.env.BILIKARA_LIBAV_SOURCE_DIR) {
+    args.push('--source-dir', path.resolve(process.env.BILIKARA_LIBAV_SOURCE_DIR));
   }
+  const build = spawnSync('cargo', args, {cwd: root, stdio: 'inherit', timeout: 4200000});
+  if (build.error || build.status !== 0) throw new Error('iOS cast companion construction failed; check Xcode, GnuPG and the pinned FFmpeg source.');
   return framework;
 }
 
 function main() {
   const [action = 'doctor', ...args] = process.argv.slice(2);
+  let mediaDirectory;
+  const cleanup = () => {
+    if (mediaDirectory) rmSync(mediaDirectory, {recursive: true, force: true});
+  };
   try {
     if (action === 'release-version' && args.length === 0) {
       const version = iosReleaseVersion(process.env);
@@ -113,23 +147,20 @@ function main() {
       if (action === 'check' && args.length) throw new Error('ios check does not accept extra arguments');
       verifyIconSources();
       if (['dev', 'build'].includes(action)) {
-        const framework = iosCastFramework(action, args, process.env);
-        if (framework) {
-          const executable = path.join(framework, 'BilikaraMedia');
-          const platform = probe('xcrun', ['vtool', '-show-build', executable]).match(/^\s*platform\s+(\S+)/gm);
-          const arch = probe('xcrun', ['lipo', '-archs', executable]);
-          if (arch !== 'arm64' || platform?.length !== 1 || !/^\s*platform\s+IOS$/.test(platform[0])) {
-            throw new Error('The cast framework must be a thin ARM64 iPhoneOS binary.');
-          }
+        let framework = null;
+        if (iosBuildNeedsCastMedia(action, args)) {
+          mediaDirectory = mkdtempSync(path.join(tmpdir(), 'bilikara-ios-media-'));
+          framework = buildCastFramework(mediaDirectory);
         }
         prepareIosBranding();
-        configureIosAssetCompilation(root, undefined, framework);
+        configureIosAssetCompilation(root, undefined, framework, !iosAppArgs(args).includes('--no-sign'));
       }
       const invocation = action === 'check' ? iosCheckInvocation(apple) : iosInvocation(action, args, apple);
       const child = spawn(action === 'check' ? 'cargo' : process.execPath, invocation.args,
         {cwd: root, env: invocation.env, stdio: 'inherit'});
-      child.once('error', () => { console.error('Tauri iOS CLI could not start; run npm ci first.'); process.exitCode = 1; });
+      child.once('error', () => { cleanup(); console.error('Tauri iOS CLI could not start; run npm ci first.'); process.exitCode = 1; });
       child.once('exit', code => {
+        cleanup();
         process.exitCode = code ?? 1;
         if (code === 0 && action === 'init') {
           try {prepareIosBranding(); configureIosAssetCompilation();}
@@ -138,6 +169,7 @@ function main() {
       });
     }
   } catch (error) {
+    cleanup();
     console.error(error.message);
     process.exitCode = 1;
   }

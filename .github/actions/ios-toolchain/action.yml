@@ -1,5 +1,9 @@
 name: iOS build tools
 description: Select the CI Xcode baseline and install the pinned, verified XcodeGen build tool.
+inputs:
+  cast-media:
+    description: Check the pinned-source verification prerequisites for a device Bundle.
+    default: 'false'
 outputs:
   sdk-key:
     description: Identity of the selected Xcode and device/simulator SDKs.
@@ -52,3 +56,13 @@ runs:
         test -x "$ios_generator_root/xcodegen/bin/xcodegen"
         "$ios_generator_root/xcodegen/bin/xcodegen" --version
         echo "$ios_generator_root/xcodegen/bin" >> "$GITHUB_PATH"
+
+    - name: Check signed-source verification tools
+      if: inputs.cast-media == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v gpg || ! command -v gpgv; then
+          echo 'iOS device Bundle requires GnuPG (gpg and gpgv) in the runner image.' >&2
+          exit 1
+        fi

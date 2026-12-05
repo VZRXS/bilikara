@@ -95,6 +95,10 @@ test('iOS cast candidates embed the framework without linking it into startup', 
   assert.deepEqual(config.targets.bilikara_iOS.dependencies, [
     {framework, link:false, embed:true, codeSign:true},
   ]);
+  const unsigned = configureIosAssetCompilation(root, () => {}, framework, false);
+  assert.deepEqual(JSON.parse(readFileSync(unsigned, 'utf8')).targets.bilikara_iOS.dependencies, [
+    {framework, link:false, embed:true, codeSign:false},
+  ]);
   assert.equal(readFileSync(path.join(project, 'project.yml'), 'utf8'), original);
   assert.equal(JSON.parse(readFileSync(configureIosAssetCompilation(root, () => {}), 'utf8')).targets, undefined);
 });

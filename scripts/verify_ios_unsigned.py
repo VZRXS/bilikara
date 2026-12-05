@@ -5,6 +5,7 @@ IPA byte stream, written exclusively after all outer/inner entries pass.
 """
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath
 import plistlib
@@ -12,20 +13,17 @@ import re
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 
 CAST_FRAMEWORK = 'Frameworks/BilikaraMedia.framework/'
 CAST_EXECUTABLE = 'BilikaraMedia'
-CAST_EXPORTS = {
-    '_bm_abi_version', '_bm_get_info', '_bm_probe_metadata', '_bm_release',
-    '_bm_cast_info_v1', '_bm_cast_preflight_v1', '_bm_cast_mux_v1',
-    '_bm_live_info_v1', '_bm_live_check_v1', '_bm_live_ts_v1',
-    '_bm_l1_info_v1', '_bm_live_l1_v1',
-    '_bm_stretch_new_v1', '_bm_stretch_free_v1', '_bm_stretch_latency_v1',
-    '_bm_stretch_prime_v1', '_bm_stretch_process_v1',
-}
+CAST_SOURCE_SHA = 'cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635'
+CAST_SOURCE_KIT = 'BilikaraMedia-source-kit.zip'
+CAST_EXPORTS = {'_' + name for name in
+                (Path(__file__).resolve().parents[1] / 'media-libav/cast-exports.txt').read_text().splitlines()}
 CAST_SYSTEM_LIBRARIES = {'/usr/lib/libSystem.B.dylib', '/usr/lib/libc++.1.dylib'}
 
 
@@ -65,7 +63,7 @@ def checked_zip(source, limit, count):
     return archive
 
 
-def macho(data, file_type=2):
+def macho(data, file_type=2, signed=False):
     require(len(data) >= 32, 'Truncated Mach-O')
     magic, cpu, _, filetype, commands, length, _, _ = struct.unpack_from('<8I', data)
     require(magic == 0xfeedfacf and cpu == 0x100000c and filetype == file_type,
@@ -78,13 +76,15 @@ def macho(data, file_type=2):
         require(offset + 8 <= 32 + length, 'Truncated Mach-O command')
         command, size = struct.unpack_from('<2I', data, offset)
         require(size >= 8 and offset + size <= 32 + length, 'Invalid Mach-O command size')
-        require(command != 0x1d, 'IPA executable has a code signature')
+        require(signed or command != 0x1d, 'IPA executable has a code signature')
         load_commands.append((command, memoryview(data)[offset:offset + size]))
         if command == 0x32:
             require(size >= 24, 'Truncated build platform')
             platforms.append(struct.unpack_from('<I', data, offset + 8)[0])
         offset += size
     require(offset == 32 + length and platforms == [2], 'Expected iOS device platform, not Simulator')
+    require(not signed or sum(kind == 0x1d for kind, _ in load_commands) == 1,
+            'Signed framework lacks a code signature')
     return load_commands
 
 
@@ -97,7 +97,36 @@ def dylib_name(command):
     return name.decode('ascii')
 
 
-def verify_cast_companion(ipa, app, temporary, objdump):
+def verify_cast_source(ipa, licenses):
+    files = {'COPYING.LGPLv2.1', 'LICENSE.md', 'Signalsmith-Stretch.txt',
+             'Signalsmith-Linear.txt', 'libav-source.txt', CAST_SOURCE_KIT}
+    require({licenses + name for name in files} <= set(ipa.namelist()),
+            'Incomplete iOS cast companion licenses/source')
+    for name in files - {CAST_SOURCE_KIT}:
+        require(0 < ipa.getinfo(licenses + name).file_size <= 65536, 'Invalid companion license size')
+    require(0 < ipa.getinfo(licenses + CAST_SOURCE_KIT).file_size <= 32 * 1024 ** 2, 'Invalid source kit size')
+    blob = ipa.read(licenses + CAST_SOURCE_KIT)
+    digest = hashlib.sha256(blob).hexdigest()
+    notice = ipa.read(licenses + 'libav-source.txt').decode('utf-8').splitlines()
+    require(f'Source kit SHA-256: {digest}' in notice and
+            f'Original FFmpeg source SHA-256: {CAST_SOURCE_SHA}' in notice, 'iOS cast source kit binding mismatch')
+    with checked_zip(io.BytesIO(blob), 64 * 1024 ** 2, 4000) as kit:
+        archive = 'source/ffmpeg-9.0.1.tar.xz'
+        required = {archive, archive + '.asc', 'source/ffmpeg-devel.asc', 'records/config.h',
+                    'records/config_components.h', 'media-libav/probe.c', 'media-libav/cast_mux.c',
+                    'media-libav/live_audio.c', 'media-libav/stretch.cpp', 'media-libav/signalsmith/sources.json',
+                    'media-libav/build-ios-cast.sh', 'media-libav/cast-exports.txt', 'xtask/src/ios_libav.rs', 'xtask/src/mobile_libav.rs',
+                    'xtask/Cargo.lock', 'REBUILD-IOS.md'}
+        require(required <= set(kit.namelist()) and all(kit.getinfo(name).file_size > 0 for name in required),
+                'Incomplete iOS cast rebuild kit')
+        require(hashlib.sha256(kit.read(archive)).hexdigest() == CAST_SOURCE_SHA, 'Unexpected FFmpeg source archive')
+        for feature in ('AAC_ENCODER', 'H264_DECODER', 'MOV_DEMUXER', 'MPEGTS_MUXER', 'FLAC_DECODER'):
+            require(f'#define CONFIG_{feature} 1'.encode() in kit.read('records/config_components.h').splitlines(),
+                    f'Missing native L0/L1 build capability: {feature}')
+    return digest
+
+
+def verify_cast_companion(ipa, app, temporary, objdump=None, signed=False):
     framework = app + CAST_FRAMEWORK
     binary = framework + CAST_EXECUTABLE
     plist_path = framework + 'Info.plist'
@@ -110,7 +139,7 @@ def verify_cast_companion(ipa, app, temporary, objdump):
             and plist.get('CFBundlePackageType') == 'FMWK'
             and plist.get('CFBundleSupportedPlatforms') == ['iPhoneOS'], 'Invalid cast companion plist')
     data = ipa.read(binary)
-    commands = macho(data, file_type=6)
+    commands = macho(data, file_type=6, signed=signed)
     ids = [dylib_name(command) for kind, command in commands if kind == 0xd]
     require(ids == ['@rpath/BilikaraMedia.framework/BilikaraMedia'], 'Invalid cast companion install name')
     for kind, command in commands:
@@ -122,21 +151,41 @@ def verify_cast_companion(ipa, app, temporary, objdump):
             minimum, = struct.unpack_from('<I', command, 12)
             require(minimum == 0x000f0000, 'Expected iOS cast companion deployment target 15.0')
 
-    # Read dyld's actual exports. A symbol-table T entry need not be exported.
-    require(Path(objdump).is_absolute(), 'An absolute llvm-objdump path is required')
-    with tempfile.TemporaryFile(dir=temporary) as output:
-        local = Path(temporary) / CAST_EXECUTABLE
-        local.write_bytes(data)
-        result = subprocess.run([objdump, '--macho', '--exports-trie', local],
-                                stdout=output, stderr=subprocess.DEVNULL, timeout=30, check=False)
-        require(result.returncode == 0 and output.tell() <= 1024 * 1024,
-                'Unable to inspect cast companion exports')
-        output.seek(0)
-        symbols = set(re.findall(rb'^0x[0-9a-fA-F]+[ \t]+(_bm_\w+)[ \t]*$', output.read(), re.MULTILINE))
-    require({symbol.encode('ascii') for symbol in CAST_EXPORTS} <= symbols,
-            'Missing L0/L1 cast companion exports')
+    if objdump is not None:
+        # Read dyld's actual exports. A symbol-table T entry need not be exported.
+        require(Path(objdump).is_absolute(), 'An absolute llvm-objdump path is required')
+        with tempfile.TemporaryFile(dir=temporary) as output:
+            local = Path(temporary) / CAST_EXECUTABLE
+            local.write_bytes(data)
+            result = subprocess.run([objdump, '--macho', '--exports-trie', local],
+                                    stdout=output, stderr=subprocess.DEVNULL, timeout=30, check=False)
+            require(result.returncode == 0 and output.tell() <= 1024 * 1024,
+                    'Unable to inspect cast companion exports')
+            output.seek(0)
+            symbols = set(re.findall(rb'^0x[0-9a-fA-F]+[ \t]+(_bm_\w+)[ \t]*$', output.read(), re.MULTILINE))
+        require({symbol.encode('ascii') for symbol in CAST_EXPORTS} <= symbols,
+                'Missing L0/L1 cast companion exports')
+    kit_digest = verify_cast_source(ipa, framework + 'Licenses/')
     return dict(architecture='arm64', platform='iOS', minimum_os='15.0',
-                size=len(data), digest='sha256:' + hashlib.sha256(data).hexdigest())
+                size=len(data), digest='sha256:' + hashlib.sha256(data).hexdigest(),
+                source_kit_digest='sha256:' + kit_digest, exports_checked=objdump is not None)
+
+
+def payload_app(names):
+    apps = {PurePosixPath(name).parts[1] for name in names
+            if len(PurePosixPath(name).parts) >= 2 and name.startswith('Payload/')}
+    require(len(apps) == 1 and next(iter(apps)).endswith('.app'), 'Expected exactly one Payload app')
+    return 'Payload/' + next(iter(apps)) + '/'
+
+
+def verify_cast_ipa(source, objdump, signed=False):
+    with tempfile.TemporaryDirectory(prefix='bilikara-cast-verify-') as temporary:
+        with checked_zip(source, 2 * 1024 ** 3, 20000) as ipa:
+            app = payload_app(ipa.namelist())
+            if not signed:
+                require(not any(name.endswith('embedded.mobileprovision') or '_CodeSignature' in PurePosixPath(name).parts
+                                for name in ipa.namelist()), 'IPA contains signing/provisioning material')
+            return verify_cast_companion(ipa, app, temporary, objdump, signed)
 
 
 def verify(source, sha, run_id, version, identifier, output=None, envelope=True, cast_objdump=None):
@@ -163,10 +212,7 @@ def verify(source, sha, run_id, version, identifier, output=None, envelope=True,
             outer.close()
         inner = checked_zip(ipa, 2 * 1024 ** 3, 20000)
         names = inner.namelist()
-        apps = {PurePosixPath(name).parts[1] for name in names
-                if len(PurePosixPath(name).parts) >= 2 and name.startswith('Payload/')}
-        require(len(apps) == 1 and next(iter(apps)).endswith('.app'), 'Expected exactly one Payload app')
-        app = 'Payload/' + next(iter(apps)) + '/'
+        app = payload_app(names)
         require(all(name == 'Payload/' or name.startswith(app) for name in names), 'Unexpected IPA payload')
         require(not any(name.endswith('embedded.mobileprovision') or '_CodeSignature' in PurePosixPath(name).parts
                         for name in names), 'IPA contains signing/provisioning material')
@@ -183,7 +229,7 @@ def verify(source, sha, run_id, version, identifier, output=None, envelope=True,
         require(app + 'Assets.car' in names, 'Missing compiled icon assets')
         require(any(name.startswith(app + 'AppIcon') and name.endswith('.png') for name in names), 'Missing icon PNG')
         cast_companion = (verify_cast_companion(inner, app, temporary, cast_objdump)
-                          if cast_objdump is not None else None)
+                          if cast_objdump is not None or any(name.startswith(app + CAST_FRAMEWORK) for name in names) else None)
         inner.close()
         size = ipa.stat().st_size
         with ipa.open('rb') as stream:
@@ -199,7 +245,14 @@ def verify(source, sha, run_id, version, identifier, output=None, envelope=True,
         return receipt
 
 
-if __name__ == '__main__':
+if __name__ == '__main__' and sys.argv[1:2] == ['cast']:
+    cast_parser = argparse.ArgumentParser(description='Verify the packaged ARM64 iOS L0/L1 framework')
+    cast_parser.add_argument('ipa')
+    cast_parser.add_argument('--objdump', required=True)
+    cast_parser.add_argument('--signed', action='store_true', help='Requires separate codesign verification')
+    cast_args = cast_parser.parse_args(sys.argv[2:])
+    print(json.dumps(verify_cast_ipa(cast_args.ipa, cast_args.objdump, cast_args.signed)))
+elif __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source')
     parser.add_argument('--sha', required=True)

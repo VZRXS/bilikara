@@ -29,24 +29,11 @@ fn bundle_binary(bundle: &Path) -> Result<PathBuf, &'static str> {
 #[cfg(target_os = "ios")]
 static COMPANION: OnceLock<Result<PathBuf, &'static str>> = OnceLock::new();
 
-/// The native application passes the directory containing its installed
-/// executable once before the Host starts. Missing optional media stays local.
+/// Register only the framework inside the installed app. The shared Cast
+/// Session performs ABI negotiation and capability reporting when needed.
 #[cfg(target_os = "ios")]
 pub fn configure_ios_cast_media(bundle: &Path) {
-    use crate::experimental_libav::{LibavMetadataProbe, ProbeError};
-
-    COMPANION.get_or_init(|| {
-        let binary = bundle_binary(bundle)?;
-        // SAFETY: the signed app's bundled code, never a media or HTTP path.
-        let probe = unsafe { LibavMetadataProbe::load(&binary) }.map_err(|error| match error {
-            ProbeError::NegotiationFailed(_) => "companion_negotiation_failed",
-            _ => "companion_load_failed",
-        })?;
-        if !probe.cast_mux_available() {
-            return Err("companion_remux_unavailable");
-        }
-        Ok(binary)
-    });
+    COMPANION.get_or_init(|| bundle_binary(bundle));
 }
 
 #[cfg(target_os = "ios")]

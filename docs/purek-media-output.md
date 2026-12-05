@@ -743,9 +743,13 @@ Host-only `/api/player/output-preview` 返回当前 generation、period 和私�
 仅 producer EOF 不能推进队列；播放列表写入 ENDLIST 后，当前 generation 的实际 ended 观察才可推进。
 双屏时 Host 画面静音，Audience 负责播放带处理音频的同一管线。
 
-iOS 可通过[实验性设备构建](../media-libav/REBUILD.md#ios-cast-companion-artifact-check)
-打包 L0/L1 投屏组件。组件只供接收端投屏使用。独立本机 HLS 管线在 iOS 仍返回不可用，
-普通 Web 播放继续由 WebKit 执行。
+iOS 的[标准 ARM64 设备构建](../media-libav/REBUILD.md#ios-cast-companion-artifact-check)
+通过 xtask 嵌入 L0/L1 投屏组件。iOS 与 Android 共用固定 FFmpeg 源码、编解码配置以及
+libav/Signalsmith 实现。iOS 只提供 app 内 framework 的可信路径，Rust Cast Session 与桌面
+和 Android 共用 ABI 准入、能力报告、接收端会话和传输。组件只供接收端投屏使用。
+独立本机 HLS 在 iOS 仍返回不可用，普通 Web 播放由 WebKit 执行。
+iOS 尚未提供向共享 L2 管线交付 H.264 帧的 Apple 平台合成/编码适配器。
+标准签名未申请组播权限，真机若无法 SSDP 发现，可在局域网权限允许时手动输入描述 URL。
 软件转码、浏览器或接收器夹具不能替代真实 DLNA／AirPlay 资格验收。
 
 浏览器展示按能力和播放器实现准入：Safari/WKWebView 优先使用系统 HLS；

@@ -93,35 +93,40 @@ the companion from current sources after restoring the C-only cache.
 
 ## iOS cast companion artifact check
 
-To build and embed the experimental device companion, use Xcode's iPhoneOS
-SDK, GnuPG, and the pinned signed source directory from the existing native
-source kit. The output directory's parent must exist.
+Standard ARM64 iPhoneOS builds through `scripts/ios.mjs build` construct the
+L0/L1 companion with xtask and embed it in the app. This applies to unsigned
+device and signed Ad Hoc builds. Xcode, its iPhoneOS SDK, GnuPG (`gpg` and
+`gpgv`), and the pinned Rust toolchain are required. Simulator and compile-only
+checks omit the device framework.
 
 ```sh
-bash media-libav/build-ios-cast.sh /absolute/source /absolute/output/BilikaraMedia.framework
-BILIKARA_IOS_CAST_FRAMEWORK=/absolute/output/BilikaraMedia.framework \
-  node scripts/ios.mjs build --debug --target aarch64 --no-sign --ci
+node scripts/ios.mjs build --debug --target aarch64 --no-sign --ci
+python3 scripts/verify_ios_unsigned.py cast /absolute/candidate.ipa \
+  --objdump "$(xcrun --find llvm-objdump)"
 ```
 
-The generated Xcode project embeds the framework as an optional dependency.
-Keep the pinned source archive, build script and shim with the corresponding
-source and relinking materials when preparing a distributable build.
-
-The casting candidate expects the device build of the companion at
-`Frameworks/BilikaraMedia.framework/BilikaraMedia` within the app. Its install
-name is `@rpath/BilikaraMedia.framework/BilikaraMedia`. Build the framework with
-the iPhoneOS SDK for ARM64 and deployment target iOS 15.0. Link the libav
-archives and Signalsmith into the framework so that only the system C/C++
-libraries are loaded separately.
+To rebuild only the framework, optionally from an offline signed source
+directory, run:
 
 ```sh
-python3 scripts/verify_ios_unsigned.py /absolute/candidate.ipa --ipa \
-  --sha "$candidate_sha" --run-id "$bundle_run_id" --version "$app_version" \
-  --identifier "$app_identifier" --require-cast-companion "$(xcrun --find llvm-objdump)"
+cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
+  ios-libav --out /absolute/output/BilikaraMedia.framework \
+  --source-dir /absolute/source
 ```
 
-The opt-in check inspects the unsigned IPA, device platform, framework import
-paths and actual dyld L0/L1 exports. It records the size and SHA-256 of the
-framework binary. Runtime ABI negotiation and receiver playback still require
-execution on Apple platforms. The ordinary unsigned-IPA verifier also accepts
-builds without the optional companion.
+Omit `--source-dir` to download the pinned upstream files. Ordinary device
+builds also accept `BILIKARA_LIBAV_SOURCE_DIR` for an offline source directory.
+The Android and iOS builder verify the same source digest and signer and pass
+one codec profile to FFmpeg. iPhoneOS uses static FFmpeg archives within a
+dynamically loaded, embed-only framework to keep Apple signing and dependency
+resolution within one framework. The target is ARM64 iPhoneOS 15.0, and the
+install name is `@rpath/BilikaraMedia.framework/BilikaraMedia`.
+
+The framework's `Licenses/` contains the original notices and the bound
+`BilikaraMedia-source-kit.zip` with the signed upstream source, the FFmpeg
+configuration, and all companion and build sources needed to rebuild and
+replace the framework. Re-embedding a rebuilt framework requires signing the
+app under the user's Apple authorization. Both Bundle lanes verify architecture,
+platform, imports, dyld L0/L1 exports and the source kit. The unsigned lane
+requires unsigned code and the Ad Hoc lane verifies both signatures. Runtime
+negotiates the ABI and receiver capabilities independently of packaging.

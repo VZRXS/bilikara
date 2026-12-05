@@ -381,7 +381,7 @@ test('iOS mobile lane builds the device IPA without entering Android signing or 
   includes(stage, ['plutil -lint', 'CFBundleIdentifier', 'NSAllowsArbitraryLoads', 'embedded.mobileprovision',
     'CFBundleShortVersionString', 'ios_release_version="${GITHUB_REF_NAME#v}"',
     'lipo -archs', 'vtool -show-build', 'ios_expected_platform=IOS',
-    'ditto -x -k', 'cp "$ios_ipa"', 'SHA256SUMS', 'GITHUB_SHA']);
+    'ditto -x -k', 'cp "$ios_ipa"', 'SHA256SUMS', 'GITHUB_SHA', 'verify_ios_unsigned.py cast']);
   const upload = step(packages, 'Upload iOS test artifact');
   includes(upload, ["if: inputs.platform == 'iOS'", 'actions/upload-artifact@v7', 'if-no-files-found: error']);
   excludes(upload, ['action-gh-release', 'secrets.']);
@@ -391,6 +391,8 @@ test('iOS mobile lane builds the device IPA without entering Android signing or 
     'libclang.dylib', 'GITHUB_PATH', 'sdk-key=']);
   excludes(apple, ['brew install', 'releases/latest', 'APPLE_DEVELOPMENT_TEAM', 'secrets.']);
   excludes(apple, ['XCODE_XCCONFIG_FILE']);
+  includes(apple, ["- name: Check signed-source verification tools\n      if: inputs.cast-media == 'true'",
+    'command -v gpg', 'command -v gpgv']);
   includes(read('scripts/ios-branding.mjs'), ['ASSETCATALOG_OTHER_FLAGS', '--standalone-icon-behavior all', "run('xcodegen'", "include: ['project.yml']"]);
   includes(read('scripts/ios-branding.mjs'), ['for (const scale of [2, 3])', 'regular(input)', "'ios_packaged_icon_mismatch'", "'Assets.car'"]);
 });

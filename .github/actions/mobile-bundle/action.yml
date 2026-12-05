@@ -104,6 +104,8 @@ runs:
       if: inputs.platform == 'iOS'
       id: ios-environment
       uses: ./.github/actions/ios-toolchain
+      with:
+        cast-media: 'true'
 
     - name: Setup repository Rust toolchain
       uses: ./.github/actions/rust-toolchain
@@ -298,6 +300,8 @@ runs:
         ios_artifact_name="bilikara-ios-$IOS_ARTIFACT_KIND.ipa"
         ios_expected_platform=IOS
         test -f "$ios_ipa"
+        python3 scripts/verify_ios_unsigned.py cast "$ios_ipa" \
+          --objdump "$(xcrun --find llvm-objdump)"
         ditto -x -k "$ios_ipa" "$RUNNER_TEMP/bilikara-ios-unpacked"
         ios_app="$RUNNER_TEMP/bilikara-ios-unpacked/Payload/$ios_product_name.app"
         plutil -lint "$ios_app/Info.plist"
