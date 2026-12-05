@@ -1,5 +1,7 @@
 //! Complete stateless export service. Rendering never acquires AppState's lock.
-use bilikara_rust::playlist_export::{ExportEntry, PROJECT_URL, ordered_entries, valid_time};
+use bilikara_rust::playlist_export::{
+    ExportEntry, PROJECT_URL, ordered_entries, spreadsheet_text_cell, valid_time,
+};
 use chrono::{DateTime, Local, TimeZone};
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
@@ -128,7 +130,13 @@ pub fn export_csv(
                 fields[i] = fields[7].clone();
             }
         }
-        writer.write_record(fields).map_err(error)?;
+        writer
+            .write_record(
+                fields
+                    .iter()
+                    .map(|field| spreadsheet_text_cell(field).into_owned()),
+            )
+            .map_err(error)?;
     }
     let bytes = writer
         .into_inner()
@@ -193,4 +201,34 @@ pub fn export_image(request: &ImageExportRequest) -> Result<ExportArtifact, Expo
         filename: "bilikara-playlist-images.zip",
         missing_glyphs: missing.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_is_utf8_crlf_quoted_and_spreadsheet_safe() {
+        let entry = ExportEntry {
+            title: "=SUM(1,2)\n\"日本語\"".into(),
+            display_title: "=SUM(1,2)\n\"日本語\"".into(),
+            requester_name: "@user".into(),
+            owner_name: "UP".into(),
+            owner_mid: "42".into(),
+            resolved_url: "https://www.bilibili.com/video/BV1z84y1p7oS".into(),
+            request_count: Some(3),
+            part_title: "P1".into(),
+            ..Default::default()
+        };
+        let artifact = export_csv(&[entry], "播放时间").unwrap();
+        let csv = String::from_utf8(artifact.bytes).unwrap();
+        assert!(
+            csv.starts_with("\u{feff}序号,标题,BV 号,点歌人,UP 主,UP 主 UID,点歌次数,播放时间,")
+        );
+        assert!(csv.contains("\"'=SUM(1,2)\n\"\"日本語\"\"\""), "{csv}");
+        assert!(csv.contains(",'@user,"), "{csv}");
+        assert!(csv.contains(",BV1z84y1p7oS,"), "{csv}");
+        assert!(csv.ends_with("\r\n"));
+        assert_eq!(artifact.mime_type, "text/csv; charset=utf-8");
+    }
 }
