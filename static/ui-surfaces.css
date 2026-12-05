@@ -573,9 +573,13 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border-radius: 999px;
   overflow: hidden;
 }
+/* Same field focus as text inputs: desktop Host keeps their light outer halo
+   (the select's own halo is clipped by this shell), mobile and Remote paint
+   their inset outline on the owning pill. */
 :root .runtime-settings-select-shell:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: var(--field-focus-outline-offset, 2px);
+  outline: var(--field-focus-outline, none);
+  outline-offset: var(--field-focus-outline-offset, 0px);
+  box-shadow: var(--field-focus-shadow, var(--focus-ring-shadow));
 }
 /* Keep the native select popup; paint its closed macOS field as the shared
    pill rather than an AppKit bezel that ignores the CSS corner radius. */

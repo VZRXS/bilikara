@@ -22800,7 +22800,9 @@ elements.cacheSettingsToggle.addEventListener("click", () => {
 
 function bindHostContextualInfo(region, { actionHelp = true } = {}) {
   const info = region.matches(".cache-advanced-info") ? region : region.querySelector(".cache-advanced-info");
-  const hoverTarget = region.closest("#remote-mini-popover") ? info : region;
+  // A settings heading also hosts actions and status; only its info control
+  // shows help on hover there, as in the phone-access menu.
+  const hoverTarget = (region.closest("#remote-mini-popover") || region.matches(".settings-section-heading")) ? info : region;
   if (actionHelp) region.addEventListener("click", (event) => {
     const button = event.target.closest(".cache-advanced-info-button");
     if (!button) {

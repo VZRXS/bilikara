@@ -98,10 +98,10 @@
   padding-right: 9px;
 }
 
+/* Network refresh sits to the right of Copy link in the full menu's action row. */
 #host-network-tools:not([hidden]) {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  min-height: 44px;
 }
 #host-network-tools .cache-advanced-info { margin-inline-start: 6px; }
 
