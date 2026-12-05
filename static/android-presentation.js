@@ -16,6 +16,8 @@
     "publish_presentation_playback_state", "show_presentation_display_identifiers",
     "dismiss_presentation_display_identifiers", "diagnostics",
     "get_playback_restart_hint_seen", "mark_playback_restart_hint_seen",
+    // Audience only: its stage rectangle for the Host's native picture.
+    "set_media_engine_surface",
   ]);
 
   function dispatch(name, payload) {

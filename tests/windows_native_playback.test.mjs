@@ -147,8 +147,15 @@ test('Windows candidate shares the exact program/PCM boundary and uses native de
   assert.match(cpp, /next->open\(surface\)/);
   assert.doesNotMatch(cpp, /next->open\(parent\)/);
   assert.match(cpp, /WS_EX_NOACTIVATE \| WS_EX_TOOLWINDOW \| WS_EX_NOREDIRECTIONBITMAP,\s*surface_class, L"", WS_POPUP, 0, 0, 1, 1, nullptr/);
-  assert.match(cpp, /SetWindowPos\(surface, root, origin\.x, origin\.y/);
-  assert.match(cpp, /SetWindowSubclass\(root, follow_proc/);
+  // The surface sits directly beneath its paint window: the main window, or
+  // the dual-screen Audience while that page reports a visible stage.
+  assert.match(cpp, /const HWND top = elsewhere \? audience_root : root, container = elsewhere \? audience : parent;/);
+  assert.match(cpp, /SetWindowPos\(surface, top, origin\.x, origin\.y/);
+  assert.match(cpp, /SetWindowSubclass\(root, follow_proc, follow_id\(false\)/);
+  assert.match(cpp, /SetWindowSubclass\(next_root, follow_proc, follow_id\(true\)/);
+  assert.match(cpp, /bool bk_windows_stage_target\(void \*raw, void \*view, bool visible/);
+  // A closed Audience returns the picture to the main window; never a failure.
+  assert.match(cpp, /id == s->follow_id\(true\)\) \{[\s\S]{0,200}s->audience = s->audience_root = nullptr;\s*s->refresh\(\);/);
   assert.match(cpp, /WM_WINDOWPOSCHANGED/);
   assert.match(cpp, /DWMWA_CLOAKED/);
   assert.match(cpp, /EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED/);
@@ -163,4 +170,13 @@ test('Windows candidate shares the exact program/PCM boundary and uses native de
   const stage = read('src-tauri/src/desktop_local_bridge.rs');
   assert.match(stage, /controller.ParentWindow\(&mut parent\)/);
   assert.match(stage, /SetDefaultBackgroundColor\(COREWEBVIEW2_COLOR::default\(\)\)/);
+  // The Audience reports only its rectangle (scaled by its own WebView zoom);
+  // a hidden or closed Audience is forgotten rather than kept as a pointer.
+  assert.match(stage, /pub\(super\) fn audience_windows\(/);
+  assert.match(stage, /\(visible && !view\.is_null\(\)\)\.then_some\(Audience/);
+  assert.match(stage, /apply_audience\(&bridge\);\s*\*slot = Some\(Session/);
+  assert.match(read('src-tauri/src/window_lifecycle.rs'), /desktop_local_bridge::audience_closed\(\);\s*presentation::handle_controller_destroyed/);
+  const media = read('src-tauri/src/native_media.rs');
+  assert.match(media, /if window\.label\(\) != "controller" \{\s*return Err/);
+  assert.match(read('src-tauri/src/presentation.rs'), /#\[cfg\(any\(target_os = "linux", target_os = "windows"\)\)\]\s*let builder = builder\.transparent\(true\);/);
 });

@@ -45,7 +45,6 @@ constexpr int64_t max_duration = 21600 * rate;
 constexpr UINT refresh_message = WM_APP + 0x371;
 constexpr wchar_t stage_class[] = L"BilikaraNativeVideoStageV1";
 constexpr wchar_t surface_class[] = L"BilikaraNativeVideoSurfaceV1";
-constexpr UINT_PTR follow_subclass = 0x6b617261;
 
 using WrapStream = HRESULT (WINAPI *)(IStream *, IMFByteStream **);
 
@@ -209,6 +208,16 @@ struct Stage {
     HWND root = nullptr, surface = nullptr;
     bool following = false;
     RECT rect{};
+    // Dual-screen: while the Audience window reports a visible stage, the
+    // same surface sits beneath that window's stage instead (UI thread only).
+    HWND audience = nullptr, audience_root = nullptr;
+    bool audience_visible = false, audience_following = false;
+    RECT audience_rect{};
+    // Per-stage subclass ids: a retiring stage never removes its successor's.
+    UINT_PTR follow_id(bool for_audience) const {
+        return reinterpret_cast<UINT_PTR>(this) | (for_audience ? 1 : 0);
+    }
+    bool audience_paints() const { return audience && audience_visible && IsWindow(audience); }
     std::unique_ptr<Composition> composition;
     std::atomic<bool> visible{false}, refresh_queued{false};
     std::atomic<bool> enabled{false}, failed{false};
@@ -226,18 +235,32 @@ struct Stage {
     // and directly beneath the main window, or hidden with it.
     void place() {
         if (!surface) return;
+        const bool elsewhere = audience_paints();
+        const HWND top = elsewhere ? audience_root : root, container = elsewhere ? audience : parent;
+        const RECT &area = elsewhere ? audience_rect : rect;
         DWORD cloaked = 0;
-        if (FAILED(DwmGetWindowAttribute(root, DWMWA_CLOAKED, &cloaked, sizeof cloaked))) cloaked = 0;
-        const bool shown = enabled.load() && visible.load() && composition && IsWindow(root)
-            && IsWindowVisible(root) && !IsIconic(root) && !cloaked;
+        if (FAILED(DwmGetWindowAttribute(top, DWMWA_CLOAKED, &cloaked, sizeof cloaked))) cloaked = 0;
+        const bool shown = enabled.load() && (elsewhere || visible.load()) && composition && IsWindow(top)
+            && IsWindowVisible(top) && !IsIconic(top) && !cloaked;
         if (!shown) {
             if (IsWindowVisible(surface)) ShowWindow(surface, SW_HIDE);
             return;
         }
-        POINT origin{rect.left, rect.top};
-        if (!ClientToScreen(parent, &origin)) return;
-        SetWindowPos(surface, root, origin.x, origin.y, rect.right - rect.left, rect.bottom - rect.top,
+        POINT origin{area.left, area.top};
+        if (!ClientToScreen(container, &origin)) return;
+        SetWindowPos(surface, top, origin.x, origin.y, area.right - area.left, area.bottom - area.top,
             SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    }
+    // UI thread only. Follows the Audience top-level window like the main one.
+    bool follow_audience(HWND next_root) {
+        if (next_root == audience_root && (audience_following || !next_root)) return true;
+        if (audience_following) RemoveWindowSubclass(audience_root, follow_proc, follow_id(true));
+        audience_following = false;
+        audience_root = next_root;
+        if (!next_root) return true;
+        audience_following = SetWindowSubclass(next_root, follow_proc, follow_id(true),
+            reinterpret_cast<DWORD_PTR>(this));
+        return audience_following;
     }
     bool open_surface() {
         if (surface) return true;
@@ -250,7 +273,7 @@ struct Stage {
         surface = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             surface_class, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, nullptr);
         if (!surface) return false;
-        following = SetWindowSubclass(root, follow_proc, follow_subclass, reinterpret_cast<DWORD_PTR>(this));
+        following = SetWindowSubclass(root, follow_proc, follow_id(false), reinterpret_cast<DWORD_PTR>(this));
         if (!following) { DestroyWindow(surface); surface = nullptr; return false; }
         followed.push_back(this);
         if (!cloak_hook) cloak_hook = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
@@ -259,8 +282,10 @@ struct Stage {
     }
     void close_surface() {
         composition.reset(); // Release D3D and DComp on their owner thread.
-        if (following) RemoveWindowSubclass(root, follow_proc, follow_subclass);
+        if (following) RemoveWindowSubclass(root, follow_proc, follow_id(false));
         following = false;
+        follow_audience(nullptr);
+        audience = nullptr;
         followed.erase(std::remove(followed.begin(), followed.end(), this), followed.end());
         if (followed.empty() && cloak_hook) { UnhookWinEvent(cloak_hook); cloak_hook = nullptr; }
         if (surface) DestroyWindow(surface);
@@ -268,7 +293,8 @@ struct Stage {
     }
     bool composite() {
         const bool active = enabled.load();
-        if (!active || !visible.load()) {
+        const bool elsewhere = audience_paints();
+        if (!active || !(elsewhere || visible.load())) {
             place();
             return !composition || composition->hide(!active);
         }
@@ -291,7 +317,7 @@ struct Stage {
         if (f && changed && !composition->upload(*f)) return false;
         if (!f && !composition->clear()) return false;
         place();
-        if (!composition->show(rect)) return false;
+        if (!composition->show(elsewhere ? audience_rect : rect)) return false;
         if (f && changed) {
             std::lock_guard<std::mutex> lock(mutex);
             if (current == generation) {
@@ -346,14 +372,20 @@ LRESULT CALLBACK follow_proc(HWND window, UINT message, WPARAM wp, LPARAM lp, UI
     }
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(window, follow_proc, id);
-        s->following = false;
+        if (id == s->follow_id(true)) {
+            // A closed Audience returns the picture to the main window; it
+            // never fails the execution.
+            s->audience_following = false;
+            s->audience = s->audience_root = nullptr;
+            s->refresh();
+        } else s->following = false;
     }
     return DefSubclassProc(window, message, wp, lp);
 }
 
 void CALLBACK cloak_changed(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG, DWORD, DWORD) {
     if (object != OBJID_WINDOW) return;
-    for (auto s : followed) if (s->root == window) s->place();
+    for (auto s : followed) if (s->root == window || s->audience_root == window) s->place();
 }
 
 bool present(Stage *s, uint64_t token, std::shared_ptr<const Frame> f) {
@@ -864,6 +896,34 @@ bool bk_windows_stage_surface(void *raw, bool visible, double x, double y, doubl
     const int left = pixels(x), top = pixels(y);
     // Round both edges in the same coordinate space as the WebView hole.
     s->rect = {left, top, std::max(left+1, pixels(x+w)), std::max(top+1, pixels(y+h))};
+    s->refresh();
+    return true;
+}
+// The dual-screen Audience's WebView2 container (nullptr detaches). Its CSS
+// rectangle is already scaled by that WebView's zoom; this applies its DPI.
+bool bk_windows_stage_target(void *raw, void *view, bool visible, double x, double y, double w, double h) {
+    auto s = static_cast<Stage *>(raw); HWND window = s->window.load();
+    if (!window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
+    HWND next = static_cast<HWND>(view);
+    if (next && (!IsWindow(next) || GetWindowThreadProcessId(next, nullptr) != GetCurrentThreadId())) return false;
+    const HWND next_root = next ? GetAncestor(next, GA_ROOT) : nullptr;
+    if (next && !next_root) return false;
+    if (!s->follow_audience(next_root)) {
+        s->audience = nullptr;
+        s->refresh();
+        return false;
+    }
+    s->audience = next;
+    s->audience_visible = false;
+    if (next && visible && w > 0 && h > 0) {
+        const double scale = double(GetDpiForWindow(next)) / 96.;
+        if (scale > 0 && scale <= 10) {
+            const auto pixels = [scale](double v) { return int(std::lround(v * scale)); };
+            const int left = pixels(x), top = pixels(y);
+            s->audience_rect = {left, top, std::max(left+1, pixels(x+w)), std::max(top+1, pixels(y+h))};
+            s->audience_visible = true;
+        }
+    }
     s->refresh();
     return true;
 }

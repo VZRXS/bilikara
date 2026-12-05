@@ -1193,20 +1193,7 @@ impl<B: Backend> Bridge<B> {
         json!({"messages": messages})
     }
     fn surface(&self, value: &Value) -> Result<Value, Failure> {
-        let visible = value["visible"].as_bool().ok_or("native-invalid-surface")?;
-        let rect = [
-            finite(value, "x")?,
-            finite(value, "y")?,
-            finite(value, "width")?,
-            finite(value, "height")?,
-        ];
-        if rect[0].abs() > 100_000.
-            || rect[1].abs() > 100_000.
-            || !(0.0..=100_000.0).contains(&rect[2])
-            || !(0.0..=100_000.0).contains(&rect[3])
-        {
-            return Err("native-invalid-surface");
-        }
+        let (visible, rect) = surface_rect(value)?;
         B::stage_surface(&self.stage, visible, rect)
             .then(accepted)
             .ok_or("native-surface-unavailable")
@@ -1244,8 +1231,29 @@ impl<B: Backend> Drop for Bridge<B> {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub(crate) use native::AudienceTarget;
 #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
 pub(crate) use native::NativeBridge;
+
+/// A stage rectangle in CSS pixels, from the Host or the dual-screen Audience.
+pub(crate) fn surface_rect(value: &Value) -> Result<(bool, [f64; 4]), Failure> {
+    let visible = value["visible"].as_bool().ok_or("native-invalid-surface")?;
+    let rect = [
+        finite(value, "x")?,
+        finite(value, "y")?,
+        finite(value, "width")?,
+        finite(value, "height")?,
+    ];
+    if rect[0].abs() > 100_000.
+        || rect[1].abs() > 100_000.
+        || !(0.0..=100_000.0).contains(&rect[2])
+        || !(0.0..=100_000.0).contains(&rect[3])
+    {
+        return Err("native-invalid-surface");
+    }
+    Ok((visible, rect))
+}
 
 #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
 mod native {
@@ -1280,6 +1288,17 @@ mod native {
         #[cfg_attr(target_os = "windows", link_name = "bk_windows_stage_surface")]
         fn bk_apple_stage_surface(
             stage: *mut c_void,
+            visible: bool,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+        ) -> bool;
+        /// The dual-screen Audience view (null detaches); main thread only.
+        #[cfg_attr(target_os = "windows", link_name = "bk_windows_stage_target")]
+        fn bk_apple_stage_target(
+            stage: *mut c_void,
+            view: *const c_void,
             visible: bool,
             x: f64,
             y: f64,
@@ -1379,6 +1398,47 @@ mod native {
     impl Drop for Stage {
         fn drop(&mut self) {
             unsafe { bk_apple_stage_release(self.ptr()) }
+        }
+    }
+
+    /// Moves the picture into the dual-screen Audience view, or back to the
+    /// Host stage when `view` is null or the Audience stage is hidden. The
+    /// decoder, clock and audio sink are untouched.
+    ///
+    /// # Safety
+    /// `view` is null or the live Audience WKWebView (Apple) / Wry container
+    /// HWND (Windows), on the stage's owning UI thread.
+    unsafe fn retarget(stage: &Stage, view: *const c_void, visible: bool, rect: [f64; 4]) -> bool {
+        unsafe {
+            bk_apple_stage_target(
+                stage.ptr(),
+                view,
+                visible,
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+            )
+        }
+    }
+
+    /// The Host stage as the iOS external-display Audience sees it. Weak, so
+    /// it never keeps a released stage alive.
+    #[cfg(target_os = "ios")]
+    pub(crate) struct AudienceTarget(std::sync::Weak<Stage>);
+    #[cfg(target_os = "ios")]
+    impl AudienceTarget {
+        /// # Safety
+        /// `view` is null or the live Audience WKWebView; main thread only.
+        pub(crate) unsafe fn target(
+            &self,
+            view: *const c_void,
+            visible: bool,
+            rect: [f64; 4],
+        ) -> bool {
+            self.0
+                .upgrade()
+                .is_some_and(|stage| unsafe { retarget(&stage, view, visible, rect) })
         }
     }
 
@@ -1553,6 +1613,24 @@ mod native {
         pub(crate) fn new(view: &crate::ios_platform::HostWebView) -> Option<Self> {
             let handle = unsafe { bk_apple_stage_create(std::ptr::from_ref(view).cast()) };
             (!handle.is_null()).then(|| Self::with_stage(Stage(handle as usize), Source))
+        }
+        /// See [`retarget`].
+        ///
+        /// # Safety
+        /// `view` is null or the Audience WKWebView (macOS) / Wry container
+        /// HWND (Windows), on the stage's owning UI thread.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        pub(crate) unsafe fn target(
+            &self,
+            view: *const c_void,
+            visible: bool,
+            rect: [f64; 4],
+        ) -> bool {
+            unsafe { retarget(&self.stage, view, visible, rect) }
+        }
+        #[cfg(target_os = "ios")]
+        pub(crate) fn audience_target(&self) -> AudienceTarget {
+            AudienceTarget(std::sync::Arc::downgrade(&self.stage))
         }
         /// # Safety
         /// `view` is the main window's WKWebView (macOS) or Wry container HWND

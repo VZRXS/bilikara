@@ -115,9 +115,13 @@ impl Request {
         );
         let allowed = common
             || match role {
+                // The Audience may only report its stage rectangle for the
+                // Host's native picture; never an engine command.
                 Role::Audience(_) => matches!(
                     r.command.as_str(),
-                    "mark_presentation_controller_ready" | "output-diagnostics"
+                    "mark_presentation_controller_ready"
+                        | "output-diagnostics"
+                        | "set_media_engine_surface"
                 ),
                 Role::Host => matches!(
                     r.command.as_str(),
@@ -329,6 +333,12 @@ mod tests {
         }
         let value = json!({"schema_version":1,"document_id":"a".repeat(32),"id":"display-1","command":"get_presentation_session","args":{}}).to_string();
         assert!(Request::parse(&value, Role::Audience(1)).is_ok());
+        // Only the Audience reports a stage rectangle, always as a request.
+        let surface = value.replace("get_presentation_session", "set_media_engine_surface");
+        assert!(Request::parse(&surface, Role::Audience(1)).is_ok());
+        assert!(Request::parse(&surface, Role::Host).is_err());
+        let event = json!({"schema_version":1,"document_id":"a".repeat(32),"command":"set_media_engine_surface","args":{}}).to_string();
+        assert!(Request::parse(&event, Role::Audience(1)).is_err());
         for bad in [
             value.replace("display-1", "bad id"),
             value.replace(&"a".repeat(32), "old"),

@@ -269,6 +269,13 @@ struct Presentation {
     accessory_request: Option<(String, String, Instant)>,
     timer: Option<Retained<NSTimer>>,
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    // The Host's native stage; its picture may move beneath the Audience.
+    native: Option<crate::native_local_worker::AudienceTarget>,
+}
+
+/// Lets the external-display Audience receive the Host's native picture.
+pub(crate) fn bind_native_stage(target: crate::native_local_worker::AudienceTarget) {
+    let _ = with_output(|p| p.native = Some(target));
 }
 
 impl Presentation {
@@ -427,6 +434,12 @@ impl Presentation {
         self.session.stop(reason);
         self.master = None;
         self.stage_document = None;
+        // Return the picture to the Host before the Audience view goes away.
+        if self.stage.is_some()
+            && let Some(native) = &self.native
+        {
+            let _ = unsafe { native.target(std::ptr::null(), false, [0.0; 4]) };
+        }
         if let Some(stage) = self.stage.take() {
             unsafe {
                 let _: () = msg_send![&*stage, stopLoading];
@@ -754,6 +767,24 @@ impl Presentation {
                 }
                 Ok(self.session.snapshot())
             }
+            "set_media_engine_surface" => {
+                // Audience only (policy). The Host keeps the decoder and audio.
+                if role == Role::Host
+                    || self.stage_document.as_deref() != Some(request.document_id.as_str())
+                {
+                    return Err("stale_generation");
+                }
+                let (visible, rect) = crate::native_local_worker::surface_rect(&a["surface"])
+                    .map_err(|_| "invalid_surface")?;
+                let stage = self.stage.as_ref().ok_or("display_unavailable")?;
+                let native = self.native.as_ref().ok_or("native_unavailable")?;
+                let view = std::ptr::from_ref::<HostWebView>(stage).cast();
+                if unsafe { native.target(view, visible, rect) } {
+                    Ok(Value::Null)
+                } else {
+                    Err("native_unavailable")
+                }
+            }
             "publish_presentation_playback_state" => {
                 self.session
                     .check(a["generation"].as_u64().ok_or("stale_generation")?)?;
@@ -993,6 +1024,7 @@ pub(crate) fn install(view: &HostWebView, policy: HostFramePolicy, mtm: MainThre
         accessory_request: None,
         timer: None,
         observers: Vec::new(),
+        native: None,
     };
     let tick = RcBlock::new(|_| {
         if let Some(mtm) = MainThreadMarker::new() {

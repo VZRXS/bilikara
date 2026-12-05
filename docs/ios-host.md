@@ -918,8 +918,9 @@ The opt-in iOS Native Playback candidate reuses Android's exact AppState
 claim/cache pins and libav/Signalsmith PCM reader. AVAssetReader and
 AVSampleBufferDisplayLayer provide native video, and AudioQueue supplies the
 audio master. The main-frame WK bridge uses the existing shared Native
-Playback contract. Legacy remains the default; independent external Audience
-temporarily uses the existing mobile Legacy path. Apple compile/link and
+Playback contract. Legacy remains the default; an independent external
+Audience receives the same native picture (its one display layer moves beneath
+the Audience WKWebView, see `docs/media-backend.md`). Apple compile/link and
 physical playback qualification remain outstanding. The separate local HLS preview, WebKit audio, and cache routes continue
 to use their existing backends. Standard ARM64 iOS device builds include the verified framework; simulator builds do not.
 

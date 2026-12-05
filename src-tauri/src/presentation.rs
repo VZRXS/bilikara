@@ -2215,8 +2215,10 @@ fn create_controller_window(
     let builder =
         builder.additional_browser_args(crate::desktop_storage::WINDOWS_WEBVIEW_BROWSER_ARGS);
     // Linux composites native video beneath the Audience stage (see
-    // native_media); the window needs an alpha-capable surface.
-    #[cfg(target_os = "linux")]
+    // native_media) and Windows places its native surface window beneath it;
+    // both need an alpha-capable window. The page stays opaque black unless a
+    // native stage is shown (controller.css).
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.transparent(true);
     builder
         .on_navigation(move |candidate| {

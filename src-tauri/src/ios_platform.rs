@@ -426,6 +426,10 @@ pub(crate) fn install(
     // only a weak WebView reference, so the view cannot retain itself.
     unsafe {
         let bridge: Retained<HostBridge> = msg_send![super(bridge), init];
+        // The external-display Audience may receive this stage's picture.
+        if let Some(media) = bridge.ivars().media.borrow().as_ref() {
+            crate::ios_presentation::bind_native_stage(media.audience_target());
+        }
         view.configuration()
             .userContentController()
             .addScriptMessageHandler_name(

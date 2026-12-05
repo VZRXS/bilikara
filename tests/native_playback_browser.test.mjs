@@ -74,7 +74,7 @@ function installFakeEngine(engine = "gstreamer") {
       if(method==='document')reply({accepted:true});
       if(method==='status')reply(status());
       if(method==='preference'){preference=body.engine;reply(status());}
-      if(method==='surface')reply({});
+      if(method==='surface'){log.push({surface:body.visible});reply({});}
       if(method==='command'){
         if(body.op==='stop'&&window.__holdNativeStop){
           window.__releaseNativeStop=()=>reply(command(body));
@@ -335,6 +335,26 @@ test('Android opt-in uses the shared claim and Legacy waits for native retiremen
       throw new Error(JSON.stringify(debug), {cause:error});
     }
     assert.equal(await page.locator('#player-frame video,#player-frame audio').count(),0);
+    // Dual-screen keeps the selected Android engine: its one decoder stays
+    // loaded, the Audience scene carries the native picture and the Host
+    // stage yields it. Leaving dual-screen returns the picture.
+    const composition=async(page,dual)=>{
+      await page.evaluate(dual=>{
+        window.__dualSession=state.hostPlaybackSession;
+        window.__dualLoads=__fakeEngine.log.filter(e=>e.command==='load').length;
+        state.presentationSession={...state.presentationSession,mode:dual?'localDualScreen':'singleScreen',phase:dual?'active':'inactive'};
+        applyPresentationCompositionDom(state.presentationSession.generation,dual?'stageOnly':'combined');
+      },dual);
+      // The stage report crosses the asynchronous shell transport.
+      await page.waitForFunction(dual=>__fakeEngine.log.filter(e=>'surface' in e).at(-1)?.surface===!dual,dual,{timeout:5000})
+        .catch(()=>{});
+      return page.evaluate(()=>({same:state.hostPlaybackSession===window.__dualSession,engine:state.hostPlaybackSession.engine,
+        reloaded:__fakeEngine.log.filter(e=>e.command==='load').length!==window.__dualLoads,
+        scene:currentPresentationScene().nativeSurface,
+        hostStage:__fakeEngine.log.filter(e=>'surface' in e).at(-1)?.surface}));
+    };
+    assert.deepEqual(await composition(page,true),{same:true,engine:'android',reloaded:false,scene:true,hostStage:false});
+    assert.deepEqual(await composition(page,false),{same:true,engine:'android',reloaded:false,scene:true,hostStage:true});
     await page.evaluate(()=>{
       window.__holdNativeStop=true;
       __fakeEngine.emit(state.hostPlaybackSession.mediaBackend.program,'error',{code:'android-test-backend',fatal:true});

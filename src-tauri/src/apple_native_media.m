@@ -46,9 +46,26 @@ enum { BK_RATE = 48000, BK_CHUNK = 1024, BK_BUFFERS = 12 };
     BOOL drawsBackground;
 #endif
     BOOL originalOpaque, transparent, visible, enabled;
+    CGRect hostRect;
+    // Dual-screen Audience (main thread). While its stage is visible the one
+    // matte and display layer sit beneath that view; the decoder, clock and
+    // audio stay with the Host. Never part of availability or failure.
+    __weak WKWebView *audience;
+    CGRect audienceRect;
+    BKStageColor *audienceUnder;
+#if TARGET_OS_IPHONE
+    UIColor *audienceBackground, *audienceScrollBackground;
+    BOOL audienceOpaque;
+#else
+    BOOL audienceDrawsBackground;
+#endif
+    BOOL audienceVisible, audienceTransparent;
+    // The last enqueued picture (main thread), repainted after a move.
+    CMSampleBufferRef lastSample;
     atomic_uint_fast64_t generation, deliveredGeneration, delivered;
     atomic_bool queued, foreground, interrupted, failed, pauseRequested, audioReset, windowClosed;
     id inactiveObserver, activeObserver, interruptionObserver, routeObserver, servicesObserver, windowCloseObserver;
+    id audienceCloseObserver;
 }
 @end
 
@@ -61,15 +78,61 @@ enum { BK_RATE = 48000, BK_CHUNK = 1024, BK_BUFFERS = 12 };
     if (routeObserver) [center removeObserver:routeObserver];
     if (servicesObserver) [center removeObserver:servicesObserver];
     if (windowCloseObserver) [center removeObserver:windowCloseObserver];
+    if (audienceCloseObserver) [center removeObserver:audienceCloseObserver];
+    if (lastSample) CFRelease(lastSample);
 }
 @end
 
 static BKNativeStage *stage_ref(void *raw) { return (__bridge BKNativeStage *)raw; }
 
+static void audience_visibility(BKNativeStage *s, BOOL show) {
+    WKWebView *a = s->audience;
+    if (show && !s->audienceTransparent) {
+#if TARGET_OS_IPHONE
+        s->audienceOpaque = a.opaque;
+        s->audienceBackground = a.backgroundColor;
+        s->audienceScrollBackground = a.scrollView.backgroundColor;
+        s->audienceUnder = a.underPageBackgroundColor;
+        a.opaque = NO;
+        a.backgroundColor = UIColor.clearColor;
+        a.scrollView.backgroundColor = UIColor.clearColor;
+        a.underPageBackgroundColor = UIColor.clearColor;
+#else
+        @try {
+            s->audienceDrawsBackground = [[a valueForKey:@"drawsBackground"] boolValue];
+            s->audienceUnder = a.underPageBackgroundColor;
+            [a setValue:@NO forKey:@"drawsBackground"];
+            a.underPageBackgroundColor = NSColor.clearColor;
+        } @catch (NSException *exception) {
+            s->matte.hidden = YES;
+            return;
+        }
+#endif
+        s->audienceTransparent = YES;
+    } else if (!show && s->audienceTransparent) {
+        if (a) {
+#if TARGET_OS_IPHONE
+            a.opaque = s->audienceOpaque;
+            a.backgroundColor = s->audienceBackground;
+            a.scrollView.backgroundColor = s->audienceScrollBackground;
+            a.underPageBackgroundColor = s->audienceUnder;
+#else
+            @try {
+                [a setValue:@(s->audienceDrawsBackground) forKey:@"drawsBackground"];
+                a.underPageBackgroundColor = s->audienceUnder;
+            } @catch (NSException *exception) {}
+#endif
+        }
+        s->audienceTransparent = NO;
+    }
+}
+
 static void stage_visibility(BKNativeStage *s) {
-    WKWebView *w = s->web;
-    BOOL show = s->enabled && s->visible && w.superview && s->matte.superview == w.superview;
-    s->matte.hidden = !show;
+    WKWebView *w = s->web, *a = s->audience;
+    BOOL elsewhere = s->audienceVisible && a && a.superview && s->matte.superview == a.superview;
+    BOOL show = s->enabled && !elsewhere && s->visible && w.superview && s->matte.superview == w.superview;
+    s->matte.hidden = !(show || (s->enabled && elsewhere));
+    audience_visibility(s, s->enabled && elsewhere);
     if (show && !s->transparent) {
 #if TARGET_OS_IPHONE
         s->originalOpaque = w.opaque;
@@ -222,45 +285,123 @@ void bk_apple_stage_set_preference(bool value) {
     [NSUserDefaults.standardUserDefaults setBool:value forKey:@"bilikaraNativePlaybackEnabled"];
 }
 
-// Geometry is in the trusted Host's CSS viewport points (the existing iOS
-// bridge fixes page zoom to 1). Native pixels remain behind DOM overlays.
+// Geometry is in a trusted page's CSS viewport points (the existing iOS
+// bridges fix page zoom to 1). Returns an empty rectangle when nothing shows.
+static CGRect stage_rect(WKWebView *w, double x, double y, double width, double height) {
+#if TARGET_OS_IPHONE
+    return CGRectIntersection(w.bounds, CGRectMake(x, y, width, height));
+#else
+    CGFloat zoom = w.pageZoom;
+    if (!isfinite(zoom) || zoom <= 0) zoom = 1;
+    CGFloat top = y * zoom;
+    CGFloat h = height * zoom;
+    CGRect bounds = w.bounds;
+    return CGRectIntersection(bounds, CGRectMake(bounds.origin.x + x * zoom,
+        w.isFlipped ? bounds.origin.y + top : CGRectGetMaxY(bounds) - top - h,
+        width * zoom, h));
+#endif
+}
+
+// Re-shows the retained picture after the layer moved to another view tree;
+// a paused worker sends no new frame.
+static void stage_repaint(BKNativeStage *s) {
+    if (!s->lastSample || s->display.status == AVQueuedSampleBufferRenderingStatusFailed) return;
+    [s->display flush];
+    [s->display enqueueSampleBuffer:s->lastSample];
+}
+
+// Main thread. The Audience owns the picture while it reports a visible
+// stage; otherwise the Host does. Only the paint target changes.
+static void stage_place(BKNativeStage *s) {
+    WKWebView *host = s->web, *aud = s->audience;
+    BOOL elsewhere = s->audienceVisible && aud && aud.superview;
+    WKWebView *target = elsewhere ? aud : host;
+    if ((elsewhere || s->visible) && target && target.superview) {
+        BOOL moved = s->matte.superview != target.superview;
+        if (moved) {
+            [s->matte removeFromSuperview];
+#if TARGET_OS_IPHONE
+            [target.superview insertSubview:s->matte belowSubview:target];
+#else
+            [target.superview addSubview:s->matte positioned:NSWindowBelow relativeTo:target];
+#endif
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        s->matte.frame = [target convertRect:(elsewhere ? s->audienceRect : s->hostRect) toView:target.superview];
+        s->display.frame = s->matte.bounds;
+        [CATransaction commit];
+        if (moved && s->enabled) stage_repaint(s);
+    }
+    stage_visibility(s);
+}
+
+// Native pixels remain behind DOM overlays.
 bool bk_apple_stage_surface(void *raw, bool visible, double x, double y, double width, double height) {
     if (!NSThread.isMainThread || !raw) return false;
     BKNativeStage *s = stage_ref(raw);
     WKWebView *w = s->web;
     if (!w || !w.superview) return false;
-    s->visible = visible;
+    s->visible = NO;
     if (visible) {
-#if TARGET_OS_IPHONE
-        CGRect rect = CGRectIntersection(w.bounds, CGRectMake(x, y, width, height));
-#else
-        CGFloat zoom = w.pageZoom;
-        if (!isfinite(zoom) || zoom <= 0) zoom = 1;
-        CGFloat top = y * zoom;
-        CGFloat h = height * zoom;
-        CGRect bounds = w.bounds;
-        CGRect rect = CGRectIntersection(bounds, CGRectMake(bounds.origin.x + x * zoom,
-            w.isFlipped ? bounds.origin.y + top : CGRectGetMaxY(bounds) - top - h,
-            width * zoom, h));
-#endif
-        if (CGRectIsNull(rect) || CGRectIsEmpty(rect)) s->visible = NO;
-        else {
-            if (s->matte.superview != w.superview) {
-                [s->matte removeFromSuperview];
-#if TARGET_OS_IPHONE
-                [w.superview insertSubview:s->matte belowSubview:w];
-#else
-                [w.superview addSubview:s->matte positioned:NSWindowBelow relativeTo:w];
-#endif
-            }
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            s->matte.frame = [w convertRect:rect toView:w.superview];
-            s->display.frame = s->matte.bounds;
-            [CATransaction commit];
+        CGRect rect = stage_rect(w, x, y, width, height);
+        if (!CGRectIsNull(rect) && !CGRectIsEmpty(rect)) {
+            s->hostRect = rect;
+            s->visible = YES;
         }
     }
+    stage_place(s);
+    return true;
+}
+
+// Main thread. Switching or detaching the Audience restores its background
+// and takes the matte out of its view tree before that window can go away.
+static void stage_set_audience(BKNativeStage *s, WKWebView *next) {
+    WKWebView *old = s->audience;
+    if (old == next) return;
+    s->audienceVisible = NO;
     stage_visibility(s);
+    if (old && s->matte.superview && s->matte.superview == old.superview) [s->matte removeFromSuperview];
+    s->audienceTransparent = NO;
+    if (s->audienceCloseObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:s->audienceCloseObserver];
+        s->audienceCloseObserver = nil;
+    }
+    s->audience = next;
+#if !TARGET_OS_IPHONE
+    if (next.window) {
+        __weak BKNativeStage *weak = s;
+        // Synchronous on the closing (main) thread, before the window's views go.
+        s->audienceCloseObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSWindowWillCloseNotification object:next.window queue:nil
+            usingBlock:^(NSNotification *note) {
+                (void)note;
+                BKNativeStage *state = weak;
+                if (!state || !NSThread.isMainThread) return;
+                stage_set_audience(state, nil);
+                stage_place(state);
+            }];
+    }
+#endif
+}
+
+// The dual-screen Audience WKWebView (NULL detaches), main thread only. Its
+// rectangle uses the same conversion as the Host's; a closed or hidden
+// Audience returns the picture to the Host stage.
+bool bk_apple_stage_target(void *raw, void *view, bool visible, double x, double y, double width, double height) {
+    if (!NSThread.isMainThread || !raw) return false;
+    BKNativeStage *s = stage_ref(raw);
+    WKWebView *next = (__bridge WKWebView *)view;
+    stage_set_audience(s, next);
+    s->audienceVisible = NO;
+    if (next && visible && next.superview) {
+        CGRect rect = stage_rect(next, x, y, width, height);
+        if (!CGRectIsNull(rect) && !CGRectIsEmpty(rect)) {
+            s->audienceRect = rect;
+            s->audienceVisible = YES;
+        }
+    }
+    stage_place(s);
     return true;
 }
 
@@ -275,6 +416,8 @@ uint64_t bk_apple_stage_reset(void *raw, bool enabled) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (atomic_load(&s->generation) != token) return;
         [s->display flushAndRemoveImage];
+        if (s->lastSample) CFRelease(s->lastSample);
+        s->lastSample = NULL;
         s->enabled = enabled;
         stage_visibility(s);
     });
@@ -315,6 +458,8 @@ static bool stage_present(BKNativeStage *s, uint64_t token, CMSampleBufferRef sa
                     CFDictionarySetValue(entry, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
                 }
                 [s->display enqueueSampleBuffer:sample];
+                if (s->lastSample) CFRelease(s->lastSample);
+                s->lastSample = (CMSampleBufferRef)CFRetain(sample);
                 if (atomic_load(&s->deliveredGeneration) == token) {
                     atomic_fetch_add(&s->delivered, 1);
                 } else {
@@ -338,6 +483,7 @@ void bk_apple_stage_release(void *raw) {
         atomic_fetch_add(&s->generation, 1);
         s->enabled = NO;
         stage_visibility(s);
+        stage_set_audience(s, nil);
         [s->display flushAndRemoveImage];
         [s->matte removeFromSuperview];
     });

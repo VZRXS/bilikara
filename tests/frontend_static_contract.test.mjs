@@ -33,6 +33,15 @@ test('Android display bridge keeps origin, role/generation, local rendering and 
   const native = read('src-tauri/gen/android/app/src/main/java/com/bilikara/app/HostPresentation.kt');
   includes(native, ['sourceOrigin != expected', '!isMainFrame', 'view !== output', 'generation != windowGeneration', 'listOf("/controller.html")', 'listOf("/", "/index.html")', 'setOf(origin)', 'args.optLong("generation", -1) == generation', 'DisplayManager.DISPLAY_CATEGORY_PRESENTATION', 'allowFileAccess = false', 'allowContentAccess = false', 'setSupportMultipleWindows(false)', 'while (events.size > 40)', 'remove("name")', 'oldView?.destroy()']);
   excludes(native, ['addJavascriptInterface', 'setOf("*")', 'MediaPlayer(', 'ExoPlayer', '/api/player/', 'SESSDATA', 'getCookie(']);
+  // Dual-screen native picture: the Audience reports only its stage; the one
+  // decoder switches output surfaces and gets the Host's back before dismissal.
+  includes(native, ['if (stage) common + setOf("mark_presentation_controller_ready", "set_media_engine_surface")', 'localPlayback?.audienceSurface(windowGeneration, surface)', 'localPlayback?.attachAudience(lease, frame, view)']);
+  assert.ok(native.indexOf('localPlayback?.detachAudience()') < native.indexOf('oldDialog?.dismiss()'));
+  const local = read('src-tauri/gen/android/app/src/main/java/com/bilikara/app/HostLocalPlayback.kt');
+  const player = read('src-tauri/gen/android/app/src/main/java/com/bilikara/app/AndroidLocalPlayer.kt');
+  includes(local, ['worker?.post { moveTo(next) }', 'if (painting) moveTo(fallback)', 'put("audience", true)']);
+  includes(player, ['media.setOutputSurface(next)']);
+  includes(read('static/android-presentation.js'), ['"set_media_engine_surface",']);
   for (const text of [host, read('static/controller.html')]) assert.ok(text.indexOf('/android-presentation.js') < text.indexOf(text === host ? '/app.js' : '/controller.js')); excludes(remote, ['/android-presentation.js']);
 });
 

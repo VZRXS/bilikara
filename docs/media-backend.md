@@ -129,7 +129,13 @@ An engine the build or device cannot run is shown disabled with its reason
   and punches a transparent hole into its own stage background, so DOM controls
   and overlays stay above the video. Moving the video between the Host stage and
   the Audience window changes only the paint target; it never creates another
-  decoder.
+  decoder. Every native engine (GStreamer, Windows, macOS, Android, iOS)
+  follows this rule in dual-screen stage-only composition: the Host keeps its
+  selected engine, the Audience scene carries `nativeSurface`, the Audience page
+  reports only its stage rectangle through `set_media_engine_surface`, and the
+  Host stage reports itself hidden so the picture appears once. A hidden,
+  reloaded or closed Audience returns the picture to the Host stage; losing it
+  never fails the execution.
 - `static/native-playback.js` exposes media-element-shaped facades over one
   native controller, so existing status reports, presentation publication and
   Remote progress read `currentTime`/`duration`/`paused` unchanged, while writes
@@ -241,7 +247,15 @@ position. The native worker reports EOS after decoder completion and sink
 drain; the normal Host transition checks the generation and submits Next.
 
 Android Activity pause stops the sink and resume respects the saved play
-intent. Independent Audience mode uses the existing Legacy presentation path.
+intent. In dual-screen the Presentation window holds a second TextureView
+beneath its WebView. While the Audience page reports a visible stage the one
+MediaCodec switches to that surface with `setOutputSurface`; the AudioTrack,
+clock and decoder are untouched (a paused picture is re-decoded at its
+position, and a codec that refuses the new surface is reconfigured). Dismissal,
+display removal or a destroyed Audience texture switches back to the Host
+surface first; only a missing Host surface ends the execution through the
+fenced Legacy fallback. The Audience bridge admits the rectangle only from its
+own lease generation and never an engine command.
 A native execution stops and acknowledges retirement before the same program
 can start in Legacy. If teardown cannot be confirmed, the Host keeps playback
 stopped rather than starting a competing sink, and keeps confirming (see the
@@ -252,8 +266,9 @@ resume, both signs of delay, track changes during playback and while paused,
 EOS/Next with a transition delay, and fallback under codec failure. Check
 portrait, landscape, fullscreen overlays, background/foreground, display
 handoff and DLNA/Pure K on the same build. Measure output synchronization on
-speaker and Bluetooth routes. Android-local native rendering on a separate
-Audience display remains gated.
+speaker and Bluetooth routes. Native rendering on a separate Audience display
+also needs physical presentation-display acceptance (attach, detach, paused
+and playing moves).
 
 
 ### iOS native local playback (experimental candidate)
@@ -283,9 +298,15 @@ An AudioQueue timeline discontinuity after rendering starts rebuilds the
 queue at the last consumed position. Decode work per worker tick is bounded,
 and twelve 1024-frame buffers keep about 250 ms ahead of the device.
 
-Independent external Audience uses the existing mobile Legacy fallback
-rather than a second native decoder; the single native Host path does not
-claim independent dual-screen frame sharing. System mirroring is different.
+An independent external Audience receives the same picture without a second
+decoder: its page reports its stage rectangle, and the stage moves its one
+matte and `AVSampleBufferDisplayLayer` beneath the Audience WKWebView, then
+re-enqueues the last picture so a paused frame survives the move. Only the
+Audience document of the current generation may report it; `stop` returns the
+layer to the Host before the external window is torn down. Moving the layer
+never bumps the stage generation or counts toward failure. Whether the layer
+keeps its image across screens still needs device acceptance. System mirroring
+is different.
 The iOS adapter pauses and releases its audio queue when the app becomes
 inactive or audio is interrupted. An output-route change rebuilds the queue at
 the last consumed position. An interruption without permission to resume or a
@@ -309,8 +330,11 @@ macOS uses AppKit and WKWebView transparency instead of UIKit, and does
 not suspend playback on ordinary application focus changes. Both platforms
 use the shared libav VideoToolbox L2 path where the bundled encoder admits
 it. Legacy remains default for these unqualified Native candidates.
-Independent Audience still uses Legacy. Apple SDK, packaging, audio-clock,
-physical frame delivery and receiver acceptance remain outstanding.
+macOS dual-screen moves the same matte and layer beneath the Audience
+WKWebView (made transparent only while it owns the picture); a closing
+Audience window hands the picture back before its views go. Apple SDK,
+packaging, audio-clock, physical frame delivery and receiver acceptance remain
+outstanding.
 
 ### Windows Native candidate
 
@@ -353,7 +377,11 @@ and letterboxes in the compositor. GOP preroll does not need RGB32 copies in
 the shell, though the Media Foundation reader still produces that format.
 The reader has no explicit DXVA device binding and presentation still
 uploads from CPU memory. Presentation failure enters the existing fenced Legacy fallback. Legacy remains the
-default. Independent Audience continues to use its existing playback path.
+default. In dual-screen the same surface window is placed beneath the
+(transparent) Audience window at its reported stage, converted with that
+WebView's zoom and that window's DPI, and follows the Audience window the same
+way; no second composition or upload exists. A hidden or destroyed Audience
+returns it beneath the main window.
 
 The Windows GNU Rust check and standalone x64 PE media-adapter link are
 cross-toolchain checks. Browser tests can verify the Windows CSS alpha hole,

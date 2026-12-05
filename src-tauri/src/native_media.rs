@@ -261,7 +261,10 @@ pub(crate) fn media_route(value: &Value) -> Result<String, String> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SurfaceRequest {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
+        allow(dead_code)
+    )]
     pub visible: bool,
     #[serde(default)]
     pub x: f64,
@@ -354,7 +357,16 @@ pub(crate) fn set_media_engine_surface(
         let state = window.state::<linux::NativeMedia>();
         state.set_surface(&window, surface)
     }
-    #[cfg(not(target_os = "linux"))]
+    // The Host stage uses its document-fenced bridge; this command only lets
+    // the dual-screen Audience receive the picture.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        if window.label() != "controller" {
+            return Err("the Host stage uses the native media bridge".into());
+        }
+        crate::desktop_local_bridge::audience_surface(&window, &surface)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = surface;
         Err("native surfaces are not qualified on this platform".into())

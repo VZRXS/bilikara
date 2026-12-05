@@ -18,7 +18,7 @@ internal class AndroidLocalPlayer(
   private val handler: Handler,
   private val program: JSONObject,
   private val execution: String,
-  private val surface: Surface,
+  private var surface: Surface,
   private val source: ParcelFileDescriptor,
   private var settings: Settings,
   private val audioEnd: Long,
@@ -175,6 +175,27 @@ internal class AndroidLocalPlayer(
     pendingSeek = ++seekId
     reset(frame)
     return seekId
+  }
+
+  /** Moves the picture to another window's surface (the dual-screen Audience
+   * or back to the Host). The decoder, audio sink and clock stay untouched while
+   * playing; a paused picture is re-decoded at its position so the new surface
+   * is not left blank. A codec that refuses a new surface is reconfigured. */
+  fun retarget(next: Surface) {
+    if (next === surface || closed) return
+    surface = next
+    val media = codec ?: return
+    if (!desired || !active) {
+      // An ended program renders nothing more; a later seek reconfigures.
+      if (!ended) reset(position)
+      else runCatching { media.setOutputSurface(next) }
+      return
+    }
+    try {
+      media.setOutputSurface(next)
+    } catch (_: Exception) {
+      reset(clock().coerceIn(0, duration))
+    }
   }
 
   fun settings(value: Settings) {

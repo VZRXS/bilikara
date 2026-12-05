@@ -50,6 +50,18 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
   @Volatile private var foreground = false
   @Volatile private var destroyed = false
   private var settings = AndroidLocalPlayer.Settings()
+  // Dual-screen Audience stage (main thread). The one decoder paints there
+  // while the Audience page reports a visible stage, else into the Host stage.
+  private var audienceFrame: FrameLayout? = null
+  private var audienceWeb: WebView? = null
+  private var audienceBackground: android.graphics.drawable.Drawable? = null
+  private var audienceLease = 0L
+  private var audienceTexture: TextureView? = null
+  private var audienceMatte: View? = null
+  private var audienceSurface: Surface? = null
+  private var audienceGeometry: JSONObject? = null
+  // The surface last handed to the worker; later moves are ordered after it.
+  private var applied: Surface? = null
   private val capable by lazy {
     runCatching { nativeAvailable() }.getOrDefault(false)
   }
@@ -135,7 +147,7 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
       .put("retirement_pending", retiring.get() > 0)
       .put("active_execution", activeExecution ?: JSONObject.NULL)
       .put("android", JSONObject().put("available", available).put("qualification", "experimental")
-        .put("reason", reason))
+        .put("reason", reason).put("audience", true))
   }
 
   // Adopt a new page document. Its requests are served only after the
@@ -208,7 +220,7 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
     if (op == "stop" && waitingExecution == command.optString("execution_id")) waitingExecution = null
     // Surface capture happens on the owning UI thread. Its destruction is
     // forwarded in order and invalidates that execution rather than reusing it.
-    val target = surface
+    val target = if (op == "load") target().also { applied = it } else surface
     val executor = startWorker()
     executor.post {
       val result = try {
@@ -226,7 +238,7 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
             player = AndroidLocalPlayer(
               executor, identity, epoch, target, ParcelFileDescriptor.adoptFd(fd), settings, nativeAudioEnd(),
               { nativeValid() }, { start, key, frames, pcm -> nativeRead(start, key, frames, pcm) },
-              { data -> event(reply, data) }, { w, h -> main.post { width = w; height = h; layoutStage() } },
+              { data -> event(reply, data) }, { w, h -> main.post { width = w; height = h; layoutStage(); layoutAudience() } },
               { retireFailed() },
             )
             activeExecution = epoch
@@ -297,6 +309,124 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
     worker?.post { closePlayer(); thread?.quitSafely() }
   }
 
+  /** The Audience surface while its page shows a stage, else the Host's. */
+  private fun target(): Surface? {
+    val other = audienceSurface
+    return if (audienceFrame != null && audienceGeometry?.optBoolean("visible") == true && other?.isValid == true) other
+      else surface
+  }
+
+  // Moves the picture only. The decoder, audio sink and clock keep running.
+  private fun retarget() {
+    val next = target() ?: return
+    if (next === applied) return
+    applied = next
+    worker?.post { moveTo(next) }
+  }
+
+  /** Worker only. A surface the codec cannot adopt ends this execution
+   * through the fenced Legacy fallback rather than the process. */
+  private fun moveTo(next: Surface?) {
+    val current = player ?: return
+    try {
+      current.retarget(next?.takeIf { it.isValid } ?: throw IllegalStateException("surface"))
+    } catch (_: Exception) {
+      current.failure("native-surface-lost")
+      retireFailed()
+    }
+  }
+
+  /** Main thread. A dual-screen Audience window (lease = presentation
+   * generation) may receive the picture; it never issues engine commands. */
+  fun attachAudience(lease: Long, frame: FrameLayout, web: WebView) {
+    if (destroyed) return
+    detachAudience()
+    audienceLease = lease
+    audienceFrame = frame
+    audienceWeb = web
+    audienceBackground = web.background
+  }
+
+  /** Main thread. Returns false for a stale or unknown Audience window. */
+  fun audienceSurface(lease: Long, body: JSONObject): Boolean {
+    if (destroyed || lease != audienceLease || audienceFrame == null) return false
+    val numbers = listOf("x", "y", "width", "height").map { body.optDouble(it, 0.0) }
+    val visible = body.optBoolean("visible") && numbers.all { it.isFinite() }
+    audienceGeometry = JSONObject().put("visible", visible).put("x", numbers[0]).put("y", numbers[1])
+      .put("width", numbers[2]).put("height", numbers[3])
+    if (visible && available() && prefs.getBoolean("native", false)) ensureAudienceStage()
+    layoutAudience()
+    retarget()
+    return true
+  }
+
+  /** Main thread. Returns the picture to the Host before the window goes. */
+  fun detachAudience() {
+    val frame = audienceFrame ?: return
+    audienceFrame = null
+    audienceGeometry = null
+    retarget()
+    audienceWeb?.background = audienceBackground
+    audienceWeb = null
+    audienceTexture?.let { frame.removeView(it) }
+    audienceMatte?.let { frame.removeView(it) }
+    audienceTexture = null
+    audienceMatte = null
+  }
+
+  private fun ensureAudienceStage() {
+    if (audienceTexture != null) return
+    val frame = audienceFrame ?: return
+    val web = audienceWeb ?: return
+    val view = TextureView(frame.context)
+    view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+      private var own: Surface? = null
+      override fun onSurfaceTextureAvailable(value: SurfaceTexture, width: Int, height: Int) {
+        val created = Surface(value)
+        own = created
+        if (audienceTexture !== view) return
+        audienceSurface = created
+        retarget()
+      }
+      override fun onSurfaceTextureSizeChanged(value: SurfaceTexture, width: Int, height: Int) = Unit
+      override fun onSurfaceTextureUpdated(value: SurfaceTexture) = Unit
+      override fun onSurfaceTextureDestroyed(value: SurfaceTexture): Boolean {
+        val retired = own
+        own = null
+        if (audienceSurface === retired) audienceSurface = null
+        // Losing the Audience returns the picture to the Host stage; only a
+        // missing Host stage ends the execution (fenced Legacy fallback).
+        val painting = retired != null && applied === retired
+        val fallback = surface
+        if (painting) applied = fallback
+        val executor = worker
+        if (executor == null) { retired?.release(); return true }
+        executor.post {
+          if (painting) moveTo(fallback)
+          retired?.release()
+          value.release()
+        }
+        return false
+      }
+    }
+    val background = View(frame.context).apply { setBackgroundColor(Color.BLACK) }
+    frame.addView(background, frame.indexOfChild(web), FrameLayout.LayoutParams(1, 1))
+    audienceMatte = background
+    frame.addView(view, frame.indexOfChild(web), FrameLayout.LayoutParams(1, 1))
+    audienceTexture = view
+  }
+
+  private fun layoutAudience() {
+    val web = audienceWeb ?: return
+    val view = audienceTexture
+    val frame = audienceGeometry
+    if (view == null || frame == null) {
+      web.background = audienceBackground
+      return
+    }
+    place(view, audienceMatte, web, frame, audienceBackground)
+  }
+
   private fun ensureStage(web: WebView) {
     if (texture != null) return
     val parent = web.parent as? FrameLayout ?: return
@@ -332,6 +462,12 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
     val frame = geometry ?: return
     val web = webView ?: return
     val view = texture ?: return
+    place(view, matte, web, frame, originalBackground)
+  }
+
+  // Positions a stage beneath its WebView from CSS-pixel geometry.
+  private fun place(view: TextureView, matte: View?, web: WebView, frame: JSONObject,
+      background: android.graphics.drawable.Drawable?) {
     val visible = frame.optBoolean("visible")
     @Suppress("DEPRECATION") val scale = web.scale.takeIf { it.isFinite() && it > 0f }
       ?: web.resources.displayMetrics.density
@@ -360,6 +496,6 @@ internal class HostLocalPlayback(private val activity: MainActivity) {
       matrix.setScale(minOf(1f, ratio / stageRatio), minOf(1f, stageRatio / ratio), w / 2f, h / 2f)
     }
     view.setTransform(matrix)
-    if (visible) web.setBackgroundColor(Color.TRANSPARENT) else web.background = originalBackground
+    if (visible) web.setBackgroundColor(Color.TRANSPARENT) else web.background = background
   }
 }

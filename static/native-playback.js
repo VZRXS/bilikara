@@ -386,7 +386,7 @@
   /* Stage geometry for the shell compositor. Rectangles are CSS pixels of the
    * WebView; the shell applies the page zoom. Updates are coalesced per frame
    * and sent only when the visible rectangle changes. */
-  function createSurfaceTracker(element, { label = "stage", onMeasure = null, onError = null } = {}) {
+  function createSurfaceTracker(element, { label = "stage", onMeasure = null, onError = null, shown = null } = {}) {
     const invoke = tauriInvoke();
     let frame = null, lastKey = "", disposed = false, observer = null;
     const send = (surface) => {
@@ -409,7 +409,10 @@
         return;
       }
       const rect = element.getBoundingClientRect();
-      const visible = rect.width >= 2 && rect.height >= 2 && document.visibilityState !== "hidden";
+      // `shown` lets the owner yield the picture to another window (the
+      // dual-screen Audience) without retiring the stage or its decoder.
+      const visible = rect.width >= 2 && rect.height >= 2 && document.visibilityState !== "hidden"
+        && (typeof shown !== "function" || shown() !== false);
       // Layout can move the stage without a window resize (window manager,
       // fonts, workspace changes); page-side holes follow every measurement.
       try { onMeasure?.(rect); } catch { /* the owner handles its own failure */ }

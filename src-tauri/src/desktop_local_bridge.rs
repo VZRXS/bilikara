@@ -82,6 +82,34 @@ pub(crate) async fn apple_native_media_request(
     }
 }
 
+/// Synchronous command on the UI thread. The dual-screen Audience reports
+/// only its stage rectangle; the Host's one decoder keeps running and its
+/// picture moves beneath the Audience while that stage is visible.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn audience_surface(
+    window: &tauri::WebviewWindow,
+    surface: &crate::native_media::SurfaceRequest,
+) -> Result<(), String> {
+    let visible = surface.visible && surface.width > 0.0 && surface.height > 0.0;
+    let rect = [surface.x, surface.y, surface.width, surface.height];
+    #[cfg(target_os = "macos")]
+    window
+        .with_webview(move |view| native::audience(view.inner().cast(), visible, rect))
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    window
+        .with_webview(move |view| native::audience_windows(view.controller(), visible, rect))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// UI thread. The Audience window is gone: the picture returns to the Host
+/// and no stale view is ever applied to a later stage.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn audience_closed() {
+    native::audience(std::ptr::null(), false, [0.0; 4]);
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native {
     use super::*;
@@ -140,6 +168,62 @@ mod native {
         backdrop: Option<Backdrop>,
     }
     thread_local! { static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) }; }
+
+    /// The dual-screen Audience paint target. It outlives Host sessions, so a
+    /// replaced Host document's new stage paints there too.
+    #[derive(Clone, Copy)]
+    struct Audience {
+        view: usize,
+        rect: [f64; 4],
+    }
+    thread_local! { static AUDIENCE: RefCell<Option<Audience>> = const { RefCell::new(None) }; }
+
+    fn apply_audience(bridge: &NativeBridge) {
+        let target = AUDIENCE.with(|slot| *slot.borrow());
+        let (view, rect) = target.map_or((std::ptr::null(), [0.0; 4]), |a| {
+            (a.view as *const c_void, a.rect)
+        });
+        // Only a live Audience view is stored (cleared on hide and on window
+        // destruction); a failed move leaves the picture with the Host.
+        let _ = unsafe { bridge.target(view, target.is_some(), rect) };
+    }
+
+    /// A hidden or closed Audience (`visible == false` or a null view) is
+    /// forgotten rather than retained as a stale pointer.
+    pub(super) fn audience(view: *const c_void, visible: bool, rect: [f64; 4]) {
+        let next = (visible && !view.is_null()).then_some(Audience {
+            view: view as usize,
+            rect,
+        });
+        AUDIENCE.with(|slot| *slot.borrow_mut() = next);
+        SESSION.with(|slot| {
+            if let Some(s) = slot.borrow().as_ref() {
+                apply_audience(&s.bridge);
+            }
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn audience_windows(
+        controller: ICoreWebView2Controller,
+        visible: bool,
+        mut rect: [f64; 4],
+    ) {
+        let mut parent = Default::default();
+        let mut zoom = 0.0_f64;
+        if unsafe { controller.ParentWindow(&mut parent) }.is_err()
+            || parent.0.is_null()
+            || unsafe { controller.ZoomFactor(&mut zoom) }.is_err()
+            || !(0.1..=10.0).contains(&zoom)
+        {
+            audience(std::ptr::null(), false, rect);
+            return;
+        }
+        for value in &mut rect {
+            *value *= zoom;
+        }
+        audience(parent.0.cast_const(), visible, rect);
+    }
 
     #[cfg(target_os = "windows")]
     pub(super) fn dispatch_windows(
@@ -209,6 +293,7 @@ mod native {
                         return unavailable("native-stage-unavailable");
                     };
                     let retired = slot.take().map_or_else(VecDeque::new, |s| s.retired);
+                    apply_audience(&bridge);
                     *slot = Some(Session { view: view as usize, active: None, retired, surface_sequence: 0, bridge,
                         #[cfg(target_os = "windows")] backdrop,
                     });

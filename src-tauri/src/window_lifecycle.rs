@@ -1487,6 +1487,9 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &tauri::WindowE
         && let tauri::WindowEvent::Destroyed = event
     {
         append_desktop_diagnostic("presentation_window_destroyed", "window=controller");
+        // Window events arrive on the UI thread that owns the native stage.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        crate::desktop_local_bridge::audience_closed();
         presentation::handle_controller_destroyed(window.app_handle());
     }
     if window.label() == "main"

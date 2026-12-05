@@ -344,7 +344,11 @@ thread in AppKit points, order the window without taking key focus, then verify
 its actual `screen`. Do not convert through the previous backing scale or enter
 native fullscreen after placement, which can choose the active display again.
 Closing the audience window retires these per-window settings. Missing or
-changed displays enter the existing activation recovery path. Verify placement
+changed displays enter the existing activation recovery path. With a native
+engine selected, the Host's one decoder keeps running in dual-screen and its
+picture moves beneath the audience window's stage (macOS layer, Windows
+surface window beneath the transparent audience window); closing the audience
+returns it to the Host window first. Verify placement
 with mixed Retina/external scales and displays to the left or above the primary;
 cross-target Rust checks and browser fixtures do not qualify OS window behavior.
 

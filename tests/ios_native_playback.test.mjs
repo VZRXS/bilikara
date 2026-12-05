@@ -157,6 +157,29 @@ test('macOS shares the Apple worker, decoder, audio clock and private pinned-inp
 });
 
 
+test('Apple dual-screen moves the one display layer beneath the Audience and back', () => {
+  const read = p => readFileSync(new URL('../'+p, import.meta.url), 'utf8');
+  const apple = read('src-tauri/src/apple_native_media.m');
+  const presentation = read('src-tauri/src/ios_presentation.rs');
+  const policy = read('src-tauri/src/ios_presentation_policy.rs');
+  const worker = read('src-tauri/src/native_local_worker.rs');
+  // One matte/layer moves; the decoder, clock, audio and generation stay put.
+  assert.match(apple, /bool bk_apple_stage_target\(void \*raw, void \*view, bool visible/);
+  assert.match(apple, /\[target\.superview insertSubview:s->matte belowSubview:target\]/);
+  assert.match(apple, /\[target\.superview addSubview:s->matte positioned:NSWindowBelow relativeTo:target\]/);
+  assert.match(apple, /if \(moved && s->enabled\) stage_repaint\(s\);/);
+  assert.match(apple, /\[s->display flush\];\s*\[s->display enqueueSampleBuffer:s->lastSample\];/);
+  assert.doesNotMatch(apple.match(/bool bk_apple_stage_target[\s\S]*?\n}\n/)[0], /generation/);
+  // Losing the Audience never fails playback; a closing macOS window hands back first.
+  assert.match(apple, /return !s->web \|\| atomic_load\(&s->windowClosed\) \|\| atomic_load\(&s->failed\);/);
+  assert.match(apple, /NSWindowWillCloseNotification object:next\.window queue:nil/);
+  // iOS: only the Audience document reports a rectangle; stop returns the picture before teardown.
+  assert.match(policy, /"mark_presentation_controller_ready"\s*\|\s*"output-diagnostics"\s*\|\s*"set_media_engine_surface"/);
+  assert.match(presentation, /self\.stage_document\.as_deref\(\) != Some\(request\.document_id\.as_str\(\)\)/);
+  assert.match(presentation, /native\.target\(std::ptr::null\(\), false, \[0\.0; 4\]\)[\s\S]{0,200}stopLoading/);
+  assert.match(worker, /pub\(crate\) struct AudienceTarget\(std::sync::Weak<Stage>\)/);
+});
+
 test('document handoff waits for the native worker to release its audio sink', async () => {
   const f = fixture();
   f.setRetirementPending(true);

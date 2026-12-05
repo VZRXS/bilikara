@@ -1917,7 +1917,7 @@ function currentPresentationScene() {
     generation: state.presentationSession.generation,
     item: currentItem?.id || "",
     nativePeriod:nativeOutput?state.nativeOutputPreview?.period():null,
-    nativeSurface: !nativeOutput && state.hostPlaybackSession?.engine === "gstreamer",
+    nativeSurface: !nativeOutput && NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine),
     title: currentItem?.display_title || currentItem?.title || "",
     theme: state.theme,
     language: state.language,
@@ -1934,7 +1934,7 @@ function currentPresentationScene() {
     videoUrl,
     nativeOutput,
     nativeOutputPeriod:nativeOutput?state.nativeOutputPreview?.period():null,
-    nativeSurface: !nativeOutput && state.hostPlaybackSession?.engine === "gstreamer",
+    nativeSurface: !nativeOutput && NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine),
     displayMetadata: {
       requester: String(currentItem?.requester_name || ""),
       duration: formatDurationSeconds(durationSecondsForItem(currentItem)),
@@ -2212,6 +2212,15 @@ function presentationCompositionActive(session = state.presentationSession) {
   return state.presentationAppliedComposition === "stageOnly"
     && session.mode === "localDualScreen"
     && (session.phase === "activating" || session.phase === "active");
+}
+
+// Every native engine can paint into the dual-screen Audience window: its one
+// decoder keeps running and only the picture moves between windows.
+const NATIVE_AUDIENCE_ENGINES = ["gstreamer", "windows", "macos", "android", "ios"];
+
+function nativeAudienceSurfaceActive(session = state.hostPlaybackSession) {
+  return Boolean(session?.native) && NATIVE_AUDIENCE_ENGINES.includes(session.engine)
+    && presentationCompositionActive();
 }
 
 function clearPresentationCursorTimer() {
@@ -3494,6 +3503,8 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
     || Boolean(elements.presentationHostControls && elements.presentationHostControls.hidden === showTransport);
   document.body?.classList.toggle("is-presentation-control-host", active);
   if (layoutChanged && typeof schedulePersistentStageMeasurement === "function") schedulePersistentStageMeasurement();
+  // Entering or leaving dual-screen moves a native picture between windows.
+  if (layoutChanged) state.nativeSurfaceTracker?.refresh();
   const currentItem = state.data?.current_item || null;
   const playback = network ? {
     paused: !output.desired_playing,
@@ -17232,14 +17243,12 @@ function nativePlaybackModule() {
 function selectedMediaEngine() {
   const status = state.mediaEngineStatus;
   if (!nativePlaybackModule()?.available() || state.mediaEngineFallback || networkOutputOwnsPlayback()) return "legacy";
-  if (status?.configured === "android" && status.android?.available
-    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "android";
-  if (status?.configured === "ios" && status.ios?.available
-    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "ios";
-  if (status?.configured === "macos" && status.macos?.available
-    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "macos";
-  if (status?.configured === "windows" && status.windows?.available
-    && (state.presentationSession?.mode !== "localDualScreen" || state.presentationSession.phase === "inactive")) return "windows";
+  // Dual-screen output keeps the selected native engine; its picture moves to
+  // the Audience window (see nativeAudienceSurfaceActive).
+  if (status?.configured === "android" && status.android?.available) return "android";
+  if (status?.configured === "ios" && status.ios?.available) return "ios";
+  if (status?.configured === "macos" && status.macos?.available) return "macos";
+  if (status?.configured === "windows" && status.windows?.available) return "windows";
   return status?.configured === "gstreamer" && status.gstreamer?.available ? "gstreamer" : "legacy";
 }
 
@@ -17345,6 +17354,7 @@ function activateNativeVideoSurface(stage, engine = "") {
   if (engine) document.documentElement.dataset.nativeVideoEngine = engine;
   state.nativeSurfaceTracker = native.createSurfaceTracker(stage, {
     label: "host",
+    shown: () => !nativeAudienceSurfaceActive(),
     onMeasure: () => updateNativeVideoHoles(),
     onError: error => {
       const session = state.hostPlaybackSession;
@@ -17780,11 +17790,9 @@ function renderMediaEngineSettings() {
       .replace("{engine}", engineName(configured === "legacy" ? platformEngine : configured))
       .replace("{reason}", state.mediaEngineFallback.reason);
   } else if (configured !== "legacy" && active !== configured) {
-    const dualScreen = state.presentationSession?.mode === "localDualScreen" && state.presentationSession.phase !== "inactive";
-    text = (dualScreen ? t("playbackEngine.dualScreenStatus")
-      : networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
-        : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
-          : t("playbackEngine.selectedStatus")).replace("{engine}", engineName(configured));
+    text = (networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
+      : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
+        : t("playbackEngine.selectedStatus")).replace("{engine}", engineName(configured));
   } else if (active !== "legacy") {
     text = t("playbackEngine.activeStatus").replace("{engine}", engineName(active));
   }
