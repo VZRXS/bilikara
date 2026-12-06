@@ -671,6 +671,7 @@ fn parsed<T>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MonitorDecision {
     Observed,
+    ProtocolFailure,
     TransientFailure,
     Disabled,
     Disconnected,
@@ -684,6 +685,7 @@ pub enum MonitorDecision {
 pub struct TransportMonitor {
     disabled: bool,
     network_failures: u8,
+    protocol_failures: u8,
 }
 
 #[derive(Debug)]
@@ -694,6 +696,16 @@ pub struct MonitorSample {
 }
 
 impl TransportMonitor {
+    /// The worker's shorter RPC deadline can expire before T2 returns a sample.
+    pub(crate) fn timed_out(&mut self) -> MonitorSample {
+        self.protocol_failures = 0;
+        MonitorSample {
+            decision: MonitorDecision::TransientFailure,
+            state: None,
+            operation: None,
+        }
+    }
+
     pub async fn poll(
         &mut self,
         client: &ControlClient,
@@ -714,11 +726,13 @@ impl TransportMonitor {
                 (Some(TransportState::Unknown), MonitorDecision::Disabled)
             }
             Ok(state) => {
+                self.protocol_failures = 0;
                 self.network_failures = 0;
                 (Some(*state), MonitorDecision::Observed)
             }
             Err(error) if error.is_cancelled() => (None, MonitorDecision::Cancelled),
             Err(error) if error.is_network() => {
+                self.protocol_failures = 0;
                 self.network_failures = self.network_failures.saturating_add(1);
                 (
                     None,
@@ -731,8 +745,16 @@ impl TransportMonitor {
             }
             Err(_) => {
                 self.network_failures = 0;
-                self.disabled = true;
-                (None, MonitorDecision::Disabled)
+                self.protocol_failures += 1;
+                self.disabled = self.protocol_failures >= 3;
+                (
+                    None,
+                    if self.disabled {
+                        MonitorDecision::Disabled
+                    } else {
+                        MonitorDecision::ProtocolFailure
+                    },
+                )
             }
         };
         MonitorSample {

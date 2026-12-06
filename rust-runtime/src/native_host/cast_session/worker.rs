@@ -1814,7 +1814,7 @@ async fn play_session(
                     _ = cancel.cancelled() => break,
                     _ = command_pending(id) => { next_poll = Instant::now(); continue; },
                     result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(&client, cancel)) =>
-                        result.unwrap_or(MonitorSample { decision: MonitorDecision::TransientFailure, state: None, operation: None }),
+                        result.unwrap_or_else(|_| monitor.timed_out()),
                 };
                 network_diagnostics::observe(id,
                     sample.operation.as_ref().and_then(|op| op.stages.first()),
@@ -2297,7 +2297,16 @@ async fn play_show(
             if cancel.is_cancelled() {
                 return Err(error("cancelled"));
             }
-            room_health(room, endpoint, trace, connection, id, cancel, &mut last_health_probe).await?;
+            room_health(
+                room,
+                endpoint,
+                trace,
+                connection,
+                id,
+                cancel,
+                &mut last_health_probe,
+            )
+            .await?;
             let (enabled, picture, refused) = with_app(|app| {
                 let s = &app.native().cast;
                 Ok((s.output_enabled, s.picture, s.composite_refusal))
@@ -2307,7 +2316,12 @@ async fn play_show(
             }
             if !enabled {
                 if let Some(r) = running.take() {
-                    let _ = record(trace, connection, Some(r.output), soap(client.stop(cancel)).await);
+                    let _ = record(
+                        trace,
+                        connection,
+                        Some(r.output),
+                        soap(client.stop(cancel)).await,
+                    );
                     endpoint.clear_generation();
                     teardown(Some(r)).await;
                     with_app(|app| {
@@ -2342,7 +2356,11 @@ async fn play_show(
                     let input = app.native_cast_input()?;
                     let s = &mut app.native().cast;
                     s.owns_playback = true;
-                    s.paused = s.reconnect.as_ref().map(|r|r.was_paused).unwrap_or_else(|| super::local_paused(s, &snap));
+                    s.paused = s
+                        .reconnect
+                        .as_ref()
+                        .map(|r| r.was_paused)
+                        .unwrap_or_else(|| super::local_paused(s, &snap));
                     if s.reconnect.is_none() {
                         if snap["current_item"].is_object() {
                             s.position = super::local_position(s, &snap);
@@ -2371,12 +2389,24 @@ async fn play_show(
                     },
                 );
                 output_ids.insert(generation, output);
-                let sinks = query_capabilities(client, id, trace, connection, Some(output), cancel).await;
+                let sinks =
+                    query_capabilities(client, id, trace, connection, Some(output), cancel).await;
                 let (hub, permits_mpeg2) = with_app(|app| {
                     let cast = &app.native().cast;
-                    Ok((cast.overlay.clone(), cast.receiver_capabilities()["declared"]["mpeg2"] != "no"))
+                    Ok((
+                        cast.overlay.clone(),
+                        cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
+                    ))
                 })?;
-                let show = match show::start(context.clone(), (id, generation), hub, permits_mpeg2, cancel).await {
+                let show = match show::start(
+                    context.clone(),
+                    (id, generation),
+                    hub,
+                    permits_mpeg2,
+                    cancel,
+                )
+                .await
+                {
                     Ok(show) => show,
                     Err(e) if cancel.is_cancelled() => return Err(e),
                     Err(e) => {
@@ -2391,14 +2421,15 @@ async fn play_show(
                         return Ok(ShowExit::Refused(reason));
                     }
                 };
-                let published = match endpoint.publish_live(generation, show.stream.clone(), TsMime::Mp2t) {
-                    Ok(p) => p,
-                    Err(_) => {
-                        show.stop().await;
-                        trace.complete_output(output, Default::default());
-                        return Err(error("cast_publish_failed"));
-                    }
-                };
+                let published =
+                    match endpoint.publish_live(generation, show.stream.clone(), TsMime::Mp2t) {
+                        Ok(p) => p,
+                        Err(_) => {
+                            show.stop().await;
+                            trace.complete_output(output, Default::default());
+                            return Err(error("cast_publish_failed"));
+                        }
+                    };
                 let bytes_before = endpoint.diagnostics().bytes_written;
                 let started = record(
                     trace,
@@ -2419,7 +2450,16 @@ async fn play_show(
                 );
                 let encoder = show.encoder;
                 let fallback = show.fallback;
-                running = Some(Running { show, output, generation, uri: published.uri, began: Instant::now(), seen_playing: false, restarted: false, bytes_before });
+                running = Some(Running {
+                    show,
+                    output,
+                    generation,
+                    uri: published.uri,
+                    began: Instant::now(),
+                    seen_playing: false,
+                    restarted: false,
+                    bytes_before,
+                });
                 if let Err(e) = started {
                     endpoint.clear_generation();
                     teardown(running.take()).await;
@@ -2433,7 +2473,8 @@ async fn play_show(
                     // (file delivery) may still work.
                     return Ok(ShowExit::Refused("receiver_rejected"));
                 }
-                confirm_reconnected_transport(id, client, trace, connection, output, cancel).await?;
+                confirm_reconnected_transport(id, client, trace, connection, output, cancel)
+                    .await?;
                 with_app(|app| {
                     confirm_takeover(app, id, cancel)?;
                     let s = &mut app.native().cast;
@@ -2468,7 +2509,8 @@ async fn play_show(
             if let Some(control) = control {
                 match control {
                     Control::Probe => {
-                        query_capabilities(client, id, trace, connection, Some(r.output), cancel).await;
+                        query_capabilities(client, id, trace, connection, Some(r.output), cancel)
+                            .await;
                     }
                     Control::Pause => {
                         update(id, |s| s.paused = true);
@@ -2483,7 +2525,8 @@ async fn play_show(
                         r.show.shared.seek(position);
                     }
                     Control::Next => {
-                        let generation = with_app(|app| Ok(app.native_cast_input()?.playback_generation))?;
+                        let generation =
+                            with_app(|app| Ok(app.native_cast_input()?.playback_generation))?;
                         let _ = advance(id, generation);
                     }
                     Control::Restart => r.show.shared.retarget(),
@@ -2519,7 +2562,9 @@ async fn play_show(
                         }
                     });
                     if shown.is_some()
-                        && let Err(error) = with_app(|app| app.native_cast_observation(id, snap.playback_generation))
+                        && let Err(error) = with_app(|app| {
+                            app.native_cast_observation(id, snap.playback_generation)
+                        })
                         && !matches!(error.code.as_str(), "stale_player" | "cast_no_media")
                     {
                         return Err(error);
@@ -2534,18 +2579,24 @@ async fn play_show(
                     _ = cancel.cancelled() => return Err(error("cancelled")),
                     _ = command_pending(id) => { next_poll = Instant::now(); continue; },
                     result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(client, cancel)) =>
-                        result.unwrap_or(MonitorSample { decision: MonitorDecision::TransientFailure, state: None, operation: None }),
+                        result.unwrap_or_else(|_| monitor.timed_out()),
                 };
-                network_diagnostics::observe(id,
+                network_diagnostics::observe(
+                    id,
                     sample.operation.as_ref().and_then(|op| op.stages.first()),
-                    sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure);
+                    sample.operation.is_none()
+                        && sample.decision == MonitorDecision::TransientFailure,
+                );
                 let mut poll = observed_poll(r.output, &sample, r.seen_playing, false);
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
                 trace.transport_poll(poll);
                 if let Some(op) = &sample.operation {
                     trace.record_operation(Some(connection), Some(r.output), op);
                 }
-                let transport_failed = matches!(sample.decision, MonitorDecision::TransientFailure | MonitorDecision::Disconnected);
+                let transport_failed = matches!(
+                    sample.decision,
+                    MonitorDecision::TransientFailure | MonitorDecision::Disconnected
+                );
                 if transport_failed {
                     poll_failures = poll_failures.saturating_add(1);
                 } else {
@@ -2556,9 +2607,7 @@ async fn play_show(
                 }
                 if let Some(state) = sample.state {
                     trace.transport(r.output, state, None);
-                    update(id, |s| {
-                        s.receiver_state = Some(transport_label(state))
-                    });
+                    update(id, |s| s.receiver_state = Some(transport_label(state)));
                     match state {
                         TransportState::Playing => {
                             r.seen_playing = true;
@@ -2569,7 +2618,12 @@ async fn play_show(
                         TransportState::Paused => {
                             update(id, |s| s.paused = true);
                             r.show.shared.retarget();
-                            let _ = record(trace, connection, Some(r.output), soap(client.play(cancel)).await);
+                            let _ = record(
+                                trace,
+                                connection,
+                                Some(r.output),
+                                soap(client.play(cancel)).await,
+                            );
                         }
                         TransportState::Stopped | TransportState::NoMedia => {
                             stopped = stopped.saturating_add(1);
@@ -2578,10 +2632,7 @@ async fn play_show(
                     }
                 }
                 // The receiver never played the live stream: pure media.
-                if !r.seen_playing
-                    && r.began.elapsed() > Duration::from_secs(20)
-                    && !delivered
-                {
+                if !r.seen_playing && r.began.elapsed() > Duration::from_secs(20) && !delivered {
                     return Ok(ShowExit::Refused("receiver_live_unsupported"));
                 }
                 if stopped >= 3 {
@@ -2612,7 +2663,9 @@ async fn play_show(
                         if started.is_ok() {
                             continue;
                         }
-                        if let Err(e) = started && e.code == "cast_receiver_stalled" {
+                        if let Err(e) = started
+                            && e.code == "cast_receiver_stalled"
+                        {
                             trace.receiver_end(r.output, diagnostics::ReceiverEnd::Stalled);
                             return Err(e);
                         }

@@ -600,17 +600,22 @@ fn pause_seek_and_position_use_standard_avtransport_actions() {
 }
 
 #[test]
-fn monitor_fault_http404_or_malformed_reply_disables_polling_without_disconnect() {
+fn three_consecutive_protocol_faults_disable_polling_without_disconnect() {
     for reply in [
         Reply::raw(Some(SoapAction::GetTransportInfo), 500, fault(401)),
         Reply::raw(Some(SoapAction::GetTransportInfo), 404, "missing"),
         Reply::raw(Some(SoapAction::GetTransportInfo), 200, "not XML"),
         Reply::ok(SoapAction::GetTransportInfo),
     ] {
-        let fixture = Fixture::start(vec![reply]);
+        let fixture = Fixture::start(vec![reply; 3]);
         let client = fixture_client(&fixture, HTTP_TIMEOUT);
         let mut monitor = TransportMonitor::default();
         run(async {
+            for _ in 0..2 {
+                let sample = monitor.poll(&client, &CancellationToken::new()).await;
+                assert_eq!(sample.decision, MonitorDecision::ProtocolFailure);
+                assert!(sample.operation.unwrap().result.is_err());
+            }
             let sample = monitor.poll(&client, &CancellationToken::new()).await;
             assert_eq!(sample.decision, MonitorDecision::Disabled);
             assert!(sample.operation.unwrap().result.is_err());
@@ -622,8 +627,62 @@ fn monitor_fault_http404_or_malformed_reply_disables_polling_without_disconnect(
                     .is_none()
             );
         });
-        assert_eq!(fixture.join().len(), 1);
+        assert_eq!(fixture.join().len(), 3);
     }
+}
+
+#[test]
+fn successful_reads_and_network_failures_break_the_protocol_fault_streak() {
+    let action = SoapAction::GetTransportInfo;
+    let bad = Reply::raw(Some(action), 500, fault(401));
+    let playing = Reply::fields(
+        action,
+        "<CurrentTransportState>PLAYING</CurrentTransportState>",
+    );
+    let fixture = Fixture::start(vec![
+        bad.clone(),
+        playing.clone(),
+        bad.clone(),
+        bad.clone(),
+        playing.clone(),
+        bad.clone(),
+        bad.clone(),
+        Reply::reset(action),
+        bad.clone(),
+        bad.clone(),
+        bad,
+        playing,
+    ]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let cancel = CancellationToken::new();
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        use MonitorDecision::{Observed, ProtocolFailure, TransientFailure};
+        for decision in [
+            ProtocolFailure,
+            Observed,
+            ProtocolFailure,
+            ProtocolFailure,
+            Observed,
+            ProtocolFailure,
+            ProtocolFailure,
+            TransientFailure,
+            ProtocolFailure,
+            ProtocolFailure,
+        ] {
+            assert_eq!(monitor.poll(&client, &cancel).await.decision, decision);
+        }
+        assert_eq!(monitor.timed_out().decision, TransientFailure);
+        assert_eq!(
+            monitor.poll(&client, &cancel).await.decision,
+            ProtocolFailure
+        );
+        assert_eq!(
+            monitor.poll(&client, &cancel).await.state,
+            Some(TransportState::Playing)
+        );
+    });
+    fixture.join();
 }
 
 #[test]
