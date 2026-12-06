@@ -16,9 +16,49 @@ pub(crate) enum EndMechanism {
     SupersededByDiscovery,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EndCheck {
+    NotObserved,
+    PositionFailed,
+    Paused,
+    NotSeenPlaying,
+    SeekSettling,
+    NotAtEnd,
+    DeliveryIncomplete,
+    FinishRejected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EndGrace {
+    Extrapolated,
+    MinDuration,
+    Ratio,
+    PollInterval,
+    DeliveryWaived,
+}
+
+#[derive(Clone, Serialize)]
+struct SongEnd {
+    playback_generation: u64,
+    end_check: Option<EndCheck>,
+    grace: Vec<EndGrace>,
+}
+
+#[derive(Clone, Serialize)]
+struct MonitorDisabled {
+    at_ms: u64,
+    cause: &'static str,
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct TransportPoll {
     pub output: u64,
+    pub decision: &'static str,
+    pub receiver_duration_s: Option<f64>,
+    pub host_duration_s: Option<f64>,
+    pub receiver_position_s: Option<f64>,
     pub state: Option<&'static str>,
     pub position_advanced: Option<bool>,
     pub position_duration_ratio: Option<f64>,
@@ -38,6 +78,8 @@ pub(super) struct SessionEvidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_health_veto: Option<purek::HealthVeto>,
     transport_polls: VecDeque<TimedPoll>,
+    monitor_disabled: Option<MonitorDisabled>,
+    song_ends: VecDeque<SongEnd>,
 }
 
 #[derive(Clone, Serialize)]
@@ -154,14 +196,50 @@ impl SessionTrace {
             facts: endpoint.evidence(),
         });
     }
+    pub(crate) fn song_end_check(&self, generation: u64, result: Result<Vec<EndGrace>, EndCheck>) {
+        if result.as_ref().is_ok_and(Vec::is_empty) {
+            return;
+        }
+        let mut s = self.lock();
+        let ends = &mut s.evidence.song_ends;
+        if ends
+            .back()
+            .is_none_or(|entry| entry.playback_generation != generation)
+        {
+            if ends.len() == 8 {
+                ends.pop_front();
+            }
+            ends.push_back(SongEnd {
+                playback_generation: generation,
+                end_check: None,
+                grace: vec![],
+            });
+        }
+        let entry = ends.back_mut().expect("current song end");
+        match result {
+            Ok(grace) => entry.grace = grace,
+            Err(check) => {
+                entry.end_check.get_or_insert(check);
+            }
+        }
+    }
+
     pub(crate) fn transport_poll(&self, poll: TransportPoll) {
         let mut s = self.lock();
+        let at_ms = ms(self.elapsed());
+        if poll.decision == "disabled"
+            && s.evidence.monitor_disabled.is_none()
+            && let Some(cause) = poll
+                .transport_error
+                .or((poll.state == Some("unknown")).then_some("unknown_state"))
+        {
+            s.evidence.monitor_disabled = Some(MonitorDisabled { at_ms, cause });
+        }
         if s.evidence.transport_polls.len() == 8 {
             s.evidence.transport_polls.pop_front();
         }
-        s.evidence.transport_polls.push_back(TimedPoll {
-            at_ms: ms(self.elapsed()),
-            poll,
-        });
+        s.evidence
+            .transport_polls
+            .push_back(TimedPoll { at_ms, poll });
     }
 }

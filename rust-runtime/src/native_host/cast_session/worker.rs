@@ -7,7 +7,9 @@ use crate::dlna::{
         CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
         StartRequest, TransportMonitor,
     },
-    diagnostics::{self, EndMechanism, OutputConfig, TraceReplacement, TransportPoll},
+    diagnostics::{
+        self, EndCheck, EndGrace, EndMechanism, OutputConfig, TraceReplacement, TransportPoll,
+    },
     discovery,
     dlna_policy::{FileMetadata, PolicyError, TransportState},
     purek,
@@ -30,14 +32,23 @@ fn observed_poll(
 ) -> TransportPoll {
     let timeout =
         sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure;
-    transport_read(
+    let mut poll = transport_read(
         output,
         sample.state,
         sample.operation.as_ref(),
         timeout,
         seen_playing,
         intentional_stop,
-    )
+    );
+    poll.decision = match sample.decision {
+        MonitorDecision::Observed => "observed",
+        MonitorDecision::ProtocolFailure => "protocol_failure",
+        MonitorDecision::TransientFailure => "transient_failure",
+        MonitorDecision::Disabled => "disabled",
+        MonitorDecision::Disconnected => "disconnected",
+        MonitorDecision::Cancelled => "cancelled",
+    };
+    poll
 }
 
 fn transport_read(
@@ -50,6 +61,10 @@ fn transport_read(
 ) -> TransportPoll {
     TransportPoll {
         output,
+        decision: "direct_read",
+        receiver_duration_s: None,
+        host_duration_s: None,
+        receiver_position_s: None,
         state: state.map(transport_label),
         transport_error: op
             .and_then(|op| op.result.as_ref().err().map(|e| e.code.as_str()))
@@ -1871,7 +1886,10 @@ async fn play_session(
                                         update(id, |s| s.duration = duration);
                                     }
                                     let position = info.position.map(|p| p.as_secs_f64());
+                                    // Preserve a terminal RelTime reset in diagnostics, independently
+                                    // of the retained source position used by end detection.
                                     let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
+                                    poll.receiver_position_s = position.map(|p| if terminal && p == 0.0 { 0.0 } else { out.receiver_origin + p });
                                     let measured = measured_position(position, out.receiver_origin, out.receiver_duration.unwrap_or(out.duration), terminal, out.receiver_position);
                                     if measured.is_some() { out.receiver_position = measured; }
                                     if sample.state == Some(TransportState::Playing) && let Some(p) = measured {
@@ -1918,6 +1936,8 @@ async fn play_session(
                 if let Some(room) = room.as_mut() {
                     room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
                 }
+                poll.receiver_duration_s = out.receiver_duration;
+                poll.host_duration_s = (out.duration > 0.0).then_some(out.duration);
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
                 trace.transport_poll(poll);
                 // A healthy transport with missing/constant position is not an
@@ -1954,41 +1974,50 @@ async fn play_session(
                         out.seen_playing = true;
                         stopped = 0;
                     }
-                    if !out.intentional_stop
-                        && matches!(state, TransportState::Stopped | TransportState::NoMedia)
-                    {
+                    if matches!(state, TransportState::Stopped | TransportState::NoMedia) {
                         let observed = sample.operation.as_ref().is_some_and(|op| op.result.as_ref().is_ok_and(|observed| *observed == state));
-                        if observed && !position_failed && !out.paused && out.seen_playing
-                            && Instant::now() >= out.seek_settles
-                        {
-                            let delivery = endpoint.diagnostics();
-                            let delivered = delivery.generation == Some(out.generation) && delivery.delivery_complete;
-                            let end = EndPosition {
-                                receiver: out.receiver_position,
-                                playing: out.last_playing_position,
-                                receiver_duration: out.receiver_duration,
-                                host_duration: out.duration,
-                                host_fallback: (!out.position_usable).then_some(old_position),
+                        let check = if !observed { Err(EndCheck::NotObserved) }
+                            else if position_failed { Err(EndCheck::PositionFailed) }
+                            else if out.paused || out.intentional_stop { Err(EndCheck::Paused) }
+                            else if !out.seen_playing { Err(EndCheck::NotSeenPlaying) }
+                            else if Instant::now() < out.seek_settles { Err(EndCheck::SeekSettling) }
+                            else {
+                                let delivery = endpoint.diagnostics();
+                                let delivered = delivery.generation == Some(out.generation) && delivery.delivery_complete;
+                                EndPosition {
+                                    receiver: out.receiver_position,
+                                    playing: out.last_playing_position,
+                                    receiver_duration: out.receiver_duration,
+                                    host_duration: out.duration,
+                                    host_fallback: (!out.position_usable).then_some(old_position),
+                                }.at_end(transport_observed_at, poll_interval, delivered)
                             };
-                            if end.at_end(transport_observed_at, poll_interval, delivered)
-                                && finish_song(id, out.playback_generation)?
-                            {
-                                trace.receiver_end(out.id, diagnostics::ReceiverEnd::NaturalEnd);
-                                if let Some(live) = out.live.take() { live.stop().await; }
-                                endpoint.clear_generation();
-                                output = None;
-                                attempted_output = false;
-                                if let Some((key, stopping, _)) = &prefetched
-                                    && !with_app(|app| Ok(app.native_cast_input()?.current_item
-                                        .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
-                                {
-                                    stopping.store(true, Ordering::Release);
-                                    let _ = take_prefetch(&mut prefetched, cancel).await;
+                        match check {
+                            Err(check) => trace.song_end_check(out.playback_generation, Err(check)),
+                            Ok(grace) => {
+                                let advanced = finish_song(id, out.playback_generation);
+                                if !matches!(advanced, Ok(true)) {
+                                    trace.song_end_check(out.playback_generation, Err(EndCheck::FinishRejected));
                                 }
-                                continue;
+                                if advanced? {
+                                    trace.song_end_check(out.playback_generation, Ok(grace));
+                                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::NaturalEnd);
+                                    if let Some(live) = out.live.take() { live.stop().await; }
+                                    endpoint.clear_generation();
+                                    output = None;
+                                    attempted_output = false;
+                                    if let Some((key, stopping, _)) = &prefetched
+                                        && !with_app(|app| Ok(app.native_cast_input()?.current_item
+                                            .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
+                                    {
+                                        stopping.store(true, Ordering::Release);
+                                        let _ = take_prefetch(&mut prefetched, cancel).await;
+                                    }
+                                    continue;
+                                }
                             }
                         }
-                        stopped = stopped.saturating_add(1);
+                        if !out.intentional_stop { stopped = stopped.saturating_add(1); }
                     }
                 }
                 let silent = receiver_silent(last_response, poll_failures, Instant::now());
@@ -2773,21 +2802,27 @@ struct EndPosition {
 }
 
 impl EndPosition {
-    fn at_end(&self, now: Instant, interval: Duration, delivered: bool) -> bool {
+    fn at_end(
+        &self,
+        now: Instant,
+        interval: Duration,
+        delivered: bool,
+    ) -> Result<Vec<EndGrace>, EndCheck> {
         let reported = self.receiver_duration.unwrap_or(self.host_duration);
         if delivered
             && (receiver_at_end(self.receiver, reported)
                 || receiver_at_end(self.host_fallback, reported))
         {
-            return true;
+            return Ok(vec![]);
         }
         let duration = if self.host_duration > 0.0 && reported > 0.0 {
             self.host_duration.min(reported)
         } else {
             self.host_duration.max(reported)
         };
-        if delivered && receiver_at_end(self.host_fallback, duration) {
-            return true;
+        let fallback_at_end = receiver_at_end(self.host_fallback, duration);
+        if delivered && fallback_at_end {
+            return Ok(vec![EndGrace::MinDuration]);
         }
         let extrapolated = self.playing.map(|(position, at)| {
             position + now.saturating_duration_since(at).as_secs_f64().min(6.0)
@@ -2795,15 +2830,38 @@ impl EndPosition {
         // A suspended Host or a long gap between commands is not a slow SOAP
         // round. One polling round contains at most two bounded RPCs.
         let tolerance = (interval.min(MONITOR_TIMEOUT * 2).as_secs_f64() + 1.0).max(3.0);
-        duration > 0.0
-            && self
-                .receiver
-                .into_iter()
-                .chain(extrapolated)
-                .any(|position| {
-                    position > 0.0
-                        && (position >= duration - tolerance || position / duration >= 0.97)
-                })
+        let near = |position: f64, length: f64, margin: f64| {
+            length > 0.0
+                && position > 0.0
+                && (position >= length - margin || position / length >= 0.97)
+        };
+        // Prefer a measured position when it is sufficient on its own.
+        for (position, projected) in [(self.receiver, false), (extrapolated, true)] {
+            let Some(p) = position.filter(|p| near(*p, duration, tolerance)) else {
+                continue;
+            };
+            let mut grace = Vec::new();
+            if projected {
+                grace.push(EndGrace::Extrapolated);
+            }
+            if duration < reported && !near(p, reported, tolerance) {
+                grace.push(EndGrace::MinDuration);
+            }
+            if p < duration - tolerance || p > duration + 3.0 {
+                grace.push(EndGrace::Ratio);
+            } else if !near(p, duration, 3.0) {
+                grace.push(EndGrace::PollInterval);
+            }
+            if !delivered {
+                grace.push(EndGrace::DeliveryWaived);
+            }
+            return Ok(grace);
+        }
+        if !delivered && (fallback_at_end || receiver_at_end(self.host_fallback, reported)) {
+            Err(EndCheck::DeliveryIncomplete)
+        } else {
+            Err(EndCheck::NotAtEnd)
+        }
     }
 }
 
@@ -3785,23 +3843,52 @@ mod tests {
             host_duration: 120.0,
             host_fallback: None,
         };
-        assert!(end.at_end(now, interval, false)); // F1: terminal RelTime reset.
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::Extrapolated, EndGrace::DeliveryWaived])
+        ); // F1: terminal RelTime reset.
         end.playing = None;
         end.receiver = Some(117.0);
         end.receiver_duration = Some(122.5);
-        assert!(end.at_end(now, interval, false)); // F2: padded transport stream.
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::MinDuration, EndGrace::DeliveryWaived])
+        ); // F2: padded transport stream.
         end.receiver = Some(119.0);
         end.receiver_duration = Some(120.0);
-        assert!(end.at_end(now, interval, false)); // F4: final GET still open.
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::DeliveryWaived])
+        ); // F4: final GET still open.
 
+        end.receiver_duration = Some(1000.0);
+        end.host_duration = 1000.0;
+        end.receiver = Some(971.0);
+        assert_eq!(end.at_end(now, interval, true), Ok(vec![EndGrace::Ratio]));
+        end.receiver_duration = Some(120.0);
+        end.host_duration = 120.0;
+        end.receiver = Some(114.0);
+        assert_eq!(
+            end.at_end(now, Duration::from_secs(5), true),
+            Ok(vec![EndGrace::PollInterval])
+        );
         end.receiver = Some(60.0);
         end.playing = Some((60.0, now - Duration::from_secs(90)));
-        assert!(!end.at_end(now, Duration::from_secs(90), true));
+        assert_eq!(
+            end.at_end(now, Duration::from_secs(90), true),
+            Err(EndCheck::NotAtEnd)
+        );
         end.host_fallback = Some(119.0);
-        assert!(!end.at_end(now, interval, false));
-        assert!(end.at_end(now, interval, true));
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Err(EndCheck::DeliveryIncomplete)
+        );
+        assert!(end.at_end(now, interval, true).is_ok());
         end.receiver_duration = Some(125.0);
-        assert!(end.at_end(now, interval, true));
+        assert_eq!(
+            end.at_end(now, interval, true),
+            Ok(vec![EndGrace::MinDuration])
+        );
     }
 
     #[test]
@@ -3810,10 +3897,24 @@ mod tests {
             || SessionTrace::new(platform(), diagnostics::TargetKind::Purek, "1", "1").unwrap();
         let trace = make();
         trace.begin_receiver_connection();
+        let disabled = MonitorSample {
+            decision: MonitorDecision::Disabled,
+            state: Some(TransportState::Unknown),
+            operation: None,
+        };
+        trace.transport_poll(observed_poll(0, &disabled, true, false));
+        for generation in 0..10 {
+            trace.song_end_check(generation, Err(EndCheck::SeekSettling));
+            trace.song_end_check(generation, Err(EndCheck::NotAtEnd));
+        }
+        trace.song_end_check(9, Ok(vec![EndGrace::DeliveryWaived]));
         for i in 0..10 {
             let last = i == 9;
             let state = (!last).then_some(TransportState::Playing);
             let mut poll = transport_read(i, state, None, last, true, last);
+            poll.receiver_duration_s = Some(122.5);
+            poll.host_duration_s = Some(120.0);
+            poll.receiver_position_s = (!last).then_some(115.0);
             poll.elapsed_ms = if last { 4000 } else { 3 };
             trace.transport_poll(poll);
         }
@@ -3833,6 +3934,20 @@ mod tests {
         assert_eq!(polls[7]["elapsed_ms"], 4000);
         assert_eq!(polls[7]["seen_playing"], true);
         assert_eq!(polls[7]["intentional_stop"], true);
+        assert_eq!(polls[6]["receiver_position_s"], 115.0);
+        assert_eq!(polls[6]["receiver_duration_s"], 122.5);
+        assert_eq!(polls[6]["host_duration_s"], 120.0);
+        assert_eq!(polls[6]["decision"], "direct_read");
+        let pinned = &end["evidence"]["monitor_disabled"];
+        assert_eq!(pinned["cause"], "unknown_state");
+        assert!(pinned["at_ms"].is_u64());
+        let ends = end["evidence"]["song_ends"].as_array().unwrap();
+        assert_eq!(ends.len(), 8);
+        assert_eq!(ends[0]["playback_generation"], 2);
+        assert_eq!(ends[7]["end_check"], "seek_settling");
+        assert_eq!(ends[7]["grace"], serde_json::json!(["delivery_waived"]));
+        assert!(report.text().contains("delivery_waived"));
+        assert!(report.text().contains("unknown_state"));
         assert!(report.text().contains("receiver_silent"));
     }
 

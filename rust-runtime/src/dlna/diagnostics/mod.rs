@@ -6,7 +6,7 @@
 //! Copyright (c) 2026 bilikara contributors. See NOTICE.md and README.md.
 mod evidence;
 use evidence::SessionEvidence;
-pub(crate) use evidence::{EndMechanism, TransportPoll};
+pub(crate) use evidence::{EndCheck, EndGrace, EndMechanism, TransportPoll};
 mod history;
 pub(crate) use history::TraceReplacement;
 use history::{ArchiveState, SessionEnd, StageSummary};
