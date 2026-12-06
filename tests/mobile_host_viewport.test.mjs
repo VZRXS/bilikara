@@ -194,3 +194,97 @@ test('Android playback workarounds require both the native platform and the engi
     assert.equal(vm.runInNewContext(fragment+'\nisAndroidNativePlaybackRuntime()',context),expected);
   }
 });
+
+test('Android diagnostics bridge passes only the token and selected format', async () => {
+  const calls = [], timeouts = [];
+  const bridge = {postMessage: wire => calls.push(JSON.parse(wire))};
+  const context = {BilikaraHostPlatform:bridge, setTimeout:(_,ms) => timeouts.push(ms), clearTimeout() {},
+    document:{documentElement:{dataset:{nativeHost:'true',hostPlatform:'android'}},getElementById:() => null}};
+  vm.runInNewContext(readFileSync(new URL('../static/android-platform.js',import.meta.url),'utf8'),context);
+  for (const format of ['txt','zip','copy']) {
+    const copying = format === 'copy';
+    const result = copying ? context.BilikaraAndroidPlatform.copyDiagnostics('report')
+      : context.BilikaraAndroidPlatform.shareDiagnostics('report',format);
+    const {id,...body} = calls.at(-1);
+    assert.deepEqual(body,copying ? {action:'copy-diagnostics',token:'report'} : {action:'share-diagnostics',token:'report',format});
+    assert.equal(timeouts.at(-1),copying ? 30000 : 60000);
+    bridge.onmessage({data:JSON.stringify({id,ok:true,data:{[copying ? 'copied' : 'shared']:true}})});
+    assert.equal((await result)[copying ? 'copied' : 'shared'],true);
+  }
+});
+
+test('diagnostic controls select the supported Android bridge and guard the whole operation', async () => {
+  const source = readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
+  const actions = source.slice(source.indexOf('async function exportAndroidDiagnostics('),source.indexOf('async function copyDiagnosticsMarkdown('));
+  for (const [platform, supported] of [['desktop',false], ['ios',false], ['android','unsupported'], ['android','failed'], ['android',true]]) {
+    const dataset = {nativeHost:'true',hostPlatform:platform};
+    const calls = [], messages = [];
+    const pause = Promise.withResolvers();
+    function button(key) {
+      const label = {dataset:{i18n:key},textContent:key};
+      return {disabled:false,hidden:false,label,classList:{add(){}},querySelector:() => label,
+        setAttribute(key,val){this[key]=val;},removeAttribute(key){delete this[key];},addEventListener(_,listener){assert.ok(!this.click,'single click listener');this.click=listener;},
+        removeEventListener(_,listener){assert.equal(this.click,listener);delete this.click;}};
+    }
+    const copy=button('copy'), txt=button('txt'), zip=button('zip');
+    txt.hidden=true;
+    const bridge={environment: async () => {
+        if (supported === 'failed') throw new Error('bridge unavailable');
+        return supported === 'unsupported' ? {diagnostics_export:'true'} : {diagnostics_export:supported};
+      },
+      shareDiagnostics: async (...args) => {
+        assert.equal((args[1] === 'txt' ? txt : zip).label.textContent,'service.sharingDiagnostics');
+        calls.push(args);
+      },
+      copyDiagnostics: async token => {calls.push([token]);throw Object.assign(new Error(),{code:'diagnostics_clipboard_too_large'});}};
+    const context={window:{BilikaraAndroidPlatform:bridge},document:{documentElement:{dataset},getElementById:() => ({dataset:{}})},
+      state:{},t:key=>key,setAppMessage:(...args)=>messages.push(args),
+      elements:{diagnosticCopyButton:copy,diagnosticTextButton:txt,diagnosticPackageButton:zip},
+      copyDiagnosticsMarkdown(){calls.push("legacy-copy");},downloadDiagnosticsPackage(){},
+      diagnosticResponse:async path=>{calls.push(path);await pause.promise;return {json:async()=>({data:{token:'once'}})};}};
+    await vm.runInNewContext(actions+'\nsetupDiagnosticsButtons()',context);
+    if (platform !== 'android') {
+      assert.equal(copy.click,context.copyDiagnosticsMarkdown);
+      assert.equal(zip.click,context.downloadDiagnosticsPackage);
+      assert.equal(txt.hidden,true);
+    } else if (supported !== true) {
+      assert.equal(dataset.diagnosticsExport,undefined);
+      assert.equal(txt.hidden,true);
+      assert.equal(copy.click,context.copyDiagnosticsMarkdown);
+      copy.click();
+      assert.deepEqual(calls,['legacy-copy']);
+      assert.equal(zip.click,undefined);
+      assert.match(source, /if \(nextWorkspace === "settings"\) void refreshAndroidDiagnosticsSupport\(\)/);
+      bridge.environment=async()=>({diagnostics_export:true});
+      await vm.runInNewContext('Promise.all([refreshAndroidDiagnosticsSupport(),refreshAndroidDiagnosticsSupport()])',context);
+      assert.equal(dataset.diagnosticsExport,'true');
+      assert.equal(txt.hidden,false);
+      pause.resolve();
+      await copy.click();
+      assert.deepEqual(calls,['legacy-copy','/api/diagnostics/prepare',['once']]);
+    } else {
+      assert.equal(dataset.diagnosticsExport,'true');
+      assert.equal(txt.hidden,false);
+      zip.disabled=true;
+      const pending=txt.click();
+      await copy.click();
+      await txt.click();
+      assert.deepEqual(calls,['/api/diagnostics/prepare']);
+      assert.equal(txt['aria-busy'],'true');
+      assert.ok(txt.disabled && copy.disabled);
+      pause.resolve();
+      await pending;
+      assert.deepEqual(calls.at(-1),['once','txt']);
+      assert.equal(txt['aria-busy'],undefined);
+      assert.equal(txt.label.textContent,'txt');
+      assert.ok(!copy.disabled && !txt.disabled && zip.disabled);
+      await copy.click();
+      assert.deepEqual(messages.at(-1),['service.diagnosticsTooLargeForClipboard',true]);
+      assert.equal(copy['aria-busy'],undefined);
+      assert.equal(copy.disabled,false);
+      zip.disabled=false;
+      await zip.click();
+      assert.deepEqual(calls.at(-1),['once','zip']);
+    }
+  }
+});

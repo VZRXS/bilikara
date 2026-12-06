@@ -487,22 +487,28 @@ pub(super) fn package(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(result.zip_base64)
         .map_err(|_| ApiError::new(503, "diagnostics", "无法生成原生诊断包"))?;
+    Ok(attachment(
+        bytes,
+        "zip",
+        "application/zip",
+        &chrono::Local::now().format("%Y%m%d-%H%M%S").to_string(),
+    ))
+}
+
+fn attachment(bytes: Vec<u8>, extension: &str, mime: &'static str, stamp: &str) -> Response {
     let length = bytes.len();
     let mut response = Body::from(bytes).into_response();
     let headers = response.headers_mut();
-    headers.insert("content-type", "application/zip".parse().unwrap());
+    headers.insert("content-type", mime.parse().unwrap());
     headers.insert("content-length", length.to_string().parse().unwrap());
     headers.insert("cache-control", "no-store".parse().unwrap());
     headers.insert(
         "content-disposition",
-        format!(
-            "attachment; filename=\"bilikara-diagnostics-{}.zip\"",
-            chrono::Local::now().format("%Y%m%d-%H%M%S")
-        )
-        .parse()
-        .unwrap(),
+        format!("attachment; filename=\"bilikara-diagnostics-{stamp}.{extension}\"")
+            .parse()
+            .unwrap(),
     );
-    Ok(response)
+    response
 }
 
 pub(super) fn markdown(
@@ -510,21 +516,191 @@ pub(super) fn markdown(
     identity: &Identity,
     body: &Value,
 ) -> Result<Value, ApiError> {
-    let result = artifact(context, identity, body)?;
+    Ok(json!({"markdown":markdown_text(&artifact(context, identity, body)?)?}))
+}
+
+fn markdown_text(result: &DiagnosticResult) -> Result<String, ApiError> {
     let runtime = result
         .files
         .get("runtime-state.json")
         .and_then(|value| base64::engine::general_purpose::STANDARD.decode(value).ok())
         .and_then(|value| String::from_utf8(value).ok())
         .ok_or_else(|| ApiError::new(503, "diagnostics", "缺少已脱敏的原生状态"))?;
-    Ok(
-        json!({"markdown":format!("# bilikara beta · rust-native\n\n{}\n\n## Native runtime (sanitized)\n\n```json\n{}\n```\n",result.markdown,runtime)}),
-    )
+    Ok(format!(
+        "# bilikara beta · rust-native\n\n{}\n\n## Native runtime (sanitized)\n\n```json\n{}\n```\n",
+        result.markdown, runtime
+    ))
+}
+
+const PREPARED_TTL: Duration = Duration::from_secs(120);
+
+pub(super) struct Prepared {
+    token: String,
+    expires: std::time::Instant,
+    stamp: String,
+    markdown: String,
+    zip: Vec<u8>,
+}
+
+impl Prepared {
+    fn new(result: DiagnosticResult) -> Result<Self, ApiError> {
+        Ok(Self {
+            token: token()?,
+            expires: std::time::Instant::now() + PREPARED_TTL,
+            stamp: chrono::Local::now().format("%Y%m%d-%H%M%S").to_string(),
+            markdown: markdown_text(&result)?,
+            zip: base64::engine::general_purpose::STANDARD
+                .decode(result.zip_base64)
+                .map_err(|_| ApiError::new(503, "diagnostics", "无法生成原生诊断包"))?,
+        })
+    }
+}
+
+pub(super) fn prepare(
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    body: &Value,
+) -> Result<Response, ApiError> {
+    let report = Prepared::new(artifact(context, identity, body)?)?;
+    let data = json!({"token":report.token,"markdown_bytes":report.markdown.len(),"zip_bytes":report.zip.len()});
+    *context
+        .prepared_diagnostic
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(report);
+    let owner = Arc::downgrade(context);
+    tokio::spawn(async move {
+        tokio::time::sleep(PREPARED_TTL).await;
+        if let Some(context) = owner.upgrade() {
+            let mut slot = context
+                .prepared_diagnostic
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            slot.take_if(|report| report.expires <= std::time::Instant::now());
+        }
+    });
+    Ok(json_response(200, json!({"ok":true,"data":data})))
+}
+
+pub(super) fn prepared(
+    context: &HostContext,
+    identity: &Identity,
+    token: &str,
+    query: &str,
+) -> Result<Response, ApiError> {
+    with_app(|app| app.native_authorize(identity, true))?;
+    let mut slot = context
+        .prepared_diagnostic
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    take_prepared(&mut slot, token, query, std::time::Instant::now())
+}
+
+fn take_prepared(
+    slot: &mut Option<Prepared>,
+    token: &str,
+    query: &str,
+    now: std::time::Instant,
+) -> Result<Response, ApiError> {
+    let text = match query {
+        "format=txt" => true,
+        "format=zip" => false,
+        _ => return Err(ApiError::invalid("无效的诊断格式")),
+    };
+    slot.take_if(|report| report.expires <= now);
+    let report = slot
+        .take_if(|report| report.token == token)
+        .ok_or_else(|| ApiError::new(404, "diagnostics_missing", "请重新生成诊断信息"))?;
+    Ok(if text {
+        attachment(
+            report.markdown.into_bytes(),
+            "txt",
+            "text/plain; charset=utf-8",
+            &report.stamp,
+        )
+    } else {
+        attachment(report.zip, "zip", "application/zip", &report.stamp)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn prepared_diagnostics_match_redacted_artifact_and_expire_after_one_read() {
+        use std::io::Read;
+        let request: DiagnosticRequest = serde_json::from_value(json!({
+            "app_home":std::env::temp_dir(),"log_dir":std::env::temp_dir().join("missing-diagnostics-fixture"),
+            "system":{},"tools_and_tasks":{},"cache_policy":{},"connectivity_override":{},
+            "local_usernames":["PrivateSinger"],"runtime_state":{"requester_name":"PrivateSinger"},
+            "export_diagnostics":[{"path":"/private/export-test","ip":"192.0.2.197"}]
+        })).unwrap();
+        let artifact = assemble(&request, None).unwrap();
+        let expected_txt = markdown_text(&artifact).unwrap();
+        assert!(expected_txt.contains("Native runtime (sanitized)"));
+        let expected_zip = base64::engine::general_purpose::STANDARD
+            .decode(&artifact.zip_base64)
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&expected_zip)).unwrap();
+        for index in 0..archive.len() {
+            let mut source = archive.by_index(index).unwrap();
+            let mut content = String::new();
+            source.read_to_string(&mut content).unwrap();
+            if source.name() == "diagnostics.md" {
+                assert!(expected_txt.contains(&content));
+            }
+            for private in ["PrivateSinger", "/private/export-test", "192.0.2.197"] {
+                assert!(!content.contains(private) && !expected_txt.contains(private));
+            }
+        }
+        for (format, mime, bytes) in [
+            ("txt", "text/plain; charset=utf-8", expected_txt.as_bytes()),
+            ("zip", "application/zip", expected_zip.as_slice()),
+        ] {
+            let report = Prepared::new(artifact.clone()).unwrap();
+            let token = report.token.clone();
+            let filename = format!(
+                "attachment; filename=\"bilikara-diagnostics-{}.{format}\"",
+                report.stamp
+            );
+            let now = std::time::Instant::now();
+            let query = format!("format={format}");
+            let mut slot = Some(report);
+            assert_eq!(
+                take_prepared(&mut slot, "wrong", &query, now)
+                    .unwrap_err()
+                    .status,
+                404
+            );
+            assert!(take_prepared(&mut slot, &token, "format=pdf", now).is_err());
+            let response = take_prepared(&mut slot, &token, &query, now).unwrap();
+            assert_eq!(response.headers()["content-type"], mime);
+            assert_eq!(response.headers()["content-disposition"], filename);
+            assert_eq!(
+                to_bytes(response.into_body(), bytes.len())
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                bytes
+            );
+            assert_eq!(
+                take_prepared(&mut slot, &token, &query, now)
+                    .unwrap_err()
+                    .status,
+                404
+            );
+        }
+        let report = Prepared::new(artifact).unwrap();
+        let (token, expired) = (report.token.clone(), report.expires);
+        let mut slot = Some(report);
+        assert_eq!(
+            take_prepared(&mut slot, &token, "format=txt", expired)
+                .unwrap_err()
+                .status,
+            404
+        );
+        assert!(slot.is_none());
+    }
 
     #[test]
     fn ear_monitor_timing_age_is_bounded_by_the_same_calibration_budget() {

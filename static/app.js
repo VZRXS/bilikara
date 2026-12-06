@@ -632,6 +632,7 @@ const elements = {
   applicationRestartRow: document.getElementById("application-restart-row"),
   applicationRestartButton: document.getElementById("application-restart-button"),
   diagnosticCopyButton: document.getElementById("diagnostic-copy-button"),
+  diagnosticTextButton: document.getElementById("diagnostic-text-button"),
   diagnosticPackageButton: document.getElementById("diagnostic-package-button"),
   currentTitle: document.getElementById("current-title"),
   currentTitleText: document.getElementById("current-title-text"),
@@ -5340,6 +5341,7 @@ function activateHostWorkspace(workspace, { inputOrigin = "pointer" } = {}) {
       console.warn("加载历史场次失败:", error);
     });
   }
+  if (nextWorkspace === "settings") void refreshAndroidDiagnosticsSupport();
   restoreHostWorkspaceScrollPosition(nextWorkspace);
   globalThis.BilikaraHostLayout?.workspaceActivated(nextWorkspace, inputOrigin);
 
@@ -21314,6 +21316,81 @@ function diagnosticsCopyController() {
   return state.diagnosticsCopyController;
 }
 
+async function exportAndroidDiagnostics(button, format) {
+  if (state.diagnosticsBusy || button.disabled) return;
+  const buttons = [elements.diagnosticCopyButton, elements.diagnosticTextButton, elements.diagnosticPackageButton];
+  const disabled = buttons.map(control => control.disabled);
+  const label = button.querySelector("[data-i18n]");
+  const originalKey = label.dataset.i18n;
+  state.diagnosticsBusy = true;
+  try {
+    buttons.forEach(control => { control.disabled = true; });
+    button.setAttribute("aria-busy", "true");
+    label.dataset.i18n = "service.preparingDiagnostics";
+    label.textContent = t(label.dataset.i18n);
+    const response = await diagnosticResponse("/api/diagnostics/prepare");
+    const {data} = await response.json();
+    const bridge = window.BilikaraAndroidPlatform;
+    if (format === "copy") {
+      await bridge.copyDiagnostics(data.token);
+      setAppMessage(t("service.diagnosticsCopied"));
+    } else {
+      label.dataset.i18n = "service.sharingDiagnostics";
+      label.textContent = t(label.dataset.i18n);
+      await bridge.shareDiagnostics(data.token, format);
+      setAppMessage(t("service.diagnosticsShared"));
+    }
+  } catch (error) {
+    const key = error.code === "diagnostics_clipboard_too_large"
+      ? "service.diagnosticsTooLargeForClipboard" : "service.diagnosticsExportFailed";
+    setAppMessage(t(key), true);
+  } finally {
+    state.diagnosticsBusy = false;
+    buttons.forEach((control, index) => { control.disabled = disabled[index]; });
+    button.removeAttribute("aria-busy");
+    label.dataset.i18n = originalKey;
+    label.textContent = t(originalKey);
+  }
+}
+
+async function setupDiagnosticsButtons() {
+  const root = document.documentElement;
+  elements.diagnosticCopyButton?.addEventListener("click", copyDiagnosticsMarkdown);
+  if (root.dataset.nativeHost !== "true" || root.dataset.hostPlatform !== "android") {
+    elements.diagnosticPackageButton?.addEventListener("click", downloadDiagnosticsPackage);
+    return;
+  }
+  await refreshAndroidDiagnosticsSupport();
+}
+
+async function refreshAndroidDiagnosticsSupport() {
+  const {dataset} = document.documentElement;
+  const bridge = window.BilikaraAndroidPlatform;
+  if (dataset.nativeHost !== "true" || dataset.hostPlatform !== "android" || dataset.diagnosticsExport === "true"
+    || !bridge?.shareDiagnostics || !bridge.copyDiagnostics || !bridge.environment) return;
+  try {
+    if ((await bridge.environment())?.diagnostics_export !== true) return;
+  } catch {
+    return; // Keep the existing copy action until a subsequent Settings visit.
+  }
+  // Startup and navigation can finish their capability probes in either order.
+  if (dataset.diagnosticsExport === "true") return;
+  elements.diagnosticCopyButton.removeEventListener("click", copyDiagnosticsMarkdown);
+  const packageButton = elements.diagnosticPackageButton;
+  const label = packageButton.querySelector("[data-i18n]");
+  label.dataset.i18n = "service.shareDiagnosticsPackage";
+  label.textContent = t(label.dataset.i18n);
+  const hint = document.getElementById("cache-advanced-diagnostics-info");
+  hint.dataset.i18n = "service.androidDiagnosticsHint";
+  hint.textContent = t(hint.dataset.i18n);
+  packageButton.classList.add("settings-tool-button");
+  elements.diagnosticTextButton.hidden = false;
+  for (const [button, format] of [[packageButton, "zip"], [elements.diagnosticTextButton, "txt"], [elements.diagnosticCopyButton, "copy"]]) {
+    button.addEventListener("click", () => exportAndroidDiagnostics(button, format));
+  }
+  dataset.diagnosticsExport = "true";
+}
+
 async function copyDiagnosticsMarkdown() {
   if (state.diagnosticsBusy) {
     return;
@@ -23278,9 +23355,8 @@ document.getElementById("performance-freeze")?.addEventListener("change", event 
   state.performanceRecording?.controlsChanged();
   if (!state.stageLayoutFrozen) schedulePersistentStageMeasurement();
 });
-elements.diagnosticCopyButton?.addEventListener("click", copyDiagnosticsMarkdown);
+void setupDiagnosticsButtons();
 window.addEventListener("bilikara:webview-diagnostics-error", event => setAppMessage(event.detail, true));
-elements.diagnosticPackageButton?.addEventListener("click", downloadDiagnosticsPackage);
 
 elements.avSyncPanel?.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-step], button[data-reset-av-offset], button[data-av-delay-lock]");

@@ -1,7 +1,7 @@
 // P0-UI-2: rendered tests of the shipped viewport adapter. Keyboard geometry
 // is a bridge fixture; this does not run UIKit or qualify a physical IME.
 import assert from 'node:assert/strict';
-import {mkdirSync, writeFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {chromium, webkit} from 'playwright';
@@ -147,3 +147,46 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
       }
     }
   });
+
+test('diagnostic export tools fit the phone and require Android bridge support in both stylesheets', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const html = readFileSync('static/index.html','utf8');
+  const row = html.slice(html.indexOf('<div class="cache-panel-row diagnostic-panel-row">'),html.indexOf('<div class="cache-panel-row" id="network-diagnostics-row"'));
+  const app = readFileSync('static/app.js','utf8');
+  const setup = app.slice(app.indexOf('async function setupDiagnosticsButtons()'),app.indexOf('async function copyDiagnosticsMarkdown()'));
+  const {languages} = JSON.parse(readFileSync('static/i18n.json','utf8'));
+  for (const prefix of ['', 'compat83/']) {
+    for (const [platform, supported] of [['desktop',false], ['ios',false], ['android',false], ['android',true]]) {
+      const width = platform === 'desktop' ? 700 : 360;
+      await page.setViewportSize({width,height:640});
+      await page.setContent('<html data-native-host="true" data-host-platform="'+platform+'" data-host-layout="'+
+        (platform === 'desktop' ? 'desktop' : 'portrait')+'"><body><main id="android-settings-slot">'+
+        '<section class="settings-section-card">'+row+'</section></main></body></html>');
+      for (const stylesheet of ['styles.css','host-layout.css']) {
+        await page.addStyleTag({path:path.resolve('static',prefix,stylesheet)});
+      }
+      await page.evaluate(({supported,strings}) => {
+        window.t = key => strings[key];
+        for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
+        window.elements = Object.fromEntries(['Copy','Text','Package'].map(name => ['diagnostic'+name+'Button',
+          document.querySelector('#diagnostic-'+name.toLowerCase()+'-button')]));
+        window.copyDiagnosticsMarkdown = window.downloadDiagnosticsPackage = () => {};
+        window.BilikaraAndroidPlatform = {environment:async()=>({diagnostics_export:supported}),shareDiagnostics(){},copyDiagnostics(){}};
+        document.querySelector('#webview-diagnostics-button').hidden = document.documentElement.dataset.hostPlatform !== 'android';
+      }, {supported,strings:languages.en});
+      await page.addScriptTag({content:setup});
+      await page.evaluate(() => setupDiagnosticsButtons());
+      for (const [id,visible] of [['copy',true],['text',supported],['package',platform === 'desktop' || supported]]) {
+        const button = page.locator('#diagnostic-'+id+'-button');
+        assert.equal(await button.isVisible(),visible,prefix+platform+id);
+        if (visible && supported) {
+          const bounds = await button.boundingBox();
+          assert.equal(bounds.height,30);
+          assert.ok(bounds.x >= 0 && bounds.x+bounds.width <= width);
+        }
+      }
+    }
+  }
+});

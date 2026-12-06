@@ -1,8 +1,13 @@
 package com.bilikara.app
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,7 +17,10 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
+import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.Executors
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -72,6 +80,88 @@ internal class HostExports(private val activity: AppCompatActivity) {
       }, "bilikara-cast-report").start()
     }
   }
+  /** Serializes downloads and grant cleanup across Host activity recreation. */
+  class Diagnostics(private val activity: AppCompatActivity) {
+    companion object {
+      private val io = Executors.newSingleThreadExecutor { task -> Thread(task, "bilikara-diagnostics") }
+    }
+    private val files = DiagnosticFiles(File(activity.cacheDir, "diagnostics")) { file ->
+      activity.revokeUriPermission(uri(file), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    private var busy = false
+    private var closed = false
+
+    private fun uri(file: File): Uri =
+      FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+
+    fun close() {
+      closed = true
+      // The receiving app can still be reading the shared URI after Host exits.
+    }
+
+    fun export(origin: String, token: String, format: String, copy: Boolean, complete: (JSONObject?, String?) -> Unit) {
+      if (busy) { complete(null, "diagnostics_busy"); return }
+      val limit = DiagnosticDownload.limit(token, format, copy)
+      val cookie = CookieManager.getInstance().getCookie(origin)
+      val unavailable = if (copy) "diagnostics_copy_unavailable" else "diagnostics_share_unavailable"
+      if (closed || limit == null || cookie.isNullOrEmpty()) { complete(null, unavailable); return }
+      busy = true
+      io.execute {
+        var file: File? = null
+        var text: String? = null
+        var failure: String? = null
+        val mime = if (format == "zip") "application/zip" else "text/plain"
+        try {
+          val connection = URL("$origin/api/diagnostics/prepared/$token?format=$format").openConnection() as HttpURLConnection
+          try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 5000
+            connection.readTimeout = 30000
+            connection.setRequestProperty("Cookie", cookie)
+            connection.setRequestProperty("Origin", origin)
+            check(connection.responseCode == 200 && connection.contentType?.substringBefore(';') == mime)
+            if (connection.contentLength > limit) throw DiagnosticDownload.TooLarge()
+            connection.inputStream.use { input ->
+              if (copy) {
+                val output = ByteArrayOutputStream()
+                DiagnosticDownload.transfer(input, output, limit)
+                text = output.toString("UTF-8")
+              } else {
+                val filename = DiagnosticDownload.filename(connection.getHeaderField("Content-Disposition"), format)
+                file = files.replace(filename) { output -> DiagnosticDownload.transfer(input, output, limit) }
+              }
+            }
+          } finally { connection.disconnect() }
+        } catch (_: DiagnosticDownload.TooLarge) {
+          failure = if (copy) "diagnostics_clipboard_too_large" else unavailable
+        } catch (_: Exception) { failure = unavailable }
+        activity.runOnUiThread {
+          try {
+            if (failure != null || closed) complete(null, failure ?: unavailable)
+            else if (copy) {
+              val clip = ClipData.newPlainText("bilikara diagnostics", requireNotNull(text))
+              if (Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras = PersistableBundle().apply {
+                  putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+              }
+              requireNotNull(activity.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+              complete(JSONObject().put("copied", true), null)
+            } else {
+              val content = uri(requireNotNull(file))
+              val intent = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, content)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .apply { clipData = ClipData.newRawUri("bilikara diagnostics", content) }
+              activity.startActivity(Intent.createChooser(intent, null))
+              complete(JSONObject().put("shared", true), null)
+            }
+          } catch (_: Exception) { complete(null, unavailable) }
+          finally { busy = false }
+        }
+      }
+    }
+  }
+
   private data class Pending(val request: ExportRequest, val reply: JavaScriptReplyProxy,
     var file: java.io.File? = null)
   private var pending: Pending? = null

@@ -206,6 +206,7 @@ pub(crate) struct HostContext {
     ear_slots: Arc<Semaphore>,
     export_slots: Arc<Semaphore>,
     export_renderer: std::sync::OnceLock<RemoteExportRenderer>,
+    prepared_diagnostic: std::sync::Mutex<Option<diagnostics::Prepared>>,
     port: u16,
     desktop: bool,
     network: network::Control,
@@ -594,6 +595,7 @@ fn start_observed(
         ear_slots: Arc::new(Semaphore::new(16)),
         export_slots: Arc::new(Semaphore::new(1)),
         export_renderer: std::sync::OnceLock::new(),
+        prepared_diagnostic: Default::default(),
         port,
         desktop,
         bind_address,
@@ -1172,6 +1174,7 @@ async fn authorized_request(
                         "/api/purek/decode"
                             | "/api/diagnostics/package"
                             | "/api/diagnostics/markdown"
+                            | "/api/diagnostics/prepare"
                     )
                 {
                     512 * 1024
@@ -1195,6 +1198,14 @@ async fn authorized_request(
     };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        if method == Method::POST && path == "/api/diagnostics/prepare" {
+            return diagnostics::prepare(&context, &identity, &body);
+        }
+        if method == Method::GET
+            && let Some(token) = path.strip_prefix("/api/diagnostics/prepared/")
+        {
+            return diagnostics::prepared(&context, &identity, token, &query);
+        }
         if context.desktop && method == Method::POST && path == "/api/diagnostics/package" {
             return diagnostics::package(&context, &identity, &body);
         }

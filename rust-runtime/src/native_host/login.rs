@@ -631,6 +631,7 @@ mod tests {
             ear_slots: Arc::new(Semaphore::new(16)),
             export_slots: Arc::new(Semaphore::new(1)),
             export_renderer: std::sync::OnceLock::new(),
+            prepared_diagnostic: Default::default(),
             port: 0,
             desktop: false,
             bind_address: std::net::Ipv4Addr::UNSPECIFIED,

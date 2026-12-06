@@ -93,6 +93,7 @@ open class MainActivity : TauriActivity() {
   override fun onDestroy() {
     // Publish before super forwards the last non-configuration destroy to Tao.
     HostRelaunch.destroyed(this)
+    hostPlatform.close()
     webViewDiagnostics.destroy()
     hostLocalPlayback.destroy()
     hostPresentation.destroy()

@@ -48,11 +48,8 @@ fn request(port: u16, path: &str) -> TcpStream {
     socket
 }
 
-fn health_while_stalled(assets: AssetSource, release: &Stall, stalled: impl Fn() -> bool) -> bool {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let context = Arc::new(HostContext {
+fn http_context(port: u16, assets: AssetSource) -> Arc<HostContext> {
+    Arc::new(HostContext {
         sample_root: None,
         directory: PathBuf::new(),
         cache_root: PathBuf::new(),
@@ -62,6 +59,7 @@ fn health_while_stalled(assets: AssetSource, release: &Stall, stalled: impl Fn()
         ear_slots: Arc::new(Semaphore::new(16)),
         export_slots: Arc::new(Semaphore::new(1)),
         export_renderer: Default::default(),
+        prepared_diagnostic: Default::default(),
         port,
         desktop: true,
         bind_address: std::net::Ipv4Addr::LOCALHOST,
@@ -75,7 +73,14 @@ fn health_while_stalled(assets: AssetSource, release: &Stall, stalled: impl Fn()
         local_media: std::sync::Mutex::default(),
         desktop_installation: None,
         workers: Mutex::new(Vec::new()),
-    });
+    })
+}
+
+fn health_while_stalled(assets: AssetSource, release: &Stall, stalled: impl Fn() -> bool) -> bool {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let context = http_context(port, assets);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -274,4 +279,75 @@ fn contended_lease_cleanup_keeps_async_workers_running_and_drains_on_shutdown() 
             "lease cancellation must not park the I/O workers"
         );
     });
+}
+
+#[test]
+fn prepared_diagnostics_require_loopback_host_cookie_for_both_routes() {
+    let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+    let remote = app.native_join_remote("", "remote-cookie".into()).unwrap();
+    let previous = with_app(|current| Ok(std::mem::replace(current, app))).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let context = http_context(9123, Arc::new(|_| None));
+            let get = "/api/diagnostics/prepared/missing?format=txt";
+            for (method, path) in [
+                (Method::POST, "/api/diagnostics/prepare"),
+                (Method::GET, get),
+            ] {
+                for (cookie, peer) in [
+                    ("", "127.0.0.1:1"),
+                    (remote.as_str(), "127.0.0.1:1"),
+                    (&host.token, "192.168.1.2:1"),
+                ] {
+                    let mut request = Request::builder()
+                        .method(method.clone())
+                        .uri(path)
+                        .header("host", "127.0.0.1:9123")
+                        .header("content-type", "application/json");
+                    if !cookie.is_empty() {
+                        request = request.header("cookie", format!("bilikara_native={cookie}"));
+                    }
+                    assert_eq!(
+                        handle_inner(
+                            context.clone(),
+                            peer.parse().unwrap(),
+                            request.body(Body::from("{}")).unwrap()
+                        )
+                        .await
+                        .unwrap_err()
+                        .status,
+                        403
+                    );
+                }
+            }
+            let request = Request::builder()
+                .uri(get)
+                .header("host", "127.0.0.1:9123")
+                .header("cookie", format!("bilikara_native={}", host.token))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                handle_inner(context, "127.0.0.1:1".parse().unwrap(), request)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "diagnostics_missing"
+            );
+        });
+    });
+    with_app(|current| {
+        *current = previous;
+        Ok(())
+    })
+    .unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
 }

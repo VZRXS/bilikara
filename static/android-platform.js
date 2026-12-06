@@ -55,6 +55,8 @@
     requestWifiDetectionPermission: () => call("request-wifi-detection-permission", {}, 120000),
     environment: () => call("environment"),
     webviewDiagnostics: () => call("webview-diagnostics"),
+    shareDiagnostics: (token, format) => call("share-diagnostics", {token, format}, 60000),
+    copyDiagnostics: token => call("copy-diagnostics", {token}),
     installUpdate: candidate => call("install-update", {package:candidate}, 540000),
   };
   const diagnosticsButton = document.getElementById("webview-diagnostics-button");

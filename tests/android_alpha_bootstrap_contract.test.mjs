@@ -30,6 +30,15 @@ test("Android Host hands the final window to Rust before terminating the process
   assert.match(handoff, /if \(!gate\.take\(peer\?\.isBinderAlive != false, isFinishing \|\| isDestroyed\)\) return[\s\S]*?NativeHostActivity::class\.java else RemoteModeActivity::class\.java/);
 });
 
+test("Android diagnostic shares outlive Activity shutdown and clipboard previews are sensitive", () => {
+  const android = path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app");
+  const exports = readFileSync(path.join(android, "HostExports.kt"), "utf8");
+  const close = exports.match(/class Diagnostics\b[\s\S]*?fun close\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.match(close, /closed = true/);
+  assert.doesNotMatch(close, /files\.|revokeUriPermission|\.delete\(/);
+  assert.match(exports, /if \(Build\.VERSION\.SDK_INT >= 33\)\s*\{\s*clip\.description\.extras[\s\S]*?putBoolean\(ClipDescription\.EXTRA_IS_SENSITIVE, true\)[\s\S]*?setPrimaryClip\(clip\)/);
+});
+
 import { cargoDependencies } from './cargo_manifest_support.mjs';
 
 const AndroidAlphaBootstrapTest = {

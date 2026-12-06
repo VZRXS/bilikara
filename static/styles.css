@@ -12003,9 +12003,18 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) .native-alpha-
 /* These desktop-only/deferred capabilities remain unavailable on Android.
    Keep the shared UI and supported queue/player/login controls intact. */
 html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(
-  #application-restart-row, #diagnostic-package-button,
+  #application-restart-row,
   #developer-mode-trigger
 ) { display: none !important; }
+
+html[data-native-host="true"][data-host-platform="ios"] #diagnostic-package-button,
+html[data-host-platform="android"]:not([data-diagnostics-export="true"]) #diagnostic-package-button {
+  display: none !important;
+}
+html[data-diagnostics-export="true"] .diagnostic-panel-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
 
 /* The desktop tray's fixed, non-wrapping rows can start off-screen on a
    phone. Keep the shared controls and DOM/tab order, but stack their labels

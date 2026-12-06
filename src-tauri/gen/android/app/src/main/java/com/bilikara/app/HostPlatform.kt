@@ -19,6 +19,9 @@ internal class HostPlatform(private val activity: AppCompatActivity,
   private val openVideo: (Intent) -> Unit = activity::startActivity) {
   private var installed = false
   private val updater = HostUpdate(activity)
+  private val diagnosticExports = HostExports.Diagnostics(activity)
+
+  fun close() = diagnosticExports.close()
 
   fun install(webView: WebView, origin: String): Boolean {
     if (installed) return true
@@ -52,6 +55,15 @@ internal class HostPlatform(private val activity: AppCompatActivity,
           if (error == null) result.put("ok", true).put("data", data)
           else result.put("ok", false).put("error", error)
           try { reply.postMessage(result.toString()) } catch (_: Exception) { }
+        }
+        return@addWebMessageListener
+      }
+      if (action == "share-diagnostics" || action == "copy-diagnostics") {
+        val copy = action == "copy-diagnostics"
+        diagnosticExports.export(origin, input.optString("token"), if (copy) "txt" else input.optString("format"), copy) { data, error ->
+          if (error == null) result.put("ok", true).put("data", data)
+          else result.put("ok", false).put("code", error).put("error", error)
+          runCatching { reply.postMessage(result.toString()) }
         }
         return@addWebMessageListener
       }
@@ -167,7 +179,7 @@ internal class HostPlatform(private val activity: AppCompatActivity,
       .put("version_name", BuildConfig.VERSION_NAME).put("version_code", BuildConfig.VERSION_CODE)
       .put("webview_package", webView?.packageName ?: "unknown")
       .put("webview_version", webView?.versionName ?: "unknown")
-      .put("debug_build", BuildConfig.DEBUG)
+      .put("debug_build", BuildConfig.DEBUG).put("diagnostics_export", true)
   }
 
   private fun updatePreferences(): Any {
