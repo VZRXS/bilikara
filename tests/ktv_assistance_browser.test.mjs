@@ -852,6 +852,54 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Desktop explicitly r
   assert.deepEqual(errors,[]);
 });
 
+for(const engine of[chromium,webkit])test(`${engine.name()} Host explains an invalid assisted check and refreshes the candidate`,{skip:process.platform!=='linux',timeout:90000},async t=>{
+  const {server}=await startHost(t,desktop),tv=await receiver(t),client=new HttpClient(server.base);
+  await server.api('/api/purek/prepare',{url:roomQr(tv.base)});
+  await client.request('/remote');await client.api('/api/remote-identity/register',{name:'Assisting phone'});
+  const events=stream(client);t.after(()=>events.close());const presence=await events.ready();
+  const send=(operation,fields={})=>client.api('/api/ktv/remote',{connection_id:presence.connection_id,request:{operation,...fields}});
+  const context=await browserContext(t,engine,server,{host:true}),host=await context.newPage(),checks=[];
+  host.on('request',r=>{
+    const path=new URL(r.url()).pathname;
+    if(path==='/api/cast/connect'||path==='/api/ktv/host'&&r.postDataJSON()?.operation==='check')checks.push(path);
+  });
+  await host.goto(server.base);
+  await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
+  const requested=await send('ktv.scan.request');
+  const binding={request_id:requested.session.request_id,host_epoch:requested.host_epoch};
+  await host.locator('#ktv-host-approve:not([hidden])').waitFor();
+  await host.locator('#purek-submit').click();
+  await host.waitForFunction(()=>document.querySelector('#purek-error:not([hidden])')?.textContent===t('ktv.error.check_not_ready'));
+  assert.deepEqual(checks,[]);
+  await host.locator('#ktv-host-approve').click();
+  await waitFor(async()=>(await server.api('/api/ktv/host')).session.status==='accepted','Host approval');
+  await send('ktv.scan.submit',{...binding,url:roomQr(tv.base)});
+  await host.locator('#ktv-host-load-authorization:not([hidden])').click();
+  await host.waitForFunction(()=>document.querySelector('#ktv-host-authorization-url').value.length>0);
+
+  // A rendered candidate can become invalid while the room projection is
+  // still visible. An authoritative refresh should restore the valid binding.
+  await host.evaluate(()=>{
+    state.data.ktv_assistance={...state.data.ktv_assistance,candidate_owned:false};
+    window.BilikaraPureK.sync(state.data.purek);
+    document.querySelector('#purek-submit').click();
+  });
+  await host.waitForFunction(()=>document.querySelector('#purek-error:not([hidden])')?.textContent===t('ktv.error.scan_required'));
+  assert.equal(await host.locator('#ktv-host-authorization-url').inputValue(),'');
+  await host.locator('#ktv-host-load-authorization:not([hidden])').waitFor();
+  assert.deepEqual(checks,[]);
+
+  await host.route('**/api/ktv/host',async route=>{
+    if(route.request().method()==='POST'&&route.request().postDataJSON()?.operation==='check')await send('ktv.scan.cancel',binding);
+    await route.continue();
+  });
+  await host.locator('#purek-submit').click();
+  await host.waitForFunction(()=>document.querySelector('#purek-error:not([hidden])')?.textContent===t('ktv.error.stale'));
+  assert.deepEqual(checks,['/api/ktv/host']);
+  assert.equal(await host.locator('#purek-submit').isHidden(),true,'the retired grant cannot leave a stale check action');
+  assert.deepEqual(tv.state.actions,[]);
+});
+
 for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,true]])test(
   `${engine.name()} non-loopback HTTP LAN imports QR and pastes DLNA${nativeOutput?' with native output handoff':' without live camera or Internet Remote'}`,
   {skip:process.platform!=='linux'||(nativeOutput&&!process.env.BILIKARA_TEST_LIBAV_COMPANION),timeout:120000},async t=>{

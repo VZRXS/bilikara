@@ -184,9 +184,7 @@ impl Session {
         if self.announcement_delay()? > Duration::ZERO {
             return None;
         }
-        let stage = self.announcement(true, cancel).await;
-        self.next_announcement = Instant::now() + ANNOUNCE_INTERVAL;
-        Some(stage)
+        Some(self.publish_announcement(cancel).await)
     }
 
     /// One immediate sample for a worker/self-test. `maintain` owns scheduling.

@@ -482,19 +482,25 @@ fn authorization_soap_uses_kirakara_envelope_and_chunk_action_arguments() {
     // Check T2/Kirakara SOAP bytes with ChunK's action argument names. ChunK's
     // own serializer omits the XML declaration and uses an unquoted charset;
     // this fixture does not claim byte-for-byte equality with that request.
+    let sender = Ipv4Addr::new(127, 0, 0, 2);
+    if !crate::dlna::test_support::loopback_aliases("KTV routed sender", &[sender]) {
+        return;
+    }
+    let mut client = client();
+    client.route_lookup = |_| Ok(Ipv4Addr::new(127, 0, 0, 2));
     let fixture = Fixture::start(vec![
         device("uuid:fixture", false),
         authorized(),
         device("uuid:fixture", true),
         authorized(),
     ]);
-    let mut session = connect(&client(), &fixture).result.unwrap();
+    let mut session = connect(&client, &fixture).result.unwrap();
     run(session.release()).result.unwrap();
     let requests = fixture.join();
     for (index, enable) in [(1, "1"), (3, "0")] {
         let request = &requests[index];
         let expected = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:SetDeviceAuthorization xmlns:u=\"urn:schemas-upnp-org:service:ConnectionManager:1\"><DeviceIP>127.0.0.1</DeviceIP><Token>token+a/b=&amp;&lt;secret&gt;</Token><Enable>{enable}</Enable></u:SetDeviceAuthorization></s:Body></s:Envelope>"
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:SetDeviceAuthorization xmlns:u=\"urn:schemas-upnp-org:service:ConnectionManager:1\"><DeviceIP>{sender}</DeviceIP><Token>token+a/b=&amp;&lt;secret&gt;</Token><Enable>{enable}</Enable></u:SetDeviceAuthorization></s:Body></s:Envelope>"
         );
         assert_eq!(request.body, expected);
         assert_eq!(
@@ -514,8 +520,53 @@ fn authorization_soap_uses_kirakara_envelope_and_chunk_action_arguments() {
             expected.len()
         );
         assert_eq!(request.header("Connection"), Some("close"));
-        assert_eq!(request.peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(request.peer.ip(), IpAddr::V4(sender));
     }
+    for index in [0, 2] {
+        assert!(
+            requests[index]
+                .headers
+                .starts_with("GET /room/description.xml ")
+        );
+        assert_eq!(requests[index].peer.ip(), IpAddr::V4(sender));
+    }
+}
+
+#[test]
+fn failed_ktv_registration_never_withdraws_an_unannounced_receiver() {
+    let listener = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut client = client();
+    client.notify_destination = listener.local_addr().unwrap();
+    let fixture = Fixture::start(vec![
+        device("uuid:fixture", true),
+        authorization(500, &fault(606)),
+        authorized(),
+    ]);
+    let operation = connect(&client, &fixture);
+    assert_eq!(
+        operation.result.unwrap_err().code,
+        PureKErrorCode::AuthorizationRejected
+    );
+    assert!(
+        operation
+            .stages
+            .iter()
+            .any(|stage| stage.phase == Phase::Revoke)
+    );
+    assert!(
+        operation
+            .stages
+            .iter()
+            .filter(|stage| stage.phase == Phase::Announcement)
+            .all(|stage| stage.facts.announcements_sent == 0)
+    );
+    let mut packet = [0; 2048];
+    assert_eq!(
+        listener.recv(&mut packet).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fixture.join().len(), 3);
 }
 
 #[test]
@@ -1396,6 +1447,59 @@ fn confirmation_exhausts_five_failures_before_releasing_and_initial_probe_failur
             .any(|stage| stage.phase == Phase::Register || stage.phase == Phase::Revoke)
     );
     assert_eq!(fixture.join().len(), 1);
+}
+
+#[test]
+fn ktv_gated_description_never_sends_credentials_to_the_home_pairing_endpoint() {
+    for (content_type, body, code, cause) in [
+        (
+            "text/xml",
+            "",
+            PureKErrorCode::AuthorizationRequired,
+            ErrorCode::AuthorizationRequired,
+        ),
+        (
+            "text/html",
+            "<html>Authorization required</html>",
+            PureKErrorCode::AuthorizationRequired,
+            ErrorCode::AuthorizationRequired,
+        ),
+        (
+            "application/xml",
+            "<root/>",
+            PureKErrorCode::Description,
+            ErrorCode::HttpStatus,
+        ),
+    ] {
+        let fixture = Fixture::start(vec![Reply::verbatim(
+            204,
+            format!(
+                "HTTP/1.1 204 No Content\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )]);
+        let operation = connect(&client(), &fixture);
+        let error = operation.result.unwrap_err();
+        assert_eq!(
+            (error.code, error.cause.code, error.cause.http_status),
+            (code, cause, Some(204))
+        );
+        let stage = operation.stages.last().unwrap();
+        assert_eq!(stage.phase, Phase::DescriptionBefore);
+        assert_eq!(stage.error_code, Some(code));
+        assert_eq!(stage.stage.http_status, Some(204));
+        let facts = serde_json::json!(stage.stage.result.as_ref().unwrap_err().description);
+        assert_eq!(facts["body_bytes"], 0);
+        assert!(facts["xml_line"].is_null());
+        let requests = fixture.join();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .headers
+                .starts_with("GET /room/description.xml ")
+        );
+        assert!(requests[0].body.is_empty());
+    }
 }
 
 #[test]

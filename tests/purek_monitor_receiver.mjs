@@ -116,6 +116,9 @@ try{
   const first=(await f.state()).current_item.id;
   if(eof){
     await delay(2500);assert.equal((await f.state()).current_item.id,first,'sender EOF with PLAYING cannot advance');
+    // Move the fixture near the end, then provide adjacent, advancing samples
+    // before the receiver resets its position on STOPPED.
+    f.position=117;await waitFor(async()=>(await f.state()).cast.position===117,'first near-end observation');
     f.position=119;await waitFor(async()=>(await f.state()).cast.position===119,'near-end observation');
     const previousUri=f.uri;
     const atEnd=f.actions.length;
@@ -172,6 +175,7 @@ try{
     f.offline=false;f.refuse=false;await f.connect();await f.status('streaming');
     const resumed=await f.state();
     await f.client.api('/api/playlist/clear',{expected_queue_version:resumed.queue_version});
+    f.position=116;await waitFor(async()=>(await f.state()).cast.position===116,'first last-song near-end observation');
     f.position=118;await waitFor(async()=>(await f.state()).cast.position===118,'last song near end');
     f.transport='STOPPED';f.duration='0';f.position='0';
     const waiting=await waitFor(async()=>{const s=await f.state();return s.current_item===null&&s.media_output.status==='waiting'&&s;},'empty room after receiver EOF');

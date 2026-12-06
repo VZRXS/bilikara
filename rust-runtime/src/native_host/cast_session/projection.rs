@@ -16,7 +16,9 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "cast_track_no_delivery"
         | "cast_track_restore_failed" => code,
         "cast_purek_qr_invalid" | "cast_purek_address_not_allowed" => "purek_qr_invalid",
-        "cast_purek_authorization_rejected" => "purek_authorization",
+        "cast_purek_authorization_rejected" | "cast_purek_authorization_required" => {
+            "purek_authorization"
+        }
         "cast_purek_identity_changed" | "cast_purek_route_changed" => "purek_identity_changed",
         "cast_purek_registration_unavailable"
         | "missing_av_transport"

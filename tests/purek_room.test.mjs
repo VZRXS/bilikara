@@ -79,6 +79,7 @@ test('Pure K confirmation compares only UDN and revokes the original registratio
   for(const changedIdentity of [false,true]){
     let registered=false;const seen=[];
     const receiver=http.createServer(async(req,res)=>{
+      if(req.method==='SUBSCRIBE'||req.method==='UNSUBSCRIBE'){res.writeHead(405);return res.end();}
       const parts=[];for await(const chunk of req)parts.push(chunk);const body=Buffer.concat(parts).toString('utf8');
       const action=String(req.headers.soapaction||'').match(/#([^"\s]+)/)?.[1];seen.push({path:req.url,body,action});
       res.setHeader('content-type','text/xml');
@@ -90,7 +91,7 @@ test('Pure K confirmation compares only UDN and revokes the original registratio
       const kind=action==='GetProtocolInfo'?'ConnectionManager:2':'ConnectionManager:1';
       if(action==='SetDeviceAuthorization'){
         assert.equal(req.url,'/original');assert.ok(body.includes('<Token>synthetic-only-secret</Token>'));registered=body.includes('<Enable>1</Enable>');
-      }else{assert.equal(action,'GetProtocolInfo');assert.equal(req.url,'/new');}
+      }else{assert.equal(action,'GetProtocolInfo',`unexpected ${req.method} on the receiver control endpoint`);assert.equal(req.url,'/new');}
       res.end(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:${action}Response xmlns:u="urn:schemas-upnp-org:service:${kind}">${action==='GetProtocolInfo'?'<Source/><Sink>http-get:*:video/MP2T:*</Sink>':''}</u:${action}Response></s:Body></s:Envelope>`);
     });
     await new Promise(resolve=>receiver.listen(0,'0.0.0.0',resolve));

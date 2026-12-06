@@ -310,6 +310,27 @@ impl State {
             },
         );
     }
+
+    pub(crate) fn prepare_blocked_by_request(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|request| !matches!(request, Request::Discover(_)))
+    }
+
+    pub(crate) fn cancel_discovery(&mut self) {
+        if self.phase != Phase::Discovering || self.prepare_blocked_by_request() {
+            return;
+        }
+        // Fence results from queued and running discovery alike. A running
+        // worker still drains and releases its discovery resources in order.
+        self.cancel.cancel();
+        self.pending = None;
+        self.operation += 1;
+        self.phase = Phase::Idle;
+        self.discovery_outcome = Some("cancelled");
+        self.discovery_hint = None;
+    }
+
     fn replace(&mut self, request: Request, phase: Phase) {
         if matches!(request, Request::Discover(_)) {
             self.discovery_outcome = None;
@@ -760,6 +781,7 @@ pub(super) fn route(
             "/api/cast/discover" => {
                 if app.native().cast.connected
                     || app.native().cast.owns_playback
+                    || app.native().cast.room_busy
                     || app.native().cast.reconnect.is_some()
                 {
                     return Err(ApiError::new(
@@ -785,6 +807,22 @@ pub(super) fn route(
                 app.native().cast.network_facts = crate::cast_platform::network_facts();
             }
             "/api/cast/disconnect" => {
+                if let Some(operation) = body.get("discovery_operation_id") {
+                    let operation = operation
+                        .as_u64()
+                        .filter(|_| body.as_object().is_some_and(|fields| fields.len() == 1))
+                        .ok_or_else(|| ApiError::invalid("Invalid discovery operation ID"))?;
+                    let session = app.native();
+                    let current = session.cast.operation == operation
+                        && session.cast.phase == Phase::Discovering;
+                    if current {
+                        session.cast.cancel_discovery();
+                        session.revision += 1;
+                    }
+                    return Ok(
+                        json!({"accepted":true,"operation_id":session.cast.operation,"superseded":!current}),
+                    );
+                }
                 // The compatibility test disconnects the ordinary session first
                 // (its registration is still revoked by replace below) but needs
                 // the prepared Pure K credential afterwards (R1 T8 S2/S3).
@@ -934,6 +972,13 @@ fn connect(
                     app.native().cast.discovered_pairing_location(None),
                 )?
             } else {
+                if super::purek::assistance::staged_room(app.native()) {
+                    return Err(ApiError::new(
+                        409,
+                        "ktv_scan_required",
+                        "Use the current Remote assistance grant to check this room",
+                    ));
+                }
                 app.native()
                     .cast
                     .room
@@ -970,8 +1015,18 @@ fn connect(
             (Some(raw), Some(location)) => super::purek::Room::parse_at(&raw, Some(location))?
                 .authorization
                 .map(|room| PairingRoom::Prepared(Box::new(room))),
-            (raw, _) => raw.map(PairingRoom::Raw),
+            (Some(raw), None) => Some(
+                super::purek::Room::parse_at(&raw, None)
+                    .ok()
+                    .and_then(|room| room.authorization)
+                    .map_or(PairingRoom::Raw(raw), |room| {
+                        PairingRoom::Prepared(Box::new(room))
+                    }),
+            ),
+            (None, _) => None,
         };
+        let ktv = matches!(&qr, Some(PairingRoom::Prepared(room))
+            if room.kind() == crate::dlna::purek::RoomKind::Ktv);
         let renderer = if qr.is_some() {
             None
         } else {
@@ -1025,8 +1080,10 @@ fn connect(
         app.native().cast.room_generation += 1;
         app.native().cast.room_busy = true;
         app.native().cast.room_error = None;
-        app.native().cast.owns_playback = snapshot["current_item"].is_object();
-        app.native().cast.output_enabled = true;
+        let cast = &mut app.native().cast;
+        let defer_output = ktv && !cast.owns_playback;
+        cast.owns_playback = snapshot["current_item"].is_object() && !defer_output;
+        cast.output_enabled = !defer_output;
         app.native().revision += 1;
         ensure_worker(app, context)?;
         Ok(Some(
@@ -1194,6 +1251,7 @@ pub(crate) fn admit_prepared(
     }
     let snapshot = app.native_snapshot(true)?;
     let has_media = app.native_cast_input()?.current_item.is_some();
+    let ktv = room.room_kind() == Some("ktv");
     let state = &mut app.native().cast;
     state.platform_output_id = Some(output.id());
     state.position = local_position(state, &snapshot);
@@ -1220,8 +1278,11 @@ pub(crate) fn admit_prepared(
     state.room_busy = true;
     state.room_error = None;
     state.connection_cancel = Some(state.cancel.clone());
-    state.output_enabled = true;
-    state.owns_playback = has_media;
+    // A KTV authorization check can fail before the room ever sees a SOAP
+    // request. Keep local playback until the worker confirms this receiver.
+    let defer_output = ktv && !state.owns_playback;
+    state.output_enabled = !defer_output;
+    state.owns_playback = has_media && !defer_output;
     app.native().revision += 1;
     ensure_worker(app, context)
 }

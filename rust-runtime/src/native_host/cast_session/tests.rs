@@ -1658,8 +1658,32 @@ fn receiver_lifecycle_pause_seek_next_natural_end_disconnect_and_cancellation() 
     let second = host.wait(established(first))["cast"]["generation"]
         .as_u64()
         .unwrap();
+    let reads_before_outage = {
+        let mut s = receiver.state.lock().unwrap();
+        s.fault_on = Some("GetTransportInfo");
+        s.actions
+            .iter()
+            .filter(|action| *action == "GetTransportInfo")
+            .count()
+    };
+    // Keep the position service reachable while the real worker backs off a
+    // failing transport monitor. A terminal state on recovery must still
+    // advance this delivered program and leave the connection attached.
+    host.wait(|s| {
+        s["cast"]["generation"] == second
+            && receiver
+                .state
+                .lock()
+                .unwrap()
+                .actions
+                .iter()
+                .filter(|action| *action == "GetTransportInfo")
+                .count()
+                >= reads_before_outage + 3
+    });
     {
         let mut s = receiver.state.lock().unwrap();
+        s.fault_on = None;
         s.position = 119;
         s.state = "STOPPED";
     }
@@ -1797,6 +1821,110 @@ fn select_native_preview() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn preparing_ktv_supersedes_queued_discovery_but_preserves_other_pending_work() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let (operation, generation, cancel) = with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.replace(Request::Discover(None), Phase::Discovering);
+        Ok((cast.operation, cast.room_generation, cast.cancel.clone()))
+    })
+    .unwrap();
+    assert!(
+        host.post("/api/purek/prepare", json!({"qr_url":"invalid"}))
+            .is_err()
+    );
+    assert!(!cancel.is_cancelled());
+    host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap();
+    assert!(cancel.is_cancelled());
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        assert!(cast.pending.is_none());
+        assert_eq!(cast.operation, operation + 1);
+        assert_eq!(cast.room_generation, generation + 1);
+        assert_eq!(cast.discovery_outcome, Some("cancelled"));
+        assert_eq!(cast.phase, Phase::Idle);
+        cast.replace(Request::Disconnect, Phase::Recovering);
+        Ok(())
+    })
+    .unwrap();
+    let error = host
+        .post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap_err();
+    assert_eq!(error.code, "purek_busy");
+    assert_eq!(error.extra["diagnostic"]["reason"], "pending");
+    with_app(|app| {
+        let cast = &app.native().cast;
+        assert!(matches!(cast.pending, Some(Request::Disconnect)));
+        assert!(!cast.cancel.is_cancelled());
+        assert_eq!(cast.room_generation, generation + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert!(receiver.state.lock().unwrap().actions.is_empty());
+}
+
+#[test]
+fn denied_ktv_registration_leaves_local_playback_and_controls_running() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    let initial = host.snapshot();
+    let generation = &initial["playback_generation"];
+    let item = &initial["current_item"];
+    host.post(
+        "/api/player/claim-program",
+        json!({
+            "playback_generation":generation, "item_incarnation_id":item["item_incarnation_id"],
+            "artifact_set_id":item["artifact_set_id"]
+        }),
+    )
+    .unwrap();
+    let observe =
+        |sequence, position| {
+            host.post("/api/player/status", json!({
+            "playback_generation":generation, "item_id":item["id"], "status_sequence":sequence,
+            "observed_phase":"playing", "is_paused":false, "play_intent":true,
+            "current_time":position, "duration":120
+        })).unwrap();
+        };
+    observe(1, 12.0);
+    receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    receiver.release_hold.store(true, Ordering::Release);
+    host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap();
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let checking = host.wait(|_| receiver.release_ready.load(Ordering::Acquire));
+    let discover = host.post("/api/cast/discover", json!({}));
+    observe(2, 16.0);
+    receiver.release_hold.store(false, Ordering::Release);
+    assert_eq!(discover.unwrap_err().code, "cast_busy");
+    assert_eq!(checking["purek"]["busy"], true);
+    assert_eq!(checking["cast"]["owns_playback"], false);
+    assert_eq!(checking["media_output"]["target"], "local");
+    assert_eq!(checking["media_output"]["requested_target"], "local");
+    let denied = host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["busy"] == false);
+    assert_eq!(denied["purek"]["error_code"], "purek_authorization");
+    assert_eq!(denied["purek"]["error_stage"], "authorization");
+    assert_eq!(denied["cast"]["resume"], Value::Null);
+    assert_eq!(denied["player_control_command"], Value::Null);
+    assert_eq!(denied["player_status"]["current_time"], 16.0);
+    assert_eq!(denied["player_status"]["is_paused"], false);
+    assert_eq!(&denied["playback_generation"], generation);
+    assert_eq!(denied["current_item"]["id"], item["id"]);
+    assert_eq!(
+        receiver.state.lock().unwrap().actions,
+        ["SetDeviceAuthorization", "SetDeviceAuthorization"]
+    );
 }
 
 #[test]

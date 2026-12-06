@@ -700,6 +700,66 @@ fn unknown_transport_state_disables_monitoring_without_disconnect() {
 }
 
 #[test]
+fn disabled_transport_monitor_backs_off_and_reports_a_recovered_terminal_state() {
+    use MonitorDecision::{Disabled, Observed};
+    let action = SoapAction::GetTransportInfo;
+    let fault = Reply::raw(Some(action), 500, fault(401));
+    let state = |value| {
+        Reply::fields(
+            action,
+            &format!("<CurrentTransportState>{value}</CurrentTransportState>"),
+        )
+    };
+    let fixture = Fixture::start(vec![
+        state("PLAYING"),
+        fault.clone(),
+        fault.clone(),
+        fault.clone(),
+        fault.clone(),
+        fault.clone(),
+        fault,
+        state("STOPPED"),
+        state("PLAYING"),
+    ]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let cancel = CancellationToken::new();
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        assert_eq!(
+            monitor.poll(&client, &cancel).await.state,
+            Some(TransportState::Playing)
+        );
+        for _ in 0..3 {
+            monitor.poll(&client, &cancel).await;
+        }
+        for delay in [2, 4, 8, 8] {
+            let remaining = monitor
+                .retry_at
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            assert!(remaining <= Duration::from_secs(delay));
+            assert!(remaining > Duration::from_secs(delay - 1));
+            let backed_off = monitor.poll(&client, &cancel).await;
+            assert_eq!(backed_off.decision, Disabled);
+            assert!(backed_off.operation.is_none());
+            monitor.retry_at = Some(Instant::now());
+            let probe = monitor.poll(&client, &cancel).await;
+            assert!(probe.operation.is_some());
+            if probe.decision == Observed {
+                assert_eq!(probe.state, Some(TransportState::Stopped));
+                assert!(monitor.retry_at.is_none());
+            }
+        }
+        assert_eq!(
+            monitor.poll(&client, &cancel).await.state,
+            Some(TransportState::Playing)
+        );
+        assert_eq!(monitor.retry_step, 0);
+    });
+    assert_eq!(fixture.join().len(), 9);
+}
+
+#[test]
 fn only_three_consecutive_network_failures_disconnect_and_stopped_is_observational() {
     let action = SoapAction::GetTransportInfo;
     let fixture = Fixture::start(vec![

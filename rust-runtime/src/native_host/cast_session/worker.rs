@@ -22,6 +22,7 @@ use std::time::Instant;
 // Allow slow receivers (including two 2.5s replies in one poll). Commands can
 // interrupt either RPC; responsiveness must not depend on a short RPC timeout.
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(4);
+const POSITION_RETRY: Duration = Duration::from_secs(8);
 const RECEIVER_SILENCE: Duration = Duration::from_secs(8);
 const RECOVERY_WINDOW: Duration = Duration::from_secs(4);
 
@@ -294,7 +295,13 @@ pub(super) fn run(context: Arc<HostContext>) {
                                     app,
                                     &grant.remote,
                                     false,
-                                    result.as_ref().err().map(|e| e.code.clone()),
+                                    result.as_ref().err().map(|e| {
+                                        if e.code == purek::PureKErrorCode::AuthorizationRequired.as_str() {
+                                            projection::legacy_error(&e.code).into()
+                                        } else {
+                                            e.code.clone()
+                                        }
+                                    }),
                                 );
                             }
                             super::super::purek::assistance::release_io(
@@ -991,6 +998,9 @@ async fn connect(
         Some(PairingRoom::Prepared(parsed)) => Some(*parsed),
         None => None,
     };
+    let ktv = qr
+        .as_ref()
+        .is_some_and(|room| room.kind() == purek::RoomKind::Ktv);
     let mut room = None;
     let renderer = if let Some(parsed) = qr.clone() {
         let approval = if confirmed {
@@ -1056,12 +1066,26 @@ async fn connect(
                 {
                     return Err(error("cast_reconnect_superseded"));
                 }
+                let connection_id = token()?;
+                let state = &app.native().cast;
+                if ktv && !state.output_enabled && state.reconnect.is_none() {
+                    // Local playback can advance during authorization. Sample
+                    // the current program and intent when the check commits.
+                    let snapshot = app.native_snapshot(true)?;
+                    let state = &mut app.native().cast;
+                    state.position = super::local_position(state, &snapshot);
+                    state.paused = super::local_paused(state, &snapshot);
+                    state.playback_generation =
+                        snapshot["playback_generation"].as_u64().unwrap_or(0);
+                    state.output_enabled = true;
+                    state.owns_playback = snapshot["current_item"].is_object();
+                }
                 let state = &mut app.native().cast;
                 state.address_confirmed = confirmed;
                 state.admit_renderer(&renderer);
                 state.room_busy = false;
                 state.connection_cancel = None;
-                state.connection_id = Some(token()?);
+                state.connection_id = Some(connection_id);
                 if let Some(parsed) = qr {
                     state.room = Some(super::super::purek::Room::from_authorization(parsed));
                 }
@@ -1135,10 +1159,10 @@ struct Output {
     seen_playing: bool,
     seek_settles: Instant,
     last_position: Option<f64>,
-    // Source position measured by the receiver, retained across a STOPPED reset. Never
-    // update from a Seek target, elapsed sender time or HTTP byte watermark.
+    // Last nonzero RelTime mapped to the source timeline, retained across a reset.
+    // Never update from a Seek target, elapsed sender time or HTTP byte watermark.
     receiver_position: Option<f64>,
-    last_playing_position: Option<(f64, Instant)>,
+    end_progress: EndProgress,
     last_poll_start: Option<Instant>,
     receiver_duration: Option<f64>,
     position_advanced: Instant,
@@ -1451,6 +1475,7 @@ async fn play_session(
         }
         let mut monitor = TransportMonitor::default();
         let mut position_faults = 0u8;
+        let mut position_retry_at = None;
         let mut poll_failures = 0u8;
         let mut last_response = Instant::now();
         let mut next_poll = Instant::now();
@@ -1564,6 +1589,7 @@ async fn play_session(
                 });
                 monitor = TransportMonitor::default(); poll_failures = 0;
                 position_faults = 0;
+                position_retry_at = None;
                 next_poll = Instant::now();
                 last_response = Instant::now(); stopped = 0; recovery = None;
             }
@@ -1597,6 +1623,10 @@ async fn play_session(
                     i.item_incarnation_id == out.item.item_incarnation_id
                     && i.artifact_set_id == out.item.artifact_set_id) {
                 if out.live.as_ref().is_none_or(|live| live.tracks.contains(&item.selected_audio_variant_id)) {
+                    if out.playback_generation != snap.playback_generation {
+                        out.end_progress = EndProgress::default();
+                        out.last_poll_start = None;
+                    }
                     out.item.selected_audio_variant_id = item.selected_audio_variant_id.clone();
                     out.playback_generation = snap.playback_generation;
                 } else {
@@ -1689,7 +1719,7 @@ async fn play_session(
                                 last_response = Instant::now();
                                 poll_failures = 0;
                                 out.paused = pause;
-                                out.last_playing_position = None;
+                                out.end_progress = EndProgress::default();
                                 out.clock_running = !pause;
                                 out.start = with_app(|app| Ok(app.native().cast.position))?;
                                 out.began = Instant::now();
@@ -1725,7 +1755,7 @@ async fn play_session(
                                 out.seek_settles = Instant::now() + Duration::from_secs(4);
                                 out.last_position = None;
                                 out.receiver_position = None;
-                                out.last_playing_position = None;
+                                out.end_progress = EndProgress::default();
                                 out.position_advanced = Instant::now();
                                 out.start = position;
                                 out.began = Instant::now();
@@ -1795,6 +1825,7 @@ async fn play_session(
                         }
                         monitor = TransportMonitor::default();
                         position_faults = 0;
+                        position_retry_at = None;
                         poll_failures = 0;
                         last_response = Instant::now();
                         stopped = 0;
@@ -1863,7 +1894,14 @@ async fn play_session(
                 let mut position_failed = false;
                 let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
                 let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
-                if position_faults < 3 && !transport_failed && !out.intentional_stop {
+                let mut measured_now = None;
+                let mut terminal_reset = true;
+                if !transport_failed && !out.intentional_stop
+                    && position_retry_at.is_none_or(|at| Instant::now() >= at)
+                {
+                    if position_retry_at.is_some() {
+                        position_retry_at = Some(Instant::now() + POSITION_RETRY);
+                    }
                     let result = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => break,
@@ -1884,6 +1922,7 @@ async fn play_session(
                             match op.result {
                                 Ok(info) => {
                                     position_faults = 0;
+                                    position_retry_at = None;
                                     if let Some(d) = info.duration.filter(|d| !d.is_zero()) {
                                         let duration = d.as_secs_f64() + out.receiver_origin;
                                         out.receiver_duration = Some(duration);
@@ -1895,9 +1934,21 @@ async fn play_session(
                                     // of the retained source position used by end detection.
                                     poll.receiver_position_s = position.map(|p| if terminal && p == 0.0 { 0.0 } else { out.receiver_origin + p });
                                     let measured = measured_position(position, out.receiver_origin, end_duration.position_limit, terminal, out.receiver_position);
-                                    if measured.is_some() { out.receiver_position = measured; }
-                                    if sample.state == Some(TransportState::Playing) && let Some(p) = measured {
-                                        out.last_playing_position = Some((p, Instant::now()));
+                                    // A zero RelTime can mean an unavailable clock, even when its
+                                    // output origin is positive. Keep the last nonzero observation.
+                                    if let Some(measured) = measured
+                                        && position.is_some_and(|relative| relative > 0.0)
+                                    {
+                                        out.receiver_position = Some(measured);
+                                    }
+                                    if terminal {
+                                        terminal_reset = position.is_none_or(|p| p == 0.0);
+                                        // For ending a song, use the terminal sample itself.
+                                        // The monotonic display can keep a higher prior position.
+                                        measured_now = position.filter(|p| *p > 0.0)
+                                            .and_then(|p| measured_position(Some(p), out.receiver_origin, end_duration.position_limit, false, None));
+                                    } else {
+                                        measured_now = measured;
                                     }
                                     let advanced = position.zip(out.last_position).map(|(p, old)| p > old);
                                     measured_progress = measured.and(advanced);
@@ -1923,12 +1974,15 @@ async fn play_session(
                                 Err(e) if e.is_network() => { position_failed = true; position_faults = 0; }
                                 Err(e) if !e.is_cancelled() => {
                                     // Malformed timestamps can recover at any point in a song.
-                                    // Repeated action/protocol faults disable only position reads.
+                                    // Repeated action/protocol faults back off position reads.
                                     position_faults = match (e.upnp_code, e.code) {
                                         (Some(401), _) => 3,
                                         (_, ErrorCode::Policy(PolicyError::InvalidTime)) => 0,
-                                        _ => position_faults + 1,
+                                        _ => position_faults.saturating_add(1),
                                     };
+                                    if position_faults >= 3 {
+                                        position_retry_at = Some(Instant::now() + POSITION_RETRY);
+                                    }
                                     out.position_usable = false;
                                 },
                                 _ => {},
@@ -1940,7 +1994,14 @@ async fn play_session(
                 if let Some(room) = room.as_mut() {
                     room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
                 }
-                poll.end_duration_source = terminal.then(|| end_duration.source_for(out.receiver_position));
+                if terminal {
+                    end_duration.source = end_duration.source_for(out.receiver_position);
+                    poll.end_duration_source = Some(end_duration.source);
+                } else if out.paused || out.intentional_stop {
+                    out.end_progress = EndProgress::default();
+                } else {
+                    out.end_progress.observe(sample.state, measured_now, Instant::now());
+                }
                 poll.receiver_duration_s = out.receiver_duration;
                 poll.host_duration_s = (out.duration > 0.0).then_some(out.duration);
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
@@ -1962,7 +2023,7 @@ async fn play_session(
                         && out.paused != (state == TransportState::Paused)
                     {
                         out.paused = state == TransportState::Paused;
-                        if out.paused { out.last_playing_position = None; }
+                        if out.paused { out.end_progress = EndProgress::default(); }
                         out.start = with_app(|app| Ok(app.native().cast.position))?;
                         out.began = Instant::now();
                         update(id, |s| s.paused = out.paused);
@@ -1988,14 +2049,21 @@ async fn play_session(
                             else if Instant::now() < out.seek_settles { Err(EndCheck::SeekSettling) }
                             else {
                                 let delivery = endpoint.diagnostics();
-                                let delivered = delivery.generation == Some(out.generation) && delivery.delivery_complete;
-                                EndPosition {
-                                    receiver: out.receiver_position,
-                                    playing: out.last_playing_position,
-                                    duration: end_duration,
-                                    host_fallback: (!out.position_usable).then_some(old_position),
-                                }.at_end(transport_observed_at, poll_interval, delivered)
+                                if delivery.generation != Some(out.generation) || delivery.bytes_written == 0 {
+                                    Err(EndCheck::DeliveryIncomplete)
+                                } else {
+                                    let progress = terminal_reset.then(|| out.end_progress.fresh(transport_observed_at)).flatten();
+                                    EndPosition {
+                                        receiver: measured_now.or(progress.map(|sample| sample.position)),
+                                        playing: progress.filter(|sample| sample.continuous_playing)
+                                            .map(|sample| (sample.position, sample.at)),
+                                        duration: end_duration,
+                                        host_fallback: (terminal_reset && out.receiver_position.is_none()
+                                            && out.end_progress.playing_recently(transport_observed_at)).then_some(old_position),
+                                    }.at_end(transport_observed_at, poll_interval, delivery.delivery_complete)
+                                }
                             };
+                        out.end_progress.stopped();
                         match check {
                             Err(check) => trace.song_end_check(out.playback_generation, Err(check)),
                             Ok(grace) => {
@@ -2797,6 +2865,86 @@ fn advance_locked(app: &mut crate::app_state::AppState, generation: u64) -> Resu
     result.map(|_| ())
 }
 
+const END_SAMPLE_MAX_AGE: Duration = Duration::from_secs(6);
+const END_POSITION_MARGIN: f64 = 3.0;
+const END_GRACE_MAX: f64 = 6.0;
+
+#[derive(Clone, Copy)]
+struct EndSample {
+    position: f64,
+    at: Instant,
+    continuous_playing: bool,
+}
+
+#[derive(Default)]
+struct EndProgress {
+    previous: Option<EndSample>,
+    advancing: Option<EndSample>,
+    last_playing: Option<Instant>,
+    sender_clock_gap: bool,
+}
+
+impl EndProgress {
+    fn observe(&mut self, state: Option<TransportState>, position: Option<f64>, at: Instant) {
+        let playing = state == Some(TransportState::Playing);
+        self.sender_clock_gap |= matches!(
+            state,
+            None | Some(TransportState::Unknown | TransportState::Transitioning)
+        );
+        self.last_playing = playing.then_some(at);
+        let next = position
+            .filter(|_| {
+                matches!(
+                    state,
+                    None | Some(TransportState::Playing | TransportState::Unknown)
+                )
+            })
+            .map(|position| EndSample {
+                position,
+                at,
+                continuous_playing: playing,
+            });
+        let previous = std::mem::replace(&mut self.previous, next);
+        self.advancing = next.zip(previous).and_then(|(mut sample, previous)| {
+            let duration = at.checked_duration_since(previous.at)?;
+            let delta = sample.position - previous.position;
+            // RelTime is quantized to whole seconds on many receivers.
+            if duration > END_SAMPLE_MAX_AGE || delta <= 0.0 || delta > duration.as_secs_f64() + 2.0
+            {
+                return None;
+            }
+            sample.continuous_playing &= previous.continuous_playing;
+            Some(sample)
+        });
+    }
+
+    fn fresh(&self, at: Instant) -> Option<EndSample> {
+        self.advancing
+            .filter(|sample| recent_end_sample(at, sample.at))
+    }
+
+    fn playing_recently(&self, at: Instant) -> bool {
+        !self.sender_clock_gap
+            && self
+                .last_playing
+                .is_some_and(|sample| recent_end_sample(at, sample))
+    }
+
+    fn stopped(&mut self) {
+        self.last_playing = None;
+        self.sender_clock_gap = true;
+        self.previous = None;
+        if let Some(sample) = self.advancing.as_mut() {
+            sample.continuous_playing = false;
+        }
+    }
+}
+
+fn recent_end_sample(at: Instant, sample: Instant) -> bool {
+    at.checked_duration_since(sample)
+        .is_some_and(|age| age <= END_SAMPLE_MAX_AGE)
+}
+
 struct EndDuration {
     seconds: f64,
     // Position reporting is independent of the duration used to infer EOF.
@@ -2806,10 +2954,21 @@ struct EndDuration {
 }
 
 impl EndDuration {
+    fn receiver_is_longer(&self) -> bool {
+        matches!(
+            self.source,
+            EndDurationSource::HostOnMismatch | EndDurationSource::ReceiverStrictBeyondHost
+        ) && self.position_limit > self.seconds
+    }
+
+    fn host_overshoot(&self) -> f64 {
+        (0.03 * self.seconds).min(END_POSITION_MARGIN)
+    }
+
     fn source_for(&self, measured: Option<f64>) -> EndDurationSource {
         if self.source == EndDurationSource::HostOnMismatch
-            && self.position_limit > self.seconds
-            && measured.is_some_and(|p| p > self.seconds)
+            && self.receiver_is_longer()
+            && measured.is_some_and(|p| p > self.seconds + self.host_overshoot())
         {
             EndDurationSource::ReceiverStrictBeyondHost
         } else {
@@ -2822,10 +2981,8 @@ impl EndDuration {
         let valid = |d: &f64| d.is_finite() && *d > 0.0;
         let (seconds, position_limit, source) =
             match (Some(host).filter(valid), receiver.filter(valid)) {
-                (Some(h), Some(r)) if (h - r).abs() > (0.03 * h).max(5.0) => {
-                    (h, h.max(r), HostOnMismatch)
-                }
-                (Some(h), Some(r)) => (h.min(r), r, MinimumWithinTolerance),
+                (Some(h), Some(r)) if (h - r).abs() > 5.0 => (h, h.max(r), HostOnMismatch),
+                (Some(h), Some(r)) => (h.min(r), h.max(r), MinimumWithinTolerance),
                 (Some(h), None) => (h, h, HostOnly),
                 (None, Some(r)) => (r, r, ReceiverOnly),
                 (None, None) => (0.0, 0.0, Unavailable),
@@ -2853,11 +3010,23 @@ impl EndPosition {
         delivered: bool,
     ) -> Result<Vec<EndGrace>, EndCheck> {
         let duration = self.duration.seconds;
-        let reported = self.duration.position_limit;
-        // Beyond the Host timeline a positive ratio cannot distinguish the
-        // middle of a much longer receiver program from its actual end.
-        if self.duration.source_for(self.receiver) == EndDurationSource::ReceiverStrictBeyondHost {
-            return if !receiver_at_end(self.receiver, reported) {
+        let longer_duration = self.duration.position_limit;
+        // If the receiver reports a much longer timeline, either endpoint can
+        // explain an observed stop. Require the same measured-position and
+        // delivery evidence on both sides of the Host endpoint.
+        if self.duration.receiver_is_longer() {
+            let at_end = match self.duration.source_for(self.receiver) {
+                EndDurationSource::ReceiverStrictBeyondHost => {
+                    receiver_at_end(self.receiver, longer_duration)
+                }
+                _ => {
+                    receiver_at_end(self.receiver, duration)
+                        && self
+                            .receiver
+                            .is_some_and(|p| p <= duration + self.duration.host_overshoot())
+                }
+            };
+            return if !at_end {
                 Err(EndCheck::NotAtEnd)
             } else if !delivered {
                 Err(EndCheck::DeliveryIncomplete)
@@ -2866,44 +3035,61 @@ impl EndPosition {
             };
         }
         let chose_minimum = self.duration.source == EndDurationSource::MinimumWithinTolerance
-            && duration < reported;
+            && duration < longer_duration;
         let fallback_at_end = receiver_at_end(self.host_fallback, duration);
-        if delivered && (receiver_at_end(self.receiver, duration) || fallback_at_end) {
+        let measured_at_later_end =
+            chose_minimum && receiver_at_end(self.receiver, longer_duration);
+        if delivered
+            && (receiver_at_end(self.receiver, duration)
+                || measured_at_later_end
+                || fallback_at_end)
+        {
             let used_min = chose_minimum
-                && !receiver_at_end(self.receiver, reported)
-                && !receiver_at_end(self.host_fallback, reported);
+                && !measured_at_later_end
+                && !receiver_at_end(self.host_fallback, longer_duration);
             return Ok(if used_min {
                 vec![EndGrace::MinDuration]
             } else {
                 vec![]
             });
         }
-        let extrapolated = self.playing.map(|(position, at)| {
-            position + now.saturating_duration_since(at).as_secs_f64().min(6.0)
-        });
+        let extrapolated = self
+            .playing
+            .filter(|(_, at)| recent_end_sample(now, *at))
+            .map(|(position, at)| position + now.duration_since(at).as_secs_f64());
         // A suspended Host or a long gap between commands is not a slow SOAP
         // round. One polling round contains at most two bounded RPCs.
-        let tolerance = (interval.min(MONITOR_TIMEOUT * 2).as_secs_f64() + 1.0).max(3.0);
+        let tolerance = (interval.as_secs_f64() + 1.0).clamp(END_POSITION_MARGIN, END_GRACE_MAX);
         let near = |position: f64, length: f64, margin: f64| {
+            let remaining = length - position;
             length > 0.0
                 && position > 0.0
-                && (position >= length - margin || position / length >= 0.97)
+                && remaining >= -END_POSITION_MARGIN
+                && remaining <= margin.max((0.03 * length).min(END_GRACE_MAX))
         };
         // Prefer a measured position when it is sufficient on its own.
         for (position, projected) in [(self.receiver, false), (extrapolated, true)] {
-            let Some(p) = position.filter(|p| near(*p, duration, tolerance)) else {
+            let Some(p) = position else {
+                continue;
+            };
+            let longer_endpoint = chose_minimum && near(p, longer_duration, tolerance);
+            let length = if longer_endpoint {
+                longer_duration
+            } else if near(p, duration, tolerance) {
+                duration
+            } else {
                 continue;
             };
             let mut grace = Vec::new();
             if projected {
                 grace.push(EndGrace::Extrapolated);
             }
-            if chose_minimum && !near(p, reported, tolerance) {
+            if chose_minimum && !longer_endpoint {
                 grace.push(EndGrace::MinDuration);
             }
-            if p < duration - tolerance || p > duration + 3.0 {
+            if p < length - tolerance {
                 grace.push(EndGrace::Ratio);
-            } else if !near(p, duration, 3.0) {
+            } else if !near(p, length, END_POSITION_MARGIN) {
                 grace.push(EndGrace::PollInterval);
             }
             if !delivered {
@@ -2920,7 +3106,8 @@ impl EndPosition {
 }
 
 fn receiver_at_end(position: Option<f64>, duration: f64) -> bool {
-    duration > 0.0 && position.is_some_and(|p| p > 0.0 && (duration - p).abs() <= 3.0)
+    duration > 0.0
+        && position.is_some_and(|p| p > 0.0 && (duration - p).abs() <= END_POSITION_MARGIN)
 }
 
 fn measured_position(
@@ -2935,7 +3122,7 @@ fn measured_position(
         return previous;
     }
     let measured = origin + relative;
-    if duration > 0.0 && measured > duration + 3.0 {
+    if duration > 0.0 && measured > duration + END_POSITION_MARGIN {
         return None;
     }
     Some(if stopped {
@@ -3377,7 +3564,7 @@ async fn start_output_once(
         seek_settles: Instant::now(),
         last_position: None,
         receiver_position: None,
-        last_playing_position: None,
+        end_progress: EndProgress::default(),
         last_poll_start: None,
         receiver_duration: None,
         position_advanced: Instant::now(),
@@ -3628,7 +3815,7 @@ async fn play_replacement_file(
     out.began = Instant::now();
     out.last_position = None;
     out.receiver_position = None;
-    out.last_playing_position = None;
+    out.end_progress = EndProgress::default();
     out.last_poll_start = None;
     out.receiver_duration = None;
     out.seen_playing = false;
@@ -3916,6 +4103,8 @@ mod tests {
 
         end.duration = EndDuration::select(1000.0, Some(1000.0));
         end.receiver = Some(971.0);
+        assert_eq!(end.at_end(now, interval, true), Err(EndCheck::NotAtEnd));
+        end.receiver = Some(994.0);
         assert_eq!(end.at_end(now, interval, true), Ok(vec![EndGrace::Ratio]));
         end.duration = EndDuration::select(120.0, Some(120.0));
         end.receiver = Some(114.0);
@@ -4051,18 +4240,121 @@ mod tests {
             Ok(vec![EndGrace::DeliveryWaived])
         );
 
-        // Equality is within tolerance, including the percentage window on a long song.
-        for (host, receiver) in [(120.0, 115.0), (1000.0, 970.0), (120.0, 122.5)] {
+        // Duration disagreement is bounded independently of song length.
+        for (host, receiver) in [(120.0, 115.0), (1000.0, 995.0), (120.0, 122.5)] {
             let chosen = EndDuration::select(host, Some(receiver));
             assert_eq!(chosen.source, EndDurationSource::MinimumWithinTolerance);
             assert_eq!(chosen.seconds, host.min(receiver));
         }
-        for receiver in [969.9, 1030.1] {
+        for receiver in [994.9, 1005.1, 970.0, 1030.0] {
             assert_eq!(
                 EndDuration::select(1000.0, Some(receiver)).source,
                 EndDurationSource::HostOnMismatch
             );
         }
+    }
+
+    #[test]
+    fn conflicting_long_receiver_has_a_bounded_host_endpoint_and_common_delivery_requirement() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut end = EndPosition {
+            receiver: None,
+            playing: None,
+            duration: EndDuration::select(120.0, Some(180.0)),
+            host_fallback: Some(120.0),
+        };
+        for position in [119.0, 120.0, 121.0, 123.0, 177.0, 180.0] {
+            end.receiver = Some(position);
+            assert_eq!(end.at_end(now, interval, true), Ok(vec![]), "{position}");
+            assert_eq!(
+                end.at_end(now, interval, false),
+                Err(EndCheck::DeliveryIncomplete),
+                "{position}"
+            );
+        }
+        for position in [112.0, 123.1, 150.0, 176.9, 183.1] {
+            end.receiver = Some(position);
+            assert_eq!(
+                end.at_end(now, interval, true),
+                Err(EndCheck::NotAtEnd),
+                "{position}"
+            );
+        }
+        // Evidence of playback on the receiver's longer timeline stays in
+        // force if its eventual terminal response reports a lower position.
+        end.duration.source = end.duration.source_for(Some(150.0));
+        end.receiver = Some(120.0);
+        assert_eq!(end.at_end(now, interval, true), Err(EndCheck::NotAtEnd));
+    }
+
+    #[test]
+    fn compatible_padding_accepts_a_measured_stop_at_either_timeline_end() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        for (host, receiver) in [(120.0, 125.0), (125.0, 120.0)] {
+            let duration = EndDuration::select(host, Some(receiver));
+            let end = EndPosition {
+                receiver: measured_position(Some(125.0), 0.0, duration.position_limit, true, None),
+                playing: None,
+                duration,
+                host_fallback: None,
+            };
+            assert_eq!(end.receiver, Some(125.0));
+            assert_eq!(end.at_end(now, interval, true), Ok(vec![]));
+            assert_eq!(
+                end.at_end(now, interval, false),
+                Ok(vec![EndGrace::DeliveryWaived])
+            );
+        }
+    }
+
+    #[test]
+    fn extrapolation_needs_real_recent_progress_across_two_playing_observations() {
+        let now = Instant::now();
+        let step = Duration::from_secs(2);
+        let playing = Some(TransportState::Playing);
+        let mut progress = EndProgress::default();
+        progress.observe(playing, Some(113.0), now - step);
+        assert!(progress.fresh(now).is_none());
+        progress.observe(playing, Some(115.0), now);
+        let sample = progress.fresh(now + step).unwrap();
+        assert!(sample.continuous_playing);
+        let end = EndPosition {
+            receiver: Some(sample.position),
+            playing: Some((sample.position, sample.at)),
+            duration: EndDuration::select(120.0, None),
+            host_fallback: None,
+        };
+        assert_eq!(
+            end.at_end(now + step, step, true),
+            Ok(vec![EndGrace::Extrapolated])
+        );
+        let stale = now + END_SAMPLE_MAX_AGE + step;
+        assert!(progress.fresh(stale).is_none());
+        assert_eq!(end.at_end(stale, step, true), Err(EndCheck::NotAtEnd));
+
+        progress.observe(playing, Some(115.0), now + step);
+        assert!(progress.fresh(now + step).is_none(), "stationary sample");
+        progress.observe(playing, Some(119.5), now + step * 2);
+        assert!(progress.fresh(now + step * 2).is_none(), "seek-sized jump");
+        progress.observe(Some(TransportState::Paused), Some(115.0), now + step * 3);
+        progress.observe(playing, Some(116.0), now + step * 4);
+        assert!(progress.fresh(now + step * 4).is_none(), "resume");
+        progress.observe(None, Some(117.0), now + step * 5);
+        assert!(
+            !progress.fresh(now + step * 5).unwrap().continuous_playing,
+            "transport gap"
+        );
+        progress.observe(playing, Some(118.0), now + step * 6);
+        assert!(!progress.fresh(now + step * 6).unwrap().continuous_playing);
+        progress.observe(playing, Some(119.0), now + step * 7);
+        assert!(progress.fresh(now + step * 7).unwrap().continuous_playing);
+        progress.stopped();
+        assert!(
+            !progress.fresh(now + step * 7).unwrap().continuous_playing,
+            "repeated terminal read"
+        );
     }
 
     #[test]

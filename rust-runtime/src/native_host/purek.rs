@@ -25,7 +25,7 @@ pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
         Code::AddressConfirmationRequired => (409, "address_confirmation_required"),
         Code::IdentityChanged | Code::RouteChanged => (409, "identity_changed"),
         Code::MissingRegistrationService => (502, "renderer"),
-        Code::AuthorizationRejected => (502, "authorization"),
+        Code::AuthorizationRequired | Code::AuthorizationRejected => (502, "authorization"),
         Code::Cancelled => (409, "cancelled"),
         Code::Unavailable => (503, "unavailable"),
         _ => match error.cause.code {
@@ -168,11 +168,12 @@ pub(super) fn route(
         } else if cast.connected {
             Some("receiver_connected")
         } else {
-            cast.pending.is_some().then_some("pending")
+            cast.prepare_blocked_by_request().then_some("pending")
         };
         if let Some(reason) = reason {
             return Err(busy(app, reason));
         }
+        session.cast.cancel_discovery();
         session.cast.room_generation += 1;
         session.cast.room_error = None;
         session.cast.error_code = None;
@@ -206,8 +207,12 @@ pub(super) fn assisted_connect(
             .room
             .clone()
             .ok_or_else(|| assistance::missing_room(app))?;
-        let output = crate::cast_platform::OutputLease::acquire()
-            .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
+        let output = if room.room_kind() == Some("ktv") {
+            crate::cast_platform::OutputLease::acquire_retained()
+        } else {
+            crate::cast_platform::OutputLease::acquire()
+        }
+        .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
         assistance::begin_check(app, remote, binding)?;
         let generation = app.native().cast.room_generation + 1;
         app.native().cast.room_generation = generation;

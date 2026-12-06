@@ -17,23 +17,30 @@ impl PureKClient {
         stages: &mut Vec<PhaseResult>,
     ) -> Result<Session, PureKError> {
         let mut session = self.prepare(room, approval, cancel, stages).await?;
-        let manager = if session.room.kind() == RoomKind::Home {
-            let mut control = session.location.clone();
-            control.set_path(STANDARD_PAIRING_PATH);
-            control.set_query(None);
-            Some(ServiceEndpoint {
-                service_type: format!("{}1", dlna_policy::CONNECTION_MANAGER),
-                control_url: control.into(),
-            })
-        } else {
-            let (description, stage) = session
-                .read_description(Phase::DescriptionBefore, cancel)
-                .await;
-            stages.push(stage);
-            let description = description?;
-            let manager = description.manager.clone();
-            session.description = Some(description);
-            manager
+        let manager = match session.room.kind() {
+            RoomKind::Home => {
+                let mut control = session.location.clone();
+                control.set_path(STANDARD_PAIRING_PATH);
+                control.set_query(None);
+                Some(ServiceEndpoint {
+                    service_type: format!("{}1", dlna_policy::CONNECTION_MANAGER),
+                    control_url: control.into(),
+                })
+            }
+            RoomKind::Ktv => {
+                // ChunK-Helper and next 7750dca both take the registration
+                // endpoint and service type from the room's description.
+                // A gated GET provides neither. Wait for official authorization
+                // and a new explicit check before sending the room token.
+                let (description, stage) = session
+                    .read_description(Phase::DescriptionBefore, cancel)
+                    .await;
+                stages.push(stage);
+                let description = description?;
+                let manager = description.manager.clone();
+                session.description = Some(description);
+                manager
+            }
         };
         let result = async {
             let endpoint = manager.ok_or_else(|| {
@@ -80,7 +87,7 @@ impl PureKClient {
                 session.confirm(cancel, stages).await?;
             }
             cancelled(cancel)?;
-            stages.push(session.announcement(true, cancel).await);
+            stages.push(session.publish_announcement(cancel).await);
             cancelled(cancel)?;
             Ok(())
         }
@@ -89,12 +96,18 @@ impl PureKClient {
             stages.extend(session.release().await.stages);
             return Err(error);
         }
-        session.next_announcement = Instant::now() + ANNOUNCE_INTERVAL;
         Ok(session)
     }
 }
 
 impl Session {
+    pub(super) async fn publish_announcement(&mut self, cancel: &CancellationToken) -> PhaseResult {
+        let stage = self.announcement(true, cancel).await;
+        self.announced |= stage.facts.announcements_sent != 0;
+        self.next_announcement = Instant::now() + ANNOUNCE_INTERVAL;
+        stage
+    }
+
     pub(super) async fn confirm(
         &mut self,
         cancel: &CancellationToken,
@@ -333,14 +346,14 @@ impl Session {
         (result, stage)
     }
 
-    pub(super) async fn announcement(
-        &self,
-        alive: bool,
-        cancel: &CancellationToken,
-    ) -> PhaseResult {
+    async fn announcement(&self, alive: bool, cancel: &CancellationToken) -> PhaseResult {
         let since = Instant::now();
         let mut sent = 0;
         let result = async {
+            // A registration attempt can fail before this Host published
+            // anything. Withdrawing the receiver then would announce its
+            // departure to unrelated control points on the LAN.
+            if !alive && !self.announced { return Ok(()); }
             let Some(description) = &self.description else { return Ok(()); };
             let packets = description.advertisements(alive);
             let send = async {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {buildNativeHost} from './native_runtime_artifacts.mjs';
 import {startHost,HttpClient,stream,waitFor,peer,roomQr,receiver} from './ktv_assistance_support.mjs';
-let binary;before(async()=>{if(process.platform==='linux')binary=await buildNativeHost();},{timeout:300000});
+let binary;before(async()=>{if(process.platform==='linux')binary=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY||await buildNativeHost();},{timeout:300000});
 const options={skip:process.platform!=='linux',timeout:90000};
 async function check(phone,binding){
   const admitted=await phone.send('ktv.authorization.check',binding);
@@ -30,6 +30,54 @@ async function lanPhone(t,server,name='Same singer',registeredClient=null){
     const payload=JSON.parse(response.body);if(response.status>=400||!payload.ok)throw Object.assign(new Error(payload.code),{code:payload.code,status:response.status});return payload.data;
   }};
 }
+
+test('Remote-assisted KTV cancels discovery and waits for an explicit retry after a description gate',options,async t=>{
+  const {server}=await startHost(t,binary),tv=await receiver(t),phone=await lanPhone(t,server);
+  const requested=await phone.send('ktv.scan.request');
+  const binding={request_id:requested.session.request_id,host_epoch:requested.host_epoch};
+  await server.api('/api/ktv/host',{operation:'approve',...binding});
+
+  let releaseDiscovery;
+  tv.state.descriptionHold=new Promise(resolve=>{releaseDiscovery=resolve;});
+  t.after(()=>releaseDiscovery());
+  const discovery=await server.api('/api/cast/discover',{description_url:tv.description});
+  await waitFor(()=>tv.state.descriptions===1,'discovery request reaches the receiver');
+  const staged=await phone.send('ktv.scan.submit',{...binding,url:roomQr(tv.base)});
+  assert.equal(staged.room.room_kind,'ktv');
+  assert.equal(staged.candidate_owned,true);
+  const prepared=await server.api('/api/state');
+  assert.ok(prepared.cast.operation_id>discovery.operation_id);
+  assert.equal(prepared.cast.discovery_outcome,'cancelled');
+  const lateCancel=await server.api('/api/cast/disconnect',{discovery_operation_id:discovery.operation_id});
+  assert.equal(lateCancel.superseded,true,'an older discovery cancel cannot discard the staged KTV grant');
+  const bypass=await server.request('/api/cast/connect',{});
+  assert.equal(bypass.status,409);
+  assert.equal(JSON.parse(bypass.body).code,'ktv_scan_required','an unbound Host request cannot adopt the Remote candidate');
+
+  tv.state.gateDescription=true;
+  tv.state.descriptionHold=null;
+  releaseDiscovery();
+  const failed=await check(phone,binding);
+  assert.equal(failed.session.error_code,'purek_authorization');
+  assert.equal(failed.candidate_owned,true,'the current grant can explicitly retry');
+  const blocked=await waitFor(async()=>{
+    const current=await server.api('/api/state');
+    return current.cast.phase==='idle'&&!current.purek.busy&&current;
+  },'gated connection has settled');
+  assert.equal(blocked.cast.error_code,'cast_purek_authorization_required');
+  assert.equal(blocked.purek.error_code,'purek_authorization');
+  assert.equal(blocked.purek.error_stage,'description');
+  assert.equal(blocked.cast.discovery_outcome,'cancelled','the old discovery cannot publish after the connection starts');
+  assert.deepEqual(tv.state.actions,[],'a gated description receives no registration or revoke POST');
+
+  tv.state.gateDescription=false;
+  assert.equal((await check(phone,binding)).session.status,'completed');
+  assert.equal((await roomState(server)).connected,true);
+  assert.equal(tv.state.authorized,true);
+  await disconnect(server);
+  assert.deepEqual(tv.state.actions,['SetDeviceAuthorization','GetProtocolInfo','SetDeviceAuthorization']);
+  assert.equal(tv.state.authorized,false);
+});
 
 test('registered LAN and Internet peers are eligible and invitations stay exact-connection bound',options,async t=>{
   const {server}=await startHost(t,binary);

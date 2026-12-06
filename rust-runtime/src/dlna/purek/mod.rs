@@ -53,6 +53,7 @@ pub enum PureKErrorCode {
     Route,
     Description,
     MissingRegistrationService,
+    AuthorizationRequired,
     AuthorizationRejected,
     Http,
     IdentityChanged,
@@ -72,6 +73,7 @@ impl PureKErrorCode {
             Self::Route => "cast_purek_route",
             Self::Description => "cast_purek_description",
             Self::MissingRegistrationService => "cast_purek_registration_unavailable",
+            Self::AuthorizationRequired => "cast_purek_authorization_required",
             Self::AuthorizationRejected => "cast_purek_authorization_rejected",
             Self::Http => "cast_purek_http",
             Self::IdentityChanged => "cast_purek_identity_changed",
@@ -379,6 +381,7 @@ impl PureKClient {
             description: None,
             registration: None,
             closed: false,
+            announced: false,
             health: health::Checks::default(),
             next_announcement: Instant::now() + ANNOUNCE_INTERVAL,
         })
@@ -482,6 +485,7 @@ pub struct Session {
     description: Option<Description>,
     registration: Option<Registration>,
     closed: bool,
+    announced: bool,
     health: health::Checks,
     next_announcement: Instant,
 }
@@ -545,7 +549,13 @@ impl Session {
             .await
             .map_err(|cause| PureKError::new(PureKErrorCode::Description, cause))?;
             status = Some(reply.status);
-            if !(200..300).contains(&reply.status) {
+            if reply.authorization_required() {
+                return Err(PureKError::new(
+                    PureKErrorCode::AuthorizationRequired,
+                    DlnaError::new(ErrorCode::AuthorizationRequired).status(reply.status),
+                ));
+            }
+            if reply.status == 204 || !(200..300).contains(&reply.status) {
                 return Err(PureKError::new(
                     PureKErrorCode::Description,
                     DlnaError::new(ErrorCode::HttpStatus).status(reply.status),

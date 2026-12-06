@@ -27,6 +27,9 @@ fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
         assert_eq!(snap["current_item"]["id"], before);
         let generation = snap["playback_generation"].as_u64().unwrap();
         with_app(|app| {
+            app.native().cast.position = 118.0;
+            app.native().cast.duration = 120.0;
+            app.native_cast_observation(4, generation)?;
             app.native().cast.control = Some(Control::Next);
             Ok(())
         })
@@ -39,8 +42,17 @@ fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
         })
         .unwrap();
         assert!(!worker::finish_song(3, generation).unwrap());
+        let earliest_end = now();
         assert!(worker::finish_song(4, generation).unwrap());
         assert!(!worker::finish_song(4, generation).unwrap());
+        let history = with_app(|app| Ok(app.native_core_snapshot()?.session_played)).unwrap();
+        let entries: Vec<_> = history
+            .iter()
+            .filter(|entry| entry.item_id == before)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        let ended_at = entries[0].ended_at.unwrap();
+        assert!(ended_at >= earliest_end && ended_at <= now());
         let snap = host.snapshot();
         assert_eq!(snap["current_item"]["id"].as_str(), after);
         assert_eq!(snap["playback_generation"], generation + 1);
@@ -599,8 +611,24 @@ fn live_zero_missing_and_stagnant_position_advance_and_pause_is_idempotent() {
         if reading == "stagnant" {
             receiver.state.lock().unwrap().position = 1;
         }
-        host.wait(|s| s["cast"]["position"].as_f64().unwrap() >= 7.0);
-        receiver.state.lock().unwrap().state = "STOPPED";
+        let before = host.wait(|s| s["cast"]["position"].as_f64().unwrap() >= 7.0);
+        {
+            let mut state = receiver.state.lock().unwrap();
+            state.state = "STOPPED";
+            state.position = 0;
+        }
+        if reading == "stagnant" {
+            let stopped = host.wait(|s| {
+                assert_eq!(s["current_item"]["id"], "song-one");
+                s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false
+            });
+            assert_eq!(stopped["cast"]["error_code"], "cast_transport_stopped");
+            assert_eq!(
+                stopped["playback_generation"],
+                before["playback_generation"]
+            );
+            continue;
+        }
         let next =
             host.wait(|s| s["current_item"]["id"] == "song-two" && s["cast"]["phase"] == "active");
         assert_eq!(next["cast"]["owns_playback"], true);

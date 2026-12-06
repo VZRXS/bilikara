@@ -683,7 +683,8 @@ pub enum MonitorDecision {
 /// for duration-aware end-of-song handling, never treated as transport failures.
 #[derive(Debug, Default)]
 pub struct TransportMonitor {
-    disabled: bool,
+    retry_at: Option<Instant>,
+    retry_step: usize,
     network_failures: u8,
     protocol_failures: u8,
 }
@@ -696,6 +697,17 @@ pub struct MonitorSample {
 }
 
 impl TransportMonitor {
+    const RETRY_DELAYS: [Duration; 3] = [
+        Duration::from_secs(2),
+        Duration::from_secs(4),
+        Duration::from_secs(8),
+    ];
+
+    fn schedule_probe(&mut self) {
+        self.retry_at = Some(Instant::now() + Self::RETRY_DELAYS[self.retry_step]);
+        self.retry_step = (self.retry_step + 1).min(Self::RETRY_DELAYS.len() - 1);
+    }
+
     /// The worker's shorter RPC deadline can expire before T2 returns a sample.
     pub(crate) fn timed_out(&mut self) -> MonitorSample {
         self.protocol_failures = 0;
@@ -711,21 +723,30 @@ impl TransportMonitor {
         client: &ControlClient,
         cancel: &CancellationToken,
     ) -> MonitorSample {
-        if self.disabled {
-            return MonitorSample {
-                decision: MonitorDecision::Disabled,
-                state: None,
-                operation: None,
-            };
+        if let Some(retry_at) = self.retry_at {
+            if Instant::now() < retry_at {
+                return MonitorSample {
+                    decision: MonitorDecision::Disabled,
+                    state: None,
+                    operation: None,
+                };
+            }
+            // Schedule before awaiting so a timeout or an interrupted probe
+            // never bypasses the backoff.
+            self.schedule_probe();
         }
         let operation = client.get_transport_info(cancel).await;
         let (state, decision) = match &operation.result {
             Ok(TransportState::Unknown) => {
                 self.network_failures = 0;
-                self.disabled = true;
+                if self.retry_at.is_none() {
+                    self.schedule_probe();
+                }
                 (Some(TransportState::Unknown), MonitorDecision::Disabled)
             }
             Ok(state) => {
+                self.retry_at = None;
+                self.retry_step = 0;
                 self.protocol_failures = 0;
                 self.network_failures = 0;
                 (Some(*state), MonitorDecision::Observed)
@@ -745,11 +766,13 @@ impl TransportMonitor {
             }
             Err(_) => {
                 self.network_failures = 0;
-                self.protocol_failures += 1;
-                self.disabled = self.protocol_failures >= 3;
+                self.protocol_failures = self.protocol_failures.saturating_add(1);
+                if self.protocol_failures >= 3 && self.retry_at.is_none() {
+                    self.schedule_probe();
+                }
                 (
                     None,
-                    if self.disabled {
+                    if self.retry_at.is_some() {
                         MonitorDecision::Disabled
                     } else {
                         MonitorDecision::ProtocolFailure

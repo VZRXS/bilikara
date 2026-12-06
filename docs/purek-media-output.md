@@ -337,11 +337,19 @@ Host 收到 `410 purek_retired`，Remote 仍为 403。静态 Host、本地 Remot
 
 连接接收端时，如果本机原生输出正在启动或停止，Host 会等待启停结束后再按需请求切回本地播放；交接等待超过 3 秒就返回 `cast_native_output_active`。
 
+门店 KTV 二维码的连接检查先读取房台描述，再向描述中公布的 ConnectionManager 发送登记请求，并重新读取描述以确认 UDN。若描述返回明确的 HTTP 204 授权门槛，请先完成微信官方授权，再手动重试。此时 Host 尚未发送登记请求。家庭版二维码使用独立的配对流程。门店登记检查期间，当前 Web 播放继续由 Host 控制，确认房台后才交接。
+
+门店登记、确认和撤销绑定 Host 到房台的路由源地址。SOAP 的 `DeviceIP` 使用相同地址，`Token` 来自房间二维码，`Enable` 选择登记或撤销。只有本会话实际发过 SSDP 存活公告时，结束才发送离线公告。
+
+Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行的发现。旧发现的结果不会覆盖新房间。Remote 准备的房间须通过原协助许可执行检查。
+
+自然结束由本次媒体输出的接收端停止状态和尾部位置共同确认。97% 与轮询宽容最多提前 6 秒；位置推算只使用连续播放期间有可信进展、且距停止观察不超过 6 秒的测量。设备报告明显更长的时轴时，确认任一尾部都需要实测位置和完整交付。传输状态监测进入退避后按 2、4、8 秒重试。没有可信停止证据时，Host 保留当前歌曲。
+
 | 路径 | 请求与行为 |
 | --- | --- |
 | `POST /api/cast/discover` | 逐网卡发现；可选 `description_url`（局域网 IPv4 描述地址）。已连接或会话占用播放时 409 |
 | `POST /api/cast/connect` | `device_key`（发现得到的设备行），或使用 `/api/purek/prepare` 已准备的房间（纯 K 二维码或普通 DLNA 描述地址）。接受后异步执行，返回操作 ID；结果经快照发布 |
-| `POST /api/cast/disconnect` | 撤销纯 K 登记并等待 release 后才结束会话；可选布尔 `retain_room`，见“门店自检” |
+| `POST /api/cast/disconnect` | 撤销纯 K 登记并等待 release 后才结束会话；可选布尔 `retain_room`，见“门店自检”。仅传 `discovery_operation_id` 时，只取消匹配的发现，保留已准备的房间 |
 | `POST /api/cast/output` | `{"enabled":bool}`，只切换输出、保留连接和登记 |
 | `POST /api/cast/probe` | `{}`，对已连接设备重新查询 GetProtocolInfo；不接受客户端提供的地址 |
 | `POST /api/cast/preferences` | `{"auto_discovery":bool}` |

@@ -237,7 +237,7 @@ async fn load_description(
         // Dolphinstar home receivers withhold everything from an unpaired
         // source with a 204, possibly carrying a short non-XML status page
         // (see `no_content_head`). That is a gate, not malformed XML.
-        if reply.status == 204 && reply.body.is_empty() && reply.no_content_head {
+        if reply.authorization_required() {
             return Err(DlnaError::new(ErrorCode::AuthorizationRequired).status(204));
         }
         if !(200..300).contains(&reply.status) {

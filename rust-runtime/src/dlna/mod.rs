@@ -412,6 +412,12 @@ struct HttpReply {
     no_content_head: bool,
 }
 
+impl HttpReply {
+    fn authorization_required(&self) -> bool {
+        self.status == 204 && self.body.is_empty() && self.no_content_head
+    }
+}
+
 /// Receivers such as Dolphinstar's pupnp-based DpsPlayer refuse an unpaired
 /// source with a 204 plus a small HTML status page (49 bytes in 5.2.0.2).
 const MAX_REFUSAL_PAGE_BYTES: u64 = 512;

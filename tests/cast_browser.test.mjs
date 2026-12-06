@@ -25,7 +25,8 @@ test('portrait iOS and Android volume dialogs focus the close button',()=>{
 test('Host manual URL form allows only the scanner normalization before URL validation',async()=>{
   const source=read('purek-room.js');
   const start=source.lastIndexOf('\n',source.indexOf('byId("purek-dlna-form")'))+1;
-  const end=source.indexOf('  byId("cast-discover").addEventListener',start);
+  const end=source.indexOf('  discoverButton.addEventListener',start);
+  assert.ok(end>start);
   assert.ok(/<input type="url"[^>]* id="purek-dlna-url" required/.test(read('index.html')));
   const input={value:'',reportValidity(){return URL.canParse(this.value);}},calls=[];
   let handler,pendingAction;
@@ -135,11 +136,37 @@ test('discovery waits beyond 45 seconds for the authoritative terminal phase and
   await page.clock.fastForward(90000);
   assert.equal(await page.locator('#cast-discover').getAttribute('aria-busy'),'true');
   await page.locator('#cast-cancel-operation').click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/disconnect',payload:{discovery_operation_id:1}});
   await page.evaluate(()=>{fixture.update({cast:{phase:'recovering',busy:true,operation_id:2}});fixture.resolve({accepted:true,operation_id:2});});
   assert.equal(await page.locator('#cast-cancel-operation').getAttribute('aria-busy'),'true');
   await page.evaluate(()=>fixture.update({cast:{phase:'idle',busy:false}}));
   await idle(page,'#cast-discover');await idle(page,'#cast-cancel-operation');
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
+});
+
+test('Host can prepare a KTV QR while the discover button awaits its terminal snapshot',async t=>{
+  const page=await openManage(t);
+  await page.locator('#cast-discover').click();
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'discovering',busy:true,operation_id:1},purek:{busy:true}});
+    fixture.resolve({accepted:true,operation_id:1});
+  });
+  assert.equal(await page.locator('#cast-discover').getAttribute('aria-busy'),'true');
+  const qr='https://wx.chunk.cn/projection/login?projection_url=fixture';
+  await page.locator('#purek-dlna-entry summary').click();
+  await page.locator('#purek-dlna-url').fill(qr);
+  await page.locator('#purek-dlna-connect').click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/purek/prepare',payload:{url:qr}});
+  await page.evaluate(qr=>{
+    fixture.update({cast:{phase:'idle',operation_id:2,busy:false,discovery_outcome:'cancelled'},
+      purek:{room_kind:'ktv',room_name:'Fixture room',connection_type:'purek',busy:false}});
+    fixture.resolve({connection_type:'purek',authorization_url:qr},'/api/purek/prepare');
+  },qr);
+  await idle(page,'#cast-discover');
+  await idle(page,'#purek-dlna-connect');
+  assert.equal(await page.locator('#ktv-host-authorization-url').inputValue(),qr);
+  assert.equal(await page.locator('#purek-submit').isEnabled(),true);
+  assert.equal(await page.evaluate(()=>fixture.calls.some(c=>c.path==='/api/cast/connect')),false);
 });
 
 test('automatic reconnect shows progress and can be cancelled during backoff',async t=>{

@@ -669,16 +669,20 @@ fn retire(app: &mut AppState, phase: Phase) {
 /// Remote's credential can never outlive the candidate that staged it.
 /// Expiry revokes the grant, not ownership of a room awaiting cleanup.
 pub(crate) fn release_staged_room(state: &mut NativeSession) -> bool {
-    let staged = state
-        .ktv
-        .candidate
-        .as_ref()
-        .is_some_and(|candidate| candidate.owns_room(&state.state_epoch, &state.cast));
+    let staged = staged_room(state);
     if staged {
         discard_candidate(state);
         state.revision += 1;
     }
     staged
+}
+
+pub(crate) fn staged_room(state: &NativeSession) -> bool {
+    state
+        .ktv
+        .candidate
+        .as_ref()
+        .is_some_and(|candidate| candidate.owns_room(&state.state_epoch, &state.cast))
 }
 
 fn discard_candidate(state: &mut NativeSession) {
@@ -1518,6 +1522,7 @@ fn stage_candidate(
     let candidate_id = random_id()?;
     let state = app.native();
     let authorization = room.authorization_url().map(str::to_owned);
+    state.cast.cancel_discovery();
     state.cast.room_generation += 1;
     state.cast.room_error = None;
     state.cast.room = Some(room);
