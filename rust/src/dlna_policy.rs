@@ -360,8 +360,64 @@ pub fn parse_description(
     server: &str,
     policy: NetworkPolicy,
 ) -> Result<RendererDescription, PolicyError> {
+    parse_description_observed(
+        source,
+        location,
+        usn,
+        server,
+        policy,
+        &mut DescriptionFailure::default(),
+    )
+}
+
+/// Only coarse address classes and parser positions can cross the trace boundary.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct DescriptionFailure {
+    pub xml_line: Option<u32>,
+    pub xml_column: Option<u32>,
+    pub control_address_class: Option<&'static str>,
+    pub control_port_same: Option<bool>,
+}
+impl DescriptionFailure {
+    pub fn control(&mut self, base: &Url, control: Option<&Url>) {
+        let address = control.and_then(Url::host);
+        self.control_address_class = Some(match address {
+            Some(url::Host::Ipv4(ip)) if ip.is_loopback() => "loopback",
+            Some(url::Host::Ipv4(ip)) if ip.is_unspecified() => "unspecified",
+            Some(url::Host::Ipv4(ip)) if matches!(base.host(), Some(url::Host::Ipv4(other)) if ip.octets()[..3] == other.octets()[..3]) => {
+                "same_subnet_24"
+            }
+            Some(url::Host::Ipv4(ip))
+                if ip.is_private()
+                    || ip.is_link_local()
+                    || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1])) =>
+            {
+                "other_private"
+            }
+            Some(url::Host::Ipv6(ip)) if ip.is_loopback() => "loopback",
+            Some(url::Host::Ipv6(ip)) if ip.is_unspecified() => "unspecified",
+            Some(url::Host::Ipv6(ip)) if ip.is_unique_local() || ip.is_unicast_link_local() => {
+                "other_private"
+            }
+            Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => "public",
+            _ => "unknown",
+        });
+        self.control_port_same = base
+            .port_or_known_default()
+            .zip(control.and_then(Url::port_or_known_default))
+            .map(|(a, b)| a == b);
+    }
+}
+pub fn parse_description_observed(
+    source: &str,
+    location: &str,
+    usn: &str,
+    server: &str,
+    policy: NetworkPolicy,
+    facts: &mut DescriptionFailure,
+) -> Result<RendererDescription, PolicyError> {
     let (location, address) = lan_url(location, policy)?;
-    let document = bounded_xml(source, MAX_DESCRIPTION_BYTES)?;
+    let document = bounded_xml_observed(source, MAX_DESCRIPTION_BYTES, facts)?;
     let renderer = document
         .descendants()
         .find(|node| {
@@ -382,7 +438,7 @@ pub fn parse_description(
         .children()
         .find(|node| node.is_element() && node.tag_name().name() == "serviceList")
         .ok_or(PolicyError::MissingAvTransport)?;
-    let endpoint = |prefix: &str| -> Result<Option<ServiceEndpoint>, PolicyError> {
+    let mut endpoint = |prefix: &str| -> Result<Option<ServiceEndpoint>, PolicyError> {
         let selected = service_list
             .children()
             .filter(|node| node.is_element() && node.tag_name().name() == "service")
@@ -403,9 +459,14 @@ pub fn parse_description(
             } else {
                 control.to_owned()
             };
-        let control = base.join(&control).map_err(|_| PolicyError::InvalidUrl)?;
-        let (control, control_address) = lan_url(control.as_str(), policy)?;
+        let control = base.join(&control).map_err(|_| {
+            facts.control(&location, None);
+            PolicyError::InvalidUrl
+        })?;
+        let (control, control_address) = lan_url(control.as_str(), policy)
+            .inspect_err(|_| facts.control(&location, Some(&control)))?;
         if control_address != address {
+            facts.control(&location, Some(&control));
             return Err(PolicyError::ExternalControl);
         }
         Ok(Some(ServiceEndpoint {
@@ -594,10 +655,30 @@ pub fn soap_envelope(
 /// Callers may impose smaller budgets (for example, SOAP's 64 KiB limit).
 /// B8 bounds ported from bilikara-next integration 3057fb7 (7061f1f).
 pub fn bounded_xml(source: &str, limit: usize) -> Result<Document<'_>, PolicyError> {
+    bounded_xml_observed(source, limit, &mut DescriptionFailure::default())
+}
+
+pub fn bounded_xml_observed<'a>(
+    source: &'a str,
+    limit: usize,
+    facts: &mut DescriptionFailure,
+) -> Result<Document<'a>, PolicyError> {
     if source.len() > limit.min(MAX_XML_BYTES) {
         return Err(PolicyError::TooLarge);
     }
-    check_xml_depth(source)?;
+    check_xml_depth(source).map_err(|(code, offset)| {
+        let before = &source[..offset];
+        facts.xml_line = Some(1 + before.bytes().filter(|&b| b == b'\n').count() as u32);
+        facts.xml_column = Some(
+            1 + before
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count() as u32,
+        );
+        code
+    })?;
     Document::parse_with_options(
         source,
         roxmltree::ParsingOptions {
@@ -605,13 +686,18 @@ pub fn bounded_xml(source: &str, limit: usize) -> Result<Document<'_>, PolicyErr
             nodes_limit: MAX_XML_NODES,
         },
     )
-    .map_err(|_| PolicyError::InvalidXml)
+    .map_err(|error| {
+        let pos = error.pos();
+        facts.xml_line = Some(pos.row);
+        facts.xml_column = Some(pos.col);
+        PolicyError::InvalidXml
+    })
 }
 
 /// roxmltree 0.20 descends recursively. Bound nesting before it sees any XML,
 /// including malformed input. This scanner is iterative and allocates nothing;
 /// roxmltree still performs all XML/name/namespace validation afterwards.
-fn check_xml_depth(source: &str) -> Result<(), PolicyError> {
+fn check_xml_depth(source: &str) -> Result<(), (PolicyError, usize)> {
     let bytes = source.as_bytes();
     let mut cursor = 0;
     let mut depth = 0_usize;
@@ -631,31 +717,33 @@ fn check_xml_depth(source: &str) -> Result<(), PolicyError> {
             let length = tail[prefix..]
                 .windows(end.len())
                 .position(|part| part == end)
-                .ok_or(PolicyError::InvalidXml)?;
+                .ok_or((PolicyError::InvalidXml, cursor))?;
             cursor += prefix + length + end.len();
             continue;
         }
         // DTDs/entities already are disabled in roxmltree. Reject declarations
         // here too, so none can obscure the depth preflight's token boundaries.
         if tail.starts_with(b"<!") {
-            return Err(PolicyError::InvalidXml);
+            return Err((PolicyError::InvalidXml, cursor));
         }
         let closing = tail.starts_with(b"</");
         if !closing {
             depth += 1;
             if depth > MAX_XML_DEPTH {
-                return Err(PolicyError::TooDeep);
+                return Err((PolicyError::TooDeep, cursor));
             }
         }
         let mut end = cursor + 1;
         let mut quote = None;
         let mut self_closing = false;
         loop {
-            let byte = *bytes.get(end).ok_or(PolicyError::InvalidXml)?;
+            let byte = *bytes
+                .get(end)
+                .ok_or((PolicyError::InvalidXml, bytes.len()))?;
             // B8: raw '<' is invalid even inside a quoted attribute. Encoded
             // '&lt;' remains valid and cannot hide markup from the preflight.
             if byte == b'<' {
-                return Err(PolicyError::InvalidXml);
+                return Err((PolicyError::InvalidXml, end));
             }
             if let Some(delimiter) = quote {
                 if byte == delimiter {
@@ -672,12 +760,14 @@ fn check_xml_depth(source: &str) -> Result<(), PolicyError> {
             end += 1;
         }
         if closing || self_closing {
-            depth = depth.checked_sub(1).ok_or(PolicyError::InvalidXml)?;
+            depth = depth
+                .checked_sub(1)
+                .ok_or((PolicyError::InvalidXml, cursor))?;
         }
         cursor = end + 1;
     }
     if depth != 0 {
-        return Err(PolicyError::InvalidXml);
+        return Err((PolicyError::InvalidXml, bytes.len()));
     }
     Ok(())
 }

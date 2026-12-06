@@ -1378,3 +1378,76 @@ fn stage_retention_overflow_counts_drops_and_still_publishes_later_devices() {
         Some(DiscoveryUpdate::StagesDropped(2))
     ));
 }
+
+#[test]
+fn manual_description_failure_exports_only_response_shape() {
+    use std::io::Write;
+    let xml = description("Private Name", "")
+        .replace(">/control<", ">http://192.168.91.35:8123/private<");
+    for (body, declared_extra, code) in [
+        (&b""[..], 0, "invalid_xml"),
+        (&b"\n<!DOCTYPE secret><root/>"[..], 0, "invalid_xml"),
+        (
+            &b"<?xml version='1.0' encoding='GBK'?><r>\xb7\xbf</r>"[..],
+            0,
+            "invalid_utf8",
+        ),
+        (xml.as_bytes(), 0, "address_not_allowed"),
+        (&b"<root>"[..], 3, "io"),
+    ] {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let (mut stream, peer) = socket.accept().unwrap();
+                read_request(&mut stream, peer);
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=GBK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()+declared_extra).unwrap();
+                stream.write_all(body).unwrap();
+            });
+            let op = run(load_on(
+                &format!("http://{addr}/secret"),
+                "",
+                "",
+                &[Ipv4Addr::LOCALHOST],
+                NetworkPolicy::LoopbackFixture,
+                HTTP_TIMEOUT,
+                &CancellationToken::new(),
+            ));
+            assert_eq!(op.result.as_ref().unwrap_err().code.as_str(), code);
+            use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+            let trace =
+                SessionTrace::new(Platform::Windows, TargetKind::Generic, "1", "1").unwrap();
+            trace.record_operation(Some(trace.begin_connection()), None, &op);
+            let report = trace.report();
+            let f = &report.diagnostics()["cast"]["stages"][1]["description"];
+            assert_eq!(f["body_bytes"], body.len());
+            assert_eq!(f["content_length_present"], true);
+            assert_eq!(f["content_length_matches"], declared_extra == 0);
+            assert_eq!(f["mime"], "text/xml");
+            assert_eq!(f["charset"], "gbk");
+            assert_eq!(f["has_doctype"], body.starts_with(b"\n<!DOCTYPE"));
+            if body.starts_with(b"\n<!DOCTYPE") {
+                assert_eq!(f["xml_line"], 2);
+                assert_eq!(f["xml_column"], 1);
+            }
+            if code == "invalid_utf8" {
+                assert_eq!(f["xml_encoding"], "gbk");
+            }
+            if code == "address_not_allowed" {
+                assert_eq!(f["control_address_class"], "other_private");
+                assert_eq!(f["control_port_same"], false);
+            }
+            for secret in [
+                "127.0.0.1",
+                "192.168.91.35",
+                "/secret",
+                "/private",
+                "Private Name",
+                "<root",
+            ] {
+                assert!(!report.json().contains(secret));
+                assert!(!report.text().contains(secret));
+            }
+        });
+    }
+}

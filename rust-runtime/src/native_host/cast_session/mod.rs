@@ -190,6 +190,7 @@ pub(crate) struct State {
     pub control: Option<Control>,
     pub control_busy: bool,
     pub cancel: CancellationToken,
+    pub(super) late_get_cancel: CancellationToken,
     pub mux_stop: Arc<AtomicBool>,
     pub trace: Option<Arc<SessionTrace>>,
     pub worker_started: bool,
@@ -316,6 +317,7 @@ impl State {
             self.duration = 0.0;
             self.receiver_state = None;
         }
+        self.late_get_cancel.cancel();
         self.self_test.cancel.cancel();
         self.cancel.cancel();
         self.cancel = CancellationToken::new();

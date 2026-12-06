@@ -1599,3 +1599,59 @@ fn public_bind_rejects_unroutable_public_renderer_and_server_header_injection() 
         ));
     });
 }
+
+#[test]
+fn retired_uri_observes_late_get_without_serving_media_and_closes_on_cancel() {
+    run(async {
+        for cancel_first in [false, true] {
+            let temp = Temp::new();
+            let ep = endpoint().await;
+            let addr = ep.local_addr();
+            let p = fixture_file(
+                &ep,
+                9,
+                &temp.file("sample.ts", b"private-media"),
+                false,
+                false,
+            );
+            let play = tokio::time::Instant::now() - Duration::from_secs(4);
+            let receipt = ep
+                .watch_get(9, play, play + Duration::from_secs(3))
+                .unwrap();
+            let stop = CancellationToken::new();
+            ep.clear_generation();
+            let observation = ep.retire().await.unwrap();
+            let task = tokio::spawn(observation.observe(stop.clone().cancelled_owned()));
+            let send = |method: &'static str, path: String| async move {
+                let mut stream = TcpStream::connect(addr).await.unwrap();
+                stream
+                    .write_all(format!("{method} {path} HTTP/1.1\r\nHost: stub\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).await.unwrap();
+                assert!(response.starts_with("HTTP/1.1 404"));
+                assert!(!response.contains("private-media"));
+            };
+            send("HEAD", target(&p.uri).to_owned()).await;
+            send("GET", "/cast/wrong/9.ts".into()).await;
+            assert_eq!(serde_json::json!(receipt)["state"], "observing");
+            let expected = if cancel_first {
+                stop.cancel();
+                "cancelled"
+            } else {
+                send("GET", target(&p.uri).to_owned()).await;
+                "arrived"
+            };
+            timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(serde_json::json!(receipt)["state"], expected);
+            assert!(TcpStream::connect(addr).await.is_err());
+            if !cancel_first {
+                assert!(serde_json::json!(receipt)["late_get_ms"].as_u64().unwrap() >= 4000);
+            }
+        }
+    })
+}

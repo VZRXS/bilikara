@@ -2047,6 +2047,21 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
     }
     host.post("/api/cast/connect", json!({})).unwrap();
     let paired = host.wait(|s| s["purek"]["connected"] == true);
+    let report = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    let previous = &report["diagnostics"]["cast"]["previous_sessions"][0];
+    assert!(failed["cast"]["error_code"].is_string());
+    assert_eq!(previous["reason"], failed["cast"]["error_code"]);
+    assert_eq!(previous["stage"], "purek_register");
+    assert!(report["text"].as_str().unwrap().contains("purek_register"));
     assert_eq!(
         keys(&paired),
         ["gated-other"],

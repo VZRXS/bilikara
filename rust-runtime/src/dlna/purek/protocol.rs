@@ -6,7 +6,7 @@
 use super::*;
 use dlna_policy::{
     AV_TRANSPORT, CONNECTION_MANAGER, RENDERING_CONTROL, RendererDescription, ServiceEndpoint,
-    bounded_xml, lan_web_url, service_version, vendor_class,
+    bounded_xml_observed, lan_web_url, service_version, vendor_class,
 };
 use roxmltree::Node;
 
@@ -68,8 +68,10 @@ fn endpoint_url(
     base: &Url,
     original_host: Option<&str>,
     policy: NetworkPolicy,
+    facts: &mut dlna_policy::DescriptionFailure,
 ) -> Result<Url, PolicyError> {
     if raw.chars().any(char::is_control) || raw.contains('\\') {
+        facts.control(base, None);
         return Err(PolicyError::InvalidUrl);
     }
     let relative = if !raw.starts_with('/') && raw.contains(':') && !raw.contains("://") {
@@ -77,29 +79,55 @@ fn endpoint_url(
     } else {
         raw.to_owned()
     };
-    let url = base.join(&relative).map_err(|_| PolicyError::InvalidUrl)?;
-    let mut url = qr::safe_web(url.as_str()).map_err(|_| PolicyError::InvalidUrl)?;
+    let url = base.join(&relative).map_err(|_| {
+        facts.control(base, None);
+        PolicyError::InvalidUrl
+    })?;
+    let mut url = qr::safe_web(url.as_str()).map_err(|_| {
+        facts.control(base, Some(&url));
+        PolicyError::InvalidUrl
+    })?;
     if original_host.is_some_and(|host| url.host_str() == Some(host)) {
-        url.set_host(base.host_str())
-            .map_err(|_| PolicyError::InvalidUrl)?;
+        url.set_host(base.host_str()).map_err(|_| {
+            facts.control(base, Some(&url));
+            PolicyError::InvalidUrl
+        })?;
     }
-    let (url, address) = lan_web_url(url.as_str(), policy)?;
+    let (url, address) =
+        lan_web_url(url.as_str(), policy).inspect_err(|_| facts.control(base, Some(&url)))?;
     let (_, expected) = lan_web_url(base.as_str(), policy)?;
     if address != expected {
+        facts.control(base, Some(&url));
         return Err(PolicyError::ExternalControl);
     }
     Ok(url)
 }
 
 impl Description {
+    #[cfg(test)]
     pub fn parse(
         source: &str,
         location: &Url,
         original_host: Option<&str>,
         policy: NetworkPolicy,
     ) -> Result<Self, PolicyError> {
+        Self::parse_observed(
+            source,
+            location,
+            original_host,
+            policy,
+            &mut Default::default(),
+        )
+    }
+    pub(super) fn parse_observed(
+        source: &str,
+        location: &Url,
+        original_host: Option<&str>,
+        policy: NetworkPolicy,
+        facts: &mut dlna_policy::DescriptionFailure,
+    ) -> Result<Self, PolicyError> {
         lan_web_url(location.as_str(), policy)?;
-        let document = bounded_xml(source, dlna_policy::MAX_DESCRIPTION_BYTES)?;
+        let document = bounded_xml_observed(source, dlna_policy::MAX_DESCRIPTION_BYTES, facts)?;
         let device = document
             .descendants()
             .find(|node| {
@@ -128,6 +156,7 @@ impl Description {
             location,
             original_host,
             policy,
+            &mut Default::default(),
         )
         .ok()
         .filter(|url| url.origin() == location.origin())
@@ -185,7 +214,7 @@ impl Description {
             }) {
                 continue;
             }
-            let control_url = endpoint_url(control, &base, original_host, policy)?.into();
+            let control_url = endpoint_url(control, &base, original_host, policy, facts)?.into();
             *slot = Some(ServiceEndpoint {
                 service_type: kind.into(),
                 control_url,

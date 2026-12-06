@@ -631,9 +631,8 @@ fn stable_codes_preserve_fault_status_retry_and_nonconforming_facts() {
         ),
     ] {
         let e = DlnaError {
-            code: error,
-            http_status: Some(500),
             upnp_code: Some(716),
+            ..DlnaError::new(error).status(500)
         };
         t.record_stage_at(
             None,
@@ -875,4 +874,61 @@ fn loopback_discovery_registration_control_delivery_and_report_schema_v1() {
         assert!(archive.by_name("diagnostics.cast.txt").is_ok());
     });
     fixture.join();
+}
+
+#[test]
+fn previous_sessions_keep_terminal_stages_after_trace_capacity_and_reconnect() {
+    let first = trace(1);
+    let connection = first.begin_connection();
+    for _ in 0..24 {
+        first.record_stage_at(
+            Some(connection),
+            None,
+            Duration::ZERO,
+            &stage(Stage::Route, Ok(())),
+        );
+    }
+    let mut failure = stage(
+        Stage::DeliveryConfirmation,
+        Err(DlnaError::new(ErrorCode::ReceiverStalled)),
+    );
+    failure.attempt = 2;
+    first.record_stage_at(Some(connection), None, Duration::from_millis(12), &failure);
+    first.end_failure("cast_receiver_stalled");
+    let next = trace(1);
+    next.inherit_history(&first);
+    let report = next.report();
+    let end = &report.diagnostics()["cast"]["previous_sessions"][0];
+    assert_eq!(end["reason"], "cast_receiver_stalled");
+    assert_eq!(end["stage"], "delivery_confirmation");
+    let tail = end["stages"].as_array().unwrap();
+    assert_eq!(tail.len(), 20);
+    assert_eq!(tail[19]["attempt"], 2);
+    assert_eq!(tail[19]["transport_error"], "cast_receiver_stalled");
+    assert_eq!(tail[19]["disposition"], "applied");
+    assert!(report.text().contains("cast_receiver_stalled"));
+    let request: crate::DiagnosticRequest = serde_json::from_value(json!({
+        "app_home":".tmp/no-data", "log_dir":".tmp/no-logs", "system":{}, "tools_and_tasks":{},
+        "cache_policy":{}, "runtime_state":{}, "connectivity_override":{}
+    }))
+    .unwrap();
+    let markdown = report.artifact(&request).unwrap().markdown;
+    assert!(
+        markdown
+            .split_once("## DLNA")
+            .unwrap()
+            .1
+            .contains("cast_receiver_stalled")
+    );
+
+    for _ in 0..3 {
+        next.end_failure("http://192.168.1.99/private");
+    }
+    let report = next.report();
+    let ends = report.diagnostics()["cast"]["previous_sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(ends.len(), 3);
+    assert!(ends.iter().all(|e| e["reason"] == "unknown"));
+    assert!(!report.json().contains("192.168"));
 }

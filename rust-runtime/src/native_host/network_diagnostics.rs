@@ -276,13 +276,7 @@ mod tests {
             Disposition, DlnaError, ErrorCode, Stage, StageResult, dlna_policy::SoapAction,
         };
         let mut probe = Probe::default();
-        let error = |code| {
-            Err(DlnaError {
-                code,
-                http_status: None,
-                upnp_code: None,
-            })
-        };
+        let error = |code| Err(DlnaError::new(code));
         let mut stage = StageResult {
             stage: Stage::Action(SoapAction::GetTransportInfo),
             elapsed: Duration::from_millis(13),

@@ -4,6 +4,8 @@
 //! Stage priority and bounded connection/output traces adapted from
 //! bilikara-next 7750dca, native_host/purek/trace.rs (MIT), including 0870f2b.
 //! Copyright (c) 2026 bilikara contributors. See NOTICE.md and README.md.
+mod history;
+use history::{SessionEnd, StageSummary};
 mod identification;
 mod model;
 mod output;
@@ -93,6 +95,10 @@ pub(super) struct Event {
     transport_error: Option<&'static str>,
     pub disposition: &'static str,
     nonconforming_body: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<Box<super::DescriptionFacts>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    late_get: Option<super::cast_http::LateGet>,
     facts: Value,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -110,6 +116,9 @@ struct Connection {
 struct State {
     sequence: u64,
     events: Vec<Event>,
+    archive_on_replacement: bool,
+    recent: VecDeque<StageSummary>,
+    previous_sessions: VecDeque<SessionEnd>,
     devices: BTreeMap<String, Device>,
     discovered: BTreeSet<String>,
     connections: VecDeque<Connection>,
@@ -204,6 +213,9 @@ impl SessionTrace {
             state: Mutex::new(State {
                 sequence: 0,
                 events: vec![],
+                archive_on_replacement: false,
+                recent: VecDeque::new(),
+                previous_sessions: VecDeque::new(),
                 devices: BTreeMap::new(),
                 discovered: BTreeSet::new(),
                 connections: VecDeque::new(),
@@ -361,6 +373,12 @@ impl SessionTrace {
     fn push(&self, s: &mut State, mut e: Event) {
         s.sequence = s.sequence.saturating_add(1);
         e.sequence = s.sequence;
+        if e.connection.is_some() && e.elapsed_ms.is_some() {
+            if s.recent.len() == 20 {
+                s.recent.pop_front();
+            }
+            s.recent.push_back(StageSummary::from(&e));
+        }
         if s.events.len() < self.capacity {
             s.events.push(e);
         } else {
@@ -405,8 +423,26 @@ impl SessionTrace {
             nonconforming_body: stage
                 .nonconforming_body
                 .map(|p| ErrorCode::Policy(p).as_str()),
+            late_get: error.and_then(|e| e.late_get.clone()),
+            description: error.and_then(|e| e.description.clone()),
             facts,
         }
+    }
+    pub(crate) fn record_control_failure(
+        &self,
+        connection: u64,
+        since: Instant,
+        context: &DeviceContext,
+        error: &super::DlnaError,
+    ) {
+        let stage = StageResult::new(
+            Stage::Description,
+            since,
+            None,
+            &Err::<(), _>(error.clone()),
+        )
+        .for_device(context);
+        self.record_stage_at(Some(connection), None, self.elapsed(), &stage);
     }
     /// For live callbacks use elapsed(); replayed stages need a caller-provided
     /// completion offset on THIS session clock (not an endpoint's elapsed clock).
@@ -599,6 +635,8 @@ impl SessionTrace {
             transport_error: h.result.err().map(|e| e.as_str()),
             disposition: "applied",
             nonconforming_body: None,
+            late_get: None,
+            description: None,
             facts: json!({"context":context,"generation":h.generation,"connection_id":h.connection_id,"bytes_written":h.bytes_written,"endpoint_elapsed_ms":ms(h.elapsed),
                 "disconnect_reason":h.disconnect_reason.map(|e| e.as_str()),"media_time_us":h.media_time_us,
                 "media_time_basis":"dts_watermark_not_pts"}),
@@ -835,7 +873,7 @@ impl SessionTrace {
         let metadata = json!({"schema_version":1,"app_version":self.app_version,"platform":self.platform,"os_version":self.os_version,
             "started_at":self.started_at,"finished_at":s.finished.as_ref().map(|f| &f.1),"elapsed_ms":now,
             "cancelled":s.finished.as_ref().is_some_and(|f| f.2),"target_kind":self.target_kind});
-        let cast = json!({"schema_version":1,"connections":s.connections,"devices":devices,"stages":events,
+        let cast = json!({"schema_version":1,"connections":s.connections,"devices":devices,"stages":events,"previous_sessions":s.previous_sessions,
             "output":s.outputs.back().map(|o| o.snapshot(now)),"previous_output":s.outputs.iter().rev().nth(1).map(|o| o.snapshot(now)),
             "dropped_stages":s.dropped_stages,"source_dropped_stages":s.source_dropped_stages,"delivery_lagged_stages":s.delivery_lagged_stages,
             "dropped_devices":(!s.dropped_device_keys_overflow).then_some(s.dropped_device_keys.len()),
@@ -866,6 +904,9 @@ impl SessionTrace {
             self.app_version.as_deref().unwrap_or("unknown"),
             self.os_version.as_deref().unwrap_or("unknown")
         ));
+        for end in &s.previous_sessions {
+            text.push_str(&format!("previous_sessions {}\n", json!(end)));
+        }
         for d in s.devices.values() {
             text.push_str(&format!(
                 "Device {}: {}\n",
@@ -899,7 +940,10 @@ impl SessionTrace {
                 ));
             }
         }
-        for e in events.iter().filter(|_| s.steps.is_empty()) {
+        for e in events
+            .iter()
+            .filter(|e| s.steps.is_empty() || e.description.is_some() || e.late_get.is_some())
+        {
             text.push_str(&format!(
                 "{} ms {}: {} {} (HTTP {:?}, UPnP {:?}, duration {:?} ms)\n",
                 e.at_ms,
@@ -910,6 +954,12 @@ impl SessionTrace {
                 e.upnp_code,
                 e.elapsed_ms
             ));
+            if let Some(late) = &e.late_get {
+                text.push_str(&format!("  late_get {}\n", json!(late)));
+            }
+            if let Some(facts) = &e.description {
+                text.push_str(&format!("  description {}\n", json!(facts)));
+            }
         }
         text.push_str(&format!(
             "Decision row: {:?}; physical picture/audio require user answers.\n",

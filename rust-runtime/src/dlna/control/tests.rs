@@ -812,3 +812,40 @@ fn selected_local_interface_is_used_even_when_the_route_changes_to_tun() {
     );
     assert_eq!(fixture.join()[0].peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
 }
+
+#[test]
+fn rejected_control_endpoint_reports_only_address_class_and_port_match() {
+    let fixture = Fixture::start(vec![]);
+    let mut renderer = fixture.renderer();
+    let location = "http://192.168.1.20:8123/description";
+    renderer.description.location = location.into();
+    renderer.local_address = Ipv4Addr::new(192, 168, 1, 5);
+    for (url, class, same_port) in [
+        ("http://127.0.0.1:8123/private", "loopback", true),
+        ("http://0.0.0.0/private", "unspecified", false),
+        ("http://192.168.1.45:8123/private", "same_subnet_24", true),
+        ("http://10.9.8.7/private", "other_private", false),
+        ("http://8.8.8.8/private", "public", false),
+        ("https://secret-name.invalid/private", "unknown", false),
+    ] {
+        renderer.description.av_transport.control_url = url.into();
+        let e = ControlClient::with_route_lookup(
+            renderer.clone(),
+            &[renderer.local_address],
+            NetworkPolicy::Lan,
+            HTTP_TIMEOUT,
+            |_| Ok(Ipv4Addr::new(192, 168, 1, 5)),
+        )
+        .err()
+        .unwrap();
+        let value = serde_json::json!(e.description.unwrap());
+        assert_eq!(value["control_address_class"], class);
+        assert_eq!(value["control_port_same"], same_port);
+        assert!(
+            !value
+                .to_string()
+                .contains(Url::parse(url).unwrap().host_str().unwrap())
+        );
+    }
+    fixture.join();
+}

@@ -223,3 +223,94 @@ fn delivery_window_follows_the_retried_play() {
         );
     });
 }
+
+#[test]
+fn stalled_retry_keeps_a_late_receipt_in_the_reconnected_report() {
+    use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+    run(async {
+        let temp = Temp::new();
+        let endpoint = endpoint().await;
+        let media = fixture_file(
+            &endpoint,
+            1,
+            &temp.file("track.ts", b"retired"),
+            false,
+            false,
+        );
+        let fixture = Fixture::start(vec![
+            SoapReply::ok(SoapAction::Stop),
+            stopped(),
+            SoapReply::ok(SoapAction::SetAVTransportURI),
+            SoapReply::ok(SoapAction::Play),
+            SoapReply::ok(SoapAction::Stop),
+            stopped(),
+            SoapReply::ok(SoapAction::SetAVTransportURI),
+            SoapReply::ok(SoapAction::Play),
+        ]);
+        let client = ControlClient::with_policy(
+            fixture.renderer(),
+            &[Ipv4Addr::LOCALHOST],
+            NetworkPolicy::LoopbackFixture,
+            HTTP_TIMEOUT,
+        )
+        .unwrap();
+        let op = client
+            .start_with_delivery(
+                StartRequest {
+                    uri: &media.uri,
+                    title: "track",
+                    file: None,
+                    capabilities: CapabilityQuery::Skip,
+                },
+                &CancellationToken::new(),
+                Some((&endpoint, 1, DeliveryPolicy::RetryOnce)),
+            )
+            .await;
+        assert_eq!(
+            op.result.as_ref().unwrap_err().code,
+            crate::dlna::ErrorCode::ReceiverStalled
+        );
+        let trace = || SessionTrace::new(Platform::Windows, TargetKind::Generic, "1", "1").unwrap();
+        let first = trace();
+        first.record_operation(Some(first.begin_connection()), None, &op);
+        first.end_failure("cast_receiver_stalled");
+        let next = trace();
+        next.inherit_history(&first);
+        let receipt = || {
+            next.report().diagnostics()["cast"]["previous_sessions"][0]["stages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["late_get"]
+                .clone()
+        };
+        assert_eq!(receipt()["state"], "observing");
+        let addr = endpoint.local_addr();
+        endpoint.clear_generation();
+        let observation = tokio::spawn(
+            endpoint
+                .retire()
+                .await
+                .unwrap()
+                .observe(std::future::pending()),
+        );
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!("GET {} HTTP/1.1\r\nHost: test\r\n\r\n", target(&media.uri)).as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 404"));
+        timeout(Duration::from_secs(2), observation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt()["state"], "arrived");
+        assert!(receipt()["late_get_ms"].as_u64().unwrap() >= 3000);
+        assert!(!next.report().text().contains(&media.uri));
+        fixture.join();
+    })
+}

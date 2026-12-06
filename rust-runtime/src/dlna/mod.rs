@@ -5,6 +5,8 @@
 
 pub mod cast_http;
 pub mod control;
+mod description_facts;
+use description_facts::DescriptionFacts;
 pub mod diagnostics;
 pub mod discovery;
 pub mod purek;
@@ -193,20 +195,28 @@ impl ErrorCode {
 /// No raw response, URLs, tokens or addresses: safe facts for T7a to record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DlnaError {
+    pub(crate) late_get: Option<cast_http::LateGet>,
+    pub(crate) description: Option<Box<DescriptionFacts>>,
     pub code: ErrorCode,
     pub http_status: Option<u16>,
     pub upnp_code: Option<u32>,
 }
 
 impl DlnaError {
-    fn new(code: ErrorCode) -> Self {
+    pub(crate) fn new(code: ErrorCode) -> Self {
         Self {
             code,
+            late_get: None,
+            description: None,
             http_status: None,
             upnp_code: None,
         }
     }
-    fn status(mut self, status: u16) -> Self {
+    fn description(mut self, facts: DescriptionFacts) -> Self {
+        self.description = Some(Box::new(facts));
+        self
+    }
+    pub(crate) fn status(mut self, status: u16) -> Self {
         self.http_status = Some(status);
         self
     }
@@ -236,6 +246,8 @@ impl From<PolicyError> for DlnaError {
         };
         Self {
             code: ErrorCode::Policy(error),
+            late_get: None,
+            description: None,
             http_status: None,
             upnp_code,
         }
@@ -424,7 +436,21 @@ async fn http_request(
     limit: usize,
     cancel: &CancellationToken,
 ) -> Result<HttpReply, DlnaError> {
-    tokio::select! {
+    http_request_observed(client, url, soap, limit, cancel, None).await
+}
+async fn http_request_observed(
+    client: &reqwest::Client,
+    url: Url,
+    soap: Option<(&str, &str, String)>,
+    limit: usize,
+    cancel: &CancellationToken,
+    mut facts: Option<&mut DescriptionFacts>,
+) -> Result<HttpReply, DlnaError> {
+    let mut bytes = Vec::new();
+    let mut received = 0usize;
+    let mut declared = None;
+    let mut got_headers = false;
+    let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(DlnaError::new(ErrorCode::Cancelled)),
         result = async {
@@ -442,21 +468,33 @@ async fn http_request(
             crate::native_host::network_diagnostics::add(crate::native_host::network_diagnostics::CastUp, sent as u64);
             let status = response.status().as_u16();
             let no_content_head = no_content_head(response.headers());
+            got_headers = true;
+            declared = facts.as_deref_mut().and_then(|f| f.headers(response.headers()));
             if response.content_length().is_some_and(|size| size > limit as u64) {
                 return Err(DlnaError::from(PolicyError::TooLarge).status(status));
             }
-            let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|error| request_error(error).status(status))? {
                 crate::native_host::network_diagnostics::add(crate::native_host::network_diagnostics::CastDown, chunk.len() as u64);
+                received = received.saturating_add(chunk.len());
                 if chunk.len() > limit.saturating_sub(bytes.len()) {
                     return Err(DlnaError::from(PolicyError::TooLarge).status(status));
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            let body = String::from_utf8(bytes).map_err(|_| DlnaError::new(ErrorCode::InvalidUtf8).status(status))?;
-            Ok(HttpReply { status, body, no_content_head })
+            Ok((status, no_content_head))
         } => result,
+    };
+    if got_headers && let Some(facts) = facts {
+        facts.body(&bytes, received, declared);
     }
+    let (status, no_content_head) = result?;
+    let body = String::from_utf8(bytes)
+        .map_err(|_| DlnaError::new(ErrorCode::InvalidUtf8).status(status))?;
+    Ok(HttpReply {
+        status,
+        body,
+        no_content_head,
+    })
 }
 
 #[cfg(test)]

@@ -240,6 +240,7 @@ pub(super) fn run(context: Arc<HostContext>) {
         // Drop its foreground lease even though AppState outlives NativeHost.
         if let Ok(id) = with_app(|app| {
             let state = &mut app.native().cast;
+            state.late_get_cancel.cancel();
             state.pending = None;
             state.reconnect = None;
             state.held_output = None;
@@ -265,7 +266,7 @@ async fn discover(
     ) {
         let trace = Arc::new(trace);
         let connection = trace.begin_connection();
-        update(id, |s| s.trace = Some(trace.clone()));
+        install_trace(id, &trace);
         let result = if let Some(location) = location {
             record(
                 &trace,
@@ -628,6 +629,12 @@ fn restore_with_output(
         let state = &mut app.native().cast;
         let mut hand_back = state.owns_playback || state.resume.is_some();
         let mut failure = failure;
+        if state.operation == id
+            && output.is_some()
+            && let (Some(trace), Some(code)) = (&state.trace, &failure)
+        {
+            trace.end_failure(code);
+        }
         if state.operation == id && !state.cancel.is_cancelled() {
             let loss = failure.as_deref().filter(|code| {
                 matches!(
@@ -840,6 +847,14 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
         Ok(())
     })
 }
+fn install_trace(id: u64, trace: &Arc<SessionTrace>) {
+    update(id, |state| {
+        if let Some(previous) = &state.trace {
+            trace.inherit_history(previous);
+        }
+        state.trace = Some(trace.clone());
+    });
+}
 async fn connect(
     admitted: ConnectContext<'_>,
     renderer: Option<Renderer>,
@@ -867,8 +882,8 @@ async fn connect(
         )
         .map_err(|_| error("cast_diagnostics_unavailable"))?,
     );
-    let connection = trace.begin_connection();
-    update(id, |s| s.trace = Some(trace.clone()));
+    let connection = trace.begin_receiver_connection();
+    install_trace(id, &trace);
     let qr = match qr {
         Some(PairingRoom::Raw(raw)) => {
             super::super::purek::Room::parse_at(&raw, None)?.authorization
@@ -1100,8 +1115,8 @@ pub(super) async fn handoff(
     )
     .map(Arc::new);
     let result = if let Ok(trace) = &trace {
-        let connection = trace.begin_connection();
-        update(id, |state| state.trace = Some(trace.clone()));
+        let connection = trace.begin_receiver_connection();
+        install_trace(id, trace);
         if cancel.is_cancelled() {
             Err(error("cancelled"))
         } else {
@@ -1124,6 +1139,9 @@ pub(super) async fn handoff(
         let _ = room.release().await;
     }
     if let Ok(trace) = trace {
+        if let Err(failure) = &result {
+            trace.end_failure(&failure.code);
+        }
         trace.finish(cancel.is_cancelled());
     }
     restore(id, result.err().map(|error| error.code));
@@ -1216,7 +1234,13 @@ async fn play_session(
         }
         Ok(mode)
     })?;
-    let client = Arc::new(make_control(renderer.clone()).map_err(|e| error(e.code.as_str()))?);
+    let since = Instant::now();
+    let client = Arc::new(make_control(renderer.clone()).map_err(|e| {
+        if e.description.is_some() {
+            trace.record_control_failure(connection, since, &renderer.context, &e);
+        }
+        error(e.code.as_str())
+    })?);
     let address = url::Url::parse(&renderer.description.location)
         .ok()
         .and_then(|u| u.host_str()?.parse().ok())
@@ -1985,7 +2009,36 @@ async fn play_session(
             timer.abort();
             let _ = timer.await;
         }
-        let _ = endpoint.shutdown().await;
+        let observer = if result
+            .as_ref()
+            .is_err_and(|e| e.code == "cast_receiver_stalled")
+        {
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                if cast.operation != id || cancel.is_cancelled() {
+                    return Ok(None);
+                }
+                cast.late_get_cancel.cancel();
+                cast.late_get_cancel = CancellationToken::new();
+                Ok(Some((
+                    cast.playback_generation,
+                    cast.late_get_cancel.clone(),
+                )))
+            })
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        if let Some((program, stop)) = observer {
+            if let Some(observation) = endpoint.retire().await {
+                tokio::spawn(observation.observe(async move {
+                    tokio::select! { _ = stop.cancelled() => (), _ = program_superseded(program) => () }
+                }));
+            }
+        } else {
+            endpoint.shutdown().await;
+        }
     };
     // Revoke immediately, concurrently with HTTP/producer cleanup. Do not stack
     // our Stop timeout in front of T9's independent three-second release budget.
@@ -3420,11 +3473,7 @@ async fn soap<T>(future: impl std::future::Future<Output = Operation<T>>) -> Ope
     tokio::time::timeout(MONITOR_TIMEOUT, future)
         .await
         .unwrap_or_else(|_| Operation {
-            result: Err(crate::dlna::DlnaError {
-                code: crate::dlna::ErrorCode::Timeout,
-                http_status: None,
-                upnp_code: None,
-            }),
+            result: Err(crate::dlna::DlnaError::new(crate::dlna::ErrorCode::Timeout)),
             stages: Vec::new(),
             dropped_stages: 0,
         })

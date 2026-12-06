@@ -6,7 +6,7 @@
 use super::*;
 use dlna_policy::{
     AdvertisementKind, SsdpChannel, SsdpMessage, accept_advertisement, canonical_usn, lan_url,
-    parse_description, parse_ssdp, select_local_source, validate_route_source,
+    parse_description_observed, parse_ssdp, select_local_source, validate_route_source,
 };
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::{HashMap, HashSet};
@@ -220,15 +220,17 @@ async fn load_description(
 ) -> Operation<Renderer> {
     let since = Instant::now();
     let mut status = None;
+    let mut facts = DescriptionFacts::default();
     let result = async {
         let client = client?;
         let (url, _) = lan_url(&input.location, policy)?;
-        let reply = http_request(
+        let reply = http_request_observed(
             &client,
             url,
             None,
             dlna_policy::MAX_DESCRIPTION_BYTES,
             cancel,
+            Some(&mut facts),
         )
         .await?;
         status = Some(reply.status);
@@ -241,12 +243,13 @@ async fn load_description(
         if !(200..300).contains(&reply.status) {
             return Err(DlnaError::new(ErrorCode::HttpStatus).status(reply.status));
         }
-        let description = parse_description(
+        let description = parse_description_observed(
             &reply.body,
             &input.location,
             &input.usn,
             &input.server,
             policy,
+            &mut facts.failure,
         )
         .map_err(|error| DlnaError::from(error).status(reply.status))?;
         let mut context = input.context.clone();
@@ -258,7 +261,8 @@ async fn load_description(
             context,
         })
     }
-    .await;
+    .await
+    .map_err(|e: DlnaError| e.description(facts));
     let context = result
         .as_ref()
         .map(|renderer| &renderer.context)

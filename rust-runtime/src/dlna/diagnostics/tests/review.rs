@@ -151,38 +151,18 @@ fn compact_action_results_preserve_error_precedence_and_success() {
             "fault:714",
         ),
         (
-            Some(DlnaError {
-                code: ErrorCode::HttpStatus,
-                http_status: Some(500),
-                upnp_code: None,
-            }),
+            Some(DlnaError::new(ErrorCode::HttpStatus).status(500)),
             Some(500),
             "http:5xx",
         ),
+        (Some(DlnaError::new(ErrorCode::Timeout)), None, "timeout"),
         (
-            Some(DlnaError {
-                code: ErrorCode::Timeout,
-                http_status: None,
-                upnp_code: None,
-            }),
-            None,
-            "timeout",
-        ),
-        (
-            Some(DlnaError {
-                code: ErrorCode::Connect,
-                http_status: None,
-                upnp_code: None,
-            }),
+            Some(DlnaError::new(ErrorCode::Connect)),
             None,
             "unreachable",
         ),
         (
-            Some(DlnaError {
-                code: ErrorCode::Cancelled,
-                http_status: None,
-                upnp_code: None,
-            }),
+            Some(DlnaError::new(ErrorCode::Cancelled)),
             None,
             "cancelled",
         ),

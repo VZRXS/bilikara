@@ -265,6 +265,7 @@ pub(super) fn route(
                 .unwrap_or(0.0);
             cast.paused = super::local_paused(cast, &snapshot);
             cast.playback_generation = snapshot["playback_generation"].as_u64().unwrap_or(0);
+            cast.late_get_cancel.cancel();
             cast.operation += 1;
             cast.cancel = cancel.clone();
             cast.resume = None;

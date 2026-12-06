@@ -515,15 +515,17 @@ impl Session {
     ) -> (Result<Description, PureKError>, PhaseResult) {
         let since = Instant::now();
         let mut status = None;
+        let mut facts = super::DescriptionFacts::default();
         let result = async {
             let client = http_client(self.local, self.client.timeout)
                 .map_err(|cause| PureKError::new(PureKErrorCode::Description, cause))?;
-            let reply = http_request(
+            let reply = super::http_request_observed(
                 &client,
                 self.location.clone(),
                 None,
                 dlna_policy::MAX_DESCRIPTION_BYTES,
                 cancel,
+                Some(&mut facts),
             )
             .await
             .map_err(|cause| PureKError::new(PureKErrorCode::Description, cause))?;
@@ -534,11 +536,12 @@ impl Session {
                     DlnaError::new(ErrorCode::HttpStatus).status(reply.status),
                 ));
             }
-            Description::parse(
+            Description::parse_observed(
                 &reply.body,
                 &self.location,
                 self.original_host.as_deref(),
                 self.client.policy,
+                &mut facts.failure,
             )
             .map_err(|cause| {
                 PureKError::new(
@@ -547,7 +550,11 @@ impl Session {
                 )
             })
         }
-        .await;
+        .await
+        .map_err(|mut e: PureKError| {
+            e.cause = e.cause.description(facts);
+            e
+        });
         if let Ok(description) = &result {
             // A changed identity is reported, never silently rebound to the lease.
             if self.context.udn_hash.is_none() {

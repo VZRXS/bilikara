@@ -88,7 +88,7 @@ impl ControlClient {
         timeout: Duration,
         lookup: fn(Ipv4Addr) -> Result<Ipv4Addr, DlnaError>,
     ) -> Result<Self, DlnaError> {
-        let (_, address) = lan_web_url(&renderer.description.location, policy)?;
+        let (location, address) = lan_web_url(&renderer.description.location, policy)?;
         validate_route_source(renderer.local_address, interfaces, policy)?;
         // A valid interface fallback must survive VPN/TUN route changes.
         // Binding the chosen local source is the transport constraint.
@@ -121,8 +121,19 @@ impl ControlClient {
                 if service_version(&service.service_type, prefix).is_none() {
                     return Err(PolicyError::InvalidService.into());
                 }
-                if lan_web_url(&service.control_url, policy)?.1 != address {
-                    return Err(PolicyError::ExternalControl.into());
+                let failure = |code| {
+                    let mut facts = DescriptionFacts::default();
+                    facts
+                        .failure
+                        .control(&location, Url::parse(&service.control_url).ok().as_ref());
+                    DlnaError::from(code).description(facts)
+                };
+                if lan_web_url(&service.control_url, policy)
+                    .map_err(failure)?
+                    .1
+                    != address
+                {
+                    return Err(failure(PolicyError::ExternalControl));
                 }
             }
         }
@@ -347,18 +358,32 @@ impl ControlClient {
                 .await?;
             let deadline = play_sent + Duration::from_secs(3);
             let Some(receipt) = receipt else { break };
+            let late = match delivery {
+                Some((endpoint, generation, DeliveryPolicy::RetryOnce)) if attempt == 2 => {
+                    endpoint.watch_get(generation, play_sent, deadline)
+                }
+                _ => None,
+            };
             let since = Instant::now();
             let accepted = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
                 result = tokio::time::timeout_at(deadline, receipt) => {
+                    if let (Some(watch), Ok(Ok(at))) = (&late, &result) { watch.arrived(*at); }
                     matches!(result, Ok(Ok(at)) if at <= deadline)
                 }
             };
             let result = if accepted {
+                if late.is_some()
+                    && let Some((endpoint, _, _)) = delivery
+                {
+                    endpoint.cancel_watch();
+                }
                 Ok(())
             } else {
-                Err(DlnaError::new(ErrorCode::ReceiverStalled))
+                let mut error = DlnaError::new(ErrorCode::ReceiverStalled);
+                error.late_get = late;
+                Err(error)
             };
             let mut stage = StageResult::new(Stage::DeliveryConfirmation, since, None, &result)
                 .for_device(&self.renderer.context);

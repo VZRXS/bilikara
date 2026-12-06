@@ -10,6 +10,8 @@ mod continuity;
 #[path = "../diagnostics/loopback_http.rs"]
 pub(crate) mod diagnostic_fixture;
 mod diagnostics;
+mod late_get;
+pub(crate) use late_get::{LateGet, RetiredEndpoint};
 mod live;
 mod protocol;
 #[cfg(test)]
@@ -280,6 +282,7 @@ struct Current {
 struct Shared {
     stop: CancellationToken,
     current: Mutex<Current>,
+    late: Mutex<Option<late_get::Watch>>,
     clients: Mutex<VecDeque<Client>>,
     admission: tokio::sync::Mutex<()>,
     next_connection: AtomicU64,
@@ -370,7 +373,7 @@ pub struct CastEndpoint {
     shared: Arc<Shared>,
     address: SocketAddr,
     token: String,
-    task: Option<JoinHandle<()>>,
+    task: Option<JoinHandle<TcpListener>>,
 }
 
 fn session_budget() -> Arc<Semaphore> {
@@ -440,6 +443,7 @@ impl CastEndpoint {
         let address = listener.local_addr().map_err(|_| EndpointError::Bind)?;
         let shared = Arc::new(Shared {
             stop: CancellationToken::new(),
+            late: Mutex::default(),
             current: Mutex::new(Current {
                 last: None,
                 media: None,
@@ -473,6 +477,36 @@ impl CastEndpoint {
         require_body: bool,
     ) -> tokio::sync::oneshot::Receiver<tokio::time::Instant> {
         self.shared.diag.expect_get(generation, require_body)
+    }
+    pub(super) fn watch_get(
+        &self,
+        generation: u64,
+        play: tokio::time::Instant,
+        deadline: tokio::time::Instant,
+    ) -> Option<LateGet> {
+        let current = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let media = current.media.as_ref().filter(|g| g.id == generation)?;
+        let receipt = LateGet::new(play, deadline);
+        let mut slot = self.shared.late.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(late_get::Watch {
+            target: media.target.clone(),
+            receipt: receipt.clone(),
+        });
+        Some(receipt)
+    }
+    fn take_watch(&self) -> Option<late_get::Watch> {
+        self.shared
+            .late
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+    pub(super) fn cancel_watch(&self) {
+        drop(self.take_watch());
     }
     pub fn diagnostics(&self) -> HttpDiagnostics {
         self.shared.diag.snapshot()
@@ -580,6 +614,7 @@ impl CastEndpoint {
         if current.last.is_some_and(|last| id <= last) {
             return Err(EndpointError::StaleGeneration);
         }
+        self.cancel_watch();
         let media = Arc::new(Generation {
             id,
             target: format!("/cast/{}/{id}.{extension}", self.token),
@@ -607,23 +642,36 @@ impl CastEndpoint {
         self.shared.clear();
     }
 
-    pub async fn shutdown(mut self) -> HttpDiagnostics {
+    async fn close(&mut self) -> Option<TcpListener> {
         self.shared.stop.cancel();
         self.shared.clear();
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
-        }
+        self.task.take()?.await.ok()
+    }
+    /// Drain the media endpoint as usual. Only a stalled delivery hands its
+    /// listener and revoked target to the bounded diagnostic observer.
+    pub(crate) async fn retire(mut self) -> Option<RetiredEndpoint> {
+        let listener = self.close().await?;
+        let watch = self.take_watch()?;
+        Some(RetiredEndpoint { listener, watch })
+    }
+    pub async fn shutdown(mut self) -> HttpDiagnostics {
+        self.close().await;
         self.diagnostics()
     }
 }
 impl Drop for CastEndpoint {
     fn drop(&mut self) {
+        self.cancel_watch();
         self.shared.stop.cancel();
         self.shared.clear();
     }
 }
 
-async fn listen(listener: TcpListener, shared: Arc<Shared>, _permit: OwnedSemaphorePermit) {
+async fn listen(
+    listener: TcpListener,
+    shared: Arc<Shared>,
+    _permit: OwnedSemaphorePermit,
+) -> TcpListener {
     let mut tasks = JoinSet::new();
     let mut headers: VecDeque<(IpAddr, Client)> = VecDeque::new();
     loop {
@@ -682,9 +730,9 @@ async fn listen(listener: TcpListener, shared: Arc<Shared>, _permit: OwnedSemaph
             }
         }
     }
-    drop(listener);
     shared.clear();
     while tasks.join_next().await.is_some() {}
+    listener
 }
 
 async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Client) {
@@ -713,6 +761,16 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         }
     };
     let request = protocol::parse(&header);
+    if protocol::private_peer(peer)
+        && let Ok(request) = &request
+        && let Some(watch) = shared
+            .late
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+    {
+        watch.request(request, tokio::time::Instant::now());
+    }
     let media = shared
         .current
         .lock()

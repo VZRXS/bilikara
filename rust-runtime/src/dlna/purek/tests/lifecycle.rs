@@ -1266,3 +1266,33 @@ fn confirmation_exhausts_five_failures_before_releasing_and_initial_probe_failur
     );
     assert_eq!(fixture.join().len(), 1);
 }
+
+#[test]
+fn rejected_room_control_address_exports_response_and_endpoint_classes() {
+    let body = describe(
+        "uuid:private",
+        &service("AVTransport", "1", "http://0.0.0.0:8123/private"),
+    );
+    let fixture = Fixture::start(vec![Reply::raw(None, 200, &body)]);
+    let op = connect(&client(), &fixture);
+    assert!(op.result.is_err());
+    use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+    let trace = SessionTrace::new(Platform::Windows, TargetKind::Purek, "1", "1").unwrap();
+    trace.record_purek_operation(trace.begin_connection(), &op);
+    let report = trace.report();
+    let stage = report.diagnostics()["cast"]["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["stage"] == "purek_description_before")
+        .unwrap();
+    let facts = &stage["description"];
+    assert_eq!(facts["body_bytes"], body.len());
+    assert_eq!(facts["control_address_class"], "unspecified");
+    assert_eq!(facts["control_port_same"], false);
+    for secret in ["0.0.0.0", "127.0.0.1", "/private", "uuid:private"] {
+        assert!(!report.json().contains(secret));
+        assert!(!report.text().contains(secret));
+    }
+    fixture.join();
+}
