@@ -1,0 +1,146 @@
+use super::*;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EndMechanism {
+    HealthOffline,
+    HealthIdentityChanged,
+    TransportStopped,
+    ReceiverSilent,
+    DeliveryStalled,
+    User,
+    Superseded,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct TransportPoll {
+    pub output: u64,
+    pub state: Option<&'static str>,
+    pub position_advanced: Option<bool>,
+    pub position_duration_ratio: Option<f64>,
+    pub elapsed_ms: u64,
+    pub transport_error: Option<&'static str>,
+    pub position_error: Option<&'static str>,
+    pub seen_playing: bool,
+    pub intentional_stop: bool,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub(super) struct SessionEvidence {
+    pub(super) end_mechanism: Option<EndMechanism>,
+    http: VecDeque<EndpointEvidence>,
+    health_failures: Vec<HealthRead>,
+    transport_polls: VecDeque<TimedPoll>,
+}
+
+#[derive(Clone, Serialize)]
+struct TimedPoll {
+    at_ms: u64,
+    #[serde(flatten)]
+    poll: TransportPoll,
+}
+
+#[derive(Clone, Serialize)]
+struct EndpointEvidence {
+    started_ms: u64,
+    #[serde(flatten)]
+    facts: super::super::cast_http::HttpEvidence,
+}
+
+#[derive(Clone, Serialize)]
+struct HealthRead {
+    phase: &'static str,
+    at_ms: u64,
+    elapsed_ms: Option<u64>,
+    transport_error: Option<&'static str>,
+    http_status: Option<u16>,
+    description: Option<Box<super::super::DescriptionFacts>>,
+    consecutive_failures: usize,
+    offline: Option<Offline>,
+}
+
+#[derive(Clone, Serialize)]
+struct Offline {
+    recent_delivery: bool,
+    since_last_delivery_ms: Option<u64>,
+    since_first_failure_ms: u64,
+}
+
+impl State {
+    pub(super) fn record_health(&mut self, phase: &purek::PhaseResult, event: &Event) {
+        use purek::HealthState;
+        let facts = &phase.facts;
+        if !facts.health_read || facts.health_decision == Some(HealthState::Cancelled) {
+            return;
+        }
+        let offline = facts.health_decision == Some(HealthState::Offline);
+        if phase.stage.result.is_err() || offline {
+            if !self.health_chain_open {
+                self.evidence.health_failures.clear();
+                self.health_chain_open = true;
+            }
+            let chain = &mut self.evidence.health_failures;
+            let first_ms = chain.first().map_or(event.at_ms, |read| read.at_ms);
+            chain.push(HealthRead {
+                phase: event.stage,
+                at_ms: event.at_ms,
+                elapsed_ms: event.elapsed_ms,
+                transport_error: event.transport_error,
+                http_status: event.http_status,
+                description: event.description.clone(),
+                consecutive_failures: if phase.phase == purek::Phase::Health {
+                    usize::from(facts.consecutive_failures)
+                } else {
+                    chain.len() + 1
+                },
+                offline: offline.then(|| Offline {
+                    recent_delivery: facts.recent_delivery,
+                    since_last_delivery_ms: facts.since_delivery.map(ms),
+                    since_first_failure_ms: facts
+                        .since_first_failure
+                        .map_or_else(|| event.at_ms.saturating_sub(first_ms), ms),
+                }),
+            });
+        } else {
+            self.health_chain_open = false;
+        }
+        match facts.health_decision {
+            Some(HealthState::Offline) => {
+                self.evidence.end_mechanism = Some(EndMechanism::HealthOffline)
+            }
+            Some(HealthState::IdentityChanged) => {
+                self.evidence.end_mechanism = Some(EndMechanism::HealthIdentityChanged)
+            }
+            _ => {}
+        }
+    }
+}
+
+impl SessionTrace {
+    pub(crate) fn end_mechanism(&self, mechanism: EndMechanism) {
+        let mut s = self.lock();
+        if s.archive_on_replacement {
+            s.evidence.end_mechanism.get_or_insert(mechanism);
+        }
+    }
+    pub(crate) fn observe_endpoint(&self, endpoint: &super::super::cast_http::CastEndpoint) {
+        let mut s = self.lock();
+        if s.evidence.http.len() == CELLS {
+            s.evidence.http.pop_front();
+        }
+        s.evidence.http.push_back(EndpointEvidence {
+            started_ms: ms(self.elapsed()),
+            facts: endpoint.evidence(),
+        });
+    }
+    pub(crate) fn transport_poll(&self, poll: TransportPoll) {
+        let mut s = self.lock();
+        if s.evidence.transport_polls.len() == 8 {
+            s.evidence.transport_polls.pop_front();
+        }
+        s.evidence.transport_polls.push_back(TimedPoll {
+            at_ms: ms(self.elapsed()),
+            poll,
+        });
+    }
+}

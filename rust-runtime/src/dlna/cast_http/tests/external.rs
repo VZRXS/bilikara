@@ -10,7 +10,7 @@ fn external_producer_lag_jumps_to_playback_keyframe_with_timestamp_basis() {
         stream.read(&mut cursor),
         live::Read::Data {
             time_us: 0,
-            jumped: false,
+            jump: None,
             ..
         }
     ));
@@ -29,11 +29,13 @@ fn external_producer_lag_jumps_to_playback_keyframe_with_timestamp_basis() {
         live::Read::Data {
             chunks,
             time_us,
-            jumped,
+            jump,
             start: basis,
             ..
         } => {
-            assert!(jumped);
+            let (reason, lag_ms) = jump.unwrap();
+            assert_eq!(reason, evidence::JumpReason::Lag);
+            assert!((5500..=8000).contains(&lag_ms));
             assert_eq!(time_us, 6_000_000);
             assert_eq!(basis, start());
             assert_eq!(chunks[0][21], 0x65);

@@ -75,6 +75,8 @@ struct Records {
     stages: VecDeque<HttpStageResult>,
     dropped: usize,
     bytes: u64,
+    sampled_period: u64,
+    last_written: Option<Instant>,
     mismatches: u64,
     rejected: u64,
     first: bool,
@@ -88,6 +90,7 @@ struct Records {
 }
 
 pub(super) struct Diagnostics {
+    pub(super) evidence: super::HttpEvidence,
     records: Mutex<Records>,
     capacity: usize,
     pub(super) events: broadcast::Sender<HttpStageResult>,
@@ -98,7 +101,10 @@ pub(super) struct Diagnostics {
 impl Diagnostics {
     pub(super) fn new(context: DeviceContext, capacity: usize) -> Self {
         Self {
+            evidence: Default::default(),
             records: Mutex::new(Records {
+                sampled_period: 0,
+                last_written: None,
                 stages: VecDeque::new(),
                 dropped: 0,
                 bytes: 0,
@@ -179,6 +185,9 @@ impl Diagnostics {
 
     pub(super) fn written(&self, bytes: usize, generation: u64) {
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        self.sample_until(&mut r, now.saturating_duration_since(self.clock));
+        r.last_written = Some(now);
         r.bytes = r.bytes.saturating_add(bytes as u64);
         if r.generation == Some(generation) {
             r.first = true;
@@ -190,7 +199,31 @@ impl Diagnostics {
         }
     }
 
+    fn sample_until(&self, records: &mut Records, elapsed: Duration) {
+        let period = elapsed.as_secs() / 10;
+        if period > records.sampled_period {
+            self.evidence
+                .sample(records.sampled_period + 1, period, records.bytes);
+            records.sampled_period = period;
+        }
+    }
+
+    pub(super) fn last_written(&self) -> Option<Instant> {
+        self.records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_written
+    }
+
+    pub(super) fn sample_delivery(&self) {
+        let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        self.sample_until(&mut r, self.clock.elapsed());
+    }
+
     pub(super) fn record(&self, event: HttpStageResult) {
+        if let Some(reason) = event.disconnect_reason {
+            self.evidence.ended(&event, reason);
+        }
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
         if r.stages.len() == self.capacity {
             r.stages.pop_front();
@@ -219,5 +252,31 @@ impl Diagnostics {
             delivery_complete: r.complete,
             generation: r.generation,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ten_second_delivery_samples_hold_the_total_across_idle_intervals() {
+        let d = Diagnostics::new(super::super::tests::context(), 1);
+        d.written(300, 1);
+        {
+            let mut r = d.records.lock().unwrap();
+            for second in [9, 10, 29] {
+                d.sample_until(&mut r, Duration::from_secs(second));
+            }
+        }
+        d.written(40, 1);
+        d.sample_until(&mut d.records.lock().unwrap(), Duration::from_secs(41));
+        assert_eq!(
+            serde_json::json!(d.evidence)["delivery_timeline"],
+            serde_json::json!([
+                {"at_ms":10000,"bytes_written":300},{"at_ms":20000,"bytes_written":300},
+                {"at_ms":30000,"bytes_written":340},{"at_ms":40000,"bytes_written":340}
+            ])
+        );
     }
 }

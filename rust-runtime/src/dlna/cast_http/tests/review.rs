@@ -66,7 +66,12 @@ fn time_lag_jumps_without_ring_eviction_and_reports_target_basis() {
         assert_eq!(packets[2][21], 0x65);
         assert_eq!(packets[2][22], 20);
         assert_eq!(packets[3][22], 21);
+        let evidence = endpoint.evidence();
         let diag = endpoint.shutdown().await;
+        let evidence = serde_json::json!(evidence);
+        assert_eq!(evidence["lag_jumps"], 1);
+        assert_eq!(evidence["jumps"][0]["reason"], "lag");
+        assert!(evidence["jumps"][0]["lag_ms"].as_u64().unwrap() >= 1000);
         let jump = diag
             .stages
             .iter()
@@ -383,7 +388,12 @@ fn lag_jump_pins_all_continuations_of_large_pes_before_discontinuity() {
         assert_eq!(tail[1][22], 30);
         assert_eq!(tail[2][22], 31);
         assert_eq!(tail[1][3] & 15, (frame.len() / 188 % 16) as u8);
+        let evidence = endpoint.evidence();
         let diag = endpoint.shutdown().await;
+        let evidence = serde_json::json!(evidence);
+        assert_eq!(evidence["expired_jumps"], 1);
+        assert_eq!(evidence["jumps"][0]["reason"], "expired");
+        assert!(evidence["jumps"][0]["lag_ms"].as_u64().unwrap() >= 31000);
         let jump = diag
             .stages
             .iter()

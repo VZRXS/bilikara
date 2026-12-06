@@ -900,6 +900,7 @@ fn previous_sessions_keep_terminal_stages_after_trace_capacity_and_reconnect() {
     let report = next.report();
     let end = &report.diagnostics()["cast"]["previous_sessions"][0];
     assert_eq!(end["reason"], "cast_receiver_stalled");
+    assert_eq!(end["end_mechanism"], "delivery_stalled");
     assert_eq!(end["stage"], "delivery_confirmation");
     let tail = end["stages"].as_array().unwrap();
     assert_eq!(tail.len(), 20);
@@ -931,4 +932,24 @@ fn previous_sessions_keep_terminal_stages_after_trace_capacity_and_reconnect() {
     assert_eq!(ends.len(), 3);
     assert!(ends.iter().all(|e| e["reason"] == "unknown"));
     assert!(!report.json().contains("192.168"));
+}
+
+#[test]
+fn explicit_disconnect_and_replacement_have_distinct_mechanisms() {
+    let first = trace(1);
+    first.begin_receiver_connection();
+    first.end_mechanism(EndMechanism::User);
+    first.archive_cancelled();
+    let second = trace(1);
+    second.inherit_history(&first);
+    second.begin_receiver_connection();
+    let third = trace(1);
+    third.inherit_history(&second);
+    let report = third.report();
+    let ends = report.diagnostics()["cast"]["previous_sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[0]["end_mechanism"], "user");
+    assert_eq!(ends[1]["end_mechanism"], "superseded");
 }

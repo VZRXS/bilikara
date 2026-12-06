@@ -231,7 +231,8 @@ pub(super) struct Cursor {
     sequence: Option<u64>,
     index: u64,
     join_slack_us: i64,
-    pending_jump: bool,
+    last_media_us: Option<i64>,
+    pending_jump: Option<(super::evidence::JumpReason, u64)>,
 }
 
 impl Cursor {
@@ -240,7 +241,8 @@ impl Cursor {
             sequence: None,
             index: 0,
             join_slack_us: 0,
-            pending_jump: false,
+            last_media_us: None,
+            pending_jump: None,
         }
     }
 }
@@ -249,7 +251,7 @@ pub(super) enum Read {
     Data {
         chunks: Vec<Arc<[u8]>>,
         time_us: i64,
-        jumped: bool,
+        jump: Option<(super::evidence::JumpReason, u64)>,
         start: CastStart,
         playback_us: i64,
     },
@@ -508,7 +510,20 @@ impl LiveStream {
                 {
                     cursor.sequence = Some(key_sequence);
                     cursor.index = index;
-                    cursor.pending_jump = true;
+                    // Once evicted, the cursor's next chunk is unavailable.
+                    // Measure from its last delivered media watermark instead.
+                    let (reason, from) = if expired {
+                        (
+                            super::evidence::JumpReason::Expired,
+                            cursor.last_media_us.unwrap_or(time),
+                        )
+                    } else {
+                        (super::evidence::JumpReason::Lag, time)
+                    };
+                    cursor.pending_jump = Some((
+                        reason,
+                        playback_us.saturating_sub(from).max(0) as u64 / 1000,
+                    ));
                 }
             }
         }
@@ -533,10 +548,11 @@ impl LiveStream {
                 .collect();
             cursor.sequence = Some(last.sequence + last.bytes.len() as u64);
             cursor.index = last.index + 1;
+            cursor.last_media_us = Some(last.time_us);
             Read::Data {
                 chunks,
                 time_us: chunk.time_us,
-                jumped: std::mem::take(&mut cursor.pending_jump),
+                jump: cursor.pending_jump.take(),
                 start: r.start.expect("validated start"),
                 playback_us,
             }

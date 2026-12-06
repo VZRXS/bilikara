@@ -625,6 +625,9 @@ fn confirmation_retries_temporary_description_failure_without_revoking_registrat
         .collect();
     assert_eq!(confirms.len(), 2);
     assert_eq!(confirms[0].stage.disposition, Disposition::Retrying);
+    let failed = confirms[0].stage.result.as_ref().unwrap_err();
+    assert_eq!(serde_json::json!(failed.description)["body_bytes"], 4);
+    assert!(confirms[1].facts.description.is_some());
     assert_eq!(confirms[1].stage.attempt, 2);
     assert!(
         !operation
@@ -885,8 +888,16 @@ fn health_tolerates_transient_description_failures_and_only_releases_after_five(
         HealthState::Online
     );
     assert_eq!(session.health_interval(), NORMAL_INTERVAL);
+    use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+    let trace =
+        SessionTrace::with_capacity(Platform::Windows, TargetKind::Purek, "1", "1", 1).unwrap();
+    let connection = trace.begin_receiver_connection();
+    let last_write = Instant::now() - Duration::from_secs(25);
     for attempt in 1..=5 {
-        let operation = run(session.poll_health(&CancellationToken::new()));
+        let operation =
+            run(session
+                .poll_health_with_delivery_time(&CancellationToken::new(), || Some(last_write)));
+        trace.record_purek_operation(connection, &operation);
         assert_eq!(
             operation.result.unwrap(),
             if attempt == 5 {
@@ -907,6 +918,29 @@ fn health_tolerates_transient_description_failures_and_only_releases_after_five(
         );
         assert_eq!(session.is_registered(), attempt < 5);
     }
+    trace.end_failure("cast_receiver_unreachable");
+    let report = trace.report();
+    let end = &report.diagnostics()["cast"]["previous_sessions"][0];
+    assert_eq!(end["end_mechanism"], "health_offline");
+    let chain = end["evidence"]["health_failures"].as_array().unwrap();
+    assert_eq!(chain.len(), 5);
+    for (i, read) in chain.iter().enumerate() {
+        assert_eq!(read["consecutive_failures"], i + 1);
+        assert_eq!(read["transport_error"], "http_status");
+        assert_eq!(read["http_status"], 503);
+        assert_eq!(read["description"]["body_bytes"], 4);
+        assert!(read["elapsed_ms"].is_u64());
+    }
+    assert_eq!(chain[4]["offline"]["recent_delivery"], false);
+    assert!(
+        chain[4]["offline"]["since_last_delivery_ms"]
+            .as_u64()
+            .unwrap()
+            >= 25_000
+    );
+    assert!(chain[4]["offline"]["since_first_failure_ms"].is_u64());
+    assert!(report.text().contains("health_offline"));
+    assert!(!report.text().contains("uuid:fixture"));
     assert_eq!(fixture.join().len(), 11);
 }
 
@@ -929,12 +963,22 @@ fn health_identity_change_releases_even_while_delivering_and_service_changes_do_
         HealthState::Online
     );
     assert!(session.is_registered());
-    assert_eq!(
-        run(session.poll_health(&CancellationToken::new()))
-            .result
-            .unwrap(),
-        HealthState::IdentityChanged
+    let sample = run(session.poll_health(&CancellationToken::new()));
+    assert_eq!(sample.result, Ok(HealthState::IdentityChanged));
+    use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+    let trace = SessionTrace::new(Platform::Windows, TargetKind::Purek, "1", "1").unwrap();
+    trace.record_purek_operation(trace.begin_receiver_connection(), &sample);
+    trace.end_failure("cast_purek_unavailable");
+    let report = trace.report();
+    let end = &report.diagnostics()["cast"]["previous_sessions"][0];
+    assert_eq!(end["end_mechanism"], "health_identity_changed");
+    assert!(
+        end["evidence"]["health_failures"][0]["description"]["body_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
     );
+    assert!(!report.json().contains("uuid:another"));
     assert!(!session.is_registered());
     assert_eq!(fixture.join().len(), 6);
 }

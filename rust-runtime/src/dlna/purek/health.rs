@@ -93,6 +93,14 @@ impl Session {
 
     /// One immediate sample for a worker/self-test. `maintain` owns scheduling.
     pub async fn poll_health(&mut self, cancel: &CancellationToken) -> PureKOperation<HealthState> {
+        self.poll_health_with_delivery_time(cancel, || None).await
+    }
+
+    pub(crate) async fn poll_health_with_delivery_time(
+        &mut self,
+        cancel: &CancellationToken,
+        last_delivery: impl Fn() -> Option<Instant>,
+    ) -> PureKOperation<HealthState> {
         if self.closed {
             return PureKOperation {
                 result: Ok(HealthState::Released),
@@ -112,10 +120,11 @@ impl Session {
         let route = match route {
             Ok(local) => local,
             Err(error) => {
+                let now = Instant::now();
                 let state = if error.cause.is_cancelled() {
                     HealthState::Cancelled
                 } else {
-                    self.health.failed(Instant::now())
+                    self.health.failed(now)
                 };
                 let mut stage = PhaseResult::new(
                     Phase::Health,
@@ -124,12 +133,12 @@ impl Session {
                     Some(&self.context),
                 );
                 stage.facts.consecutive_failures = self.health.failures;
-                stage.facts.recent_delivery = self.health.recent(Instant::now());
+                stage.facts.recent_delivery = self.health.recent(now);
                 if state == HealthState::Suspect {
                     stage.stage.disposition = Disposition::Retrying;
                 }
                 stages.push(stage);
-                return self.finish_health(state, stages).await;
+                return self.finish_health(state, stages, now, last_delivery).await;
             }
         };
         self.local = route;
@@ -184,7 +193,9 @@ impl Session {
                         }
                         Err(_) => HealthState::Offline,
                     };
-                    return self.finish_health(state, stages).await;
+                    return self
+                        .finish_health(state, stages, Instant::now(), last_delivery)
+                        .await;
                 } else {
                     self.description = Some(description);
                     self.health.healthy();
@@ -200,14 +211,44 @@ impl Session {
             stage.stage.disposition = Disposition::Retrying;
         }
         stages.push(stage);
-        self.finish_health(state, stages).await
+        self.finish_health(state, stages, now, last_delivery).await
     }
 
     async fn finish_health(
         &mut self,
         state: HealthState,
         mut stages: Vec<PhaseResult>,
+        now: Instant,
+        last_delivery: impl Fn() -> Option<Instant>,
     ) -> PureKOperation<HealthState> {
+        let mut first_failure = self.health.first_failure;
+        let mut last = None;
+        for stage in &mut stages {
+            let description = matches!(stage.phase, Phase::Health | Phase::Confirm);
+            // Confirmation after a route change can fail before its next read.
+            // Retain that precise route/registration error as the terminal sample.
+            let confirmation_failure = last.is_some()
+                && matches!(stage.phase, Phase::Route | Phase::Register)
+                && stage.stage.result.is_err();
+            if description || confirmation_failure {
+                if stage.stage.result.is_err() && first_failure.is_none() {
+                    first_failure = stage.facts.observed_at;
+                }
+                stage.facts.health_read = true;
+                last = Some(stage);
+            }
+        }
+        if let Some(stage) = last {
+            stage.facts.health_decision = Some(state);
+            if state == HealthState::Offline {
+                stage.facts.recent_delivery = self.health.recent(now);
+                stage.facts.since_delivery = last_delivery()
+                    .or(self.health.last_byte_at)
+                    .map(|t| now.saturating_duration_since(t));
+                stage.facts.since_first_failure =
+                    first_failure.map(|t| now.saturating_duration_since(t));
+            }
+        }
         if matches!(
             state,
             HealthState::Offline | HealthState::IdentityChanged | HealthState::Cancelled

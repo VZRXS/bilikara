@@ -21,7 +21,7 @@ fn run(future: impl Future<Output = ()>) {
         .block_on(future);
 }
 
-fn context() -> DeviceContext {
+pub(super) fn context() -> DeviceContext {
     DeviceContext {
         device_key: "test-device-digest".into(),
         udn_hash: None,
@@ -491,7 +491,20 @@ fn file_range_boundaries_head_and_common_headers() {
                 );
             }
         }
+        let evidence = endpoint.evidence();
         endpoint.shutdown().await;
+        let snapshot = serde_json::json!(evidence);
+        let ends = snapshot["connections"].as_array().unwrap();
+        assert!(ends.iter().any(|c| c["range"]["start"] == 3
+            && c["range"]["end"] == 6
+            && c["bytes_written"] == 4
+            && c["concurrent_gets"] == 1));
+        assert!(
+            ends.iter()
+                .any(|c| c["range"]["suffix_length"] == 3 && c["bytes_written"] == 3)
+        );
+        assert!(!snapshot.to_string().contains("not-a-range"));
+        assert!(!snapshot.to_string().contains(&media.uri));
     });
 }
 
@@ -736,7 +749,26 @@ fn header_deadline_size_limit_and_malformed_complete_request() {
         let mut socket = connect(&endpoint, None, false).await;
         socket.write_all(exact.as_bytes()).await.unwrap();
         assert_eq!(reply(socket).await.status, 200);
+        let mut incomplete = connect(&endpoint, None, false).await;
+        incomplete.write_all(b"GET /private").await.unwrap();
+        incomplete.shutdown().await.unwrap();
+        assert_eq!(incomplete.read(&mut byte).await.unwrap(), 0);
+        let evidence = endpoint.evidence();
         let diag = endpoint.shutdown().await;
+        let evidence = serde_json::json!(evidence);
+        assert!(
+            evidence["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["end_reason"] == "peer_closed")
+        );
+        assert!(!evidence.to_string().contains("/private"));
+        let header = &evidence["connections"][0];
+        assert_eq!(header["end_reason"], "header_timeout");
+        assert!(header["duration_ms"].as_u64().unwrap() >= 4900);
+        assert_eq!(header["bytes_written"], 0);
+        assert_eq!(header["concurrent_gets"], 0);
         for reason in [
             Reason::HeaderTimeout,
             Reason::HeaderTooLarge,
@@ -787,7 +819,16 @@ fn fifth_get_closes_oldest_and_all_new_gets_return_200() {
                 .unwrap();
             assert_eq!(packet[22], 7);
         }
+        let evidence = endpoint.evidence();
         let diag = endpoint.shutdown().await;
+        let evidence = serde_json::json!(evidence);
+        let ends = evidence["connections"].as_array().unwrap();
+        let replaced = ends.iter().find(|c| c["end_reason"] == "replaced").unwrap();
+        assert_eq!(replaced["concurrent_gets"], 4);
+        assert!(
+            ends.iter()
+                .any(|c| c["end_reason"] == "server_stopped" && c["bytes_written"] == 188)
+        );
         assert!(
             diag.stages
                 .iter()
@@ -1443,6 +1484,8 @@ fn real_backpressure_disconnects_only_after_fifteen_seconds_without_progress() {
             quiet >= WRITE_STALL - 2 * POLL && quiet <= WRITE_STALL + POLL + CI_MARGIN,
             "stall after {quiet:?} without progress; progress (ms, bytes): {progress:?}"
         );
+        let evidence = endpoint.evidence();
+        assert!(endpoint.last_delivery().is_some());
         let diag = endpoint.shutdown().await;
         let terminal = diag
             .stages
@@ -1450,6 +1493,11 @@ fn real_backpressure_disconnects_only_after_fifteen_seconds_without_progress() {
             .find(|e| e.stage == HttpStage::Disconnect)
             .unwrap();
         assert_eq!(terminal.disconnect_reason, Some(Reason::WriteStall));
+        let evidence = serde_json::json!(evidence);
+        let end = &evidence["connections"][0];
+        assert_eq!(end["end_reason"], "write_stall");
+        assert_eq!(end["bytes_written"], terminal.bytes_written);
+        assert!(end["duration_ms"].as_u64().unwrap() >= 14_000);
         assert!(terminal.bytes_written > 0);
         assert!(terminal.bytes_written < 128 * 1024 * 1024);
         assert!(diag.stages.iter().any(

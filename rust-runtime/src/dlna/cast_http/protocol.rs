@@ -212,7 +212,7 @@ pub(super) fn byte_range(value: Option<&str>, length: u64) -> ByteRange {
     }
 }
 
-fn unsigned(value: &str) -> Option<u64> {
+pub(super) fn unsigned(value: &str) -> Option<u64> {
     (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
         .then(|| value.parse().ok())
         .flatten()

@@ -673,6 +673,7 @@ async fn play_cell(
         trace.failure(output, diag::Failure::PipelineFailed);
         return UserAnswers::default();
     };
+    trace.observe_endpoint(&endpoint);
     let mut events = endpoint.subscribe();
     for event in endpoint.diagnostics().stages {
         trace.http_at(output, origin + event.elapsed, &event);

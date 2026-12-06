@@ -10,6 +10,8 @@ mod continuity;
 #[path = "../diagnostics/loopback_http.rs"]
 pub(crate) mod diagnostic_fixture;
 mod diagnostics;
+mod evidence;
+pub(crate) use evidence::HttpEvidence;
 mod late_get;
 pub(crate) use late_get::{LateGet, RetiredEndpoint};
 mod live;
@@ -361,6 +363,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push_back(client.clone());
+        self.diag.evidence.admitted(client.id);
         Ok(())
     }
 }
@@ -507,6 +510,12 @@ impl CastEndpoint {
     }
     pub(super) fn cancel_watch(&self) {
         drop(self.take_watch());
+    }
+    pub(crate) fn last_delivery(&self) -> Option<std::time::Instant> {
+        self.shared.diag.last_written()
+    }
+    pub(crate) fn evidence(&self) -> HttpEvidence {
+        self.shared.diag.evidence.clone()
     }
     pub fn diagnostics(&self) -> HttpDiagnostics {
         self.shared.diag.snapshot()
@@ -673,6 +682,8 @@ async fn listen(
     _permit: OwnedSemaphorePermit,
 ) -> TcpListener {
     let mut tasks = JoinSet::new();
+    let mut timeline = tokio::time::interval(Duration::from_secs(10));
+    timeline.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut headers: VecDeque<(IpAddr, Client)> = VecDeque::new();
     loop {
         headers.retain(|(_, c)| {
@@ -681,10 +692,16 @@ async fn listen(
         tokio::select! {
             biased;
             _ = shared.stop.cancelled() => break,
+            _ = timeline.tick() => shared.diag.sample_delivery(),
             Some(_) = tasks.join_next(), if !tasks.is_empty() => (),
             result = listener.accept(), if tasks.len() < MAX_CONNECTIONS || !headers.is_empty() => {
                 match result {
                     Ok((socket, peer)) => {
+                        let id = shared.next_connection.fetch_add(1, Ordering::Relaxed);
+                        shared.diag.evidence.accepted(id, shared.diag.clock.elapsed());
+                        let stopped_before_dispatch = || shared.event(
+                            HttpStage::Disconnect, None, id, None, Err(Reason::Cancelled), 0,
+                        );
                         headers.retain(|(_, c)| c.header_phase.load(Ordering::Acquire) == 0 && !c.closed.is_cancelled());
                         let peer_count = headers.iter().filter(|(ip, _)| *ip == peer.ip()).count();
                         let victim = if peer_count >= MAX_HEADERS_PER_PEER {
@@ -697,7 +714,7 @@ async fn listen(
                             if oldest.header_phase.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                               oldest.cancel.cancel();
                               tokio::select! {
-                                _ = shared.stop.cancelled() => break,
+                                _ = shared.stop.cancelled() => { stopped_before_dispatch(); break; },
                                 _ = oldest.closed.cancelled() => (),
                               }
                             }
@@ -707,14 +724,14 @@ async fn listen(
                         // for a task slot rather than growing the accepted set.
                         if tasks.len() >= MAX_CONNECTIONS {
                             tokio::select! {
-                                _ = shared.stop.cancelled() => break,
+                                _ = shared.stop.cancelled() => { stopped_before_dispatch(); break; },
                                 _ = tasks.join_next() => (),
                             }
                         }
                         // Tokio explicitly performs nonblocking readiness IO on
                         // accepted sockets on Windows too. WouldBlock is waited
                         // on by AsyncWriteExt, never treated as a disconnect.
-                        let client = Client { id: shared.next_connection.fetch_add(1, Ordering::Relaxed), cancel: CancellationToken::new(), closed: CancellationToken::new(), header_phase: Arc::new(AtomicU8::new(0)) };
+                        let client = Client { id, cancel: CancellationToken::new(), closed: CancellationToken::new(), header_phase: Arc::new(AtomicU8::new(0)) };
                         headers.push_back((peer.ip(), client.clone()));
                         let state = shared.clone();
                         tasks.spawn(async move {
@@ -732,6 +749,7 @@ async fn listen(
     }
     shared.clear();
     while tasks.join_next().await.is_some() {}
+    shared.diag.sample_delivery();
     listener
 }
 
@@ -761,6 +779,11 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         }
     };
     let request = protocol::parse(&header);
+    if let Ok(request) = &request
+        && let Some(range) = &request.range
+    {
+        shared.diag.evidence.range(client.id, range);
+    }
     if protocol::private_peer(peer)
         && let Ok(request) = &request
         && let Some(watch) = shared
@@ -982,7 +1005,7 @@ async fn serve_live(writer: &mut Writer<'_>, stream: &LiveStream) -> Result<(), 
             live::Read::Data {
                 chunks,
                 time_us,
-                jumped,
+                jump,
                 start,
                 playback_us,
             } => {
@@ -991,7 +1014,13 @@ async fn serve_live(writer: &mut Writer<'_>, stream: &LiveStream) -> Result<(), 
                 if joined {
                     writer.event(HttpStage::Get, Ok(()));
                 }
-                if jumped {
+                if let Some((reason, lag_ms)) = jump {
+                    writer.shared.diag.evidence.jump(
+                        writer.connection.id,
+                        writer.shared.diag.clock.elapsed(),
+                        reason,
+                        lag_ms,
+                    );
                     writer.event(HttpStage::LiveJump, Ok(()));
                     for packet in continuity.discontinuities() {
                         writer.send(&packet, true).await?;

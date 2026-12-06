@@ -2074,6 +2074,20 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
     host.post("/api/cast/disconnect", json!({})).unwrap();
     let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
     assert_eq!(keys(&idle), ["gated-other"]);
+    let report = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    let ends = report["diagnostics"]["cast"]["previous_sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(ends.last().unwrap()["end_mechanism"], "user");
     let receiver = receiver.state.lock().unwrap();
     assert!(
         receiver

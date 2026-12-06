@@ -4,6 +4,9 @@
 //! Stage priority and bounded connection/output traces adapted from
 //! bilikara-next 7750dca, native_host/purek/trace.rs (MIT), including 0870f2b.
 //! Copyright (c) 2026 bilikara contributors. See NOTICE.md and README.md.
+mod evidence;
+use evidence::SessionEvidence;
+pub(crate) use evidence::{EndMechanism, TransportPoll};
 mod history;
 use history::{SessionEnd, StageSummary};
 mod identification;
@@ -118,6 +121,8 @@ struct State {
     events: Vec<Event>,
     archive_on_replacement: bool,
     recent: VecDeque<StageSummary>,
+    evidence: SessionEvidence,
+    health_chain_open: bool,
     previous_sessions: VecDeque<SessionEnd>,
     devices: BTreeMap<String, Device>,
     discovered: BTreeSet<String>,
@@ -215,6 +220,8 @@ impl SessionTrace {
                 events: vec![],
                 archive_on_replacement: false,
                 recent: VecDeque::new(),
+                evidence: SessionEvidence::default(),
+                health_chain_open: false,
                 previous_sessions: VecDeque::new(),
                 devices: BTreeMap::new(),
                 discovered: BTreeSet::new(),
@@ -557,6 +564,13 @@ impl SessionTrace {
         e.stage = phase.phase.as_str();
         e.code = phase.error_code.map(|c| c.as_str());
         let f = &phase.facts;
+        if let Some(at) = f.observed_at {
+            e.at_ms = ms(at.saturating_duration_since(self.started));
+        }
+        if let Some(description) = &f.description {
+            e.description = Some(description.clone());
+        }
+        s.record_health(phase, &e);
         if let Some(d) = e.device_key.as_ref().and_then(|key| s.devices.get_mut(key))
             && let Some(summary) = &f.services
         {
@@ -873,7 +887,7 @@ impl SessionTrace {
         let metadata = json!({"schema_version":1,"app_version":self.app_version,"platform":self.platform,"os_version":self.os_version,
             "started_at":self.started_at,"finished_at":s.finished.as_ref().map(|f| &f.1),"elapsed_ms":now,
             "cancelled":s.finished.as_ref().is_some_and(|f| f.2),"target_kind":self.target_kind});
-        let cast = json!({"schema_version":1,"connections":s.connections,"devices":devices,"stages":events,"previous_sessions":s.previous_sessions,
+        let cast = json!({"schema_version":1,"connections":s.connections,"devices":devices,"stages":events,"previous_sessions":s.previous_sessions,"session_evidence":s.evidence,
             "output":s.outputs.back().map(|o| o.snapshot(now)),"previous_output":s.outputs.iter().rev().nth(1).map(|o| o.snapshot(now)),
             "dropped_stages":s.dropped_stages,"source_dropped_stages":s.source_dropped_stages,"delivery_lagged_stages":s.delivery_lagged_stages,
             "dropped_devices":(!s.dropped_device_keys_overflow).then_some(s.dropped_device_keys.len()),
@@ -904,8 +918,9 @@ impl SessionTrace {
             self.app_version.as_deref().unwrap_or("unknown"),
             self.os_version.as_deref().unwrap_or("unknown")
         ));
-        for end in &s.previous_sessions {
-            text.push_str(&format!("previous_sessions {}\n", json!(end)));
+        text.push_str(&format!("session_evidence {}\n", cast["session_evidence"]));
+        for end in cast["previous_sessions"].as_array().into_iter().flatten() {
+            text.push_str(&format!("previous_sessions {end}\n"));
         }
         for d in s.devices.values() {
             text.push_str(&format!(
@@ -940,10 +955,11 @@ impl SessionTrace {
                 ));
             }
         }
-        for e in events
-            .iter()
-            .filter(|e| s.steps.is_empty() || e.description.is_some() || e.late_get.is_some())
-        {
+        for e in events.iter().filter(|e| {
+            s.steps.is_empty()
+                || (e.description.is_some() && e.transport_error.is_some())
+                || e.late_get.is_some()
+        }) {
             text.push_str(&format!(
                 "{} ms {}: {} {} (HTTP {:?}, UPnP {:?}, duration {:?} ms)\n",
                 e.at_ms,

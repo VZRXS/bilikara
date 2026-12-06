@@ -158,6 +158,12 @@ pub struct PhaseFacts {
     pub announcements_sent: usize,
     pub consecutive_failures: u8,
     pub recent_delivery: bool,
+    pub(crate) description: Option<Box<super::DescriptionFacts>>,
+    pub(crate) health_read: bool,
+    pub(crate) observed_at: Option<Instant>,
+    pub(crate) health_decision: Option<HealthState>,
+    pub(crate) since_delivery: Option<Duration>,
+    pub(crate) since_first_failure: Option<Duration>,
 }
 
 /// Versioned, bounded and safe to forward directly to T7a. No raw wire text.
@@ -186,7 +192,10 @@ impl PhaseResult {
             phase,
             stage: StageResult::new(phase.stage(), since, None, &cause),
             error_code: result.as_ref().err().map(|error| error.code),
-            facts: PhaseFacts::default(),
+            facts: PhaseFacts {
+                observed_at: Some(Instant::now()),
+                ..Default::default()
+            },
         }
         .with_context(context)
     }
@@ -552,7 +561,7 @@ impl Session {
         }
         .await
         .map_err(|mut e: PureKError| {
-            e.cause = e.cause.description(facts);
+            e.cause = e.cause.description(facts.clone());
             e
         });
         if let Ok(description) = &result {
@@ -563,6 +572,9 @@ impl Session {
         }
         let mut stage = PhaseResult::new(phase, since, &result, Some(&self.context));
         stage.stage.http_status = stage.stage.http_status.or(status);
+        if result.is_ok() {
+            stage.facts.description = Some(Box::new(facts));
+        }
         stage.facts.services = result
             .as_ref()
             .ok()

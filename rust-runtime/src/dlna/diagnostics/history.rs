@@ -35,6 +35,8 @@ impl From<&Event> for StageSummary {
 pub(super) struct SessionEnd {
     ended_at_ms: u64,
     reason: &'static str,
+    end_mechanism: Option<EndMechanism>,
+    evidence: SessionEvidence,
     stage: &'static str,
     stages: VecDeque<StageSummary>,
 }
@@ -65,6 +67,13 @@ impl SessionTrace {
         let history = old.previous_sessions.clone();
         drop(old);
         self.lock().previous_sessions = history;
+    }
+    pub(crate) fn archive_cancelled(&self) {
+        let mut state = self.lock();
+        if state.archive_on_replacement {
+            let stage = state.recent.back().map_or("session", |e| e.stage);
+            state.archive(ms(self.elapsed()), "cancelled", stage);
+        }
     }
     pub(crate) fn end_failure(&self, code: &str) {
         let mut s = self.lock();
@@ -102,8 +111,17 @@ impl State {
         if self.previous_sessions.len() == 3 {
             self.previous_sessions.pop_front();
         }
+        self.evidence.end_mechanism = self.evidence.end_mechanism.or(match reason {
+            "cast_receiver_stalled" => Some(EndMechanism::DeliveryStalled),
+            "cast_transport_stopped" => Some(EndMechanism::TransportStopped),
+            "cast_receiver_unreachable" => Some(EndMechanism::ReceiverSilent),
+            "cast_reconnect_superseded" | "reconnected" => Some(EndMechanism::Superseded),
+            _ => None,
+        });
         self.previous_sessions.push_back(SessionEnd {
             ended_at_ms,
+            end_mechanism: self.evidence.end_mechanism,
+            evidence: self.evidence.clone(),
             reason,
             stage,
             stages: self.recent.clone(),

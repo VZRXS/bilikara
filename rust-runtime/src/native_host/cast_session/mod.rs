@@ -2,7 +2,10 @@
 use super::*;
 use crate::app_state::cast::{LearnedMode, Mode, Picture, Variant};
 use crate::app_state::native_session::text;
-use crate::dlna::{CancellationToken, Renderer, diagnostics::SessionTrace};
+use crate::dlna::{
+    CancellationToken, Renderer,
+    diagnostics::{self, SessionTrace},
+};
 use std::sync::Arc;
 
 mod l1;
@@ -316,6 +319,15 @@ impl State {
         if matches!(&request, Request::Connect { .. }) {
             self.duration = 0.0;
             self.receiver_state = None;
+        }
+        if let Some(trace) = &self.trace
+            && self.platform_stop_error.is_none()
+        {
+            trace.end_mechanism(if matches!(request, Request::Disconnect) {
+                diagnostics::EndMechanism::User
+            } else {
+                diagnostics::EndMechanism::Superseded
+            });
         }
         self.late_get_cancel.cancel();
         self.self_test.cancel.cancel();

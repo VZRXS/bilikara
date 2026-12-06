@@ -7,7 +7,7 @@ use crate::dlna::{
         CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
         StartRequest, TransportMonitor,
     },
-    diagnostics::{self, OutputConfig},
+    diagnostics::{self, EndMechanism, OutputConfig, TransportPoll},
     discovery,
     dlna_policy::{FileMetadata, PolicyError, TransportState},
     purek,
@@ -21,6 +21,58 @@ use std::time::Instant;
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(4);
 const RECEIVER_SILENCE: Duration = Duration::from_secs(8);
 const RECOVERY_WINDOW: Duration = Duration::from_secs(4);
+
+fn observed_poll(
+    output: u64,
+    sample: &MonitorSample,
+    seen_playing: bool,
+    intentional_stop: bool,
+) -> TransportPoll {
+    let timeout =
+        sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure;
+    transport_read(
+        output,
+        sample.state,
+        sample.operation.as_ref(),
+        timeout,
+        seen_playing,
+        intentional_stop,
+    )
+}
+
+fn transport_read(
+    output: u64,
+    state: Option<TransportState>,
+    op: Option<&Operation<TransportState>>,
+    timed_out: bool,
+    seen_playing: bool,
+    intentional_stop: bool,
+) -> TransportPoll {
+    TransportPoll {
+        output,
+        state: state.map(transport_label),
+        transport_error: op
+            .and_then(|op| op.result.as_ref().err().map(|e| e.code.as_str()))
+            .or_else(|| timed_out.then_some("timeout")),
+        position_error: None,
+        position_advanced: None,
+        position_duration_ratio: None,
+        seen_playing: seen_playing || state == Some(TransportState::Playing),
+        intentional_stop,
+        elapsed_ms: 0,
+    }
+}
+
+fn transport_label(state: TransportState) -> &'static str {
+    match state {
+        TransportState::Playing => "playing",
+        TransportState::Paused => "paused",
+        TransportState::Stopped => "stopped",
+        TransportState::NoMedia => "no_media",
+        TransportState::Transitioning => "transitioning",
+        TransportState::Unknown => "unknown",
+    }
+}
 
 fn receiver_silent(last_response: Instant, failures: u8, now: Instant) -> bool {
     failures > 0 && now.saturating_duration_since(last_response) >= RECEIVER_SILENCE
@@ -156,6 +208,13 @@ pub(super) fn run(context: Arc<HostContext>) {
                     }
                 }
                 Request::Disconnect => {
+                    let _ = with_app(|app| {
+                        let cast = &app.native().cast;
+                        if cast.operation == id && let Some(trace) = &cast.trace {
+                            trace.archive_cancelled();
+                        }
+                        Ok(())
+                    });
                     restore(id, None);
                 }
                 Request::Discover(location) => discover(&context, id, location, &cancel).await,
@@ -358,9 +417,23 @@ async fn confirm_reconnected_transport(
         return Ok(());
     }
     let mut saw_transport = false;
+    let mut pending = None;
     let observe = async {
         loop {
+            let started = Instant::now();
+            pending = Some(started);
             let op = client.get_transport_info(cancel).await;
+            pending = None;
+            let mut poll = transport_read(
+                output,
+                op.result.as_ref().ok().copied(),
+                Some(&op),
+                false,
+                false,
+                false,
+            );
+            poll.elapsed_ms = started.elapsed().as_millis() as u64;
+            trace.transport_poll(poll);
             trace.record_operation(Some(connection), Some(output), &op);
             match op.result {
                 Ok(
@@ -381,6 +454,16 @@ async fn confirm_reconnected_transport(
         result = tokio::time::timeout(RECOVERY_WINDOW, observe) => result,
     };
     observed.unwrap_or_else(|_| {
+        if let Some(started) = pending {
+            let mut poll = transport_read(output, None, None, true, false, false);
+            poll.elapsed_ms = started.elapsed().as_millis() as u64;
+            trace.transport_poll(poll);
+        }
+        trace.end_mechanism(if saw_transport {
+            EndMechanism::TransportStopped
+        } else {
+            EndMechanism::ReceiverSilent
+        });
         Err(error(if saw_transport {
             "cast_transport_stopped"
         } else {
@@ -1271,6 +1354,7 @@ async fn play_session(
             return Err(error("cast_prepare_failed"));
         }
     };
+    trace.observe_endpoint(&endpoint);
     let mut events = endpoint.subscribe();
     let mut output: Option<Output> = None;
     let mut output_ids = std::collections::BTreeMap::new();
@@ -1467,7 +1551,7 @@ async fn play_session(
             if receiver_silent(last_response, poll_failures, Instant::now()) {
                 let since = recovery.get_or_insert(last_response + RECEIVER_SILENCE);
                 update(id, |s| { s.phase = Phase::Recovering; s.error_code = Some("cast_receiver_unreachable".into()); });
-                if since.elapsed() >= RECOVERY_WINDOW { return Err(error("cast_receiver_unreachable")); }
+                if since.elapsed() >= RECOVERY_WINDOW { trace.end_mechanism(EndMechanism::ReceiverSilent); return Err(error("cast_receiver_unreachable")); }
             }
             let out = output.as_mut().unwrap();
             if let Some(live) = &mut out.live {
@@ -1720,6 +1804,7 @@ async fn play_session(
                 // T2 retains its 5s per-request bound. The session gives a
                 // monitor RPC and a command 4s. Check pending commands every
                 // 20ms; dropping a poll future aborts its HTTP request.
+                let poll_started = Instant::now();
                 let sample = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => break,
@@ -1749,6 +1834,7 @@ async fn play_session(
                     }
                     out.clock_running = running;
                 }
+                let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);
                 let mut position_failed = false;
                 if position_faults < 3 && !transport_failed && !out.intentional_stop {
                     let result = tokio::select! {
@@ -1767,6 +1853,7 @@ async fn play_session(
                                 last_response = Instant::now();
                             }
                             trace.record_operation(Some(connection), Some(out.id), &op);
+                            poll.position_error = op.result.as_ref().err().map(|e| e.code.as_str());
                             match op.result {
                                 Ok(info) => {
                                     position_faults = 0;
@@ -1779,6 +1866,9 @@ async fn play_session(
                                     let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
                                     let measured = measured_position(position, out.receiver_origin, out.receiver_duration.unwrap_or(out.duration), terminal, out.receiver_position);
                                     if measured.is_some() { out.receiver_position = measured; }
+                                    poll.position_advanced = position.zip(out.last_position).map(|(p, old)| p > old);
+                                    let duration = out.receiver_duration.unwrap_or(out.duration);
+                                    poll.position_duration_ratio = measured.filter(|_| duration > 0.0).map(|p| p / duration);
                                     let advances = position.is_some_and(|p| out.last_position.is_none_or(|old| p > old));
                                     if advances { out.position_advanced = Instant::now(); }
                                     let usable = if terminal && position.is_none_or(|p| p == 0.0) {
@@ -1809,9 +1899,11 @@ async fn play_session(
                                 _ => {},
                             }
                         }
-                        Err(_) => { position_failed = true; position_faults = 0; }
+                        Err(_) => { poll.position_error = Some("timeout"); position_failed = true; position_faults = 0; }
                     }
                 }
+                poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
+                trace.transport_poll(poll);
                 // A healthy transport with missing/constant position is not an
                 // unreachable receiver. Use the actual keyframe clock for live.
                 if !transport_failed && out.clock_running && !out.paused && !out.position_usable {
@@ -1839,14 +1931,7 @@ async fn play_session(
                         Some(with_app(|app| Ok(app.native().cast.position))? > old_position),
                     );
                     update(id, |s| {
-                        s.receiver_state = Some(match state {
-                            TransportState::Playing => "playing",
-                            TransportState::Paused => "paused",
-                            TransportState::Stopped => "stopped",
-                            TransportState::NoMedia => "no_media",
-                            TransportState::Transitioning => "transitioning",
-                            TransportState::Unknown => "unknown",
-                        })
+                        s.receiver_state = Some(transport_label(state))
                     });
                     if state == TransportState::Playing {
                         out.seen_playing = true;
@@ -1894,6 +1979,7 @@ async fn play_session(
                         s.error_code = Some(code.into());
                     });
                     if since.elapsed() >= RECOVERY_WINDOW {
+                        trace.end_mechanism(if silent { EndMechanism::ReceiverSilent } else { EndMechanism::TransportStopped });
                         return Err(error(code));
                     }
                 } else if poll_failures == 0 && stopped == 0
@@ -2084,7 +2170,9 @@ async fn room_health(
     if let Some(stage) = room.renew_announcement(cancel).await {
         trace.purek(connection, &stage);
     }
-    let health = room.poll_health(cancel).await;
+    let health = room
+        .poll_health_with_delivery_time(cancel, || endpoint.last_delivery())
+        .await;
     if network_diagnostics::enabled()
         && let Some(read) = health
             .stages
@@ -2415,6 +2503,7 @@ async fn play_show(
             }
             if Instant::now() >= next_poll {
                 next_poll = Instant::now() + Duration::from_secs(2);
+                let poll_started = Instant::now();
                 let sample = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(error("cancelled")),
@@ -2425,6 +2514,9 @@ async fn play_show(
                 network_diagnostics::observe(id,
                     sample.operation.as_ref().and_then(|op| op.stages.first()),
                     sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure);
+                let mut poll = observed_poll(r.output, &sample, r.seen_playing, false);
+                poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
+                trace.transport_poll(poll);
                 if let Some(op) = &sample.operation {
                     trace.record_operation(Some(connection), Some(r.output), op);
                 }
@@ -2440,14 +2532,7 @@ async fn play_show(
                 if let Some(state) = sample.state {
                     trace.transport(r.output, state, None);
                     update(id, |s| {
-                        s.receiver_state = Some(match state {
-                            TransportState::Playing => "playing",
-                            TransportState::Paused => "paused",
-                            TransportState::Stopped => "stopped",
-                            TransportState::NoMedia => "no_media",
-                            TransportState::Transitioning => "transitioning",
-                            TransportState::Unknown => "unknown",
-                        })
+                        s.receiver_state = Some(transport_label(state))
                     });
                     match state {
                         TransportState::Playing => {
@@ -2507,6 +2592,7 @@ async fn play_show(
                             return Err(e);
                         }
                     }
+                    trace.end_mechanism(EndMechanism::TransportStopped);
                     return Err(error("cast_receiver_unreachable"));
                 }
             }
@@ -2517,6 +2603,7 @@ async fn play_show(
                     s.error_code = Some("cast_receiver_unreachable".into());
                 });
                 if since.elapsed() >= RECOVERY_WINDOW {
+                    trace.end_mechanism(EndMechanism::ReceiverSilent);
                     return Err(error("cast_receiver_unreachable"));
                 }
             } else if recovery.take().is_some() {
@@ -3562,6 +3649,38 @@ mod tests {
         assert!(!receiver_at_end(None, duration));
         assert!(!receiver_at_end(end, 0.0));
     }
+    #[test]
+    fn last_eight_transport_samples_survive_reconnect_and_include_timeout() {
+        let make =
+            || SessionTrace::new(platform(), diagnostics::TargetKind::Purek, "1", "1").unwrap();
+        let trace = make();
+        trace.begin_receiver_connection();
+        for i in 0..10 {
+            let last = i == 9;
+            let state = (!last).then_some(TransportState::Playing);
+            let mut poll = transport_read(i, state, None, last, true, last);
+            poll.elapsed_ms = if last { 4000 } else { 3 };
+            trace.transport_poll(poll);
+        }
+        trace.end_mechanism(EndMechanism::ReceiverSilent);
+        trace.end_failure("cast_receiver_unreachable");
+        let next = make();
+        next.inherit_history(&trace);
+        let report = next.report();
+        let end = &report.diagnostics()["cast"]["previous_sessions"][0];
+        assert_eq!(end["end_mechanism"], "receiver_silent");
+        let polls = end["evidence"]["transport_polls"].as_array().unwrap();
+        assert_eq!(polls.len(), 8);
+        assert_eq!(polls[0]["output"], 2);
+        assert_eq!(polls[0]["state"], "playing");
+        assert!(polls[7]["state"].is_null());
+        assert_eq!(polls[7]["transport_error"], "timeout");
+        assert_eq!(polls[7]["elapsed_ms"], 4000);
+        assert_eq!(polls[7]["seen_playing"], true);
+        assert_eq!(polls[7]["intentional_stop"], true);
+        assert!(report.text().contains("receiver_silent"));
+    }
+
     #[test]
     fn receiver_liveness_uses_success_clock_not_failure_count() {
         let start = Instant::now();
