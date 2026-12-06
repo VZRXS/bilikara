@@ -8,10 +8,10 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { root } from './desktop_construction_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
-import { HttpClient, RunningHost, isolatedEnvironment } from './native_host_support.mjs';
+import { HttpClient, RunningHost, isolatedEnvironment, waitFor } from './native_host_support.mjs';
 
 let executable;
-before(async () => {executable = await buildNativeAlpha();});
+before(async () => {executable = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();});
 const item = {bvid: 'BV1xx411c7mD', title: '歌曲, "日本語"\n🎶', mid: 42, owner_name: 'fixture', preserved_1: 3.5, tag_1: '动画'};
 
 async function catalogFixture(home, handler) {
@@ -38,6 +38,11 @@ for (const source of ['cloudflare', 'sheets']) test(`native HTTP/Internet catalo
     : url.pathname === '/catalog.csv' ? {body: Buffer.from('bvid,title,url,mid,owner_name,tag_1\nBV1xx411c7mD,native,,42,fixture,动画\n')} : {status: 503, body: {}});
   try {
     const host = await fixture.start(source === 'sheets' ? fixture.endpoint + '/catalog.csv' : '');
+    if (source === 'sheets') {
+      await waitFor(() => fixture.calls.some(call => call.path === '/catalog.csv'), 'daily Gacha snapshot request');
+      assert.equal(fixture.calls.length, 1);
+    }
+    const startupCalls = fixture.calls.length;
     assert.equal((await new HttpClient(host.base).request('/api/catalog/search?q=native')).status, 403);
     const result = await host.api('/api/catalog/search?q=native&limit=80'); assert.equal(result.items[0].bvid, item.bvid);
     assert.deepEqual(Object.fromEntries(['bvid','title','source','tag_1','mid','owner_name'].map(key=>[key,result.items[0][key]])),{
@@ -60,7 +65,7 @@ for (const source of ['cloudflare', 'sheets']) test(`native HTTP/Internet catalo
       const other = await host.api('/api/internet-remote/dispatch', {peer_id:'catalog-fixture',lane:'bulk',message:JSON.stringify({v:1,lane:'bulk',epoch,seq:2,id:randomUUID(),kind:'catalog.search',body:{query:'动画',limit:80}})});
       assert.deepEqual(other.data.items,remote.data.items,'different keywords share the actual Sheets snapshot');
     } else assert.equal(remote.data.items[0].preserved_1,'3.5');
-    assert.equal(fixture.calls.length, source === 'sheets' ? 2 : 1, 'both adapters share Rust caches');
+    assert.equal(fixture.calls.length - startupCalls, source === 'sheets' ? 2 : 1, 'both adapters share Rust caches');
     for (const call of fixture.calls) {assert.equal(call.method, 'GET'); assert.equal(call.headers.authorization, undefined); assert.equal(call.headers.cookie, undefined);}
     assert.equal((await host.request('/api/catalog/search?q=native&limit=99999')).status,400);
     if(source==='cloudflare') {

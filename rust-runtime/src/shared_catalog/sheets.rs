@@ -7,7 +7,7 @@ pub(super) const URL: &str = "https://docs.google.com/spreadsheets/d/18IFzVZh7Hh
 const TTL: Duration = Duration::from_secs(60);
 // Snapshot downloads have a separate budget from the short D1 keyword read.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ROWS: usize = 100_000;
 
 #[derive(Debug, Default)]
@@ -34,6 +34,14 @@ fn unavailable() -> CatalogError {
 }
 
 pub(super) fn fetch(endpoint: &str, request: &CatalogRequest) -> Result<Vec<Value>, CatalogError> {
+    parse(&download(endpoint, request, false)?)
+}
+
+pub(super) fn download(
+    endpoint: &str,
+    request: &CatalogRequest,
+    paced: bool,
+) -> Result<Vec<u8>, CatalogError> {
     let url = url::Url::parse(endpoint).map_err(|_| unavailable())?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if (!loopback && endpoint != URL)
@@ -75,14 +83,33 @@ pub(super) fn fetch(endpoint: &str, request: &CatalogRequest) -> Result<Vec<Valu
         return Err(unavailable());
     }
     let mut bytes = Vec::new();
-    response
-        .take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| unavailable())?;
-    parse(&bytes)
+    let mut reader = response.take((MAX_BYTES + 1) as u64);
+    let started = Instant::now();
+    let mut chunk = [0; 32 * 1024];
+    loop {
+        let n = reader.read(&mut chunk).map_err(|_| unavailable())?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        if bytes.len() > MAX_BYTES {
+            return Err(unavailable());
+        }
+        if paced {
+            // Cap background snapshot consumption at 4 MiB/s.
+            let elapsed_budget =
+                Duration::from_secs_f64(bytes.len() as f64 / (4 * 1024 * 1024) as f64);
+            std::thread::sleep(elapsed_budget.saturating_sub(started.elapsed()));
+        }
+    }
+    Ok(bytes)
 }
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Value>, CatalogError> {
+    parse_rows(bytes, true)
+}
+
+pub(super) fn parse_rows(bytes: &[u8], distinct: bool) -> Result<Vec<Value>, CatalogError> {
     if bytes.len() > MAX_BYTES {
         return Err(unavailable());
     }
@@ -104,6 +131,13 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Value>, CatalogError> {
     {
         return Err(unavailable());
     }
+    if !distinct
+        && !["tag_1", "tag_2", "tag_3", "tag_4", "tag_5"]
+            .iter()
+            .all(|h| names.contains(h))
+    {
+        return Err(unavailable());
+    }
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     for (index, record) in reader.records().enumerate() {
@@ -120,7 +154,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Value>, CatalogError> {
             .map(|(key, value)| (key.into(), json!(value)))
             .collect();
         if let Some(mut item) = read::normalize_item(&Value::Object(raw))
-            && seen.insert(item["bvid"].as_str().unwrap().to_owned())
+            && (!distinct || seen.insert(item["bvid"].as_str().unwrap().to_owned()))
         {
             item["source"] = json!("sheets");
             items.push(item);

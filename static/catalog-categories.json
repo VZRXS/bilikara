@@ -1,0 +1,701 @@
+{
+  "schema_version": 1,
+  "categories": [
+    {
+      "key": "hotBlood",
+      "tags": [
+        "热血",
+        "战斗"
+      ],
+      "count": 4031,
+      "gatcha": true
+    },
+    {
+      "key": "fantasy",
+      "tags": [
+        "奇幻",
+        "冒险",
+        "魔法",
+        "科幻"
+      ],
+      "count": 7675,
+      "gatcha": true
+    },
+    {
+      "key": "yuri",
+      "tags": [
+        "百合"
+      ],
+      "count": 298,
+      "gatcha": true
+    },
+    {
+      "key": "vtuberSeries",
+      "tags": [
+        "vtuber系列",
+        "Hololive",
+        "Vtuber"
+      ],
+      "count": 1959,
+      "gatcha": true
+    },
+    {
+      "key": "idol",
+      "tags": [
+        "偶像",
+        "bangdream",
+        "Lovelive系列",
+        "偶像大师系列",
+        "SHOW BY ROCK!!",
+        "ガールズバンドクライ",
+        "22/7",
+        "Togenashi Togeari"
+      ],
+      "count": 4982,
+      "gatcha": true
+    },
+    {
+      "key": "school",
+      "tags": [
+        "校园",
+        "学园",
+        "社团"
+      ],
+      "count": 2505,
+      "gatcha": true
+    },
+    {
+      "key": "healing",
+      "tags": [
+        "治愈",
+        "催泪",
+        "致郁"
+      ],
+      "count": 1466,
+      "gatcha": true
+    },
+    {
+      "key": "vocaloid",
+      "tags": [
+        "V家",
+        "VOCALOID",
+        "DECO*27",
+        "Giga"
+      ],
+      "count": 6982,
+      "gatcha": true
+    },
+    {
+      "key": "workplace",
+      "tags": [
+        "职场"
+      ],
+      "count": 107,
+      "gatcha": true
+    },
+    {
+      "key": "detective",
+      "tags": [
+        "推理",
+        "名探偵コナン",
+        "智斗"
+      ],
+      "count": 750,
+      "gatcha": true
+    },
+    {
+      "key": "mecha",
+      "tags": [
+        "机战",
+        "高达系列"
+      ],
+      "count": 1581,
+      "gatcha": true
+    },
+    {
+      "key": "sliceOfLife",
+      "tags": [
+        "日常"
+      ],
+      "count": 1734,
+      "gatcha": true
+    },
+    {
+      "key": "moe",
+      "tags": [
+        "萌系"
+      ],
+      "count": 782,
+      "gatcha": true
+    },
+    {
+      "key": "sports",
+      "tags": [
+        "运动"
+      ],
+      "count": 458,
+      "gatcha": true
+    },
+    {
+      "key": "original",
+      "tags": [
+        "原创"
+      ],
+      "count": 1797,
+      "gatcha": true
+    },
+    {
+      "key": "mangaAdapted",
+      "tags": [
+        "漫画改",
+        "漫改",
+        "动漫改"
+      ],
+      "count": 1089,
+      "gatcha": true
+    },
+    {
+      "key": "gameAdapted",
+      "tags": [
+        "游戏改",
+        "Galgame",
+        "GALGAME",
+        "鳴潮",
+        "ウマ娘",
+        "Key社",
+        "MAGES",
+        "Leaf",
+        "柚子社",
+        "August",
+        "游戏",
+        "ヘブンバーンズレッド",
+        "原神"
+      ],
+      "count": 7849,
+      "gatcha": true
+    },
+    {
+      "key": "novelAdapted",
+      "tags": [
+        "小说改",
+        "轻改",
+        "轻小说改"
+      ],
+      "count": 563,
+      "gatcha": true
+    },
+    {
+      "key": "pjsk",
+      "tags": [
+        "pjsk",
+        "プロジェクトセカイ"
+      ],
+      "count": 878,
+      "gatcha": true
+    },
+    {
+      "key": "symphogear",
+      "tags": [
+        "战姬绝唱",
+        "戦姫絶唱シンフォギア"
+      ],
+      "count": 145,
+      "gatcha": true
+    },
+    {
+      "key": "pokemonSeries",
+      "tags": [
+        "宝可梦系列"
+      ],
+      "count": 104,
+      "gatcha": true
+    },
+    {
+      "key": "childhood",
+      "tags": [
+        "童年",
+        "宝可梦系列"
+      ],
+      "count": 829,
+      "gatcha": true
+    },
+    {
+      "key": "bangDream",
+      "tags": [
+        "bangdream",
+        "BanG Dream!",
+        "バンドリ！"
+      ],
+      "count": 1057,
+      "gatcha": true
+    },
+    {
+      "key": "loveLive",
+      "tags": [
+        "Lovelive系列",
+        "ラブライブ!"
+      ],
+      "count": 519,
+      "gatcha": true
+    },
+    {
+      "key": "idolmaster",
+      "tags": [
+        "偶像大师系列",
+        "アイドルマスター"
+      ],
+      "count": 1165,
+      "gatcha": true
+    },
+    {
+      "key": "isekai",
+      "tags": [
+        "异世界",
+        "穿越"
+      ],
+      "count": 244,
+      "gatcha": true
+    },
+    {
+      "key": "kamitsubaki",
+      "tags": [
+        "神椿",
+        "KAMITSUBAKI",
+        "神椿工作室",
+        "KAMITSUBAKI STUDIO",
+        "V.W.P",
+        "ヰ世界情緒",
+        "Albemuth",
+        "花譜"
+      ],
+      "count": 1598,
+      "gatcha": true
+    },
+    {
+      "key": "youth",
+      "tags": [
+        "青春",
+        "WHITE ALBUM2",
+        "HoneyWorks",
+        "励志"
+      ],
+      "count": 773,
+      "gatcha": true
+    },
+    {
+      "key": "otome",
+      "tags": [
+        "乙女",
+        "逆后宫"
+      ],
+      "count": 145,
+      "gatcha": true
+    },
+    {
+      "key": "kids",
+      "tags": [
+        "子供向"
+      ],
+      "count": 202,
+      "gatcha": true
+    },
+    {
+      "key": "comedy",
+      "tags": [
+        "搞笑",
+        "喜剧"
+      ],
+      "count": 1293,
+      "gatcha": true
+    },
+    {
+      "key": "tokusatsu",
+      "tags": [
+        "特摄"
+      ],
+      "count": 160,
+      "gatcha": true
+    },
+    {
+      "key": "dark",
+      "tags": [
+        "黑暗",
+        "悬疑",
+        "战争",
+        "心理",
+        "恐怖",
+        "犯罪",
+        "扭曲"
+      ],
+      "count": 409,
+      "gatcha": true
+    },
+    {
+      "key": "godsDemons",
+      "tags": [
+        "神魔"
+      ],
+      "count": 313,
+      "gatcha": true
+    },
+    {
+      "key": "gourmet",
+      "tags": [
+        "美食"
+      ],
+      "count": 95,
+      "gatcha": false
+    },
+    {
+      "key": "history",
+      "tags": [
+        "历史",
+        "架空"
+      ],
+      "count": 298,
+      "gatcha": true
+    },
+    {
+      "key": "touhouProject",
+      "tags": [
+        "东方project"
+      ],
+      "count": 1478,
+      "gatcha": true
+    },
+    {
+      "key": "macross",
+      "tags": [
+        "マクロス",
+        "超时空要塞"
+      ],
+      "count": 299,
+      "gatcha": true
+    },
+    {
+      "key": "gundam",
+      "tags": [
+        "高达系列"
+      ],
+      "count": 316,
+      "gatcha": true
+    },
+    {
+      "key": "longRunning",
+      "tags": [
+        "名探偵コナン",
+        "NARUTO",
+        "ナルト",
+        "BLEACH",
+        "ONE PIECE",
+        "火影忍者",
+        "海贼王",
+        "銀魂",
+        "银魂",
+        "家庭教師ヒットマンREBORN!",
+        "家庭教师",
+        "鬼滅の刃",
+        "鬼灭之刃",
+        "呪術廻戦",
+        "咒术回战",
+        "ジョジョの奇妙な冒険",
+        "ドラゴンボール",
+        "聖闘士星矢",
+        "幽☆遊☆白書",
+        "THE FIRST SLAM DUNK",
+        "FAIRY TAIL"
+      ],
+      "count": 733,
+      "gatcha": true
+    }
+  ],
+  "full_field_tags": [
+    "Hololive",
+    "Vtuber",
+    "SHOW BY ROCK!!",
+    "ガールズバンドクライ",
+    "22/7",
+    "Togenashi Togeari",
+    "VOCALOID",
+    "DECO*27",
+    "Giga",
+    "名探偵コナン",
+    "Galgame",
+    "GALGAME",
+    "鳴潮",
+    "ウマ娘",
+    "Key社",
+    "MAGES",
+    "Leaf",
+    "柚子社",
+    "August",
+    "游戏",
+    "ヘブンバーンズレッド",
+    "原神",
+    "プロジェクトセカイ",
+    "戦姫絶唱シンフォギア",
+    "BanG Dream!",
+    "バンドリ！",
+    "ラブライブ!",
+    "アイドルマスター",
+    "KAMITSUBAKI",
+    "神椿工作室",
+    "KAMITSUBAKI STUDIO",
+    "V.W.P",
+    "ヰ世界情緒",
+    "Albemuth",
+    "花譜",
+    "WHITE ALBUM2",
+    "HoneyWorks",
+    "超时空要塞",
+    "东方project",
+    "マクロス",
+    "NARUTO",
+    "ナルト",
+    "BLEACH",
+    "ONE PIECE",
+    "火影忍者",
+    "海贼王",
+    "銀魂",
+    "银魂",
+    "家庭教師ヒットマンREBORN!",
+    "家庭教师",
+    "鬼滅の刃",
+    "鬼灭之刃",
+    "呪術廻戦",
+    "咒术回战",
+    "ジョジョの奇妙な冒険",
+    "ドラゴンボール",
+    "聖闘士星矢",
+    "幽☆遊☆白書",
+    "THE FIRST SLAM DUNK",
+    "FAIRY TAIL"
+  ],
+  "gatcha_tags": [
+    {
+      "tag": "V家",
+      "mode": "tag45",
+      "count": 6889
+    },
+    {
+      "tag": "游戏改",
+      "mode": "tag45",
+      "count": 6840
+    },
+    {
+      "tag": "恋爱",
+      "mode": "tag45",
+      "count": 4484
+    },
+    {
+      "tag": "奇幻",
+      "mode": "tag45",
+      "count": 4470
+    },
+    {
+      "tag": "偶像",
+      "mode": "tag45",
+      "count": 4097
+    },
+    {
+      "tag": "战斗",
+      "mode": "tag45",
+      "count": 3436
+    },
+    {
+      "tag": "校园",
+      "mode": "tag45",
+      "count": 2132
+    },
+    {
+      "tag": "科幻",
+      "mode": "tag45",
+      "count": 1938
+    },
+    {
+      "tag": "原创",
+      "mode": "tag45",
+      "count": 1797
+    },
+    {
+      "tag": "日常",
+      "mode": "tag45",
+      "count": 1734
+    },
+    {
+      "tag": "vtuber系列",
+      "mode": "tag45",
+      "count": 1688
+    },
+    {
+      "tag": "冒险",
+      "mode": "tag45",
+      "count": 1572
+    },
+    {
+      "tag": "机战",
+      "mode": "tag45",
+      "count": 1533
+    },
+    {
+      "tag": "搞笑",
+      "mode": "tag45",
+      "count": 1253
+    },
+    {
+      "tag": "少女",
+      "mode": "tag45",
+      "count": 1220
+    },
+    {
+      "tag": "热血",
+      "mode": "tag45",
+      "count": 1214
+    },
+    {
+      "tag": "漫画改",
+      "mode": "tag45",
+      "count": 1085
+    },
+    {
+      "tag": "bangdream",
+      "mode": "tag45",
+      "count": 1039
+    },
+    {
+      "tag": "治愈",
+      "mode": "tag45",
+      "count": 986
+    },
+    {
+      "tag": "偶像大师系列",
+      "mode": "tag45",
+      "count": 880
+    },
+    {
+      "tag": "pjsk",
+      "mode": "tag45",
+      "count": 875
+    },
+    {
+      "tag": "萌系",
+      "mode": "tag45",
+      "count": 782
+    },
+    {
+      "tag": "魔法",
+      "mode": "tag45",
+      "count": 765
+    },
+    {
+      "tag": "童年",
+      "mode": "tag45",
+      "count": 750
+    },
+    {
+      "tag": "推理",
+      "mode": "tag45",
+      "count": 602
+    },
+    {
+      "tag": "催泪",
+      "mode": "tag45",
+      "count": 601
+    },
+    {
+      "tag": "小说改",
+      "mode": "tag45",
+      "count": 559
+    },
+    {
+      "tag": "Lovelive系列",
+      "mode": "tag45",
+      "count": 514
+    },
+    {
+      "tag": "运动",
+      "mode": "tag45",
+      "count": 458
+    },
+    {
+      "tag": "社团",
+      "mode": "tag45",
+      "count": 407
+    },
+    {
+      "tag": "励志",
+      "mode": "tag45",
+      "count": 341
+    },
+    {
+      "tag": "扭曲",
+      "mode": "tag45",
+      "count": 335
+    },
+    {
+      "tag": "高达系列",
+      "mode": "tag45",
+      "count": 316
+    },
+    {
+      "tag": "神魔",
+      "mode": "tag45",
+      "count": 313
+    },
+    {
+      "tag": "百合",
+      "mode": "tag45",
+      "count": 298
+    },
+    {
+      "tag": "穿越",
+      "mode": "tag45",
+      "count": 242
+    },
+    {
+      "tag": "历史",
+      "mode": "tag45",
+      "count": 217
+    },
+    {
+      "tag": "子供向",
+      "mode": "tag45",
+      "count": 202
+    },
+    {
+      "tag": "特摄",
+      "mode": "tag45",
+      "count": 160
+    },
+    {
+      "tag": "智斗",
+      "mode": "tag45",
+      "count": 152
+    },
+    {
+      "tag": "乙女",
+      "mode": "tag45",
+      "count": 145
+    },
+    {
+      "tag": "战姬绝唱",
+      "mode": "tag45",
+      "count": 144
+    },
+    {
+      "tag": "职场",
+      "mode": "tag45",
+      "count": 107
+    },
+    {
+      "tag": "同人",
+      "mode": "tag45",
+      "count": 106
+    },
+    {
+      "tag": "宝可梦系列",
+      "mode": "tag45",
+      "count": 104
+    }
+  ]
+}

@@ -35,7 +35,7 @@ test('actual PowerShell sync replaces stale exports and copies every current Rem
       for (const file of ['export-guard.js', 'export-download.js']) writeFileSync(path.join(destination, file), 'stale export script');
       const result = await runNative(powershell, ['-NoProfile', '-File', path.join(root, 'scripts/sync_internet_remote_assets.ps1'), '-Destination', destination], process.env, 30_000);
       assert.equal(result.status, 0, result.stdout + result.stderr);
-      for (const file of new Set([...resources, 'remote.html', 'i18n.json'])) {
+      for (const file of new Set([...resources, 'remote.html', 'i18n.json', 'catalog-categories.json'])) {
         assert.deepEqual(readFileSync(path.join(destination, file)), readFileSync(path.join(root, 'static', file)), file);
       }
     } finally { rmSync(destination, {recursive: true, force: true}); }

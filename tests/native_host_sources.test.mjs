@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { root } from './desktop_construction_support.mjs';
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
@@ -24,6 +25,79 @@ function publicPeer(host, peer = 'fixture-peer') {
   const epoch = 'abcdefghijklmnopqrstuv'; let seq = 0;
   return { async open(profile = 'controller') { await host.api('/api/internet-remote/peer/open', { peer_id: peer, epoch, profile }); }, async dispatch(kind, body) { const result = await host.api('/api/internet-remote/dispatch', { peer_id: peer, lane: 'control', message: JSON.stringify({ v: 1, lane: 'control', epoch, seq: ++seq, id: randomUUID(), kind, body }) }); assert.ok(!('_host_effect' in result)); assert.ok(!('entries' in (result.data || {}))); return result.data; } };
 }
+
+test('Sheets Gacha draws use the saved Host and Internet scopes with zero Worker calls', {timeout: 60000}, async () => {
+  const {home, data} = seed();
+  const csv = readFileSync(path.join(root, 'tests/fixtures/gatcha-catalog.csv'));
+  let sheetsCalls = 0, workerCalls = 0, release, host, offline = false;
+  const ready = new Promise(resolve => { release = resolve; });
+  const server = http.createServer(async (req, res) => {
+    if (req.url !== '/sheets') {
+      workerCalls++;
+      res.writeHead(503).end();
+      return;
+    }
+    sheetsCalls++;
+    await ready;
+    if (offline) res.writeHead(503).end();
+    else res.writeHead(200, {'Content-Type': 'text/csv'}).end(csv);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const start = () => RunningHost.start(executable, home,
+    ['--headless', '--port', '0', '--data-dir', data, '--static-dir', path.join(root, 'static')],
+    {...isolatedEnvironment(home), BILIKARA_CF_API_URL: base, BILIKARA_CATALOG_SHEETS_URL: base + '/sheets'});
+  const config = '/api/gatcha/pool-config', draw = '/api/gatcha/candidate';
+  try {
+    host = await start();
+    assert.equal((await host.api(config)).scope, 'pool');
+    await assert.rejects(host.api(config, {scope: 'tag:unknown'}), {status: 400});
+    await host.api(config, {scope: 'category:vocaloid'});
+    await assert.rejects(host.api(draw), error => error.status === 503 && error.data.code === 'gatcha_catalog_unavailable');
+    release();
+    await waitFor(async () => {
+      const response = await host.request(draw);
+      return response.status === 200 && JSON.parse(response.body).data.bvid === 'BV1234567891';
+    }, 'Sheets index was not published');
+    const peer = publicPeer(host);
+    await peer.open();
+    await peer.dispatch('session.set_identity', {name: 'Sheets singer'});
+    await peer.dispatch('gatcha.pool_config_set', {scope: 'tag:偶像', uid_weight: 50, favlist_weight: 50, excluded_uids: [], excluded_favlist_folders: []});
+    assert.equal((await peer.dispatch('gatcha.pool_config_get', {})).scope, 'tag:偶像');
+    assert.equal((await peer.dispatch('gatcha.candidate', {})).bvid, 'BV1234567890');
+    assert.equal((await host.api(draw)).bvid, 'BV1234567891');
+    await host.close();
+    host = await start();
+    await waitFor(async () => (await host.request(draw)).status === 200, 'saved index was not restored');
+    assert.equal((await host.api(draw)).catalog_stale, false);
+    assert.equal(sheetsCalls, 1);
+    await host.close();
+    host = null;
+    // Expire on disk, then fail the refresh while serving the old index.
+    const key = createHash('sha256').update(base + '/sheets').digest('hex');
+    const dir = ['cache', 'media'].map(name => path.join(data, name, '.gatcha', key))
+      .find(dir => existsSync(path.join(dir, 'snapshot.csv')));
+    assert.ok(dir);
+    const yesterday = new Date(Date.now() - 25 * 3600_000);
+    for (const file of ['attempt', 'snapshot.csv']) utimesSync(path.join(dir, file), yesterday, yesterday);
+    offline = true;
+    host = await start();
+    await waitFor(() => sheetsCalls === 2, 'expired index did not refresh');
+    assert.equal((await host.api(draw)).catalog_stale, true);
+    assert.equal((await host.api(draw)).bvid, 'BV1234567891');
+    await host.close();
+    host = await start();
+    await waitFor(async () => (await host.request(draw)).status === 200, 'stale index was not restored');
+    assert.equal(sheetsCalls, 2, 'failed attempt must survive restart');
+    assert.equal(workerCalls, 0);
+  } finally {
+    release();
+    try { await host?.close(); } finally {
+      await new Promise(resolve => server.close(resolve));
+      rmSync(home, {recursive: true, force: true});
+    }
+  }
+});
 
 test('startup refresh overlaps foreground UP/favorites, shares a source and preserves both cache commits', { skip: process.platform !== 'linux' ? 'local TLS trust fixture requires native Linux' : false, timeout: 60000 }, async () => {
   const {home, data} = seed(); let host, backgroundEntered = false, releaseBackground;

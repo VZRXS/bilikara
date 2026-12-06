@@ -299,6 +299,66 @@ test('Remote pool opens at full size on the first reduced-motion frame [UR-036]'
 });
 
 for (const role of ['host', 'remote']) {
+  test(role + ' Gacha scope selector saves a category or tag and draws once', {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const {page} = await open(t, chromium, role);
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    if (role === 'host') await page.locator('#work-rail-random').click();
+    else await page.setViewportSize({width: 360, height: 740});
+    let scope = 'pool', draws = 0;
+    await page.route('**/api/gatcha/pool-config*', route => {
+      if (route.request().method() === 'POST') scope = route.request().postDataJSON().scope;
+      return route.fulfill({json: {ok: true, data: {scope, uid_weight: 50,
+        uid_options: [], favlist_folder_options: [], excluded_uids: [], excluded_favlist_folders: []}}});
+    });
+    const choices = {'category:vocaloid': 'VOCALOID fixture', 'tag:偶像': 'Idol fixture'};
+    let drawGate;
+    await page.route('**/api/gatcha/candidate*', async route => {
+      draws++;
+      await drawGate;
+      await route.fulfill({json: {ok: true, data: {bvid: 'BV1234567890', title: choices[scope],
+        source: 'sheets', url: 'https://www.bilibili.com/video/BV1234567890'}}});
+    });
+    // This fixture exercises an already logged-in client, including its existing draw guard.
+    await page.evaluate(() => {
+      state.eventSource?.close();
+      state.data.bbdown = {logged_in: true};
+      if (typeof renderGatchaWorkspace === 'function') renderGatchaWorkspace();
+      else renderGatchaView();
+    });
+    for (const [choice, title] of Object.entries(choices)) {
+      await page.locator('#gatcha-pool-config-toggle').click();
+      const select = page.locator('#gatcha-pool-scope');
+      await select.waitFor({state: 'visible'});
+      assert.equal(await select.inputValue(), scope);
+      const geometry = await select.evaluate(node => {
+        const r = node.getBoundingClientRect(), label = node.closest('label').getBoundingClientRect();
+        return {height: r.height, layoutHeight: node.offsetHeight, inside: r.left >= label.left && r.right <= label.right + 1};
+      });
+      assert.equal(geometry.layoutHeight, 34);
+      assert.ok(geometry.inside && Math.abs(geometry.height - 34) < 0.5, JSON.stringify(geometry));
+      await select.selectOption(choice);
+      const save = page.locator(role === 'host' ? '#gatcha-pool-config-modal-save' : '#gatcha-pool-config-sheet-save');
+      await save.click();
+      await select.waitFor({state: 'hidden'});
+      assert.equal(scope, choice);
+      const button = page.locator(draws ? '#gatcha-retry-button' : '#gatcha-button');
+      const previous = draws;
+      let releaseDraw;
+      drawGate = new Promise(resolve => { releaseDraw = resolve; });
+      const requested = page.waitForRequest(req => new URL(req.url()).pathname === '/api/gatcha/candidate');
+      await button.evaluate(node => { node.click(); node.click(); });
+      await requested;
+      assert.equal(await button.getAttribute('aria-busy'), 'true');
+      assert.equal(await button.isDisabled(), true);
+      releaseDraw();
+      await page.waitForFunction(title => !state.gatchaDrawBusy && state.gatchaCandidate?.title === title, title);
+      assert.equal(draws, previous + 1);
+      assert.equal(await button.getAttribute('aria-busy'), null);
+    }
+  });
+
   test(role + ' history row menu honors reduced motion at its first painted frame', {
     skip: nativeLimit, timeout: 60000,
   }, async t => {

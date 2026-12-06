@@ -269,6 +269,8 @@ pub enum RemoteRequestV1 {
     GatchaCandidate,
     #[serde(rename = "gatcha.pool_config_set")]
     GatchaPoolConfigSet {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
         uid_weight: u8,
         favlist_weight: u8,
         excluded_uids: Vec<String>,
@@ -612,6 +614,7 @@ struct GatchaFavlistBrowseBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GatchaPoolConfigBody {
+    scope: Option<String>,
     uid_weight: u8,
     favlist_weight: u8,
     excluded_uids: Vec<String>,
@@ -955,12 +958,16 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
                 && (1..=MAX_BROWSE_RESULTS).contains(limit)
         }
         RemoteRequestV1::GatchaPoolConfigSet {
+            scope,
             uid_weight,
             favlist_weight,
             excluded_uids,
             excluded_favlist_folders,
         } => {
-            *uid_weight <= 100
+            scope
+                .as_deref()
+                .is_none_or(|s| valid_optional_text(s, 256, 120))
+                && *uid_weight <= 100
                 && *favlist_weight <= 100
                 && u16::from(*uid_weight) + u16::from(*favlist_weight) == 100
                 && valid_exclusions(excluded_uids, valid_numeric_id)
@@ -1296,6 +1303,7 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
         "gatcha.pool_config_set" => {
             let body: GatchaPoolConfigBody = body(value)?;
             RemoteRequestV1::GatchaPoolConfigSet {
+                scope: body.scope,
                 uid_weight: body.uid_weight,
                 favlist_weight: body.favlist_weight,
                 excluded_uids: body.excluded_uids,

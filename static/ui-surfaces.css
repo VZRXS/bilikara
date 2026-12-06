@@ -620,6 +620,15 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root #cache-source-row[data-layout="stacked"] .cache-panel-label { white-space: normal; justify-self: start; text-align: start; }
 :root #cache-source-row[data-layout="stacked"] .runtime-settings-select-shell { width: var(--cache-source-control-width); max-width: 100%; }
+.gatcha-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.gatcha-scope-row[hidden] { display: none; }
+.gatcha-scope-row .runtime-settings-select-shell { max-width: 65%; }
+
 /* Inline runtime choices retain the Preview 2 native dropdown treatment. */
 :root :is(.cache-quality-select, .runtime-settings-select) {
   appearance: auto;

@@ -778,6 +778,7 @@ const elements = {
   poolConfigModalReset: document.getElementById("gatcha-pool-config-modal-reset"),
   poolConfigModalSave: document.getElementById("gatcha-pool-config-modal-save"),
   poolConfigSourceList: document.getElementById("gatcha-pool-source-list"),
+  poolConfigScope: document.getElementById("gatcha-pool-scope"),
   poolConfigWeightSlider: document.getElementById("gatcha-pool-weight-slider"),
   poolConfigWeightLabel: document.getElementById("gatcha-pool-weight-label"),
   poolConfigUidOptions: document.getElementById("gatcha-pool-uid-options"),
@@ -6361,6 +6362,8 @@ function localizedApiMessage(message) {
   }
   if (["队列已更新，请重新拖动", "队列已更新，请刷新后重试"].includes(raw)) return t("remote.queueChanged");
   if (raw === "歌曲已离开等待队列，请刷新后重试") return t("remote.queueItemMissing");
+  if (raw === "共享曲库暂时不可用") return t("gatcha.catalogUnavailable");
+  if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
   const bbdownMessage = localizedBBDownLoginMessage(raw);
@@ -8538,111 +8541,6 @@ const D1_BROWSE_ITEM_LIMIT = 450;
 const D1_BROWSE_TAG_LIMIT = 450;
 const D1_BROWSE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#".split("");
 const CATEGORY_BROWSE_PAGE_SIZE = 100;
-const CATEGORY_BROWSE_DEFINITIONS = [
-  { key: "hotBlood", tags: ["热血", "战斗"] },
-  { key: "fantasy", tags: ["奇幻", "冒险", "魔法", "科幻"] },
-  { key: "yuri", tags: ["百合"] },
-  { key: "vtuberSeries", tags: ["vtuber系列", "Hololive", "Vtuber"] },
-  { key: "idol", tags: ["偶像", "bangdream", "Lovelive系列", "偶像大师系列","SHOW BY ROCK!!","ガールズバンドクライ","22/7","Togenashi Togeari"] },
-  { key: "school", tags: ["校园", "学园","社团"] },
-  { key: "healing", tags: ["治愈", "催泪", "致郁"] },
-  { key: "vocaloid", tags: ["V家", "VOCALOID","DECO*27","Giga"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "detective", tags: ["推理","名探偵コナン","智斗"] },
-  { key: "mecha", tags: ["机战", "高达系列"] },
-  { key: "sliceOfLife", tags: ["日常"] },
-  { key: "moe", tags: ["萌系"] },
-  { key: "sports", tags: ["运动"] },
-  { key: "original", tags: ["原创"] },
-  { key: "mangaAdapted", tags: ["漫画改", "漫改", "动漫改"] },
-  { key: "gameAdapted", tags: ["游戏改", "Galgame", "GALGAME","鳴潮","ウマ娘","Key社","MAGES","Leaf","柚子社","August","游戏","ヘブンバーンズレッド","原神"] },
-  { key: "novelAdapted", tags: ["小说改", "轻改","轻小说改"] },
-  { key: "pjsk", tags: ["pjsk","プロジェクトセカイ"] },
-  { key: "symphogear", tags: ["战姬绝唱","戦姫絶唱シンフォギア"] },
-  { key: "pokemonSeries", tags: ["宝可梦系列"] },
-  { key: "childhood", tags: ["童年", "宝可梦系列"] },
-  { key: "bangDream", tags: ["bangdream","BanG Dream!","バンドリ！"] },
-  { key: "loveLive", tags: ["Lovelive系列","ラブライブ!"] },
-  { key: "idolmaster", tags: ["偶像大师系列","アイドルマスター"] },
-  { key: "isekai", tags: ["异世界", "穿越"] },
-  { key: "kamitsubaki", tags: ["神椿", "KAMITSUBAKI", "神椿工作室", "KAMITSUBAKI STUDIO","V.W.P","ヰ世界情緒","Albemuth","花譜"] },
-  { key: "youth", tags: ["青春","WHITE ALBUM2","HoneyWorks","励志"] },
-  { key: "otome", tags: ["乙女", "逆后宫"] },
-  { key: "kids", tags: ["子供向"] },
-  { key: "comedy", tags: ["搞笑", "喜剧"] },
-  { key: "tokusatsu", tags: ["特摄"] },
-  { key: "dark", tags: ["黑暗", "悬疑", "战争", "心理", "恐怖", "犯罪","扭曲"] },
-  { key: "godsDemons", tags: ["神魔"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "gourmet", tags: ["美食"] },
-  { key: "history", tags: ["历史","架空"] },
-  { key: "touhouProject", tags: ["东方project"] },
-  { key: "macross", tags: ["マクロス", "超时空要塞"] },
-  { key: "gundam", tags: ["高达系列"] },
-  { key: "longRunning", tags: ["名探偵コナン","NARUTO","ナルト","BLEACH","ONE PIECE","火影忍者","海贼王","銀魂","银魂","家庭教師ヒットマンREBORN!","家庭教师","鬼滅の刃","鬼灭之刃","呪術廻戦","咒术回战","ジョジョの奇妙な冒険","ドラゴンボール","聖闘士星矢","幽☆遊☆白書","THE FIRST SLAM DUNK","FAIRY TAIL"] },
-];
-const CATEGORY_BROWSE_FULL_FIELD_TAGS = new Set([
-  "Hololive",
-  "Vtuber",
-  "SHOW BY ROCK!!",
-  "ガールズバンドクライ",
-  "22/7",
-  "Togenashi Togeari",
-  "VOCALOID",
-  "DECO*27",
-  "Giga",
-  "名探偵コナン",
-  "Galgame",
-  "GALGAME",
-  "鳴潮",
-  "ウマ娘",
-  "Key社",
-  "MAGES",
-  "Leaf",
-  "柚子社",
-  "August",
-  "游戏",
-  "ヘブンバーンズレッド",
-  "原神",
-  "プロジェクトセカイ",
-  "戦姫絶唱シンフォギア",
-  "BanG Dream!",
-  "バンドリ！",
-  "ラブライブ!",
-  "アイドルマスター",
-  "KAMITSUBAKI",
-  "神椿工作室",
-  "KAMITSUBAKI STUDIO",
-  "V.W.P",
-  "ヰ世界情緒",
-  "Albemuth",
-  "花譜",
-  "WHITE ALBUM2",
-  "HoneyWorks",
-  "超时空要塞",
-  "东方project",
-  "マクロス",
-  "NARUTO",
-  "ナルト",
-  "BLEACH",
-  "ONE PIECE",
-  "火影忍者",
-  "海贼王",
-  "銀魂",
-  "银魂",
-  "家庭教師ヒットマンREBORN!",
-  "家庭教师",
-  "鬼滅の刃",
-  "鬼灭之刃",
-  "呪術廻戦",
-  "咒术回战",
-  "ジョジョの奇妙な冒険",
-  "ドラゴンボール",
-  "聖闘士星矢",
-  "幽☆遊☆白書",
-  "THE FIRST SLAM DUNK",
-  "FAIRY TAIL",
-].map(categoryBrowseTagKey));
 const CATEGORY_BROWSE_IMAGE_URLS = [
   "/pic/cat_1.jpg",
   "/pic/cat_2.jpg",
@@ -8686,12 +8584,8 @@ const CATEGORY_BROWSE_IMAGE_URLS = [
   "/pic/cat_40.jpg",
 ];
 
-function categoryBrowseTagKey(value) {
-  return String(value || "").normalize("NFKC").trim().toLowerCase();
-}
-
 function categoryBrowseUsesFullFieldSearch(tag) {
-  return CATEGORY_BROWSE_FULL_FIELD_TAGS.has(categoryBrowseTagKey(tag));
+  return window.BilikaraCatalogCategories?.usesFullField(tag) || false;
 }
 
 function d1BrowseItemKey(item) {
@@ -8751,7 +8645,7 @@ function categoryBrowseIdForName(name) {
 function categoryBrowseDefinitions() {
   const groups = [];
   const byKey = new Map();
-  CATEGORY_BROWSE_DEFINITIONS.forEach((definition) => {
+  (window.BilikaraCatalogCategories?.categories || []).forEach((definition) => {
     const key = String(definition?.key || "").trim();
     const tags = (Array.isArray(definition?.tags) ? definition.tags : []).map((value) => String(value || "").trim()).filter(Boolean);
     if (!key || !tags.length) {
@@ -10409,7 +10303,7 @@ async function handleGatchaDraw(event = null) {
     state.gatchaCandidate = payload.data;
     state.gatchaView = "candidate";
     state.gatchaDrawError = "";
-    setGatchaMessage("");
+    setGatchaMessage(payload.data.catalog_stale ? t("gatcha.catalogStale") : "");
     return true;
   } catch (error) {
     if (state.gatchaDrawSequence === drawSequence) {
@@ -20350,6 +20244,8 @@ function renderPoolConfigOption({ type, id, title, meta, checked }) {
 
 function renderPoolConfigModal() {
   const data = state.poolConfigDraft || {};
+  window.BilikaraCatalogCategories?.renderScope(elements.poolConfigScope, data.scope,
+    state.poolConfigSaving || !Array.isArray(data.uid_options), t);
   const excludedUids = new Set((Array.isArray(data.excluded_uids) ? data.excluded_uids : []).map(String));
   const excludedFolders = new Set((Array.isArray(data.excluded_favlist_folders) ? data.excluded_favlist_folders : []).map(String));
   const uidWeight = Math.max(0, Math.min(100, Number(data.uid_weight ?? 50)));
@@ -20519,6 +20415,7 @@ function capturePoolConfigDraftFromControls() {
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
   state.poolConfigDraft = {
     ...state.poolConfigDraft,
+    scope: elements.poolConfigScope?.value || state.poolConfigDraft.scope,
     uid_weight: uidWeight,
     favlist_weight: 100 - uidWeight,
     excluded_uids: poolConfigExcludedValues("gatcha-pool-uid"),
@@ -20540,6 +20437,7 @@ function resetPoolConfigControls() {
   }
   state.poolConfigDraft = {
     ...state.poolConfigDraft,
+    scope: state.poolConfigDraft.scope ? "pool" : undefined,
     uid_weight: 50,
     favlist_weight: 50,
     excluded_uids: [],
@@ -20564,6 +20462,7 @@ async function submitPoolConfigModal() {
   }
   const draft = capturePoolConfigDraftFromControls();
   const payload = {
+    ...(draft.scope ? { scope: draft.scope } : {}),
     uid_weight: draft.uid_weight,
     favlist_weight: draft.favlist_weight,
     excluded_uids: [...draft.excluded_uids],
@@ -20588,6 +20487,7 @@ async function submitPoolConfigModal() {
     state.poolConfigDraft = clonePoolConfigProjection(saved);
     if (state.data) {
       state.data.gatcha_pool_config = {
+        scope: state.poolConfigAccepted.scope,
         uid_weight: state.poolConfigAccepted.uid_weight,
         favlist_weight: state.poolConfigAccepted.favlist_weight,
         excluded_uids: state.poolConfigAccepted.excluded_uids || [],
@@ -24090,6 +23990,7 @@ elements.poolConfigModalBackdrop?.addEventListener("click", () => {
   closePoolConfigModal();
 });
 
+elements.poolConfigScope?.addEventListener("change", capturePoolConfigDraftFromControls);
 elements.poolConfigWeightSlider?.addEventListener("input", () => {
   capturePoolConfigDraftFromControls();
   updatePoolConfigWeightLabel();
@@ -25511,7 +25412,7 @@ async function startPolling() {
     state.updateAutomaticEnabled = false;
     preferencesFailed = true;
   });
-  await loadTranslations();
+  await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetchHostApi).catch(() => {})]);
   await state.updatePreferencesHydration;
   if (window.BilikaraAndroidPlatform?.remoteMode) {
     try { await readRemoteModeStartup(); } catch (error) { setAppMessage(error.message, true); }

@@ -347,6 +347,7 @@ impl Drop for NativeHost {
         for worker in workers {
             let _ = worker.join();
         }
+        crate::shared_catalog::gatcha::retire();
         // Downloads and HTTP media readers have drained. Release live media
         // projections before collecting owned artifacts; checkpoint records
         // already omit cache paths, so queue/history persistence is unaffected.
@@ -742,6 +743,18 @@ fn start_observed(
     })?;
     progress.enter(Stage::Ready);
     network::ready(&context);
+    let catalog_context = context.clone();
+    if context
+        .spawn("gatcha-catalog", move || {
+            crate::shared_catalog::gatcha::maintain(
+                &catalog_context.cache_root,
+                &catalog_context.stop,
+            );
+        })
+        .is_err()
+    {
+        eprintln!("[native-host] Gacha catalog refresh unavailable");
+    }
     Ok(host)
 }
 

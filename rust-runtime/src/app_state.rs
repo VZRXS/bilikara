@@ -4697,6 +4697,7 @@ impl AppState {
                 );
             }
             RemoteRequestV1::GatchaPoolConfigSet {
+                scope,
                 uid_weight,
                 favlist_weight,
                 excluded_uids,
@@ -4708,6 +4709,7 @@ impl AppState {
                     Value::Null,
                     Some(json!({
                         "kind": "gatcha_pool_config_set",
+                        "scope": scope,
                         "requester_name": validation.session_name,
                         "uid_weight": uid_weight,
                         "favlist_weight": favlist_weight,

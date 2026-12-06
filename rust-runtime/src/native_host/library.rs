@@ -178,6 +178,10 @@ fn saved_pool(directory: &Path, key: &str) -> Result<Value, ApiError> {
 
 fn pool(directory: &Path, key: &str) -> Result<Value, ApiError> {
     let mut config = saved_pool(directory, key)?;
+    // Native checkpoints created before catalog scopes default to the local pool.
+    if config["scope"].is_null() {
+        config["scope"] = json!("pool");
+    }
     config["uid_options"] = execute(
         directory,
         GatchaOperation::BrowseUid {
@@ -241,10 +245,18 @@ pub(super) fn read(
             offset,
             limit,
         },
-        "/api/gatcha/candidate" => GatchaOperation::Candidate {
-            cookie_available: with_app(|app| Ok(!app.native().cookie.is_empty()))?,
-            pool_config: Some(saved_pool(&context.directory, &key)?),
-        },
+        "/api/gatcha/candidate" => {
+            let config = saved_pool(&context.directory, &key)?;
+            let scope = config["scope"].as_str().unwrap_or("pool");
+            if scope != "pool" {
+                return crate::shared_catalog::gatcha::draw(scope)
+                    .map_err(|e| ApiError::new(e.status_code, &e.kind, e.message));
+            }
+            GatchaOperation::Candidate {
+                cookie_available: with_app(|app| Ok(!app.native().cookie.is_empty()))?,
+                pool_config: Some(config),
+            }
+        }
         _ => return Err(ApiError::new(404, "not_found", "未知曲库操作")),
     };
     let mut value = execute(&context.directory, operation)?;
@@ -982,6 +994,16 @@ pub(super) fn write(
             .as_object_mut()
             .ok_or_else(|| ApiError::invalid("卡池设置无效"))?
             .remove("requester_name");
+        let scope = value.as_object_mut().unwrap().remove("scope");
+        let scope = scope
+            .as_ref()
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| crate::shared_catalog::gatcha::valid_scope(s))
+                    .ok_or_else(|| ApiError::invalid("无效的抽取范围"))
+            })
+            .transpose()?;
         value["operation"] = json!("pool_config_update");
         let operation: GatchaOperation =
             serde_json::from_value(value).map_err(|_| ApiError::invalid("卡池设置无效"))?;
@@ -997,6 +1019,9 @@ pub(super) fn write(
         let legacy = saved_pool(&context.directory, &key)?;
         with_app(|app| {
             let mut config = app.native_pool_config(&key, &legacy);
+            if let Some(scope) = scope {
+                config["scope"] = json!(scope);
+            }
             if let Some(value) = uid_weight {
                 config["uid_weight"] = json!(value);
             }

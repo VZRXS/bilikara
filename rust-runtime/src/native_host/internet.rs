@@ -647,6 +647,7 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
         "locale",
         "query",
         "tag",
+        "scope",
         "selected_uid",
         "selected_folder_id",
         "uid",
@@ -714,6 +715,7 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
     }
     for key in [
         "busy",
+        "catalog_stale",
         "background_busy",
         "blocking",
         "has_more",

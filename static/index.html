@@ -1537,7 +1537,7 @@
                 <div id="gatcha-main-view" class="gatcha-main-view">
                   <section id="gatcha-init-view" class="gatcha-state-view" data-gatcha-view="idle">
                     <div class="gatcha-icon" aria-hidden="true">🎲</div>
-                    <p class="gatcha-desc" data-i18n="gatcha.description">从关注的投稿中随机抽取一首歌曲</p>
+                    <p class="gatcha-desc" data-i18n="gatcha.description">从所选范围随机抽取一首歌曲</p>
                   </section>
 
                   <section id="gatcha-drawing-view" class="gatcha-state-view" data-gatcha-view="drawing"
@@ -1986,6 +1986,10 @@
             data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
         </div>
       </div>
+      <label class="gatcha-scope-row">
+        <span data-i18n="gatcha.scope">抽取范围</span>
+        <span class="runtime-settings-select-shell"><select id="gatcha-pool-scope" class="runtime-settings-select"></select></span>
+      </label>
       <div class="pool-config-weight-row">
         <span data-i18n="gatcha.poolWeight">抽取概率</span>
         <strong id="gatcha-pool-weight-label">UID 50% | 收藏夹 50%</strong>
@@ -2210,6 +2214,7 @@
   <script src="/result-pagination.js" defer></script>
   <script src="/subtab-swipe.js" defer></script>
   <script src="/source-removal.js" defer></script>
+  <script src="/catalog-categories.js" defer></script>
   <script src="/browse-search.js" defer></script>
   <script src="/export-download.js" defer></script>
   <script src="/performance-recording.js" defer></script>

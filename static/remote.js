@@ -29,111 +29,6 @@ const browsePageSize = 100;
 const searchResultItemByElement = new WeakMap();
 const remoteResultPagers = new WeakMap();
 let searchDetailController = null;
-const categoryBrowseDefinitionsRaw = [
-  { key: "hotBlood", tags: ["热血", "战斗"] },
-  { key: "fantasy", tags: ["奇幻", "冒险", "魔法", "科幻"] },
-  { key: "yuri", tags: ["百合"] },
-  { key: "vtuberSeries", tags: ["vtuber系列", "Hololive", "Vtuber"] },
-  { key: "idol", tags: ["偶像", "bangdream", "Lovelive系列", "偶像大师系列","SHOW BY ROCK!!","ガールズバンドクライ","22/7","Togenashi Togeari"] },
-  { key: "school", tags: ["校园", "学园","社团"] },
-  { key: "healing", tags: ["治愈", "催泪", "致郁"] },
-  { key: "vocaloid", tags: ["V家", "VOCALOID","DECO*27","Giga"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "detective", tags: ["推理","名探偵コナン","智斗"] },
-  { key: "mecha", tags: ["机战", "高达系列"] },
-  { key: "sliceOfLife", tags: ["日常"] },
-  { key: "moe", tags: ["萌系"] },
-  { key: "sports", tags: ["运动"] },
-  { key: "original", tags: ["原创"] },
-  { key: "mangaAdapted", tags: ["漫画改", "漫改", "动漫改"] },
-  { key: "gameAdapted", tags: ["游戏改", "Galgame", "GALGAME","鳴潮","ウマ娘","Key社","MAGES","Leaf","柚子社","August","游戏","ヘブンバーンズレッド","原神"] },
-  { key: "novelAdapted", tags: ["小说改", "轻改","轻小说改"] },
-  { key: "pjsk", tags: ["pjsk","プロジェクトセカイ"] },
-  { key: "symphogear", tags: ["战姬绝唱","戦姫絶唱シンフォギア"] },
-  { key: "pokemonSeries", tags: ["宝可梦系列"] },
-  { key: "childhood", tags: ["童年", "宝可梦系列"] },
-  { key: "bangDream", tags: ["bangdream","BanG Dream!","バンドリ！"] },
-  { key: "loveLive", tags: ["Lovelive系列","ラブライブ!"] },
-  { key: "idolmaster", tags: ["偶像大师系列","アイドルマスター"] },
-  { key: "isekai", tags: ["异世界", "穿越"] },
-  { key: "kamitsubaki", tags: ["神椿", "KAMITSUBAKI", "神椿工作室", "KAMITSUBAKI STUDIO","V.W.P","ヰ世界情緒","Albemuth","花譜"] },
-  { key: "youth", tags: ["青春","WHITE ALBUM2","HoneyWorks","励志"] },
-  { key: "otome", tags: ["乙女", "逆后宫"] },
-  { key: "kids", tags: ["子供向"] },
-  { key: "comedy", tags: ["搞笑", "喜剧"] },
-  { key: "tokusatsu", tags: ["特摄"] },
-  { key: "dark", tags: ["黑暗", "悬疑", "战争", "心理", "恐怖", "犯罪","扭曲"] },
-  { key: "godsDemons", tags: ["神魔"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "gourmet", tags: ["美食"] },
-  { key: "history", tags: ["历史","架空"] },
-  { key: "touhouProject", tags: ["东方project"] },
-  { key: "macross", tags: ["マクロス", "超时空要塞"] },
-  { key: "gundam", tags: ["高达系列"] },
-  { key: "longRunning", tags: ["名探偵コナン","NARUTO","ナルト","BLEACH","ONE PIECE","火影忍者","海贼王","銀魂","银魂","家庭教師ヒットマンREBORN!","家庭教师","鬼滅の刃","鬼灭之刃","呪術廻戦","咒术回战","ジョジョの奇妙な冒険","ドラゴンボール","聖闘士星矢","幽☆遊☆白書","THE FIRST SLAM DUNK","FAIRY TAIL"] },
-];
-const categoryBrowseFullFieldTags = new Set([
-  "Hololive",
-  "Vtuber",
-  "SHOW BY ROCK!!",
-  "ガールズバンドクライ",
-  "22/7",
-  "Togenashi Togeari",
-  "VOCALOID",
-  "DECO*27",
-  "Giga",
-  "名探偵コナン",
-  "Galgame",
-  "GALGAME",
-  "鳴潮",
-  "ウマ娘",
-  "Key社",
-  "MAGES",
-  "Leaf",
-  "柚子社",
-  "August",
-  "游戏",
-  "ヘブンバーンズレッド",
-  "原神",
-  "プロジェクトセカイ",
-  "戦姫絶唱シンフォギア",
-  "BanG Dream!",
-  "バンドリ！",
-  "ラブライブ!",
-  "アイドルマスター",
-  "KAMITSUBAKI",
-  "神椿工作室",
-  "KAMITSUBAKI STUDIO",
-  "V.W.P",
-  "ヰ世界情緒",
-  "Albemuth",
-  "花譜",
-  "WHITE ALBUM2",
-  "HoneyWorks",
-  "超时空要塞",
-  "东方project",
-  "マクロス",
-  "NARUTO",
-  "ナルト",
-  "BLEACH",
-  "ONE PIECE",
-  "火影忍者",
-  "海贼王",
-  "銀魂",
-  "银魂",
-  "家庭教師ヒットマンREBORN!",
-  "家庭教师",
-  "鬼滅の刃",
-  "鬼灭之刃",
-  "呪術廻戦",
-  "咒术回战",
-  "ジョジョの奇妙な冒険",
-  "ドラゴンボール",
-  "聖闘士星矢",
-  "幽☆遊☆白書",
-  "THE FIRST SLAM DUNK",
-  "FAIRY TAIL",
-].map(categoryBrowseTagKey));
 const categoryBrowseImageUrls = [
   "/pic/cat_1.jpg",
   "/pic/cat_2.jpg",
@@ -183,12 +78,8 @@ const storageKeys = {
   theme: "bilikara.ui.theme",
 };
 
-function categoryBrowseTagKey(value) {
-  return String(value || "").normalize("NFKC").trim().toLowerCase();
-}
-
 function categoryBrowseUsesFullFieldSearch(tag) {
-  return categoryBrowseFullFieldTags.has(categoryBrowseTagKey(tag));
+  return window.BilikaraCatalogCategories?.usesFullField(tag) || false;
 }
 
 const state = {
@@ -465,6 +356,7 @@ const elements = {
   poolConfigSheetCancel: document.getElementById("gatcha-pool-config-sheet-cancel"),
   poolConfigSheetReset: document.getElementById("gatcha-pool-config-sheet-reset"),
   poolConfigSheetSave: document.getElementById("gatcha-pool-config-sheet-save"),
+  poolConfigScope: document.getElementById("gatcha-pool-scope"),
   poolConfigWeightSlider: document.getElementById("gatcha-pool-weight-slider"),
   poolConfigWeightLabel: document.getElementById("gatcha-pool-weight-label"),
   poolConfigUidOptions: document.getElementById("gatcha-pool-uid-options"),
@@ -648,6 +540,8 @@ function localizedApiMessage(message) {
   }
   if (["队列已更新，请重新拖动", "队列已更新，请刷新后重试"].includes(raw)) return t("remote.queueChanged");
   if (raw === "歌曲已离开等待队列，请刷新后重试") return t("remote.queueItemMissing");
+  if (raw === "共享曲库暂时不可用") return t("gatcha.catalogUnavailable");
+  if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
   const bbdownMessage = localizedBBDownLoginMessage(raw);
@@ -4643,7 +4537,7 @@ function categoryBrowseIdForName(name) {
 function categoryBrowseDefinitions() {
   const groups = [];
   const byKey = new Map();
-  categoryBrowseDefinitionsRaw.forEach((definition) => {
+  (window.BilikaraCatalogCategories?.categories || []).forEach((definition) => {
     const key = String(definition?.key || "").trim();
     const tags = (Array.isArray(definition?.tags) ? definition.tags : []).map((value) => String(value || "").trim()).filter(Boolean);
     if (!key || !tags.length) {
@@ -5729,7 +5623,7 @@ async function handleGatchaDraw() {
     state.gatchaCandidate = payload.data;
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
     renderGatchaView();
-    setGatchaMessage("");
+    setGatchaMessage(payload.data.catalog_stale ? t("gatcha.catalogStale") : "");
   } catch (error) {
     setGatchaMessage(error.message, true);
   } finally {
@@ -5783,13 +5677,15 @@ function renderGatchaView() {
   }
   if (elements.gatchaButton) {
     elements.gatchaButton.disabled = !loggedIn || state.gatchaDrawBusy;
-    elements.gatchaButton.toggleAttribute("aria-busy", state.gatchaDrawBusy);
+    if (state.gatchaDrawBusy) elements.gatchaButton.setAttribute("aria-busy", "true");
+    else elements.gatchaButton.removeAttribute("aria-busy");
     elements.gatchaButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.title");
   }
   if (elements.gatchaRetryButton) {
     elements.gatchaRetryButton.disabled = !loggedIn || state.gatchaDrawBusy;
-    elements.gatchaRetryButton.toggleAttribute("aria-busy", state.gatchaDrawBusy);
-    elements.gatchaRetryButton.textContent = t("gatcha.retry");
+    if (state.gatchaDrawBusy) elements.gatchaRetryButton.setAttribute("aria-busy", "true");
+    else elements.gatchaRetryButton.removeAttribute("aria-busy");
+    elements.gatchaRetryButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.retry");
   }
 }
 
@@ -7642,6 +7538,8 @@ function renderPoolConfigOption({ type, id, title, meta, checked }) {
 
 function renderPoolConfigSheet() {
   const data = state.poolConfigData || {};
+  window.BilikaraCatalogCategories?.renderScope(elements.poolConfigScope, data.scope,
+    state.poolConfigSaving || !Array.isArray(data.uid_options), t);
   const excludedUids = new Set((Array.isArray(data.excluded_uids) ? data.excluded_uids : []).map(String));
   const excludedFolders = new Set((Array.isArray(data.excluded_favlist_folders) ? data.excluded_favlist_folders : []).map(String));
   const uidWeight = Math.max(0, Math.min(100, Number(data.uid_weight ?? 50)));
@@ -7731,7 +7629,7 @@ async function openPoolConfigSheet() {
   retireTransientPlaybackModalForModal();
   state.poolConfigSheetOpen = true;
   state.poolConfigSaving = false;
-  state.poolConfigData = state.data?.gatcha_pool_config || {};
+  state.poolConfigData = { ...state.data?.gatcha_pool_config };
   elements.poolConfigSheet.classList.remove("hidden");
   elements.poolConfigSheet.setAttribute("aria-hidden", "false");
   renderPoolConfigSheet();
@@ -7771,6 +7669,8 @@ function setPoolConfigChecked(name, checked) {
 
 function resetPoolConfigControls() {
   if (state.poolConfigData) {
+    if (state.poolConfigData.scope) state.poolConfigData.scope = "pool";
+    if (elements.poolConfigScope) elements.poolConfigScope.value = "pool";
     state.poolConfigData.excluded_uids = [];
     state.poolConfigData.excluded_favlist_folders = [];
   }
@@ -7798,6 +7698,7 @@ async function submitPoolConfigSheet() {
   }
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
   const payload = {
+    ...(elements.poolConfigScope?.value ? { scope: elements.poolConfigScope.value } : {}),
     uid_weight: uidWeight,
     favlist_weight: 100 - uidWeight,
     excluded_uids: poolConfigExcludedValues("gatcha-pool-uid"),
@@ -7814,6 +7715,7 @@ async function submitPoolConfigSheet() {
     state.poolConfigData = await savePoolConfig(payload);
     if (state.data) {
       state.data.gatcha_pool_config = {
+        scope: state.poolConfigData.scope,
         uid_weight: state.poolConfigData.uid_weight,
         favlist_weight: state.poolConfigData.favlist_weight,
         excluded_uids: state.poolConfigData.excluded_uids || [],
@@ -10538,6 +10440,9 @@ elements.poolConfigSheetBackdrop?.addEventListener("click", () => {
   closePoolConfigSheet();
 });
 
+elements.poolConfigScope?.addEventListener("change", () => {
+  if (state.poolConfigData) state.poolConfigData.scope = elements.poolConfigScope.value;
+});
 elements.poolConfigWeightSlider?.addEventListener("input", () => {
   updatePoolConfigWeightLabel();
 });
@@ -11269,7 +11174,7 @@ function initPlaybackSheet() {
 async function startRemoteSession() {
   hydrateLocalPreferences();
   initPlaybackSheet();
-  await loadTranslations();
+  await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetch).catch(() => {})]);
   renderRemoteConnectionStatus();
   initSearchDetailController();
   syncRemoteRequestViewSelection();

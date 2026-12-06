@@ -1325,6 +1325,7 @@
       }
       if (method === "POST" && url.pathname === "/api/gatcha/pool-config") {
         response = await request("gatcha.pool_config_set", {
+          ...(body.scope ? { scope: body.scope } : {}),
           uid_weight: Number(body.uid_weight ?? 50),
           favlist_weight: Number(body.favlist_weight ?? 50),
           excluded_uids: Array.isArray(body.excluded_uids) ? body.excluded_uids.map(String) : [],

@@ -15,6 +15,8 @@ $destinationRoot = if ([System.IO.Path]::IsPathRooted($Destination)) {
 $files = @(
     "accent-palette.css",
     "browse-search.js",
+    "catalog-categories.js",
+    "catalog-categories.json",
     "browse-search.css",
     "export-download.js",
     "export-guard.js",

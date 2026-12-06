@@ -2503,7 +2503,11 @@ fn browse_favlist(
     Ok(result)
 }
 
-fn candidate_payload(entry: &Map<String, Value>, source: &str, uid: Option<&String>) -> Value {
+pub(crate) fn candidate_payload(
+    entry: &Map<String, Value>,
+    source: &str,
+    uid: Option<&String>,
+) -> Value {
     let mut payload = Map::new();
     payload.insert(
         "mid".to_owned(),
@@ -2854,7 +2858,7 @@ fn unix_timestamp() -> f64 {
         .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
-fn random_index(length: usize) -> usize {
+pub(crate) fn random_index(length: usize) -> usize {
     if length <= 1 {
         return 0;
     }

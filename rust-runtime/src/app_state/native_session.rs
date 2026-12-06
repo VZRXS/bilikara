@@ -1204,7 +1204,9 @@ impl AppState {
         key: String,
         config: Value,
     ) -> Result<(), ApiError> {
-        let config = crate::gatcha_repository::normalize_pool_config(&config);
+        let mut normalized = crate::gatcha_repository::normalize_pool_config(&config);
+        normalized["scope"] = json!(config["scope"].as_str().unwrap_or("pool"));
+        let config = normalized;
         if key.starts_with("device:") || key.starts_with("peer:") {
             if key
                 .strip_prefix("device:")

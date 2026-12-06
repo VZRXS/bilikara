@@ -21,12 +21,23 @@ test('Windows display recovery is installed independently of web controls before
   excludes(native, ['setInterval', 'window.unmaximize(', 'window.show(', 'window.set_focus(']);
 });
 
-test('shared category declarations and full-field tags retain Host/Remote parity', () => {
-  const other = read('static/remote.js');
-  function definitions(text, name) { const block = text.match(new RegExp(`const ${name} = \\[(.*?)\\n\\];`, 's')); assert.ok(block); return Object.fromEntries([...block[1].matchAll(/\{\s*key:\s*"([^"]+)",\s*tags:\s*\[(.*?)\]\s*\}/gs)].map(([, key, tags]) => [key, [...tags.matchAll(/"([^"]+)"/g)].map(v => v[1])])); }
-  assert.deepEqual(definitions(other, 'categoryBrowseDefinitionsRaw'), definitions(app, 'CATEGORY_BROWSE_DEFINITIONS'));
-  function tags(text, name) { const block = text.match(new RegExp(`const ${name} = new Set\\(\\[(.*?)\\]\\.map`, 's')); assert.ok(block); return [...block[1].matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"/g)].map(v => v[1]); }
-  assert.deepEqual(tags(other, 'categoryBrowseFullFieldTags'), tags(app, 'CATEGORY_BROWSE_FULL_FIELD_TAGS'));
+test('Host, Remote and Rust use the same browse definitions and eligible Gacha selections', () => {
+  const definitions = JSON.parse(read('static/catalog-categories.json'));
+  const shared = read('static/catalog-categories.js');
+  for (const markup of [host, remote]) includes(markup, ['/catalog-categories.js', 'id="gatcha-pool-scope"']);
+  for (const client of [app, read('static/remote.js')]) {
+    includes(client, ['BilikaraCatalogCategories?.categories', 'BilikaraCatalogCategories?.usesFullField', 'BilikaraCatalogCategories?.renderScope']);
+  }
+  includes(shared, ['"/catalog-categories.json"', 'definitions.full_field_tags', 'definitions.gatcha_tags']);
+  includes(read('rust-runtime/src/shared_catalog/gatcha.rs'), ['include_str!("../../../static/catalog-categories.json")']);
+  assert.equal(new Set(definitions.categories.map(c => c.key)).size, definitions.categories.length);
+  for (const {key} of definitions.categories) {
+    for (const lang of Object.values(translations)) assert.ok(lang[`search.category.${key}`], key);
+  }
+  for (const {tag, mode, count} of definitions.gatcha_tags) {
+    assert.ok(count >= 100, tag);
+    assert.ok(['tag45', 'full'].includes(mode), tag);
+  }
 });
 
 test('Android display bridge keeps origin, role/generation, local rendering and no Remote adapter', () => {

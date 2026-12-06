@@ -1,5 +1,7 @@
 //! One catalog service for Python FFI, native Host and Internet Remote.
 //! D1 is primary; the verified public Sheets snapshot is a read-only search fallback.
+#[cfg(feature = "native-host")]
+pub(crate) mod gatcha;
 mod operations;
 mod read;
 mod sheets;
@@ -187,6 +189,8 @@ pub(crate) struct CatalogState {
     backoff: VecDeque<(String, Instant, CatalogError)>,
     generation: u64,
     sheets: sheets::SnapshotState,
+    #[cfg(feature = "native-host")]
+    gatcha: Option<Arc<gatcha::Index>>,
     // Conservative process-local exclusions survive snapshot refresh/invalidation.
     exclusions: HashSet<(String, String, String)>,
     exclusions_full: bool,

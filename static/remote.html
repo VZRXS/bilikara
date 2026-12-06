@@ -542,7 +542,7 @@
         </div>
         <div id="gatcha-init-view" class="gatcha-content">
           <div class="gatcha-icon">🎲</div>
-          <p class="gatcha-desc" data-i18n="gatcha.description">从关注的投稿中随机抽取一首歌曲</p>
+          <p class="gatcha-desc" data-i18n="gatcha.description">从所选范围随机抽取一首歌曲</p>
           <p id="gatcha-login-notice" class="gatcha-login-notice" data-i18n="gatcha.loginRequired">请登录 Bilibili 账号</p>
           <button type="button" id="gatcha-button" class="primary-button" data-i18n="gatcha.title">试试运气</button>
         </div>
@@ -652,6 +652,10 @@
                 aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
             </div>
           </div>
+          <label class="gatcha-scope-row">
+            <span data-i18n="gatcha.scope">抽取范围</span>
+            <span class="runtime-settings-select-shell"><select id="gatcha-pool-scope" class="runtime-settings-select"></select></span>
+          </label>
           <section class="binding-sheet-section pool-config-section">
             <div class="pool-config-weight-head">
               <span data-i18n="gatcha.poolWeight">抽取概率</span>
@@ -1236,6 +1240,7 @@
     <script src="/qrcode-generator.js" defer></script>
     <script src="/result-pagination.js" defer></script>
     <script src="/subtab-swipe.js" defer></script>
+    <script src="/catalog-categories.js" defer></script>
     <script src="/browse-search.js" defer></script>
     <script src="/volume-control.js" defer></script>
     <script src="/part-selector.js" defer></script>
