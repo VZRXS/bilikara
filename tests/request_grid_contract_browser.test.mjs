@@ -221,6 +221,146 @@ for (const client of ['host', 'remote']) {
   });
 }
 
+for (const engine of [chromium, webkit]) test(`${engine.name()} Discover long list stays still until user scrolls to append`, {
+  skip: !linux, timeout: 90000,
+}, async t => {
+  const browser = await engine.launch();
+  t.after(() => browser.close());
+  const {page, errors} = await openSession(t, browser, {kind: 'desktop', viewport: [1100, 800]});
+  const offsets = [];
+  let releaseAppend;
+  const appendReady = new Promise(resolve => { releaseAppend = resolve; });
+  let releaseCovers;
+  const coversReady = new Promise(resolve => { releaseCovers = resolve; });
+  await page.route('**/grid-covers/*.svg', async route => {
+    await coversReady;
+    await route.fulfill({body: covers[0], contentType: 'image/svg+xml'});
+  });
+  await page.route('**/api/d1/category-browse**', async route => {
+    const url = new URL(route.request().url());
+    const offset = Number(url.searchParams.get('offset'));
+    offsets.push(offset);
+    if (offset) await appendReady;
+    return route.fulfill({json: {ok:true, data:fixtureApi(url)}});
+  });
+  await page.evaluate(() => {
+    state.developerMode = true;
+    document.body.classList.add('developer-mode');
+  });
+  await visit(page, [['request', 'discover'], ['click', '[data-discover-mode="categories"]'],
+    ['click', '[data-category-browser-grid] [data-category-id]'], ['wait', '[data-category-browse-results] .search-result-item']]);
+  const results = page.locator('[data-category-browse-results]');
+  // Force a bounded, scrollable long list even if the normal layout fits pages.
+  await results.evaluate(node => {
+    node.style.cssText += ';height:260px!important;max-height:260px!important;overflow-y:auto!important';
+    node.tabIndex = 0;
+    node.focus({preventScroll:true});
+    window.originalCards = [...node.children];
+    const firstCover = node.querySelector('.search-result-cover img');
+    firstCover.loading = 'eager';
+    firstCover.addEventListener('load', () => {
+      originalCards[0].style.minHeight = (originalCards[0].offsetHeight + 96) + 'px';
+    }, {once:true});
+    node.scrollTop = node.scrollHeight - node.clientHeight * 1.5;
+  });
+  assert.ok(await results.locator('[data-dev-action="delete-entry"]').count() >= 50);
+  const top = await results.evaluate(node => node.scrollTop);
+  assert.ok(top > 260);
+  await page.evaluate(() => syncRequestSubviewSelection());
+  releaseCovers();
+  await page.waitForFunction(() => window.originalCards[0].style.minHeight);
+  const drift = await results.evaluate(async (node, initial) => {
+    let max = 0;
+    const start = performance.now();
+    while (performance.now() - start < 10000) {
+      max = Math.max(max, Math.abs(node.scrollTop - initial));
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return {max, remembered:state.categoryBrowseScrollPositions.detail};
+  }, top);
+  assert.ok(drift.max <= 1, `idle scroll drift ${drift.max}px`);
+  assert.equal(drift.remembered, 0);
+  assert.deepEqual(offsets, [0]);
+  await results.press('ArrowDown');
+  await page.waitForFunction(() => state.categoryBrowseLoading && state.categoryBrowseScrollPositions.detail > 0);
+  // Let the keyboard scroll finish before measuring the position across the response.
+  const beforeAppend = await results.evaluate(async node => {
+    const start = performance.now();
+    let last = node.scrollTop, stableSince = start;
+    while (performance.now() - stableSince < 400) {
+      await new Promise(requestAnimationFrame);
+      if (node.scrollTop !== last) { last = node.scrollTop; stableSince = performance.now(); }
+      if (performance.now() - start > 3000) throw Error('keyboard scrolling did not settle');
+    }
+    return last;
+  });
+  releaseAppend();
+  await page.waitForFunction(() => state.categoryBrowseItems.length === 200 && !state.categoryBrowseLoading);
+  assert.deepEqual(offsets, [0,100]);
+  const after = await results.evaluate(node => ({
+    retained:originalCards.every((card, index) => node.children[index] === card),
+    count:node.children.length, top:node.scrollTop,
+  }));
+  assert.ok(after.retained);
+  assert.equal(after.count, 200);
+  assert.ok(Math.abs(after.top - beforeAppend) <= 1, `append moved the scroller from ${beforeAppend} to ${after.top}`);
+  assert.deepEqual(errors, []);
+});
+
+for (const engine of [chromium, webkit]) test(`${engine.name()} Discover long scrollbar drag remembers its endpoint and loads once`, {
+  skip: !linux, timeout: 60000,
+}, async t => {
+  const browser = await engine.launch(engine === chromium ? {ignoreDefaultArgs:['--hide-scrollbars']} : {});
+  t.after(() => browser.close());
+  const {page, errors} = await openSession(t, browser, {kind:'desktop', viewport:[1100,800]});
+  const offsets = [];
+  let finishAppend;
+  const appendReady = new Promise(resolve => { finishAppend = resolve; });
+  await page.route('**/api/d1/category-browse**', async route => {
+    const url = new URL(route.request().url()), offset = Number(url.searchParams.get('offset'));
+    offsets.push(offset);
+    if (offset) await appendReady;
+    await route.fulfill({json:{ok:true, data:fixtureApi(url)}});
+  });
+  await visit(page, [['request','discover'], ['click','[data-discover-mode="categories"]'],
+    ['click','[data-category-browser-grid] [data-category-id]'], ['wait','[data-category-browse-results] .search-result-item']]);
+  const results = page.locator('[data-category-browse-results]');
+  await page.addStyleTag({content:`
+    [data-category-browse-results] {height:260px!important;max-height:260px!important;overflow-y:scroll!important;scrollbar-width:auto!important;scrollbar-color:auto!important}
+    [data-category-browse-results]::-webkit-scrollbar {width:16px!important}
+    [data-category-browse-results]::-webkit-scrollbar-thumb {min-height:24px!important;background:#777!important}
+    [data-category-browse-results]::-webkit-scrollbar-button {display:none!important}
+  `});
+  const thumb = await results.evaluate(node => {
+    const r = node.getBoundingClientRect();
+    return {x:r.right - 8, y:r.top + node.clientTop + 8, bottom:r.top + node.clientTop + node.clientHeight - 1};
+  });
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  try {
+    // Hold the thumb still past the old 350 ms input window, then drag in stages.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await page.mouse.move(thumb.x,(thumb.y + thumb.bottom)/2,{steps:12});
+    await page.waitForFunction(() => activeRequestScrollOwner().scrollTop > 0
+      && state.categoryBrowseScrollPositions.detail === activeRequestScrollOwner().scrollTop, null, {timeout:4000});
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await page.mouse.move(thumb.x,thumb.bottom,{steps:18});
+    await page.waitForFunction(() => state.categoryBrowseLoading
+      && activeRequestScrollOwner().scrollHeight - activeRequestScrollOwner().clientHeight - activeRequestScrollOwner().scrollTop <= 1
+      && activeRequestScrollOwner().scrollTop === state.categoryBrowseScrollPositions.detail, null, {timeout:4000});
+  } finally {
+    await page.mouse.up();
+    finishAppend();
+  }
+  await page.waitForFunction(() => state.categoryBrowseItems.length === 200);
+  const end = await results.evaluate(node => node.scrollTop);
+  await results.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await settle(page);
+  assert.equal(await page.evaluate(()=>state.categoryBrowseScrollPositions.detail),end);
+  assert.deepEqual(offsets,[0,100]);
+  assert.deepEqual(errors,[]);
+});
+
 test('narrow desktop Request sheet paints the shared floating surface over the stage [U-005]', {
   skip: !linux, timeout: 60000,
 }, async t => {

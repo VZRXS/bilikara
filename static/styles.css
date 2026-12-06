@@ -9935,6 +9935,11 @@ body[data-tauri-platform="linux"] .app-shell {
   scrollbar-gutter: auto;
 }
 
+.request-discover-view [data-category-browse-results],
+.request-discover-view [data-d1-browse-results] {
+  overflow-anchor: none;
+}
+
 .request-discover-view .category-browser-detail {
   overflow: hidden;
 }

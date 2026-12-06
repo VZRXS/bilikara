@@ -4353,6 +4353,7 @@ function activeRequestScrollOwner() {
     if (state.catalogAdvancedTool) {
       return elements.catalogAdvancedView;
     }
+    if (elements.requestWorkspace?.dataset.resultScrollOwner === "panel") return elements.requestWorkspace;
     const mode = normalizeDiscoverMode(state.discoverMode);
     if (mode === "categories") {
       return state.categoryBrowseLevel === "detail"
@@ -4445,7 +4446,9 @@ function restoreRequestScrollPosition() {
     state.requestScrollRestoring = true;
     owner.scrollTop = expectedScrollTop;
     window.requestAnimationFrame(() => {
-      if (state.requestScrollRestoreToken !== restoreToken || activeRequestScrollOwner() !== owner) {
+      if (state.requestScrollRestoreToken !== restoreToken) return;
+      if (activeRequestScrollOwner() !== owner) {
+        state.requestScrollRestoring = false;
         return;
       }
       owner.scrollTop = expectedScrollTop;
@@ -8539,6 +8542,26 @@ function renderSearchResultPage(container, items, emptyText, originContainer = c
   container.replaceChildren(...items.map(item => createSearchResultItem(item, {requestOrigin, review})));
 }
 
+const renderedDiscoverResults = new WeakMap();
+function renderDiscoverResultItems(container, items, emptyText) {
+  if (androidBrowseEnabled() || !items.length) {
+    renderedDiscoverResults.delete(container);
+    renderSearchResultItems(container, items, emptyText);
+    return;
+  }
+  const previous = renderedDiscoverResults.get(container);
+  if (previous && previous.language === state.language && previous.items.length === container.childElementCount) {
+    if (previous.items === items) return;
+    if (items.length >= previous.items.length && previous.items.every((item, index) => items[index] === item)) {
+      appendSearchResultItems(container, items.slice(previous.items.length));
+      previous.items = items;
+      return;
+    }
+  }
+  renderSearchResultItems(container, items, emptyText);
+  renderedDiscoverResults.set(container, {items, language:state.language});
+}
+
 function appendSearchResultItems(container, items) {
   if (!container || !items.length) {
     return;
@@ -8880,7 +8903,7 @@ function renderD1BrowseView() {
   }
   if (results) {
     if (level === "items") {
-      renderSearchResultItems(results, items, state.d1BrowseLoading ? t("search.browseLoading") : t("search.sharedNoResults"));
+      renderDiscoverResultItems(results, items, state.d1BrowseLoading ? t("search.browseLoading") : t("search.sharedNoResults"));
     } else {
       hideAndroidBrowsePages(results);
       results.innerHTML = "";
@@ -8978,9 +9001,6 @@ async function loadD1Browse({ kind = state.d1BrowseKind || "name", letter = stat
           state.d1BrowseError = isolatedMode.error;
         }
         renderD1BrowseView();
-        if (typeof restoreRequestScrollPosition === "function") {
-          restoreRequestScrollPosition();
-        }
       }
     }
   }
@@ -9708,7 +9728,7 @@ function createCategoryBrowseBackCard() {
   return button;
 }
 
-function renderCategoryBrowseView() {
+function renderCategoryBrowseView(appending = false) {
   const view = ensureCategoryBrowseView();
   if (!view) {
     return;
@@ -9745,7 +9765,10 @@ function renderCategoryBrowseView() {
   if (queryInput) {
     queryInput.placeholder = t("search.browseItemPlaceholder");
   }
-  if (tabs) {
+  if (tabs && appending) {
+    const active = tabs.querySelector(".active");
+    if (active) active.disabled = state.categoryBrowseLoading;
+  } else if (tabs) {
     tabs.innerHTML = "";
     const backButton = createCategoryBrowseBackCard();
     backButton.disabled = false;
@@ -9758,7 +9781,7 @@ function renderCategoryBrowseView() {
     });
   }
   if (results) {
-    renderSearchResultItems(results, state.categoryBrowseItems, state.categoryBrowseLoading ? t("search.browseLoading") : t("search.sharedNoResults"));
+    renderDiscoverResultItems(results, state.categoryBrowseItems, state.categoryBrowseLoading ? t("search.browseLoading") : t("search.sharedNoResults"));
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
@@ -9793,8 +9816,8 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
     state.categoryBrowseScrollPositions.detail = 0;
   }
   state.categoryBrowseLoading = true;
-  renderCategoryBrowseView();
-  restoreRequestScrollPosition();
+  renderCategoryBrowseView(append);
+  if (!append) restoreRequestScrollPosition();
   try {
     const data = await fetchD1CategoryBrowse({
       tags: category.tags,
@@ -9807,7 +9830,8 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
     }
     const nextItems = Array.isArray(data.items) ? data.items : [];
     state.categoryBrowseMatchedCount = Number.isSafeInteger(data.matched_count) && data.matched_count >= 0 ? data.matched_count : null;
-    state.categoryBrowseItems = append ? mergeCategoryBrowseItems(state.categoryBrowseItems, nextItems) : mergeCategoryBrowseItems([], nextItems);
+    const previous = append ? state.categoryBrowseItems : [];
+    state.categoryBrowseItems = mergeCategoryBrowseItems(previous, nextItems);
     state.categoryBrowseHasMore = Boolean(data.has_more);
     state.categoryBrowseOffset = Number(data.next_offset ?? (append ? state.categoryBrowseOffset + nextItems.length : nextItems.length)) || state.categoryBrowseItems.length;
     state.categoryBrowseLoaded = true;
@@ -9820,8 +9844,7 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
     if (state.categoryBrowseSeq === searchSeq) {
       state.categoryBrowseLoading = false;
       state.categoryBrowseLoaded = true;
-      renderCategoryBrowseView();
-      restoreRequestScrollPosition();
+      renderCategoryBrowseView(append);
     }
   }
 }
@@ -25176,24 +25199,72 @@ elements.requestWorkspace?.addEventListener("click", async (event) => {
   }
 });
 
-elements.requestWorkspace?.addEventListener("scroll", (event) => {
-  const target = event.target;
-  const owner = activeRequestScrollOwner();
-  if (state.requestScrollRestoring || target !== owner) {
-    return;
+// Layout changes and script writes also emit scroll events. Only input in the
+// active Discover scroller may update its navigation history or fetch more songs.
+function bindDiscoverScroll(workspace) {
+  if (!workspace) return;
+  let gesture = null;
+  function noteInput(event) {
+    if (state.requestSubview !== "discover" || state.catalogAdvancedTool) return;
+    const owner = activeRequestScrollOwner();
+    if (!owner?.contains(event.target)) return;
+    if (event.type === "keydown" && (event.defaultPrevented || event.target.closest("input, textarea, select, [contenteditable=true]")
+      || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))) return;
+    if (event.type === "pointerdown" || event.type === "pointermove") {
+      if (event.pointerType === "touch" || !event.buttons || (event.type === "pointerdown" && event.target !== owner)) return;
+    }
+    const continuing = event.type === "pointermove" || event.type === "touchmove";
+    if (!continuing || gesture?.owner !== owner) {
+      gesture = {owner, restoreToken:state.requestScrollRestoreToken, expansion:state.requestWorkspaceExpansion,
+        pointerId:null, touching:false, top:owner.scrollTop};
+    }
+    if (event.type === "pointerdown") gesture.pointerId = event.pointerId;
+    if (event.type === "touchstart" || event.type === "touchmove") gesture.touching = true;
+    gesture.until = performance.now() + 350;
   }
-  const mode = normalizeDiscoverMode(state.discoverMode);
-  if (mode === "categories") {
-    rememberDiscoverHierarchyScrollPosition(target, "categories");
-    if (state.categoryBrowseLevel === "detail") {
+  for (const type of ["wheel", "touchstart", "touchmove", "pointerdown", "pointermove", "keydown"]) {
+    workspace.addEventListener(type, noteInput, {passive:true});
+  }
+  // Native scrollbar thumbs can keep scrolling without sending pointermove.
+  function releasePointer(event) {
+    if (gesture?.pointerId !== event.pointerId) return;
+    // The browser may deliver the last scroll event after the release.
+    acceptScroll(gesture.owner);
+    gesture = null;
+  }
+  window.addEventListener("pointerup", releasePointer, true);
+  window.addEventListener("pointercancel", releasePointer, true);
+  window.addEventListener("pointermove", event => {
+    if (!event.buttons && gesture?.pointerId === event.pointerId) releasePointer(event);
+  }, true);
+  window.addEventListener("blur", () => { gesture = null; });
+  window.addEventListener("touchend", event => {
+    if (!gesture?.touching || event.touches.length) return;
+    gesture.touching = false;
+    gesture.until = performance.now() + 1500;
+  }, {capture:true, passive:true});
+  window.addEventListener("touchcancel", () => { if (gesture?.touching) gesture = null; }, true);
+  function acceptScroll(target) {
+    if (state.requestSubview !== "discover" || state.catalogAdvancedTool || state.requestScrollRestoring ||
+        target !== gesture?.owner || target !== activeRequestScrollOwner() ||
+        gesture.restoreToken !== state.requestScrollRestoreToken || gesture.expansion !== state.requestWorkspaceExpansion) return;
+    const now = performance.now();
+    if (gesture.pointerId === null && !gesture.touching && now > gesture.until) return;
+    if (target.scrollTop === gesture.top) return;
+    gesture.top = target.scrollTop;
+    gesture.until = Math.max(gesture.until, now + 350);
+    const mode = normalizeDiscoverMode(state.discoverMode);
+    rememberDiscoverHierarchyScrollPosition(target, mode);
+    if (mode === "categories" && state.categoryBrowseLevel === "detail" && !androidBrowseEnabled()) {
       maybeLoadMoreCategoryBrowse(target);
     }
-  } else if (mode === "name") {
-    rememberDiscoverHierarchyScrollPosition(target, "name");
-  } else if (mode === "artist") {
-    rememberDiscoverHierarchyScrollPosition(target, "artist");
   }
-}, true);
+  workspace.addEventListener("scroll", event => acceptScroll(event.target), true);
+  workspace.addEventListener("scrollend", event => {
+    if (gesture?.owner === event.target && gesture.pointerId === null && !gesture.touching) gesture = null;
+  }, true);
+}
+bindDiscoverScroll(elements.requestWorkspace);
 
 elements.followUpGrid?.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-uid]");

@@ -310,3 +310,60 @@ test('source dragging uses the whole-panel owner only in compact overlay flow [B
   reset();move(10);assert.equal(panel.scrollTop,100,'top edge uses the same panel');
   panelFlow=false;assert.equal(editor.scrollOwner(),inner,'rotation/resident layout restores bounded ownership');
 });
+
+test('Discover keeps touch momentum through the last frame and excludes programmatic restoration', () => {
+  let now = 0;
+  const positions = [], nearBottom = [];
+  function events() {
+    const handlers = new Map();
+    return {addEventListener(type, fn) { handlers.set(type, fn); },
+      fire(type, target, extra = {}) { handlers.get(type)?.({type, target, ...extra}); }};
+  }
+  const workspace = events(), window = events();
+  const owner = {scrollTop:0, contains:target=>target === owner};
+  const state = {requestSubview:'discover', discoverMode:'categories', categoryBrowseLevel:'detail',
+    requestScrollRestoreToken:0};
+  const frames = [];
+  window.requestAnimationFrame = fn => frames.push(fn);
+  const ctx = vm.createContext({workspace, window, state, performance:{now:()=>now},
+    normalizeRequestSubview:x=>x, normalizeDiscoverMode:x=>x, activeRequestScrollOwner:()=>owner,
+    discoverHierarchyScrollPosition:()=>950, androidBrowseEnabled:()=>false,
+    rememberDiscoverHierarchyScrollPosition:node=>positions.push(node.scrollTop),
+    maybeLoadMoreCategoryBrowse:node=>{ if (node.scrollTop >= 900) nearBottom.push(node.scrollTop); }});
+  const app = load('app.js').replace(/\r\n/g,'\n');
+  for (const name of ['bindDiscoverScroll','restoreRequestScrollPosition']) {
+    const start = app.indexOf('function '+name+'(');
+    vm.runInContext(app.slice(start,app.indexOf('\n}',start)+2),ctx);
+  }
+  ctx.bindDiscoverScroll(workspace);
+  function scroll(time, top) {
+    now = time; owner.scrollTop = top; workspace.fire('scroll',owner);
+  }
+  workspace.fire('touchstart',owner);
+  workspace.fire('touchmove',owner);
+  scroll(50,30);
+  window.fire('touchend',owner,{touches:[]});
+  // The compositor can deliver the first momentum frame after a pause. Later
+  // frames continue beyond the initial grace period while scrolling is active.
+  for (let t = 900; t <= 2400; t += 250) scroll(t,t / 2);
+  assert.deepEqual(positions,[30,450,575,700,825,950,1075,1200]);
+  assert.deepEqual(nearBottom,[950,1075,1200]);
+  scroll(3000,1300);
+  assert.equal(positions.at(-1),1200,'an idle script write does not advance the list');
+  workspace.fire('touchstart',owner);
+  window.fire('touchend',owner,{touches:[]});
+  ctx.restoreRequestScrollPosition();
+  workspace.fire('scroll',owner);
+  while (frames.length) frames.shift()();
+  workspace.fire('scroll',owner);
+  assert.equal(owner.scrollTop,950);
+  assert.equal(positions.at(-1),1200,'restoring a saved position cancels the old input window');
+  assert.equal(nearBottom.length,3);
+  workspace.fire('touchstart',owner);
+  window.fire('touchend',owner,{touches:[]});
+  scroll(3100,1100);
+  workspace.fire('scrollend',owner);
+  scroll(3101,1300);
+  assert.equal(positions.at(-1),1100,'a script write after scrollend is ignored immediately');
+  assert.equal(nearBottom.length,4);
+});
