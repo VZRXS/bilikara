@@ -318,6 +318,7 @@ for (const role of ['host', 'remote']) {
       draws++;
       await drawGate;
       await route.fulfill({json: {ok: true, data: {bvid: 'BV1234567890', title: choices[scope],
+        catalog_stale: true, catalog_reason: draws === 1 ? 'shrink_rejected' : 'shrink_accepted_after_confirm',
         source: 'sheets', url: 'https://www.bilibili.com/video/BV1234567890'}}});
     });
     // This fixture exercises an already logged-in client, including its existing draw guard.
@@ -354,6 +355,12 @@ for (const role of ['host', 'remote']) {
       assert.equal(await button.isDisabled(), true);
       releaseDraw();
       await page.waitForFunction(title => !state.gatchaDrawBusy && state.gatchaCandidate?.title === title, title);
+      const notice = await page.evaluate(role => {
+        const output = role === 'host' ? elements.gatchaMessage : (elements.toastMessage || elements.appToast);
+        return {text: output.textContent, translated: t('gatcha.' + state.gatchaCandidate.catalog_reason)};
+      }, role);
+      assert.equal(notice.text, notice.translated);
+      assert.ok(notice.text && !notice.text.startsWith('gatcha.'));
       assert.equal(draws, previous + 1);
       assert.equal(await button.getAttribute('aria-busy'), null);
     }

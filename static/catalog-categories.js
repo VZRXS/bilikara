@@ -38,6 +38,13 @@
   }
 
   window.BilikaraCatalogCategories = {
+    shrinkMessage(song, t) {
+      switch (song.catalog_reason) {
+        case "shrink_rejected": return t("gatcha.shrink_rejected");
+        case "shrink_accepted_after_confirm": return t("gatcha.shrink_accepted_after_confirm");
+        default: return null;
+      }
+    },
     load, renderScope, get categories() { return categories; },
     usesFullField: tag => fullFields.has(tagKey(tag)),
   };

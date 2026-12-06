@@ -10303,7 +10303,8 @@ async function handleGatchaDraw(event = null) {
     state.gatchaCandidate = payload.data;
     state.gatchaView = "candidate";
     state.gatchaDrawError = "";
-    setGatchaMessage(payload.data.catalog_stale ? t("gatcha.catalogStale") : "");
+    setGatchaMessage(window.BilikaraCatalogCategories?.shrinkMessage?.(payload.data, t)
+      ?? (payload.data.catalog_stale ? t("gatcha.catalogStale") : ""));
     return true;
   } catch (error) {
     if (state.gatchaDrawSequence === drawSequence) {

@@ -2235,6 +2235,8 @@ impl AppState {
         // Readiness alone cannot explain post-seek output-clock recovery.
         // These additions accept measurements only, never arbitrary text/URLs.
         for key in [
+            "consecutive",
+            "first_rejected",
             "audio_current_time",
             "video_current_time",
             "drift_seconds",

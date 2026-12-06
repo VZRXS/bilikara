@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import http from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -29,6 +30,9 @@ function publicPeer(host, peer = 'fixture-peer') {
 test('catalog Gacha revalidates the Worker snapshot, falls back to Google and serves stale draws during backoff', {timeout: 90000}, async () => {
   const {home, data} = seed();
   const csv = readFileSync(path.join(root, 'tests/fixtures/gatcha-catalog.csv'));
+  const compressed = gzipSync(csv);
+  assert.notEqual(compressed.length, csv.length);
+  const weakTag = 'W/"worker1"';
   writeFileSync(path.join(data,'host-state.json'), JSON.stringify({schema_version:1, state:{
     session_started_at:1, session_played_file:'played.json', updated_at:1, gatcha_pool_preferences:{':default':{scope:'tag:removed'}}
   }}));
@@ -43,9 +47,22 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
       res.writeHead(200, {'Content-Type':'text/csv'});
       res.write(csv.subarray(0, 16));
     } else if (mode === 'unchanged') {
-      res.writeHead(304).end();
-    } else if (mode === 'worker' || mode === 'fallback' && req.url === google) {
-      res.writeHead(200, {'Content-Type':'text/csv', ETag: req.url === worker ? '"worker1"' : '"google1"'}).end(csv);
+      res.writeHead(req.headers['if-none-match'] === weakTag ? 304 : 412, {ETag:'"worker1"'}).end();
+    } else if (mode === 'worker' && req.url === worker && req.headers['accept-encoding'] === 'gzip') {
+      res.writeHead(200, {'Content-Type':'text/csv', 'Content-Encoding':'gzip',
+        'Content-Length':compressed.length, ETag:weakTag}).end(compressed);
+    } else if (mode === 'fallback' && req.url === worker) {
+      res.writeHead(200, {'Content-Type':'text/csv', 'Content-Encoding':'br'}).end(csv);
+    } else if (mode === 'truncated') {
+      // All CSV bytes decompress, but the final gzip trailer is incomplete.
+      res.writeHead(200, {'Content-Type':'text/csv', 'Content-Encoding':'gzip', ETag:'"incomplete"'})
+        .end(compressed.subarray(0, compressed.length - 1));
+    } else if (mode === 'long-tag' && req.url === worker) {
+      res.writeHead(200, {'Content-Type':'text/csv', ETag:'"' + 'x'.repeat(511) + '"'}).end(csv);
+    } else if (mode === 'fallback' && req.url === google) {
+      res.writeHead(200, {'Content-Type':'text/csv', 'Content-Encoding':'gzip', ETag:'"google1"'});
+      res.write(compressed.subarray(0, 5));
+      res.end(compressed.subarray(5)); // Chunked gzip without Content-Length.
     } else {
       res.writeHead(503, {'Retry-After':'60'}).end();
     }
@@ -84,6 +101,8 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
     const expire = () => writeFileSync(file, JSON.stringify({...read(), validated:1, next_attempt:0}));
     const snapshot = path.join(path.dirname(file), read().alternate ? 'snapshot-alt.csv' : 'snapshot.csv');
     const original = statSync(snapshot);
+    assert.deepEqual(readFileSync(snapshot), csv);
+    assert.equal(read().etag, weakTag);
     host = await start();
     await waitSource('worker');
     assert.deepEqual(calls, [[worker,null]], 'fresh restart and draws perform no catalog requests');
@@ -94,7 +113,8 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
     await waitFor(() => read().validated > 1, '304 did not renew receipt');
     assert.equal((await host.api(draw)).catalog_stale, false);
     assert.equal(statSync(snapshot).mtimeMs, original.mtimeMs);
-    assert.deepEqual(calls.splice(0), [[worker,null],[worker,'"worker1"']]);
+    assert.deepEqual(calls.splice(0), [[worker,null],[worker,weakTag]]);
+    assert.equal(read().etag, '"worker1"', 'adopt the validator returned by the 304');
     await close();
     expire();
     mode = 'fallback';
@@ -102,8 +122,10 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
     await waitSource('google');
     assert.deepEqual(calls.splice(0), [[worker,'"worker1"'],[google,null]]);
     await close();
-    mode = 'offline';
+    const good = read();
+    const googleFile = path.join(path.dirname(file), good.alternate ? 'snapshot-alt.csv' : 'snapshot.csv');
     for (const failures of [1,2]) {
+      mode = failures === 1 ? 'truncated' : 'offline';
       expire();
       host = await start();
       await waitFor(() => read().failures === failures, 'both sources failed');
@@ -112,6 +134,8 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
       const old = await host.api(draw);
       assert.equal(old.bvid, 'BV1234567891');
       assert.equal(old.catalog_stale, true);
+      assert.equal(read().etag, good.etag);
+      assert.deepEqual(readFileSync(googleFile), csv);
       assert.deepEqual(calls.splice(0), [[worker,null],[google,'"google1"']]);
       await close();
       host = await start();
@@ -129,9 +153,19 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
     const elapsed = await exited;
     console.log('Host exit during stalled CSV response:', Math.round(elapsed), 'ms');
     assert.ok(elapsed < 1000, 'shutdown with an outstanding download took ' + elapsed + ' ms');
-    assert.deepEqual(calls, [[worker,null]]);
+    assert.deepEqual(calls.splice(0), [[worker,null]]);
     assert.equal(read().failures, 2, 'shutdown must not penalize the next start');
     assert.equal(existsSync(path.join(path.dirname(file),'snapshot.tmp')), false);
+    mode = 'long-tag';
+    for (let i = 0; i < 2; i++) {
+      expire();
+      host = await start();
+      await waitFor(() => read().validated > 1, 'usable CSV with oversized ETag');
+      assert.equal(read().source, 'worker');
+      assert.equal(read().etag, null);
+      assert.deepEqual(calls.splice(0), [[worker,null]], 'oversized ETag must never be sent back');
+      await close();
+    }
     // Older Hosts stored only the Google URL hash, the CSV and its mtime.
     const currentDir = path.dirname(file);
     const legacyKey = createHash('sha256').update(base + google).digest('hex');
@@ -159,25 +193,36 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
 test('catalog Gacha rejects truncated snapshots from either provider before publishing', {timeout: 60000}, async () => {
   const {home, data} = seed();
   const header = 'bvid,title,url,mid,owner_name,tag_1,tag_2,tag_3,tag_4,tag_5';
-  let counts, revision = 0, host, receipt;
+  let counts, revision = 0, tagged = true, host, receipt;
+  const requests = [];
   const server = http.createServer((req, res) => {
+    requests.push(req.url);
     const count = counts[req.url === '/catalog-snapshot.csv' ? 0 : 1];
+    if (count === 'offline') return res.writeHead(503).end();
+    if (count === 'unchanged') {
+      return res.writeHead(req.headers['if-none-match'] === `"${revision}"` ? 304 : 412).end();
+    }
     const rows = Array.from({length: count}, (_, i) => `BV123456789${i},version ${revision},,1,A,,,,偶像,`);
     // Complete CSV rows, including duplicates that give no additional songs.
-    res.writeHead(200, {'Content-Type':'text/csv', ETag:`"${revision}"`})
+    res.writeHead(200, {'Content-Type':'text/csv', ...(tagged ? {ETag:`"${revision}"`} : {})})
       .end([header, ...rows, ...rows].join('\n') + '\n');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const read = () => JSON.parse(readFileSync(receipt));
-  async function refresh(workerSongs, googleSongs) {
+  async function refresh(workerSongs, googleSongs, {version = revision + 1, etag = true, ageWorker = false, editReceipt} = {}) {
     if (host) {
       await host.close();
       host = null;
-      writeFileSync(receipt, JSON.stringify({...read(), next_attempt:0}));
+      const saved = read();
+      if (ageWorker) saved.pending_shrinks.worker.first_rejected -= 48 * 3600;
+      editReceipt?.(saved);
+      writeFileSync(receipt, JSON.stringify({...saved, next_attempt:0}));
     }
     counts = [workerSongs, googleSongs];
-    revision++;
+    requests.length = 0;
+    revision = version;
+    tagged = etag;
     host = await RunningHost.start(executable, home,
       ['--headless','--port','0','--data-dir',data,'--static-dir',path.join(root,'static')],
       {...isolatedEnvironment(home), BILIKARA_GATCHA_SNAPSHOT_ENABLED:'1',
@@ -202,8 +247,8 @@ test('catalog Gacha rejects truncated snapshots from either provider before publ
     const csv = readFileSync(file);
     const failed = await refresh(2, 1);
     assert.deepEqual(await rejections(), [
-      ['worker','缩水，拒绝','有效歌曲数从 5 降至 2'],
-      ['google','缩水，拒绝','有效歌曲数从 5 降至 1'],
+      ['worker','shrink_rejected','5 → 2'],
+      ['google','shrink_rejected','5 → 1'],
     ]);
     assert.equal(failed.failures, 1);
     assert.ok(failed.next_attempt >= Math.floor(Date.now()/1000) + 3595);
@@ -214,14 +259,86 @@ test('catalog Gacha rejects truncated snapshots from either provider before publ
       return song.catalog_stale && song;
     }, 'old index remains playable during backoff');
     assert.equal(retained.title, 'version 2');
+    assert.equal(retained.catalog_reason, 'shrink_rejected');
     assert.equal((await refresh(4, 0)).etag, '"4"', 'normal update clears backoff');
     const half = await refresh(1, 2);
     assert.equal(half.source, 'google');
     assert.equal(half.failures, 0);
     assert.equal(half.etag, '"5"', 'exactly half is eligible');
-    assert.deepEqual(await rejections(), [['worker','缩水，拒绝','有效歌曲数从 4 降至 1']]);
+    assert.deepEqual(await rejections(), [['worker','shrink_rejected','4 → 1']]);
     await waitFor(async () => (await host.api('/api/gatcha/candidate')).title === 'version 5',
       'accepted Google snapshot was not published');
+    await refresh(5, 0);
+    const first = await refresh(2, 1, {etag:false});
+    assert.equal(first.pending_shrinks.worker.consecutive, 1);
+    // Same count with different bytes starts again even if the old result was already 48 hours old.
+    const changed = await refresh(2, 1, {etag:false, ageWorker:true});
+    assert.equal(changed.pending_shrinks.worker.consecutive, 1);
+    assert.ok(changed.pending_shrinks.worker.first_rejected >= first.pending_shrinks.worker.first_rejected);
+    assert.notEqual(changed.pending_shrinks.worker.digest, first.pending_shrinks.worker.digest);
+    const second = await refresh(2, 5, {version:8, etag:false, ageWorker:true});
+    assert.equal(second.source, 'google');
+    assert.equal(second.pending_shrinks.worker.consecutive, 2);
+    const both = ['/catalog-snapshot.csv', '/sheets'];
+    const expireValidation = saved => { saved.validated -= 86400; };
+    for (const consecutive of [3,4]) {
+      const complete = await refresh(2, 5, {version:8, editReceipt:expireValidation});
+      assert.deepEqual(requests, both);
+      assert.equal(complete.source, 'google');
+      assert.equal(complete.pending_shrinks.worker.consecutive, consecutive);
+      const cached = path.join(path.dirname(receipt), complete.alternate ? 'snapshot-alt.csv' : 'snapshot.csv');
+      assert.match(readFileSync(cached, 'utf8'), /BV1234567894/);
+      const events = (await host.api('/api/diagnostics/native')).events;
+      assert.ok(events.some(e => e.reason === 'shrink_rejected' && e.kind === 'worker'
+        && e.consecutive === consecutive && e.first_rejected === complete.pending_shrinks.worker.first_rejected));
+      assert.ok(!events.some(e => e.reason === 'shrink_accepted_after_confirm'));
+    }
+    const unchanged = await refresh(2, 'unchanged', {version:8, editReceipt:expireValidation});
+    assert.deepEqual(requests, both);
+    assert.equal(unchanged.source, 'google', '304 revalidates the existing full snapshot');
+    assert.equal(unchanged.failures, 0);
+    const protectedCache = await refresh(2, 'offline', {version:8});
+    assert.deepEqual(requests, both);
+    assert.equal(protectedCache.source, 'google', 'recent full cache survives an unavailable provider');
+    assert.equal(protectedCache.failures, 1);
+    const expired = await refresh(2, 'offline', {version:8, editReceipt:expireValidation});
+    assert.deepEqual(requests, both);
+    assert.equal(expired.source, 'worker', 'a confirmed shrink can replace an expired cache when Google is unavailable');
+    assert.equal(expired.failures, 0);
+
+    await refresh(5, 0);
+    for (const consecutive of [1,2]) {
+      const waiting = await refresh(2, 2, {version:12});
+      assert.deepEqual(requests, both);
+      assert.equal(waiting.failures, consecutive);
+      for (const provider of ['worker','google']) assert.equal(waiting.pending_shrinks[provider].consecutive, consecutive);
+    }
+    const accepted = await refresh(2, 2, {version:12, editReceipt(saved) {
+      for (const observation of Object.values(saved.pending_shrinks)) observation.first_rejected -= 48 * 3600;
+    }});
+    assert.deepEqual(requests, both);
+    assert.equal(accepted.source, 'worker');
+    assert.equal(accepted.pending_shrinks, undefined);
+    assert.equal(accepted.failures, 0);
+    const events = (await host.api('/api/diagnostics/native')).events;
+    assert.ok(events.some(e => e.reason === 'shrink_accepted_after_confirm' && e.kind === 'worker'
+      && e.message === '5 → 2' && e.consecutive === 3 && e.first_rejected <= accepted.validated - 48 * 3600));
+    await waitFor(async () => {
+      const song = await host.api('/api/gatcha/candidate');
+      return song.catalog_source === 'worker' && !song.catalog_stale && song.catalog_reason === 'shrink_accepted_after_confirm';
+    }, 'confirmed shrink was not published after restart');
+    assert.equal(accepted.shrink_notice_until, accepted.validated + 86400);
+    const renewed = await refresh('unchanged', 0, {version:12});
+    assert.equal(renewed.shrink_notice_until, accepted.shrink_notice_until, '304 does not reset the acceptance notice');
+    assert.equal((await host.api('/api/gatcha/candidate')).catalog_reason, 'shrink_accepted_after_confirm');
+    await refresh('offline', 'offline');
+    const stale = await host.api('/api/gatcha/candidate');
+    assert.equal(stale.catalog_stale, true);
+    assert.equal(stale.catalog_reason, 'shrink_accepted_after_confirm');
+    await refresh('unchanged', 0, {version:12, editReceipt(saved) {
+      saved.shrink_notice_until = Math.floor(Date.now()/1000) - 1;
+    }});
+    assert.equal((await host.api('/api/gatcha/candidate')).catalog_reason, undefined, 'notice expires independently of revalidation');
   } finally {
     try {await host?.close();} finally {
       server.closeAllConnections();

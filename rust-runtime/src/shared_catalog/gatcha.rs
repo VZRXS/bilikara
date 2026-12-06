@@ -223,12 +223,21 @@ impl Index {
     }
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ShrinkReason {
+    ShrinkRejected,
+    ShrinkAcceptedAfterConfirm,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Snapshot {
     index: Arc<Index>,
     source: String,
     validated: u64,
     failed: bool,
+    shrink_reason: Option<ShrinkReason>,
+    shrink_notice_until: u64,
     base: String,
 }
 
@@ -256,9 +265,19 @@ pub(crate) fn draw(scope: &str) -> Result<Value, CatalogError> {
     }
     let mut result = snapshot.index.draw(scope, &bvids, &mids)?;
     result["catalog_source"] = json!(snapshot.source);
-    result["catalog_stale"] = json!(
-        snapshot.failed || snapshot::now().saturating_sub(snapshot.validated) >= DAY.as_secs()
-    );
+    let at = snapshot::now();
+    let reason = if at < snapshot.shrink_notice_until {
+        Some(ShrinkReason::ShrinkAcceptedAfterConfirm)
+    } else {
+        snapshot
+            .shrink_reason
+            .filter(|r| matches!(r, ShrinkReason::ShrinkRejected))
+    };
+    if let Some(reason) = reason {
+        result["catalog_reason"] = json!(reason);
+    }
+    result["catalog_stale"] =
+        json!(snapshot.failed || at.saturating_sub(snapshot.validated) >= DAY.as_secs());
     Ok(result)
 }
 

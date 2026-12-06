@@ -5623,7 +5623,8 @@ async function handleGatchaDraw() {
     state.gatchaCandidate = payload.data;
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
     renderGatchaView();
-    setGatchaMessage(payload.data.catalog_stale ? t("gatcha.catalogStale") : "");
+    setGatchaMessage(window.BilikaraCatalogCategories?.shrinkMessage?.(payload.data, t)
+      ?? (payload.data.catalog_stale ? t("gatcha.catalogStale") : ""));
   } catch (error) {
     setGatchaMessage(error.message, true);
   } finally {
