@@ -274,10 +274,12 @@ pub(super) fn run_next(context: &HostContext) -> bool {
     });
     let failed = result.is_err() || result.as_ref().is_ok_and(partial_refresh);
     if let Ok(value) = &mut result {
-        let _ = control.commit(|| {
-            catalog_append::source_result(value);
-            Ok(())
-        });
+        let _ = catalog_append::source_result(
+            &context.directory,
+            value,
+            job.folder_ids.is_some(),
+            &control,
+        );
     }
     if control.check().is_ok() {
         publish_favorites_timestamp(&context.directory);

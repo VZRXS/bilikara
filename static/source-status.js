@@ -24,6 +24,19 @@
     return ["uids", "favorites"].filter(key => queuedChanges.includes(key) || (Number(sources[key]) > 0
       && (!previous || sources.generation !== previous.generation || sources[key] !== previous[key])));
   }
+  function showSharingResult(element, message, result, translate) {
+    if (!element) return false;
+    const count = result?.skipped_unqualified;
+    if (!Number.isSafeInteger(count) || count <= 0) {
+      if (element.dataset.sharingResult) element.textContent = "";
+      delete element.dataset.sharingResult;
+      return false;
+    }
+    const detail = [message, translate("favlist.skippedUnqualified", {count})].join(" ");
+    element.dataset.sharingResult = detail;
+    element.textContent = detail;
+    return true;
+  }
   function takeCompletion(task = {}, saving = false) {
     const signature = JSON.stringify([task.busy, task.background_busy, task.last_status,
       task.last_updated_at, task.last_message, task.last_error,
@@ -150,6 +163,6 @@
       for (const card of container.querySelectorAll('.follow-up-button')) syncCard(card, task, translate);
     }
   }
-  root.BilikaraSourceStatus = {sync, syncCard, sourceState, emptyText, setBusy, queueReload, flush, takeCompletion, takeSourceChanges,
+  root.BilikaraSourceStatus = {showSharingResult, sync, syncCard, sourceState, emptyText, setBusy, queueReload, flush, takeCompletion, takeSourceChanges,
     queuedSources, rememberSource, selectedFolderId, selectedFolder};
 })(window);

@@ -827,7 +827,7 @@ fn refresh(
             operation,
         },
         rebuild: rebuild.filter(|_| lease.automatic),
-        catalog: Some(catalog_append::completion()),
+        catalog: Some(catalog_append::completion(&context.directory)),
     };
     let stop = context.stop.clone();
     context
@@ -1117,10 +1117,12 @@ pub(super) fn write(
     // Restore preview.1's post-write moderation append, stripping candidates
     // before HTTP/Remote. Keep the credential-fenced lease through publication.
     if let Ok(value) = &mut result
-        && let Err(error) = control.commit(|| {
-            catalog_append::source_result(value);
-            Ok(())
-        })
+        && let Err(error) = catalog_append::source_result(
+            &context.directory,
+            value,
+            path == "/api/gatcha/favlist",
+            &control,
+        )
     {
         result = Err(ApiError::new(409, &error.kind, error.message));
     }

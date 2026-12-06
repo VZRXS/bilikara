@@ -364,16 +364,24 @@ pub(crate) fn assemble(
     }
 }
 
-fn artifact(
+pub(super) fn capture(
     context: &HostContext,
     identity: &Identity,
     body: &Value,
-) -> Result<DiagnosticResult, ApiError> {
+) -> Result<
+    (
+        DiagnosticRequest,
+        Option<Arc<crate::dlna::diagnostics::SessionTrace>>,
+    ),
+    ApiError,
+> {
     let aria2_available = context.desktop && context.aria2().is_some();
     let (snapshot, native, events, cache_policy, cast_trace, installed_version) =
         with_app(|app| {
             app.native_authorize(identity, true)?;
             let mut events = app.native_diagnostics();
+            events["pool_contributor_configured"] =
+                json!(contributor_key::configured(&context.directory).unwrap_or(false));
             events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
             events["network"] = app.native().network.diagnostics();
             events["network"]["discovery_outcome"] = json!(app.native().cast.discovery_outcome);
@@ -473,6 +481,15 @@ fn artifact(
         .into(),
         connectivity_timeout_ms: 5000,
     };
+    Ok((request, cast_trace))
+}
+
+fn artifact(
+    context: &HostContext,
+    identity: &Identity,
+    body: &Value,
+) -> Result<DiagnosticResult, ApiError> {
+    let (request, cast_trace) = capture(context, identity, body)?;
     let started = std::time::Instant::now();
     eprintln!("[diagnostics] stage=package status=start");
     let cast_report = cast_trace.map(|trace| trace.report());

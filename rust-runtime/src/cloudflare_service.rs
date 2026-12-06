@@ -9,6 +9,27 @@ use std::time::Duration;
 
 const MAX_PENDING_APPENDS: usize = 64;
 
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct AppendAuthorization(String);
+
+impl std::fmt::Debug for AppendAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+#[cfg(feature = "native-host")]
+impl AppendAuthorization {
+    pub(crate) fn bearer(key: &str) -> Self {
+        if key.is_empty() {
+            Self::default()
+        } else {
+            Self(format!("Bearer {key}"))
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CloudflareOperation {
@@ -25,6 +46,8 @@ pub enum CloudflareOperation {
         entries: Vec<Value>,
     },
     EnqueueAppend {
+        #[serde(default)]
+        authorization: AppendAuthorization,
         #[serde(default)]
         entries: Vec<Value>,
     },
@@ -59,12 +82,21 @@ struct AppendJob {
     user_agent: String,
     timeout_ms: u64,
     records: Vec<Value>,
+    authorization: AppendAuthorization,
+    feedback: Option<std::sync::mpsc::Sender<u64>>,
 }
 
 static APPEND_QUEUE: OnceLock<Option<SyncSender<AppendJob>>> = OnceLock::new();
 
 pub fn execute_cloudflare(
     request: &CloudflareServiceRequest,
+) -> Result<Value, CloudflareServiceError> {
+    execute_with_feedback(request, None)
+}
+
+pub(crate) fn execute_with_feedback(
+    request: &CloudflareServiceRequest,
+    feedback: Option<std::sync::mpsc::Sender<u64>>,
 ) -> Result<Value, CloudflareServiceError> {
     if request.schema_version != 1 {
         return Err(failure("invalid_request", "unsupported schema version"));
@@ -92,7 +124,10 @@ pub fn execute_cloudflare(
             request.timeout_ms,
             entries,
         ),
-        CloudflareOperation::EnqueueAppend { entries } => {
+        CloudflareOperation::EnqueueAppend {
+            entries,
+            authorization,
+        } => {
             let records = normalize_entries(entries);
             if records.is_empty() {
                 return Ok(json!({"accepted": false, "count": 0}));
@@ -103,6 +138,8 @@ pub fn execute_cloudflare(
                 user_agent: request.user_agent.clone(),
                 timeout_ms: request.timeout_ms,
                 records,
+                authorization: authorization.clone(),
+                feedback,
             };
             let sender = append_sender().as_ref().ok_or_else(|| {
                 failure(
@@ -133,19 +170,25 @@ fn append_sender() -> &'static Option<SyncSender<AppendJob>> {
             .name("cloudflare-pool-append".to_owned())
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
-                    if let Err(error) = request_json(
+                    match request_json(
                         &job.base_url,
                         &job.user_agent,
                         job.timeout_ms,
                         "POST",
                         "/batch-add",
                         Some(&json!({"records": job.records})),
-                        "",
+                        &job.authorization.0,
                     ) {
-                        eprintln!(
+                        Ok(result) => {
+                            if let Some(feedback) = job.feedback {
+                                let skipped = result["skipped_unqualified"].as_u64().unwrap_or(0);
+                                let _ = feedback.send(skipped);
+                            }
+                        }
+                        Err(error) => eprintln!(
                             "[bilikara:cloudflare] background append failed: {}",
-                            error.message
-                        );
+                            error.kind
+                        ),
                     }
                 }
             });
@@ -406,6 +449,73 @@ fn default_timeout_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_appends_deliver_only_configured_bearer_and_return_only_skip_count() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for configured in [true, false] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut lines = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    lines.push(line.trim().to_owned());
+                }
+                assert!(lines[0].starts_with("POST /batch-add "));
+                let headers: Vec<_> = lines
+                    .iter()
+                    .filter_map(|line| line.split_once(':'))
+                    .collect();
+                let auth = headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                    .map(|(_, v)| v.trim());
+                assert!(auth == configured.then_some("Bearer fixture_private_key"));
+                let len: usize = headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .unwrap()
+                    .1
+                    .trim()
+                    .parse()
+                    .unwrap();
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                assert!(!String::from_utf8_lossy(&body).contains("fixture_private_key"));
+                let reply = r#"{"skipped_unqualified":1,"unqualified_bvids":["private-id"]}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply.len(),
+                    reply
+                )
+                .unwrap();
+            }
+        });
+        for configured in [true, false] {
+            let mut request = json!({"base_url":url,"operation":"enqueue_append","entries":[{"bvid":"BV1xx411c7mD","title":"Song"}]});
+            if configured {
+                request["authorization"] = json!("Bearer fixture_private_key");
+            }
+            let request = serde_json::from_value(request).unwrap();
+            assert!(!format!("{request:?}").contains("fixture_private_key"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            assert_eq!(
+                execute_with_feedback(&request, Some(tx)).unwrap()["accepted"],
+                true
+            );
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        }
+        server.join().unwrap();
+    }
 
     #[test]
     fn normalization_filters_invalid_and_duplicate_entries() {

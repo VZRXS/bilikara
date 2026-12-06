@@ -2,6 +2,13 @@
   "defaultLanguage": "zh",
   "languages": {
     "zh": {
+      "poolContributor.title": "曲库贡献密钥",
+      "poolContributor.save": "保存密钥",
+      "poolContributor.clear": "清除密钥",
+      "poolContributor.set": "已设置",
+      "poolContributor.unset": "未设置",
+      "poolContributor.failed": "无法读取或保存密钥，请重试。",
+      "favlist.skippedUnqualified": "{count} 首因标题不含卡拉 OK 关键词，没有共享到在线曲库（本地卡池不受影响）。",
       "cast.retryNow": "立即重试",
       "cast.retryingNow": "正在重试…",
       "cast.autoSwitch.locationOff": "请打开系统定位，再尝试切换 Wi-Fi。",
@@ -1829,6 +1836,13 @@
       "transport.sendFailed": "Remote 发送失败：{message}"
     },
     "en": {
+      "poolContributor.title": "Catalog contributor key",
+      "poolContributor.save": "Save key",
+      "poolContributor.clear": "Clear key",
+      "poolContributor.set": "Key set",
+      "poolContributor.unset": "No key set",
+      "poolContributor.failed": "Could not read or save the key. Please retry.",
+      "favlist.skippedUnqualified": "{count} tracks were not shared with the online catalog because their titles had no karaoke keywords. Your local pool is unchanged.",
       "cast.retryNow": "Retry now",
       "cast.retryingNow": "Retrying…",
       "cast.autoSwitch.locationOff": "Turn on location services and try switching Wi-Fi again.",
@@ -3656,6 +3670,13 @@
       "transport.sendFailed": "Could not send to Remote: {message}"
     },
     "ja": {
+      "poolContributor.title": "共有ライブラリへの投稿用キー",
+      "poolContributor.save": "キーを保存",
+      "poolContributor.clear": "キーを消去",
+      "poolContributor.set": "設定済み",
+      "poolContributor.unset": "未設定",
+      "poolContributor.failed": "キーを読み込めないか、保存できませんでした。もう一度お試しください。",
+      "favlist.skippedUnqualified": "タイトルにカラオケのキーワードを含まない {count} 曲は共有ライブラリに追加されませんでした。ローカルのガチャプールには影響しません。",
       "cast.retryNow": "今すぐ再試行",
       "cast.retryingNow": "再試行中…",
       "cast.autoSwitch.locationOff": "位置情報をオンにして、Wi-Fi の切り替えをもう一度お試しください。",

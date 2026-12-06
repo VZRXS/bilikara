@@ -66,6 +66,12 @@ pub(super) fn dispatch(
             )?))
         };
     }
+    if path == "/api/catalog/contributor-key" {
+        return with_app(|app| {
+            app.native_authorize(identity, true)?;
+            contributor_key::settings(&context.directory, method, &body)
+        });
+    }
     if path == "/api/user-sync" {
         return user_sync::route(context, identity, method, &body);
     }
@@ -407,7 +413,7 @@ pub(super) fn dispatch(
                 catalog_append::accepted_item(app, &item.id)?,
             ))
         })?;
-        catalog_append::enqueue(&accepted_item);
+        catalog_append::enqueue(&context.directory, &accepted_item);
         return Ok(snapshot);
     }
     if path == "/api/cache/audio" {

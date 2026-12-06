@@ -27,6 +27,7 @@ pub use cast_session::platform_stopped as cast_platform_stopped;
 mod catalog;
 mod catalog_append;
 mod client;
+mod contributor_key;
 pub use client::{NativeJsonClient, NativeJsonReply, NativeJsonRequest};
 pub mod desktop;
 mod desktop_import;

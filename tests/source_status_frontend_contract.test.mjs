@@ -8,6 +8,25 @@ const ROOT = root;
 import { contains, sourceIndex, iterableValues, concatenate } from './frontend_contract_support.mjs';
 import vm from 'node:vm';
 
+test('manual favorite sharing feedback stays in the source result in all three languages', () => {
+  const {languages} = JSON.parse(readFileSync(path.join(ROOT, 'static/i18n.json'), 'utf8'));
+  const context = {window:{}};
+  vm.runInNewContext(readFileSync(path.join(ROOT, 'static/source-status.js'), 'utf8'), context);
+  const show = context.window.BilikaraSourceStatus.showSharingResult;
+  for (const locale of ['zh', 'en', 'ja']) {
+    const translate = (key, {count}) => languages[locale][key].replace('{count}', count);
+    const element = {dataset:{}, textContent:''};
+    const result = {skipped_unqualified:3, unqualified_bvids:['private-video']};
+    assert.equal(show(element, 'Done.', result, translate), true);
+    assert.match(element.textContent, /^Done\. .*3/u);
+    assert.equal(element.textContent.includes('private-video'), false);
+    for (const count of [0, undefined, -1, '1']) {
+      assert.equal(show(element, 'Done.', {skipped_unqualified:count}, translate), false);
+      assert.equal(element.textContent, '');
+    }
+  }
+});
+
 test('Remote UID addition uses the specific loading label and preserves pulling and busy guards',()=>{
   const remote=readFileSync(path.join(ROOT,'static/remote.js'),'utf8');
   const start=sourceIndex(remote,'function renderSourcesFollowBrowse() {');

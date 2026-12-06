@@ -11363,6 +11363,9 @@ body.is-tauri-fullscreen-active .left-column {
   }
 }
 
+#pool-contributor-key { width: 100%; }
+
+#pool-contributor-settings[hidden],
 #ear-monitor-host-settings[hidden] {
   display: none;
 }

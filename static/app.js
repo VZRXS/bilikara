@@ -4894,6 +4894,7 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
     scheduleQueueScrollOwnershipSync();
   }
   globalThis.BilikaraHostLayout?.syncVisibility();
+  globalThis.syncContributorSettings?.(activeWorkspace === "settings" && !narrowToolSheetClosed);
   if (
     previousNarrowToolLayout
     && previousNarrowToolLayout !== nextNarrowToolLayout
@@ -10533,7 +10534,7 @@ function setFavlistBrowseMessage(message, isError = false) {
   if (!elements.favlistBrowseMessage) {
     return;
   }
-  elements.favlistBrowseMessage.textContent = message || "";
+  elements.favlistBrowseMessage.textContent = message || elements.favlistBrowseMessage.dataset.sharingResult || "";
   elements.favlistBrowseMessage.classList.toggle("is-error", Boolean(isError));
 }
 
@@ -10731,7 +10732,9 @@ function syncGatchaTaskTerminalMessage() {
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
     const detail = task.last_error ? `${message} ${task.last_error}` : message;
-    setGatchaUidMessage(detail, status !== "success");
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
+      setGatchaUidMessage(detail, status !== "success");
+    }
   }
   // Each committed source becomes visible while the rest of the batch runs.
   if ((completed || changedSources.includes("uids")) && (state.followBrowseData || state.followBrowseLoading)) window.BilikaraSourceStatus?.queueReload("uids", () => sourceBrowseReady("uid"), () => {
@@ -20345,11 +20348,11 @@ async function confirmGatchaFavlistModal() {
   closeGatchaFavlistModal();
   try {
     const result = await pullGatchaFavlist(intent.uid, folderIds, intent.folders || []);
-    setGatchaUidFlowMessage(
-      messageTarget,
-      result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued")
-        : t("favlist.pullResult", { folders: result?.matched_folder_count || 0, items: result?.item_count || 0 }),
-    );
+    const message = result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued")
+      : t("favlist.pullResult", {folders: result?.matched_folder_count || 0, items: result?.item_count || 0});
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, message, result, t)) {
+      setGatchaUidFlowMessage(messageTarget, message);
+    }
     await refreshFavlistBrowseAfterPull();
   } catch (error) {
     setGatchaUidFlowMessage(messageTarget, error.message, true);
@@ -22982,6 +22985,75 @@ elements.dismissBackupButton.addEventListener("blur", () => {
   state.backupDismissHover = false;
   updateBackupDismissButton();
 });
+
+let contributorSettingsOpen = false;
+let contributorRequest = 0;
+let contributorSaving = false;
+
+function contributorStatus(label) {
+  const status = document.getElementById("pool-contributor-status");
+  status.dataset.i18n = label;
+  status.textContent = t(label);
+}
+
+async function syncContributorSettings(workspaceVisible) {
+  const group = document.getElementById("pool-contributor-settings");
+  if (!group) return;
+  group.hidden = !state.data?.capabilities?.native_host;
+  const open = !group.hidden && workspaceVisible;
+  if (contributorSettingsOpen === open) return;
+  contributorSettingsOpen = open;
+  if (!open) {
+    document.getElementById("pool-contributor-key").value = "";
+    return;
+  }
+  if (contributorSaving) return;
+  const sequence = ++contributorRequest;
+  const url = "/api/catalog/contributor-key";
+  try {
+    const response = await fetchHostApi(url, {headers: clientHeaders()});
+    const result = await parseApiResponse(response, url);
+    if (!response.ok || !result.ok) throw Error();
+    if (sequence === contributorRequest) contributorStatus(result.data.configured ? "poolContributor.set" : "poolContributor.unset");
+  } catch {
+    if (sequence === contributorRequest) contributorStatus("poolContributor.failed");
+  }
+}
+
+async function saveContributorKey(clear) {
+  if (contributorSaving) return;
+  const input = document.getElementById("pool-contributor-key");
+  const key = clear ? "" : input.value.trim();
+  if (!clear && !key) { input.focus(); return; }
+  contributorSaving = true;
+  ++contributorRequest;
+  const save = document.getElementById("pool-contributor-save");
+  const remove = document.getElementById("pool-contributor-clear");
+  const button = clear ? remove : save;
+  input.disabled = save.disabled = remove.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.textContent = t("remoteIdentity.saving");
+  try {
+    const result = await apiPost("/api/catalog/contributor-key", {key});
+    input.value = "";
+    contributorStatus(result.configured ? "poolContributor.set" : "poolContributor.unset");
+  } catch {
+    contributorStatus("poolContributor.failed");
+  } finally {
+    contributorSaving = false;
+    input.disabled = save.disabled = remove.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.textContent = t(button.dataset.i18n);
+  }
+}
+
+function bindContributorSettings() {
+  document.getElementById("pool-contributor-form")?.addEventListener("submit", event => {
+    event.preventDefault();
+    void saveContributorKey(false);
+  });
+  document.getElementById("pool-contributor-clear")?.addEventListener("click", () => void saveContributorKey(true));
+}
 
 elements.cacheSettingsToggle.addEventListener("click", () => {
   state.cacheSettingsOpen = !state.cacheSettingsOpen;
@@ -25646,6 +25718,7 @@ async function startPolling() {
   }
   if (preferencesFailed) setAppMessage(t("service.updatePreferencesFailed"), true);
   initializeHostShell();
+  bindContributorSettings();
   syncApplicationRestartAvailability();
   initSearchDetailController();
   await initializeLocalPresentation();

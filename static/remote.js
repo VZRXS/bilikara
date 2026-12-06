@@ -3887,7 +3887,9 @@ function syncGatchaTaskTerminalMessage() {
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
     const detail = task.last_error ? `${message} ${task.last_error}` : message;
-    setGatchaUidMessage(detail, status !== "success");
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
+      setGatchaUidMessage(detail, status !== "success");
+    }
   }
   // Each committed source becomes visible while the rest of the batch runs.
   if ((completed || changedSources.includes("uids")) && (state.followBrowseData || state.followBrowseLoading)) window.BilikaraSourceStatus?.queueReload("uids", () => !state.followBrowseLoading, () => {
@@ -4083,7 +4085,7 @@ function setSourcesFollowBrowseMessage(message, isError = false) {
 }
 
 function setFavlistBrowseMessage(message, isError = false) {
-  if (elements.favlistBrowseMessage) elements.favlistBrowseMessage.textContent = "";
+  if (elements.favlistBrowseMessage) elements.favlistBrowseMessage.textContent = elements.favlistBrowseMessage.dataset.sharingResult || "";
   if (isError && message) setAppMessage(message, true);
 }
 
@@ -7849,10 +7851,11 @@ async function confirmGatchaFavlistSheet() {
   closeGatchaFavlistSheet();
   try {
     const result = await pullGatchaFavlist(intent.uid, folderIds, intent.folders || []);
-    setSourceManagementMessage(messageTarget, result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued") : t("favlist.pullResult", {
-      folders: result?.matched_folder_count || 0,
-      items: result?.item_count || 0,
-    }));
+    const message = result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued")
+      : t("favlist.pullResult", {folders: result?.matched_folder_count || 0, items: result?.item_count || 0});
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, message, result, t)) {
+      setSourceManagementMessage(messageTarget, message);
+    }
     if (state.favlistBrowseData) {
       state.favlistBrowseRenderSignature = "";
       await loadFavlistBrowse({

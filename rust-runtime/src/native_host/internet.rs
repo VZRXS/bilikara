@@ -523,7 +523,7 @@ fn add(
         Ok((result, accepted_item))
     })?;
     if let Some(item) = accepted_item {
-        catalog_append::enqueue(&item);
+        catalog_append::enqueue(&context.directory, &item);
     }
     Ok(result)
 }
@@ -586,6 +586,9 @@ fn public_source_status(value: &Value) -> Value {
             // Opaque display/membership identity, no source list or private path.
             result["last_result"]["source_order_version"] = json!(version);
         }
+    }
+    if let Some(count) = value["last_result"]["skipped_unqualified"].as_u64() {
+        result["last_result"]["skipped_unqualified"] = json!(count);
     }
     if value["source_queue"].is_object() {
         result["source_queue"] = value["source_queue"].clone();
@@ -928,12 +931,13 @@ mod tests {
         let projected = public_source_status(&json!({
             "busy": true, "background_busy": true, "last_status": "running",
             "source_edit_revisions": {"uids":3,"favorites":2,"cookie":"secret"},
-            "last_result": {"path": "private", "rebuild": {
+            "last_result": {"path": "private", "skipped_unqualified":2,"unqualified_bvids":["private"], "rebuild": {
                 "phase": "uid", "current_uid": "42", "cookie": "secret",
                 "sources": {"generation": 9, "uids": 2, "favorites": 1, "path": "private"}
             }}
         }));
         assert_eq!(projected["background_busy"], true);
+        assert_eq!(projected["last_result"]["skipped_unqualified"], 2);
         assert_eq!(
             projected["source_edit_revisions"],
             json!({"uids":3,"favorites":2})

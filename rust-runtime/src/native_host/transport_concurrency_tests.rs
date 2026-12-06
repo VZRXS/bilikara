@@ -351,3 +351,99 @@ fn prepared_diagnostics_require_loopback_host_cookie_for_both_routes() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn contributor_key_is_host_private_and_only_presence_reaches_diagnostics() {
+    use base64::Engine;
+    let _lock = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+    let remote = Identity {
+        token: app.native_join_remote("", "remote".into()).unwrap(),
+        loopback: false,
+        client: "remote".into(),
+    };
+    let previous = with_app(|current| Ok(std::mem::replace(current, app))).unwrap();
+    let directory = std::env::temp_dir().join(format!("catalog-contributor-{}", token().unwrap()));
+    std::fs::create_dir(&directory).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let mut context = http_context(9123, Arc::new(|_| None));
+        Arc::get_mut(&mut context).unwrap().directory = directory.clone();
+        let route = |who: &Identity, method: &Method, body| {
+            api::dispatch(
+                &context,
+                who,
+                who.loopback,
+                method,
+                "/api/catalog/contributor-key",
+                "",
+                body,
+            )
+        };
+        let key = "host-private-contributor-fixture";
+        assert_eq!(
+            route(&host, &Method::GET, Value::Null).unwrap(),
+            json!({"configured":false})
+        );
+        for method in [Method::GET, Method::POST] {
+            assert_eq!(
+                route(&remote, &method, json!({"key":"other"}))
+                    .unwrap_err()
+                    .status,
+                403
+            );
+        }
+        assert_eq!(
+            route(&host, &Method::POST, json!({"key":key})).unwrap(),
+            json!({"configured":true})
+        );
+        assert_eq!(
+            route(&host, &Method::GET, Value::Null).unwrap(),
+            json!({"configured":true})
+        );
+        let expected = serde_json::from_value(json!(format!("Bearer {key}"))).unwrap();
+        assert_eq!(
+            catalog_append::completion(&directory).authorization,
+            expected
+        );
+        assert!(route(&host, &Method::POST, json!({"key":"a\nb"})).is_err());
+        let remote_state = with_app(|app| app.native_snapshot(false))
+            .unwrap()
+            .to_string();
+        assert!(!remote_state.contains(key) && !remote_state.contains("pool_contributor"));
+        let (mut request, _) = diagnostics::capture(&context, &host, &json!({})).unwrap();
+        assert_eq!(
+            request.runtime_state["diagnostics"]["pool_contributor_configured"],
+            true
+        );
+        request.connectivity_override = Some(json!({}));
+        let diagnostic = crate::diagnostics::build_diagnostic_artifact(&request).unwrap();
+        for (name, file) in diagnostic.files {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(file)
+                .unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(key), "{name}");
+        }
+        assert!(!diagnostic.markdown.contains(key));
+        assert!(diagnostic.markdown.contains("pool_contributor_configured"));
+        assert_eq!(
+            route(&host, &Method::POST, json!({"key":""})).unwrap(),
+            json!({"configured":false})
+        );
+        assert!(!contributor_key::configured(&directory).unwrap());
+        assert_eq!(
+            catalog_append::completion(&directory).authorization,
+            Default::default()
+        );
+    });
+    with_app(|app| {
+        *app = previous;
+        Ok(())
+    })
+    .unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}

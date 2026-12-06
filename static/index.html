@@ -982,6 +982,17 @@
               </div>
             </section>
 
+            <section class="settings-section" id="pool-contributor-settings" hidden aria-labelledby="pool-contributor-title">
+              <div class="settings-section-heading"><h3 id="pool-contributor-title"><label for="pool-contributor-key" data-i18n="poolContributor.title">曲库贡献密钥</label></h3></div>
+              <form class="settings-section-card" id="pool-contributor-form">
+                <p role="status" id="pool-contributor-status"></p>
+                <input id="pool-contributor-key" class="host-text-input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="none">
+                <div class="user-sync-tools">
+                  <button class="toolbar-button" type="submit" id="pool-contributor-save" data-i18n="poolContributor.save">保存密钥</button>
+                  <button class="toolbar-button" type="button" id="pool-contributor-clear" data-i18n="poolContributor.clear">清除密钥</button>
+                </div>
+              </form>
+            </section>
             <section class="settings-section" id="user-sync-settings" aria-labelledby="user-sync-heading">
               <div class="settings-section-heading"><h3 id="user-sync-heading" data-i18n="userSync.title">账号同步</h3></div>
               <div class="settings-section-card">
