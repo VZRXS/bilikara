@@ -430,6 +430,90 @@ test('desktop Host hides the Android LAN mode switch even with a platform bridge
   assert.equal(await page.locator('#android-remote-switch').isVisible(),false);
 });
 
+test('desktop phone-access menu explains the Android Remote switch in all three languages', {
+  timeout:90000, skip:process.platform!=='linux' && !process.env.BILIKARA_TEST_NATIVE_HOST_BINARY,
+}, async t => {
+  const {page} = await open(t, chromium, {platform:'desktop', viewport:{width:700,height:760}});
+  const trigger = page.locator('#remote-mini-trigger');
+  const button = page.locator('#app-remote-hint button');
+  const bubble = page.getByRole('tooltip').and(page.locator('#app-remote-help'));
+  await trigger.hover();
+  await page.locator('#remote-mini-popover').waitFor({state:'visible'});
+  assert.equal(await button.isVisible(), false, 'compact preview has no app guidance');
+  await trigger.click();
+  // Give the copy action a shareable entry even on a loopback-only test machine.
+  await page.evaluate(() => {
+    state.data.remote_access = {...state.data.remote_access, preferred_url:'http://192.168.1.10:8080/remote',
+      qr_image:'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg"/>')};
+    renderRemoteAccess(state.data.remote_access);
+  });
+  const copy = page.locator('#remote-popover-copy-link');
+  assert.ok(await copy.isEnabled());
+  const toolStyle = el => {
+    const s = getComputedStyle(el);
+    return {background:s.backgroundColor, border:s.borderTop, color:s.color, radius:s.borderRadius,
+      height:s.height, fontSize:s.fontSize, weight:s.fontWeight, padding:[s.paddingLeft,s.paddingRight]};
+  };
+  for (const theme of ['dark','light']) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    await page.waitForFunction(() => [...document.querySelectorAll('#app-remote-hint button, #remote-popover-copy-link')]
+      .every(el => !el.getAnimations().length));
+    const appearance = await button.evaluate(toolStyle);
+    assert.deepEqual(appearance, await copy.evaluate(toolStyle), theme + ' help action matches the adjacent compact tool');
+    assert.deepEqual([appearance.height,appearance.fontSize,appearance.weight], ['30px','12px','700']);
+  }
+  for (const width of [700,360]) {
+    await page.setViewportSize({width,height:760});
+    for (const [lang,label,instructions] of [
+      ['zh','App 间连接',/「播放」页顶部.*「手机点歌」.*扫描这里的二维码.*确认.*Remote 模式.*连接这台 Host.*安卓设备上的 Host 会停止/s],
+      ['en','Connect apps',/top of the Player tab.*Mobile button.*Scan this QR code.*confirm.*Remote mode.*connect to this Host.*Host on the Android device will stop/s],
+      ['ja','アプリ間接続',/「再生」タブの上部.*「モバイル」.*QR コードを読み取.*確認.*Remote モード.*この Host に接続.*Android 端末の Host は停止/s],
+    ]) {
+      await page.evaluate(lang => setLanguage(lang), lang);
+      assert.equal(await button.innerText(), label);
+      await button.click();
+      await bubble.waitFor();
+      assert.equal(await button.getAttribute('aria-expanded'), 'true');
+      assert.match(await bubble.innerText(), instructions);
+      assert.equal(await bubble.locator('use').getAttribute('href'), await page.locator('#android-remote-switch use').getAttribute('href'));
+      assert.ok(await bubble.locator('use').evaluate(icon => icon.getBBox().width > 0), 'the shared icon renders while the Android switch is hidden');
+      for (const element of [page.locator('#remote-mini-popover'),button,bubble]) {
+        const bounds = await element.boundingBox();
+        assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1, JSON.stringify({lang,width,bounds}));
+        const size = await element.evaluate(el => ({id:el.id, scroll:el.scrollWidth, client:el.clientWidth}));
+        assert.ok(size.scroll <= size.client + 1, JSON.stringify({lang,width,size}));
+      }
+      await page.keyboard.press('Escape');
+      await bubble.waitFor({state:'hidden'});
+      assert.equal(await button.getAttribute('aria-expanded'), 'false');
+    }
+  }
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await button.evaluate(el => el === document.activeElement), false);
+  await page.keyboard.press('Tab');
+  assert.equal(await button.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  assert.ok(await page.locator('#app-remote-hint').evaluate(el => el.classList.contains('is-pinned')));
+  await page.keyboard.press('Space');
+  await bubble.waitFor({state:'hidden'});
+});
+
+test('Android phone-access menu and Remote page omit the desktop app connection hint', {
+  timeout:90000, skip:!nativePhoneAvailable,
+}, async t => {
+  const {page,host} = await open(t, chromium, {platformBridge:true});
+  await go(page,'playback');
+  const switchIcon = page.locator('#android-remote-switch use');
+  await switchIcon.waitFor({state:'visible'});
+  assert.equal(await switchIcon.getAttribute('href'), '#android-remote-mode-icon');
+  await page.locator('#remote-mini-trigger').tap();
+  assert.equal(await page.locator('#remote-mini-trigger').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#app-remote-hint button').isVisible(), false);
+  await page.goto(host.base+'/remote');
+  await page.locator('#remote-header-menu').waitFor({state:'attached'});
+  assert.equal(await page.locator('#app-remote-hint').count(), 0);
+});
+
 test('LAN Remote header shows the return action only inside the Android Remote WebView', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
   const {page,host} = await open(t,chromium,{viewport:{width:360,height:760}});
   assert.equal(await page.locator('#android-remote-switch').isVisible(),false);

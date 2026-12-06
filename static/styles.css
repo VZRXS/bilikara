@@ -776,6 +776,7 @@ p {
 
 .banner-action,
 .toolbar-button,
+#app-remote-hint button,
 .compact-form .secondary,
 .song-actions .secondary,
 .history-actions .secondary {
@@ -1046,6 +1047,11 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-current-password { display: flex; max-width: 100%; flex-wrap: wrap; gap: 4px 7px; }
 .internet-remote-current-password strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 .internet-remote-share-actions { display: flex; max-width: 100%; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+:root:not([data-host-platform="desktop"]) #app-remote-hint { display: none; }
+:root[data-host-platform="desktop"] #host-network-tools { max-width: 100%; }
+#app-remote-hint button { width: auto; margin: 0; opacity: 1; }
+.app-remote-help-content { display: flex; align-items: center; gap: 8px; }
+.app-remote-help-content svg { flex: none; }
 .internet-remote-share-actions .toolbar-button { min-height: 36px; padding: 0 10px; border-radius: 12px; font-family: var(--font-sans); font-size: 12px; font-weight: 700; }
 .internet-remote-local-link { display: block; min-width: 0; max-width: 100%; color: var(--accent-deep); font-size: var(--remote-access-meta-font-size, 12px); line-height: 1.35; overflow-wrap: anywhere; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .internet-remote-link-target { display: none; }

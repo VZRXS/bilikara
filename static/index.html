@@ -112,6 +112,16 @@
                         <span class="cache-advanced-tooltip" id="host-network-help" role="tooltip" data-i18n="network.refreshHelp"></span>
                       </span>
                     </span>
+                    <span class="cache-contextual-info-region cache-advanced-info" id="app-remote-hint">
+                      <button type="button" class="toolbar-button ghost settings-tool-button cache-advanced-info-button"
+                        aria-expanded="false" aria-describedby="app-remote-help" data-i18n="internetRemote.appConnection">App 间连接</button>
+                      <span class="cache-advanced-tooltip" id="app-remote-help" role="tooltip">
+                        <span class="app-remote-help-content">
+                          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#android-remote-mode-icon"/></svg>
+                          <span data-i18n="internetRemote.appConnectionHelp">在安卓 App 的「播放」页顶部，点「手机点歌」旁的这个图标。扫描这里的二维码并确认后，App 会切换为 Remote 模式，连接这台 Host。安卓设备上的 Host 会停止。</span>
+                        </span>
+                      </span>
+                    </span>
                   </div>
                 </div>
               </div>
@@ -233,9 +243,12 @@
         </div>
         <button type="button" id="android-remote-switch" class="toolbar-button" hidden aria-haspopup="dialog"
           aria-controls="android-remote-dialog" data-i18n-aria-label="remoteMode.enter" aria-label="切换到 Remote">
-          <svg class="global-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="11" height="18" rx="2"/><path d="M9 12h12m-4-4 4 4-4 4"/>
+          <svg class="global-action-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <symbol id="android-remote-mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="11" height="18" rx="2"/><path d="M9 12h12m-4-4 4 4-4 4"/>
+            </symbol>
+            <use href="#android-remote-mode-icon"/>
           </svg>
         </button>
         <div class="status-chip presentation-status-chip hidden" id="presentation-settings">
