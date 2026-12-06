@@ -6201,11 +6201,13 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   display: none;
 }
 
+.developer-approve-entry-button,
 .developer-reset-tag-button,
 .developer-delete-entry-button {
   display: none;
 }
 
+.developer-mode :is(.request-workspace, .search-card-surface) .search-result-cover .developer-approve-entry-button,
 .developer-mode :is(.request-workspace, .search-card-surface) .search-result-cover .developer-reset-tag-button,
 .developer-mode :is(.request-workspace, .search-card-surface) .search-result-cover .developer-delete-entry-button {
   position: absolute;
@@ -6233,6 +6235,41 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 .developer-mode :is(.request-workspace, .search-card-surface) .search-result-cover .developer-delete-entry-button {
   right: 60px;
   background: var(--danger-btn-strong-bg, rgba(177, 69, 69, 0.9));
+}
+
+.review-cover-actions {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  left: 2px;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.developer-mode .request-workspace .search-result-cover .review-cover-actions > button {
+  position: static;
+  display: block;
+  width: auto;
+  min-width: min(28%, 44px);
+  min-height: 30px;
+  padding: 0 clamp(1px, calc((100% - 150px) / 6), 10px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+}
+
+.developer-mode .request-workspace .search-result-cover .developer-approve-entry-button {
+  background: var(--accent);
+}
+
+@media (max-width: 359px) {
+  html[lang="en"][data-host-layout="portrait"] .developer-mode #host-workspace-request [data-pending-review-results].search-results {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {

@@ -28,6 +28,7 @@ async function openReview(browser, viewport, language, native, portrait = false)
   await page.addScriptTag({content: read('result-pagination.js')});
   await page.evaluate(({language, translations, native, width, portrait}) => {
     const byId = id => document.getElementById(id);
+    document.documentElement.lang = language;
     document.documentElement.dataset.hostPlatform = native ? 'android' : 'desktop';
     document.documentElement.dataset.hostLayout = portrait ? 'portrait' : 'landscape';
     if (portrait) document.documentElement.dataset.hostPage = 'request';
@@ -236,6 +237,111 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} review footer st
         assert.equal(await page.evaluate(() => elements.catalogAdvancedBack === __backNode && document.querySelectorAll('#catalog-advanced-back').length === 1), true, 'all tools retain the original Back node');
       }
       assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
+});
+
+test('single approval keeps the review page and scroll position, and restores actions on failure', {skip: process.platform !== 'linux'}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [width, native, language] of [[1200, false, 'zh'], [360, true, 'en'], [320, true, 'ja'], [320, true, 'en']]) {
+    const {page, errors} = await openReview(browser, {width,height:800}, language, native, native);
+    page.setDefaultTimeout(5000);
+    try {
+      await page.evaluate(() => {
+        state.bilikaraSecret = 'fixture';
+        window.searchResultItemByElement = new WeakMap();
+        window.searchResultBvid = item => item.bvid;
+        window.developerTagResetSnapshot = item => item;
+        window.searchResultCoverUrl = window.searchResultStatusLabel = () => '';
+        window.createSearchResultRatingBadge = () => null;
+        window.firstSearchResultValue = (_, keys) => keys[0] === 'played_count' ? 123 : 60;
+        window.createSearchResultUrlLine = () => document.createElement('span');
+        window.apiCalls = [];
+        window.apiPost = (url, body) => {
+          apiCalls.push({url,body});
+          return new Promise((resolve,reject) => { window.complete = resolve; window.fail = reject; });
+        };
+      });
+      await page.addScriptTag({content:['createSearchResultItem','formatCompactCount','formatSearchDuration',
+        'createDeveloperDeleteButton','createDeveloperTagResetButton','androidBrowseOptions',
+        'handleDeveloperTagResetButtonClick','approvePendingReviewEntry','approvePendingReviewItems','removePendingReviewItem'].map(fn).join('\n')});
+      await page.evaluate(() => {
+        document.addEventListener('click', handleDeveloperTagResetButtonClick);
+        const item = state.pendingReviewItems[0];
+        if (createSearchResultItem(item).querySelector('[data-dev-action="approve-entry"]')) throw Error('ordinary results have approval');
+        state.developerMode = false;
+        if (createSearchResultItem(item,{review:true}).querySelector('[data-dev-action="approve-entry"]')) throw Error('approval outside developer mode');
+        state.developerMode = true;
+        renderPendingReviewView();
+      });
+      await settleLayout(page);
+      if (native) {
+        await page.locator('.pending-review-browser [data-page-action="next"]').click();
+        await page.waitForFunction(() => document.querySelector('.pending-review-browser .result-pager')?.dataset.page === '2');
+      }
+      const row = page.locator('.pending-review-browser .search-result-item').nth(native ? 0 : 9);
+      const approve = row.locator('[data-dev-action="approve-entry"]');
+      await approve.scrollIntoViewIfNeeded();
+      const bvid = await approve.getAttribute('data-bvid');
+      const box = await row.evaluate(node => {
+        const bounds = selector => node.querySelector(selector).getBoundingClientRect();
+        const a = bounds('[data-dev-action="approve-entry"]'), d = bounds('[data-dev-action="delete-entry"]');
+        const r = bounds('[data-dev-action="reset-tags"]'), stats = bounds('.search-result-cover-stats'), cover = bounds('.search-result-cover');
+        return {contained:a.left>=cover.left && r.right<=cover.right, ordered:a.right<=d.left && d.right<=r.left,
+          clearStats:a.bottom<=stats.top, heights:[a.height,d.height,r.height],
+          labels:[...node.querySelectorAll('.review-cover-actions button')].every(b=>b.scrollWidth<=b.clientWidth+1)};
+      });
+      assert.deepEqual(box,{contained:true,ordered:true,clearStats:true,heights:[30,30,30],labels:true},`${width}px ${language}`);
+      const scroll = () => page.locator(native ? '.pending-review-browser .result-page-viewport' : '.pending-review-browser .catalog-tool-scroll').evaluate(node=>node.scrollTop);
+      await approve.click();
+      const firstClickTop = await scroll();
+      assert.equal(await approve.getAttribute('aria-busy'),'true');
+      assert.equal(await approve.innerText(),translations[language]['search.reviewApproving']);
+      await approve.dispatchEvent('click');
+      for (const action of ['reject','approve','refresh']) assert.ok(await page.locator(`[data-pending-review-${action}]`).isDisabled());
+      assert.deepEqual(await page.evaluate(()=>apiCalls.map(({url,body})=>[url,body.bvids,body.refresh])),
+        [['/api/admin-review/approve',[bvid],false]]);
+      await page.evaluate(()=>fail(Error('Offline fixture')));
+      await page.waitForFunction(()=>!state.pendingReviewApproval);
+      assert.equal(await page.locator('[data-pending-review-message]').innerText(),'Offline fixture');
+      assert.equal(await approve.getAttribute('aria-busy'),null);
+      assert.equal(await approve.innerText(),translations[language]['search.reviewApproveOne']);
+      assert.ok(await approve.isEnabled());
+      const buttons = page.locator('[data-pending-review-results] button[data-dev-action="approve-entry"]');
+      const next = await buttons.nth(native ? 1 : 10).getAttribute('data-bvid');
+      await approve.press('Enter');
+      const top = await scroll();
+      await page.evaluate(bvid=>complete({approved_bvids:[bvid]}),bvid);
+      await page.waitForFunction(()=>!state.pendingReviewApproval);
+      assert.equal(await page.locator(`[data-pending-review-results] [data-bvid="${bvid}"]`).count(),0);
+      assert.equal(await page.evaluate(()=>state.pendingReviewItems.length),59);
+      assert.equal(await page.evaluate(()=>apiCalls.length),2);
+      assert.equal(await page.locator(':focus-visible').getAttribute('data-bvid'),next);
+      const after = await scroll();
+      assert.ok(Math.abs(after-top)<=1,`review scroll retained at ${width}px: ${firstClickTop}, ${top} -> ${after}`);
+      if (native) assert.equal(await page.locator('.pending-review-browser .result-pager').getAttribute('data-page'),'2');
+      if (!native) {
+        await page.evaluate(() => {
+          state.pendingReviewItems = state.pendingReviewItems.slice(0,2);
+          renderPendingReviewView();
+        });
+        const last = page.locator('[data-dev-action="approve-entry"]');
+        const previous = await last.first().getAttribute('data-bvid');
+        await last.last().press('Space');
+        await page.evaluate(()=>complete({approved_bvids:[state.pendingReviewItems.at(-1).bvid]}));
+        await page.waitForFunction(()=>!state.pendingReviewApproval);
+        assert.equal(await page.locator(':focus-visible').getAttribute('data-bvid'),previous);
+        const id = await last.getAttribute('data-bvid');
+        await last.press('Enter');
+        await page.evaluate(bvid=>complete({approved_bvids:[bvid]}),id);
+        await page.waitForFunction(()=>!state.pendingReviewApproval);
+        assert.equal(await page.locator('[data-pending-review-results]').innerText(),translations[language]['search.reviewNextBatch']);
+        assert.ok(await page.locator('[data-pending-review-title]:focus-visible').count());
+        assert.equal(await page.evaluate(()=>apiCalls.length),4);
+        assert.ok(await page.locator('[data-pending-review-refresh]').isEnabled());
+      }
+      assert.deepEqual(errors,[]);
     } finally { await page.close(); }
   }
 });

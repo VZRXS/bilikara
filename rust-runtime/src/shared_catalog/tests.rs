@@ -447,3 +447,46 @@ fn sheets_concurrent_refresh_is_bounded_and_invalidation_rejects_old_snapshot() 
     );
     clear();
 }
+
+#[test]
+fn approve_review_refresh_is_optional_and_defaults_to_snapshot() {
+    let _guard = CACHE_TEST.lock().unwrap();
+    let bvid = "BV1tPC2BEEjq";
+    for refresh in [Some(false), None, Some(true)] {
+        let mut req = request("");
+        req.operation = CatalogOperation::ApproveReview {
+            refresh,
+            secret: "fixture".into(),
+            bvids: vec![json!(bvid)],
+            limit: json!(20),
+            export_limit: json!(5000),
+        };
+        let paths = std::cell::RefCell::new(Vec::new());
+        let result = execute_with(&req, &|req| {
+            let CloudflareOperation::Request { path, payload, .. } = &req.operation else {
+                panic!()
+            };
+            paths.borrow_mut().push(path.clone());
+            let body = match path.as_str() {
+                "/admin/review/approve" => {
+                    assert_eq!(payload.as_ref().unwrap()["bvids"], json!([bvid]));
+                    json!({"success":true,"approved_bvids":[bvid]})
+                }
+                "/admin/review/snapshot" => json!({"success":true,"data":[]}),
+                _ => panic!("unexpected request {path}"),
+            };
+            Ok(json!({"payload":body}))
+        })
+        .unwrap();
+        assert_eq!(result["approved_bvids"], json!([bvid]));
+        if refresh == Some(false) {
+            assert_eq!(*paths.borrow(), ["/admin/review/approve"]);
+        } else {
+            assert_eq!(
+                *paths.borrow(),
+                ["/admin/review/approve", "/admin/review/snapshot"]
+            );
+            assert_eq!(result["items"], json!([]));
+        }
+    }
+}

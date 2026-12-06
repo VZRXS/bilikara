@@ -89,6 +89,7 @@ fn perform(
             export_limit: json!(5000),
         },
         "/api/admin-review/approve" => CatalogOperation::ApproveReview {
+            refresh: body["refresh"].as_bool(),
             secret: secret.into(),
             limit: json!(limit),
             export_limit: json!(5000),
@@ -200,11 +201,17 @@ mod tests {
         .unwrap();
         perform(
             "/api/admin-review/approve",
-            &json!({"bvids":["BV1tPC2BEEjq"]}),
+            &json!({"bvids":["BV1tPC2BEEjq"],"refresh":false}),
             "secret",
             &|op| {
-                assert!(matches!(op, CatalogOperation::ApproveReview { .. }));
-                Ok(json!({"items":[]}))
+                assert!(matches!(
+                    op,
+                    CatalogOperation::ApproveReview {
+                        refresh: Some(false),
+                        ..
+                    }
+                ));
+                Ok(json!({"approved_bvids":["BV1tPC2BEEjq"]}))
             },
         )
         .unwrap();

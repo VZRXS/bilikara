@@ -2134,7 +2134,7 @@ class BilikaraHandler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     limit = 20
                 try:
-                    result = approve_cloudflare_review_items(bvids, bilikara_secret, limit=limit)
+                    result = approve_cloudflare_review_items(bvids, bilikara_secret, limit=limit, refresh=body.get("refresh") is not False)
                 except CatalogError as exc:
                     self._write_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_GATEWAY)
                     return

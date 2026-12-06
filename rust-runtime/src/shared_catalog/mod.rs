@@ -48,6 +48,7 @@ pub enum CatalogOperation {
         export_limit: Value,
     },
     ApproveReview {
+        refresh: Option<bool>,
         secret: String,
         bvids: Vec<Value>,
         limit: Value,

@@ -267,6 +267,7 @@ pub(super) fn execute(
         }),
         CatalogOperation::Mutate { action, params } => mutate(request, action, params, fetch),
         CatalogOperation::ApproveReview {
+            refresh,
             secret,
             bvids,
             limit,
@@ -300,6 +301,9 @@ pub(super) fn execute(
                         .is_some_and(|bv| requested.iter().any(|b| b == bv) && unique.insert(bv))
                 }) {
                     return Err(CatalogError::response());
+                }
+                if *refresh == Some(false) {
+                    return Ok(json!({"approved_bvids": approved}));
                 }
                 // A refresh failure must not misreport a committed approval as
                 // failed, or encourage a destructive/repeated fallback write.

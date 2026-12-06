@@ -414,6 +414,7 @@ const state = {
   pendingReviewLoaded: false,
   pendingReviewLoading: false,
   pendingReviewApproving: false,
+  pendingReviewApproval: null,
   pendingReviewSeq: 0,
   pendingReviewMessage: "",
   pendingReviewError: "",
@@ -7280,10 +7281,11 @@ async function fetchPendingReviewItems() {
   });
 }
 
-async function approvePendingReviewItems(bvids) {
+async function approvePendingReviewItems(bvids, { refresh = true } = {}) {
   return apiPost("/api/admin-review/approve", {
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
     bvids: Array.isArray(bvids) ? bvids : [],
+    refresh,
     limit: 20,
   });
 }
@@ -7498,6 +7500,7 @@ function setDeveloperMode(enabled) {
     state.pendingReviewLoaded = false;
     state.pendingReviewLoading = false;
     state.pendingReviewSeq += 1;
+    state.pendingReviewApproval = null;
     state.pendingReviewMessage = "";
     state.pendingReviewError = "";
     state.blacklistItems = [];
@@ -7744,6 +7747,12 @@ function handleDeveloperTagResetButtonClick(event) {
   }
   event.preventDefault();
   event.stopPropagation();
+  const review = button.closest("[data-pending-review-view]");
+  if (button.disabled || (review && state.pendingReviewApproval)) return;
+  if (button.dataset.devAction === "approve-entry") {
+    if (review) void approvePendingReviewEntry(button, event.detail === 0 && button === document.activeElement);
+    return;
+  }
   const snapshot = parseDeveloperActionButton(button);
   if (snapshot) {
     let action = String(button.dataset.devAction || "reset-tags");
@@ -7786,7 +7795,7 @@ async function rejectPendingReviewEntry(snapshot, { refresh = true } = {}) {
 
 function openPendingReviewRejectModal() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
-    || state.pendingReviewApproving || state.developerTagResetSaving) return;
+    || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) return;
   const items = [...new Map(state.pendingReviewItems.map(item => {
     const snapshot = developerDeleteSnapshot(item);
     return [snapshot.bvid, snapshot];
@@ -8358,14 +8367,31 @@ function createSearchResultItem(item, options = {}) {
     cover.appendChild(status);
   }
   if (options.showDeveloperActions !== false) {
+    let tools = cover;
+    if (options.review && state.developerMode && state.bilikaraSecret && bvid) {
+      tools = document.createElement("div");
+      tools.className = "review-cover-actions";
+      cover.appendChild(tools);
+      const approve = document.createElement("button");
+      approve.type = "button";
+      approve.className = "toolbar-button developer-approve-entry-button";
+      approve.dataset.devAction = "approve-entry";
+      approve.dataset.bvid = bvid;
+      approve.title = t("search.reviewApproveOneTitle");
+      const pending = state.pendingReviewApproval?.bvid === bvid;
+      approve.textContent = t(pending ? "search.reviewApproving" : "search.reviewApproveOne");
+      if (pending) approve.setAttribute("aria-busy", "true");
+      approve.disabled = Boolean(state.pendingReviewApproval || state.pendingReviewLoading || state.pendingReviewApproving || state.developerTagResetSaving);
+      tools.appendChild(approve);
+    }
     const developerDeleteButton = createDeveloperDeleteButton(item);
     if (developerDeleteButton) {
-      cover.appendChild(developerDeleteButton);
+      tools.appendChild(developerDeleteButton);
       cover.classList.add("has-developer-actions");
     }
     const developerResetButton = createDeveloperTagResetButton(item);
     if (developerResetButton) {
-      cover.appendChild(developerResetButton);
+      tools.appendChild(developerResetButton);
       cover.classList.add("has-developer-actions");
     }
   }
@@ -8432,7 +8458,9 @@ function hideAndroidBrowsePages(container) {
 function androidBrowseOptions(container, items, emptyText) {
   const owner = requestDetailOriginForContainer(container)?.key;
   let data = {}, key = owner, loading = false, load = null, positionKey;
-  if (owner === "shared" || owner === "local") {
+  if (container.hasAttribute("data-pending-review-results")) {
+    key = positionKey = `review-${state.pendingReviewSeq}`;
+  } else if (owner === "shared" || owner === "local") {
     const mode = state.searchModeState[owner];
     data = mode.pageData || {}; loading = mode.loading;
     key = JSON.stringify([owner, mode.submitted, mode.seq, owner === "shared" ? state.sharedSearchSeq : 0]);
@@ -8499,7 +8527,8 @@ function renderSearchResultPage(container, items, emptyText, originContainer = c
   }
 
   const requestOrigin = requestDetailOriginForContainer(originContainer);
-  container.replaceChildren(...items.map(item => createSearchResultItem(item, {requestOrigin})));
+  const review = originContainer.hasAttribute("data-pending-review-results");
+  container.replaceChildren(...items.map(item => createSearchResultItem(item, {requestOrigin, review})));
 }
 
 function appendSearchResultItems(container, items) {
@@ -8992,7 +9021,7 @@ function ensurePendingReviewView() {
     <div class="pending-review-head">
       <div class="pending-review-title-block">
         <p class="section-tag" data-pending-review-eyebrow data-i18n="search.reviewTag"></p>
-        <h2 data-pending-review-title data-i18n="search.reviewPending"></h2>
+        <h2 tabindex="-1" data-pending-review-title data-i18n="search.reviewPending"></h2>
       </div>
       <button type="button" class="toolbar-button" data-pending-review-refresh></button>
     </div>
@@ -9007,8 +9036,10 @@ function ensurePendingReviewView() {
   return view;
 }
 
-function renderPendingReviewView() {
-  const view = ensurePendingReviewView();
+function renderPendingReviewView(controlsOnly = false) {
+  const view = controlsOnly
+    ? elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]")
+    : ensurePendingReviewView();
   if (!view) {
     return;
   }
@@ -9020,7 +9051,7 @@ function renderPendingReviewView() {
   const approveButton = view.querySelector("[data-pending-review-approve]");
   const rejectButton = view.querySelector("[data-pending-review-reject]");
   const items = Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [];
-  const busy = state.pendingReviewLoading || state.pendingReviewApproving || state.developerTagResetSaving;
+  const busy = Boolean(state.pendingReviewLoading || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving);
 
   if (eyebrow) {
     eyebrow.textContent = t("search.reviewTag");
@@ -9060,12 +9091,58 @@ function renderPendingReviewView() {
     rejectButton.textContent = t("search.reviewRejectPage");
     rejectButton.disabled = busy || !items.length || !state.developerMode;
   }
-  if (results) {
-    renderSearchResultItems(
-      results,
-      items,
-      state.pendingReviewLoading ? t("search.reviewLoading") : t("search.reviewEmpty"),
-    );
+  if (results && !controlsOnly) {
+    const morePending = !state.pendingReviewLoaded && !state.pendingReviewError && state.pendingReviewTotal > 0;
+    const emptyText = morePending ? t("search.reviewNextBatch") : t("search.reviewEmpty");
+    renderSearchResultItems(results, items, state.pendingReviewLoading ? t("search.reviewLoading") : emptyText);
+  }
+  if (controlsOnly) {
+    for (const control of results?.querySelectorAll(".review-cover-actions button") || []) {
+      control.disabled = busy;
+      if (control.dataset.devAction === "approve-entry") {
+        const pending = state.pendingReviewApproval?.bvid === control.dataset.bvid;
+        if (pending) control.setAttribute("aria-busy", "true");
+        else control.removeAttribute("aria-busy");
+        control.textContent = t(pending ? "search.reviewApproving" : "search.reviewApproveOne");
+      }
+    }
+  }
+}
+
+async function approvePendingReviewEntry(button, keyboardActivated = false) {
+  const bvid = button.dataset.bvid;
+  if (button.disabled || !state.developerMode || !state.bilikaraSecret || state.pendingReviewApproval ||
+      state.pendingReviewLoading || state.pendingReviewApproving || state.developerTagResetSaving ||
+      !state.pendingReviewItems.some(item => searchResultBvid(item) === bvid)) return;
+  const view = keyboardActivated && button.closest("[data-pending-review-view]");
+  const selector = '[data-pending-review-results] button[data-dev-action="approve-entry"]';
+  const index = view ? Array.from(view.querySelectorAll(selector)).indexOf(button) : -1;
+  const approval = {bvid};
+  state.pendingReviewApproval = approval;
+  state.pendingReviewMessage = "";
+  state.pendingReviewError = "";
+  renderPendingReviewView(true);
+  try {
+    const result = await approvePendingReviewItems([bvid], {refresh:false});
+    if (state.pendingReviewApproval !== approval) return;
+    // An empty confirmed set means the Worker already removed this record.
+    if (!Array.isArray(result?.approved_bvids)) throw new Error(t("error.requestFailed"));
+    removePendingReviewItem(bvid, {keepPosition:true});
+  } catch (error) {
+    if (state.pendingReviewApproval === approval) state.pendingReviewError = error?.message || t("error.requestFailed");
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.textContent = t("search.reviewApproveOne");
+    if (state.pendingReviewApproval === approval) {
+      state.pendingReviewApproval = null;
+      renderPendingReviewView(true);
+      if (index >= 0 && view.isConnected && (document.activeElement === document.body || document.activeElement === button)) {
+        const buttons = view.querySelectorAll(selector);
+        const target = buttons[Math.min(index, buttons.length - 1)] || view.querySelector("[data-pending-review-title]");
+        target?.focus({preventScroll:true});
+      }
+    }
   }
 }
 
@@ -9078,7 +9155,7 @@ async function loadPendingReviewItems({ force = false } = {}) {
     renderPendingReviewView();
     return;
   }
-  if (state.pendingReviewLoading || !force && state.pendingReviewLoaded) {
+  if (state.pendingReviewApproval || state.pendingReviewLoading || !force && state.pendingReviewLoaded) {
     renderPendingReviewView();
     return;
   }
@@ -9111,7 +9188,7 @@ async function loadPendingReviewItems({ force = false } = {}) {
   }
 }
 
-function removePendingReviewItem(bvid) {
+function removePendingReviewItem(bvid, {keepPosition = false} = {}) {
   const normalizedBvid = String(bvid || "").trim();
   if (!normalizedBvid || !Array.isArray(state.pendingReviewItems)) {
     return false;
@@ -9126,15 +9203,27 @@ function removePendingReviewItem(bvid) {
   if (exhausted) {
     state.pendingReviewLoaded = false;
   }
-  if (elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]")) {
-    renderPendingReviewView();
+  const view = elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]");
+  if (view) {
+    const scroll = keepPosition && (view.querySelector(".result-page-viewport") || view.querySelector(".catalog-tool-scroll"));
+    const top = scroll?.scrollTop;
+    const results = view.querySelector("[data-pending-review-results]");
+    const row = keepPosition && !exhausted && !androidBrowseEnabled()
+      && Array.from(results.children).find(node => node.dataset.bvid === normalizedBvid);
+    if (row) {
+      row.remove();
+      renderPendingReviewView(true);
+    } else {
+      renderPendingReviewView();
+    }
+    if (scroll) scroll.scrollTop = top;
   }
   return exhausted;
 }
 
 async function approvePendingReviewVisibleItems() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
-    || state.pendingReviewApproving || state.developerTagResetSaving) {
+    || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) {
     return;
   }
   const bvids = (Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [])

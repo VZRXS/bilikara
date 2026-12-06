@@ -41,10 +41,37 @@ test('review gives remaining space to the result scroller and keeps actions and 
   assert.match(rule(':root #catalog-advanced-content .android-result-frame > .result-page-viewport'), /min-height: 0;/);
   assert.match(rule(':root .catalog-tool-footer'), /flex: 0 0 auto;/);
   const app = read('app.js');
-  const markup = app.slice(app.indexOf('function ensurePendingReviewView()'), app.indexOf('function renderPendingReviewView()'));
+  const markup = app.slice(app.indexOf('function ensurePendingReviewView()'), app.indexOf('function renderPendingReviewView('));
   assert.match(markup, /data-pending-review-results><\/div>[\s\S]*data-pending-review-message[\s\S]*class="pending-review-actions"/);
   assert.equal((app.match(/mountCatalogToolFrame\(view, restoreBackFocus\);/g) || []).length, 3, 'review, blacklist and maintenance share the same body/footer mount');
   assert.match(app, /footer: toolFooter \|\| frame, fit:true/);
   assert.match(read('result-pagination.css'), /\.host-result-pager\s*{\s*flex: 0 0 var\(--host-result-pager-block-size\);/);
   assert.match(read('host-layout.css'), /#host-workspace-request\.has-catalog-tool\s*{\s*--result-page-panel-scroll-candidate: 0;/);
+});
+
+test('approving the final cached item uses one mutation and leaves the next snapshot to refresh', async () => {
+  const app = read('app.js');
+  const bvid = 'BV1tPC2BEEjq';
+  const state = {developerMode:true, bilikaraSecret:'fixture', pendingReviewItems:[{bvid}],
+    pendingReviewLoaded:true, pendingReviewTotal:21};
+  const calls = [];
+  const context = vm.createContext({state, elements:{}, searchResultBvid:item=>item.bvid, t:key=>key,
+    renderPendingReviewView(){}, apiPost:async (url, body)=>{
+      calls.push([url, body.bvids, body.refresh]);
+      return {approved_bvids:[bvid]};
+    }});
+  for (const name of ['approvePendingReviewEntry','approvePendingReviewItems','removePendingReviewItem']) {
+    const start = app.indexOf(`function ${name}(`);
+    const asyncPrefix = app.slice(start-6,start)==='async ' ? 'async ' : '';
+    vm.runInContext(asyncPrefix + app.slice(start,app.indexOf('\n}',start)+2),context);
+  }
+  const button = {dataset:{bvid},disabled:false,removeAttribute(){}};
+  await context.approvePendingReviewEntry(button);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['/api/admin-review/approve',[bvid],false]]);
+  assert.equal(state.pendingReviewItems.length,0);
+  assert.equal(state.pendingReviewTotal,20);
+  assert.equal(state.pendingReviewLoaded,false);
+  assert.equal(state.pendingReviewError,'');
+  await context.approvePendingReviewItems([bvid]);
+  assert.equal(calls[1][2],true);
 });
