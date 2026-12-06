@@ -921,7 +921,12 @@ AVSampleBufferDisplayLayer provide native video, and AudioQueue supplies the
 audio master. The main-frame WK bridge uses the existing shared Native
 Playback contract. Legacy remains the default; an independent external
 Audience receives the same native picture (its one display layer moves beneath
-the Audience WKWebView, see `docs/media-backend.md`). Apple compile/link and
+the Audience WKWebView, see `docs/media-backend.md`). Without an AVPlayer
+there is no system video overlay: in single-screen fullscreen the native
+picture uses the desktop native transport overlay, absent on entry, shown after
+a tap and hidden when idle, inset from the safe areas. Volume, mute, key shift
+and signed AV delay are engine settings only; changing the delay never seeks,
+pauses or captures the program facade. Apple compile/link and
 physical playback qualification remain outstanding. The separate local HLS preview, WebKit audio, and cache routes continue
 to use their existing backends. Standard ARM64 iOS device builds include the verified framework; simulator builds do not.
 

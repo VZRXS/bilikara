@@ -818,13 +818,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   backdrop-filter: blur(var(--modal-surface-blur));
 }
 
-/* A native stage has no WebView video controls. With a desktop engine, in
-   single-screen fullscreen its transport overlays the stage like those controls: absent on
-   entry, shown after deliberate input and hidden with the idle cursor. Only
+/* A native stage has no WebView video controls (on iOS no AVPlayer, so no
+   system overlay either). With a desktop or iOS engine, in single-screen
+   fullscreen its transport overlays the stage like those controls: absent on
+   entry, shown after deliberate input (a tap on touch) and hidden when idle. Only
    keyboard focus keeps it shown; a clicked button must not pin it. app.js marks
    that focus (is-native-transport-focused) instead of a relational focus-visible
    selector, which the legacy WebView adapter cannot mirror. */
-:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"]) .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
   position: absolute;
   right: 24px;
   bottom: 24px;
@@ -843,13 +844,19 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   pointer-events: none;
   transition: opacity 120ms ease;
 }
-:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"]) .player-panel.is-tauri-fullscreen.is-native-transport-revealed:not(.is-player-cursor-hidden) .presentation-host-controls:not([hidden]),
-:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"]) .player-panel.is-tauri-fullscreen.is-native-transport-focused .presentation-host-controls:not([hidden]) {
+:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen.is-native-transport-revealed:not(.is-player-cursor-hidden) .presentation-host-controls:not([hidden]),
+:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen.is-native-transport-focused .presentation-host-controls:not([hidden]) {
   opacity: 1;
   pointer-events: auto;
 }
+/* iOS fullscreen keeps the overlay clear of the notch and home indicator. */
+html[data-host-platform="ios"]:root[data-native-video="active"][data-native-video-engine="ios"] .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+  right: max(24px, var(--ios-safe-right, 0px));
+  bottom: max(24px, var(--ios-safe-bottom, 0px));
+  left: max(24px, var(--ios-safe-left, 0px));
+}
 @media (prefers-reduced-motion: reduce) {
-  :root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"]) .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+  :root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
     transition: none;
   }
 }

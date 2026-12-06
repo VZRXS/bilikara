@@ -13871,6 +13871,10 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
     return beginNativePlayerSeek(session, options);
   }
 
+  // Trace the seek and its re-alignment like an AV-delay change, so copied
+  // diagnostics show the WebKit output and video clocks around it.
+  state.avDelayTraceUntil = Date.now() + 8000;
+  recordPlaybackTrace("seek");
   session.avOffsetAlignment = false;
   audio.bilikaraPitch?.reset();
   clearLocalPlayerSeekState(session);
@@ -15959,12 +15963,19 @@ function resyncMountedLocalPlayerForOffsetChange(previousOffsetMs = null) {
   if (!video || !audio) {
     return;
   }
+  // A native engine applies the signed delay inside its own pipeline, pushed
+  // with volume and key shift. Its program facade is not a Legacy element:
+  // seeking, holding or capturing it would move or pause the whole program.
+  if (video.bilikaraNative || audio.bilikaraNative) {
+    syncNativePlaybackSettings();
+    return false;
+  }
   // Desktop WebKit may still use native unity volume. Install its existing
   // captured clock/gain route before the explicit rebase; iOS already owns it.
   if (isWebKitPlaybackRuntime() && !audio.bilikaraPitchSource) {
     holdVideoForAudio(video);
     try { ensureAudioPitchSource(audio); resumeAudioContextBestEffort(); }
-    catch { setAppMessage(t("player.volumeUnavailable"), true); }
+    catch { setAppMessage(t("player.avDelayUnavailable"), true); }
   }
   audio.bilikaraOutputDelay?.reset();
   audio.bilikaraPitch?.reset();
@@ -16342,7 +16353,7 @@ function ensureAudioPitchSource(audio) {
       play: () => playMediaBestEffort(audio, { video: session.video, audio, mediaKind: "audio" }),
       changed: () => applyMediaVolume(audio),
       unavailable: kind => {
-        setAppMessage(t("player.volumeUnavailable"), true);
+        setAppMessage(t(kind === "context-closed" ? "player.audioOutputRecovering" : "player.audioClockUnavailable"), true);
         if (kind === "context-closed") recoverAudioPitchOutput(audio, kind);
       },
     });
@@ -17458,7 +17469,13 @@ function syncNativePlaybackSettings(session = state.hostPlaybackSession) {
     if (session.nativeSettingsKey === key) session.nativeSettingsKey = null;
     recordPlaybackTrace("native-settings-rejected", controller.settingsFailure?.() || "");
     const retries = Number(session.nativeSettingsRetries || 0);
-    if (retries >= NATIVE_SETTINGS_RETRIES) return;
+    if (retries >= NATIVE_SETTINGS_RETRIES) {
+      if (!session.nativeSettingsFailureReported) {
+        session.nativeSettingsFailureReported = true;
+        setAppMessage(t("player.nativeSettingsUnavailable"), true);
+      }
+      return;
+    }
     session.nativeSettingsRetries = retries + 1;
     window.setTimeout(() => syncNativePlaybackSettings(session), NATIVE_SETTINGS_RETRY_MS);
   });
@@ -17470,7 +17487,7 @@ function activateNativeVideoSurface(stage, engine = "") {
   const native = nativePlaybackModule();
   if (!native || !stage) return;
   document.documentElement.dataset.nativeVideo = "active";
-  // Desktop engines overlay their fullscreen transport; mobile keep their own.
+  // Desktop and iOS engines overlay their fullscreen transport; Android keeps its own.
   if (engine) document.documentElement.dataset.nativeVideoEngine = engine;
   state.nativeSurfaceTracker = native.createSurfaceTracker(stage, {
     label: "host",

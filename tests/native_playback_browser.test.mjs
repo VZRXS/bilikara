@@ -39,7 +39,7 @@ function installFakeEngine(engine = "gstreamer") {
     else emit(current.program,'position');
   },100);
   function command(c){
-    log.push({command:c.op,generation:c.program?.playback_generation??null,seconds:c.seconds??c.start_seconds??null,play:c.play??null});
+    log.push({command:c.op,generation:c.program?.playback_generation??null,seconds:c.seconds??c.start_seconds??null,play:c.play??null,delay:c.av_delay_ms??null});
     if(c.op==='settings')return{accepted:true,seek_id:null};
     if(c.op==='load'){
       if(failLoad)return{accepted:false,code:'test-load-failure'};
@@ -240,6 +240,28 @@ test('native session executes claimed programs while Rust AppState owns every tr
     await page.waitForFunction(()=>__fakeEngine.log.some(e=>e.command==='seek'&&Math.abs(e.seconds-1.2)<.01&&e.play===false));
     await host.api('/api/player/control',{action:'play',item_id:first.item,playback_generation:first.generation});
     await page.waitForFunction(()=>state.hostPlaybackSession.phase==='playing');
+
+    // A delay change reaches the engine only as a setting, also under a WebKit
+    // user agent (iOS, macOS, WebKitGTK): the program facade is never seeked,
+    // paused or captured for Web Audio, and no gain failure is reported.
+    await page.evaluate(()=>{
+      Object.defineProperty(navigator,'userAgent',{configurable:true,
+        get:()=>'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'});
+      window.__delayMark=__fakeEngine.log.length;
+    });
+    assert.equal(await page.evaluate(()=>isWebKitPlaybackRuntime()),true);
+    const delayTarget=(await page.evaluate(()=>currentAvOffsetMs()))+120;
+    await page.evaluate(ms=>setAvOffset(ms),delayTarget);
+    await page.waitForFunction(ms=>__fakeEngine.log.slice(__delayMark).some(e=>e.command==='settings'&&e.delay===ms),delayTarget);
+    await page.waitForTimeout(400);
+    const afterDelay=await page.evaluate(()=>({commands:__fakeEngine.log.slice(__delayMark).filter(e=>e.command).map(e=>e.command),
+      playing:state.hostPlaybackSession.phase==='playing'&&state.hostPlaybackSession.logicalPlayIntent!==false,
+      held:Boolean(state.localVideoHeldForAudio),captured:Boolean(state.hostPlaybackSession.audio.bilikaraPitchSource),
+      toast:elements.appToast?.textContent||'',gain:t('player.volumeUnavailable')}));
+    await page.evaluate(()=>{delete navigator.userAgent;});
+    assert.deepEqual(afterDelay.commands.filter(c=>c!=='settings'),[],'a delay change issues no seek/pause/play');
+    assert.equal(afterDelay.playing,true);assert.equal(afterDelay.held,false);assert.equal(afterDelay.captured,false);
+    assert.ok(!afterDelay.toast.includes(afterDelay.gain),afterDelay.toast);
 
     // Natural end: one drained EOS advances exactly once through AppState. The
     // first program is long enough for the checks above on a loaded machine;
