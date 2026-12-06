@@ -1159,8 +1159,8 @@ struct Output {
     seen_playing: bool,
     seek_settles: Instant,
     last_position: Option<f64>,
-    // Source position measured by the receiver, retained across a STOPPED reset. Never
-    // update from a Seek target, elapsed sender time or HTTP byte watermark.
+    // Last nonzero RelTime mapped to the source timeline, retained across a reset.
+    // Never update from a Seek target, elapsed sender time or HTTP byte watermark.
     receiver_position: Option<f64>,
     end_progress: EndProgress,
     last_poll_start: Option<Instant>,
@@ -1934,7 +1934,13 @@ async fn play_session(
                                     // of the retained source position used by end detection.
                                     poll.receiver_position_s = position.map(|p| if terminal && p == 0.0 { 0.0 } else { out.receiver_origin + p });
                                     let measured = measured_position(position, out.receiver_origin, end_duration.position_limit, terminal, out.receiver_position);
-                                    if measured.is_some() { out.receiver_position = measured; }
+                                    // A zero RelTime can mean an unavailable clock, even when its
+                                    // output origin is positive. Keep the last nonzero observation.
+                                    if let Some(measured) = measured
+                                        && position.is_some_and(|relative| relative > 0.0)
+                                    {
+                                        out.receiver_position = Some(measured);
+                                    }
                                     if terminal {
                                         terminal_reset = position.is_none_or(|p| p == 0.0);
                                         // For ending a song, use the terminal sample itself.

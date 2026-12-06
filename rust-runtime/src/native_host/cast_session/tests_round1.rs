@@ -611,8 +611,24 @@ fn live_zero_missing_and_stagnant_position_advance_and_pause_is_idempotent() {
         if reading == "stagnant" {
             receiver.state.lock().unwrap().position = 1;
         }
-        host.wait(|s| s["cast"]["position"].as_f64().unwrap() >= 7.0);
-        receiver.state.lock().unwrap().state = "STOPPED";
+        let before = host.wait(|s| s["cast"]["position"].as_f64().unwrap() >= 7.0);
+        {
+            let mut state = receiver.state.lock().unwrap();
+            state.state = "STOPPED";
+            state.position = 0;
+        }
+        if reading == "stagnant" {
+            let stopped = host.wait(|s| {
+                assert_eq!(s["current_item"]["id"], "song-one");
+                s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false
+            });
+            assert_eq!(stopped["cast"]["error_code"], "cast_transport_stopped");
+            assert_eq!(
+                stopped["playback_generation"],
+                before["playback_generation"]
+            );
+            continue;
+        }
         let next =
             host.wait(|s| s["current_item"]["id"] == "song-two" && s["cast"]["phase"] == "active");
         assert_eq!(next["cast"]["owns_playback"], true);
