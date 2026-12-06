@@ -26,6 +26,18 @@ fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
         let snap = host.snapshot();
         assert_eq!(snap["current_item"]["id"], before);
         let generation = snap["playback_generation"].as_u64().unwrap();
+        with_app(|app| {
+            app.native().cast.control = Some(Control::Next);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!worker::finish_song(4, generation).unwrap());
+        assert_eq!(host.snapshot()["current_item"]["id"], before);
+        with_app(|app| {
+            app.native().cast.control = None;
+            Ok(())
+        })
+        .unwrap();
         assert!(!worker::finish_song(3, generation).unwrap());
         assert!(worker::finish_song(4, generation).unwrap());
         assert!(!worker::finish_song(4, generation).unwrap());
