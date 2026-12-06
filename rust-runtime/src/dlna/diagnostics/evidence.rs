@@ -52,12 +52,25 @@ struct MonitorDisabled {
     cause: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EndDurationSource {
+    MinimumWithinTolerance,
+    HostOnMismatch,
+    ReceiverStrictBeyondHost,
+    HostOnly,
+    ReceiverOnly,
+    Unavailable,
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct TransportPoll {
     pub output: u64,
     pub decision: &'static str,
     pub receiver_duration_s: Option<f64>,
     pub host_duration_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_duration_source: Option<EndDurationSource>,
     pub receiver_position_s: Option<f64>,
     pub state: Option<&'static str>,
     pub position_advanced: Option<bool>,

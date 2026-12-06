@@ -8,7 +8,8 @@ use crate::dlna::{
         StartRequest, TransportMonitor,
     },
     diagnostics::{
-        self, EndCheck, EndGrace, EndMechanism, OutputConfig, TraceReplacement, TransportPoll,
+        self, EndCheck, EndDurationSource, EndGrace, EndMechanism, OutputConfig, TraceReplacement,
+        TransportPoll,
     },
     discovery,
     dlna_policy::{FileMetadata, PolicyError, TransportState},
@@ -64,6 +65,7 @@ fn transport_read(
         decision: "direct_read",
         receiver_duration_s: None,
         host_duration_s: None,
+        end_duration_source: None,
         receiver_position_s: None,
         state: state.map(transport_label),
         transport_error: op
@@ -1859,6 +1861,8 @@ async fn play_session(
                     .map_or(Duration::from_secs(2), |previous| poll_started.duration_since(previous));
                 let mut measured_progress = None;
                 let mut position_failed = false;
+                let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
+                let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
                 if position_faults < 3 && !transport_failed && !out.intentional_stop {
                     let result = tokio::select! {
                         biased;
@@ -1883,14 +1887,14 @@ async fn play_session(
                                     if let Some(d) = info.duration.filter(|d| !d.is_zero()) {
                                         let duration = d.as_secs_f64() + out.receiver_origin;
                                         out.receiver_duration = Some(duration);
+                                        end_duration = EndDuration::select(out.duration, out.receiver_duration);
                                         update(id, |s| s.duration = duration);
                                     }
                                     let position = info.position.map(|p| p.as_secs_f64());
                                     // Preserve a terminal RelTime reset in diagnostics, independently
                                     // of the retained source position used by end detection.
-                                    let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
                                     poll.receiver_position_s = position.map(|p| if terminal && p == 0.0 { 0.0 } else { out.receiver_origin + p });
-                                    let measured = measured_position(position, out.receiver_origin, out.receiver_duration.unwrap_or(out.duration), terminal, out.receiver_position);
+                                    let measured = measured_position(position, out.receiver_origin, end_duration.position_limit, terminal, out.receiver_position);
                                     if measured.is_some() { out.receiver_position = measured; }
                                     if sample.state == Some(TransportState::Playing) && let Some(p) = measured {
                                         out.last_playing_position = Some((p, Instant::now()));
@@ -1936,6 +1940,7 @@ async fn play_session(
                 if let Some(room) = room.as_mut() {
                     room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
                 }
+                poll.end_duration_source = terminal.then(|| end_duration.source_for(out.receiver_position));
                 poll.receiver_duration_s = out.receiver_duration;
                 poll.host_duration_s = (out.duration > 0.0).then_some(out.duration);
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
@@ -1987,8 +1992,7 @@ async fn play_session(
                                 EndPosition {
                                     receiver: out.receiver_position,
                                     playing: out.last_playing_position,
-                                    receiver_duration: out.receiver_duration,
-                                    host_duration: out.duration,
+                                    duration: end_duration,
                                     host_fallback: (!out.position_usable).then_some(old_position),
                                 }.at_end(transport_observed_at, poll_interval, delivered)
                             };
@@ -2793,11 +2797,51 @@ fn advance_locked(app: &mut crate::app_state::AppState, generation: u64) -> Resu
     result.map(|_| ())
 }
 
+struct EndDuration {
+    seconds: f64,
+    // Position reporting is independent of the duration used to infer EOF.
+    // A real sample can belong to either timeline when their lengths disagree.
+    position_limit: f64,
+    source: EndDurationSource,
+}
+
+impl EndDuration {
+    fn source_for(&self, measured: Option<f64>) -> EndDurationSource {
+        if self.source == EndDurationSource::HostOnMismatch
+            && self.position_limit > self.seconds
+            && measured.is_some_and(|p| p > self.seconds)
+        {
+            EndDurationSource::ReceiverStrictBeyondHost
+        } else {
+            self.source
+        }
+    }
+
+    fn select(host: f64, receiver: Option<f64>) -> Self {
+        use EndDurationSource::*;
+        let valid = |d: &f64| d.is_finite() && *d > 0.0;
+        let (seconds, position_limit, source) =
+            match (Some(host).filter(valid), receiver.filter(valid)) {
+                (Some(h), Some(r)) if (h - r).abs() > (0.03 * h).max(5.0) => {
+                    (h, h.max(r), HostOnMismatch)
+                }
+                (Some(h), Some(r)) => (h.min(r), r, MinimumWithinTolerance),
+                (Some(h), None) => (h, h, HostOnly),
+                (None, Some(r)) => (r, r, ReceiverOnly),
+                (None, None) => (0.0, 0.0, Unavailable),
+            };
+        Self {
+            seconds,
+            position_limit,
+            source,
+        }
+    }
+}
+
 struct EndPosition {
     receiver: Option<f64>,
     playing: Option<(f64, Instant)>,
-    receiver_duration: Option<f64>,
-    host_duration: f64,
+    duration: EndDuration,
     host_fallback: Option<f64>,
 }
 
@@ -2808,21 +2852,31 @@ impl EndPosition {
         interval: Duration,
         delivered: bool,
     ) -> Result<Vec<EndGrace>, EndCheck> {
-        let reported = self.receiver_duration.unwrap_or(self.host_duration);
-        if delivered
-            && (receiver_at_end(self.receiver, reported)
-                || receiver_at_end(self.host_fallback, reported))
-        {
-            return Ok(vec![]);
+        let duration = self.duration.seconds;
+        let reported = self.duration.position_limit;
+        // Beyond the Host timeline a positive ratio cannot distinguish the
+        // middle of a much longer receiver program from its actual end.
+        if self.duration.source_for(self.receiver) == EndDurationSource::ReceiverStrictBeyondHost {
+            return if !receiver_at_end(self.receiver, reported) {
+                Err(EndCheck::NotAtEnd)
+            } else if !delivered {
+                Err(EndCheck::DeliveryIncomplete)
+            } else {
+                Ok(vec![])
+            };
         }
-        let duration = if self.host_duration > 0.0 && reported > 0.0 {
-            self.host_duration.min(reported)
-        } else {
-            self.host_duration.max(reported)
-        };
+        let chose_minimum = self.duration.source == EndDurationSource::MinimumWithinTolerance
+            && duration < reported;
         let fallback_at_end = receiver_at_end(self.host_fallback, duration);
-        if delivered && fallback_at_end {
-            return Ok(vec![EndGrace::MinDuration]);
+        if delivered && (receiver_at_end(self.receiver, duration) || fallback_at_end) {
+            let used_min = chose_minimum
+                && !receiver_at_end(self.receiver, reported)
+                && !receiver_at_end(self.host_fallback, reported);
+            return Ok(if used_min {
+                vec![EndGrace::MinDuration]
+            } else {
+                vec![]
+            });
         }
         let extrapolated = self.playing.map(|(position, at)| {
             position + now.saturating_duration_since(at).as_secs_f64().min(6.0)
@@ -2844,7 +2898,7 @@ impl EndPosition {
             if projected {
                 grace.push(EndGrace::Extrapolated);
             }
-            if duration < reported && !near(p, reported, tolerance) {
+            if chose_minimum && !near(p, reported, tolerance) {
                 grace.push(EndGrace::MinDuration);
             }
             if p < duration - tolerance || p > duration + 3.0 {
@@ -2857,7 +2911,7 @@ impl EndPosition {
             }
             return Ok(grace);
         }
-        if !delivered && (fallback_at_end || receiver_at_end(self.host_fallback, reported)) {
+        if !delivered && fallback_at_end {
             Err(EndCheck::DeliveryIncomplete)
         } else {
             Err(EndCheck::NotAtEnd)
@@ -3839,8 +3893,7 @@ mod tests {
         let mut end = EndPosition {
             receiver: measured_position(Some(0.0), 0.0, 120.0, true, Some(115.0)),
             playing: Some((115.0, now - interval)),
-            receiver_duration: Some(120.0),
-            host_duration: 120.0,
+            duration: EndDuration::select(120.0, Some(120.0)),
             host_fallback: None,
         };
         assert_eq!(
@@ -3849,24 +3902,22 @@ mod tests {
         ); // F1: terminal RelTime reset.
         end.playing = None;
         end.receiver = Some(117.0);
-        end.receiver_duration = Some(122.5);
+        end.duration = EndDuration::select(120.0, Some(122.5));
         assert_eq!(
             end.at_end(now, interval, false),
             Ok(vec![EndGrace::MinDuration, EndGrace::DeliveryWaived])
         ); // F2: padded transport stream.
         end.receiver = Some(119.0);
-        end.receiver_duration = Some(120.0);
+        end.duration = EndDuration::select(120.0, Some(120.0));
         assert_eq!(
             end.at_end(now, interval, false),
             Ok(vec![EndGrace::DeliveryWaived])
         ); // F4: final GET still open.
 
-        end.receiver_duration = Some(1000.0);
-        end.host_duration = 1000.0;
+        end.duration = EndDuration::select(1000.0, Some(1000.0));
         end.receiver = Some(971.0);
         assert_eq!(end.at_end(now, interval, true), Ok(vec![EndGrace::Ratio]));
-        end.receiver_duration = Some(120.0);
-        end.host_duration = 120.0;
+        end.duration = EndDuration::select(120.0, Some(120.0));
         end.receiver = Some(114.0);
         assert_eq!(
             end.at_end(now, Duration::from_secs(5), true),
@@ -3884,11 +3935,134 @@ mod tests {
             Err(EndCheck::DeliveryIncomplete)
         );
         assert!(end.at_end(now, interval, true).is_ok());
-        end.receiver_duration = Some(125.0);
+        end.duration = EndDuration::select(120.0, Some(125.0));
         assert_eq!(
             end.at_end(now, interval, true),
             Ok(vec![EndGrace::MinDuration])
         );
+    }
+
+    #[test]
+    fn receiver_positions_remain_observable_beyond_a_short_host_duration() {
+        let duration = EndDuration::select(1.0, Some(120.0));
+        assert_eq!(duration.source, EndDurationSource::HostOnMismatch);
+        assert_eq!(duration.seconds, 1.0);
+        let mut previous = None;
+        for position in [7.0, 37.0, 40.0, 119.0] {
+            previous = measured_position(
+                Some(position),
+                0.0,
+                duration.position_limit,
+                false,
+                previous,
+            );
+            assert_eq!(previous, Some(position));
+        }
+        assert_eq!(
+            measured_position(Some(0.0), 0.0, duration.position_limit, true, previous),
+            Some(119.0)
+        );
+        assert_eq!(
+            measured_position(Some(150.0), 0.0, duration.position_limit, false, previous),
+            None
+        );
+    }
+
+    #[test]
+    fn position_past_a_short_host_timeline_cannot_use_near_end_grace() {
+        let now = Instant::now();
+        let end = EndPosition {
+            duration: EndDuration::select(1.0, Some(120.0)),
+            receiver: Some(40.0),
+            playing: Some((40.0, now - Duration::from_secs(2))),
+            host_fallback: Some(1.0),
+        };
+        for delivered in [false, true] {
+            assert_eq!(
+                end.at_end(now, Duration::from_secs(2), delivered),
+                Err(EndCheck::NotAtEnd)
+            );
+        }
+    }
+
+    #[test]
+    fn contradictory_receiver_clock_needs_measured_end_and_complete_delivery() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut end = EndPosition {
+            duration: EndDuration::select(1.001, Some(120.0)),
+            receiver: None,
+            playing: Some((116.0, now - Duration::from_secs(6))),
+            host_fallback: Some(120.0),
+        };
+        for position in [1.1, 40.0, 116.9, 123.1] {
+            end.receiver = Some(position);
+            assert_eq!(end.at_end(now, interval, true), Err(EndCheck::NotAtEnd));
+        }
+        for position in [117.0, 119.0, 120.0, 123.0] {
+            end.receiver = Some(position);
+            assert_eq!(
+                end.at_end(now, interval, false),
+                Err(EndCheck::DeliveryIncomplete)
+            );
+            assert_eq!(end.at_end(now, interval, true), Ok(vec![]));
+        }
+        let source = end.duration.source_for(end.receiver);
+        assert_eq!(
+            serde_json::to_value(source).unwrap(),
+            "receiver_strict_beyond_host"
+        );
+        assert_eq!(
+            end.duration.source_for(Some(1.0)),
+            EndDurationSource::HostOnMismatch
+        );
+        assert_eq!(
+            EndDuration::select(120.0, Some(60.0)).source_for(Some(60.0)),
+            EndDurationSource::HostOnMismatch
+        );
+    }
+
+    #[test]
+    fn short_receiver_duration_cannot_finish_a_song_midway() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut end = EndPosition {
+            duration: EndDuration::select(120.0, Some(60.0)),
+            receiver: Some(60.0),
+            playing: Some((60.0, now - interval)),
+            host_fallback: Some(60.0),
+        };
+        assert_eq!(end.duration.source, EndDurationSource::HostOnMismatch);
+        for delivered in [false, true] {
+            assert_eq!(
+                end.at_end(now, interval, delivered),
+                Err(EndCheck::NotAtEnd)
+            );
+        }
+        end.receiver = measured_position(
+            Some(119.0),
+            0.0,
+            end.duration.position_limit,
+            true,
+            end.receiver,
+        );
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::DeliveryWaived])
+        );
+
+        // Equality is within tolerance, including the percentage window on a long song.
+        for (host, receiver) in [(120.0, 115.0), (1000.0, 970.0), (120.0, 122.5)] {
+            let chosen = EndDuration::select(host, Some(receiver));
+            assert_eq!(chosen.source, EndDurationSource::MinimumWithinTolerance);
+            assert_eq!(chosen.seconds, host.min(receiver));
+        }
+        for receiver in [969.9, 1030.1] {
+            assert_eq!(
+                EndDuration::select(1000.0, Some(receiver)).source,
+                EndDurationSource::HostOnMismatch
+            );
+        }
     }
 
     #[test]
@@ -3912,8 +4086,10 @@ mod tests {
             let last = i == 9;
             let state = (!last).then_some(TransportState::Playing);
             let mut poll = transport_read(i, state, None, last, true, last);
-            poll.receiver_duration_s = Some(122.5);
+            poll.receiver_duration_s = Some(if i == 7 { 60.0 } else { 122.5 });
             poll.host_duration_s = Some(120.0);
+            poll.end_duration_source =
+                Some(EndDuration::select(120.0, poll.receiver_duration_s).source);
             poll.receiver_position_s = (!last).then_some(115.0);
             poll.elapsed_ms = if last { 4000 } else { 3 };
             trace.transport_poll(poll);
@@ -3937,6 +4113,8 @@ mod tests {
         assert_eq!(polls[6]["receiver_position_s"], 115.0);
         assert_eq!(polls[6]["receiver_duration_s"], 122.5);
         assert_eq!(polls[6]["host_duration_s"], 120.0);
+        assert_eq!(polls[5]["end_duration_source"], "host_on_mismatch");
+        assert_eq!(polls[6]["end_duration_source"], "minimum_within_tolerance");
         assert_eq!(polls[6]["decision"], "direct_read");
         let pinned = &end["evidence"]["monitor_disabled"];
         assert_eq!(pinned["cause"], "unknown_state");
