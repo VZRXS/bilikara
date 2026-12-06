@@ -218,6 +218,12 @@ impl Assistance {
             None => "gone",
         }
     }
+    pub(crate) fn diagnostic_snapshot(&self) -> Value {
+        let phase = self.session.as_ref().map(|session| session.phase.label());
+        // The assistance wire calls the current session phase "status".
+        json!({"phase":phase,"status":phase,"remaining_seconds":self.session.as_ref()
+            .map(|session| session.deadline.saturating_duration_since(Instant::now()).as_secs())})
+    }
     fn session_view(&self) -> Value {
         self.session.as_ref().map(|s|json!({"request_id":s.id,"connection_id":s.connection,
             "status":s.phase.label(),"kind":if s.resume_candidate.is_some(){"resume"}else{"scan"},"remaining_seconds":s.deadline.saturating_duration_since(Instant::now()).as_secs(),"error_code":s.error})).unwrap_or(Value::Null)
@@ -1997,6 +2003,11 @@ mod tests {
                 app.native().ktv.session.as_ref().unwrap().phase,
                 Phase::Connecting
             );
+            let diag = app.native().ktv.diagnostic_snapshot();
+            assert_eq!(diag["phase"], "connecting");
+            assert_eq!(diag["status"], "connecting");
+            assert!(diag["remaining_seconds"].is_u64());
+            assert_eq!(diag.as_object().unwrap().len(), 3);
         }
     }
     fn resumable(app: &mut AppState, token: &str, key: &str) -> (Identity, String) {

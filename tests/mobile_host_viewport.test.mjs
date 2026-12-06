@@ -279,7 +279,7 @@ test('diagnostic controls select the supported Android bridge and guard the whol
       assert.equal(txt.label.textContent,'txt');
       assert.ok(!copy.disabled && !txt.disabled && zip.disabled);
       await copy.click();
-      assert.deepEqual(messages.at(-1),['service.diagnosticsTooLargeForClipboard',true]);
+      assert.deepEqual(messages.at(-1),['service.diagnosticsTooLargeForClipboard',true,'service.diagnosticsTooLargeForClipboard','diagnostics_clipboard_too_large']);
       assert.equal(copy['aria-busy'],undefined);
       assert.equal(copy.disabled,false);
       zip.disabled=false;

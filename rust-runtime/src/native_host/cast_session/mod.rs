@@ -247,7 +247,6 @@ impl State {
             })
             .cloned()
             .unwrap_or_default();
-        let waiting = self.phase == Phase::WaitingNetwork;
         json!({"self_test":self.self_test.snapshot(),"phase":self.projected_phase(),"owns_playback":self.owns_playback,
             "auto_reconnect":self.auto_reconnect_snapshot(),"waiting_network":self.wait_snapshot(),
             "discovery_outcome":self.discovery_outcome,"discovery_hint":self.discovery_hint,
@@ -265,7 +264,14 @@ impl State {
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
             "picture":preference.picture,"compositing":crate::cast_compositor::capability(),
-            "busy":!waiting && (self.reconnect.is_some() || self.control_busy || self.pending.is_some() || self.pipeline_running),"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
+            "busy":self.busy(),"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
+    }
+    pub(super) fn busy(&self) -> bool {
+        self.phase != Phase::WaitingNetwork
+            && (self.reconnect.is_some()
+                || self.control_busy
+                || self.pending.is_some()
+                || self.pipeline_running)
     }
     fn projected_phase(&self) -> Phase {
         if self.phase != Phase::WaitingNetwork && self.reconnect.is_some() {

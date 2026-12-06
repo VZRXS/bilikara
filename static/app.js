@@ -231,6 +231,7 @@ const state = {
   cacheLimitActiveRequestSequence: 0,
   cachePolicySaving: false,
   diagnosticsBusy: false,
+  recentDiagnosticErrors: [],
   stageLayoutFrozen: false,
   performanceRecording: null,
   lastPerformanceRecording: null,
@@ -993,11 +994,35 @@ function setMessageForSource(source, message, isError = false) {
   setFormMessage(message, isError);
 }
 
-function setAppMessage(message, isError = false) {
+function recordHostDiagnosticError(key, code) {
+  const catalog = state.translations?.en || state.translations?.zh;
+  if (!catalog || typeof key !== "string" || key.length > 96 || !Object.prototype.hasOwnProperty.call(catalog, key)) return;
+  const knownCode = typeof code === "string" && code.length <= 64 && (
+    [`cast.error.${code}`, `ktv.error.${code}`, code.replace(/^(purek|ktv)_/, "$1.error.")].some(
+      candidate => candidate !== code && Object.prototype.hasOwnProperty.call(catalog, candidate))
+    || ["qr_open_failed","network_switch_permission","network_switch_unsupported","purek_output_backend_unavailable",
+      "cast_native_output_active","purek_native_output_active",
+      "diagnostics_busy","diagnostics_clipboard_too_large","diagnostics_share_unavailable","diagnostics_copy_unavailable"].includes(code));
+  const recent = state.recentDiagnosticErrors;
+  recent.push({key, code:knownCode ? code : null});
+  if (recent.length > 20) recent.shift();
+}
+
+function setAppMessage(message, isError = false, key = null, code = null) {
   if (isError && message === "This action requires the desktop application.") message = t("error.desktop");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
     return;
+  }
+  if (isError && message) {
+    // Older toast producers pass translated text only. Resolve an exact, unique
+    // catalog value; free text, parameters and ambiguous messages stay private.
+    if (!key) {
+      const catalog = state.translations?.[state.language] || state.translations?.zh || {};
+      const matches = Object.keys(catalog).filter(candidate => catalog[candidate] === message);
+      if (matches.length === 1) key = matches[0];
+    }
+    recordHostDiagnosticError(key, code);
   }
   if (state.appToastTimer) {
     window.clearTimeout(state.appToastTimer);
@@ -2325,7 +2350,7 @@ async function applyPresentationComposition(candidate) {
     state.presentationHostReadyKey = "";
     setAppMessage(t("display.presentationReadyFailed", {
       message: error?.message || String(error),
-    }), true);
+    }), true, "display.presentationReadyFailed");
     return false;
   }
   return true;
@@ -2499,7 +2524,7 @@ async function refreshPresentationDisplays({ announceError = false } = {}) {
     if (announceError) {
       setAppMessage(t("display.presentationDiscoveryFailed", {
         message: state.presentationDisplayError,
-      }), true);
+      }), true, "display.presentationDiscoveryFailed");
     }
     return null;
   } finally {
@@ -2542,7 +2567,7 @@ async function showPresentationDisplayIdentifiers({ announceError = false } = {}
     if (announceError) {
       setAppMessage(t("display.identificationFailed", {
         message: error?.message || String(error),
-      }), true);
+      }), true, "display.identificationFailed");
     }
     return false;
   } finally {
@@ -3014,7 +3039,7 @@ async function handlePresentationSession(candidate) {
     await refreshPresentationDisplays();
   } else if ((window.BilikaraNativePresentation || window.BilikaraAndroidPresentation) && session.phase === "inactive"
     && session.recoveryReason.startsWith("output")) {
-    setAppMessage(t("display.presentationTransitionFailed", {message:session.recoveryReason}), true);
+    setAppMessage(t("display.presentationTransitionFailed", {message:session.recoveryReason}), true, "display.presentationTransitionFailed");
   }
   window.BilikaraPureK?.syncPresentation();
   return session;
@@ -3062,7 +3087,7 @@ async function toggleLocalPresentation() {
   } catch (error) {
     setAppMessage(t("display.presentationTransitionFailed", {
       message: error?.message || String(error),
-    }), true);
+    }), true, "display.presentationTransitionFailed");
   } finally {
     state.presentationControlBusy = false;
     renderPresentationOutputControl();
@@ -11769,12 +11794,12 @@ function maybeReportLastInstall(update) {
   const log = String(last.log || "");
   if (last.relaunch_failed === true) {
     const key = last.result === "installed" ? "service.updateLastInstalledRestartFailed" : "service.updateLastFailedRestartFailed";
-    setAppMessage(t(key, { log, version: String(update.current_version || "") }), true);
+    setAppMessage(t(key, { log, version: String(update.current_version || "") }), true, key);
   } else if (last.result === "installed") {
     setAppMessage(t("service.updateLastInstalled", { version: String(update.current_version || "") }));
   } else {
     const key = last.result === "owners_running" ? "service.updateLastOwnersRunning" : "service.updateLastFailed";
-    setAppMessage(t(key, { log }), true);
+    setAppMessage(t(key, { log }), true, key);
   }
 }
 
@@ -18024,7 +18049,7 @@ function syncMediaOutputComponents() {
     request:(...args)=>window.BilikaraPureK?.requestOutput?.(...args) || apiPost(...args),
     openManagement:()=>document.getElementById("purek-output-manage")?.click(),
     bindHelp:bindHostContextualInfo,
-    onError:message=>setAppMessage(message,true),
+    onError:(message,key,code)=>setAppMessage(message,true,key,code),
     onBusy:()=>renderPresentationHostSurface(),
     accept:snapshot=>{
       if(acceptHostStateSnapshot(snapshot))render();
@@ -21196,6 +21221,7 @@ function diagnosticBrowserInfo() {
     }))
     : [];
   return {
+    recent_errors: state.recentDiagnosticErrors.slice(),
     user_agent: String(navigator.userAgent || ""),
     platform: String(userAgentData?.platform || navigator.platform || ""),
     mobile: Boolean(userAgentData?.mobile),
@@ -21343,7 +21369,7 @@ async function exportAndroidDiagnostics(button, format) {
   } catch (error) {
     const key = error.code === "diagnostics_clipboard_too_large"
       ? "service.diagnosticsTooLargeForClipboard" : "service.diagnosticsExportFailed";
-    setAppMessage(t(key), true);
+    setAppMessage(t(key), true, key, error.code);
   } finally {
     state.diagnosticsBusy = false;
     buttons.forEach((control, index) => { control.disabled = disabled[index]; });

@@ -632,6 +632,20 @@ impl std::fmt::Debug for NativeSession {
 }
 
 impl NativeSession {
+    pub(crate) fn media_output_projection(
+        &self,
+        host: bool,
+        current: Option<&PlaylistItem>,
+    ) -> Value {
+        if self.local_output.controller.owns_playback {
+            self.local_output
+                .controller
+                .projection(&self.local_output, host)
+        } else {
+            self.cast.output_projection(host, current)
+        }
+    }
+
     pub(crate) fn host_remote_access(&self) -> Value {
         let mut access = self.remote_access.clone();
         access["connected_count"] = json!(self.lan_connections.len());
@@ -1570,10 +1584,8 @@ impl AppState {
             })
             .cloned()
             .unwrap_or(Value::Null);
-        value["media_output"] = session
-            .local_output
-            .controller
-            .projection(&session.local_output, host);
+        value["media_output"] =
+            session.media_output_projection(host, snapshot.current_item.as_ref());
         if session.local_output.controller.owns_playback {
             value["player_status"] = snapshot
                 .current_item
@@ -1597,11 +1609,6 @@ impl AppState {
         };
         if host && (session.cast.visible() || !self.cast_preferences()?.is_empty()) {
             value["cast"] = session.cast.snapshot(self.cast_preferences()?);
-        }
-        if !session.local_output.controller.owns_playback {
-            value["media_output"] = session
-                .cast
-                .output_projection(host, snapshot.current_item.as_ref());
         }
         if session.cast.owns_playback {
             value["player_status"] = snapshot

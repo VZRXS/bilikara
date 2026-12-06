@@ -59,7 +59,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
       ktv_assistance:{host_epoch:'fixture',revision:5,devices:[],session:null},
       cast:{phase:'idle',operation_id:0,connected:false,owns_playback:false,renderers:[{device_key:'one',label:'Living room',preferences_persisted:false},{device_key:'two',label:'Other room',preferences_persisted:true}],devices:{one:{mode:'auto'}},...(selfTest?{self_test:{}}:{})},
       media_output:{target:'local',requested_target:'local',status:'stopped',available:true,authorized:false,can_manage:true,busy:false},player_settings:{key_shift:0}};
-    window.state={data,presentationSession:{mode:'singleScreen',phase:'inactive',generation:0},presentationControlBusy:false};
+    window.state={data,translations:dictionary,recentDiagnosticErrors:[],presentationSession:{mode:'singleScreen',phase:'inactive',generation:0},presentationControlBusy:false};
     const calls=[],waiting=[],messages=[];let refreshes=0;
     const sync=()=>{BilikaraPureK.sync(state.data.purek);window.syncOutput();};
     window.t=(key,values={})=>Object.entries(values).reduce((text,[name,value])=>text.replaceAll(`{${name}}`,String(value)),dictionary[window.language][key]||key);
@@ -102,6 +102,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   if(realScanner)await installCameraFixture(page,cameraQr);
   await page.addScriptTag({content:read('ktv-scanner.js')});
   if(!realScanner)await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
+  await page.addScriptTag({content:appSection('function recordHostDiagnosticError(', 'function setAppMessage(')});
   await page.addScriptTag({content:read('purek-room.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
   await page.locator('#purek-open').click();

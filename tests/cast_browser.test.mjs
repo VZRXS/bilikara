@@ -70,6 +70,8 @@ test('Manage rows retain identity, preference conflicts retry once, and pending 
   await page.evaluate(()=>fixture.reject('cast_revision_conflict'));await idle(page,'[data-cast-mode="live"]');
   assert.equal(await page.evaluate(()=>fixture.refreshes()),2);
   assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['cast.error.cast_revision_conflict']);
+  assert.deepEqual(await page.evaluate(()=>state.recentDiagnosticErrors.at(-1)),
+    {key:'cast.error.cast_revision_conflict',code:'cast_revision_conflict'});
   await page.evaluate(()=>fixture.update({cast:{position:12,renderers:[{device_key:'one',label:'Renamed'},{device_key:'three',label:'New'}]}}));
   assert.equal(await page.evaluate(()=>window.row===document.querySelector('[data-cast-device="one"]')),true);
   assert.equal(await page.locator('[data-cast-device="two"]').count(),0);
@@ -252,6 +254,7 @@ test('Android Host scans and connects a home Pure K receiver with DLNA already e
   await page.evaluate(()=>fixture.reject('cast_native_output_active'));
   await idle(page,'#purek-submit');
   assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['purek.error.native_output_active']);
+  assert.equal(await page.evaluate(()=>state.recentDiagnosticErrors.at(-1)?.key),'purek.error.native_output_active');
   await page.locator('#purek-submit').click();
   await page.evaluate(()=>{
     fixture.update({purek:{connected:true},cast:{phase:'active',connected:true,output_enabled:true,operation_id:1},media_output:{target:'purek'}});

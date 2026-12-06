@@ -21,7 +21,9 @@
       "cast_network_wait_expired"].includes(cast().error_code);
   const switching = () => ["scanning","connecting","searching","restoring"].includes(state.data?.network?.switch?.phase);
   const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnectFresh());
-  const castError=code=>{if(code==="cast_native_output_active")return t("purek.error.native_output_active");const key=`cast.error.${code||"unknown"}`,value=t(key);return value===key?t("cast.error.unknown"):value;};
+  // Single cast error code -> catalog key mapping shared by status text, toasts and diagnostics.
+  const castErrorKey=code=>{if(code==="cast_native_output_active")return "purek.error.native_output_active";const key=`cast.error.${code||"unknown"}`;return t(key)===key?"cast.error.unknown":key;};
+  const castError=code=>t(castErrorKey(code));
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
   let selfTest=null,nativeTransition=null,networkRequestPending=false;
   function wake(){for(const check of waiters)check();}
@@ -252,7 +254,7 @@
       if (button === byId("cast-wifi-toggle") && (error?.status === 404 || ["unsupported","network_switch_unsupported"].includes(error?.code)))
         settingsUnavailable = true;
       const key = error?.code === "network_switch_permission" ? "cast.autoSwitch.needsPermission" : "cast.autoSwitch.failed";
-      setAppMessage(t(key), true);
+      setAppMessage(t(key), true, key, error?.code);
     } finally {
       wifiAction = null;
       button.removeAttribute("aria-busy");
@@ -484,7 +486,12 @@
     byId("purek-close").disabled=localPrepare||selfTest?.busy()||cast().self_test?.running===true;
     // A Remote-assisted check fails on the Host worker; show its stage here too.
     const stored=!connected&&!pending&&String(snapshot?.error_code||"").startsWith("purek_")&&snapshot?.error_stage?snapshot.error_code:"";
-    if(actionError||stored){const value=errorText(actionError||stored);if(byId("purek-error").textContent!==value)byId("purek-error").textContent=value;byId("purek-error").hidden=false;storedShown=!actionError;}
+    if(actionError||stored){
+      const code=actionError||stored,key=messageKey(code),value=errorText(code,key),node=byId("purek-error");
+      if(!actionError&&opened&&(node.hidden||!storedShown||node.textContent!==value)) recordHostDiagnosticError(key,code);
+      if(node.textContent!==value)node.textContent=value;
+      node.hidden=!opened;storedShown=!actionError;
+    }
     else if(storedShown){byId("purek-error").hidden=true;storedShown=false;}
     byId("ktv-host-local-scan").hidden=!mobile||waiting;
     scanner.setDisabled(pending);
@@ -526,13 +533,18 @@
   const errorKey=code=>["camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
       :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // Host-only stage and stable code for support reports; never addresses or URLs.
-  const errorText=code=>{
+  const messageKey=code=>{
     const hint=window.BilikaraKtvScanner.vendorHint(code);
-    if(hint)return t(hint);
-    if(code==="qr_open_failed")return t("qr.openFailed");
-    if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return t("purek.homeAuthorizationFailed");
+    if(hint)return hint;
+    if(code==="qr_open_failed")return "qr.openFailed";
+    if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return "purek.homeAuthorizationFailed";
+    if(code.startsWith("cast_"))return castErrorKey(code);
+    return errorKey(code);
+  };
+  const errorText=(code,key=messageKey(code))=>{
+    if(!code.startsWith("purek_")||key!==errorKey(code))return t(key);
     const stage=snapshot?.error_code===code&&["route","description","connection_manager","authorization","revalidation","health_check"].includes(snapshot?.error_stage)?snapshot.error_stage:"";
-    return code.startsWith("cast_")?castError(code):code.startsWith("purek_")?`${t(errorKey(code))} (${stage?`${t(`purek.stage.${stage}`)} · `:""}${code})`:t(errorKey(code));
+    return `${t(key)} (${stage?`${t(`purek.stage.${stage}`)} · `:""}${code})`;
   };
   let actionError="",storedShown=false;
   function showError(error){
@@ -540,7 +552,9 @@
     const code=String(error?.code||"");
     if(["camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding"].includes(code)){scanner.stop();}
     actionError=code;
-    byId("purek-error").textContent=errorText(code);byId("purek-error").hidden=false;
+    const key=messageKey(code);
+    recordHostDiagnosticError(key,code);
+    byId("purek-error").textContent=errorText(code,key);byId("purek-error").hidden=false;
   }
   async function action(button,work,{cancel=false}={}){
     if(button.disabled||actions.has(button)||pending&&!cancel)return;

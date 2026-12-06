@@ -1,6 +1,7 @@
 import { readSourceText as readFileSync } from './frontend_contract_support.mjs';
 // Existing frontend checks transferred to node:test; no Python execution.
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -239,3 +240,40 @@ assert.ok(!contains("readText", this.helper));
 };
 test("TauriClipboardCapabilityTest.test_official_write_only_clipboard_plugin_is_registered", async () => { const instance = Object.create(TauriClipboardCapabilityTest); await instance.setUpClass(); await instance.test_official_write_only_clipboard_plugin_is_registered(); });
 test("TauriClipboardCapabilityTest.test_clipboard_read_is_not_exposed", async () => { const instance = Object.create(TauriClipboardCapabilityTest); await instance.setUpClass(); await instance.test_clipboard_read_is_not_exposed(); });
+
+
+test('Host exports only the latest 20 displayed error identifiers, across language changes', () => {
+  const app = readFileSync(path.join(ROOT, 'static/app.js'), 'utf8');
+  const catalog = JSON.parse(readFileSync(path.join(ROOT, 'static/i18n.json'), 'utf8')).languages;
+  const state = {translations:catalog, language:'en', recentDiagnosticErrors:[]};
+  const context = vm.createContext({state, elements:{appToast:{classList:{toggle(){}}}},
+    window:{setTimeout(){},clearTimeout(){}}, navigator:{}, screen:{}, document:{documentElement:{dataset:{}}}});
+  vm.runInContext(app.slice(app.indexOf('function recordHostDiagnosticError('), app.indexOf('function fullscreenRequestNotice(')), context);
+  const show = context.setAppMessage;
+  show('Host ready', false, 'purek.connected');
+  show('Room-A / 192.168.1.8', true);
+  show('failure', true, 'not.a.catalog.key', 'cast_busy');
+  assert.equal(state.recentDiagnosticErrors.length, 0);
+  for (const [key, code] of [
+    ['purek.error.busy', 'cast_native_output_active'],
+    ['purek.error.busy', 'purek_native_output_active'],
+    ['cast.error.cast_cancelled', 'cast_cancelled'],
+    ['ktv.error.receiver_connected', 'ktv_receiver_connected'],
+    ['ktv.error.scan_required', 'ktv_scan_required'],
+  ]) {
+    show(catalog.en[key], true, key, code);
+    assert.equal(state.recentDiagnosticErrors.at(-1).code, code);
+  }
+  show('failure', true, 'purek.error.busy', 'cast_native_output_active_private');
+  assert.equal(state.recentDiagnosticErrors.at(-1).code, null);
+  for (let i = 0; i < 20; ++i) show('PrivateDevice', true, 'mediaOutput.error', 'cast_busy');
+  state.language = 'ja';
+  show(catalog.ja['purek.error.busy'], true, 'purek.error.busy', 'purek_busy');
+  show('PrivateRoom', true, 'display.identificationFailed', 'private_device_name');
+  assert.equal(state.recentDiagnosticErrors.length, 20);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.recentDiagnosticErrors.slice(-2))), [
+    {key:'purek.error.busy',code:'purek_busy'}, {key:'display.identificationFailed',code:null}
+  ]);
+  assert.ok(state.recentDiagnosticErrors.slice(0,18).every(row=>row.code==='cast_busy'));
+  assert.match(app, /recent_errors: state\.recentDiagnosticErrors\.slice\(\)/);
+});

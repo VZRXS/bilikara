@@ -75,7 +75,31 @@ fn read_commit(variable: &str) -> Option<String> {
     }
 }
 
+// Compile only translation identifiers into native Host diagnostics. Client-supplied
+// keys and codes must match this checkout's vocabulary, irrespective of language.
+fn diagnostic_keys() {
+    let path = "../static/i18n.json";
+    println!("cargo:rerun-if-changed={path}");
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).expect("read i18n catalog"))
+            .expect("parse i18n catalog");
+    let mut keys: Vec<_> = catalog["languages"]["en"]
+        .as_object()
+        .expect("English catalog")
+        .keys()
+        .collect();
+    keys.sort_unstable();
+    std::fs::write(
+        Path::new(&env::var_os("OUT_DIR").unwrap()).join("diagnostic_keys.rs"),
+        format!("&{keys:?}"),
+    )
+    .expect("write diagnostic key allowlist");
+}
+
 fn main() {
+    if env::var_os("CARGO_FEATURE_NATIVE_HOST").is_some() {
+        diagnostic_keys();
+    }
     println!("cargo:rerun-if-env-changed={DECLARED}");
     println!("cargo:rerun-if-env-changed={CHECKED_OUT}");
     let (commit, origin, input) = match read_commit(DECLARED) {

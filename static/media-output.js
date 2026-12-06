@@ -76,7 +76,7 @@
         const key = error?.outputKey || (error?.code==="purek_output_backend_unavailable"?"mediaOutput.backendUnavailable":"mediaOutput.error");
         if(epoch===actionEpoch&&visible()){errorKey=key;errorContext=context(current);}
         else clearError();
-        options.onError?.(options.t(key));
+        options.onError?.(options.t(key), key, error?.code);
       }
       finally { pending = false; control.disabled = disabled; control.removeAttribute("aria-busy"); refresh(); options.onBusy?.(); }
     }

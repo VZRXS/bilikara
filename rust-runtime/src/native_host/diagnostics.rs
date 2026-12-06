@@ -2,6 +2,7 @@
 use super::*;
 use crate::diagnostics::{DiagnosticRequest, DiagnosticResult, build_diagnostic_artifact};
 mod performance;
+mod session;
 
 // The archive has a narrower contract than the Host's live ear-monitor panel.
 // Never copy device/track identifiers, names, routes or arbitrary error text.
@@ -369,22 +370,26 @@ fn artifact(
     body: &Value,
 ) -> Result<DiagnosticResult, ApiError> {
     let aria2_available = context.desktop && context.aria2().is_some();
-    let (snapshot, events, cache_policy, cast_trace, installed_version) = with_app(|app| {
-        app.native_authorize(identity, true)?;
-        let mut events = app.native_diagnostics();
-        events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
-        events["network"] = app.native().network.diagnostics();
-        events["network"]["discovery_outcome"] = json!(app.native().cast.discovery_outcome);
-        Ok((
-            app.native_core_snapshot()?,
-            events,
-            app.native()
-                .cache_policy
-                .snapshot_with(context.desktop && context.bbdown.is_some(), aria2_available),
-            app.native().cast.trace.clone(),
-            app.native().installed_app_version(),
-        ))
-    })?;
+    let (snapshot, native, events, cache_policy, cast_trace, installed_version) =
+        with_app(|app| {
+            app.native_authorize(identity, true)?;
+            let mut events = app.native_diagnostics();
+            events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
+            events["network"] = app.native().network.diagnostics();
+            events["network"]["discovery_outcome"] = json!(app.native().cast.discovery_outcome);
+            let snapshot = app.native_core_snapshot()?;
+            let native = session::snapshot(app.native(), snapshot.current_item.as_ref());
+            Ok((
+                snapshot,
+                native,
+                events,
+                app.native()
+                    .cache_policy
+                    .snapshot_with(context.desktop && context.bbdown.is_some(), aria2_available),
+                app.native().cast.trace.clone(),
+                app.native().installed_app_version(),
+            ))
+        })?;
     // Never include the login checkpoint, access URLs, tokens, or raw HTTP headers.
     let items = snapshot
         .current_item
@@ -404,6 +409,7 @@ fn artifact(
     let mut frontend = json!({
         "playback":system["browser"]["playback"],
         "volume_controls":system["browser"]["volume_controls"],
+        "recent_errors":session::recent_errors(&body["browser"]["recent_errors"]),
     });
     if let Some(record) = performance::sanitize(&body["browser"]["playback_performance"]) {
         frontend["playback_performance"] = record;
@@ -438,7 +444,8 @@ fn artifact(
                 "item_id":id,"page":s.page,"cache_attempt_token":s.cache_attempt_token,
                 "status":s.status,"progress":s.progress,"message":safe_text(&json!(s.message))
             })).collect::<Vec<_>>(),
-            "frontend":frontend,"items":items,"diagnostics":events}),
+            "cast":native["cast"],"purek":native["purek"],"media_output":native["media_output"],
+            "ktv_assistance":native["ktv_assistance"],"frontend":frontend,"items":items,"diagnostics":events}),
         export_diagnostics: body["export_diagnostics"]
             .as_array()
             .map(|v| v.iter().take(64).cloned().collect())
@@ -629,10 +636,60 @@ mod tests {
     #[tokio::test]
     async fn prepared_diagnostics_match_redacted_artifact_and_expire_after_one_read() {
         use std::io::Read;
+        let mut session = crate::app_state::native_session::NativeSession::default();
+        session.cast.room = Some(purek::Room::from_input("http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678&name=PrivateRoom").unwrap());
+        session.cast.phase = cast_session::Phase::Connecting;
+        session.cast.control_busy = true;
+        session.cast.error_code = Some("cast_purek_authorization_rejected".into());
+        session.cast.selected = Some("PrivateDevice".into());
+        let mut runtime = super::session::snapshot(&session, None);
+        assert_eq!(runtime["cast"]["phase"], "connecting");
+        assert_eq!(
+            runtime["cast"]["error_code"],
+            "cast_purek_authorization_rejected"
+        );
+        assert_eq!(runtime["cast"]["busy"]["control_busy"], true);
+        assert!(runtime["cast"]["waiting_network"].is_null());
+        assert!(runtime["cast"]["auto_reconnect"].is_null());
+        assert_eq!(
+            runtime["purek"],
+            json!({"room_present":true,"room_kind":"home","connected":false,"busy":true,
+            "error_code":"purek_authorization","error_stage":"authorization"})
+        );
+        assert_eq!(
+            runtime["media_output"]["failure"],
+            json!({"code":"purek_authorization","stage":"authorization"})
+        );
+        session.local_output.controller.owns_playback = true;
+        session.cast.error_code = Some("192.168.1.8".into());
+        let local = super::session::snapshot(&session, None);
+        assert_eq!(local["media_output"]["target"], "native");
+        assert_eq!(local["cast"]["busy"]["local_output_owns_playback"], true);
+        assert!(local["cast"]["error_code"].is_null());
+        assert!(
+            local["ktv_assistance"]
+                .as_object()
+                .unwrap()
+                .contains_key("remaining_seconds")
+        );
+        let mut errors =
+            vec![json!({"key":"purek.error.busy","code":"purek_busy","text":"PrivateRoom"}); 21];
+        errors[0] = json!({"key":"ktv.error.busy"});
+        errors[19] = json!({"key":"PrivateRoom","code":"cast_busy"});
+        errors[20] = json!({"key":"ktv.error.failed","code":"192.168.1.8"});
+        let recent = super::session::recent_errors(&json!(errors));
+        assert_eq!(recent.len(), 19);
+        assert_eq!(
+            recent[0],
+            json!({"key":"purek.error.busy","code":"purek_busy"})
+        );
+        assert_eq!(recent[18], json!({"key":"ktv.error.failed","code":null}));
+        runtime["frontend"] = json!({"recent_errors":recent});
+        runtime["requester_name"] = json!("PrivateSinger");
         let request: DiagnosticRequest = serde_json::from_value(json!({
             "app_home":std::env::temp_dir(),"log_dir":std::env::temp_dir().join("missing-diagnostics-fixture"),
             "system":{},"tools_and_tasks":{},"cache_policy":{},"connectivity_override":{},
-            "local_usernames":["PrivateSinger"],"runtime_state":{"requester_name":"PrivateSinger"},
+            "local_usernames":["PrivateSinger"],"runtime_state":runtime,
             "export_diagnostics":[{"path":"/private/export-test","ip":"192.0.2.197"}]
         })).unwrap();
         let artifact = assemble(&request, None).unwrap();
@@ -649,7 +706,25 @@ mod tests {
             if source.name() == "diagnostics.md" {
                 assert!(expected_txt.contains(&content));
             }
-            for private in ["PrivateSinger", "/private/export-test", "192.0.2.197"] {
+            if source.name() == "runtime-state.json" || source.name() == "diagnostics.md" {
+                for evidence in [
+                    "purek_busy",
+                    "cast_purek_authorization_rejected",
+                    "room_present",
+                ] {
+                    assert!(content.contains(evidence) && expected_txt.contains(evidence));
+                }
+            }
+            for private in [
+                "PrivateSinger",
+                "PrivateRoom",
+                "PrivateDevice",
+                "192.168.1.8",
+                "1234abcd-5678",
+                "conn.dolphinstar.cn",
+                "/private/export-test",
+                "192.0.2.197",
+            ] {
                 assert!(!content.contains(private) && !expected_txt.contains(private));
             }
         }
