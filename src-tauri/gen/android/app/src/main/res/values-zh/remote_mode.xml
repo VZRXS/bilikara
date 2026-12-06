@@ -1,0 +1,10 @@
+<resources>
+    <string name="ear_playback">耳返</string>
+    <string name="ear_stop">停止耳返</string>
+    <string name="remote_mode_expired">公网房间二维码已过期，请向 Host 获取新码。</string>
+    <string name="remote_mode_host">返回 Host</string>
+    <string name="remote_mode_error">无法连接到这台 Host。</string>
+    <string name="remote_mode_scan">重新扫码</string>
+    <string name="remote_mode_retry">重试连接</string>
+    <string name="remote_mode_leave_question">返回本机 Host 吗？</string>
+</resources>

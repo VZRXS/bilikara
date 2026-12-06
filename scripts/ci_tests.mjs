@@ -1,0 +1,195 @@
+// Preserve the public npm entries. CI selects their union once per configuration.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+export const groups = {
+  tooling: ['desktop-build', 'libav-wrapper', 'media-entry', 'native-host-entry', 'native-media-entry'],
+  frontend: ['frontend', 'remote-sync', 'host-experience', 'ios-playback', 'media-output', 'app-updates', 'mobile-host', 'android-webview', 'bilibili-video', 'user-sync'],
+  shared: ['frontend', 'remote-sync', 'host-experience', 'ios-playback', 'media-output', 'app-updates', 'mobile-host', 'android-webview', 'bilibili-video',
+    'native-users', 'native-ratings', 'portable-loudness', 'purek', 'network-diagnostics', 'native-transport', 'native-media', 'user-sync'],
+  'user-sync-d1': ['user-sync-d1'],
+};
+
+export function selectTests(suites, scripts, read = file => fs.readFileSync(path.join(root, file), 'utf8')) {
+  const coverage = new Set(), entries = [];
+  let requested = 0;
+  const closure = file => {
+    const source = read(file), pattern = /^import ['"]\.\/([\w_]+\.test\.mjs)['"];?$/gm;
+    const imports = [...source.matchAll(pattern)].map(match => `tests/${match[1]}`);
+    if (imports.length) assert.equal(source.replace(pattern, '').replace(/^\/\/.*$/gm, '').trim(), '',
+      `test aggregates must contain only imports: ${file}`);
+    return imports.length ? [...new Set(imports.flatMap(closure))] : [file];
+  };
+  for (const suite of suites) {
+    const command = scripts[`test:${suite}`];
+    assert.match(command ?? '', /^node --test(?: tests\/[\w_]+\.test\.mjs)+$/, `unsupported CI test entry: ${suite}`);
+    for (const file of command.slice('node --test '.length).split(' ')) {
+      const files = closure(file); requested += files.length;
+      if (files.every(item => coverage.has(item))) continue;
+      // An aggregate with partial overlap must not silently execute duplicates.
+      assert.ok(files.every(item => !coverage.has(item)), `partially overlapping aggregate: ${file}`);
+      files.forEach(item => coverage.add(item)); entries.push(file);
+    }
+  }
+  return {entries, files: [...coverage], requested, duplicates: requested - coverage.size};
+}
+
+async function main() {
+  const group = process.argv[2];
+  assert.ok(Object.hasOwn(groups, group), 'Unknown CI test group');
+  const {scripts} = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const plan = selectTests(groups[group], scripts);
+  console.log(`CI ${group}: ${plan.files.length} distinct test files; ${plan.duplicates} duplicate file selections removed.`);
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+    `\nNode ${group}: **${plan.files.length}** distinct test files; **${plan.duplicates}** duplicate selections removed.\n`, 'utf8');
+  if (process.argv.includes('--list')) {console.log(plan.entries.join('\n')); return;}
+  const started = Date.now();
+  const code = await runFiles(plan.entries, {label: `CI ${group}`});
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+    `Node ${group}: ${((Date.now() - started) / 1000).toFixed(1)}s; exit ${code}.\n`, 'utf8');
+  process.exitCode = code;
+}
+
+// Node runs the files sorted and streams only the earliest unfinished file;
+// later files are buffered until it exits. A file that never exits therefore
+// silenced the whole run until the job limit and lost every failure detail.
+// --test-force-exit ends a file once all its tests and hooks have finished,
+// even if a skipped cleanup left a browser or socket open. Each file process
+// publishes how many test events it has reported (ci_test_progress.mjs); a file
+// whose count has not changed for quietMs of the runner's monotonic clock is
+// stuck in a test or hook that never settles. Only that file's own process
+// tree is killed: the runner reports it as failed and every other file,
+// including slow ones that are still progressing, continues and reports.
+export async function runFiles(files, {cwd = root, env = process.env, label = 'CI', quietMs = quietLimitMs(), pollMs = 5_000,
+  list = listProcesses, stdout = chunk => process.stdout.write(chunk), stderr = chunk => process.stderr.write(chunk)} = {}) {
+  const posix = process.platform !== 'win32';
+  const progress = fs.mkdtempSync(path.join(os.tmpdir(), 'bilikara-ci-progress-'));
+  const preload = new URL('./ci_test_progress.mjs', import.meta.url).href;
+  const child = spawn(process.execPath, ['--import', preload, '--test', '--test-reporter=spec', '--test-force-exit', '--test-concurrency=2', ...files],
+    {cwd, env: {...env, BILIKARA_CI_PROGRESS_DIR: progress}, stdio: ['inherit', 'pipe', 'pipe'], detached: posix});
+  child.stdout.on('data', chunk => stdout(chunk));
+  child.stderr.on('data', chunk => stderr(chunk));
+  const forward = signal => child.kill(signal);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, forward);
+  const watched = new Map();
+  let stuck = 0;
+  const watchdog = setInterval(() => {
+    const now = performance.now();
+    let rows = null;
+    const table = () => rows ??= parseProcesses(list);
+    for (const name of fs.readdirSync(progress)) {
+      const pid = Number(name), recordPath = path.join(progress, name);
+      let record;
+      try {record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));} catch {continue;}
+      let state = watched.get(pid);
+      if (state && !alive(pid)) {watched.delete(pid); fs.rmSync(recordPath, {force: true}); continue;}
+      if (!state) {
+        // Only this runner's own test file process is ever a target.
+        const identity = identify(table(), pid, child.pid, record.file, now);
+        if (!identity) {if (!alive(pid)) fs.rmSync(recordPath, {force: true}); continue;}
+        watched.set(pid, {file: record.file, events: record.events, since: now, identity});
+        continue;
+      }
+      if (state.events !== record.events) {state.events = record.events; state.since = now; continue;}
+      if (state.done || now - state.since < quietMs) continue;
+      state.done = true;
+      const relative = path.relative(cwd, state.file) || state.file;
+      if (!sameProcess(identify(table(), pid, child.pid, state.file, now), state.identity)) {
+        // The PID now names another process (it exited and was reused).
+        stderr(`\n${label}: pid ${pid} is no longer ${relative} of this run; its record is dropped and nothing is killed.\n`);
+        watched.delete(pid); fs.rmSync(recordPath, {force: true});
+        continue;
+      }
+      stuck++;
+      stderr(`\n${label}: ${relative} (pid ${pid}) reported no test progress for ${(quietMs / 60_000).toFixed(1)} minutes; killing its processes, the run continues.\n`);
+      stderr(`${processTree(pid, table, `${relative} (pid ${pid})`)}\n`);
+      if (posix) {
+        for (const target of [...descendants(table(), pid).reverse(), pid]) try {process.kill(target, 'SIGKILL');} catch {}
+      } else {
+        const result = spawnSync(path.join(process.env.SystemRoot, 'System32/taskkill.exe'), ['/PID', String(pid), '/T', '/F'], {encoding: 'utf8', timeout: 10_000, windowsHide: true});
+        if (result.status !== 0) stderr(`${label}: taskkill of pid ${pid} failed (status ${result.status ?? result.signal}): ${(result.stderr || result.error?.message || '').trim()}\n`);
+      }
+    }
+  }, pollMs);
+  const code = await new Promise((resolve, reject) => {child.once('error', reject); child.once('exit', (status, signal) => resolve(status ?? (signal ? 1 : 0)));});
+  clearInterval(watchdog);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, forward);
+  fs.rmSync(progress, {recursive: true, force: true});
+  return stuck ? code || 1 : code;
+}
+
+function alive(pid) {
+  try {process.kill(pid, 0); return true;} catch (error) {return error.code === 'EPERM';}
+}
+
+
+// Longer than any single test or hook budget in the selected suites (6 minutes)
+// plus a cold first browser launch, and far below the CI job limit.
+export function quietLimitMs(environment = process.env) {
+  const minutes = Number(environment.BILIKARA_CI_QUIET_MINUTES ?? 20);
+  assert.ok(Number.isFinite(minutes) && minutes > 0, 'BILIKARA_CI_QUIET_MINUTES must be a positive number');
+  return minutes * 60_000;
+}
+
+// The process table as "pid ppid age args" lines (age as ps etime or seconds).
+function listProcesses() {
+  if (process.platform !== 'win32') return spawnSync('ps', ['-eo', 'pid=,ppid=,etime=,args='], {encoding: 'utf8'}).stdout;
+  const script = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([int]((Get-Date) - $_.CreationDate).TotalSeconds) $($_.CommandLine)" }';
+  return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {encoding: 'utf8', timeout: 30_000, windowsHide: true}).stdout;
+}
+
+// A watched process's identity: a direct child of this runner, running the
+// recorded test file, with its start time (seconds on the runner's monotonic
+// clock, from its age in the process table). Null if any part does not hold.
+export function identify(rows, pid, runnerPid, file, now) {
+  const row = rows.find(item => item.pid === pid);
+  if (!row || row.ppid !== runnerPid || !row.args.includes(path.basename(file))) return null;
+  return {start: now / 1000 - row.seconds, args: row.args};
+}
+
+// The same process as when first identified: a reused PID differs in start
+// time (process ages are whole seconds, so allow two) or command line.
+export function sameProcess(current, original) {
+  return Boolean(current && original && current.args === original.args && Math.abs(current.start - original.start) <= 2);
+}
+
+// ps etime is [[dd-]hh:]mm:ss.
+export function parseProcesses(list) {
+  let output = '';
+  try {output = list() ?? '';} catch {}
+  if (Array.isArray(output)) return output;
+  return output.split('\n').map(line => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line)).filter(Boolean)
+    .map(([, pid, ppid, age, args]) => {
+      const [days, clock] = age.includes('-') ? age.split('-') : [0, age];
+      const seconds = clock.split(':').map(Number).reduce((total, part) => total * 60 + part, 0) + Number(days) * 86_400;
+      return {pid: Number(pid), ppid: Number(ppid), age, seconds, args};
+    });
+}
+
+function descendants(rows, pid) {
+  return rows.filter(row => row.ppid === pid).flatMap(row => [row.pid, ...descendants(rows, row.pid)]);
+}
+
+// A process's descendants with their ages, to show which Host/browser
+// processes a stuck file still owned.
+export function processTree(rootPid, list = listProcesses, owner = `the test runner (pid ${rootPid})`) {
+  const rows = parseProcesses(list);
+  if (!rows.length) return 'Process tree unavailable on this platform.';
+  const lines = [];
+  const visit = (pid, depth) => {
+    for (const row of rows.filter(item => item.ppid === pid)) {
+      // Node's internal flags precede the test file name, which comes last.
+      const args = row.args.length > 240 ? `${row.args.slice(0, 80)} … ${row.args.slice(-150)}` : row.args;
+      lines.push(`${'  '.repeat(depth)}${row.pid} ${row.age} ${args}`);
+      visit(row.pid, depth + 1);
+    }
+  };
+  visit(rootPid, 0);
+  return `Processes under ${owner}:\n${lines.join('\n') || '(none)'}`;
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

@@ -18,6 +18,7 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
     before(node) { node.detach(); node.parentElement=this.parentElement; if(this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this),0,node); }
     after(node) { node.detach(); node.parentElement=this.parentElement; if(this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this)+1,0,node); }
     contains(node) { return node===this || this.children.some(child=>child.contains(node)); }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
     querySelectorAll(selector) { if (selector === ".session-user-badge") return []; return this.children.filter(n=>selector==="button" || (selector.includes("data-request-view") ? n.dataset.requestView : selector.includes("workspace") ? n.dataset.androidWorkspace : n.dataset.androidPage)); }
     closest(selector) { return selector==="button" ? this : selector.includes("workspace") ? (this.dataset.androidWorkspace || this.dataset.requestView ? this:null) : (this.dataset.androidPage ? this:null); }
   }
@@ -61,6 +62,7 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
     document:{querySelectorAll:selector=>selector==='[data-host-workspace]'?workspaceButtons:[],documentElement:root,getElementById:get,querySelector:selector=>selector.includes("settings-workspace-body") ? get("settings-body") : requestTabs,createElement:tag=>new Node(tag),createComment:()=>new Node("anchor"),addEventListener:()=>{}},
     leaveSourceEditors:()=>{state.sourceEditCancels=(state.sourceEditCancels||0)+1;},
     syncSessionUserControls:()=>{},syncHostAccountPresentation:()=>{},
+    resetMobileLogoutConfirmation:()=>{state.logoutConfirmationResets=(state.logoutConfirmationResets||0)+1;},
     syncCachePanelVisibility:()=>{},schedulePersistentStageMeasurement:()=>{},
     setAppMessage:message=>calls.push(message),
     renderHostWorkspaceSelection:()=>window.BilikaraHostLayout?.syncVisibility(),

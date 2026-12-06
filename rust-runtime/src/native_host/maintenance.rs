@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) fn collect(root: &Path, include_staging: bool) -> std::io::Result<usize> {
+    crate::experimental_libav::cast_mux::CastSession::recover_ear(root);
     if include_staging {
         with_app(|app| {
             app.open_artifact_lifetime(root).map_err(storage_error)?;

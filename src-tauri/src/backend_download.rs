@@ -148,7 +148,8 @@ fn validate_backend_download_request(
     }
     if request_url.path() == "/api/diagnostics/package" && request_url.query().is_none() {
         let body = request.body.clone().unwrap_or_else(|| "{}".to_string());
-        if body.len() > 64 * 1024 {
+        // A bounded performance recording can include four script entries per long frame.
+        if body.len() > 512 * 1024 {
             return Err("诊断请求体过大".to_string());
         }
         if !serde_json::from_str::<serde_json::Value>(&body)
@@ -1397,6 +1398,18 @@ mod tests {
     }
 
     #[test]
+    fn performance_recording_download_accepts_bounded_large_body() {
+        for (bytes, accepted) in [(80 * 1024, true), (512 * 1024, false)] {
+            let body = serde_json::json!({"browser":{"padding":"x".repeat(bytes)}}).to_string();
+            let request = download_request("/api/diagnostics/package", Some(&body), None);
+            assert_eq!(
+                validate_backend_download_request(&request).is_ok(),
+                accepted
+            );
+        }
+    }
+
+    #[test]
     fn native_diagnostics_response_contract_and_request_validation() {
         let request_payload = SaveBackendDownloadRequest {
             path: "/api/diagnostics/package".to_string(),
@@ -1594,17 +1607,17 @@ mod tests {
 
     #[test]
     fn native_download_reports_backend_unavailable_at_transport_boundary() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("reserve test port");
-        let port = listener.local_addr().expect("local address").port();
-        drop(listener);
+        // Port zero cannot name a listening service. Releasing an ephemeral
+        // listener instead lets parallel tests immediately reuse that port,
+        // accidentally turning this unavailable-backend case into a download.
         let request = validate_backend_download_request(&download_request(
             "/api/playlist/export?format=csv",
             None,
             Some("client-1"),
         ))
         .expect("request");
-        let error = request_backend_download(&format!("http://127.0.0.1:{port}"), &request, None)
-            .expect_err("closed port must fail");
+        let error = request_backend_download("http://127.0.0.1:0", &request, None)
+            .expect_err("unavailable service must fail at connect");
         assert!(error.starts_with("无法连接本机后端："));
     }
 

@@ -15,6 +15,8 @@
   const peerLifecycle = new Map();
 
   const peers = new Map();
+  let measureFrame = null;
+  const countSent = frame => measureFrame?.("up", frame);
   const state = {
     mode: "local",
     internetExpanded: false,
@@ -38,6 +40,7 @@
     socket: null,
     reconnectTimer: null,
     expiryTimer: null,
+    roomDeadline: 0,
     stopped: true,
     stateRevision: 0,
     playbackStatus: null,
@@ -284,15 +287,22 @@
     return `${SIGNAL_ORIGIN.replace(/^http/u, "ws")}/v1/rooms/${state.roomId}/socket`;
   }
 
-  function releaseRoom(roomId, hostToken) {
+  async function releaseRoom(roomId, hostToken, strict = false) {
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(hostToken)) {
-      return Promise.resolve();
+      if (strict) throw new Error("invalid_room");
+      return;
     }
-    return fetch(`${SIGNAL_ORIGIN}/v1/rooms/${encodeURIComponent(roomId)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${hostToken}` },
-      keepalive: true,
-    }).then(() => undefined).catch(() => undefined);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(`${SIGNAL_ORIGIN}/v1/rooms/${encodeURIComponent(roomId)}`, {
+        method: "DELETE", headers: {Authorization: `Bearer ${hostToken}`},
+        keepalive: true, redirect: "error", signal: controller.signal,
+      });
+      if (strict && !response.ok && ![404, 410].includes(response.status)) throw new Error("room_delete_failed");
+    } catch (error) {
+      if (strict) throw error;
+    } finally { clearTimeout(timeout); }
   }
 
   function sanitizedManualBinding(value) {
@@ -449,14 +459,16 @@
 
   function wireChannel(peer, channel, lane) {
     peer[lane] = channel;
+    if (measureFrame) channel.bilikaraFrameSent = countSent;
     channel.addEventListener("message", (event) => {
       if (peers.get(peer.id) !== peer) return;
+      measureFrame?.("down", event.data);
       const now = Date.now();
       peer.messageTimes = recentFailures(peer.messageTimes, now);
       let messages;
       try { messages = peer.decoders[lane].consume(event.data); }
       catch (error) {
-        setStatus(`Remote 消息被拒绝：${error.message}`, "bad");
+        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
@@ -476,7 +488,7 @@
           }
         }
       } catch (error) {
-        setStatus(`Remote 消息被拒绝：${error.message}`, "bad");
+        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
@@ -490,7 +502,7 @@
         }
       }).catch((error) => {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(`Remote 消息被拒绝：${error.message}`, "bad");
+        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
       });
     });
@@ -548,7 +560,7 @@
 
   function readOnlyRequest(kind) {
     return kind.startsWith("catalog.") || [
-      "state.get", "connection.health", "gatcha.search", "gatcha.browse",
+      "state.get", "ktv.status.get", "ktv.authorization.link.get", "connection.health", "gatcha.search", "gatcha.browse",
       "gatcha.favlist_browse", "gatcha.pool_config_get", "gatcha.candidate",
       "gatcha.uid_preview", "gatcha.favlist_preview",
     ].includes(kind);
@@ -621,7 +633,7 @@
         }
       } catch (error) {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(`Remote 发送失败：${error.message}`, "bad");
+        setStatus(tr("transport.sendFailed", "Remote 发送失败：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
       } finally {
         peer.stateSending = false;
@@ -799,11 +811,27 @@
       || Math.abs(next.position - predicted) > 2;
   }
 
+  async function localGetKtvEvents() {
+    const response=await fetch("/api/ktv/internet-events",{cache:"no-store"});
+    const payload=await response.json();
+    return response.ok&&payload.ok&&Array.isArray(payload.data)?payload.data:[];
+  }
   async function publishState(target = null) {
+    // Permission envelopes are private, exact-peer control messages. They are
+    // never part of the public snapshot or the signaling channel.
     const response = await fetch("/api/internet-remote/state", { cache: "no-store" });
     const payload = await response.json();
     if (!response.ok || !payload.ok) return;
     const remoteState = payload.data;
+    if (remoteState.capabilities?.ktv_assistance) {
+      for (const event of await localGetKtvEvents()) {
+        const peer=peers.get(event.peer_id);
+        if (!peer?.authorized || peer.epoch!==event.peer_epoch || peer.control?.readyState!=="open" || (target && target!==peer)) continue;
+        const signature=JSON.stringify(event.data);
+        if (peer.ktvSignature===signature) continue;
+        await sendPeer(peer,"control",{type:"ktv",data:event.data});peer.ktvSignature=signature;
+      }
+    }
     const nextEpoch = typeof remoteState.state_epoch === "string" ? remoteState.state_epoch : "";
     if (state.retiredStateEpochs?.has(nextEpoch) || (state.stateEpoch && !nextEpoch)) return;
     if (nextEpoch && nextEpoch !== state.stateEpoch) {
@@ -844,6 +872,44 @@
       void enqueuePeerLifecycle(peer, "close", { peer_id: peerId }).catch(() => {});
     }
     render();
+  }
+
+  let networkGeneration = null;
+  let lastNetworkReconnect = -Infinity;
+
+  function scheduleSignalingReconnect(delay, reconnect) {
+    clearTimeout(state.reconnectTimer);
+    const timer = setTimeout(() => {
+      if (state.reconnectTimer !== timer) return;
+      state.reconnectTimer = null;
+      reconnect();
+    }, delay);
+    state.reconnectTimer = timer;
+  }
+
+  function reconnectForNetworkChange() {
+    if (state.stopped || !state.roomId || state.expired) return;
+    if (state.roomDeadline && performance.now() >= state.roomDeadline) {
+      expireRoom();
+      return;
+    }
+    lastNetworkReconnect = performance.now();
+    connectSignaling();
+  }
+
+  function syncNetworkGeneration(generation) {
+    if (!Number.isSafeInteger(generation) || generation === networkGeneration) return;
+    const previous = networkGeneration;
+    networkGeneration = generation;
+    if (previous === null || state.stopped || !state.roomId || state.expired) return;
+    const delay = 3000 - (performance.now() - lastNetworkReconnect);
+    if (delay > 0) {
+      scheduleSignalingReconnect(Math.ceil(delay), reconnectForNetworkChange);
+    } else {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+      reconnectForNetworkChange();
+    }
   }
 
   function connectSignaling() {
@@ -896,8 +962,7 @@
       });
       state.socket = null;
       if (!state.stopped && event.code !== 4003) {
-        clearTimeout(state.reconnectTimer);
-        state.reconnectTimer = setTimeout(connectSignaling, 1500);
+        scheduleSignalingReconnect(1500, connectSignaling);
       } else if (!state.stopped) {
         expireRoom();
       }
@@ -1016,6 +1081,7 @@
       state.qrImage = "";
       state.qrError = false;
       state.qrLoading = true;
+      state.roomDeadline = performance.now() + workerLifetime;
       state.expiryTimer = setTimeout(expireRoom, workerLifetime + 1_000);
       recordDiagnostic("room.create", "created", {
         httpStatus: response.status,
@@ -1081,9 +1147,11 @@
     render();
   }
 
-  function stopRoom(resetMode = true) {
+  async function stopRoom(resetMode = true, strict = false) {
     const roomId = state.roomId;
     const hostToken = state.hostToken;
+    if (strict && roomId) await releaseRoom(roomId, hostToken, true);
+    lastNetworkReconnect = -Infinity;
     state.stopped = true;
     iceProvisioning.reset();
     clearTimeout(state.reconnectTimer);
@@ -1098,6 +1166,7 @@
     state.joinToken = "";
     state.hostPeerId = "";
     state.expiresAt = 0;
+    state.roomDeadline = 0;
     state.expired = false;
     state.password = "";
     state.lifetimeHours = 0;
@@ -1109,8 +1178,30 @@
     if (resetMode) state.mode = "local";
     setStatus("");
     render();
-    return releaseRoom(roomId, hostToken);
+    if (!strict) await releaseRoom(roomId, hostToken);
   }
+
+  window.BilikaraInternetRemoteHost = {
+    syncNetworkGeneration,
+    measureFrames(observer) {
+      measureFrame = observer;
+      for (const peer of peers.values()) {
+        for (const channel of [peer.control, peer.bulk]) {
+          if (channel) channel.bilikaraFrameSent = observer ? countSent : null;
+        }
+      }
+    },
+    ownsInvitation: url => Boolean(state.roomId && ["/remote", "/remote.html"].some(path =>
+      url.startsWith(`${SIGNAL_ORIGIN}${path}#room=${state.roomId}&`))),
+    async stop() {
+      if (state.busy) throw new Error("room_busy");
+      if (!state.roomId) return;
+      state.busy = true;
+      state.roomOperation = "close";
+      try { await stopRoom(true, true); }
+      finally { state.busy = false; state.roomOperation = ""; render(); }
+    },
+  };
 
   async function stopInternetRoom() {
     if (state.busy || !state.roomId) return;

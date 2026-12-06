@@ -3,6 +3,8 @@ package com.bilikara.app
 import android.content.pm.ActivityInfo
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -20,6 +22,7 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
   private var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
   private var installed = false
   private var announcementOpen = false
+  private var roomOpen = false
   // Device-local window preferences, not playlist/session/player state. Native
   // storage survives the loopback origin's port changing between launches.
   // MainActivity constructs this helper before ContextWrapper is attached.
@@ -43,17 +46,45 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
     val expected = Uri.parse(origin)
     if (expected.scheme != "http" || expected.host != "127.0.0.1" || expected.port <= 0 ||
       !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
-    val back = object : OnBackPressedCallback(false) {
+    fun isHostDocument(url: String?): Boolean {
+      val page = Uri.parse(url.orEmpty())
+      return page.scheme == expected.scheme && page.authority == expected.authority &&
+        page.path in listOf("/", "/index.html")
+    }
+    val back = object : OnBackPressedCallback(true) {
+      private val handler = Handler(Looper.getMainLooper())
+      private val request = HostBackRequest({ task, ms -> handler.postDelayed(task, ms) }, handler::removeCallbacks)
+
+      private fun passToNavigation() {
+        isEnabled = false
+        try { activity.onBackPressedDispatcher.onBackPressed() } finally { isEnabled = true }
+      }
+
       override fun handleOnBackPressed() {
+        val url = webView.url
+        if (!isHostDocument(url)) { passToNavigation(); return }
+        request.ask({ reply ->
+          webView.evaluateJavascript("typeof window.bilikaraHostBack === 'function' && window.bilikaraHostBack()", reply)
+        }) {
+          if (!activity.isFinishing && !activity.isDestroyed && webView.url == url) handleWindowBack()
+        }
+      }
+
+      private fun handleWindowBack() {
+        if (roomOpen) {
+          roomOpen = false
+          webView.evaluateJavascript("window.BilikaraPureK?.close()", null)
+          return
+        }
         if (announcementOpen) {
           announcementOpen = false
-          isEnabled = active
           webView.evaluateJavascript("window.BilikaraAnnouncements?.close()", null)
           return
         }
-        setFullscreen(false)
-        isEnabled = false
-        webView.evaluateJavascript("document.exitFullscreen().catch(() => {})", null)
+        if (active) {
+          setFullscreen(false)
+          webView.evaluateJavascript("document.exitFullscreen().catch(() => {})", null)
+        } else passToNavigation()
       }
     }
     activity.onBackPressedDispatcher.addCallback(activity, back)
@@ -62,19 +93,19 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
     WebViewCompat.addWebMessageListener(webView, "BilikaraHostWindow", setOf(origin)) {
         _, message, sourceOrigin, isMainFrame, reply ->
       if (!isMainFrame || sourceOrigin != expected || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
-      val page = Uri.parse(webView.url ?: "")
-      if (page.scheme != expected.scheme || page.authority != expected.authority ||
-        page.path !in listOf("/", "/index.html")) return@addWebMessageListener
+      if (!isHostDocument(webView.url)) return@addWebMessageListener
       val raw = message.data ?: return@addWebMessageListener
+      if (raw in listOf("purek-open", "purek-close")) {
+        roomOpen = raw == "purek-open"
+        return@addWebMessageListener
+      }
       if (raw in listOf("announcements-open", "announcements-close")) {
         announcementOpen = raw == "announcements-open"
-        back.isEnabled = active || announcementOpen
         return@addWebMessageListener
       }
       if (raw in listOf("enter", "exit")) {
         val enabled = raw == "enter"
         setFullscreen(enabled)
-        back.isEnabled = enabled || announcementOpen
         reply.postMessage(if (enabled) "entered" else "exited")
         return@addWebMessageListener
       }

@@ -9,8 +9,9 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 struct MediaLease(String);
 impl Drop for MediaLease {
     fn drop(&mut self) {
-        let _ = with_app(|app| {
-            app.native_unpin_media(&self.0);
+        let handle = std::mem::take(&mut self.0);
+        retire_state(move |app| {
+            app.native_unpin_media(&handle);
             Ok(())
         });
     }
@@ -29,7 +30,7 @@ impl tokio::io::AsyncRead for LeasedReader {
     }
 }
 
-fn safe_relative(value: &str) -> Option<PathBuf> {
+pub(super) fn safe_relative(value: &str) -> Option<PathBuf> {
     if value.is_empty() || value.contains(['\\', '%', '\0']) || value.starts_with('/') {
         return None;
     }
@@ -60,6 +61,8 @@ pub(super) fn asset(context: &HostContext, path: &str, head: bool) -> Result<Res
                 "<html ",
                 if context.desktop {
                     "<html data-native-host=\"true\" data-host-platform=\"desktop\" "
+                } else if super::mobile::platform() == "ios" {
+                    "<html data-native-host=\"true\" data-host-platform=\"ios\" "
                 } else {
                     "<html data-native-host=\"true\" data-host-platform=\"android\" "
                 },
@@ -82,13 +85,13 @@ pub(super) fn asset(context: &HostContext, path: &str, head: bool) -> Result<Res
     // The packaged Signalsmith worklet compiles WASM. This narrowly permits
     // that compilation while JavaScript eval, inline/remote scripts, embedding
     // and generic network access remain prohibited.
-    response.headers_mut().insert("content-security-policy","default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.hdslb.com https://*.bilibili.com https://i.ytimg.com; media-src 'self' blob:; connect-src 'self' https://rtc.kevinx96.icu wss://rtc.kevinx96.icu; font-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'self'".parse().unwrap());
+    response.headers_mut().insert("content-security-policy","default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.hdslb.com https://*.bilibili.com https://i.ytimg.com; media-src 'self' blob:; connect-src 'self' https://rtc.kevinx96.icu wss://rtc.kevinx96.icu; font-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'self'".parse().unwrap());
     Ok(response)
 }
 
 /// Inclusive byte range. A malformed/multipart/unsatisfiable range is rejected;
 /// the media file is streamed, never read in full for a seek request.
-fn byte_range(value: Option<&str>, length: u64) -> Result<(u64, u64, bool), ApiError> {
+pub(super) fn byte_range(value: Option<&str>, length: u64) -> Result<(u64, u64, bool), ApiError> {
     if length == 0 {
         return Err(ApiError::new(416, "range", "空媒体文件"));
     }
@@ -134,21 +137,26 @@ pub(super) async fn media(
         return Err(ApiError::new(404, "not_found", "媒体不存在"));
     }
     let route = path.to_owned();
-    let handle = with_app(|app| app.native_pin_media(&route))?;
-    // Released on every early error/HEAD and when the streaming body is dropped.
-    let lease = MediaLease(handle);
-    let root = context
-        .cache_root
-        .canonicalize()
-        .map_err(|_| ApiError::new(404, "not_found", "缓存目录不存在"))?;
-    let file_path = context
-        .cache_root
-        .join(relative)
-        .canonicalize()
-        .map_err(|_| ApiError::new(404, "not_found", "媒体文件不存在"))?;
-    if !file_path.starts_with(root) {
-        return Err(ApiError::new(404, "not_found", "媒体不存在"));
-    }
+    let cache_root = context.cache_root.clone();
+    let (file_path, lease) = tokio::task::spawn_blocking(move || {
+        let handle = with_app(|app| app.native_pin_media(&route))?;
+        // Construct the guard inside the task so a cancelled request also
+        // releases a pin admitted after its caller has already disappeared.
+        let lease = MediaLease(handle);
+        let root = cache_root
+            .canonicalize()
+            .map_err(|_| ApiError::new(404, "not_found", "缓存目录不存在"))?;
+        let file_path = cache_root
+            .join(relative)
+            .canonicalize()
+            .map_err(|_| ApiError::new(404, "not_found", "媒体文件不存在"))?;
+        if !file_path.starts_with(root) {
+            return Err(ApiError::new(404, "not_found", "媒体不存在"));
+        }
+        Ok((file_path, lease))
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "task", "原生请求处理失败"))??;
     let mut file = tokio::fs::File::open(file_path)
         .await
         .map_err(|_| ApiError::new(404, "not_found", "无法读取媒体"))?;
@@ -240,18 +248,24 @@ mod tests {
             cache_root: directory.join("media"),
             directory: directory.clone(),
             assets: Arc::new(|_| None),
+            sample_root: None,
             stop: Arc::new(AtomicBool::new(false)),
             api_slots: Arc::new(Semaphore::new(1)),
+            ear_slots: Arc::new(Semaphore::new(16)),
             export_slots: Arc::new(Semaphore::new(1)),
             export_renderer: std::sync::OnceLock::new(),
+            prepared_diagnostic: Default::default(),
             port: 0,
             desktop: false,
             bind_address: std::net::Ipv4Addr::UNSPECIFIED,
+            network: Default::default(),
             allowed_hosts: Default::default(),
             bbdown: None,
             aria2: std::sync::Mutex::new(None),
             aria2_prepare: std::sync::Mutex::new(()),
             shutdown_token: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            local_media: std::sync::Mutex::default(),
             desktop_installation: None,
             workers: std::sync::Mutex::new(Vec::new()),
         };
@@ -316,6 +330,8 @@ mod tests {
             let response = runtime.block_on(media(&context, &route, &headers, mode == "head"));
             assert!(
                 execute_app_state(AppStateRequest::RemoveItem {
+                    reset_av_delay: false,
+                    expected_queue_version: None,
                     schema_version: 1,
                     item_id: mode.into(),
                     now: 4.0

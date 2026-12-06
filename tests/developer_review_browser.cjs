@@ -14,7 +14,10 @@ function fn(name) {
   assert(match, name);
   return source.slice(match.index, source.indexOf("\n}", match.index) + 2);
 }
-const functions = ["openExpandedRequestWorkspace", "closeExpandedRequestWorkspace", "trapDeveloperDialogFocus",
+const functions = ["setTextContent", "setElementAttribute", "setElementTitle", "applyStaticI18n",
+  "syncDiscoverModeSelection",
+  "clearCatalogToolContent", "mountCatalogToolFrame",
+  "openExpandedRequestWorkspace", "closeExpandedRequestWorkspace", "trapDeveloperDialogFocus",
   "closeHighestRequestTaskLayerForEscape", "openDeveloperTagResetModal", "renderDeveloperTagResetModal",
   "closeDeveloperTagResetModal", "renderDeveloperActionFields", "developerDeleteSnapshot", "developerFieldValue",
   "openPendingReviewRejectModal", "rejectPendingReviewPage", "rejectPendingReviewEntry", "confirmDeveloperAction",
@@ -23,6 +26,7 @@ const functions = ["openExpandedRequestWorkspace", "closeExpandedRequestWorkspac
 const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.addEventListener'),
   source.indexOf('elements.developerTagResetDeleteMid?.addEventListener'));
 (async () => {
+  const {loadOfflineHost} = await import('./browser/offline_host_page.mjs');
   const browser = await chromium.launch({ headless: true, channel: process.env.BILIKARA_TEST_BROWSER_CHANNEL || undefined });
   try {
     for (const [width, language, portrait] of [[1440, "zh", false], [900, "en", false], [390, "ja", true]]) {
@@ -30,14 +34,10 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
       page.setDefaultTimeout(7000);
       const errors = [];
       page.on("pageerror", e => errors.push(e.message));
-      await page.route("**/*", route => route.abort());
-      await page.setContent(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "").replace(/<link\b[^>]*>/g, ""));
-      for (const match of html.matchAll(/<link rel="stylesheet" href="\/([^"]+)"/g)) {
-        await page.addStyleTag({ content: read(match[1]) });
-      }
+      await loadOfflineHost(page, html, read);
       await page.evaluate(({ language, translations, portrait }) => {
         const byId = id => document.getElementById(id);
-        window.state = { developerMode: false, bilikaraSecret: "offline", requestWorkspaceExpansion: null,
+        window.state = { language, developerMode: false, bilikaraSecret: "offline", requestWorkspaceExpansion: null,
           pendingReviewItems: [], pendingReviewTotal: 22, pendingReviewExportCount: 50000,
           pendingReviewLoaded: true, pendingReviewSeq: 0, developerTagResetSaving: false, catalogAdvancedTool: "review" };
         document.documentElement.style.setProperty("--accent", "#cf593f");
@@ -52,6 +52,12 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
           elements[name] = byId(name.replace(/[A-Z]/g, c => "-" + c.toLowerCase()));
         }
         elements.requestWorkspaceModalBackdrop = byId("request-workspace-modal-backdrop");
+        elements.catalogAdvancedView = byId("catalog-advanced-view");
+        elements.catalogAdvancedBack = byId("catalog-advanced-back");
+        elements.hostWorkspaceRegion = byId("host-workspace-region");
+        window.normalizeDiscoverMode = value => value || 'categories';
+        window.setRequestPanelVisibility = (node, visible) => { node.hidden = !visible; node.inert = !visible; };
+        window.syncRequestSessionUserNoticePlacement = () => {};
         window.developerDeletePreferredFieldKeys = ["bvid", "title"];
         window.searchResultBvid = item => item.bvid;
         window.selectedRequesterName = () => "Offline reviewer";
@@ -96,6 +102,8 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
       }, { language, translations, portrait });
       await page.addScriptTag({ content: functions.map(fn).join("\n") + "\n" + handlers });
       await page.evaluate(() => {
+        applyStaticI18n(document.querySelector('.request-workspace-actions'));
+        syncDiscoverModeSelection();
         renderPendingReviewView();
         elements.requestWorkspace.addEventListener("click", event => {
           if (event.target.closest("[data-pending-review-reject]")) openPendingReviewRejectModal();
@@ -106,11 +114,32 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
       });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await page.locator("#request-workspace-expand").isVisible(), false, "ordinary users must not see Expand");
+      const expandName = translations[language]['request.expand'];
+      const expand = page.getByRole('button', {name: expandName, exact: true});
+      assert.equal(await expand.count(), 0, 'ordinary users cannot reach the expand action by accessible name');
+      const icon = await page.locator('#request-workspace-expand').evaluate(button => ({
+        label: button.getAttribute('aria-label'), title: button.title, text: button.textContent.trim(),
+        icons: button.querySelectorAll('svg[aria-hidden="true"]').length,
+        path: button.querySelector('svg path')?.getAttribute('d'),
+        playerPath: document.querySelector('#player-fullscreen-button .fullscreen-enter-icon path').getAttribute('d'),
+      }));
+      assert.equal(icon.label, expandName); assert.equal(icon.title, expandName);
+      if(language === 'zh') assert.equal(icon.label, '放大');
+      assert.equal(icon.text, '', 'the action has an icon instead of visible text');
+      assert.equal(icon.icons, 1); assert.equal(icon.path, icon.playerPath, 'reuse the player expand glyph');
       await page.evaluate(() => openExpandedRequestWorkspace());
       await page.locator("#request-workspace-modal").waitFor({ state: "hidden" });
       assert.equal(await page.evaluate(() => state.requestWorkspaceExpansion), null);
       await page.evaluate(() => { state.developerMode = true; document.body.classList.add("developer-mode"); renderPendingReviewView(); });
-      await page.locator("#request-workspace-expand").click();
+      assert.equal(await expand.isVisible(), true, 'developers retain the named expand action');
+      const target = await expand.evaluate(button => {
+        const r = button.getBoundingClientRect(), tabs = document.querySelector('.request-subview-tabs').getBoundingClientRect();
+        return {width:r.width, height:r.height, radius:getComputedStyle(button).borderRadius,
+          center:r.top+r.height/2, tabsCenter:tabs.top+tabs.height/2};
+      });
+      assert.deepEqual([target.width, target.height, target.radius], [44, 44, '14px']);
+      if(!portrait) assert.ok(Math.abs(target.center-target.tabsCenter)<=1, 'expand aligns vertically with the adjacent request tabs');
+      await expand.press('Enter');
       await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
       const geometry = await page.evaluate(() => {
         const modal = elements.requestWorkspaceModalCard, button = elements.requestWorkspaceCollapse;
@@ -176,15 +205,15 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
       await page.locator("#request-workspace-expand").click();
       await page.evaluate(() => {
         const spacer = document.createElement("div"); spacer.style.height = "1800px";
-        elements.catalogAdvancedContent.append(spacer);
-        document.getElementById("catalog-advanced-view").scrollTop = 80;
+        document.querySelector('.catalog-tool-scroll').append(spacer);
+        document.querySelector('.catalog-tool-scroll').scrollTop = 80;
       });
       await page.locator("#request-workspace-collapse").click();
       await page.locator("#request-workspace-modal").waitFor({ state: "hidden" });
       assert.equal(await page.evaluate(() => document.activeElement.id), "request-workspace-expand");
-      assert.equal(await page.evaluate(() => document.getElementById("catalog-advanced-view").scrollTop), 80);
+      assert.equal(await page.evaluate(() => document.querySelector('.catalog-tool-scroll').scrollTop), 80);
       await page.locator("#request-workspace-expand").click();
-      assert.equal(await page.evaluate(() => document.getElementById("catalog-advanced-view").scrollTop), 80);
+      assert.equal(await page.evaluate(() => document.querySelector('.catalog-tool-scroll').scrollTop), 80);
       await page.locator("#request-workspace-modal-backdrop").click({ position: { x: 1, y: 1 } });
       await page.locator("#request-workspace-modal").waitFor({ state: "hidden" });
       // Cancel by keyboard must not turn into the default destructive action.

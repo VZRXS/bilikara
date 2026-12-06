@@ -4,10 +4,14 @@
   var root = document.documentElement;
   var selected = location.hash === "#bilikara-legacy";
   var major = /(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent);
-  var legacy = selected && major && Number(major[1]) >= 83;
+  var required = typeof AbortController === 'function' && typeof crypto === 'object'
+    && typeof crypto.getRandomValues === 'function' && typeof Promise.allSettled === 'function'
+    && typeof ResizeObserver === 'function' && typeof URL === 'function' && typeof Number.isSafeInteger === 'function'
+    && (root.getAttribute('data-host-platform') !== 'android' || window.isSecureContext === true);
+  var legacy = selected && required && (!major || Number(major[1]) >= 83);
   root.setAttribute("data-webview-mode", legacy ? "legacy" : "latest");
   if (!legacy) return;
-  window.BilikaraWebViewCompatibility = { mode: "legacy", chromiumMajor: Number(major[1]), engine: Number(major[1]) < 91 ? 83 : 91, adapters: [
+  window.BilikaraWebViewCompatibility = { mode: "legacy", chromiumMajor: major ? Number(major[1]) : null, engine: !major || Number(major[1]) < 91 ? 83 : 91, adapters: [
     ["Element.replaceChildren", typeof Element.prototype.replaceChildren !== "function"],
     ["String.replaceAll", typeof String.prototype.replaceAll !== "function"],
     ["Object.hasOwn", typeof Object.hasOwn !== "function"],
@@ -76,7 +80,8 @@
 
   var cleanups = [], scheduled = false;
   var inertMissing = !("inert" in HTMLElement.prototype);
-  var hasMissing = !CSS.supports("selector(:has(*))");
+  // Compiled 83 sheets keep only the attribute form of relational selectors.
+  var needsRelationMarkers = window.BilikaraWebViewCompatibility.engine === 83 || !CSS.supports("selector(:has(*))");
   var viewportMissing = !CSS.supports("height: 100dvh");
   var containerMissing = !CSS.supports("container-type: size");
   var colorsMissing = !CSS.supports("color: color-mix(in srgb, black, white)");
@@ -301,6 +306,26 @@
     "r27",
     ".source-frame-footer",
     "> .host-result-pager:not([hidden])"
+  ],
+  [
+    "r28",
+    ".media-output-targets",
+    "input:disabled"
+  ],
+  [
+    "r29",
+    ".request-mode-panel",
+    ".android-result-frame:not([hidden]) .host-result-pager:not([hidden])"
+  ],
+  [
+    "r30",
+    "#android-account-slot",
+    ".bbdown-login-panel.hidden"
+  ],
+  [
+    "r31",
+    ".queue-card > .list-stage",
+    "> #queue-current:not(.hidden):not([hidden])"
   ]
 ];
   if (window.BilikaraWebViewCompatibility.engine === 83) relations.forEach(function (rule) {
@@ -308,7 +333,7 @@
     rule[2] = rule[2].replace(/:is\(/g, ":-webkit-any(");
   });
   function synchronizeRelations() {
-    if (!hasMissing) return;
+    if (!needsRelationMarkers) return;
     var values = new Map();
     relations.forEach(function (rule) {
       document.querySelectorAll(rule[1]).forEach(function (node) {
@@ -339,7 +364,7 @@
       attributeFilter: ["inert", "hidden", "class", "aria-expanded", "disabled", "tabindex", "href", "contenteditable", "data-theme"], characterData: true });
   }
   if (document.readyState === "loading") listen(document, "DOMContentLoaded", start, { once: true }); else start();
-  if (hasMissing) ["pointerover", "pointerout", "pointerdown", "pointerup", "pointercancel"].forEach(function (type) {
+  if (needsRelationMarkers) ["pointerover", "pointerout", "pointerdown", "pointerup", "pointercancel"].forEach(function (type) {
     listen(document, type, schedule, true);
   });
   function resizeViewport() {

@@ -166,7 +166,6 @@
   color: #fff;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  backdrop-filter: blur(8px);
 }
 
 .song-detail-duration.hidden {
@@ -436,7 +435,7 @@
   .song-detail-card,
   .song-detail-view.closing,
   .song-detail-view.closing .song-detail-card {
-    animation-duration: 1ms;
+    animation-duration: 0s;
   }
 }
 
@@ -493,9 +492,9 @@
 @media (prefers-reduced-motion: reduce) {
   .rating-card, .rating-modal-backdrop,
   .rating-modal.closing .rating-card, .rating-modal.closing .rating-modal-backdrop {
-    animation-duration: 1ms;
+    animation-duration: 0s;
   }
-  .selection-modal, .selection-modal-card,
+  .selection-modal, .selection-modal-card { transition: none; }
   .internet-remote-join-overlay, .internet-remote-join-card { transition-duration: 1ms; }
 }
 

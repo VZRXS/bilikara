@@ -146,6 +146,22 @@ impl SourceQueue {
 }
 
 pub(super) fn enqueue(identity: &Identity, path: &str, body: &Value) -> Result<Value, ApiError> {
+    enqueue_for(identity, path, body, None)
+}
+pub(in crate::native_host) fn enqueue_restored(
+    identity: &Identity,
+    path: &str,
+    body: &Value,
+    generation: u64,
+) -> Result<Value, ApiError> {
+    enqueue_for(identity, path, body, Some(generation))
+}
+fn enqueue_for(
+    identity: &Identity,
+    path: &str,
+    body: &Value,
+    generation: Option<u64>,
+) -> Result<Value, ApiError> {
     let uid = crate::gatcha_repository::required_uid(&text(body, "uid")?)
         .map_err(|e| ApiError::invalid(e.message))?;
     let folders = if path.ends_with("/favlist") {
@@ -181,6 +197,12 @@ pub(super) fn enqueue(identity: &Identity, path: &str, body: &Value) -> Result<V
         }
     }
     with_app(|app| {
+        if let Some(g) = generation {
+            let s = app.sync_store()?;
+            if !s.enabled() || s.generation != g {
+                return Err(ApiError::invalid("Account changed"));
+            }
+        }
         app.native_requester(identity, "")?;
         let session = app.native();
         if folders.is_none() && session.cookie.is_empty() {
@@ -202,6 +224,11 @@ pub(super) fn enqueue(identity: &Identity, path: &str, body: &Value) -> Result<V
 
 pub(super) fn run_next(context: &HostContext) -> bool {
     let work = with_app(|app| {
+        let generation = app
+            .sync_store()
+            .ok()
+            .filter(|s| s.enabled())
+            .map(|s| s.generation);
         let session = app.native();
         let Some(job) = session.library_queue.pending.front().cloned() else {
             return Ok(None);
@@ -213,6 +240,7 @@ pub(super) fn run_next(context: &HostContext) -> bool {
         }
         // Missing credentials produce a terminal failure, not an immortal queue.
         let mut lease = TaskLease::start(session, true, "queued_source", false, true)?;
+        lease.sync_generation = generation;
         lease.stop = Some(context.stop.clone());
         session.library_queue.pending.pop_front();
         session.library_queue.active = Some(job.clone());
@@ -263,13 +291,24 @@ pub(super) fn run_next(context: &HostContext) -> bool {
             return Ok(());
         }
         let cancelled = control.check().is_err();
+        let capture = if !cancelled
+            && lease.sync_generation.is_some_and(|g| {
+                app.sync_store()
+                    .is_ok_and(|s| s.generation == g && s.enabled())
+            })
+            && let Ok(value) = &result
+        {
+            super::super::user_sync::imported(app, value, job.folder_ids.is_some())
+        } else {
+            Ok(())
+        };
         let queue = &mut app.native().library_queue;
         if job.folder_ids.is_some() {
             queue.completed_favorites += 1;
         } else {
             queue.completed_uids += 1;
         }
-        queue.finish_active(failed && !cancelled);
+        queue.finish_active((failed || capture.is_err()) && !cancelled);
         app.native().revision += 1;
         Ok(())
     });

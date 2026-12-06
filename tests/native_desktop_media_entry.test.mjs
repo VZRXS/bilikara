@@ -1,3 +1,4 @@
+import {desktopWorkflow, desktopChecks} from './ci_workflow_support.mjs';
 import { readSourceText as readFileSync } from './frontend_contract_support.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -88,16 +89,36 @@ test('explicit required media input rejects absent, malformed and foreign librar
 
 test('native browser media caller runs once after required prefix, test oracle and installed browser; old producer is retired',()=>{
   const scripts=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8')).scripts;
-  assert.equal(scripts['test:native-media'],'node --test tests/native_desktop_media.test.mjs');
+  assert.equal(scripts['test:native-media'],'node --test tests/shared_workspace_icon.test.mjs tests/shared_host_layout_browser.test.mjs tests/native_desktop_media.test.mjs');
   assert.equal(scripts['test:native-shared'],'node tests/run_desktop_rust_host.mjs');
   assert.equal(existsSync(path.join(root,'tests/run_desktop_rust_host.py')),false);
-  const workflow=readFileSync(path.join(root,'.github/workflows/desktop.yml'),'utf8');
-  const job=workflow.slice(workflow.indexOf('\n  test:'),workflow.indexOf('\n  bundle:'));
-  const call='npm run test:native-media',invocation=`\n          ${call}\n`;assert.equal(job.split('\n').filter(line=>line.trim()===call).length,1);
+  const workflow=desktopWorkflow;
+  const job=desktopChecks;
+  const call='node scripts/ci_tests.mjs shared',invocation=`\n          ${call}\n`;assert.equal(job.split('\n').filter(line=>line.trim()===call).length,1);
   assert.ok(job.indexOf('BILIKARA_TEST_LIBAV_COMPANION=')<job.indexOf(invocation));
   assert.ok(job.indexOf('ffmpeg')<job.indexOf(invocation),'FFmpeg is an explicit test oracle, never a product executable');
   const step=job.split(/^      - name:/m).find(block=>block.includes(invocation));
-  assert.match(step,/if: runner.os == 'Linux'/);assert.match(step,/set -euo pipefail/);
-  assert.ok(step.indexOf('playwright install --with-deps chromium webkit')<step.indexOf(call));
+  assert.equal(step.match(/^\s*if: (.+)$/m)?.[1],
+    "${{ !cancelled() && runner.os == 'Linux' && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success')) }}");
+  assert.match(step,/set -euo pipefail/);
+  const browserOwner = job.split(/^      - name:/m).find(block => block.includes('Prepare shared browser fixtures'));
+  assert.ok(browserOwner?.includes('playwright install --with-deps chromium webkit'));
+  assert.ok(job.indexOf('Prepare shared browser fixtures') < job.indexOf('Verify rendered native ratings and media workflows'));
+  assert.match(job, /needs.preflight.outputs.scope == 'full'/);
   assert.doesNotMatch(step,/python|continue-on-error|\|\| true/);
+});
+
+test('Linux desktop checks install the GStreamer development files before the first shell Cargo build',()=>{
+  const job=desktopChecks;
+  const manifest=readFileSync(path.join(root,'src-tauri/Cargo.toml'),'utf8');
+  const linux=manifest.split(/^(?=\[)/m).find(section=>section.startsWith(`[target.'cfg(target_os = "linux")'.dependencies]`));
+  assert.ok(linux?.split('\n').includes('bilikara-media-engine = { path = "../media-engine" }'),'the Linux shell links the engine');
+  const install=job.split(/^      - name:/m).find(block=>block.includes('Install Tauri system dependencies'));
+  assert.ok(install,'missing Linux system dependency step');
+  assert.match(install,/if: runner.os == 'Linux'/);
+  assert.match(install,/uses: \.\/\.github\/actions\/apt-dependencies/);
+  const packages=install.split('\n').find(line=>line.trimStart().startsWith('packages:'));
+  for (const name of ['libgstreamer1.0-dev','libgstreamer-plugins-base1.0-dev','libwebkit2gtk-4.1-dev'])
+    assert.ok(packages?.split(/\s+/).includes(name),`${name} must be installed with the shell's system dependencies`);
+  assert.ok(job.indexOf('Install Tauri system dependencies')<job.indexOf('cd ../src-tauri'));
 });

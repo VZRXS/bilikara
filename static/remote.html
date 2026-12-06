@@ -21,6 +21,8 @@
   <link rel="stylesheet" href="/volume-control.css" />
   <link rel="stylesheet" href="/request-tabs.css" />
   <link rel="stylesheet" href="/ui-surfaces.css" />
+  <link rel="stylesheet" href="/media-output.css" />
+  <link rel="stylesheet" href="/ktv-remote.css" />
 </head>
   <body>
     <main class="remote-shell" id="remote-shell">
@@ -43,6 +45,7 @@
           </svg>
         </h1>
         <div class="remote-header-menu" id="remote-header-menu">
+          <button type="button" id="remote-mode-exit" hidden data-i18n="remoteMode.exit">返回 Host</button>
           <button
             type="button"
             id="remote-menu-toggle"
@@ -68,6 +71,7 @@
           >
             <div class="remote-menu-status-row remote-contextual-info-region" id="remote-connection-status-row" role="status">
               <span class="remote-menu-status-label" data-i18n="remote.connectionStatusLabel">连接状态</span>
+              <button type="button" id="remote-menu-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
               <span class="remote-menu-status-info">
                 <span id="remote-connection-status-value" class="remote-menu-status-value" aria-hidden="true" data-i18n="remote.connectionConnecting">正在连接</span>
                 <span class="info-trigger-wrap remote-menu-status-info-trigger">
@@ -183,6 +187,19 @@
                 </div>
               </div>
             </section>
+            <div class="remote-menu-divider" aria-hidden="true"></div>
+            <section class="remote-menu-section" aria-labelledby="ktv-menu-title">
+              <button type="button" id="ktv-menu-toggle" class="remote-menu-section-toggle" aria-expanded="false" aria-controls="ktv-menu-content">
+                <span id="ktv-menu-title" class="remote-menu-section-title" data-i18n="ktv.title">投屏设备</span>
+                <span class="remote-menu-section-toggle-chevron" aria-hidden="true"></span>
+              </button>
+              <div id="ktv-menu-content" class="ktv-menu-content hidden">
+                <p id="ktv-room-status" role="status"></p>
+                <button type="button" id="ktv-menu-scan" class="primary-button" data-i18n="ktv.scan">扫描房间二维码</button>
+                <button type="button" id="ktv-menu-resume" class="ghost-button" data-i18n="ktv.requestResume" hidden>请求恢复上次授权</button>
+                <p id="ktv-menu-guidance" data-i18n="ktv.remoteGuide">需要 Host 批准此次协助。照片只在本机识别。</p>
+              </div>
+            </section>
           </div>
         </div>
       </header>
@@ -263,18 +280,18 @@
 
           <section id="remote-search-shared-panel" class="remote-search-mode-panel remote-search-browser-view" role="tabpanel"
             data-remote-search-panel="shared" aria-labelledby="remote-search-shared-tab" aria-hidden="false">
-            <form id="lark-search-form" class="request-form search-form">
+            <form id="shared-search-form" class="request-form search-form">
               <input
-                id="lark-search-query"
+                id="shared-search-query"
                 type="text"
                 placeholder="在 bilikara 共享数据库中搜索"
-                data-i18n-placeholder="search.larkPlaceholder"
+                data-i18n-placeholder="search.sharedCatalogPlaceholder"
                 autocomplete="off"
               />
-              <button type="submit" id="lark-search-button" class="primary-button" data-i18n="search.submit">搜索</button>
+              <button type="submit" id="shared-search-button" class="primary-button" data-i18n="search.submit">搜索</button>
             </form>
-            <p id="lark-search-message" class="message search-message" role="status"></p>
-            <div id="lark-search-results" class="search-results hidden"></div>
+            <p id="shared-search-message" class="message search-message" role="status"></p>
+            <div id="shared-search-results" class="search-results hidden"></div>
           </section>
 
           <section id="remote-search-local-panel" class="remote-search-mode-panel remote-search-browser-view" role="tabpanel"
@@ -872,6 +889,7 @@
 
             <div class="playback-sheet-playback-group" aria-label="播放与音轨" data-i18n-aria-label="remote.playbackGroupLabel">
               <div id="audio-variant-bar" class="audio-variant-bar hidden"></div>
+              <p id="audio-variant-cast-status" class="muted" role="status" hidden></p>
 
               <div id="player-control-panel" class="player-control-panel hidden">
                 <div class="player-control-row" role="group" aria-label="播放控制" data-i18n-aria-label="remote.transportControlsLabel">
@@ -963,6 +981,7 @@
 
           <section class="playback-sheet-secondary" aria-label="设置" data-i18n-aria-label="settings.title">
             <div class="playback-sheet-settings-card">
+              <section class="remote-setting-panel" data-media-output="remote" hidden></section>
               <section id="remote-av-sync-panel" class="remote-setting-panel">
                 <div class="remote-setting-copy">
                   <div class="remote-setting-header remote-contextual-info-region">
@@ -974,6 +993,7 @@
                       <div class="remote-tooltip-bubble" id="remote-av-sync-info" role="tooltip"
                         data-i18n="player.avSyncHint">正数表示画面提前，负数表示画面延后。</div>
                     </div>
+                    <span data-media-output-latency hidden></span>
                   </div>
                 </div>
                 <div class="remote-setting-controls">
@@ -986,7 +1006,7 @@
                     <input id="remote-av-offset-input" type="number" min="-5000" max="5000" step="10" value="0" />
                     <span data-i18n="player.ms">ms</span>
                   </label>
-                  <button type="button" id="remote-av-delay-lock-button" class="ghost-button remote-lock-button" data-av-delay-lock disabled aria-label="Lock AV delay">
+                  <button type="button" id="remote-av-delay-lock-button" class="ghost-button remote-lock-button" data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
                       <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
                       <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
@@ -1006,9 +1026,11 @@
                       <button type="button" class="remote-info-button" aria-expanded="false"
                         aria-describedby="remote-volume-info" data-i18n-aria-label="common.moreInfo"
                         aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <div class="remote-tooltip-bubble" id="remote-volume-info" role="tooltip"
-                        data-i18n="player.volumeBoostHelp">100% 后再次右滑，可放大至 500%。
-切歌恢复 100% 上限。</div>
+                      <div class="remote-tooltip-bubble" id="remote-volume-info" role="tooltip">
+                        <span data-volume-default-help data-i18n="player.volumeBoostHelp">100% 后再次右滑，可放大至 500%。
+切歌恢复 100% 上限。</span><span id="remote-volume-network-help" data-volume-network-help
+                          data-i18n="mediaOutput.volumeUnavailable" hidden></span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1049,7 +1071,7 @@
                   </div>
                 </div>
                 <div class="remote-setting-controls">
-                  <button type="button" id="remote-key-shift-reset-button" class="ghost-button remote-reset-button" data-i18n="common.resetShort" disabled>复位</button>
+                  <button type="button" id="remote-key-shift-reset-button" class="ghost-button remote-reset-button" data-i18n="player.keyShiftReset" disabled>复位</button>
                   <button type="button" id="remote-key-shift-dec-button" class="ghost-button remote-step-button">-1</button>
                   <label class="remote-input-wrap" for="remote-key-shift-input">
                     <input id="remote-key-shift-input" type="number" min="-6" max="6" step="1" value="0" />
@@ -1057,6 +1079,56 @@
                   </label>
                   <button type="button" id="remote-key-shift-inc-button" class="ghost-button remote-step-button">+1</button>
                 </div>
+              </section>
+              <section id="remote-ear-monitor" class="remote-setting-panel remote-ear-monitor-panel" aria-labelledby="ear-monitor-title" hidden>
+                <div class="remote-setting-header remote-contextual-info-region">
+                  <p id="ear-monitor-title" class="panel-tag" data-i18n="earMonitor.title">耳返</p>
+                  <span class="info-trigger-wrap">
+                    <button type="button" class="remote-info-button" aria-expanded="false"
+                      aria-describedby="ear-monitor-info" data-i18n-aria-label="common.moreInfo"
+                      aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                    <span id="ear-monitor-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.help">仅限局域网。用耳机收听，自选音轨，不跟随 Host 变调。正数使耳返提前；蓝牙延迟请手动调整。支持的浏览器可后台收听；播放受限时回到此页重试。</span>
+                  </span>
+                </div>
+                <button type="button" id="ear-monitor-toggle" class="primary-button" aria-pressed="false" aria-controls="ear-monitor-settings" data-i18n="earMonitor.enable" disabled>开启耳返</button>
+                <div id="ear-monitor-settings" class="ear-monitor-settings" hidden>
+                  <div class="ear-monitor-delay">
+                    <div class="remote-setting-header remote-contextual-info-region">
+                      <label for="ear-monitor-lead" data-i18n="earMonitor.delay">耳机延迟补偿</label>
+                      <span class="info-trigger-wrap">
+                        <button type="button" id="ear-monitor-delay-info-button" class="remote-info-button" aria-expanded="false"
+                          aria-describedby="ear-monitor-delay-info" data-i18n-aria-label="common.moreInfo"
+                          aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                        <span id="ear-monitor-delay-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.delayHelp">有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。</span>
+                      </span>
+                    </div>
+                    <div class="ear-monitor-steps" role="group" aria-label="调整耳机延迟" data-i18n-aria-label="earMonitor.adjustDelay">
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-50" aria-label="耳返延后 50 毫秒" disabled>−50</button>
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="-10" aria-label="耳返延后 10 毫秒" disabled>−10</button>
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="10" aria-label="耳返提前 10 毫秒" disabled>+10</button>
+                      <button type="button" class="ghost-button remote-step-button" data-ear-lead-step="50" aria-label="耳返提前 50 毫秒" disabled>+50</button>
+                    </div>
+                    <div class="remote-input-wrap ear-monitor-lead-wrap">
+                      <input id="ear-monitor-lead" type="number" min="-5000" max="5000" step="10" value="200" aria-label="耳机延迟补偿" data-i18n-aria-label="earMonitor.delay" disabled />
+                      <span data-i18n="player.ms">ms</span>
+                    </div>
+                  </div>
+                  <label class="ear-monitor-track-field" for="ear-monitor-track">
+                    <span data-i18n="earMonitor.track">耳返音轨</span>
+                    <span class="runtime-settings-select-shell">
+                      <select id="ear-monitor-track" disabled><option value="" data-i18n="earMonitor.noTracks">本歌无可用音轨</option></select>
+                    </span>
+                  </label>
+                  <div class="ear-monitor-status" role="status" aria-live="polite" aria-atomic="true">
+                    <p id="ear-monitor-status" data-i18n="earMonitor.off">耳返已关闭</p>
+                    <p id="ear-monitor-fallback" data-i18n="earMonitor.fallback" hidden>未转码，延迟可能不同</p>
+                    <p id="ear-monitor-selection-fallback" hidden></p>
+                    <p id="ear-monitor-background-blocked" data-i18n="earMonitor.backgroundBlocked" hidden>浏览器限制后台播放，请保持此页可见。</p>
+                    <p id="ear-monitor-key-shift" hidden></p>
+                  </div>
+                  <button type="button" id="ear-monitor-resume" class="primary-button" data-i18n="earMonitor.resume" hidden>点一下继续</button>
+                </div>
+                <p id="ear-monitor-error" class="ear-monitor-status" role="status" aria-live="polite" aria-atomic="true" data-i18n="earMonitor.actionFailed" hidden>操作失败，请重试。</p>
               </section>
             </div>
           </section>
@@ -1082,7 +1154,9 @@
       </section>
     </div>
 
-    <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"></div>
+    <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"><span id="remote-toast-message"></span>
+      <button type="button" id="remote-issue-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
+    </div>
 
     <div id="remote-identity-modal" class="remote-identity-modal hidden" role="dialog" aria-modal="true" aria-labelledby="remote-identity-title">
       <div class="remote-identity-backdrop" id="remote-identity-backdrop"></div>
@@ -1093,12 +1167,66 @@
           <input id="remote-identity-input" name="remote_identity" type="text"  required autocomplete="nickname" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" />
           <div class="remote-identity-actions">
             <button type="button" id="remote-identity-cancel" class="ghost-button hidden" data-i18n="common.cancel">取消</button>
+            <button type="button" id="remote-identity-mode-exit" class="ghost-button hidden" data-i18n="remoteMode.exit">返回 Host</button>
             <button type="submit" id="remote-identity-submit" class="primary-button" data-i18n="remoteIdentity.registerSubmit">添加并开始使用</button>
           </div>
         </form>
       </div>
     </div>
 
+    <dialog id="ktv-remote-modal" class="history-export-dialog ktv-dialog" aria-labelledby="ktv-remote-title">
+      <div class="ktv-dialog-head">
+        <div class="ktv-dialog-heading remote-contextual-info-region">
+          <h2 id="ktv-remote-title" data-i18n="ktv.title">投屏设备</h2>
+          <span class="info-trigger-wrap">
+            <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="ktv-transport-info" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+            <span class="remote-tooltip-bubble" id="ktv-transport-info" role="tooltip">
+              <span data-i18n="ktv.remoteGuide"></span>
+              <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。</span>
+            </span>
+          </span>
+        </div>
+        <button type="button" id="ktv-remote-close" class="ghost-button ktv-close" data-i18n-aria-label="common.close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+      </div>
+      <p id="ktv-session-status" role="status" aria-live="polite"></p>
+      <div id="ktv-invitation" hidden>
+        <p data-i18n="ktv.invitation">Host 请求你扫描 KTV 房间二维码。</p>
+        <div class="ktv-actions">
+          <button type="button" id="ktv-decline" class="ghost-button" data-i18n="ktv.decline">拒绝</button>
+          <button type="button" id="ktv-accept" class="primary-button" data-i18n="ktv.accept">接受（扫码）</button>
+        </div>
+      </div>
+      <div id="ktv-scanner" hidden>
+        <div id="ktv-scan-view"></div>
+        <details id="ktv-advanced"><summary data-i18n="ktv.advanced">已有二维码链接 / DLNA 地址</summary>
+          <label for="ktv-room-url" data-i18n="purek.qrUrl">二维码链接或 DLNA 描述地址</label>
+          <input type="url" id="ktv-room-url" autocomplete="off" spellcheck="false" maxlength="12000" data-i18n-placeholder="purek.paste" placeholder="二维码链接或 DLNA 设备描述地址" />
+          <button type="button" id="ktv-submit-url" class="primary-button" data-i18n="purek.continue">继续</button>
+        </details>
+      </div>
+      <div id="ktv-qr-web" hidden>
+        <p id="ktv-qr-web-preview" role="status" dir="auto"></p>
+        <p id="ktv-qr-web-hint" data-i18n="qr.leboHint" hidden></p>
+        <a id="ktv-qr-web-open" class="primary-button" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="qr.open">打开链接</a>
+      </div>
+      <div id="ktv-authorization" hidden>
+        <p id="ktv-wechat-help" data-i18n="ktv.wechatHelp">请复制官方授权链接，在微信中打开并完成授权。返回本页后检查连接。普通浏览器不能保证拉起微信。</p>
+        <input id="ktv-authorization-url" type="text" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" aria-label="官方微信授权链接" />
+        <div class="ktv-actions">
+          <button type="button" id="ktv-copy-authorization" class="ghost-button" data-i18n="purek.authorize">复制微信授权链接</button>
+          <button type="button" id="ktv-load-authorization" class="ghost-button" data-i18n="ktv.loadAuthorization" hidden>获取官方授权链接</button>
+          <a id="ktv-open-wechat" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="ktv.openWeChat" hidden>打开官方授权页</a>
+          <button type="button" id="ktv-share-authorization" class="ghost-button" data-i18n="ktv.shareWeChat" hidden>分享至微信（如可用）</button>
+        </div>
+      </div>
+      <p id="ktv-remote-error" role="alert" hidden></p>
+      <div class="ktv-actions">
+        <button type="button" id="ktv-cancel-session" class="ghost-button" data-i18n="ktv.cancelSession">取消本次协助</button>
+        <button type="button" id="ktv-camera" class="primary-button" data-i18n="ktv.camera" hidden>扫描二维码</button>
+        <button type="button" id="ktv-check" class="primary-button" data-i18n="ktv.check" hidden>我已完成授权 — 检查连接</button>
+        <button type="button" id="ktv-rescan" class="primary-button" data-i18n="ktv.rescan" hidden>重新扫码</button>
+      </div>
+    </dialog>
     <script src="/internet-remote-transport.js" defer></script>
     <script src="/remote-transport-client.js" defer></script>
     <script src="/export-guard.js" defer></script>
@@ -1107,13 +1235,19 @@
     <script src="/song-detail.js" defer></script>
     <script src="/qrcode-generator.js" defer></script>
     <script src="/result-pagination.js" defer></script>
+    <script src="/subtab-swipe.js" defer></script>
     <script src="/browse-search.js" defer></script>
     <script src="/volume-control.js" defer></script>
     <script src="/part-selector.js" defer></script>
     <script src="/request-input.js" defer></script>
     <script src="/playback-restart.js" defer></script>
     <script src="/playback-sheet-gestures.js" defer></script>
+    <script src="/media-output.js" defer></script>
+    <script src="/remote-ear-monitor.js" defer></script>
     <script src="/remote.js" defer></script>
     <script src="/remote-queue.js" defer></script>
+    <script src="/qr-decoder.js" defer></script>
+    <script src="/ktv-scanner.js" defer></script>
+    <script src="/ktv-remote.js" defer></script>
   </body>
 </html>

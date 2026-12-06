@@ -201,6 +201,8 @@ def _run_host_effect(
             "item_id": str(effect.get("item_id") or ""),
             "delta_seconds": int(effect.get("delta_seconds") or 0),
         }
+        if effect.get("expected_queue_version") is not None:
+            player_control["expected_queue_version"] = effect["expected_queue_version"]
         if effect.get("target_seconds") is not None:
             player_control["target_seconds"] = float(effect["target_seconds"])
         context.issue_player_control(
@@ -367,6 +369,7 @@ def _run_host_effect(
         try:
             item = _fetch_catalog_item(
                 str(effect["catalog_item_id"]),
+                default_audio_track=context.store.default_audio_track,
                 selected_video_page=(
                     int(selected_video_page)
                     if selected_video_page is not None
@@ -405,12 +408,14 @@ def _catalog_parts(catalog_id: str) -> tuple[str, int]:
 def _fetch_catalog_item(
     catalog_id: str,
     *,
+    default_audio_track: str = "default",
     selected_video_page: int | None = None,
     selected_audio_pages: list[int] | None = None,
 ):
     bvid, page = _catalog_parts(catalog_id)
     return fetch_video_item(
         f"https://www.bilibili.com/video/{bvid}?p={page}",
+        default_audio_track=default_audio_track,
         selected_video_page=selected_video_page,
         selected_audio_pages=selected_audio_pages,
     )

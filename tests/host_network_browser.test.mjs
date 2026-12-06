@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import {mkdirSync, readFileSync} from 'node:fs';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import test from 'node:test';
+import {chromium} from 'playwright';
+import {dictionary, idle, openManage} from './cast_browser_support.mjs';
+
+async function screenshot(locator, name) {
+  const directory = process.env.BILIKARA_TEST_SCREENSHOT_DIR;
+  if (!directory) return;
+  mkdirSync(directory, {recursive:true});
+  await locator.screenshot({path:path.join(directory, name + '.png'), animations:'disabled'});
+}
+
+test('Host access menu refreshes once and accepted network generations recover the signaling socket', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  await page.addInitScript(() => {
+    window.sockets = [];
+    window.WebSocket = class extends EventTarget {
+      static OPEN = 1;
+      readyState = 1;
+      frames = [];
+      constructor() { super(); sockets.push(this); }
+      send(frame) { this.frames.push(JSON.parse(frame)); }
+      close() { this.readyState = 3; this.dispatchEvent(new CloseEvent('close', {code:1000})); }
+    };
+  });
+  const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0, 'M');
+  const url = 'http://192.0.2.1:23456/remote';
+  qr.addData(url);
+  qr.make();
+  const image = 'data:image/svg+xml;base64,' + Buffer.from(qr.createSvgTag()).toString('base64');
+  let snapshot = {state_revision:1, revision:1, playback_generation:1, playback_mode:'local',
+    playback_program:null, current_item:null, playlist:[], history:[],
+    player_settings:{volume_percent:60, muted:false, song_advance_delay_seconds:0, key_shift:0, av_offset_ms:0},
+    remote_access:null};
+  let releaseRefresh, calls = 0;
+  const held = new Promise(resolve => { releaseRefresh = resolve; });
+  t.after(() => releaseRefresh());
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin === 'https://rtc.kevinx96.icu' && url.pathname === '/v1/rooms') {
+      const now = Date.now();
+      return route.fulfill({json:{room_id:'R'.repeat(27),created_at:now,expires_at:now+3600000}});
+    }
+    if (url.origin === 'https://rtc.kevinx96.icu' && route.request().method() === 'DELETE') return route.fulfill({status:204});
+    if (url.origin !== 'http://localhost') return route.abort();
+    if (url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/api/internet-remote/qr') return route.fulfill({json:{ok:true,data:{image}}});
+      if (url.pathname === '/api/network/refresh') {
+        assert.equal(route.request().method(),'POST');
+        calls++;
+        await held;
+        return route.fulfill({json:{ok:true,data:{network:snapshot.network,remote_access:snapshot.remote_access}}});
+      }
+      return route.fulfill({json:{ok:true,data:snapshot}});
+    }
+    const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+    const types = {html:'text/html',js:'text/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml'};
+    try { return await route.fulfill({body:readFileSync(new URL('../static/'+file,import.meta.url)),contentType:types[file.split('.').pop()]}); }
+    catch { return route.fulfill({status:404,body:''}); }
+  });
+  await page.goto('http://localhost/');
+  await page.waitForFunction(() => state.hasValidStateResponse);
+  const menu = page.locator('#remote-mini-popover'), button = page.locator('#host-network-refresh');
+  await page.evaluate(() => { document.documentElement.dataset.nativeHost = 'true'; });
+  await page.locator('#remote-mini-trigger').click();
+  assert.equal(await button.isVisible(),false);
+  async function generation(value) {
+    snapshot = {...snapshot,revision:snapshot.revision+1,state_revision:snapshot.state_revision+1,
+      remote_access:{preferred_url:url,qr_image:image,connected_count:0},
+      network:{generation:value,port:{status:'fallback',previous:23455,value:23456}}};
+    await page.evaluate(value => {
+      if (!acceptHostStateSnapshot(value)) throw Error('Rejected test snapshot');
+      render();
+    }, snapshot);
+  }
+  await generation(1);
+  assert.equal((await button.boundingBox()).height,30);
+  const toast = page.locator('#app-toast');
+  assert.equal(await toast.innerText(), await page.evaluate(() => t('network.portFallback',{previous:23455,port:23456})));
+  await page.evaluate(() => setAppMessage('later notification'));
+  await generation(1);
+  assert.equal(await toast.innerText(),'later notification');
+  await page.locator('#remote-popover-qr-image').waitFor({state:'visible'});
+  await screenshot(page.locator('#internet-remote-local-content').locator('..'),'host-network-refresh');
+  await button.click();
+  await page.waitForFunction(() => document.querySelector('#host-network-refresh').disabled);
+  assert.equal(await button.getAttribute('aria-busy'),'true');
+  assert.equal(await button.innerText(), await page.evaluate(() => t('network.refreshing')));
+  await button.dispatchEvent('click');
+  releaseRefresh();
+  await idle(page,'#host-network-refresh');
+  assert.equal(calls,1);
+  assert.equal(await button.isEnabled(),true);
+  assert.equal(await button.innerText(),await page.evaluate(() => t('network.refresh')));
+
+  await page.locator('#internet-remote-restart').click();
+  await page.waitForFunction(() => sockets.length === 1);
+  await generation(1);
+  assert.equal(await page.evaluate(() => sockets.length),1);
+  await page.evaluate(() => sockets[0].close());
+  await generation(2);
+  assert.equal(await page.evaluate(() => sockets.length),2);
+  await generation(3);
+  await generation(4);
+  assert.equal(await page.evaluate(() => sockets.length),2);
+  await page.waitForFunction(() => sockets.length === 3);
+  assert.deepEqual(await page.evaluate(() => sockets.flatMap(s => s.frames)),[]);
+  await page.locator('#internet-remote-stop').click();
+  await generation(5);
+  assert.equal(await page.evaluate(() => sockets.length),3);
+});
+
+test('waiting cast keeps both actions available without a room name, then releases them on recovery', async t => {
+  const page = await openManage(t,{language:'en'});
+  await page.evaluate(() => fixture.update({cast:{phase:'waiting_network',renderers:[],waiting_network:{remaining_ms:600000,attempts:0,limit_ms:600000}}}));
+  assert.match(await page.locator('#cast-status').innerText(),/10/);
+  await screenshot(page.locator('#purek-modal .purek-card'),'host-network-wait');
+  for (const [id, operation] of [['cast-wait-reconnect','retry-now'],['cast-wait-disconnect','disconnect']]) {
+    const button = page.locator('#'+id);
+    await button.click();
+    assert.equal(await button.getAttribute('aria-busy'),'true');
+    assert.deepEqual(await page.evaluate(() => fixture.calls.at(-1)),{path:'/api/cast/'+operation,payload:{}});
+    await page.evaluate(() => fixture.resolve({operation_id:0}));
+    await idle(page,'#'+id);
+  }
+  await page.evaluate(() => fixture.update({cast:{phase:'idle',waiting_network:null,error_code:'cast_network_wait_expired'}}));
+  assert.equal(await page.locator('#cast-wait-actions').isVisible(),false);
+  assert.equal(await page.locator('#cast-status').innerText(),dictionary.en['cast.error.cast_network_wait_expired']);
+});
+
+test('a retained cast retries in place and starts a fresh connection after its network wait expires', async t => {
+  const page = await openManage(t,{language:'en'});
+  await page.evaluate(() => fixture.update({
+    purek:{room_name:'Fixture room',connected:false},
+    cast:{phase:'waiting_network',busy:false,connected:false,waiting_network:{remaining_ms:1000}}
+  }));
+  const retry = page.locator('#cast-wait-reconnect'), reconnect = page.locator('#purek-submit');
+  assert.equal(await reconnect.isVisible(),false);
+  await retry.click();
+  assert.deepEqual(await page.evaluate(() => fixture.calls),[{path:'/api/cast/retry-now',payload:{}}]);
+  await page.evaluate(() => {
+    fixture.update({cast:{phase:'recovering',error_code:'cast_network_wait_expired',waiting_network:null,operation_id:1}});
+    fixture.resolve({accepted:true,operation_id:1});
+  });
+  await idle(page,'#cast-wait-reconnect');
+  assert.equal(await retry.isVisible(),false);
+  assert.equal(await reconnect.innerText(),dictionary.en['cast.reconnect']);
+  await reconnect.click();
+  assert.deepEqual(await page.evaluate(() => fixture.calls.at(-1)),{path:'/api/cast/connect',payload:{address_confirmed:false}});
+  await page.evaluate(() => {
+    fixture.update({cast:{phase:'active',connected:true,operation_id:2},purek:{connected:true}});
+    fixture.resolve({accepted:true,operation_id:2});
+  });
+  await idle(page,'#purek-submit');
+});
+
+test('recovering without a cleanup error offers neither immediate retry nor a fresh connection', async t => {
+  const page = await openManage(t,{language:'en'});
+  await page.evaluate(() => fixture.update({
+    purek:{room_name:'Fixture room',connected:false},
+    cast:{phase:'recovering',error_code:null,busy:false,connected:false}
+  }));
+  assert.equal(await page.locator('#cast-wait-actions').isVisible(),false);
+  assert.notEqual(await page.locator('#purek-open').textContent(),dictionary.en['cast.reconnect']);
+  assert.equal(await page.locator('#purek-submit').isEnabled(),false);
+});
+
+test('Wi-Fi settings follow Host capability and show Windows switching progress and recovery results', async t => {
+  const page = await openManage(t,{language:'en'});
+  const field = page.locator('#cast-wifi-settings'), toggle = page.locator('#cast-wifi-toggle');
+  await page.locator('#purek-close').click();
+  assert.equal(await field.isVisible(),false);
+  await page.evaluate(() => fixture.update({network:{switch_capability:'needs_permission'}}));
+  assert.equal(await field.isVisible(),true);
+  assert.equal(await toggle.isChecked(),false);
+  assert.equal(await page.locator('#cast-location-settings').isVisible(),true);
+  await page.evaluate(() => fixture.update({network:{switch_capability:'supported'}}));
+  await toggle.locator('..').click();
+  assert.deepEqual(await page.evaluate(() => fixture.calls.at(-1)),{path:'/api/network/settings',payload:{auto_switch_same_ssid:true}});
+  await page.evaluate(() => {
+    fixture.update({remote_access:{connected_count:2},network:{switch_capability:'supported',settings:{auto_switch_same_ssid:true}}});
+    fixture.resolve({settings:{auto_switch_same_ssid:true}});
+  });
+  await idle(page,'#cast-wifi-toggle');
+  assert.equal(await toggle.isChecked(),true);
+  await page.locator('#purek-modal').waitFor({state:'hidden'});
+  await screenshot(field.locator('..'),'host-network-switch');
+  await page.locator('#purek-open').click();
+  assert.match(await page.locator('#cast-switch-warning').innerText(),/2/);
+  await page.evaluate(() => fixture.update({network:{switch_capability:'supported',switch:{phase:'searching',attempt:2,total:4}}}));
+  assert.match(await page.locator('#cast-switch-status').innerText(),/2 of 4/);
+  await page.evaluate(() => fixture.update({network:{switch_capability:'supported',switch:{phase:'done',result:'restore_failed'}}}));
+  assert.equal(await page.locator('#cast-switch-status').innerText(),dictionary.en['cast.autoSwitch.restoreFailed']);
+  await page.evaluate(() => fixture.update({network:{switch_capability:'supported',switch:{phase:'searching',attempt:1,total:2}}}));
+  await page.locator('#purek-close').click();
+  assert.equal(await page.evaluate(() => fixture.calls.at(-1).path),'/api/cast/disconnect');
+  await page.evaluate(() => { fixture.update({network:{switch_capability:'unsupported'}}); fixture.resolve({operation_id:0}); });
+  assert.equal(await field.isVisible(),false);
+});
+
+test('360px Android empty discovery shows localized router, same-name and pairing guidance', async t => {
+  const page = await openManage(t,{platform:'android',width:360,height:740});
+  await page.evaluate(() => {
+    window.BilikaraAndroidPlatform = {
+      requestWifiDetectionPermission:async () => window.permission,
+      openWifiSettings:async () => { window.openedWifi = true; },
+      openLocationSettings:async () => { window.openedLocation = true; }
+    };
+  });
+  for (const language of ['zh','en','ja']) {
+    await page.evaluate(language => {
+      fixture.language(language);
+      fixture.update({network:{switch_capability:'unsupported',same_ssid:null},cast:{phase:'idle',renderers:[],authorization_required:[],discovery_outcome:'empty',discovery_hint:'generic'}});
+    },language);
+    const hint = page.locator('#cast-empty-hint');
+    const copy = dictionary[language];
+    assert.equal(await hint.innerText(),[copy['cast.emptyHint.generic'],copy['cast.emptyHint.purek']].join(' '));
+    await page.evaluate(() => fixture.update({cast:{discovery_hint:'same_ssid_multi_ap'},
+      network:{switch_capability:'unsupported',same_ssid:{source:'android_scan',status:'ok',ap_count:3,strongest_band:'5'}}}));
+    const message = await hint.innerText();
+    assert.ok(message.includes(copy['cast.emptyHint.sameSsid'].replace('{count}','3')));
+    assert.ok((await page.locator('#cast-detection-status').innerText()).includes(copy['cast.emptyHint.band'].replace('{band}','5')));
+    assert.ok(message.includes(copy['cast.emptyHint.purek']));
+    assert.ok(!message.includes(copy['cast.emptyHint.enable']));
+    const bounds = await hint.boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 360);
+    assert.equal(await hint.evaluate(n => n.scrollWidth <= n.clientWidth),true);
+    if (language === 'zh') await screenshot(page.locator('#purek-modal .purek-card'),'host-network-android');
+  }
+  await page.locator('#cast-open-wifi').click();
+  assert.equal(await page.evaluate(() => window.openedWifi),true);
+  await page.evaluate(() => fixture.update({cast:{discovery_outcome:'gated_only'}}));
+  assert.equal(await page.locator('#cast-empty-hint').isVisible(),false);
+  assert.equal(await page.locator('#cast-open-wifi').isVisible(),false);
+  await page.evaluate(() => {
+    fixture.update({cast:{discovery_outcome:'empty',discovery_hint:'generic'},network:{switch_capability:'unsupported',same_ssid:null}});
+    window.permission = {granted:false,can_ask_again:false};
+  });
+  const detect = page.locator('#cast-detect-wifi'), status = page.locator('#cast-detection-status');
+  await detect.click();
+  assert.equal(await status.innerText(),dictionary.ja['network.sameSsid.permissionSettings']);
+  await page.evaluate(() => { window.permission = {granted:true,location_enabled:false}; });
+  await detect.click();
+  assert.equal(await status.innerText(),dictionary.ja['network.sameSsid.locationOff']);
+  await page.locator('#cast-open-location').click();
+  assert.equal(await page.evaluate(() => window.openedLocation),true);
+  assert.equal(await page.evaluate(() => fixture.calls.length),0);
+  await page.evaluate(() => { window.permission = {granted:true,location_enabled:true}; });
+  await detect.click();
+  await detect.dispatchEvent('click');
+  assert.equal(await detect.getAttribute('aria-busy'),'true');
+  assert.deepEqual(await page.evaluate(() => fixture.calls),[{path:'/api/network/same-ssid/detect',payload:{}}]);
+  await page.evaluate(() => {
+    fixture.update({network:{switch_capability:'unsupported',same_ssid:{status:'throttled',ap_count:3,strongest_band:'5'}}});
+    fixture.resolve({accepted:true});
+  });
+  await idle(page,'#cast-detect-wifi');
+  assert.equal(await status.innerText(),dictionary.ja['network.sameSsid.throttled']);
+  await page.evaluate(() => {
+    fixture.update({network:{switch_capability:'unsupported',same_ssid:null}});
+    window.BilikaraAndroidPlatform.requestWifiDetectionPermission = async () => {throw Error('Unsupported platform action');};
+  });
+  await detect.click();
+  assert.equal(await detect.isVisible(), false);
+  await page.locator('#purek-close').click();
+  assert.equal(await page.locator('#cast-wifi-settings').isVisible(),false);
+});

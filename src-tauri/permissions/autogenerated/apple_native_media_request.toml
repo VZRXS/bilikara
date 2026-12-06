@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apple-native-media-request"
+description = "Enables the apple_native_media_request command without any pre-configured scope."
+commands.allow = ["apple_native_media_request"]
+
+[[permission]]
+identifier = "deny-apple-native-media-request"
+description = "Denies the apple_native_media_request command without any pre-configured scope."
+commands.deny = ["apple_native_media_request"]

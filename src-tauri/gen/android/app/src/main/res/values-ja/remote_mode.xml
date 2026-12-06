@@ -1,0 +1,10 @@
+<resources>
+    <string name="ear_playback">イヤーモニター</string>
+    <string name="ear_stop">モニターを停止</string>
+    <string name="remote_mode_expired">インターネットルームの QR コードは期限切れです。Host から新しいコードを取得してください。</string>
+    <string name="remote_mode_host">Host に戻る</string>
+    <string name="remote_mode_error">この Host に接続できません。</string>
+    <string name="remote_mode_scan">再スキャン</string>
+    <string name="remote_mode_retry">再接続</string>
+    <string name="remote_mode_leave_question">この端末の Host に戻りますか？</string>
+</resources>

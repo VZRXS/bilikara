@@ -38,6 +38,103 @@ pub(super) fn dispatch(
     body: Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, false))?;
+    if path == "/api/network/same-ssid/detect" {
+        with_app(|app| app.native_authorize(identity, true))?;
+        if method != Method::POST || !body.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err(ApiError::new(
+                400,
+                "invalid",
+                "Expected an empty detection request",
+            ));
+        }
+        return network_switch::detect(context);
+    }
+    if matches!(path, "/api/network/refresh" | "/api/network/settings") {
+        with_app(|app| app.native_authorize(identity, true))?;
+        if method != Method::POST {
+            return Err(unavailable());
+        }
+        return if path == "/api/network/settings" {
+            network::settings(context, body)
+        } else {
+            if !body.as_object().is_some_and(serde_json::Map::is_empty) {
+                return Err(ApiError::invalid("Expected an empty refresh request"));
+            }
+            Ok(json!(network::refresh_now(
+                context,
+                network::RefreshReason::Manual
+            )?))
+        };
+    }
+    if path == "/api/user-sync" {
+        return user_sync::route(context, identity, method, &body);
+    }
+    if path == "/api/diagnostics/network" {
+        return match *method {
+            Method::GET => with_app(|app| {
+                app.native_authorize(identity, true)?;
+                Ok(network_diagnostics::read(app.native()))
+            }),
+            Method::POST => network_diagnostics::change(context, identity, &body),
+            _ => Err(unavailable()),
+        };
+    }
+    if path == "/api/diagnostics/network/channel" && *method == Method::POST {
+        return network_diagnostics::channel(identity, &body);
+    }
+    if path == "/api/ktv/internet-events" && method == Method::GET {
+        return with_app(|app| {
+            app.native_authorize(identity, true)?;
+            Ok(purek::assistance::internet_events(app))
+        });
+    }
+    if path == "/api/ktv/host" {
+        with_app(|app| app.native_authorize(identity, true))?;
+        return purek::assistance::host_route(context, identity, method, &body);
+    }
+    if path == "/api/ktv/away" && method == Method::POST {
+        if host {
+            return Err(ApiError::new(
+                403,
+                "ktv_remote_only",
+                "Use a Remote connection",
+            ));
+        }
+        return with_app(|app| purek::assistance::report_away(app, identity, &body));
+    }
+    if path == "/api/ktv/remote" && method == Method::POST {
+        if host {
+            return Err(ApiError::new(
+                403,
+                "ktv_remote_only",
+                "Use a Remote connection",
+            ));
+        }
+        return purek::assistance::lan_route(context, identity, &body);
+    }
+    if path == "/api/player/output-preview" && matches!(*method, Method::GET | Method::POST) {
+        return native_output::preview::endpoint(
+            identity,
+            (*method == Method::POST).then_some(&body),
+        );
+    }
+    if path.starts_with("/api/purek/") {
+        with_app(|app| app.native_authorize(identity, true))?;
+        return purek::route(context, method, path, &body);
+    }
+    if path == "/api/cast/classify-qr" && method == Method::POST {
+        with_app(|app| app.native_authorize(identity, true))?;
+        let origin = body["origin"]
+            .as_str()
+            .filter(|s| s.len() <= 4096)
+            .ok_or_else(|| ApiError::invalid("QR origin required"))?;
+        return Ok(
+            json!({"code": crate::dlna::purek::qr::cast_qr_vendor(origin).map(|v| v.error_code())}),
+        );
+    }
+    if path.starts_with("/api/cast/") {
+        return cast_session::route(context, identity, method, path, &body);
+    }
     if context.desktop {
         if path.starts_with("/api/app/") {
             with_app(|app| app.native_authorize(identity, true))?;
@@ -102,7 +199,7 @@ pub(super) fn dispatch(
         return admin::route(context, identity, path, &body);
     }
     if path == "/api/player/automatic-volume" {
-        return with_app(|app| app.native_automatic_volume(identity, &body));
+        return automatic_volume::command(context, identity, &body);
     }
     if path == "/api/session/startup-choice" {
         return with_app(|app| {
@@ -113,6 +210,7 @@ pub(super) fn dispatch(
                 _ => return Err(ApiError::invalid("请选择继续上一场或开启新一场")),
             };
             let now = now();
+            let archived = !continue_previous && app.native_session_choice_pending();
             app.native_execute(AppStateRequest::ResolveNativeSession {
                 schema_version: 1,
                 continue_previous,
@@ -123,6 +221,9 @@ pub(super) fn dispatch(
                 },
                 now,
             })?;
+            if archived && app.sync_store()?.enabled() {
+                user_sync::archived(context, app.sync_store()?.generation)?;
+            }
             app.native_snapshot(true)
         });
     }
@@ -210,36 +311,44 @@ pub(super) fn dispatch(
     }
     if path == "/api/playlist/add" {
         let url = text(&body, "url")?;
-        let (cookie, session_generation, requester, requester_user_id) = with_app(|app| {
-            let requester =
-                app.native_requester(identity, body["requester_name"].as_str().unwrap_or(""))?;
-            let snapshot = app.native_core_snapshot()?;
-            if snapshot.session_users.is_empty() {
-                return Err(ApiError::invalid("请先添加本场 KTV 用户"));
-            }
-            if !context.desktop {
-                queue_space(snapshot.playlist.len())?;
-            }
-            let requester = if requester.is_empty() {
-                snapshot.session_users[0].clone()
-            } else {
-                requester
-            };
-            let user = snapshot
-                .session_user_entries
-                .iter()
-                .find(|user| user.name == requester)
-                .ok_or_else(|| {
-                    ApiError::new(409, "session_user_not_found", "点歌人已移除，请重新选择")
-                })?;
-            Ok((
-                app.native().cookie.clone(),
-                snapshot.session_generation,
-                requester,
-                user.id.clone(),
-            ))
-        })?;
-        let request=serde_json::from_value::<NativeVideoRequest>(json!({"url":url,"selected_video_page":body.get("selected_video_page"),"selected_audio_pages":body.get("selected_audio_pages")})).map_err(|_|ApiError::invalid("分 P 选择格式无效"))?;
+        let (cookie, session_generation, requester, requester_user_id, default_audio_track) =
+            with_app(|app| {
+                let requester =
+                    app.native_requester(identity, body["requester_name"].as_str().unwrap_or(""))?;
+                let snapshot = app.native_core_snapshot()?;
+                if snapshot.session_users.is_empty() {
+                    return Err(ApiError::invalid("请先添加本场 KTV 用户"));
+                }
+                if !context.desktop {
+                    queue_space(snapshot.playlist.len())?;
+                }
+                let requester = if requester.is_empty() {
+                    snapshot.session_users[0].clone()
+                } else {
+                    requester
+                };
+                let user = snapshot
+                    .session_user_entries
+                    .iter()
+                    .find(|user| user.name == requester)
+                    .ok_or_else(|| {
+                        ApiError::new(409, "session_user_not_found", "点歌人已移除，请重新选择")
+                    })?;
+                Ok((
+                    app.native().cookie.clone(),
+                    snapshot.session_generation,
+                    requester,
+                    user.id.clone(),
+                    snapshot.player_settings.default_audio_track,
+                ))
+            })?;
+        let mut request: NativeVideoRequest = serde_json::from_value(json!({
+            "url": url,
+            "selected_video_page": body.get("selected_video_page"),
+            "selected_audio_pages": body.get("selected_audio_pages"),
+        }))
+        .map_err(|_| ApiError::invalid("分 P 选择格式无效"))?;
+        request.default_audio_track = default_audio_track;
         let item = fetch_native_video(&request, &cookie).map_err(|error| {
             if let Some(bvid) = &error.missing_bvid {
                 catalog::delete_invalid(bvid);
@@ -301,6 +410,63 @@ pub(super) fn dispatch(
         catalog_append::enqueue(&accepted_item);
         return Ok(snapshot);
     }
+    if path == "/api/cache/audio" {
+        let page = u32::try_from(positive(&body, "page")?)
+            .map_err(|_| ApiError::invalid("Invalid audio page"))?;
+        let (item, cookie) = with_app(|app| {
+            app.native_authorize(identity, false)?;
+            let id = text(&body, "item_id")?;
+            let incarnation = text(&body, "expected_item_incarnation_id")?;
+            let snapshot = app.native_core_snapshot()?;
+            let item = snapshot
+                .current_item
+                .as_ref()
+                .filter(|i| i.id == id && i.item_incarnation_id == incarnation)
+                .ok_or_else(|| ApiError::new(409, "stale_item", "此歌曲已更换"))?;
+            if let Some(s) = snapshot.audio_supplements.get(&id)
+                && ["queued", "downloading"].contains(&s.status.as_str())
+            {
+                if s.page == page {
+                    return Ok((None, String::new()));
+                }
+                return Err(ApiError::new(
+                    409,
+                    "audio_supplement_busy",
+                    "已有音轨正在补缓存",
+                ));
+            }
+            let mut base = snapshot
+                .audio_supplements
+                .get(&id)
+                .map_or_else(|| item.clone(), |s| s.candidate(item));
+            if base
+                .audio_variants
+                .iter()
+                .any(|v| v["page"].as_u64() == Some(u64::from(page)))
+            {
+                return Ok((None, String::new()));
+            }
+            if item.cache_status != "ready"
+                || !item.media_source.is_bilibili()
+                || !item.available_pages.contains(&i64::from(page))
+            {
+                return Err(ApiError::invalid("此分 P 暂不可补缓存"));
+            }
+            base.selected_pages.push(i64::from(page));
+            base.selected_pages.sort_unstable();
+            base.selected_pages.dedup();
+            Ok((Some(base), app.native().cookie.clone()))
+        })?;
+        if let Some(item) = item {
+            cache::supplement(context, &item, &cookie, page)?;
+        }
+        return with_app(|app| app.native_snapshot(host));
+    }
+    if path == "/api/cache/clear" {
+        with_app(|app| app.native_authorize(identity, true).map(|_| ()))?;
+        cache::clear(context)?;
+        return with_app(|app| app.native_snapshot(host));
+    }
     if path == "/api/cache/retry" {
         let (item, cookie) = with_app(|app| {
             app.native_authorize(identity, false)?;
@@ -323,6 +489,9 @@ pub(super) fn dispatch(
             body["force"].as_bool().unwrap_or(false),
         )?;
         return with_app(|app| app.native_snapshot(host));
+    }
+    if path == "/api/player/output" {
+        return cast_session::output_command(context, identity, &body);
     }
     with_app(|app| {
         let now = now();
@@ -373,6 +542,24 @@ pub(super) fn dispatch(
             "/api/playlist/move-next",
         ];
         app.native_authorize(identity, !shared.contains(&path))?;
+        if matches!(
+            path,
+            "/api/player/volume" | "/api/player/key-shift" | "/api/player/av-delay-action"
+        ) && let Some(expected) = body.get("expected_item_incarnation_id")
+        {
+            let expected = expected
+                .as_str()
+                .ok_or_else(|| ApiError::invalid("歌曲标识无效"))?;
+            let snapshot = app.native_core_snapshot()?;
+            let current = snapshot
+                .current_item
+                .as_ref()
+                .map(|item| item.item_incarnation_id.as_str())
+                .unwrap_or("");
+            if current != expected {
+                return Err(ApiError::new(409, "stale_item", "此歌曲已更换"));
+            }
+        }
         let mut command = json!({"schema_version":1,"now":now});
         match path {
             "/api/session-users/add" => {
@@ -432,6 +619,17 @@ pub(super) fn dispatch(
                 command["key"] = json!(key);
             }
             "/api/player/next" => {
+                if app.native().cast.owns_playback {
+                    let mut command = body.clone();
+                    command["action"] = json!("next");
+                    cast_session::enqueue(app, &command)?;
+                    return app.native_snapshot(host);
+                }
+                if app.native().local_output.controller.owns_playback {
+                    let facts = app.native_output_audio_facts()?;
+                    app.native_control(identity,&json!({"action":"next-track","item_id":facts.source.0,"playback_generation":body["playback_generation"],"expected_queue_version":body["expected_queue_version"]}),now)?;
+                    return app.native_snapshot(host);
+                }
                 command["command"] = json!("advance_to_next");
                 command["expected_playback_generation"] =
                     json!(positive(&body, "playback_generation")?);
@@ -450,6 +648,14 @@ pub(super) fn dispatch(
             "/api/player/volume" => {
                 if body.get("volume_percent").is_none() && body.get("is_muted").is_none() {
                     return Err(ApiError::invalid("缺少音量或静音状态"));
+                }
+                if let Some(connection) = body.get("expected_receiver_connection") {
+                    let connection = connection
+                        .as_u64()
+                        .ok_or_else(|| ApiError::invalid("无效的投屏连接"))?;
+                    if !app.native_receiver_connection_matches(connection) {
+                        return Err(ApiError::new(409, "stale_receiver", "投屏接收端已更换"));
+                    }
                 }
                 // Parse both inputs before committing either existing core command.
                 let settings = app.native_core_snapshot()?.player_settings;
@@ -483,16 +689,22 @@ pub(super) fn dispatch(
                         now,
                     })?;
                 }
-                app.native_execute(AppStateRequest::SetMuted {
-                    schema_version: 1,
-                    is_muted: muted,
-                    now,
-                })?;
+                if body.get("is_muted").is_some() {
+                    app.native_execute(AppStateRequest::SetMuted {
+                        schema_version: 1,
+                        is_muted: muted,
+                        now,
+                    })?;
+                }
                 return app.native_snapshot(host);
             }
             "/api/player/advance-delay" => {
                 command["command"] = json!("set_song_advance_delay");
                 command["delay_seconds"] = body["delay_seconds"].clone();
+            }
+            "/api/player/default-audio-track" => {
+                command["command"] = json!("set_default_audio_track");
+                command["default_audio_track"] = body["default_audio_track"].clone();
             }
             "/api/player/key-shift" => {
                 command["command"] = json!("set_key_shift");
@@ -501,6 +713,10 @@ pub(super) fn dispatch(
             "/api/player/av-delay-action" => {
                 command["command"] = json!("apply_av_delay");
                 command["action"] = body.clone();
+                command["action"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expected_item_incarnation_id");
             }
             "/api/backup/discard" | "/api/data/reset" => {
                 command["command"] = json!(if path == "/api/data/reset" {
@@ -515,9 +731,38 @@ pub(super) fn dispatch(
             }
             _ => return Err(unavailable()),
         }
+        if matches!(
+            path,
+            "/api/playlist/remove"
+                | "/api/playlist/play-now"
+                | "/api/playlist/move-next"
+                | "/api/playlist/resort"
+                | "/api/playlist/clear"
+                | "/api/player/next"
+        ) {
+            command["expected_queue_version"] = body["expected_queue_version"].clone();
+        }
         let request: AppStateRequest = serde_json::from_value(command)
             .map_err(|_| ApiError::invalid("操作参数不完整或格式无效"))?;
-        let result = app.native_execute(request)?;
+        let result = app
+            .native_execute_from(
+                request,
+                if host {
+                    crate::app_state::QueueActor::Host
+                } else {
+                    crate::app_state::QueueActor::LanRemote
+                },
+            )
+            .map_err(|mut failure| {
+                if failure.code == "queue_changed" {
+                    failure.extra["data"] = app.native_snapshot(host).unwrap_or(Value::Null);
+                }
+                failure
+            })?;
+        if path == "/api/backup/discard" && result["changed"] == true && app.sync_store()?.enabled()
+        {
+            user_sync::archived(context, app.sync_store()?.generation)?;
+        }
         if path == "/api/player/audio-variant" && result["found"] != true {
             return Err(ApiError::invalid("音轨无效"));
         }
@@ -525,7 +770,9 @@ pub(super) fn dispatch(
             return Err(ApiError::invalid("没有可继续的上一场记录"));
         }
         if path == "/api/player/av-delay-action" {
-            Ok(json!(app.native_core_snapshot()?.player_settings.av_delay))
+            let mut decision = json!(app.native_core_snapshot()?.player_settings.av_delay);
+            decision["state"] = app.native_snapshot(host)?;
+            Ok(decision)
         } else {
             app.native_snapshot(host)
         }

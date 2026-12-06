@@ -22,7 +22,6 @@
   --danger-btn-hover-bg: rgba(177, 69, 69, 0.14);
   --toast-error-border: rgba(177, 69, 69, 0.22);
   --shadow: 0 18px 40px rgba(79, 56, 39, 0.12);
-  --font-sans: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --bg-glow: rgba(255, 255, 255, 0.9);
   --bg-top: #f7f2ea;
   --bg-bottom: #ead8c4;
@@ -339,9 +338,23 @@ h1 {
 }
 
 .remote-header-menu {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   position: relative;
   z-index: 80;
   flex: 0 0 auto;
+}
+
+#remote-mode-exit[hidden] { display: none; }
+#remote-mode-exit:not([hidden]) {
+  height: 44px;
+  padding-inline: 12px;
+  border: var(--remote-menu-trigger-border);
+  border-radius: 14px;
+  background: var(--remote-menu-trigger-bg);
+  color: var(--remote-menu-trigger-color);
+  font-size: 16px;
 }
 
 .remote-menu-toggle {
@@ -576,6 +589,25 @@ h1 {
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
+
+.remote-reconnect-button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--switch-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.remote-reconnect-button[hidden] { display: none; }
+.remote-reconnect-button:disabled { cursor: wait; }
+#remote-issue-reconnect { margin-inline-start: 6px; pointer-events: auto; }
 
 .remote-menu-status-info {
   flex: 0 0 auto;
@@ -992,6 +1024,49 @@ h1 {
   min-width: 0;
 }
 
+/* The four-arrow pager can use the panel's inner gutters for its counts. */
+@media (min-width: 375px) and (max-width: 420px) {
+  .remote-shell .request-panel .result-pager {
+    margin-inline: -14px;
+    column-gap: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  #remote-request-primary-tabs > button {
+    padding-inline: 4px;
+  }
+
+  /* Keep both Japanese library names readable inside the 48px row. */
+  :root:lang(ja) .remote-shell[data-remote-request-view="search"] #remote-request-secondary-nav {
+    width: 100%;
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+  :root:lang(ja) #remote-request-secondary-back {
+    padding-inline: 4px;
+  }
+  :root:lang(ja) #remote-request-secondary-slot .remote-search-mode-tabs > button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 4px;
+    line-height: 1.1;
+    white-space: normal;
+    text-wrap: balance;
+  }
+}
+
+@media (max-width: 359px) {
+  /* The four English labels can use the panel gutters on the narrowest phones. */
+  :root:lang(en) .remote-request-tabs-viewport[data-active-view="quick"] {
+    margin-inline: -14px;
+    width: auto;
+    max-width: none;
+  }
+  :root:lang(en) #remote-request-primary-tabs > button {
+    padding-inline: 2px;
+  }
+}
+
 .remote-request-secondary-slot > :is(
   .remote-search-mode-tabs,
   .remote-discover-mode-tabs,
@@ -1340,6 +1415,8 @@ h1 {
 }
 
 .remote-input-wrap input[type="number"] {
+  /* The surrounding pill owns focus, not a second rectangle in its child. */
+  --field-focus-outline: none;
   width: 96px;
   border: none;
   background: transparent;
@@ -1351,7 +1428,9 @@ h1 {
 
 .remote-input-wrap:focus-within {
   border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, none);
+  outline-offset: var(--field-focus-outline-offset, 0px);
+  box-shadow: var(--field-focus-shadow, var(--remote-focus-ring-shadow));
 }
 
 .remote-input-wrap input:focus {
@@ -1893,11 +1972,7 @@ button[data-control-action="next-track"] {
   border: 1px dashed rgba(202, 91, 60, 0.28);
 }
 
-.audio-variant-button.pending-bind::after {
-  content: "+";
-  margin-left: 6px;
-  font-weight: 700;
-}
+
 
 .audio-variant-button.active {
   background: var(--accent);
@@ -2273,13 +2348,19 @@ input {
   outline: none;
 }
 
-/* input:not([type="range"]):focus {
-  border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
-} */
+input:not([type]):focus,
+input[type="text"]:focus,
+input[type="url"]:focus,
+input[type="search"]:focus,
+input[type="email"]:focus,
+input[type="tel"]:focus,
+input[type="password"]:focus,
+input[type="number"]:focus,
 textarea:focus {
   border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, none);
+  outline-offset: var(--field-focus-outline-offset, 0px);
+  box-shadow: var(--field-focus-shadow, var(--remote-focus-ring-shadow));
 }
 
 select {
@@ -2294,7 +2375,9 @@ select {
 
 select:focus {
   border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, none);
+  outline-offset: var(--field-focus-outline-offset, 0px);
+  box-shadow: var(--field-focus-shadow, var(--remote-focus-ring-shadow));
 }
 
 select:disabled {
@@ -2432,27 +2515,11 @@ select:disabled {
 }
 
 .app-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 22px;
   z-index: var(--remote-layer-toast);
-  max-width: min(520px, calc(100vw - 32px));
-  padding: 11px 16px;
-  border: var(--toast-border);
-  border-radius: 999px;
-  background: var(--toast-bg);
-  box-shadow: var(--toast-shadow);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.4;
-  text-align: center;
-  transform: translateX(-50%);
-  backdrop-filter: blur(14px);
 }
 
-.app-toast.is-error {
-  border-color: var(--toast-error-border, rgba(177, 69, 69, 0.22));
-  color: var(--red);
+.app-toast.has-reconnect-action {
+  pointer-events: none;
 }
 
 .queue-state {
@@ -2606,34 +2673,14 @@ select:disabled {
   min-height: 0;
 }
 
-.queue-panel .list {
-  max-height: clamp(300px, 56vh, 680px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 0;
-}
-.queue-panel .list.has-scroll-inset { padding-right: 4px; }
-
-.queue-panel .list::-webkit-scrollbar {
-  width: 8px;
-}
-
-.queue-panel .list::-webkit-scrollbar-track {
-  background: var(--scrollbar-track-bg);
-  border-radius: 999px;
-}
-
-.queue-panel .list::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb-bg);
-  border-radius: 999px;
-}
+/* Queue/History follow document flow, including its existing dock clearance. */
 
 .search-results {
   display: grid;
-  gap: 10px;
+  gap: var(--request-song-grid-gap);
   align-content: start;
   grid-auto-rows: max-content;
-  margin-top: 2px;
+  margin-top: 0;
   min-height: 0;
   max-height: none;
   overflow: visible;
@@ -2796,7 +2843,7 @@ select:disabled {
 .follow-up-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 8px;
+  gap: var(--request-compact-grid-gap);
   max-height: none;
   overflow-x: hidden;
   overflow-y: auto;
@@ -2947,7 +2994,7 @@ select:disabled {
 .remote-search-browser-view .search-results {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--request-song-grid-gap);
   align-items: start;
   align-content: start;
   grid-auto-rows: max-content;
@@ -3165,7 +3212,7 @@ select:disabled {
 .tag-browser-tags {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-  gap: 8px;
+  gap: var(--request-compact-grid-gap);
   align-content: start;
   grid-auto-rows: max-content;
   min-height: 0;
@@ -3252,7 +3299,7 @@ select:disabled {
 .category-browser-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--request-song-grid-gap);
   overflow: visible;
   padding-right: 4px;
 }
@@ -3567,10 +3614,6 @@ select:disabled {
     justify-self: start;
   }
 
-  .queue-panel .list {
-    max-height: clamp(280px, 52vh, 560px);
-  }
-
   .remote-setting-panel {
     padding: 14px 12px;
   }
@@ -3770,6 +3813,13 @@ body.remote-identity-modal-open {
 
 .remote-identity-actions .hidden {
   display: none;
+}
+
+.android-room-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.android-room-actions .primary-button {
+  grid-column: 1 / -1;
 }
 
 .rating-modal-backdrop {
@@ -4228,8 +4278,6 @@ body.remote-identity-modal-open {
   height: 46px;
   border-radius: 9px;
   background: var(--playback-dock-bg);
-  backdrop-filter: blur(var(--modal-surface-blur));
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
 }
 
 .playback-dock-copy,
@@ -4764,7 +4812,7 @@ body.remote-identity-modal-open {
   background: transparent;
 }
 
-.playback-sheet-secondary .remote-setting-panel + .remote-setting-panel {
+.playback-sheet-secondary .remote-setting-panel:not([hidden]):not(.hidden) ~ .remote-setting-panel:not([hidden]):not(.hidden) {
   border-top: 1px solid var(--line);
 }
 
@@ -4775,6 +4823,91 @@ body.remote-identity-modal-open {
 .playback-sheet .remote-setting-header {
   min-height: 20px;
   justify-content: flex-start;
+}
+
+/* Ear-monitor actions share Remote controls and never acquire hover feedback. */
+#remote-ear-monitor[hidden],
+#remote-ear-monitor [hidden] {
+  display: none;
+}
+
+.ear-monitor-settings {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.ear-monitor-delay,
+.ear-monitor-track-field {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.ear-monitor-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(44px, 1fr));
+  gap: 8px;
+}
+
+#remote-ear-monitor .remote-step-button {
+  /* Keep +/-50 readable inside a 44px cell, including the narrow sheet. */
+  padding-inline: 4px;
+}
+
+#remote-ear-monitor button:not(.remote-info-button),
+#remote-ear-monitor select,
+#remote-ear-monitor input,
+#remote-ear-monitor .runtime-settings-select-shell,
+#remote-ear-monitor .ear-monitor-lead-wrap {
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 16px;
+}
+
+#remote-ear-monitor button.primary-button,
+#remote-ear-monitor .runtime-settings-select-shell,
+#remote-ear-monitor select {
+  width: 100%;
+  border-radius: 14px;
+}
+
+#remote-ear-monitor select {
+  /* The native picker and option DOM retain the complete track label. */
+  text-overflow: ellipsis;
+}
+
+#remote-ear-monitor select:focus {
+  /* The shared shell owns the inset focus ring outside native WebKit paint. */
+  outline: none;
+  box-shadow: none;
+}
+
+#remote-ear-monitor .ear-monitor-lead-wrap {
+  width: 100%;
+  border-radius: 999px;
+}
+
+#remote-ear-monitor .ear-monitor-lead-wrap input {
+  flex: 1;
+  width: 0;
+}
+
+.ear-monitor-status {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#ear-monitor-error {
+  color: var(--red);
 }
 
 .playback-sheet .remote-info-button {
@@ -4816,10 +4949,29 @@ body.remote-identity-modal-open {
 
 .playback-sheet #remote-key-shift-panel .remote-setting-controls {
   grid-template-columns:
-    minmax(44px, 1fr)
+    minmax(44px, max-content)
     minmax(44px, 0.6fr)
-    minmax(96px, 1.5fr)
+    minmax(80px, 1.5fr)
     minmax(44px, 0.6fr);
+}
+
+.playback-sheet #remote-key-shift-reset-button {
+  /* Reserve the complete translated label instead of squeezing its padding. */
+  width: max-content;
+  min-width: 44px;
+  white-space: nowrap;
+}
+
+.playback-sheet #remote-key-shift-panel .remote-input-wrap {
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+.playback-sheet #remote-key-shift-panel .remote-input-wrap input[type="number"] {
+  /* The numeric field yields width to Reset while its pill keeps the target. */
+  flex: 1;
+  width: 0;
+  min-width: 0;
 }
 
 .playback-sheet .remote-input-wrap,
@@ -5631,7 +5783,7 @@ html.remote-modal-scroll-locked {
 /* Disabled and busy controls transform neutralization */
 button:disabled,
 [aria-disabled="true"],
-[aria-busy="true"],
+button[aria-busy="true"],
 .primary-button:disabled,
 .secondary-button:disabled,
 .ghost-button:disabled,
@@ -5641,7 +5793,7 @@ button:disabled,
 
 button:disabled:active,
 [aria-disabled="true"]:active,
-[aria-busy="true"]:active,
+button[aria-busy="true"]:active,
 .primary-button:disabled:active,
 .secondary-button:disabled:active,
 .ghost-button:disabled:active,
@@ -5750,9 +5902,16 @@ button:active { transform: none !important; }
 .playback-dock-title { line-height: 1.4; }
 .playback-dock-marquee-text { padding-block: 0.12em; }
 @media (prefers-reduced-motion: reduce) {
-  .binding-sheet-panel, .binding-sheet-backdrop { transition-duration: 1ms; }
+  .binding-sheet-panel, .binding-sheet-backdrop { transition: none; }
+  /* The next animation frame adds is-open. A visible sheet already needs its
+     final appearance when the user has disabled motion. */
+  .binding-sheet[aria-hidden="false"] > .binding-sheet-panel,
+  .binding-sheet[aria-hidden="false"] > .binding-sheet-backdrop {
+    opacity: 1;
+    transform: none;
+  }
   .remote-identity-card, .remote-identity-backdrop, .history-export-dialog[open],
-  .history-export-dialog[open]::backdrop, .rating-card, .rating-modal-backdrop { animation-duration: 1ms !important; }
+  .history-export-dialog[open]::backdrop, .rating-card, .rating-modal-backdrop { animation-duration: 0s !important; }
 }
 
 .remote-identity-modal.closing .remote-identity-card { animation: scale-to-center-card 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }

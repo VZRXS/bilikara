@@ -112,7 +112,7 @@
 
 ## 设置与维护
 
-「运行设置」可扫码登录 Bilibili、选择清晰度与下载器、调整缓存数量和切歌延迟；「设置」可切换中英日语言、三种主题，以及检查更新、查看公告和导出诊断信息。
+「运行设置」可扫码登录 Bilibili、选择清晰度与下载器、调整缓存数量和切歌延迟；Linux x86_64 桌面预览版还可在「播放引擎」中选择 GStreamer 原生引擎或兼容模式（WebView），见 [v0.9 Preview 1 发布说明](docs/releases/v0.9.0-preview.1.md)。「设置」可切换中英日语言、三种主题，以及检查更新、查看公告和导出诊断信息。
 
 原生 Host 会保留自动检查与预览版选择；开启自动检查后，每次启动检查一次，已有更新操作时等待结束后补查。详见[升级与更新说明](docs/upgrading.md)。
 
@@ -130,7 +130,7 @@
 </table>
 
 - 歌曲会提前缓存，失败后可重试；退出后清理播放缓存，歌单和播放器设置会保留。
-- 默认使用内置 Rust Native，也可选择 BBDown 或 DownKyi / aria2c。Bilibili 登录二维码过期后自动刷新，凭据保存在本机，请勿分享登录凭据或完整数据目录。
+- 默认使用内置 Rust Native，也可选择 DownKyi / aria2c。BBDown 自 v0.9 起已弃用，不再随应用提供；旧版保存的 BBDown 下载源会显示为不可用，需要手动改选。Bilibili 登录二维码过期后自动刷新，凭据保存在本机，请勿分享登录凭据或完整数据目录。
 - Hi-Res 与清晰度都在新建下载任务时生效，不会中断正在下载的任务或自动重下已缓存歌曲。[自动音量（实验性功能）](docs/automatic-volume.md)默认关闭，须由 Host 明确设定基准。
 - 遇到播放或启动问题，可在设置中导出诊断包。Windows 数据位于应用旁的 `runtime/data/`；macOS 位于 `~/Library/Application Support/bilikara/data/`。
 
@@ -139,7 +139,7 @@
 桌面版使用 Rust 后端与 Tauri 窗口，Host / Remote 共用网页界面。构建步骤、依赖和运行参数集中在以下文档：
 
 - [原生桌面与本地构建](docs/native-desktop.md) · [macOS 开发包验收](docs/macos_testing.md)
-- [媒体依赖与打包](media-libav/PACKAGING.md) · [构建工作流](.github/workflows/ci-bundle.yml)
+- [媒体依赖与打包](media-libav/PACKAGING.md) · [构建工作流](.github/workflows/bundle.yml)
 - [版本路线图](docs/version-roadmap.md) · [共享曲库](docs/shared-catalog.md)
 - [Source 开发与兼容边界](docs/source-compatibility.md)
 

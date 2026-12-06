@@ -3,17 +3,97 @@ package com.bilikara.app
 import android.content.pm.ActivityInfo
 import android.content.Context
 import android.content.Intent
+import android.webkit.ValueCallback
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class HostWindowControlsTest {
+  @Test fun unresponsiveRendererTimesOutAndLateReplyCannotConsumeTheNextBack() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
+      val origin = "http://127.0.0.1:8765"
+      val replies = mutableListOf<ValueCallback<String>>()
+      val timeout = CountDownLatch(1)
+      var navigations = 0
+      lateinit var view: WebView
+      scenario.onActivity { activity ->
+        activity.onBackPressedDispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
+          override fun handleOnBackPressed() { navigations++; timeout.countDown() }
+        })
+        // Hold only the renderer replies. Exercise the real dispatcher and main-looper timer.
+        view = object : WebView(activity) {
+          override fun getUrl() = "$origin/"
+          override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
+            replies.add(requireNotNull(callback))
+          }
+        }
+        assertTrue(HostWindowControls(activity).install(view, origin))
+        activity.onBackPressedDispatcher.onBackPressed()
+      }
+      try {
+        assertTrue(timeout.await(5, TimeUnit.SECONDS))
+        scenario.onActivity { activity ->
+          activity.onBackPressedDispatcher.onBackPressed()
+          assertEquals(2, replies.size)
+          replies.first().onReceiveValue("false")
+          assertEquals(1, navigations)
+          replies.last().onReceiveValue("null")
+          assertEquals(2, navigations)
+        }
+      } finally { scenario.onActivity { view.destroy() } }
+    }
+  }
+
+  @Test fun backAsksTheHostPageBeforeForwardingToNavigation() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
+      lateinit var view: WebView
+      val ready = CountDownLatch(1)
+      val navigated = CountDownLatch(1)
+      scenario.onActivity { activity ->
+        val dispatcher = activity.onBackPressedDispatcher
+        dispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
+          override fun handleOnBackPressed() { navigated.countDown() }
+        })
+        view = WebView(activity)
+        view.settings.javaScriptEnabled = true
+        view.webViewClient = object : WebViewClient() {
+          override fun onPageFinished(view: WebView, url: String) { ready.countDown() }
+        }
+        val origin = "http://127.0.0.1:8765"
+        assertTrue(HostWindowControls(activity).install(view, origin))
+        view.loadDataWithBaseURL("$origin/", "<script>let calls=0; window.bilikaraHostBack=()=>++calls===1;</script>", "text/html", "UTF-8", null)
+      }
+      try {
+        assertTrue(ready.await(10, TimeUnit.SECONDS))
+        val replied = CountDownLatch(1)
+        var calls = ""
+        scenario.onActivity { activity ->
+          activity.onBackPressedDispatcher.onBackPressed()
+          activity.onBackPressedDispatcher.onBackPressed() // Still awaiting the first reply.
+          view.evaluateJavascript("calls") { calls = it; replied.countDown() }
+        }
+        assertTrue(replied.await(10, TimeUnit.SECONDS))
+        assertEquals("1", calls)
+        assertEquals(1L, navigated.count)
+        scenario.onActivity { activity -> activity.onBackPressedDispatcher.onBackPressed() }
+        assertTrue(navigated.await(10, TimeUnit.SECONDS))
+      } finally { scenario.onActivity { view.destroy() } }
+    }
+  }
+
   @Test fun ordinaryStartupIgnoresLegacyDirectionAndFullscreenReturnsToSystem() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->

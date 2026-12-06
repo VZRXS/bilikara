@@ -10,23 +10,31 @@ import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
 const require = createRequire(import.meta.url);
 const ratingDialog = require('./browser/remote_rating_dialog.cjs');
-let alpha, desktop;
+let alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY, desktop;
 before(async () => {
   if (process.platform !== 'linux') return;
-  alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  mkdirSync(path.join(root, '.tmp'), { recursive: true });
+  alpha ||= await buildNativeAlpha();
   desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
 }, { timeout: 300000 });
 
 async function open(t, engine, role = 'host', input = {}, desktopEntry = false) {
+  mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Host experience 中文 & '));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const host = await RunningHost.start(desktopEntry ? desktop : alpha, home, desktopEntry
+  let host, browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      try { await host?.close(); }
+      finally { rmSync(home, {recursive: true, force: true}); }
+    }
+  });
+  host = await RunningHost.start(desktopEntry ? desktop : alpha, home, desktopEntry
     ? ['--data-dir', path.join(home, 'data'), '--static-dir', path.join(root, 'static')]
     : [home, path.join(root, 'static')], isolatedEnvironment(home), !desktopEntry);
-  t.after(() => host.close());
   await host.api('/api/session-users/add', { name: 'Alice' });
-  const browser = await engine.launch({ headless: true });
-  t.after(() => browser.close());
+  browser = await engine.launch({ headless: true });
   const context = await browser.newContext({ ...input, viewport: role === 'host'
     ? { width: 1920, height: 1080 } : { width: 440, height: 956 } });
   if (role === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
@@ -45,8 +53,337 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
   return { page, home, host };
 }
 
+// Shared contrast helpers (from the UI line test helpers; no aesthetic assertions).
+async function controlContrast(action, backdrop = null) {
+  return action.evaluate(async (button, backdrop) => {
+    await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
+    const css = getComputedStyle(button), box = button.getBoundingClientRect();
+    const luminance = color => {
+      const [r, g, b] = color.match(/\d+/g).map(Number).map(v => v / 255)
+        .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const values = [luminance(css.color), luminance(backdrop || css.backgroundColor)].sort((a, b) => a - b);
+    return {
+      ratio: (values[1] + 0.05) / (values[0] + 0.05), color: css.color, fill: css.backgroundColor,
+      size: css.fontSize, width: box.width, height: box.height,
+      accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase(),
+    };
+  }, backdrop);
+}
+
+async function paintedBackdrop(label, {sampleParentGap = false} = {}) {
+  await label.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
+  const surface = sampleParentGap ? label.locator('..') : label;
+  const point = sampleParentGap && await label.evaluate(node => {
+    const row = node.parentElement.getBoundingClientRect(), box = node.getBoundingClientRect();
+    // Sample the gap beside the readout, clear of both the digits and the slider track.
+    return {x: Math.floor(box.left - row.left) - 2, y: Math.floor(box.top - row.top + box.height / 2)};
+  });
+  const png = await surface.screenshot(sampleParentGap ? {scale: 'css'} : {});
+  return label.page().evaluate(async ({encoded, point}) => {
+    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    if (point) {
+      const [r, g, b, alpha] = context.getImageData(point.x, point.y, 1, 1).data;
+      if (alpha !== 255) throw new Error('Expected an opaque pixel in the volume control gap');
+      return `rgb(${r}, ${g}, ${b})`;
+    }
+    // The most frequent interior pixel samples the surface around a label or icon.
+    // Ignore the border, rounded corners and antialiased strokes.
+    const insetX = Math.floor(canvas.width / 5), insetY = Math.floor(canvas.height / 5);
+    const pixels = context.getImageData(insetX, insetY, canvas.width - 2 * insetX, canvas.height - 2 * insetY).data;
+    const counts = new Map();
+    let mostFrequent = '', maximum = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const rgb = `rgb(${pixels[i]}, ${pixels[i + 1]}, ${pixels[i + 2]})`;
+      const count = (counts.get(rgb) || 0) + 1;
+      counts.set(rgb, count);
+      if (count > maximum) { maximum = count; mostFrequent = rgb; }
+    }
+    return mostFrequent;
+  }, {encoded: png.toString('base64'), point});
+}
+
 const nativeLimit = process.platform !== 'linux'
   && 'Linux Chromium/WebKit interaction fixtures; Windows/macOS native WebViews remain separate';
+
+for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} Remote restores keyboard focus after closing scan assistance [UR-029]`, {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const { page } = await open(t, engine, 'remote');
+    await page.setViewportSize({ width: 320, height: 568 });
+    const menu = page.locator('#remote-menu-toggle');
+    await menu.click();
+    await page.locator('#ktv-menu-toggle').click();
+    const scan = page.locator('#ktv-menu-scan');
+    await page.waitForFunction(() => !document.querySelector('#ktv-menu-scan').disabled);
+    await scan.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#ktv-remote-modal');
+    await dialog.waitFor({ state: 'visible' });
+    await page.locator('#ktv-remote-close').focus();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#remote-menu-toggle'),
+      undefined, { timeout: 2500 });
+    const box = await menu.boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0);
+    assert.equal(await menu.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), true);
+    await page.keyboard.press('Enter');
+    assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+  });
+}
+
+test('Remote scan assistance opens without a transparent reduced-motion frame [UR-037]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    await page.locator('#remote-menu-toggle').click();
+    const scan = page.locator('#ktv-menu-scan');
+    if (!await scan.isVisible()) await page.locator('#ktv-menu-toggle').click();
+    await page.waitForFunction(() => !document.getElementById('ktv-menu-scan').disabled);
+    const first = await scan.evaluate(button => new Promise(resolve => {
+      const dialog = document.getElementById('ktv-remote-modal');
+      const observer = new MutationObserver(() => {
+        if (!dialog.open) return;
+        observer.disconnect();
+        resolve({
+          opacity: Number(getComputedStyle(dialog).opacity),
+          width: dialog.getBoundingClientRect().width, layout: dialog.offsetWidth,
+          durations: dialog.getAnimations().map(a => a.effect.getTiming().duration),
+        });
+      });
+      observer.observe(dialog, { attributes: true, attributeFilter: ['open'] });
+      button.click();
+    }));
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.opacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1);
+    } else {
+      assert.ok(first.durations.some(duration => duration > 1));
+    }
+    await page.locator('#ktv-remote-close').click();
+    await page.locator('#ktv-remote-modal').waitFor({ state: 'hidden' });
+  }
+});
+
+test('Remote rating card and backdrop honor reduced motion on their first frame [UR-038]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#playback-dock').click();
+  await page.waitForFunction(() => !playbackSheetGesture.active);
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    const first = await page.evaluate(() => {
+      const item = {id: 'rating-motion', bvid: 'BV0000000001', display_title: 'Fixture song'};
+      state.data.current_item = item;
+      renderCurrentItem(item);
+      renderCurrentRatingButton(item);
+      elements.openRatingButton.click();
+      const root = document.querySelector('.rating-modal:not(.closing)');
+      const card = root.querySelector('.rating-card');
+      const backdrop = root.querySelector('.rating-modal-backdrop');
+      const duration = node => node.getAnimations().map(a => a.effect.getTiming().duration);
+      return {
+        cardOpacity: Number(getComputedStyle(card).opacity), backdropOpacity: Number(getComputedStyle(backdrop).opacity),
+        width: card.getBoundingClientRect().width, layout: card.offsetWidth,
+        cardMotion: duration(card), backdropMotion: duration(backdrop),
+      };
+    });
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.cardOpacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1);
+      assert.equal(first.backdropOpacity, 1);
+    } else {
+      assert.ok(first.cardMotion.some(ms => ms > 1));
+      assert.ok(first.backdropMotion.some(ms => ms > 1));
+    }
+    await page.locator('.rating-modal .rating-close').click();
+    await page.locator('.rating-modal').waitFor({ state: 'hidden' });
+  }
+});
+
+test('Remote song detail duration stays readable with a single outer blur [UR-022]', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#remote-request-search-tab').click();
+  await page.evaluate(() => renderSharedSearchResults([{
+    title: 'Fixture song', bvid: 'BV0000000001', url: 'https://www.bilibili.com/video/BV0000000001', duration: 95,
+  }]));
+  await page.locator('#shared-search-results .search-result-cover').click();
+  const chip = page.locator('.song-detail-duration:visible');
+  assert.equal(await chip.innerText(), '1:35');
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    const filters = await chip.evaluate(n => [n.closest('.song-detail-card'), n].map(e => getComputedStyle(e).backdropFilter));
+    assert.match(filters[0], /blur\(/);
+    assert.equal(filters[1], 'none');
+    const paint = await controlContrast(chip, await paintedBackdrop(chip));
+    assert.ok(paint.ratio >= 4.5, theme + ' duration contrast ' + paint.ratio.toFixed(2));
+  }
+});
+
+test('Remote dock and queue menus blur only the outer surface [UR-017]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.evaluate(() => {
+    state.eventSource?.close();
+    const song = {id: 'blur-fixture', display_title: 'Fixture song', requester_name: 'Alice'};
+    state.data.playlist = [song];
+    renderQueue([song]);
+  });
+  await page.locator('.queue-item .menu-toggle').click();
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(value => applyTheme(value), theme);
+    for (const [panel, child] of [
+      ['#playback-dock', '.playback-dock-cover'],
+      ['.queue-panel', '.queue-item .menu-content'],
+    ]) {
+      const surface = page.locator(panel), inner = surface.locator(child);
+      assert.ok(await inner.isVisible());
+      assert.match(await surface.evaluate(n => getComputedStyle(n).backdropFilter), /blur\(/);
+      assert.equal(await inner.evaluate(n => getComputedStyle(n).backdropFilter), 'none', theme + ' ' + child);
+    }
+  }
+});
+
+test('Remote pool opens at full size on the first reduced-motion frame [UR-036]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.setViewportSize({ width: 360, height: 740 });
+  const dialog = page.locator('#gatcha-pool-config-sheet');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    const sample = await page.locator('#gatcha-pool-config-toggle').evaluate(async button => {
+      button.click();
+      const sheet = document.getElementById('gatcha-pool-config-sheet');
+      const panel = sheet.querySelector('.binding-sheet-panel');
+      const backdrop = sheet.querySelector('.binding-sheet-backdrop');
+      const first = {
+        opacity: Number(getComputedStyle(panel).opacity),
+        backdrop: Number(getComputedStyle(backdrop).opacity),
+        width: panel.getBoundingClientRect().width, layout: panel.offsetWidth,
+      };
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const transforms = panel.getAnimations().filter(a => a.transitionProperty === 'transform');
+      return { first, transforms: transforms.map(a => a.effect.getTiming().duration) };
+    });
+    if (reducedMotion === 'reduce') {
+      assert.equal(sample.first.opacity, 1);
+      assert.equal(sample.first.backdrop, 1);
+      assert.ok(Math.abs(sample.first.width - sample.first.layout) < 1);
+      assert.deepEqual(sample.transforms, []);
+    } else {
+      assert.ok(sample.transforms.some(duration => duration > 1), JSON.stringify(sample));
+    }
+    await page.locator('#gatcha-pool-config-sheet-close').click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+});
+
+for (const role of ['host', 'remote']) {
+  test(role + ' history row menu honors reduced motion at its first painted frame', {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const { page } = await open(t, chromium, role, {}, role === 'host');
+    await page.locator(role === 'host' ? '#work-rail-history' : '#history-view-button').click();
+    await page.evaluate(() => {
+      state.eventSource?.close();
+      fetchState = async () => {};
+      const entries = [{
+        title: 'History fixture', requester_name: 'Alice', request_count: 1,
+        original_url: 'https://www.bilibili.com/video/BV0000000001', requested_at: 1700000000,
+      }];
+      state.data.history = entries;
+      renderHistory(entries);
+    });
+    const row = page.locator('#history-list .history-item').first();
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await page.emulateMedia({ reducedMotion });
+      const sample = await row.evaluate(node => {
+        const toggle = node.querySelector('.menu-toggle');
+        const menu = node.querySelector('.menu-content');
+        toggle.click();
+        const rect = menu.getBoundingClientRect();
+        const opacity = Number(getComputedStyle(menu).opacity);
+        const animations = menu.getAnimations().map(a => a.effect.getTiming().duration);
+        return { visible: rect.width > 0 && rect.height > 0, animations, opacity };
+      });
+      assert.equal(sample.visible, true);
+      if (reducedMotion === 'reduce') {
+        assert.deepEqual(sample.animations, []);
+        assert.equal(sample.opacity, 1);
+      } else {
+        assert.ok(sample.animations.some(duration => duration > 0), 'ordinary opening animation runs');
+      }
+      await row.locator('.menu-toggle').click();
+      await row.locator('.menu-content').waitFor({state: 'hidden'});
+    }
+  });
+}
+
+test('narrow Host Escape cancels a roster rename before closing the workspace', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, chromium, 'host', {}, true);
+  const usersTab = page.locator('#work-rail-users');
+  for (const viewport of [{width: 700, height: 600}, {width: 900, height: 700}]) {
+    await page.setViewportSize(viewport);
+    await usersTab.click();
+    await page.locator('.session-user-mode-button[data-mode="rename"]').click();
+    const anchor = page.locator('.session-user-name').filter({hasText: /^Alice$/});
+    await anchor.press('Enter');
+    const input = page.locator('#session-user-rename-input');
+    await input.fill('Unsaved');
+    await input.press('Escape');
+    await page.locator('.session-user-rename-panel').waitFor({state: 'hidden'});
+    assert.ok(await anchor.isVisible(), 'the roster must remain visible after cancelling a rename');
+    assert.ok(await anchor.evaluate(node => node === document.activeElement));
+    assert.equal(await anchor.innerText(), 'Alice');
+    await page.keyboard.press('Escape');
+    assert.equal(await anchor.isVisible(), false);
+    assert.ok(await usersTab.evaluate(node => node === document.activeElement));
+  }
+});
+
+test('Remote queue keeps retry hidden during normalization while a stalled track can retry', {
+  skip: nativeLimit && !alpha, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, chromium, 'remote');
+  await page.evaluate(() => {
+    state.eventSource?.close();
+    fetchState = async () => {};
+    const item = {display_title: 'Cache fixture', cache_status: 'downloading', cache_activity_at: 10,
+      cache_progress: 98, cache_download_current_bytes: 100, cache_download_total_bytes: 100};
+    const queueItem = (id, phase) => ({...item, id, item_incarnation_id: 'i-' + id,
+      cache_download_tracks: [{key: 'video', phase}, {key: 'audio', phase: 'ready'}]});
+    applyStateSnapshot({...state.data, state_revision: currentStateRevision() + 1,
+      playlist: [queueItem('validating', 'validating'), queueItem('stalled', 'downloading')]});
+  });
+  const validating = page.locator('.queue-item[data-id="validating"]');
+  const stalled = page.locator('.queue-item[data-id="stalled"] .queue-retry-button');
+  await validating.waitFor({state: 'visible'});
+  assert.equal(await stalled.isVisible(), false);
+  await stalled.waitFor({state: 'visible', timeout: 15000});
+  assert.equal(await validating.locator('.queue-retry-button').isVisible(), false);
+});
 
 test('native layout fixture publishes readable media after Host artifact recovery', {
   skip: nativeLimit, timeout: 60000,
@@ -220,6 +557,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await page.screenshot({ path: path.join(screenshots, `${name}-feedback-detail.png`), clip });
     }
     await page.evaluate(() => setLocalPlayerVolumeAndMuted(.85, false));
+    // Reopening an expired category becomes visible on the next animation frame.
+    await page.waitForFunction(() => document.querySelector('#presentation-feedback [data-feedback-category="volume"].is-visible .presentation-feedback-value')?.textContent === '85%', null, { timeout: 1500 });
     assert.deepEqual(await popup.locator('.presentation-feedback-card.is-visible').evaluateAll(nodes => nodes.map(node => ({
       category: node.dataset.feedbackCategory, top: node.getBoundingClientRect().top,
     })).sort((a, b) => a.top - b.top).map(card => card.category)), ['volume', 'delay'],
@@ -253,7 +592,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.equal(await popup.locator('[data-feedback-category^=user]').count(), 0);
     assert.equal(await page.evaluate(() => state.presentationActionFeedback.key), renamed, 'User edits remain Host toast operations');
     await page.waitForFunction(() => document.querySelector('#presentation-feedback').classList.contains('hidden'), null, { timeout: 4000 });
-    const localizedLabels = { zh: '音画延迟锁定', en: 'Audio/video delay lock', ja: '音声・映像の遅延ロック' };
+    const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '音声・映像の遅延ロック' };
     const compactGeometry = [];
     for (const [language, label] of Object.entries(localizedLabels)) {
       for (const [index, theme] of ['light', 'dark', 'blue'].entries()) {
@@ -612,17 +951,18 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         const [first, second] = editor.list.querySelectorAll('.session-user-badge');
         if (mode === 'select') { editor.selected.add(second.dataset.userId); editor.sync(); }
         const rect = first.getBoundingClientRect(), bounds = editor.list.getBoundingClientRect();
+        const hitHeight = Number.parseFloat(getComputedStyle(first, '::before').height);
         let prevent = false;
         if (mode === 'rename') editor.dragStart({target: second, preventDefault() { prevent = true; }});
         else { editor.beginDrag(second); editor.chooseDrop(rect.left, rect.top + rect.height / 2); }
         const after = first.getBoundingClientRect(), marker = getComputedStyle(first, '::before');
-        const result = { coarse: editor.coarse, height: rect.height, inset: rect.left - bounds.left,
+        const result = { coarse: editor.coarse, height: rect.height, hitHeight, inset: rect.left - bounds.left,
           same: rect.width === after.width && rect.height === after.height,
           marked: first.classList.contains('drop-before') && rect.left + Number.parseFloat(marker.left) >= bounds.left,
           renameRejected: prevent, drag: Boolean(editor.drag) };
         editor.finishDrag(); return result;
       }, mode);
-      assert.equal(result.coarse, true); assert.equal(result.height, 44);
+      assert.equal(result.coarse, true); assert.equal(result.height, 36); assert.equal(result.hitHeight, 44);
       assert.ok(result.inset >= 7 && result.same, JSON.stringify(result));
       if (mode === 'rename') assert.ok(result.renameRejected && !result.drag, 'Rename retains its deliberate exclusion of reordering');
       else assert.equal(result.marked, true);
@@ -775,6 +1115,10 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         await button.click();
         await bubble.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
         const bounds = await bubble.boundingBox();
+        assert.ok(bounds, JSON.stringify({role,language,width,height, help:await bubble.evaluate(node => ({
+          open:node.matches(':popover-open'), class:node.parentElement.className,
+          expanded:node.parentElement.querySelector('button')?.getAttribute('aria-expanded'),
+          focused:document.activeElement?.id, visibility:getComputedStyle(node).visibility}))}));
         assert.ok(bounds.x >= 7 && bounds.y >= 7 && bounds.x + bounds.width <= width - 7
           && bounds.y + bounds.height <= height - 7, `${role} ${language} ${width}x${height}: ${JSON.stringify(bounds)}`);
         await page.keyboard.press('Escape');
@@ -1229,7 +1573,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     });
     assert.equal(await transition.locator('.queue-badge-play').evaluate(node => getComputedStyle(node).display), 'none');
     assert.equal(await transition.locator('.player-delay-play-icon .queue-badge-error').evaluate(node => getComputedStyle(node).display), 'block');
-    for (const [language, heading] of [['zh', '后续点歌列表'], ['en', 'Following Request List'], ['ja', '後続の予約リスト']]) {
+    for (const [language, heading] of [['zh', '后续点歌列表'], ['en', 'Following request list'], ['ja', '後続の予約リスト']]) {
       await page.evaluate(language => { setLanguage(language); renderPresentationHostSurface(); }, language);
       assert.equal(await page.locator('#presentation-host-announcement .player-delay-heading').innerText(), heading);
       assert.equal(await page.locator('#presentation-host-announcement .player-delay-section-title').isVisible(), false);
@@ -1281,7 +1625,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
           const search = document.createElement('div'); search.className = 'search-result-owner owner-badge-label'; search.style.fontSize = '12px';
           renderOwnerBadgeLabel(search, 'UP 主 gypqj');
           const detail = document.createElement('div');
-          window.BilikaraSongDetail.renderOwnerLabel(detail, {}, 'UP 主 gypqj');
+          window.BilikaraSongDetail.renderOwnerLabel(detail, {}, 'UP 主 gypqj', [], t);
           area.append(search, detail); document.body.appendChild(area);
           const rows = [search, detail];
           if (document.documentElement.dataset.uiClient === 'remote') {
@@ -1387,4 +1731,52 @@ test('actual local-library HTTP search counts and renders unique videos across o
   await page.waitForFunction(() => state.searchModeState.local.items.length === 3 && !state.searchModeState.local.loading);
   assert.deepEqual(await page.evaluate(() => state.searchModeState.local.items.map(item => item.bvid)), ['BV1xx411c7mD', 'BV1z84y1p7oS', 'BV0000000001']);
   assert.equal(await page.locator('#search-results .search-result-item').count(), 3);
+});
+
+for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop runtime source settings fit translated labels before wrapping into aligned rows`,{
+  skip:nativeLimit,timeout:60000,
+},async t=>{
+  const {page}=await open(t,engine,'host',{},true);
+  for(const width of [700,1024]) {
+    await page.setViewportSize({width,height:800});
+    for(const [language,layout] of [['en','stacked'],['zh','inline'],['ja','stacked']]) {
+      await page.evaluate(language=>setLanguage(language),language);
+      if(await page.locator('#cache-settings-toggle').getAttribute('aria-expanded')!=='true')await page.locator('#cache-settings-toggle').click();
+      await page.waitForFunction(layout=>document.getElementById('cache-source-row').dataset.layout===layout,layout);
+      const bounds=await page.locator('#cache-source-row').evaluate(row=>{
+        const outer=row.getBoundingClientRect(),labels=[...row.children].map(n=>n.getBoundingClientRect()),
+          select=row.querySelector('select').getBoundingClientRect(),toggle=row.querySelector('.cache-hires-switch').getBoundingClientRect();
+        const text=[...row.querySelectorAll('.cache-panel-label')].map(n=>{
+          const range=document.createRange();range.selectNodeContents(n);return range.getBoundingClientRect();
+        });
+        return {inside:labels.every(r=>r.left>=outer.left-1&&r.right<=outer.right+1)
+          &&select.right<=outer.right+1&&toggle.right<=outer.right+1,
+          aligned:Math.abs(text[0].left-text[1].left)<1&&Math.abs(select.right-toggle.right)<1,
+          sameRow:Math.abs(labels[0].top-labels[1].top)<1,
+          separateRows:labels[1].top>=labels[0].bottom};
+      });
+      assert.equal(bounds.inside,true,JSON.stringify({width,language,bounds}));
+      if(layout==='stacked')assert.ok(bounds.aligned&&bounds.separateRows,JSON.stringify({width,language,bounds}));
+      else assert.equal(bounds.sameRow,true);
+      await page.keyboard.press('Escape');
+    }
+  }
+});
+
+for(const engine of [chromium,webkit])for(const role of ['host','remote'])test(`${engine.name()} ${role} toast grows to 75 percent without overflowing`,{skip:nativeLimit,timeout:90000},async t=>{
+  const {page}=await open(t,engine,role,{},role==='host');
+  const toast=page.locator('#app-toast');
+  for(const width of role==='host'?[700,1920]:[320,393,1100])for(const language of ['zh','en','ja']){
+    await page.setViewportSize({width,height:900});await page.evaluate(language=>{setLanguage(language);setAppMessage(t('common.back').repeat(200));},language);
+    await toast.waitFor({state:'visible'});
+    const geometry=await toast.boundingBox();
+    assert.ok(geometry.width>=width*.74&&geometry.width<=width*.75+1,JSON.stringify(geometry));
+    assert.ok(geometry.x>=0&&geometry.x+geometry.width<=width,JSON.stringify(geometry));
+  }
+  const evidence=process.env.BILIKARA_UI_BATCH_EVIDENCE;
+  if(evidence){mkdirSync(evidence,{recursive:true});await page.setViewportSize({width:role==='host'?700:393,height:900});
+    await page.evaluate(()=>{setLanguage('zh');setAppMessage('这是一条用于检查提示宽度的测试消息。较长内容会自然换行，并且不会遮住全部页面。');});
+    await page.screenshot({path:path.join(evidence,`toast-${role}-${engine.name()}.png`)});}
+  await page.evaluate(()=>setAppMessage('完成'));
+  assert.ok((await toast.boundingBox()).width<150,'short notices retain their natural width');
 });

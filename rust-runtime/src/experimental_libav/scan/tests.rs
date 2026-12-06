@@ -128,6 +128,7 @@ fn live_scan_lifecycle_and_selection() {
             .unwrap();
         assert_eq!(partial.terminal, ScanTerminal::Incomplete);
         assert_eq!(partial.error, Some(ProbeError::Cancelled));
+        assert!(!flag.load(Ordering::Acquire));
         assert!(partial.selected.unwrap().packet_count > 0);
         assert!(
             !probe

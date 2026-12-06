@@ -11,6 +11,16 @@ that desktop behavior baseline, including approved Preview 1 behavior and later
 changes. Remaining Python maintenance does not reopen the runtime migration or
 alter published Preview 2 tags/assets, storage paths or update contracts.
 
+The HTTP listener has two asynchronous I/O workers. Entry authorization, Remote
+admission, SSE/export admission and static-asset filesystem reads run in Tokio's
+blocking pool: waiting behind an AppState commit or slow disk must not occupy
+both network workers and stall otherwise independent sockets and deadlines.
+Media path checks and pin admission use the same blocking boundary. Media/SSE
+guards release immediately when the state lock is free; contended cancellation
+cleanup runs in the blocking pool and drains before Host shutdown.
+AppState still serializes and durably commits commands under its existing lock;
+this transport isolation does not shorten the underlying disk or upstream wait.
+
 LAN Remote links and QR codes use `http://<LAN address>:<port>/remote` without
 an invitation parameter. Opening `/remote` (also `/remote/` or `/remote.html`)
 establishes a Remote device cookie and then shows username registration, matching
@@ -25,14 +35,58 @@ slow/disconnected streams still time out. This does not grant Host management or
 media access: those still require the private loopback Host session. Public-room
 passwords and signaling are separate and unchanged.
 
-The native Host checks local network interfaces every five seconds without
-Internet probes. Changed LAN addresses and their QR image are published together
-through AppState; unchanged addresses do not regenerate the QR or advance the
-state revision. Host polling updates all entry surfaces automatically. With no
+The native Host stores its listener preference in `host-network.json` beside
+`host-state.json`. Version 1 stores `schema_version`, `port` and
+`auto_switch_same_ssid` (default false). Native directory imports carry this file
+with the directory. Legacy conversion and checkpoint validation do not interpret it.
+Missing or malformed preferences allow startup with defaults. The first automatic
+bind tries up to eight random ports in 20000–29999, then asks the OS for a port.
+Subsequent launches reuse the saved port. If it cannot bind, the Host chooses
+another port and atomically saves it after Ready. A nonzero `--port` overrides
+the saved port. A standalone Host also accepts a nonzero `BILIKARA_PORT` when
+there is no nonzero CLI override. A shell-managed Host ignores inherited
+`BILIKARA_PORT`. An explicit override lasts for the launch and a bind failure
+is reported to the caller.
+
+The native Host checks local interfaces on platform notification or after five
+seconds of inactivity, without Internet probes. Notifications within a 200 ms
+window share a refresh. Changed LAN addresses and their QR image are published
+together through AppState. Changes to the address set, ranked LAN links,
+default network type or available BSSID hash advance the Host-only
+`network.generation`. A manual refresh always advances it. The Host reuses the
+QR image while the entry URLs are unchanged. With no
 LAN address, entry links and copy actions are disabled until one returns.
 The HTTP Host check accepts the advertised addresses, including public campus,
 link-local and CGNAT IPv4 addresses, and loopback. Other addresses, hostnames and
 cross-origin requests remain rejected.
+
+Host snapshots and SSE include `network.generation`, `lan_available`,
+`last_reason`, `port`, `settings.auto_switch_same_ssid`,
+`switch_capability`, `same_ssid` and `switch`. Port status is `new`, `persisted`,
+`fallback` or `explicit`. Only `fallback` supplies the old port in
+`port.previous`. Reasons are `startup`, `poll`, `manual`,
+`android_callback`, `windows_notify` and `switch`. Platforms without an
+AP switch implementation report `unsupported` and a null switch operation.
+Rust cast consumers subscribe through `HostContext::subscribe_network()` for
+the latest generation, LAN availability and reason.
+
+Host-only `POST /api/network/refresh` accepts an empty body or `{}` and
+returns `data.network` and `data.remote_access` from the same publication.
+Concurrent refresh returns HTTP 409 (`network_refresh_busy`), and unavailable
+monitoring returns 503 (`network_unavailable`). Host-only
+`POST /api/network/settings` accepts the boolean `auto_switch_same_ssid`
+and returns `data.settings`. Enabling it on an unsupported platform returns
+409 (`network_switch_unsupported`). Until detection runs, `same_ssid` is null.
+Host-only `POST /api/network/same-ssid/detect {}` returns `data.accepted`.
+Read the result from `network.same_ssid`. Concurrent detection returns 409
+(`network_detect_busy`), and an unavailable detection adapter returns 501
+(`network_switch_unsupported`). Permission and location failures appear in
+the scan status. An automatic scan after empty discovery uses the same adapter.
+Authenticated Remotes receive 403 on both routes.
+
+The Markdown and ZIP diagnostics include interface types, private IPv4 subnets
+at /24 granularity, and optional Wi-Fi band, RSSI bucket and same-SSID AP count.
+A BSSID is hashed with a per-Host-session salt. Unavailable facts are null.
 
 Addresses come from the OS interface and routing tables: IP Helper on Windows,
 `getifaddrs` with sysfs and `/proc/net/route` on Linux and Android, and
@@ -81,19 +135,33 @@ so a backend target override cannot cross-compile the tool itself; the tool's
 `--target` follows `prepare-desktop` and selects the backend/shell output.
 The Tauri target hint keeps its existing native-target behavior.
 `TAURI_ENV_DEBUG=false` or `0` selects release-profile adjacent preparation and
-requires the same complete prefix, BBDown execution/version check and macOS
-portability checks as before. Other values retain debug preparation. The
+requires the same complete prefix and macOS portability checks as before; the
+former BBDown execution/version check is retired with BBDown (see below). Other values retain debug preparation. The
 Android/iOS development hook returns without building or staging desktop code.
 Source macOS development retains the adjacent `_internal` layout; final macOS
 bundle assembly/signing is a separate release step.
 
-For a product build, prepare the existing pinned BBDown vendor on a matching
-native runner with Rust and curl, then prepare a matching libav-only prefix with
-the documented `media-libav` scripts:
+**BBDown is deprecated (v0.9).** Product builds no longer stage, require or
+version-check a BBDown executable, and their license directory no longer carries
+BBDown records. A BBDown found on the build PATH is ignored. The native Host never
+discovers or executes BBDown: a saved `bbdown` download source stays visible as
+unavailable/deprecated until the user explicitly selects Rust Native or DownKyi,
+and selecting `bbdown` returns 501 `bbdown_unavailable`. Installed v0.8.x update
+installers still require `vendor/BBDown(.exe)` inside a Windows/macOS update
+package, so moving from v0.8.x to a package without BBDown needs a manual
+installation. The retired code paths remain in the source as commented,
+`DEPRECATED (v0.9)` references. The legacy Python source Host keeps its frozen
+BBDown compatibility surface for development only.
+
+The deprecated `prepare-bbdown` tool remains for existing CI callers; packaging
+ignores its output:
 
 ```sh
 cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- prepare-bbdown /absolute/generated/bbdown-vendor
 ```
+
+For a product build, prepare a matching libav-only prefix with the documented
+`media-libav` scripts.
 
 The optional `--platform` / `--arch` retain the existing target aliases. The tool
 verifies the unchanged six archive pins before selecting one safe executable,
@@ -106,8 +174,7 @@ possible and never recursively clears the vendor tree. CI sets up the pinned
 Rust toolchain and native MSVC environment before this command. It requires no
 product build, libav prefix, Python or application Runtime.
 
-Set `BILIKARA_LIBAV_PREFIX` to its absolute path, consume `metadata.env` as build
-environment values, and put the prepared BBDown on the **build** PATH, then run:
+Set `BILIKARA_LIBAV_PREFIX` to its absolute path, then run:
 
 ```sh
 npm run build
@@ -172,7 +239,7 @@ repository Rust toolchain and native compiler/linker environment.
 `scripts/libav_manifest.py` retains the Python
 manifest/closure interface for legacy diagnostics and compatibility consumers;
 `bilikara.ffmpeg_vendor` forwards to it. Prepared same-build libav provenance,
-the pinned BBDown checks and native release artifact gates remain required.
+and native release artifact gates remain required (the BBDown checks are retired).
 
 On Linux, the third-party Tauri CLI optionally probes the system's
 `lsb_release` before invoking the hook; some distributions implement that command
@@ -266,6 +333,38 @@ contracts, not media playback or foreign native window/signature behavior.
 Chromium and WebKit, including editable waiting ratings, shared control geometry,
 seek gestures and download status across isolated audience storage. Its shell
 relay fixture does not qualify native monitor/fullscreen or device behavior.
+
+On macOS, audience placement resolves the selected display UUID to its current
+`NSScreen` and covers that screen with an owned borderless window, without
+creating a native fullscreen Space. Its window level covers the menu bar and
+Dock, it remains visible when Host takes focus, and its collection behavior
+keeps it on the selected display across Spaces. No application-wide presentation
+options are changed. Apply the screen frame synchronously on the AppKit main
+thread in AppKit points, order the window without taking key focus, then verify
+its actual `screen`. Do not convert through the previous backing scale or enter
+native fullscreen after placement, which can choose the active display again.
+Closing the audience window retires these per-window settings. Missing or
+changed displays enter the existing activation recovery path. With a native
+engine selected, the Host's one decoder keeps running in dual-screen and its
+picture moves beneath the audience window's stage (macOS layer, Windows
+surface window beneath the transparent audience window); closing the audience
+returns it to the Host window first. Verify placement
+with mixed Retina/external scales and displays to the left or above the primary;
+cross-target Rust checks and browser fixtures do not qualify OS window behavior.
+
+The macOS Host retains a transparent native titlebar with its title hidden.
+AppKit owns its traffic lights and titlebar dragging, including activation and
+dragging from an inactive window. Do not add a second 30px strip inside the
+WebView. Its native background follows the Host surface color on theme changes.
+Spare toolbar content also supports Tauri dragging; buttons, links,
+menus and help retain their own pointer interactions. Windows retains its
+separate native caption row and double-click owner.
+Runtime selects on macOS retain native HTML select popup and keyboard behavior,
+while CSS paints the closed 34px/13px field as the shared pill with a
+non-interactive arrow. Keep their wrapper unclipped for focus geometry. Other
+desktop WebViews retain their existing native painting. Shared surfaces declare `color-scheme`
+explicitly: light for the light theme, dark for dark/blue. Native form controls
+and popup choices follow the app's selected theme even when the system differs.
 
 `npm run test:playback-restart` separately checks the shared restart affordances
 against an actual isolated native Host, Chromium and short synthetic media.
@@ -371,8 +470,10 @@ with a restricted local TLS fixture, synthetic FFmpeg-generated test media and
 WebKit. Set `BILIKARA_TEST_LIBAV_COMPANION` to the actual native prepared library;
 missing, malformed or foreign inputs fail. Install the pinned test browser with
 `npm exec -- playwright install webkit`. Playback clocks, login/binding,
-LAN/Internet controls, PNG/CSV/ZIP, restart, cache policy/cancellation and a
-compiled BBDown command fixture remain exercised. FFmpeg is a test-only generator;
+LAN/Internet controls, PNG/CSV/ZIP, restart and cache policy/cancellation remain
+exercised; the compiled BBDown executor case is retired with BBDown (v0.9), and
+`npm run test:native-host` instead verifies that the actual Host never discovers
+or executes a BBDown named by `BB_DOWN_PATH`. FFmpeg is a test-only generator;
 the fixture does not qualify a real provider download. Linux CI runs this gate
 after preparing the prefix and installing browser/system prerequisites.
 
@@ -384,9 +485,9 @@ and `BILIKARA_TEST_BROWSER` can select another installed browser.
 `BILIKARA_TEST_ACTIVE_PITCH=1` requires completed real Signalsmith DSP.
 This browser profile does not qualify Android devices or native windowing.
 An audio/engine failure is a failed validation, not a reason to stub DSP.
-`--bbdown-real` instead requires the explicitly supplied pinned
-`BILIKARA_TEST_BBDOWN_PATH`; synthetic provider responses alone do not establish
-real BBDown/provider compatibility. The Python desktop browser orchestrator is
+The driver's `--bbdown` / `--bbdown-real` options are deprecated with BBDown
+(v0.9): the native Host no longer executes BBDown, so they are not a supported
+gate. The Python desktop browser orchestrator is
 retired; source Host UI/FFI harnesses remain separate consumers.
 
 `BILIKARA_TEST_TAURI_EXE=/absolute/generated/bilikara/bilikara-desktop npm run
@@ -401,8 +502,8 @@ The driver writes screenshots/logs with
 same declared executable. Linux execution does not qualify foreign windowing.
 
 `npm run test:desktop-build` exercises native construction with a controlled PATH
-without Python, including missing dependencies/provenance, BBDown version
-rejection and no application Runtime linkage. CI runs that same command once
+without Python, including missing dependencies/provenance, ignoring a deprecated
+BBDown on PATH and no application Runtime linkage. CI runs that same command once
 after pinned host-native xtask checks and Node setup. `npm run test:libav-wrapper`
 checks the actual Bash helper from external source directories and independent
 rebuild kits using a recording Cargo command. `npm run test:libav-prerequisites`
@@ -446,19 +547,93 @@ signature and public archive round-trip gates remain required on macOS. AWS CLI
 still uses third-party Python for the independent R2 publication jobs. The broader
 CI Python setup stays while source/FFI and other live verification consumers remain.
 
-Pushes to `main` run desktop validation and nonpublishing bundles to maintain
-default-branch caches; documentation/image-only pushes skip these builds.
+`.github/workflows/ci.yml` is the sole PR/branch code-validation entry and also
+provides a manual Full check without a scope selector. CI never schedules install-package jobs.
+Its `Gate` rejects failed, cancelled, missing or unexpectedly skipped
+work. A branch push with an open PR for that same SHA defers to the PR's checks;
+old PR checks can be cancelled without cancelling manual bundles or tag releases.
+Announcement and Remote deployment validation run under CI; their separate
+production publication/sync workflows retain controlled push/manual triggers.
+
+Automatic CI uses Fast for plain documentation and shared HTML/CSS changes,
+including rendered layout/fullscreen smoke. Rust, JavaScript logic, iOS/native
+sources, icons, build scripts, dependencies and unknown/incomplete diffs select
+Full. Manual CI always selects Full; only PR/push comparisons select Fast. Full remains mandatory for
+tag releases. Fast retains actual shared Host/state tests, native import/lock
+checks, decoded Chromium/WebKit playback and platform construction contracts;
+it omits the Python/FFI release suite and the full libav/browser/media matrix.
+
+Test ownership follows execution platform and feature set:
+
+| Checks | Owner | Scope / reason |
+| --- | --- | --- |
+| Shared `test:frontend` and pure `rust/` fmt/clippy/test | Desktop Linux | Once per CI run; repeated ESM imports inside that process are cached |
+| Runtime default-feature tests and Tauri native tests | Linux/Windows/macOS jobs | Native filesystem/process/platform contracts |
+| Runtime `native-host` checks | Mobile Linux/macOS | Actual in-process HTTP/startup tests; distinct from desktop default features |
+| Decoded playback and shared UI smoke | Desktop Linux | Fast and Full; Chromium/Linux WebKit do not qualify device WebViews |
+| libav/Pure K/complete rendered media suites | Desktop Linux | Full; actual prepared companion remains required |
+| Python/FFI suite | Linux/Windows/macOS jobs | Full; consumes each OS's release `rust` and Runtime cdylibs |
+| Android libav/ABI and signer checks | Mobile Android | Pinned NDK/tools, independently of desktop E2E |
+| iOS application target check | Mobile iOS | Actual iOS crate and Apple SDK; no IPA export or signing |
+| Architecture/signature/extracted package qualification | Selected Bundle jobs | Every selected target, including manual builds |
+
+The native CI jobs build release cdylibs only for Full's FFI consumers. They do not
+build an unused release Tauri shell; actual shell execution uses the qualified
+extracted Bundle. Playback evidence uploads only on failure, for three days.
+Use job/step timing and account Billing to measure savings; source-level call
+counts and warm local builds are not runner-minute or billing measurements.
+
+`.github/workflows/bundle.yml` is the manual build/download entry. `target=all`
+builds Windows x64/ARM64, macOS ARM64/Intel, Android ARM64 and unsigned iOS ARM64.
+Choose `desktop`, `mobile`, `windows`, `macos`, `android` or `ios` to limit the
+native matrix. `scripts/ci_targets.mjs` owns the target map and rejects invalid
+targets or signing/target combinations before allocating build runners.
+Bundle jobs do not depend on the full Desktop/Mobile test matrices. They retain
+tool preparation, native build, extraction, architecture and signature checks;
+each successful target uploads its own artifact for seven days even if another
+fails. Optional iOS Ad Hoc requires an explicit trusted manual branch build and
+valid Apple credentials. Unsigned IPA still requires independent resigning.
+
+Full CI uses one static five-platform matrix: Linux, Windows, macOS, Android
+and iOS. Docs and frontend plans skip that whole matrix before expansion. Gate
+checks the actual complete matrix definition and its required aggregate result;
+no platform-result API lookup is needed. The matrix is a JSON flow mapping
+(valid YAML) so Gate can check the exact executed target set without another
+parser dependency. Changes to that definition must update its completeness tests.
+Keep `Gate` as the required CI status check: platform checks are intentionally
+absent on Docs/Frontend runs. Existing rules requiring individual platform checks
+must migrate to Gate; verify repository/ruleset settings before integration. Bundle uses one matrix containing only the
+selected package targets and never requires CI. Four local composite actions
+reuse the existing native checking and packaging steps. Its **Build target** choice
+(default **All**) builds all six packages; Desktop, Mobile or a platform narrows
+that set. No text label is required: branch/commit names are automatic and do not
+change embedded application versions or publish a release. **Sign iOS for
+registered devices** is off by default. Enabling it additionally produces an
+Ad Hoc IPA using Apple credentials and a registered-device provisioning profile;
+it does not enable App Store distribution. The unsigned IPA is always built.
+
+Release requires Full CI, then all six Bundles, then verification before any
+publication. Distributables are four desktop archives, the release-signed Android
+APK, the original device ARM64 unsigned IPA and SHA256SUMS. The IPA is a direct
+`.ipa` GitHub Release/R2 asset, named `bilikara-v0.9.0-ios-arm64-unsigned.ipa` for
+that tag. It normally requires signing before installation; it is not App Store,
+TestFlight or Ad Hoc signed. The collector verifies the exact Actions run/commit,
+ZIP safety, application identity/version, device architecture, unsigned status
+and original-byte checksum before staging the complete asset set. Build evidence
+remains available in the iOS Actions artifact.
+
+Draft assets and R2 asset bytes are read
+back and verified before publishing. A moved tag or existing published release
+fails closed. The R2 latest alias moves after the full mirror verification gate.
+Release upload and R2 mirroring remain tag-only. No custom Summary
+job or Summary artifact is scheduled. Use the native Actions Artifacts list to
+download packages and logs/step timings to inspect caches and runner time.
 Rustup uses a job-local home containing the repository-pinned toolchain, leaving
 preinstalled runner toolchains untouched and outside the Rust cache identity.
-The single `.github/workflows/ci-bundle.yml` entry starts independent Desktop and
-Mobile groups at the caller's commit. Each group runs its own Test matrix before
-its Bundle matrix; neither waits for the other group's tests. Desktop keeps the
-native Windows/macOS package matrix. Mobile currently validates on Linux and
-bundles Android ARM64, including actual APK signing checks; iOS is not yet part
-of the matrix. The reusable `desktop.yml` and `mobile.yml` have no standalone
-push/PR/manual triggers. Tag publication still waits for both groups; ordinary
-branch runs only upload workflow artifacts. Cache summaries report hits and keys, while
-the restore/save steps and job timings remain the source for performance diagnosis.
+On disposable GitHub-hosted Linux runners, SDK Manager removes unused Android
+SDK packages before desktop checks. Android jobs retain NDK 27, API 36 and build
+tools 36.0.0. This preparation refuses local/self-hosted machines and unexpected
+SDK roots; it does not remove Cargo outputs or application data.
 
 `npm run test:native-http` runs the current Rust HTTP integration binary with
 diagnostic requests terminated by a local rejecting proxy. `test:remote-load`
@@ -511,10 +686,14 @@ links. Its documentation lives in the embedded backend's `Contents/Resources/lic
 The archive exposes that directory through a relative `license/` link and keeps
 `README-macOS.txt` outside the app; it has no separate backend app shortcut.
 The Linux local development layout follows the Windows directory shape,
-without `.exe`; this does not establish a new supported release target.
+without `.exe`. v0.9 Preview 1 distributes this x86_64 layout as a preview
+artifact because it carries the GStreamer engine (see
+[media backend](media-backend.md) and the
+[v0.9 Preview 1 release notes](releases/v0.9.0-preview.1.md)); it is not part of
+the release workflow's asset contract and has no installer or in-app update.
 
 The private `vendor/` is the single third-party resource directory: Signalsmith,
-BBDown, libav and its dependency inventory. macOS keeps signed executable code
+libav and its dependency inventory (BBDown is no longer bundled since v0.9). macOS keeps signed executable code
 in `Frameworks/` and exposes it through safe relative links in that resource
 `vendor/`; there is no second `Frameworks/vendor/` or `static/vendor/`. The
 backend serves only Signalsmith's frontend files from `/vendor/`; native tools
@@ -526,9 +705,9 @@ Preview 1 already used `_internal/static/` and `_internal/vendor/`. Its
 libraries; the native backend links the Rust crates directly and does not load
 those DLLs. The Python/PyInstaller payload and its app-local API-set/UCRT copies
 are not restored. Native packaging retains the actual private DLL dependency
-closure in `vendor/` and uses Windows system API sets/UCRT. The pinned Windows
-downloader keeps the published filename `vendor/BBDown.exe`, independent of
-`PATH`/`PATHEXT` capitalization during discovery.
+closure in `vendor/` and uses Windows system API sets/UCRT. Through v0.8 the
+pinned Windows downloader used the published filename `vendor/BBDown.exe`;
+v0.9 packages no longer contain it.
 
 `_internal/` groups installed program files with the native Rust backend and no
 Python payload. Windows again creates a writable `runtime/` beside it, with
@@ -581,7 +760,7 @@ the fixed element stays within the stage. Physical multi-display/WebView device
 acceptance remains separate from this browser regression.
 
 Bundles contain no Python interpreter, PyInstaller payload, temporary Python
-FFI libraries, FFmpeg or ffprobe executables. BBDown stays pinned and vendored.
+FFI libraries, FFmpeg or ffprobe executables. BBDown is deprecated and not bundled.
 aria2c uses the existing Rust preparation and managed-tool policy; macOS carries
 the pinned download manifest rather than making aria2c a required bundled file.
 Libav is discovered from the installed resources and configured through typed
@@ -1026,7 +1205,8 @@ fixed recipe and shutdown policy. Neither command runs automatically or acquires
 credentials. `test:catalog-maintenance` checks the CLI against isolated services.
 
 Cache tasks append to `logs/<source>/<item_id>.log` under the data directory,
-where source is `native`, `bbdown` or `downkyi`. Lines use local timestamps and
+where source is `native` or `downkyi` (`bbdown` logs belong to releases before
+its v0.9 deprecation). Lines use local timestamps and
 start with the song title. Logs are not merged or truncated at 1 MiB. Song logs
 remain for the whole Host run, including items that already left the current
 song/playlist, so failed or slow downloads stay diagnosable; Host shutdown
@@ -1048,6 +1228,26 @@ An explicit forced repair retires the old playback program immediately; a
 failed repair does not republish it. Automatic preference replacements keep
 the readable artifact until a validated replacement is published, including
 when the replacement attempt fails. The native package tests cover both paths.
+
+Part audio supplements use `POST /api/cache/audio` with the current item ID,
+exact item incarnation and available page number. Native AppState owns the
+operation and its progress; no song admission/requester change occurs. One
+reserved supplement worker operates beside the primary and urgent workers.
+Repeated requests for the same active page share one attempt. A different
+supplement, or a supplement requested during the same item's full refresh,
+reports busy. Ordinary force refresh retains its cancellation behavior;
+other ordinary and urgent cache work continues independently.
+
+The producer reuses verified existing video/audio bytes through hard links or
+copies, downloads only the missing audio and atomically publishes a complete
+immutable candidate group. Existing committed groups are not modified. Reuse
+preserves existing variant IDs and labels even if page ordering changes. Cache
+attempt tokens, item incarnation, publication identity and media validation
+remain mandatory. The candidate is retained by the artifact lifetime manager,
+while the current playback program stays unchanged. Explicit audio selection
+adopts the candidate through the existing versioned audio-selection command.
+Unselected candidates are transient to the live session; reopening drops this
+projection, while an adopted group follows ordinary checkpoint/cache recovery.
 
 ### Audit compatibility decisions
 
@@ -1117,11 +1317,10 @@ bounded retries remain in force. DownKyi retries transient media validation
 failures within its ten-attempt budget; terminal authentication/capability errors
 remain terminal.
 
-BBDown and Native can attempt guest downloads; upstream access restrictions still
-apply. DownKyi retains its login requirement. BBDown can preserve an EAC3-only
-audio track on native desktop too. Its progress reports observed media/temporary
-file lengths once per second; total bytes remain unknown until the artifact is
-complete (this is not an exact wire-byte counter). yt-dlp interfaces remain,
+Native can attempt guest downloads; upstream access restrictions still apply.
+DownKyi retains its login requirement. (Before its v0.9 deprecation, BBDown could
+also download as a guest and preserve an EAC3-only audio track; it reported
+observed file lengths once per second rather than exact wire bytes.) yt-dlp interfaces remain,
 but both `yt-dlp` and `ytdlp` selections are unavailable: status reports disabled,
 and prepare/selection return 501 `cache_source_unavailable`. No native yt-dlp
 process is launched. Updates have no fixed total download deadline;
@@ -1141,8 +1340,8 @@ configuration also validates login and replaces the active credential. Logout
 clears the active credential and saved login; logout or a successful QR login
 records only the dismissed environment value's digest, preventing that same
 value from reappearing after restart. A different environment value is a new
-override. Desktop QR credentials remain in `BBDown.data`; active credentials are
-passed to BBDown through its `-c` argument. `bilikara_native` is a separate local
+override. Desktop QR credentials remain in the legacy-named `BBDown.data` file;
+since BBDown's v0.9 deprecation no BBDown process receives them. `bilikara_native` is a separate local
 Host/Remote browser identity cookie and is never a Bilibili credential.
 
 Desktop **Open login page** opens Bilibili's normal website in a separate,
@@ -1176,6 +1375,14 @@ kill-on-close Job Object and watches the shell process handle. Download children
 inherit the job; if shutdown hangs after shell death, a five-second watchdog
 exits the Host so the owning Job handle closes. The explicitly detached update
 installer can finish after Host exit. Windows process behavior and native dialogs still require platform testing.
+
+On Linux, supervised aria2c processes (and formerly BBDown) receive a kernel parent-death
+signal before executing. A parent check closes the startup race, so Host crashes
+and forced termination also stop the tools when Rust cleanup cannot run. Normal
+cancellation and timeouts still terminate and reap the owned process group. This
+protection is limited to these supervised download tools; the detached update
+installer retains its separate lifetime. Windows retains the Job Object policy
+above; this Linux mechanism does not establish macOS crash-cleanup behavior.
 
 The supported HTTP surface follows this repository's Host/Remote callers.
 Registered LAN Remote actions include remove/play-now/move-next in the
@@ -1217,16 +1424,19 @@ reconstructing or removing requests.
 
 | Action | Waiting-queue behavior | Current program |
 | --- | --- | --- |
-| Ordinary request (`点歌`) | Insert a `cycle` item into the singer rotation, leaving existing items in relative order. | Starts the item only when there is no current program. |
-| Queue next (`顶歌`) | Move the selected ID to index 0 as `priority`. Multiple queue-next actions put the most recently committed action first. Repeating an action on the same ID does not duplicate it. | Unchanged. |
-| Drag / move to position | Move the selected ID to the requested final zero-based index (clamped to the current queue bounds), mark it `manual`, then rebuild the remaining cycle slots. Moving to its existing index leaves its slot type unchanged. | Unchanged. |
+| Ordinary request (`点歌`) | Insert a `cycle` item into the singer rotation, leaving existing items in relative order. | Starts the item only when both current and waiting are empty; a previously accepted waiting head takes precedence. |
+| Queue next (`顶歌`) | Move the selected ID to index 0 as `priority`. Multiple queue-next actions put the most recently committed action first. All other items retain their exact relative order and payloads. Repeating Top on an already-first priority is an exact no-op. | Unchanged. |
+| Drag / move to position | Move the selected ID to the requested final zero-based index (clamped to the current queue bounds), mark it `manual`, and leave all other IDs in relative order. Moving to its existing index leaves its slot type unchanged. | Unchanged. |
 | Default sort (`重新排序`) | Clear every `priority` / `manual` marker, including a queue with just one waiting song, and rebuild singer rotation. Within each singer, preserve the songs' **current** relative order, not their original request order. | Unchanged. |
-| Next song | Take waiting index 0 as the new current program, then rotate the remaining cycle slots from that singer. Stale or repeated playback-generation commands are rejected. | Finishes the previous program. |
+| Next song | Consume committed waiting index 0 without reshuffling any remaining item. Only selection of a `cycle` item advances the ordinary cursor. Stale or repeated playback-generation commands are rejected. | Finishes the previous program. |
 | Play now (`立即播放`) | Remove the selected waiting ID and make it the current program immediately. | Finishes and replaces the previous program. This is a different action from queue next. |
 
-Singer rotation follows the session seating order, starting after the current
-program's singer and wrapping around. For singers A/B/C with A currently singing,
-ordinary waiting songs alternate B/C/A, skipping singers with no waiting song.
+Singer rotation follows the session seating order, starting after the last
+ordinary (`cycle`) selection and wrapping around. A persisted
+`stable_cycle_cursor.last_user_id` stores that stable singer identity independently
+of the current song. Priority/manual playback and explicit Play Now never consume
+or reset it; no additional fairness counter or turn debt is maintained. For singers A/B/C with A last selected ordinarily,
+new ordinary requests follow B/C/A, skipping singers with no waiting song.
 Only registered singers' `cycle` items participate. During a cycle rebuild,
 `priority`, `manual`, and unregistered-singer items keep their occupied slots;
 explicit moves, insertions ahead of them, and playback can still shift their
@@ -1240,8 +1450,28 @@ with no waiting songs can return after several empty rounds without accumulating
 an old turn count. Readding a deleted name creates a new stable identity: retained songs keep their
 old owner and do not silently join the new singer's rotation. Renaming preserves
 the identity, bound devices and queue ownership; existing request/history labels
-remain the names recorded at request time. Changing seating rebuilds cycle slots
-without releasing existing priority/manual markers.
+remain the names recorded at request time. Changing seating explicitly rebuilds cycle slots
+without releasing existing priority/manual markers. Renaming retains the cursor ID;
+removing its singer resets the anchor to the first remaining seat, without credits.
+Selecting an orphaned cycle song has the same deterministic empty anchor.
+
+The cursor cannot be reconstructed from current/queue alone: ordinary Next to
+a cycle head and explicit Play Now of that same head leave identical current,
+waiting items and slot markers, but only the former consumes an ordinary turn.
+One saved stable ID (including an initialized-empty sentinel) distinguishes these
+states without a play-count ledger, turn debt or a second scheduling authority.
+
+The nullable cursor field is additive to the version-1 seed/checkpoint/backup.
+Absent/null means a legacy save: migrate once from an ordinary current singer,
+otherwise initialize at the first seat. An initialized object with a null singer
+is distinct from legacy absence, so an explicit Play Now cannot acquire a turn
+after restart. Native checkpoints and the retained Python file adapter carry the
+Rust cursor unchanged. Backup restore preserves exact waiting order and markers;
+restart/restore still creates fresh media incarnations and invalidates old playback.
+The private additive `last_playback_generation` also makes reopened programs newer
+than the saved process, so its late EOS cannot name the replacement program.
+A legacy priority save cannot recover its unknown historical ordinary singer;
+the deterministic first-seat migration changes only future insertion, never saved order.
 
 For example, with A singing and A1/A2/B1/B2 waiting, topping A2 and then default
 sorting yields B1/A2/B2/A1. Default sort restores alternating singers, but keeps
@@ -1250,10 +1480,18 @@ is no priority quota or automatic timeout.
 
 Concurrency boundaries to keep in mind when interpreting feedback:
 
-- Host, LAN and public Remote bind a drag confirmation to the displayed queue's
-  `queue_version`, including item incarnations, singer seats and slot types. Rust
+- Host, LAN and public Remote bind Top, drag, Resort, removal, Play Now and Next
+  to the displayed queue's `queue_version`, including item incarnations, singer seats and slot types. Rust
   checks it under the mutation lock. A changed queue rejects the old destination;
-  cache progress, metadata and player settings do not invalidate it. Identical
+  cache progress, metadata and player settings do not invalidate it. Version-1
+  unversioned callers remain accepted for compatibility; they cannot detect a
+  queue they did not identify. Updated clients send the observed token when the Host advertises
+  `queue_mutation_version >= 1`; older Host parsers retain their original fields.
+  Next additionally validates the playback generation; queued player Next controls
+  carry their original queue token through delivery, rather than adopting a new one.
+  Natural EOS is a trusted completion of its exact playback generation, not a
+  user-selected waiting order; it consumes the then-committed head without a
+  queue token, so a simultaneous admission or Top cannot strand a finished song. Identical
   ordering policy and item incarnations have the same content token.
 - Top, positional moves and Play now reject a no-longer-waiting ID with
   `queue_item_missing`; removing an absent ID also fails. A valid move to the
@@ -1273,10 +1511,22 @@ Concurrency boundaries to keep in mind when interpreting feedback:
   limits and archive/session exports are unchanged.
 - Finished programs have session-play ledger entries. A program that never
   started can be absent from the eligible history list after Next/Play now, even
-  though sorting itself never removed it. Duplicate-request checks cover active
+  though sorting itself never removed it. Removing the current item atomically
+  promotes the waiting head with one new playback generation. There is no empty
+  current window in which a new admission can overtake accepted songs. Duplicate-request checks cover active
   songs and started songs in this session's history, across all singers. An
   unstarted skipped song can be requested again; repeating an active/recorded
   song requires the explicit repeat confirmation.
+
+Committed item transitions also enter a private 256-event diagnostic ring,
+exported by Host diagnostics and persisted across restart. Each entry contains
+item ID/incarnation, from/to, reason, operation, actor channel, queue token,
+playback generation, started flag and timestamp; never song titles, URLs,
+requester names or credentials. Unstarted skips use `skipped_unstarted` plus the
+actual operation; they do not fabricate played history. Delete, Next, Play Now,
+deferral, queue clear, backup replacement and session/reset actions remain distinct.
+Failed/conflicting mutations publish neither departures nor new state. The ring
+is recent evidence, not an unlimited history or proof of a specific field incident.
 
 Regression coverage in `rust-runtime/tests/native_playlist_stress.rs` checks singleton
 marker resets, repeated priority actions, per-singer relative order, concurrent
@@ -1286,8 +1536,10 @@ seating changes, additions/removals/renames, returning singers, concurrent roste
 changes and admissions, empty/full rosters, duplicate/repeat rules, invalid
 targets and stale playback commands. `tests/native_host_business.test.mjs` checks
 the real persisted roster/queue and fresh incarnations across process restart.
-Every successful admission must remain in
-the active queue/current program or have an ended session-play ledger entry.
+In the stress scenarios that start each selected program and perform no explicit
+deletions or session replacement, every successful admission must remain active
+or have an ended session-play ledger entry. Other intentional departures must
+have the exact authorized ID delta and the appropriate private diagnostic reason.
 Expected waiting IDs and ended IDs are accounted for from the submitted action,
 so an unexpected removal cannot pass merely by being recorded as ended.
 
@@ -1296,6 +1548,13 @@ items. Both ordinary and priority admissions enforce this bound under the state
 lock, including when the current slot is empty. Desktop Host is exempt from
 Native Beta's separate 200-waiting-song HTTP limit. Rejected admissions do not
 evict an older song or write an unrestorable oversized backup.
+
+Run `cargo test --manifest-path rust-runtime/Cargo.toml --locked --test queue_ordering_r7`
+for the R7 golden/concurrency/departure cases. The same source is exercised through
+real Native Host/LAN HTTP by `npm run test:native-host`, retained Python Host HTTP
+by `python -m unittest tests.test_queue_ordering_r7`, and Chromium/WebKit by
+`node --test tests/queue_ordering_browser.test.mjs`. These Linux checks do not
+qualify physical iOS/Android, AirPlay, DLNA receivers or packaged platform products.
 
 Replay the larger deterministic run (100 random sessions × 500 steps, plus eight
 concurrent sessions with eight callers × 96 steps each):
@@ -1330,7 +1589,7 @@ metadata during this audit, so no speculative endpoint change was made.
 | Legacy input | Native behavior |
 | --- | --- |
 | `BILIKARA_HOST` | Bind to the requested local IPv4 address or IPv4 hostname; an explicit LAN bind retains a separate loopback listener for the shell. Default: all IPv4 interfaces. |
-| `BILIKARA_PORT` / `--port` | Standalone native launch accepts 0–65535; an explicit CLI argument wins. The desktop shell continues to pass `--port 0` for automatic allocation. |
+| `BILIKARA_PORT` / `--port` | A nonzero CLI port wins. Only a standalone Host uses a nonzero environment port. With neither override, the Host uses its automatic port policy. |
 | `BILIKARA_MAX_CACHE_ITEMS` | First-run default, clamped to 1–5; saved preferences take precedence. Unset defaults to 3. |
 | `BILIKARA_APP_RELEASE_API_FALLBACKS` | Additional stable release metadata URLs. |
 | `BILIKARA_APP_RELEASES_API_FALLBACKS` | Additional preview release metadata URLs. Both lists accept comma, semicolon or newline separators and HTTP(S) only. |
@@ -1395,3 +1654,79 @@ Architecture: this is Rust-owned stateful policy in `rust-runtime`, not a new
 pure `rust/` rule. Python changes are only command/HTTP/cache-sync adapters;
 there is no Python policy mirror, new FFI symbol or external service operation.
 The gesture is vanilla JavaScript and adds no third-party dependency.
+
+## LAN ear-monitor playback anchors
+
+Native Host and LAN Remote snapshots advertise `capabilities.ear_monitor` according
+to the persisted `player_settings.ear_monitor_enabled` permission (default true).
+For an accepted playback observation, `player_status.anchor` contains the current
+`item_id`, `playback_generation`, `status_sequence`, `host_mono_ms`, `media_time`,
+`audio_time`, `av_delay_ms`, `paused`, nullable `play_intent`, `transition_hold`, `rate` (currently 1),
+`key_shift` and `source` (`web`, `cast` or `native_output`). The timestamp is from
+one process-wide monotonic origin, not the system wall clock; reconnecting clients
+must resample it after Host restart. Audio position is
+`max(0, media_time - av_delay_ms / 1000)`, matching the Host split player.
+
+Timing metadata is stored separately from the status used for duplicate detection.
+Web observations with valid B2 timing pair the media position with its frozen
+browser sampling instant, translated into the Host process's monotonic clock.
+Only the authenticated loopback Host's current claimed generation may submit it.
+Queue delays over two seconds retain the original sampling time while the total
+calibration-plus-transit age remains within 30 seconds. Unavailable, expired or
+malformed new-client timing falls back to the existing
+adapter-entry receipt (before validation and durable commit I/O), counted as
+`degraded_receipts` with its fixed reason in Host diagnostics. This keeps the
+first resumed observation anchored after a long pause or loading interval, even
+if calibration is unavailable. Old clients without timing retain a separately
+counted `legacy_receipts` fallback. Receipt modes include transport/queue bias;
+an explicit foreign clock epoch or a timestamp over the 15 ms hard future limit
+still suppresses the anchor. Existing authorization/claim failures still reject
+the request without changing playback state or its previous anchor.
+Cast receipts retain their existing adapter-entry timing. See the
+[sampling and calibration contract](ear-monitor.md#观测采样时刻与标定) for fields,
+fixed quality/age bounds and restart/recovery behavior.
+Replaying an accepted sequence does not refresh its anchor or produce a conflict.
+Snapshots never create timestamps. A changed item or playback generation hides
+the old status and anchor; a change of output owner hides a mismatched anchor
+until that owner commits an observation. Effective AV-delay changes alone do not
+refresh the anchor time: a client can shift the target by subtracting the difference
+between the new effective delay and `anchor.av_delay_ms`. Key shift is informational;
+ear monitoring does not follow Host pitch changes. Remote playback
+is available only for `source: "web"`; TV/native output positions are diagnostic.
+
+### Clock sampling
+
+`GET /api/ear-monitor/clock` returns
+`{"ok":true,"data":{"host_mono_ms":123456.7,"clock_epoch":"opaque-epoch"}}`. It accepts an authenticated Host
+or LAN Remote cookie from a loopback, private or link-local peer, including IPv6
+ULA/link-local, RFC 6598 CGNAT (100.64/10), and IPv4-mapped LAN addresses. Global
+IPv6 peers remain unavailable because their address alone cannot establish a LAN
+connection. Invalid credentials return 403;
+a public peer returns 403 `ear_monitor_unavailable`. Each device cookie has a
+rolling limit of ten accepted requests per second, shared across tabs; exceeding
+it returns 429 `ear_monitor_busy`. Sampling bypasses ordinary API slots, performs
+only a short authorization/limiter operation under AppState's lock, and reads
+the clock outside that lock without mutating state revisions or persistence.
+
+Clients can take 6–8 round trips and choose the smallest RTT, estimating
+`offset = host_mono_ms - (local_send_ms + local_receive_ms) / 2`. Existing SSE
+`heartbeat` events add `host_mono_ms` beside `state_revision`, from the same origin,
+for drift detection. Cached full `state` frames gain no per-frame timestamp and
+no additional periodic message is sent. Internet Remote's explicit public
+projection excludes anchors and the ear-monitor capability. The Python source
+Host does not implement these Rust-only interfaces.
+
+### LAN audio service and Host permission
+
+The [LAN Remote ear-monitor contract](ear-monitor.md) defines tracks, versioned
+`audio` URLs, `original` fallback, Range/HEAD, concurrency, errors and the persisted
+Host permission (`player_settings.ear_monitor_enabled`, default true). It also
+covers browser restrictions, demand-driven AAC conversion, the independent
+256 MiB `.ear` storage budget and anonymous diagnostic-package fields.
+
+Host's output settings show **LAN ear monitor → Allow LAN ear monitoring**.
+Only Host may change the permission through `POST /api/ear-monitor/settings`;
+Remote clients consume the dedicated LAN interfaces and the capability flag.
+See the service contract for shutdown/lease behavior and current error codes.
+The [audio companion contract](../media-libav/EAR_AUDIO.md) owns its ABI and
+encoding validation; [Pure K media output](purek-media-output.md) owns casting.

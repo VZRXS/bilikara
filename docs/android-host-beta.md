@@ -20,6 +20,9 @@ signed release. The technical bootstrap names `android-alpha.html` and
   records, clears current singers/queue/session records, and retains global
   history, login and settings. Export's source selector includes every archived
   session, grouped by date, as well as current-session and all-history records.
+  Host saves and Remote downloads render CSV and images in the shared Rust
+  export service with the bundled font, the same output as desktop and iOS;
+  the Android shell only saves the finished file through the document picker.
   Archives remain in the authoritative Rust checkpoint, not a parallel store.
   There is a 1,000 archive / existing checkpoint-size safety limit; reaching it
   reports an error and preserves records, never silently deletes an old session.
@@ -48,6 +51,130 @@ signed release. The technical bootstrap names `android-alpha.html` and
 Room lifetimes follow the shared 1–24-hour UI (default 12) and the expiration
 returned by the deployed signaling Worker. This work does not deploy a Worker.
 The catalog Worker must support the documented cursor-pagination contract.
+
+The APK bundles the shared libav/Signalsmith companion, built with NDK
+27.0.12077973 for the selected 64-bit ABI. Startup admits only the installed
+`ApplicationInfo.nativeLibraryDir` companion and validates L0/L1 capability
+before starting Host workers; missing or incompatible libraries fail explicitly.
+Local playback continues in WebView. A composited cast (TV picture
+*Composited*) decodes, overlays and encodes on the GPU and the platform H.264
+encoder (`HostCastCompositor`, MediaCodec with GLES surfaces), including the
+held pause frame and the full-screen cards of the continuous stream; the
+companion only muxes the encoded video with the L1 audio. See
+[composited casting](purek-media-output.md). Native libraries, licenses and the complete
+rebuild kit are assembled by `app/media.gradle.kts`; see the
+[media rebuild contract](../media-libav/REBUILD.md#android). This establishes
+software availability, not physical receiver qualification.
+
+## Use the Android app as a LAN or Internet Remote
+
+On the Host playback toolbar, tap **Switch to Remote**, scan another Host's LAN or
+public room QR code with the camera or import its image, then confirm the displayed address.
+The scanner accepts an explicit private, link-local or carrier-grade NAT IPv4
+address and port. It rejects this device's own addresses and active room invitation.
+The same Host can offer both entrances. A LAN code opens its local Remote. A public code opens
+`https://rtc.kevinx96.icu/remote` with the invitation in its URL fragment.
+The app also accepts the Host's `/remote.html` QR codes and saved invitations,
+and opens the canonical path directly. Both document paths use the same
+exact HTTPS origin and accept only the original fragment or no fragment.
+The app accepts the Host-generated room ID, join token and unexpired millisecond timestamp
+in their canonical order. The confirmation shows only the public site. Android Keystore
+protects the invitation stored for task restoration. Returning to Host clears it.
+The switch is hidden in legacy mode.
+
+The local Host pauses the current program, waits for an active cast to disconnect,
+and closes its public signaling room before handing off. If a step fails, the
+dialog names the failed step and the Host stays open. If the local cast has
+disconnected but the receiver's Stop or deregistration cannot be confirmed,
+reconnect the receiver and retry, or choose **Switch anyway** and confirm the
+receiver risk. Pause, local disconnection and room closure still have to
+complete. Completed cleanup steps keep their effects. A separate
+`:restart` Activity observes the Host process exit before opening the Remote
+WebView. Local Remotes and ear monitoring disconnect. The new Activity has
+no Tauri bootstrap, native Host listener or cast foreground service.
+
+In Remote mode, **Return to Host** is beside the Remote header menu. Older
+pages retain an Android return button. System Back dismisses the active Remote
+panel or dialog first, then navigates page history and returns to Host at the
+root. Required first-time registration offers a confirmation before leaving,
+and its dialog also offers a secondary Return to Host action.
+Returning from Remote automatically continues the previous local session,
+including the current song, queue and singers. The current song stays paused at
+the position confirmed before the handoff: the shell carries that bounded hint
+back to the same Host page, and the ordinary automatic-advance countdown is not
+armed for it. A reopened checkpoint gives the continued queue item a new
+incarnation, so the hint names the stable queue item and its audio variant and
+applies to the restarted program only when both still match; otherwise the song
+stays paused from its start. Only a launch with an active return (a valid return
+ID) holds a song: a launch after Remote was removed from Recents clears any
+leftover hint and keeps the ordinary countdown. Until the shell reports whether
+the launch is a return, the Host arms no countdown, then arms it once.
+Media may need to download again after the Host process restarts. Ordinary
+cold launches retain the existing session choice. LAN clients must scan the new QR code.
+After Android reclaims the app process, the launcher restores the retained
+Remote task. Removing that task from Recents makes the next launch open Host.
+If a page fails to load within 12 seconds, **Retry connection** retries the same
+target. **Scan again** returns to Host and opens the scanner after the session
+has resumed. In an Android emulator, scan the computer’s LAN address; the Host
+may reject requests addressed to the emulator alias `10.0.2.2`.
+Rotation retains the running WebView. The legacy MainActivity launch component
+also routes through this mode decision. The current Remote hides playlist
+export in the app WebView; use a browser Remote to save an export.
+
+Android network security configuration enables cleartext because a QR-selected
+IPv4 address and port cannot be expressed statically. Host WebViews admit only
+loopback HTTP. In LAN Remote mode both the WebView request client and Chromium's
+process-wide proxy rules restrict traffic to the selected origin, including
+redirects and requests made outside WebViewClient callbacks. For covers, a
+native HTTPS GET accepts image subrequests to the shared Remote image CDNs
+(`*.hdslb.com`, `*.bilibili.com`, and `i.ytimg.com`) on port 443. It checks
+every redirect, returns raster image types only and caps a cover at 8 MiB.
+The WebView keeps its original proxy rules for navigation. This mode requires
+WebView proxy override support. Remote receives its origin-scoped mode
+bridge. Only the hosted room also receives a TURN policy bridge. Both check the main frame. LAN camera requests are denied. Image
+import uses Android's document picker.
+
+Public rooms admit the hosted HTTPS origin and its WSS signaling origin on port 443.
+The client connects to `/v1/rooms/<room-id>/socket` and authenticates both ordered
+DataChannels using the room password. The App removes the invitation fragment
+from the current history entry after reading it. Mixed content is blocked.
+Chromium uses default STUN or the ICE configuration authenticated by the current
+room signaling socket. UDP needs no HTTP proxy exception. Before ICE negotiation,
+the trusted page sends only the TCP TURN URLs from that validated configuration
+to Android. The shell trusts this main-frame code for signaling provenance and
+independently validates each endpoint. Peer messages, URL parameters and
+browser storage cannot supply them.
+Android checks the room and accepts up to eight exact public endpoints on ports
+443, 3478 or 5349, including the default ports of the TURN schemes.
+`turn:` requires `?transport=tcp`; `turns:` permits an omitted transport or TCP.
+All DNS answers must be public. Wildcards, local names, private and reserved
+addresses, credentials in URLs, and unrelated ports are rejected.
+
+Chromium looks up the proxy for both WebRTC TCP and TLS using an HTTPS URL.
+Each bypass is exactly `https://host:port`, preserving the cleartext HTTP boundary.
+[Chromium TCP socket implementation](https://github.com/chromium/chromium/blob/main/services/network/p2p/socket_tcp.cc#L88-L107)
+
+WebView ProxyOverride cannot express a TURN-only rule or pin DNS answers. The
+exception retains the service's hostname for certificate checks and trusts its
+DNS during the peer session. WebViewClient still rejects foreign document and
+resource requests. Chromium traffic outside those hooks, including redirect
+hops, shares the exact HTTPS exception for the relay.
+Peer retirement, retry, navigation and native exit revoke the exception.
+The existing cover fetcher retains its raster-only CDN rules. The public document can request camera
+capture after Android camera consent. DataChannels require no microphone or camera grant.
+
+The room form shows connection errors with Retry, Scan again and Return to Host.
+Page loading has a 12-second deadline. A foreground join has a 65-second overall
+deadline in addition to the transport's stage deadlines. Returning to the
+foreground gives a pending join a fresh 65 seconds. Backgrounding the app
+retains its document and the existing 180-second presence grace, page proof and Host
+approval rules. Explicit return attempts to acknowledge departure before closing
+the channels, peer and signaling socket. If the path has already failed, the Host
+expires its disconnected lease. Deploy the updated shared Remote assets to enable
+the app controls and TCP TURN handoff on the public site. For an older hosted
+page the shell hides its loading button when it detects the password form;
+Android Back remains available. Test the APK with UDP blocked and a provisioned
+TCP/TLS relay on port 443.
 
 ## Android System WebView compatibility
 
@@ -99,8 +226,15 @@ reliability is claimed by desktop browser or emulator tests.
 
 ## APK workflow and signing
 
-`CI And Bundles` now builds an Android ARM64 APK after its existing test jobs.
-PR/manual builds produce clearly named **debug test artifacts**; they do not
+Manual `Bundle` builds Android ARM64 with `target=android`, `mobile` or the
+default `all`. It retains native build/signature/package checks without waiting
+for full Desktop/Mobile CI. PR and branch `CI` never builds install packages.
+The locked Tauri CLI honors `NDK_HOME`, so Rust and the native media companion
+use the selected NDK 27. Android CI debug builds use `line-tables-only` Rust
+debug information to fit hosted-runner disk limits while retaining file/line
+backtraces; local debug profiles and debug assertions remain unchanged. The
+same setting is present during Rust cache restoration to keep profiles distinct.
+Manual branch builds produce clearly named **debug test artifacts**; they do not
 upload APKs to a Release or R2. Manual Actions builds restore the independent
 beta key from `ANDROID_BETA_KEYSTORE_BASE64` (PKCS12, alias `androiddebugkey`,
 standard debug passwords `android`). Both the restored certificate and final
@@ -108,8 +242,9 @@ APK must match the public pin in `scripts/android_release.mjs`; missing or
 mismatched signing material fails the manual build. Keep the private key backed
 up outside Git and build caches; do not regenerate it between runs or branches.
 
-PR artifacts have `ephemeral-debug` in their names and receive no persistent
-signing key. Local builds retain the developer's debug signer unless an explicit
+PR CI does not produce APK artifacts or receive signing keys. Retained older
+`ephemeral-debug` artifacts used temporary runner keys. Local builds retain the
+developer's debug signer unless an explicit
 `ANDROID_BETA_KEYSTORE_PATH` is supplied. These packages, and older CI packages
 signed with a runner's temporary debug key, are not necessarily upgrade-compatible
 with manual beta builds. Changing to a fixed key cannot repair an existing
@@ -141,6 +276,20 @@ test installation expecting its local data to transfer into a new release app.
 
 ## Device acceptance
 
+Pure K photo/image recognition runs locally in Rust with the same bounded QR
+decoder on Android and desktop. Import accepts one valid room QR, not an
+arbitrary URL or a choice among multiple rooms. A successful decode prepares
+the official authorization link; it does not establish authorization or connect
+to the room.
+
+Android's authorization action targets WeChat explicitly. If WeChat does not
+accept external web links, the action copies the official link and opens WeChat
+so it can be pasted into a chat and opened there. Missing WeChat is an explicit
+error. Desktop follows ChunK-Helper's authorization workflow: copy the official
+link, paste it into a WeChat chat (for example File Transfer), and open it within
+WeChat. Return to bilikara and check the connection after official authorization;
+neither platform opens this link in an ordinary browser or a Host WebView.
+
 1. Install a newer beta APK over a beta signed with the same certificate,
    without uninstalling. Confirm icon/name and
    that login/settings survive. Continue an existing session once, then restart
@@ -163,3 +312,21 @@ test installation expecting its local data to transfer into a new release app.
 Implementation and acceptance here make no production D1 queries or fabricated
 song/rating submissions. Hardware and real release-pipeline results must be
 recorded separately from local regression results.
+
+### 实验性网络媒体播放的 Android 资源
+
+接收端投屏由共享的 Rust 投屏会话（`cast_session`，见 `docs/purek-media-output.md`）执行，无接收端的独立管线由 libav L1 执行。选择输出必须在 Host 明确确认；Android shell 只根据已提交的状态提供媒体播放前台服务、通知与系统资源。同一个私有服务播放时使用 `mediaPlayback`，暂停及等待歌曲时使用 `connectedDevice` 保留用户已建立的接收端连接。Android 14+ 的 `connectedDevice` 运行条件由已有的 `CHANGE_WIFI_MULTICAST_STATE` 满足。首次开始需要前台 Activity；已运行的服务直接接收暂停和恢复，Remote 可在后台继续控制。通知停止、移除任务及系统结束服务分别按其原因释放租约。
+
+播放时持有 PARTIAL_WAKE_LOCK 和 Wi-Fi 锁：API 34+ 使用 LOW_LATENCY（系统在该版本把 HIGH_PERF 也映射为 LOW_LATENCY），API 29–33 使用后台仍有效的 HIGH_PERF（此前 API 29+ 即用 LOW_LATENCY，独立本地 L1 输出同样适用这一变化）。多播锁不再随播放持有，只由 SSDP 发现期间的发现租约持有。暂停时释放 wake/Wi-Fi 锁，恢复时重新获取，保留前台服务以供显式恢复；断开接收端或 Host 关闭时释放服务。低延迟 Wi-Fi 锁仅在连接 Wi-Fi、屏幕亮起且应用前台时由系统启用，不能将持锁视为后台网络保证。通知停止、移除任务、服务失败、热状态 CRITICAL 依次上报停止原因 1–4；每次输出带租约，旧通知和旧回调不能停止新的输出。API 29+ 每 15 秒采样热状态，API 30+ 采样 thermal headroom；未知/NaN 投影为 null。达到 CRITICAL 时停止输出并要求降温后显式重试。热状态不构成设备性能验收。
+
+正常切换应用及配置重建保留同一进程内的 Rust Host。从 Host 根页按返回键退出时，最后一个窗口关闭后，Rust 会停止监听，等待请求和工作线程结束，再释放 AppState 并以 `_exit(0)` 结束进程。若关停阻塞满 6 秒，独立看门狗会强制结束进程。已发布的持久化变更在 AppState 发布前已写入检查点；超时时仍在进行的资源清理可能中断。退出期间重新打开 App，跳板收到旧进程的死亡通知后才启动新的 Host。切换 Remote 也走这条关停路径，跳板在旧进程退出后启动 Remote。Android 强制回收进程时仍可能跳过有序关停。
+
+用户可在 Host 的 `/api/cast/report` 查看会话和前台服务状态、最近停止原因、锁状态、网络类别和接收端事实。媒体 GET 和路由变化见投屏跟踪中的 `http.get` 和路由阶段。
+
+Home、跳往外部扫码 App、锁屏不会由 Activity 回调主动撤销投屏。已启动的服务可以在后台切换资源模式；缺少首次启动资格时显示明确错误。移除任务和通知停止仍明确结束对应投屏租约。拒绝通知不阻止服务启动；Android 13+ 可从系统「正在运行的应用」停止，或回 Host 点断开。服务成功 promotion 前，诊断的 `output_mode`（请求）和 `service_mode`（已应用）可能不同。
+
+L2 的歌曲切换、等待／暂停卡片和合成编码由 Rust 投屏工作线程驱动。新点歌提示、临时操作反馈和卡片翻译由 Host WebView 提供。WebView 冻结时这些动态内容可能延迟或缺失，Rust 按到期时间清除旧提示并按现有默认文案渲染卡片。后台 L2 画面连续性及通知独立验收。
+
+当前 targetSdk 36 使用 INTERNET 获得局域网访问；按照 Android 官方要求，尚不声明或请求 targetSdk 37 的 ACCESS_LOCAL_NETWORK。升级目标 SDK 时必须重新检查局域网权限流程。Android 的 `HostMediaPlaybackTest` instrumentation 验证实际服务声明、前台准入、锁的获取/释放与暂停恢复；需要连接设备执行。没有设备时只能报告 APK/测试编译，不得以桌面或 Kotlin 单元测试替代 G4 后台、网络切换、两小时播放与温升记录。
+
+参考：[前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types)、[Wi-Fi 锁](https://developer.android.com/reference/android/net/wifi/WifiManager)、[热状态采样](https://developer.android.com/reference/android/os/PowerManager#getThermalHeadroom(int))、[局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)。

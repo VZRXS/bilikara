@@ -669,6 +669,7 @@ fn defer_current_keeps_ready_artifacts_but_revokes_old_playhead_and_controls() {
     assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
     let next = app.native_core_snapshot().unwrap();
     app.native_execute(AppStateRequest::AdvanceToNext {
+        expected_queue_version: None,
         schema_version: 1,
         expected_playback_generation: next.playback_generation,
         reset_av_delay: false,
@@ -690,6 +691,62 @@ fn defer_current_keeps_ready_artifacts_but_revokes_old_playhead_and_controls() {
     assert!(!replay.current_item_started);
     assert!(app.native_player_status(&host, &old_status, 8.0).is_err());
     assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
+}
+
+#[test]
+fn native_played_timestamp_uses_first_accepted_playing_observation() {
+    let (mut app, host) = setup();
+    let (snapshot, claim) = ready(&mut app);
+    assert!(
+        snapshot.session_played.is_empty(),
+        "cache readiness is not playback"
+    );
+    app.native_claim(&host, &claim, false).unwrap();
+    let mut status = json!({"item_id":"first","playback_generation":snapshot.playback_generation,
+        "status_sequence":1,"observed_phase":"starting","is_paused":true,"current_time":0.0,"duration":120.0});
+    app.native_player_status(&host, &status, 30.0).unwrap();
+    assert!(
+        app.native_core_snapshot()
+            .unwrap()
+            .session_played
+            .is_empty()
+    );
+    status["status_sequence"] = json!(2);
+    status["observed_phase"] = json!("playing");
+    status["is_paused"] = json!(false);
+    app.native_player_status(&host, &status, 90.0).unwrap();
+    let started = app.native_core_snapshot().unwrap();
+    assert!(started.current_item_started);
+    assert_eq!(started.session_played.len(), 1);
+    assert_eq!(started.session_played[0].played_at, 90.0);
+    assert_eq!(started.session_played[0].requester_name, "Alice");
+    assert_eq!(
+        app.native_player_status(&host, &status, 95.0).unwrap()["duplicate"],
+        true
+    );
+    let mut stale = status.clone();
+    stale["status_sequence"] = json!(1);
+    assert!(app.native_player_status(&host, &stale, 96.0).is_err());
+    status["status_sequence"] = json!(3);
+    status["current_time"] = json!(5.0);
+    status["observed_phase"] = json!("paused");
+    status["is_paused"] = json!(true);
+    app.native_player_status(&host, &status, 100.0).unwrap();
+    // A reset/recovered renderer must not replace a previously confirmed start.
+    app.native_execute(AppStateRequest::ResetPlayer {
+        schema_version: 1,
+        now: 110.0,
+    })
+    .unwrap();
+    app.native_execute(AppStateRequest::MarkCurrentItemStarted {
+        schema_version: 1,
+        item_id: "first".into(),
+        now: 120.0,
+    })
+    .unwrap();
+    let recovered = app.native_core_snapshot().unwrap();
+    assert_eq!(recovered.session_played.len(), 1);
+    assert_eq!(recovered.session_played[0].played_at, 90.0);
 }
 
 #[test]
@@ -720,6 +777,7 @@ fn missing_duration_accepts_status_and_playback_commands_without_history() {
         .unwrap();
     }
     app.native_execute(AppStateRequest::AdvanceToNext {
+        expected_queue_version: None,
         schema_version: 1,
         expected_playback_generation: generation,
         reset_av_delay: false,
@@ -796,6 +854,36 @@ fn rapid_controls_are_queued_and_future_ack_cannot_drop_them() {
 }
 
 #[test]
+fn playback_delivery_diagnostics_read_the_authoritative_head_without_exposing_owners() {
+    let (mut app, host) = setup();
+    let (snapshot, _) = ready(&mut app);
+    let program = snapshot.playback_program.as_ref().unwrap();
+    app.native_claim(&host, &json!({"playback_generation":snapshot.playback_generation,
+        "item_incarnation_id":program.item_incarnation_id,"artifact_set_id":program.artifact_set_id}), false).unwrap();
+    app.native_player_status(&host, &json!({"item_id":"first","playback_generation":snapshot.playback_generation,
+        "status_sequence":1,"observed_phase":"playing","is_paused":false,"current_time":25.0,"duration":120.0}),4.0).unwrap();
+    let command = json!({"item_id":"first","playback_generation":snapshot.playback_generation,"action":"pause"});
+    app.native_control(&host, &command, 4.0).unwrap();
+    let before_revision = app.native().revision;
+    let facts = app.native_diagnostics();
+    assert_eq!(facts["playback_delivery"]["head"]["seq"], 1);
+    assert_eq!(facts["playback_delivery"]["head"]["action"], "pause");
+    assert_eq!(
+        facts["playback_delivery"]["claim_generation"],
+        snapshot.playback_generation
+    );
+    assert_eq!(
+        facts["playback_delivery"]["observation"]["current_time"],
+        25.0
+    );
+    assert_eq!(app.native().revision, before_revision);
+    assert!(!facts.to_string().contains("host-token"));
+    assert!(!facts.to_string().contains("host-webview"));
+    app.native_ack(&host, &json!({"seq":1})).unwrap();
+    assert!(app.native_diagnostics()["playback_delivery"]["head"].is_null());
+}
+
+#[test]
 fn native_and_ffi_controls_share_one_fifo_and_host_only_ack() {
     let (mut app, host) = setup();
     let (snapshot, _) = ready(&mut app);
@@ -810,11 +898,13 @@ fn native_and_ffi_controls_share_one_fifo_and_host_only_ack() {
     app.native_execute(AppStateRequest::IssuePlayerControl {
         schema_version: 1,
         control: PlayerControlInput {
+            expected_queue_version: None,
             action: "seek-relative".into(),
             playback_generation: generation,
             item_id: "first".into(),
             delta_seconds: 11.0,
             target_seconds: None,
+            play_intent: None,
         },
         now: 4.0,
     })
@@ -871,6 +961,8 @@ fn cache_retirement_waits_for_queue_player_and_all_media_readers() {
     let second = app.native_pin_media(&item.video_media_url).unwrap();
     app.native_claim(&host, &claim, false).unwrap();
     app.native_execute(AppStateRequest::RemoveItem {
+        reset_av_delay: false,
+        expected_queue_version: None,
         schema_version: 1,
         item_id: item.id.clone(),
         now: 5.0,
@@ -903,6 +995,8 @@ fn cache_retirement_preserves_inflight_publication_reservations() {
     assert_ne!(artifact, item.artifact_set_id);
     assert!(!app.can_retire_artifact(&item.item_incarnation_id, artifact));
     app.native_execute(AppStateRequest::RemoveItem {
+        reset_av_delay: false,
+        expected_queue_version: None,
         schema_version: 1,
         item_id: item.id.clone(),
         now: 5.0,
@@ -1105,6 +1199,7 @@ fn desktop_next_consumes_reset_preference_without_resetting_global_delay() {
         app.native().cache_policy.reset_offset_on_next = reset;
         let generation = app.native_core_snapshot().unwrap().playback_generation;
         app.native_execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
             schema_version: 1,
             expected_playback_generation: generation,
             reset_av_delay: !reset,

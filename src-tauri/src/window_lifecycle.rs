@@ -1042,7 +1042,7 @@ pub(crate) fn playback_hint_path(window: &tauri::WebviewWindow) -> Result<PathBu
     host_ui_preference_path(window, crate::playback_hints::FILENAME)
 }
 
-fn host_ui_preference_path(
+pub(crate) fn host_ui_preference_path(
     window: &tauri::WebviewWindow,
     filename: &str,
 ) -> Result<PathBuf, String> {
@@ -1283,7 +1283,7 @@ pub(crate) async fn set_window_fullscreen(
                 // Do not persist intermediate frame geometry or let resize
                 // callbacks change window styles in the middle of this transition.
                 let restoring = state.restoring.swap(true, Ordering::AcqRel);
-                let result = transition.set(&window, fullscreen);
+                let result = transition.set(&window.as_ref().window(), fullscreen);
                 let _ = crate::platform::sync_windows_main_window_frame(&window.as_ref().window());
                 state.restoring.store(restoring, Ordering::Release);
                 append_desktop_diagnostic(
@@ -1487,6 +1487,9 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &tauri::WindowE
         && let tauri::WindowEvent::Destroyed = event
     {
         append_desktop_diagnostic("presentation_window_destroyed", "window=controller");
+        // Window events arrive on the UI thread that owns the native stage.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        crate::desktop_local_bridge::audience_closed();
         presentation::handle_controller_destroyed(window.app_handle());
     }
     if window.label() == "main"

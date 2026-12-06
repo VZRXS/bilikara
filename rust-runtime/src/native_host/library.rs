@@ -10,6 +10,7 @@ use crate::status_service::{GachaTaskStatus, GachaTaskUpdate};
 use std::time::Instant;
 mod source_queue;
 pub(crate) use source_queue::SourceQueue;
+pub(super) use source_queue::enqueue_restored;
 #[cfg(test)]
 mod concurrency_tests;
 
@@ -319,6 +320,7 @@ struct TaskLease {
     ticket: Option<crate::gatcha_refresh::RefreshTicket>,
     configured: bool,
     stop: Option<Arc<AtomicBool>>,
+    sync_generation: Option<u64>,
 }
 
 fn partial_refresh(value: &Value) -> bool {
@@ -404,6 +406,11 @@ impl TaskLease {
             if let Some(identity) = identity {
                 app.native_requester(identity, "")?;
             }
+            let sync_generation = app
+                .sync_store()
+                .ok()
+                .filter(|s| s.enabled())
+                .map(|s| s.generation);
             let session = app.native();
             if pending {
                 trigger = session.pending_library_refresh;
@@ -422,7 +429,8 @@ impl TaskLease {
                     "缓存格式维护正在等待拉取结束",
                 ));
             }
-            let lease = Self::start(session, automatic, trigger, configured, allow_guest)?;
+            let mut lease = Self::start(session, automatic, trigger, configured, allow_guest)?;
+            lease.sync_generation = sync_generation;
             if configured {
                 session.library_refresh_parallel &= parallel_safe;
             }
@@ -506,6 +514,7 @@ impl TaskLease {
             ticket,
             configured,
             stop: None,
+            sync_generation: None,
         })
     }
 
@@ -1090,6 +1099,19 @@ pub(super) fn write(
     }
     if control.check().is_ok() {
         publish_favorites_timestamp(&context.directory);
+    }
+    if let Ok(value) = &result {
+        with_app(|app| {
+            if lease.sync_generation.is_some_and(|g| {
+                app.sync_store()
+                    .is_ok_and(|s| s.generation == g && s.enabled())
+            }) && !lease.stopped()
+                && lease.owns(app.native(), lease.ticket.as_ref().expect("source ticket"))
+            {
+                user_sync::imported(app, value, path == "/api/gatcha/favlist")?;
+            }
+            Ok(())
+        })?;
     }
     lease.finish(&result)?;
     result

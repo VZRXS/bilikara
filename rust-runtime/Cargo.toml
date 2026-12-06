@@ -1,6 +1,6 @@
 [package]
 name = "bilikara_runtime"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.88"
 
@@ -12,7 +12,17 @@ name = "native_host_alpha"
 required-features = ["native-host"]
 
 [[example]]
+name = "portable_loudness_alpha"
+required-features = ["native-host", "portable-loudness"]
+
+[[example]]
 name = "validate_announcements"
+required-features = ["native-host"]
+
+[[example]]
+# Test-only shell file I/O; reuse the browser fixtures' Runtime dependency graph.
+name = "update_preferences_fixture"
+path = "../src-tauri/examples/update_preferences_fixture.rs"
 required-features = ["native-host"]
 
 [[bin]]
@@ -23,10 +33,13 @@ required-features = ["native-host"]
 name = "bilikara-updater"
 
 [features]
-native-host = ["dep:axum", "dep:tokio-util", "qrcode/svg", "dep:time"]
+native-host = ["dep:axum", "dep:http-body-util", "dep:tokio-util", "qrcode/svg", "dep:time", "dep:roxmltree", "dep:rxing", "dep:socket2", "dep:encoding_rs"]
+portable-loudness = ["dep:symphonia"]
 
 [dependencies]
 base64 = "0.22"
+claxon = "0.4"
+http-body-util = { version = "0.1", optional = true }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "fs", "io-util"] }
 tokio-util = { version = "0.7", optional = true, features = ["io"] }
@@ -36,21 +49,28 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 cosmic-text = { version = "0.17", default-features = false, features = ["std", "swash", "fontconfig"] }
 csv = "1.4"
 ebur128 = { version = "=0.1.10", default-features = false }
+encoding_rs = { version = "0.8", optional = true }
 fs2 = "0.4"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
 getrandom = "0.3"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 libc = "0.2"
 md5 = "0.8"
 mp4 = "0.14"
 png = { version = "0.18.1", default-features = false }
 qrcode = { version = "0.14.1", default-features = false }
 regex = "1"
+socket2 = { version = "0.6", optional = true }
+roxmltree = { version = "=0.20.0", optional = true }
+rxing = { version = "=0.9.3", optional = true, default-features = false, features = ["qrcode", "decoders", "multi_barcode_readers", "encoding_rs"] }
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", features = ["blocking", "json", "cookies"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+# Native checkpoints must restore the same f64 playback timestamps they wrote.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+symphonia = { version = "=0.6.1", optional = true, default-features = false, features = ["aac", "flac", "isomp4"] }
 url = "2"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
@@ -58,9 +78,17 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 webpki-root-certs = "1"
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "bindgen"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+# rquickjs-sys does not ship iOS device or simulator bindings. Generate them
+# against the selected Apple SDK; scripts/ios.mjs supplies its target sysroot.
+rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "bindgen"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_Security", "Win32_System_WindowsProgramming"] }
+windows = { version = "0.61.3", features = ["Security_Authorization_AppCapabilityAccess", "Win32_Networking_NetworkListManager", "Win32_System_Com", "Win32_System_Ole"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_Security", "Win32_System_WindowsProgramming"] }
+
+[build-dependencies]
+serde_json = "1"
 
 [dev-dependencies]
-claxon = "0.4"
 quircs = "=0.10.3"

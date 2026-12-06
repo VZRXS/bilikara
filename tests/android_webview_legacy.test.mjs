@@ -16,8 +16,8 @@ test('actual pre-93 Chromium can render the Android compatibility message before
   t.after(() => rmSync(profile, { recursive: true, force: true }));
   const server = createServer((req, res) => {
     const name = req.url === '/' ? 'android-alpha.html' : req.url.slice(1);
-    if (!['android-alpha.html', 'android-alpha.js', 'android-alpha.css'].includes(name)) return res.writeHead(404).end();
-    res.setHeader('Content-Type', name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8');
+    if (!['android-alpha.html', 'android-alpha.js', 'android-alpha.css', 'startup-i18n.js', 'i18n.json'].includes(name)) return res.writeHead(404).end();
+    res.setHeader('Content-Type', name.endsWith('.json') ? 'application/json' : name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8');
     // Same script/style restrictions as the packaged bootstrap; no unsafe-eval.
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'");
     res.end(readFileSync(new URL('../static/' + name, import.meta.url)));
@@ -72,6 +72,7 @@ test('actual pre-93 Chromium can render the Android compatibility message before
     const listener = event => { if (JSON.parse(event.data).method === 'Page.loadEventFired') { socket.removeEventListener('message', listener); resolve(); } };
     socket.addEventListener('message', listener);
   });
+  await send('Page.addScriptToEvaluateOnNewDocument', {source:"localStorage.setItem('bilikara.ui.language','zh')"});
   await send('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port + '/' });
   await loaded;
   const status = (await send('Runtime.evaluate', { expression: 'document.getElementById("bootstrap-status").textContent', returnByValue: true })).result.value;

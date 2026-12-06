@@ -11,7 +11,7 @@ const event = (type, values) => Object.assign(new Event(type), values);
 
 // Transport boundaries/UI use isolated fixtures. Load the production owners
 // verbatim; actual native dispatch and real RTC have a separate browser gate.
-function ownerFixture(role, { expires } = {}) {
+function ownerFixture(role, { expires, now, random } = {}) {
   class Peer extends EventTarget {
     constructor() {
       super();
@@ -31,18 +31,18 @@ function ownerFixture(role, { expires } = {}) {
   }
   class Socket extends EventTarget {
     static OPEN = 1;
-    constructor() { super(); this.readyState = 1; this.frames = []; }
+    constructor(url, protocols) { super(); this.readyState = 1; this.frames = []; this.protocols = protocols; }
     send(value) { this.frames.push(JSON.parse(value)); }
     close() { this.readyState = 3; }
   }
-  const storage = new Map(), timers = [];
+  const storage = new Map(), timers = [], events = new EventTarget();
   const sandbox = {
     console, crypto: webcrypto, TextEncoder, Event, CustomEvent, URLSearchParams, URL, Response, btoa, performance, AbortController,
     RTCPeerConnection: Peer, WebSocket: Socket,
     fetch: async () => { throw new Error('Unexpected HTTP request'); },
     location: { hash: `#room=${'R'.repeat(27)}&join=${'J'.repeat(43)}${expires === undefined ? '' : `&expires=${expires}`}`, href: 'https://remote.example.test/remote.html', origin: 'https://remote.example.test', protocol: 'https:', hostname: 'remote.example.test' },
     localStorage: { getItem: key => storage.get(key) || '', setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    navigator: { onLine: true }, addEventListener() {}, dispatchEvent() {},
+    navigator: { onLine: true }, addEventListener: events.addEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events),
     // Deterministically reach the production gathering deadline; no long timers
     // or authentication retries escape this isolated fixture.
     setTimeout: (fn, ms) => {
@@ -54,6 +54,8 @@ function ownerFixture(role, { expires } = {}) {
     document: { readyState: 'loading', addEventListener() {}, documentElement: { dataset: {} } },
   };
   sandbox.window = sandbox;
+  if (now) sandbox.Date = class extends Date { static now() { return now(); } };
+  if (random) sandbox.Math = Object.assign(Object.create(Math), {random});
   const context = vm.createContext(sandbox);
   vm.runInContext(source('internet-remote-transport.js'), context);
   const host = role === 'host';
@@ -622,15 +624,328 @@ async function authorizeRemoteFixture(owner) {
   assert.equal(owner.state.sessionReady, true);
 }
 
+test('one established Remote peer loss keeps one reconnect timer in any close order', async () => {
+  for (const order of [['control','bulk','peer'], ['bulk','peer','control'], ['peer','control','bulk']]) {
+    const {owner,sandbox}=ownerFixture('remote');
+    await owner.acceptOffer({type:'offer',sdp:'fixture'});
+    await authorizeRemoteFixture(owner);
+    const {control,bulk,peer}=owner.state;
+    const lose={
+      control:()=>control.close(), bulk:()=>bulk.close(),
+      peer:()=>{peer.connectionState='failed'; peer.dispatchEvent(new Event('connectionstatechange'));},
+    };
+    lose[order[0]]();
+    const timer=owner.state.reconnectTimer;
+    assert.ok(timer);
+    for (const kind of order.slice(1)) lose[kind]();
+    assert.equal(timer.cancelled,false);
+    assert.equal(owner.state.reconnectTimer,timer);
+    assert.equal(owner.state.reconnectAttempts,1);
+
+    timer.fn();
+    await owner.acceptOffer({type:'offer',sdp:'replacement'});
+    attachRemoteLanes(owner);
+    owner.state.bulk.close(); // Replacement failed before authentication/state/identity completed.
+    assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code,'transport_failed');
+    assert.equal(owner.state.reconnectTimer,null);
+  }
+});
+
+test('offline peer loss waits for online and room expiry still cancels a pending reconnect', async () => {
+  const {owner,sandbox}=ownerFixture('remote');
+  await owner.acceptOffer({type:'offer',sdp:'fixture'});
+  await authorizeRemoteFixture(owner);
+  const {control,bulk,socket}=owner.state;
+  sandbox.navigator.onLine=false;
+  owner.scheduleReconnect(); // The offline event may precede either channel's close.
+  bulk.close();
+  control.close();
+  socket.dispatchEvent(event('message',{data:JSON.stringify({type:'host.leave'})}));
+  assert.equal(owner.state.connectionIsError,false);
+  assert.equal(owner.state.reconnectTimer,null);
+
+  sandbox.navigator.onLine=true;
+  owner.scheduleReconnect();
+  const timer=owner.state.reconnectTimer;
+  assert.ok(timer);
+  socket.dispatchEvent(event('close',{code:4003}));
+  assert.equal(timer.cancelled,true);
+  assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code,'room_expired');
+});
+
+test('initial signaling closes allow three backed-off retries, including an immediate online retry', () => {
+  const {owner, sandbox, timers} = ownerFixture('remote', {random:()=>0.5});
+  const state = owner.state;
+  state.password = 'test-only';
+  for (const [i, code] of [1006, 4001, 1011].entries()) {
+    const socket = state.socket;
+    socket.dispatchEvent(new Event('error'));
+    socket.dispatchEvent(event('close', {code}));
+    assert.equal(state.connectionIsError, false);
+    const retry = state.reconnectTimer;
+    assert.equal(retry?.ms, 800 * 2 ** i);
+    if (i === 1) {
+      sandbox.dispatchEvent(new Event('online'));
+      assert.equal(retry.cancelled, true);
+    }
+    const replacement = state.socket;
+    retry.fn();
+    if (i === 1) assert.equal(state.socket, replacement, 'stale backoff cannot spend another retry');
+    assert.ok(state.socket && state.socket !== socket);
+  }
+  assert.equal(timers.filter(timer => timer.ms === 65_000).length, 1);
+  state.socket.dispatchEvent(event('close', {code:1006}));
+  sandbox.dispatchEvent(new Event('online'));
+  assert.equal(state.connectionIsError, true);
+  assert.equal(state.reconnectTimer, null);
+  assert.equal(state.socket, null);
+});
+
+test('initial join overall deadline survives an offline wait and terminates a replacement socket', () => {
+  const {owner, sandbox, timers} = ownerFixture('remote');
+  const state = owner.state;
+  state.password = 'test-only';
+  sandbox.navigator.onLine = false;
+  state.socket.dispatchEvent(event('close', {code:1006}));
+  assert.equal(state.reconnectTimer, null);
+  sandbox.navigator.onLine = true;
+  sandbox.dispatchEvent(new Event('online'));
+  const replacement = state.socket;
+  assert.ok(replacement);
+  sandbox.dispatchEvent(new Event('online'));
+  assert.equal(state.socket, replacement);
+  const deadlines = timers.filter(timer => timer.ms === 65_000);
+  assert.equal(deadlines.length, 1);
+  assert.equal(deadlines[0].cancelled, false);
+  deadlines[0].fn();
+  assert.equal(replacement.readyState, 3);
+  assert.equal(state.reconnectTimer, null);
+  assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code, 'transport_timeout');
+});
+
+test('a replacement during the initial join still stops on a handshake timeout or terminal room close', () => {
+  for (const [closeCode, expected] of [[null,'host_offline'],[4003,'room_expired'],[4004,'protocol_error']]) {
+    const {owner, sandbox} = ownerFixture('remote');
+    const state = owner.state;
+    state.password = 'test-only';
+    state.socket.dispatchEvent(event('close', {code:1006}));
+    state.reconnectTimer.fn();
+    if (closeCode) {
+      state.socket.dispatchEvent(new Event('error'));
+      state.socket.dispatchEvent(event('close', {code:closeCode}));
+    } else {
+      state.socket.dispatchEvent(new Event('open'));
+      state.handshakeTimer.fn();
+    }
+    sandbox.dispatchEvent(new Event('online'));
+    assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code, expected);
+    assert.equal(state.reconnectTimer, null);
+    assert.equal(state.socket, null);
+  }
+});
+
+test('only a service host.join before a recovery offer immediately reopens signaling', async () => {
+  const {owner} = ownerFixture('remote');
+  const notify = (socket, fields = {}) => socket.dispatchEvent(event('message', {
+    data:JSON.stringify({type:'host.join', ...fields}),
+  }));
+  const initial = owner.state.socket;
+  notify(initial);
+  assert.equal(owner.state.socket, initial, 'first join');
+  await owner.acceptOffer({type:'offer',sdp:'initial'});
+  await authorizeRemoteFixture(owner);
+  notify(initial);
+  assert.equal(owner.state.socket, initial, 'healthy session');
+
+  owner.state.bulk.close();
+  const backoff = owner.state.reconnectTimer;
+  notify(initial, {from:'another-peer'});
+  assert.equal(owner.state.socket, initial);
+  const initialFrames = initial.frames.length;
+  notify(initial);
+  const waiting = owner.state.socket;
+  assert.notEqual(waiting, initial, 'skip backoff even if the lost peer is still attached');
+  assert.equal(backoff.cancelled, true);
+  assert.equal(initial.readyState, 3);
+  assert.deepEqual(waiting.protocols, initial.protocols, 'rejoin with the same peer ID');
+  assert.equal(initial.frames.length, initialFrames);
+  backoff.fn();
+  initial.dispatchEvent(event('close', {code:4001}));
+  assert.equal(owner.state.socket, waiting);
+
+  waiting.dispatchEvent(new Event('open'));
+  const deadline = owner.state.handshakeTimer;
+  notify(waiting);
+  const joining = owner.state.socket;
+  assert.notEqual(joining, waiting, 'do not wait for the offer deadline');
+  assert.equal(waiting.readyState, 3);
+  assert.deepEqual(waiting.frames, [], 'no signaling probe');
+  assert.deepEqual(joining.frames, []);
+  assert.equal(deadline.cancelled, true);
+  await owner.acceptOffer({type:'offer',sdp:'new'});
+  const peer = owner.state.peer;
+  notify(joining);
+  assert.equal(owner.state.socket, joining);
+  assert.equal(owner.state.peer, peer, 'keep the new negotiation');
+  joining.dispatchEvent(event('close', {code:4002}));
+  assert.equal(owner.state.socket, null);
+  assert.equal(owner.state.reconnectTimer, null, 'invalid signaling is terminal');
+  assert.equal(owner.state.connectionIsError, true);
+});
+
+test('absent Host retries signaling and offers with jitter until the original recovery limit', async () => {
+  let time = 100_000;
+  const {owner, sandbox} = ownerFixture('remote', {now:()=>time, random:()=>1});
+  await authorizeRemoteFixture(owner);
+  owner.scheduleReconnect();
+  assert.equal(owner.state.reconnectTimer.ms, 960);
+  const end = time + 15 * 60_000;
+  for (let i=0; i<12; i++) {
+    const retry = owner.state.reconnectTimer;
+    time += retry.ms;
+    retry.fn();
+    const socket = owner.state.socket;
+    if (i % 2) socket.dispatchEvent(new Event('open'));
+    const deadline = owner.state.handshakeTimer;
+    time += deadline.ms;
+    deadline.fn();
+    assert.equal(socket.readyState, 3);
+    assert.equal(owner.state.connectionIsError, false);
+    assert.equal(owner.state.reconnectTimer.ms, Math.round(1.2 * Math.min(30_000, 800 * 2 ** (i+1))));
+  }
+  const pending = owner.state.reconnectTimer;
+  time = end - 100;
+  sandbox.BilikaraRemoteTransport.reconnectNow();
+  assert.equal(pending.cancelled, true);
+  const manualSocket = owner.state.socket;
+  pending.fn();
+  assert.equal(owner.state.socket, manualSocket);
+  assert.equal(owner.state.reconnectAttempts, 0);
+  const final = owner.state.handshakeTimer;
+  assert.equal(final.ms, 100);
+  time = end;
+  final.fn();
+  assert.equal(owner.state.reconnectTimer, null);
+  assert.equal(owner.state.connectionIsError, true);
+});
+
+test('room expiry cuts recovery short; first join timeout remains terminal', async () => {
+  let time = 1_000;
+  const {owner,sandbox} = ownerFixture('remote', {expires:time+1500, now:()=>time, random:()=>0});
+  await authorizeRemoteFixture(owner);
+  owner.scheduleReconnect();
+  assert.equal(owner.state.reconnectTimer.ms, 640);
+  time += 640;
+  owner.state.reconnectTimer.fn();
+  owner.state.socket.dispatchEvent(new Event('open'));
+  assert.equal(owner.state.handshakeTimer.ms, 860);
+  time += 860;
+  owner.state.handshakeTimer.fn();
+  assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code,'room_expired');
+  assert.equal(owner.state.reconnectTimer,null);
+  sandbox.BilikaraRemoteTransport.reconnectNow();
+  assert.equal(owner.state.socket,null);
+
+  const first = ownerFixture('remote');
+  first.owner.state.password='test-only';
+  first.owner.state.socket.dispatchEvent(new Event('open'));
+  first.owner.state.handshakeTimer.fn();
+  assert.equal(first.sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code,'host_offline');
+  assert.equal(first.owner.state.reconnectTimer,null);
+});
+
+test('online resumes immediately and a terminal signaling close prevents further automatic retries', async () => {
+  const {owner, sandbox} = ownerFixture('remote');
+  await authorizeRemoteFixture(owner);
+  owner.scheduleReconnect();
+  const pending = owner.state.reconnectTimer;
+  sandbox.navigator.onLine = false;
+  sandbox.dispatchEvent(new Event('offline'));
+  assert.equal(pending.cancelled, true);
+  assert.equal(owner.state.reconnectTimer, null);
+  sandbox.navigator.onLine = true;
+  const previous = owner.state.socket;
+  sandbox.dispatchEvent(new Event('online'));
+  const socket = owner.state.socket;
+  assert.notEqual(socket, previous);
+  socket.dispatchEvent(new Event('error'));
+  socket.dispatchEvent(event('close', {code:4003}));
+  assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code, 'room_expired');
+  sandbox.dispatchEvent(new Event('online'));
+  assert.equal(owner.state.socket, null);
+  assert.equal(owner.state.reconnectTimer, null);
+});
+
+test('KTV rebound waits for same-page proof, ignores stale replies and reports the Host ending', async () => {
+  const {owner, sandbox} = ownerFixture('remote');
+  const events = [];
+  let visibility = 1;
+  sandbox.BilikaraKtvRemote = {
+    presenceSeq: () => visibility, presence: view => events.push(view.connection_id),
+    disconnected: code => events.push(code), transportAway: () => events.push('away'),
+  };
+  owner.state.overlay = {classList:{add(){},remove(){}}};
+  owner.state.identity = 'Fixture';
+  const original = 'a'.repeat(64), replacement = 'b'.repeat(64);
+  const reply = (envelope, data) => owner.handleDataMessage({type:'response', request_id:envelope.id, accepted:true, data});
+  async function admit() {
+    const frames = attachRemoteLanes(owner);
+    owner.handleDataMessage({type:'auth.ok'}); await tick();
+    reply(frames.find(f => f.envelope?.kind === 'state.get').envelope, {revision:1, capabilities:{ktv_page_presence:true}});
+    await tick();
+    owner.handleDataMessage({type:'ktv', data:{connection_id:replacement}});
+    reply(frames.at(-1).envelope, {name:'Fixture'}); await tick();
+    assert.equal(frames.at(-1).envelope.kind, 'ktv.presence');
+    return frames;
+  }
+  const first = await admit();
+  const proof = first.at(-1).envelope.body;
+  assert.equal(proof.connection_id, null); assert.match(proof.page_key, /^[\w-]{43}$/u);
+  reply(first.at(-1).envelope, {connection_id:original}); await tick();
+  visibility = 2;
+  sandbox.BilikaraRemoteTransport.reportKtvAway(false);
+  const hidden = first.at(-1).envelope;
+  assert.equal(hidden.body.seq % 2, 0);
+  visibility = 3;
+  const status = sandbox.fetch('/api/ktv/remote', {method:'POST', body:JSON.stringify({request:{operation:'ktv.status.get'}})});
+  const visible = first.at(-1).envelope;
+  assert.ok(visible.body.seq > hidden.body.seq); assert.equal(visible.body.seq % 2, 1);
+  reply(visible, {connection_id:original}); await status;
+  reply(hidden, {connection_id:replacement}); await tick();
+  assert.deepEqual(events, [original, original]);
+  visibility = 4;
+  owner.resetPeer();
+  const next = await admit();
+  const rebound = next.at(-1).envelope;
+  assert.equal(rebound.body.page_key, proof.page_key);
+  assert.equal(rebound.body.connection_id, original); assert.ok(rebound.body.seq > visible.body.seq);
+  assert.equal(events.at(-1), 'away');
+  owner.handleDataMessage({type:'response',request_id:rebound.id,accepted:false,code:'ktv_host_cancelled'});
+  await tick();
+  assert.equal(events.at(-1), 'away', 'the user should see the private reason on return');
+  visibility = 5;
+  const returning = sandbox.fetch('/api/ktv/remote', {method:'POST', body:JSON.stringify({request:{operation:'ktv.status.get'}})});
+  const retry = next.at(-1).envelope;
+  assert.equal(retry.body.connection_id, original);
+  owner.handleDataMessage({type:'response',request_id:retry.id,accepted:false,code:'ktv_host_cancelled'});
+  await tick();
+  assert.equal(next.at(-1).envelope.body.connection_id, null);
+  reply(next.at(-1).envelope, {connection_id:replacement}); await returning;
+  assert.deepEqual(events.slice(-3), ['away', 'ktv_host_cancelled', replacement]);
+});
+
 test('Invitation expiry is armed only after authentication and keeps the healthy transport open', async () => {
-  const {owner, sandbox, timers} = ownerFixture('remote', {expires: Date.now() + 3_600_000});
-  assert.equal(timers.filter(timer => !timer.cancelled && timer.ms > 60_000).length, 0);
+  const now = 100_000;
+  const {owner, sandbox, timers} = ownerFixture('remote', {expires:now + 3_600_000, now:()=>now});
+  const invitationTimers = () => timers.filter(timer => !timer.cancelled && timer.ms === 3_600_000);
+  assert.equal(invitationTimers().length, 0);
+  assert.equal(owner.state.invitationExpiryTimer, null);
   const notifications = [];
   sandbox.dispatchEvent = value => notifications.push(value.type);
   await authorizeRemoteFixture(owner);
   const peer = new sandbox.RTCPeerConnection(); owner.state.peer = peer;
-  const expiry = timers.findLast(timer => !timer.cancelled && timer.ms > 60_000);
-  assert.ok(expiry, 'authenticated sharing still expires without polling');
+  const expiry = owner.state.invitationExpiryTimer;
+  assert.deepEqual(invitationTimers(), [expiry], 'authenticated sharing still expires without polling');
   const before = notifications.length;
   expiry.fn();
   assert.equal(notifications.length, before + 1);

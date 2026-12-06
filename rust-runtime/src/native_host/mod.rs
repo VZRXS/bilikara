@@ -1,33 +1,78 @@
 //! Opt-in native Host transport. Desktop's Python adapter does not start this
 //! listener. HTTP is a projection/command adapter to the process-wide AppState.
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "macos",
+    target_os = "windows",
+    all(test, target_os = "linux")
+))]
+pub mod android_local;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod android_media;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod desktop_local;
+#[cfg(any(target_os = "android", test))]
+pub use android_media::{android_media_unavailable, configure_android_media};
+#[cfg(any(target_os = "ios", all(test, unix)))]
+mod ios_cast_media;
+#[cfg(target_os = "ios")]
+pub use ios_cast_media::configure_ios_cast_media;
 mod announcements;
 mod api;
 mod automatic_volume;
 mod cache;
+pub(crate) mod cast_session;
+pub use cast_session::platform_stopped as cast_platform_stopped;
 mod catalog;
 mod catalog_append;
+mod client;
+pub use client::{NativeJsonClient, NativeJsonReply, NativeJsonRequest};
 pub mod desktop;
 mod desktop_import;
 mod desktop_import_tool;
 #[cfg(windows)]
 pub(crate) mod desktop_process;
 mod diagnostics;
+pub(crate) mod ear_monitor;
 mod environment;
 mod exports;
+pub use exports::{NativePlaylistExporter, PreparedPlaylistExport, render_rust_export};
 mod files;
 mod internet;
 mod library;
 pub(crate) use library::{LibraryDiagnostic, SourceQueue};
 mod login;
+mod user_sync;
 pub(crate) use login::LoginDiagnostic;
 mod admin;
+#[cfg(test)]
+mod cast_scan_gate_tests;
+mod host_network_store;
 mod maintenance;
+pub mod mobile;
 mod monthly;
-mod network;
+pub(crate) mod native_output;
+pub(crate) mod network;
+mod network_switch;
+pub use network::{NetworkChange, RefreshReason, network_changed, windows_network_changed};
+pub(crate) mod network_diagnostics;
+pub mod output_platform;
 mod owner_enrichment;
 pub(crate) mod preferences;
+pub(crate) mod purek;
 pub(crate) mod ratings;
+pub mod startup;
+#[cfg(test)]
+mod transport_concurrency_tests;
 pub(crate) mod updates;
+
+pub(crate) const SOURCE_COMMIT: Option<&str> = option_env!("BILIKARA_SOURCE_COMMIT");
+const SOURCE_COMMIT_ORIGIN: Option<&str> = option_env!("BILIKARA_SOURCE_COMMIT_ORIGIN");
+
+pub(crate) fn short_source_commit(commit: Option<&str>) -> Option<&str> {
+    commit.and_then(|commit| commit.get(..7))
+}
 
 use crate::app_state::native_session::{Identity, with_app};
 use axum::{
@@ -60,12 +105,42 @@ pub type AssetSource = Arc<dyn Fn(&str) -> Option<Asset> + Send + Sync>;
 /// and a server-generated private temporary path, never a client-supplied path.
 pub type RemoteExportRenderer = Arc<dyn Fn(&str, &Path) -> Result<(), String> + Send + Sync>;
 
+/// Explicit, debug-only admission for isolated profiling/acceptance harnesses.
+/// Products retain their normal platform startup and resource configuration.
+#[cfg(debug_assertions)]
+pub fn configure_development_media(companion: &Path) -> Result<(), String> {
+    configure_media_companion(companion)
+}
+
+#[cfg(debug_assertions)]
+fn configure_media_companion(companion: &Path) -> Result<(), String> {
+    if !companion.is_absolute() || !companion.is_file() {
+        return Err("Android media libraries are missing; reinstall the complete APK".into());
+    }
+    // SAFETY: the native shell or explicit debug harness selected this trusted
+    // prepared library. No HTTP input, PATH search or automatic discovery.
+    let probe = unsafe { crate::experimental_libav::LibavMetadataProbe::load(companion) }
+        .map_err(|_| "Android media libraries are incompatible; reinstall the complete APK")?;
+    if !probe.cast_mux_available() || !probe.live_l1_available() {
+        return Err("Android media companion lacks required cast_mux/L1 capabilities".into());
+    }
+    crate::media_routing::configure(crate::media_routing::Configuration {
+        mode: crate::media_routing::Mode::Default,
+        companion: Some(companion.to_owned()),
+    })
+    .map_err(|_| "Cannot configure Android media libraries".to_owned())?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub(crate) struct ApiError {
     pub status: u16,
     pub code: String,
     pub message: String,
     pub extra: Value,
+    io_facts: Option<Box<(String, Option<i32>)>>,
+    /// Bounded Host diagnostic facts. Never serialized into an API response.
+    diagnostic: Option<Box<Value>>,
 }
 impl ApiError {
     pub(crate) fn new(status: u16, code: &str, message: impl Into<String>) -> Self {
@@ -74,10 +149,35 @@ impl ApiError {
             code: code.into(),
             message: message.into(),
             extra: json!({}),
+            io_facts: None,
+            diagnostic: None,
         }
     }
+    pub(crate) fn with_diagnostic(mut self, diagnostic: Value) -> Self {
+        self.diagnostic = Some(Box::new(diagnostic));
+        self
+    }
+
+    /// Only fixed admission reasons are public. Other diagnostic facts stay Host-only.
+    fn with_reason(mut self, app: &mut crate::app_state::AppState, reason: &'static str) -> Self {
+        app.native_diagnostic(
+            &json!({"event":"cast-admission-error","error_code":self.code,"reason":reason}),
+            now(),
+        );
+        self.extra["diagnostic"] = json!({"reason":reason});
+        self
+    }
+
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new(400, "invalid_request", message)
+    }
+    fn io(code: &str, message: &str, error: std::io::Error) -> Self {
+        let mut result = Self::new(503, code, message);
+        result.io_facts = Some(Box::new((
+            format!("{:?}", error.kind()),
+            error.raw_os_error(),
+        )));
+        result
     }
     fn response(self) -> Response {
         let mut value = self.extra;
@@ -100,18 +200,24 @@ pub(crate) struct HostContext {
     directory: PathBuf,
     cache_root: PathBuf,
     assets: AssetSource,
+    sample_root: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     api_slots: Arc<Semaphore>,
+    ear_slots: Arc<Semaphore>,
     export_slots: Arc<Semaphore>,
     export_renderer: std::sync::OnceLock<RemoteExportRenderer>,
+    prepared_diagnostic: std::sync::Mutex<Option<diagnostics::Prepared>>,
     port: u16,
     desktop: bool,
+    network: network::Control,
     bind_address: std::net::Ipv4Addr,
     allowed_hosts: std::sync::RwLock<Vec<std::net::IpAddr>>,
     bbdown: Option<crate::cache_runtime::bbdown::Executable>,
     aria2: std::sync::Mutex<Option<crate::cache_runtime::aria2::Executable>>,
     aria2_prepare: std::sync::Mutex<()>,
     shutdown_token: Option<String>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    local_media: std::sync::Mutex<desktop_local::LeaseSlot<desktop_local::Lease>>,
     desktop_installation: Option<crate::update_installer::native::Installation>,
     workers: std::sync::Mutex<Vec<thread::JoinHandle<()>>>,
 }
@@ -120,6 +226,7 @@ pub(crate) struct HostContext {
 /// by the platform shell for the complete foreground Host lifetime.
 pub struct NativeHost {
     bootstrap_url: String,
+    json_client: NativeJsonClient,
     context: Arc<HostContext>,
     server: Option<thread::JoinHandle<()>>,
 }
@@ -132,6 +239,14 @@ impl NativeHost {
     }
     pub fn local_port(&self) -> u16 {
         self.context.port
+    }
+    /// Internal consumers (including cast recovery) can observe the newest generation
+    /// without keeping the Host alive or queuing obsolete interface events.
+    pub fn subscribe_network(&self) -> tokio::sync::watch::Receiver<NetworkChange> {
+        self.context.subscribe_network()
+    }
+    pub fn json_client(&self) -> NativeJsonClient {
+        self.json_client.clone()
     }
     /// Trusted shell package metadata, never a version supplied by HTTP/Remote.
     pub fn set_app_version(&self, version: &str) -> Result<(), String> {
@@ -218,6 +333,8 @@ impl HostContext {
 impl Drop for NativeHost {
     fn drop(&mut self) {
         self.context.stop.store(true, Ordering::Release);
+        self.context.network.wake(network::RefreshReason::Poll);
+        network_diagnostics::configure(false);
         let _ = with_app(|app| {
             app.notify_analysis(true);
             Ok(())
@@ -251,6 +368,15 @@ pub(crate) fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|v| v.as_secs_f64())
         .unwrap_or(0.0)
+}
+/// One process-wide origin shared by playback receipts, clock replies and SSE.
+pub(crate) fn host_mono_ms() -> f64 {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.0
 }
 pub(crate) fn token() -> Result<String, ApiError> {
     let mut bytes = [0_u8; 32];
@@ -286,10 +412,38 @@ fn start(
     desktop: bool,
     shutdown_token: Option<String>,
 ) -> Result<NativeHost, ApiError> {
+    let mut progress = startup::Progress {
+        stage: startup::Stage::StateInitialize,
+        last_completed: None,
+    };
+    start_observed(
+        directory,
+        assets,
+        desktop,
+        shutdown_token,
+        None,
+        &mut progress,
+    )
+}
+
+fn start_observed(
+    directory: &Path,
+    assets: AssetSource,
+    desktop: bool,
+    shutdown_token: Option<String>,
+    sample_root: Option<PathBuf>,
+    progress: &mut startup::Progress,
+) -> Result<NativeHost, ApiError> {
+    use startup::Stage;
+    let _ = host_mono_ms();
+    crate::dlna::diagnostics::init_receiver_key();
+    progress.enter(Stage::CacheRecovery);
     let directory = directory
         .canonicalize()
-        .map_err(|_| ApiError::new(503, "storage", "Host 私有目录不可用"))?;
+        .map_err(|e| ApiError::io("storage", "Host 私有目录不可用", e))?;
     let cache_root = directory.join(if desktop { "cache" } else { "media" });
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    android_local::configure(&cache_root);
     let previous_cache = directory.join("media");
     if desktop && !cache_root.exists() && previous_cache.exists() {
         // AppState already holds the data-root lock. Preserve old preview cache
@@ -305,27 +459,34 @@ fn start(
             .map_err(|_| ApiError::new(503, "cache_storage", "无法恢复缓存目录名称"))?;
     }
     std::fs::create_dir_all(&cache_root)
-        .map_err(|_| ApiError::new(503, "storage", "无法创建媒体缓存目录"))?;
+        .map_err(|e| ApiError::io("cache_storage", "无法创建媒体缓存目录", e))?;
     std::fs::create_dir_all(directory.join("logs"))
-        .map_err(|_| ApiError::new(503, "storage", "无法创建诊断目录"))?;
+        .map_err(|e| ApiError::io("storage", "无法创建诊断目录", e))?;
     // No cache worker/listener exists yet. Old staging files cannot belong to a
     // live attempt after the validated restart reset.
     maintenance::collect(&cache_root, true)
-        .map_err(|_| ApiError::new(503, "cache_storage", "无法清理旧媒体缓存"))?;
-    let (listeners, bind_address) = environment::listeners(desktop)?;
-    let port = listeners[0]
-        .local_addr()
-        .map_err(|_| ApiError::invalid("无法确定 Host 端口"))?
-        .port();
+        .map_err(|e| ApiError::io("cache_storage", "无法清理旧媒体缓存", e))?;
+    let preferences = host_network_store::HostNetworkFile::load(&directory);
+    progress.enter(Stage::ListenerBind);
+    let (listeners, bind_address, listener_port) =
+        environment::listeners(desktop, preferences.port)?;
+    let port = listener_port.value;
+    progress.enter(Stage::AccessSetup);
     let host_token = token()?;
     let state_epoch = token()?;
-    let remote_access = network::remote_access(port, &network::bound_addresses(bind_address))?;
+    let network = network::Control::new()?;
+    #[cfg(windows)]
+    if desktop {
+        crate::networking::windows_wlan::install();
+    }
+    progress.enter(Stage::LoginLoad);
     let saved_cookie = if desktop {
         login::load_desktop(&directory)?
     } else {
         login::load(&directory)?
     };
-    let (saved_cookie, cookie_warning) = login::launch_cookie(&directory, saved_cookie);
+    let (saved_cookie, cookie_warning, sync_mid) = login::launch_cookie(&directory, saved_cookie);
+    progress.enter(Stage::PreferencesLoad);
     let saved_preferences = preferences::load(&directory, desktop)?;
     let facts = desktop::update_facts();
     let saved_announcements = crate::announcements::State::load(
@@ -338,14 +499,18 @@ fn start(
         if desktop {
             facts.platform
         } else {
-            "android".into()
+            mobile::platform().into()
         },
     );
-    let bbdown = if desktop {
-        crate::cache_runtime::bbdown::Executable::discover(&directory)
-    } else {
-        None
-    };
+    // DEPRECATED (v0.9): BBDown is no longer bundled, discovered or executed.
+    // A saved `bbdown` source stays visible as unavailable until the user
+    // explicitly selects Rust Native or DownKyi; it is never switched silently.
+    // let bbdown = if desktop {
+    //     crate::cache_runtime::bbdown::Executable::discover(&directory)
+    // } else {
+    //     None
+    // };
+    let bbdown: Option<crate::cache_runtime::bbdown::Executable> = None;
     // Only a selected aria2 backend is a readiness dependency. Probing an
     // optional aria2 binary launches subprocesses (and may time out); Native
     // and BBDown users must not wait for those capability checks at startup.
@@ -365,6 +530,7 @@ fn start(
         None
     };
     // Seed/migrate configured UP sources before any login-triggered refresh.
+    progress.enter(Stage::LibraryLoad);
     let recovered_library = library::initialize(&directory)?;
     library::migrate_pool(&directory)?;
     library::publish_favorites_timestamp(&directory);
@@ -407,24 +573,38 @@ fn start(
                 .push_str(" 曲库来源配置损坏，已备份原文件并恢复默认来源");
         }
         session.cache_policy = saved_preferences.cache;
+        session.user_sync_base_url = saved_preferences.user_sync_base_url;
         session.ui_language = saved_preferences.language;
-        session.remote_access = remote_access;
+        session.network_diagnostics = saved_preferences.network_diagnostics;
+        network_diagnostics::configure(session.network_diagnostics);
+        session.cast.auto_discovery = saved_preferences.purek_auto_discovery;
+        session.network.port = listener_port;
+        session.network.preferences = preferences;
+        let root = user_sync::root(&session.user_sync_base_url, desktop);
+        app.sync_runtime()?.root = root;
         Ok(())
     })?;
+    progress.enter(Stage::ExportCleanup);
     exports::clean_stale(&directory)?;
     let context = Arc::new(HostContext {
         directory,
         cache_root,
+        sample_root: sample_root.or_else(crate::cast_samples::root),
         assets,
         stop: Arc::new(AtomicBool::new(false)),
         api_slots: Arc::new(Semaphore::new(32)),
+        ear_slots: Arc::new(Semaphore::new(16)),
         export_slots: Arc::new(Semaphore::new(1)),
         export_renderer: std::sync::OnceLock::new(),
+        prepared_diagnostic: Default::default(),
         port,
         desktop,
         bind_address,
-        allowed_hosts: std::sync::RwLock::new(crate::networking::local_transport_addresses()),
+        network,
+        allowed_hosts: std::sync::RwLock::default(),
         shutdown_token,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        local_media: std::sync::Mutex::default(),
         desktop_installation: if desktop {
             desktop::installation()
         } else {
@@ -435,12 +615,14 @@ fn start(
         aria2_prepare: std::sync::Mutex::new(()),
         workers: std::sync::Mutex::new(Vec::new()),
     });
+    network::refresh_now(&context, network::RefreshReason::Startup)?;
+    progress.enter(Stage::WorkerStart);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(8)
         .enable_all()
         .build()
-        .map_err(|_| ApiError::new(503, "runtime", "无法启动 Host 网络运行时"))?;
+        .map_err(|e| ApiError::io("runtime", "无法启动 Host 网络运行时", e))?;
     let worker_context = context.clone();
     let server = thread::Builder::new()
         .name("native-host-http".into())
@@ -491,9 +673,10 @@ fn start(
                 }
             })
         })
-        .map_err(|_| ApiError::new(503, "runtime", "无法创建 Host 服务线程"))?;
+        .map_err(|e| ApiError::io("runtime", "无法创建 Host 服务线程", e))?;
     let mut host = NativeHost {
         bootstrap_url: format!("http://127.0.0.1:{port}/bootstrap/{host_token}"),
+        json_client: NativeJsonClient::new(port, host_token, context.stop.clone()),
         context: context.clone(),
         server: Some(server),
     };
@@ -523,6 +706,42 @@ fn start(
                 .map_err(|_| ApiError::new(503, "runtime", "无法创建工具检查线程"))?;
         }
     }
+    let room_context = context.clone();
+    context
+        .spawn("purek-room", move || purek::maintain(room_context))
+        .map_err(|_| ApiError::new(503, "runtime", "无法创建房间连接线程"))?;
+    let output_context = context.clone();
+    context
+        .spawn("purek-output-controller", move || {
+            native_output::controller::maintain(output_context)
+        })
+        .map_err(|_| ApiError::new(503, "runtime", "无法创建播放输出线程"))?;
+    with_app(|app| {
+        let response = app.commit_native_startup();
+        if let Some(error) = response.error() {
+            let mut failure = ApiError::new(503, &error.kind, &error.message);
+            if let Some(details) = error.details.as_ref() {
+                failure.io_facts = details["io_kind"].as_str().map(|kind| {
+                    Box::new((
+                        kind.to_owned(),
+                        details["os_error"]
+                            .as_i64()
+                            .and_then(|n| i32::try_from(n).ok()),
+                    ))
+                });
+            }
+            return Err(failure);
+        }
+        Ok(())
+    })?;
+    with_app(|app| {
+        if app.sync_store()?.generation == 0 {
+            user_sync::login(&context, app, sync_mid)?;
+        }
+        Ok(())
+    })?;
+    progress.enter(Stage::Ready);
+    network::ready(&context);
     Ok(host)
 }
 
@@ -602,17 +821,52 @@ async fn handle(
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Response {
+    let ear_media = request.uri().path().starts_with("/api/ear-monitor/audio/")
+        || request
+            .uri()
+            .path()
+            .starts_with("/api/ear-monitor/original/");
     let response = match handle_inner(context, address, request).await {
         Ok(value) => value,
         Err(error) => error.response(),
     };
     let mut response = response;
     let headers = response.headers_mut();
-    headers.insert("cache-control", "no-store".parse().unwrap());
+    if !ear_media || !headers.contains_key("cache-control") {
+        headers.insert("cache-control", "no-store".parse().unwrap());
+    }
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("x-frame-options", "DENY".parse().unwrap());
     response
+}
+
+// AppState serializes durable commits as well as reads. Even authorization may
+// wait behind filesystem I/O, so it must not park the HTTP runtime's workers.
+async fn state_task<T: Send + 'static>(
+    action: impl FnOnce(&mut crate::app_state::AppState) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(move || with_app(action))
+        .await
+        .map_err(|_| ApiError::new(500, "task", "原生请求处理失败"))?
+}
+
+// Cleanup cannot await from Drop. Keep uncontended release synchronous; only a
+// contended lease is handed off. Runtime shutdown drains these blocking tasks
+// before the Host owner retires media and AppState.
+fn retire_state(
+    action: impl FnOnce(&mut crate::app_state::AppState) -> Result<(), ApiError> + Send + 'static,
+) {
+    let Err(action) = crate::app_state::native_session::try_with_app(action) else {
+        return;
+    };
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn_blocking(move || {
+            let _ = with_app(action);
+        });
+    } else {
+        let _ = with_app(action);
+    }
 }
 
 async fn handle_inner(
@@ -650,31 +904,30 @@ async fn handle_inner(
     };
     if method == Method::GET && path.starts_with("/bootstrap/") {
         validate_entry_navigation(request.headers())?;
-        let secret = path.trim_start_matches("/bootstrap/");
-        with_app(|app| {
-            app.native_authorize(
-                &Identity {
-                    token: secret.to_owned(),
-                    loopback: identity.loopback,
-                    client: String::new(),
-                },
-                true,
-            )
-        })?;
-        return Ok(session_entry(host_entry_page(&query)?, secret));
+        let secret = path.trim_start_matches("/bootstrap/").to_owned();
+        let entry_identity = Identity {
+            token: secret.clone(),
+            loopback: identity.loopback,
+            client: String::new(),
+        };
+        state_task(move |app| app.native_authorize(&entry_identity, true)).await?;
+        return Ok(session_entry(host_entry_page(&query)?, &secret));
     }
     if method == Method::GET && matches!(path.as_str(), "/remote" | "/remote/" | "/remote.html") {
         validate_entry_navigation(request.headers())?;
-        let device_token = with_app(|app| {
+        let entry_identity = identity.clone();
+        let device_token = state_task(move |app| {
             // LAN entry is open, as in the Python Host. A device cookie only
             // binds its Remote identity; it never grants Host authority.
             // Preserve existing Host/Remote cookies and avoid a refresh loop.
-            if app.native_authorize(&identity, false).is_ok() {
+            if app.native_authorize(&entry_identity, false).is_ok() {
                 Ok(None)
             } else {
-                app.native_join_remote(&identity.token, token()?).map(Some)
+                app.native_join_remote(&entry_identity.token, token()?)
+                    .map(Some)
             }
-        })?;
+        })
+        .await?;
         if let Some(device_token) = device_token {
             return Ok(session_entry(EntryPage::Remote, &device_token));
         }
@@ -694,10 +947,30 @@ async fn handle_inner(
             json!({"ok":true,"status":"ready","backend":"rust"}),
         ));
     }
+    // Clock sampling must not queue behind ordinary API admission or slow I/O.
+    if path == "/api/ear-monitor/clock" && method == Method::GET {
+        let rtt = network_diagnostics::enabled()
+            .then(|| {
+                request
+                    .headers()
+                    .get("x-ear-rtt-ms")?
+                    .to_str()
+                    .ok()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .flatten()
+            .filter(|ms| *ms <= 8000);
+        return ear_monitor::clock(identity, address.ip(), rtt).await;
+    }
+    if path.starts_with("/api/ear-monitor/") {
+        return ear_monitor::route(context, identity, address.ip(), request).await;
+    }
     if matches!(
         path.as_str(),
         "/api/app/shutdown"
             | "/api/app/export-status"
+            | "/api/app/native-local-media"
             | "/api/app/update/activate"
             | "/api/app/update/install"
             | "/api/app/update/cancel"
@@ -718,8 +991,29 @@ async fn handle_inner(
         {
             return Err(ApiError::new(403, "shutdown", "关闭凭证无效"));
         }
+        if path == "/api/app/native-local-media" {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                let bytes = axum::body::to_bytes(request.into_body(), 8192)
+                    .await
+                    .map_err(|_| ApiError::invalid("Invalid native local media operation"))?;
+                let body = serde_json::from_slice(&bytes)
+                    .map_err(|_| ApiError::invalid("Invalid native local media operation"))?;
+                let result =
+                    tokio::task::spawn_blocking(move || desktop_local::request(&context, body))
+                        .await
+                        .map_err(|_| ApiError::invalid("Native local media operation failed"))??;
+                return Ok(json_response(200, json!({"ok":true,"data":result})));
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            return Err(ApiError::new(
+                503,
+                "native_local_unavailable",
+                "Native local media unavailable",
+            ));
+        }
         if path == "/api/app/export-status" {
-            let language = with_app(|app| Ok(app.native().ui_language))?;
+            let language = state_task(|app| Ok(app.native().ui_language)).await?;
             return Ok(json_response(
                 200,
                 json!({"ok":true,"data":{"active":context.export_slots.available_permits() == 0,"language":language}}),
@@ -752,15 +1046,74 @@ async fn handle_inner(
             return Ok(json_response(200, json!({"ok":true,"data":result})));
         }
         context.stop.store(true, Ordering::Release);
-        let _ = with_app(|app| {
+        let _ = state_task(|app| {
             app.notify_analysis(true);
             Ok(())
-        });
+        })
+        .await;
         return Ok(json_response(200, json!({"ok":true})));
     }
-    let host = with_app(|app| app.native_authorize(&identity, false))?;
+    let request_identity = identity.clone();
+    let host = state_task(move |app| app.native_authorize(&request_identity, false)).await?;
     if path == "/api/events" && method == Method::GET {
-        return event_stream(context, identity, host).await;
+        // The page's own per-tab key lets a stream that returns from the
+        // background rebind to its KTV presence. It carries no authority.
+        let parameter = |name: &str| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+        let resume_key = if host {
+            String::new()
+        } else {
+            parameter("client_id")
+                .filter(|value| purek::assistance::valid_resume_key(value))
+                .unwrap_or_default()
+        };
+        // The page's visibility sequence orders this stream against its
+        // away reports; an absent or invalid value never clears a report.
+        let seq = parameter("ktv_seq")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        return event_stream(context, identity, host, resume_key, seq).await;
+    }
+    let meter = !host && network_diagnostics::enabled();
+    let request = if meter {
+        request.map(|body| metered_body(body, network_diagnostics::RemoteDown))
+    } else {
+        request
+    };
+    let result = authorized_request(context, identity, host, request, method, path, query).await;
+    if meter {
+        Ok(result
+            .unwrap_or_else(ApiError::response)
+            .map(|body| metered_body(body, network_diagnostics::RemoteUp)))
+    } else {
+        result
+    }
+}
+
+fn metered_body(body: Body, direction: network_diagnostics::Direction) -> Body {
+    use http_body_util::BodyExt;
+    Body::new(body.map_frame(move |frame| {
+        if let Some(data) = frame.data_ref() {
+            network_diagnostics::add(direction, data.len() as u64);
+        }
+        frame
+    }))
+}
+
+async fn authorized_request(
+    context: Arc<HostContext>,
+    identity: Identity,
+    host: bool,
+    request: Request<Body>,
+    method: Method,
+    path: String,
+    query: String,
+) -> Result<Response, ApiError> {
+    if path == "/api/cast/self-test/download" && method == Method::GET {
+        return cast_session::self_test::download(&identity);
     }
     if matches!(
         path.as_str(),
@@ -773,13 +1126,26 @@ async fn handle_inner(
         if !host {
             return Err(ApiError::new(403, "host_only", "媒体只供 Host 播放"));
         }
+        if path.starts_with("/media/native-output/") {
+            return tokio::task::spawn_blocking(move || {
+                native_output::preview::media(&path, method == Method::HEAD)
+            })
+            .await
+            .map_err(|_| ApiError::new(500, "output_task", "本机输出读取失败"))?;
+        }
         return files::media(&context, &path, request.headers(), method == Method::HEAD).await;
     }
     if !path.starts_with("/api/") && matches!(method, Method::GET | Method::HEAD) {
         if matches!(path.as_str(), "/" | "/index.html") && !host {
             return Err(ApiError::new(403, "host_only", "请使用手机点歌页面"));
         }
-        return files::asset(&context, &path, method == Method::HEAD);
+        // Desktop assets canonicalize paths and read from disk. Slow storage
+        // must not stop unrelated connections, media I/O or network deadlines.
+        return tokio::task::spawn_blocking(move || {
+            files::asset(&context, &path, method == Method::HEAD)
+        })
+        .await
+        .map_err(|_| ApiError::new(500, "task", "原生请求处理失败"))?;
     }
     let permit = context
         .api_slots
@@ -787,28 +1153,60 @@ async fn handle_inner(
         .try_acquire_owned()
         .map_err(|_| ApiError::new(429, "busy", "Host 请求较多，请稍后重试"))?;
     let body = if method == Method::POST {
-        if !request
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .starts_with("application/json")
+        let empty_refresh =
+            path == "/api/network/refresh" && !request.headers().contains_key("content-type");
+        if !empty_refresh
+            && !request
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .starts_with("application/json")
         {
             return Err(ApiError::new(415, "content_type", "仅支持 JSON 请求"));
         }
         let bytes = tokio::time::timeout(
             Duration::from_secs(5),
-            to_bytes(request.into_body(), 64 * 1024),
+            to_bytes(
+                request.into_body(),
+                if host
+                    && matches!(
+                        path.as_str(),
+                        "/api/purek/decode"
+                            | "/api/diagnostics/package"
+                            | "/api/diagnostics/markdown"
+                            | "/api/diagnostics/prepare"
+                    )
+                {
+                    512 * 1024
+                } else {
+                    64 * 1024
+                },
+            ),
         )
         .await
         .map_err(|_| ApiError::new(408, "timeout", "请求接收超时"))?
         .map_err(|_| ApiError::new(413, "body_too_large", "请求过大"))?;
-        serde_json::from_slice(&bytes).map_err(|_| ApiError::invalid("JSON 格式无效"))?
+        if path == "/api/network/refresh" && bytes.is_empty() {
+            json!({})
+        } else if empty_refresh {
+            return Err(ApiError::new(415, "content_type", "仅支持 JSON 请求"));
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| ApiError::invalid("JSON 格式无效"))?
+        }
     } else {
         json!({})
     };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        if method == Method::POST && path == "/api/diagnostics/prepare" {
+            return diagnostics::prepare(&context, &identity, &body);
+        }
+        if method == Method::GET
+            && let Some(token) = path.strip_prefix("/api/diagnostics/prepared/")
+        {
+            return diagnostics::prepared(&context, &identity, token, &query);
+        }
         if context.desktop && method == Method::POST && path == "/api/diagnostics/package" {
             return diagnostics::package(&context, &identity, &body);
         }
@@ -943,26 +1341,73 @@ fn session_entry(page: EntryPage, token: &str) -> Response {
     response
 }
 
+/// The single pending expiry check for away KTV presences. It retires what
+/// expired and reschedules itself for the next deadline, so repeated
+/// disconnects never accumulate timers and the Host sees expiry without polling.
+fn schedule_away_expiry(delay: Duration) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            tokio::time::sleep(delay + Duration::from_millis(250)).await;
+            retire_state(|app| {
+                if let Some(next) = purek::assistance::away_tick(app) {
+                    schedule_away_expiry(next);
+                }
+                Ok(())
+            });
+        });
+    }
+}
+
 async fn event_stream(
     context: Arc<HostContext>,
     identity: Identity,
     host: bool,
+    resume_key: String,
+    seq: u64,
 ) -> Result<Response, ApiError> {
-    struct LanConnection(Option<String>);
+    struct LanConnection(Option<String>, Option<String>);
     impl Drop for LanConnection {
         fn drop(&mut self) {
-            if let Some(key) = &self.0 {
-                let _ = with_app(|app| {
-                    app.native_close_lan_connection(key);
+            if let Some(id) = self.1.take() {
+                retire_state(move |app| {
+                    // Losing a stream is not leaving: a resumable page keeps its
+                    // presence and session through the bounded away grace.
+                    if let Some(grace) = purek::assistance::detach_lan(app, &id) {
+                        schedule_away_expiry(grace);
+                    }
+                    Ok(())
+                });
+            }
+            if let Some(key) = self.0.take() {
+                retire_state(move |app| {
+                    app.native_close_lan_connection(&key);
                     Ok(())
                 });
             }
         }
     }
-    let connection = LanConnection(with_app(|app| app.native_open_lan_connection(&identity))?);
+    let connection_identity = identity.clone();
+    // Return the guard from the blocking task itself: a disconnected request
+    // may discard its result after admission, and must still retire the stream.
+    let connection = state_task(move |app| {
+        let key = app.native_open_lan_connection(&connection_identity)?;
+        let mut connection = LanConnection(key, None);
+        if connection.0.is_some() {
+            connection.1 = Some(purek::assistance::open_lan_stream(
+                app,
+                &connection_identity,
+                &resume_key,
+                seq,
+            )?);
+        }
+        Ok(connection)
+    })
+    .await?;
     let (reader, mut writer) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let _connection = connection;
+        let connection_id = _connection.1.clone();
+        let mut last_ktv = None;
         let mut last_revision = None;
         while !context.stop.load(Ordering::Acquire) {
             // Register before reading state so a commit during the snapshot or
@@ -971,34 +1416,46 @@ async fn event_stream(
             tokio::pin!(changed);
             changed.as_mut().enable();
             let identity = identity.clone();
+            let connection_id = connection_id.clone();
             let value = tokio::task::spawn_blocking(move || {
                 with_app(|app| {
                     app.native_authorize(&identity, false)?;
-                    app.native_sse_frame(host)
+                    let private = connection_id
+                        .as_ref()
+                        .map(|id| purek::assistance::connection_frame(app, id));
+                    let (revision, frame) = app.native_sse_frame(host)?;
+                    Ok((revision, frame, private))
                 })
             })
             .await;
-            let Ok(Ok((current_revision, cached_frame))) = value else {
+            let Ok(Ok((current_revision, cached_frame, private))) = value else {
                 break;
             };
             let revision = Some(current_revision);
-            let frame = if revision == last_revision {
+            let mut frame = if revision == last_revision {
                 // Named heartbeat reaches EventSource listeners; an SSE
                 // comment alone cannot detect a silently stalled connection.
-                format!(
-                    "event: heartbeat\ndata: {{\"state_revision\":{}}}\n\n",
-                    current_revision
-                )
+                ear_monitor::heartbeat(current_revision)
             } else {
                 last_revision = revision;
                 cached_frame.to_string()
             };
+            if let Some(private) = private {
+                let encoded = private.to_string();
+                if last_ktv.as_ref() != Some(&encoded) {
+                    frame.push_str(&format!("event: ktv\ndata: {encoded}\n\n"));
+                    last_ktv = Some(encoded);
+                }
+            }
             if !matches!(
                 tokio::time::timeout(Duration::from_secs(5), writer.write_all(frame.as_bytes()))
                     .await,
                 Ok(Ok(()))
             ) {
                 break;
+            }
+            if !host {
+                network_diagnostics::add(network_diagnostics::RemoteUp, frame.len() as u64);
             }
             tokio::select! {
                 _ = changed => {},

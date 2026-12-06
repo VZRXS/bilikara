@@ -21,7 +21,7 @@ let parser, rejected_id;
 parser = markupSummary();
 Object.assign(parser, markupSummary(this.html));
 assert.ok(!hasContent(new Set(Array.from(new Set(["video", "audio", "iframe", "canvas"])).filter(value => contains(value, new Set((Symbol.iterator in Object(parser.tags) ? parser.tags : Object.keys(parser.tags))))))));
-assert.deepEqual(parser.scripts, ["/webview-compat.js", "/webview83.js", "/presentation-scene.js", "/presentation-renderer.js", "/presentation-sync.js", "/android-presentation.js", "/incoming-request.js", "/presentation-feedback.js", "/fullscreen-controls.js", "/controller.js"]);
+assert.deepEqual(parser.scripts, ["/webview-compat.js", "/webview83.js", "/presentation-scene.js", "/presentation-renderer.js", "/presentation-sync.js", "/android-presentation.js", "/incoming-request.js", "/presentation-feedback.js", "/fullscreen-controls.js", "/native-output.js", "/qrcode-generator.js", "/controller.js"]);
 assert.ok(hasContent(Array.from(new Set(["controller-shell", "controller-stage-frame", "controller-empty", "controller-status", "controller-output-control", "controller-exit", "controller-remote-popover", "controller-remote-qr-image", "controller-remote-url-link", "controller-internet-remote-meta", "controller-internet-remote-connection-count", "controller-internet-remote-room", "controller-internet-remote-qr-image", "controller-internet-remote-qr-placeholder", "controller-internet-remote-password", "controller-error", "controller-unavailable"])).every(value => contains(value, parser.ids))));
 assert.ok(contains("candidate?.qr_image", this.source));
 assert.ok(contains("candidate?.password", this.source));
@@ -33,8 +33,10 @@ assert.ok(!contains(rejected_id, parser.ids));
 async test_output_video_is_muted_clock_follower_and_never_host_authority() {
 assert.ok(contains("candidate?.type !== \"master-state\"", this.source));
 assert.ok(contains("document.createElement(\"video\")", this.source));
-assert.ok(contains("video.muted = true", this.source));
-assert.ok(contains("video.defaultMuted = true", this.source));
+assert.ok(contains("video.muted = !scene.nativeOutput", this.source));
+assert.ok(contains("video.defaultMuted = !scene.nativeOutput", this.source));
+assert.ok(contains("if(state.scene?.nativeOutput)", this.source));
+assert.ok(contains("video.playbackRate=1", this.source));
 assert.ok(contains("sync.planClockCorrection", this.source));
 assert.ok(contains("BroadcastChannel(sync.channelName)", this.source));
 assert.ok(contains("localStorage.setItem(sync.storageKey", this.source));
@@ -53,6 +55,14 @@ assert.ok(contains("grid-template-rows: minmax(0, 1fr)", frame));
 assert.ok(contains("min-width: 0", video));
 assert.ok(contains("min-height: 0", video));
 assert.ok(contains("object-fit: contain", video));
+// Known media dimensions size the element to the contained picture.
+const sized = splitOnce(splitOnce(this.css, ".presentation-output-frame.has-video-aspect video[data-presentation-output-video] {")[1], "}")[0];
+assert.ok(contains("width: min(100vw, 100vh * var(--presentation-video-aspect))", sized));
+assert.ok(contains("height: min(100vh, 100vw / var(--presentation-video-aspect))", sized));
+assert.ok(contains("video.addEventListener(\"loadedmetadata\", () => syncVideoAspect(video))", this.source));
+assert.ok(contains("video.addEventListener(\"resize\", () => syncVideoAspect(video))", this.source));
+const retire = splitOnce(splitOnce(this.source, "function retireVideo()")[1], "function renderOverlay")[0];
+assert.ok(contains("elements.frame.classList.remove(\"has-video-aspect\")", retire));
 },
 async test_output_geometry_is_desktop_only_event_driven_and_released() {
 let body, value;

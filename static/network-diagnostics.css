@@ -1,0 +1,20 @@
+#network-status[hidden], #network-diagnostics-row[hidden], #network-status-advice[hidden] { display: none; }
+#network-status { flex: none; width: auto; height: 44px; }
+#network-status-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; width: auto; height: 44px; margin: 0; padding: 0 10px; border-radius: 14px;
+  color: var(--ink); font-variant-numeric: tabular-nums;
+}
+#network-status[data-poor="true"] #network-status-button { color: var(--danger, #b44d28); }
+#network-status-summary { display: none; }
+@media (min-width: 1280px) {
+  #network-status-summary { display: block; margin-left: 6px; white-space: pre; font-size: 11px; line-height: 12px; text-align: start; }
+}
+#network-status-detail { text-align: start; white-space: normal; }
+#network-status-detail > span { display: block; margin-top: 6px; }
+#network-status-readings { white-space: pre-line; font-variant-numeric: tabular-nums; }
+#network-status-advice { font-weight: 700; }
+html[data-network-diagnostics][data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar .top-controls {
+  display: flex; width: auto; margin-left: auto;
+}
+html[data-network-diagnostics][data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar .top-controls > :not(#network-status) { display: none; }

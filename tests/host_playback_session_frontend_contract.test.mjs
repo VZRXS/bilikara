@@ -226,7 +226,7 @@ assert.deepEqual(result["retryBusyObservations"], 2);
 },
 async run_foundation(body) {
 let clock_recovery_cleanup, completed, equality, foundation, listener_lifecycle, recovery, resets, script, seek_cleanup;
-clock_recovery_cleanup = (await this.source_slice("function clearAndroidAudioClockRecovery", "function clearWebKitAudioStarvationTimer"));
+clock_recovery_cleanup = (await this.source_slice("function clearSplitAudioClockRecovery", "function clearWebKitAudioStarvationTimer"));
 equality = (await this.source_slice("function playbackProgramDescriptorsEqual", "function isValidHostMediaLocator"));
 listener_lifecycle = (await this.source_slice("function clearLocalPlayerEventListeners", "function clearLocalPlayerSeekState"));
 seek_cleanup = (await this.source_slice("function takeLocalPlayerSeekCompletion", "function playerDelayOverlay"));
@@ -974,6 +974,11 @@ function exercise(firstItem, replacementItem, logicalPlayIntent, currentTime) {
   };
 }
 
+state.remoteModePausedItem = "song-a";
+const bootItem = item({ artifactId: "return-artifact" });
+installSnapshot(1, bootItem);
+const resumed = reconcileHostPlaybackSession(bootItem);
+const remoteReturn = {play:resumed.session.logicalPlayIntent, remaining:state.remoteModePausedItem};
 const recache = exercise(
   item({ artifactId: "artifact-1" }),
   item({ artifactId: "artifact-2" }),
@@ -1012,9 +1017,10 @@ const staleVariantRestore = {
   logicalPlayIntent: staleRestoreReplacement.session.logicalPlayIntent,
 };
 process.stdout.write(JSON.stringify({
-  recache, variant, differentIncarnation, staleVariantRestore,
+  remoteReturn, recache, variant, differentIncarnation, staleVariantRestore,
 }));
 `));
+assert.deepEqual(result.remoteReturn, {play:false,remaining:null});
 assert.deepEqual(result["recache"], {["oldPhase"]: "retired", ["replacementPhase"]: "binding", ["restore"]: {["itemId"]: "song-a", ["itemIncarnationId"]: "i-a", ["variantId"]: "instrumental", ["currentTime"]: 41.25, ["wasPlaying"]: true}, ["logicalPlayIntent"]: true, ["counts"]: {["video"]: 1, ["audio"]: 1}});
 assert.deepEqual(result["variant"], {["oldPhase"]: "retired", ["replacementPhase"]: "binding", ["restore"]: {["itemId"]: "song-a", ["itemIncarnationId"]: "i-a", ["variantId"]: "vocal", ["currentTime"]: 27.5, ["wasPlaying"]: false}, ["logicalPlayIntent"]: false, ["counts"]: {["video"]: 1, ["audio"]: 1}});
 assert.deepEqual(result["differentIncarnation"], {["oldPhase"]: "retired", ["replacementPhase"]: "binding", ["restore"]: null, ["logicalPlayIntent"]: true, ["counts"]: {["video"]: 1, ["audio"]: 1}});
