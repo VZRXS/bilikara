@@ -544,6 +544,9 @@ pub(super) fn route(
                 })
         });
     }
+    if path == "/api/cast/connect" {
+        return connect(context, identity, method, body);
+    }
     with_app(|app| {
         app.native_authorize(identity, path != "/api/cast/command")?;
         if path == "/api/cast/retry-now" && !body.as_object().is_some_and(serde_json::Map::is_empty)
@@ -554,19 +557,7 @@ pub(super) fn route(
                 "Expected an empty retry request",
             ));
         }
-        if method != Method::POST || !body.is_object() {
-            return Err(ApiError::invalid("Cast requires POST JSON"));
-        }
-        if app.native_session_choice_pending() {
-            return Err(ApiError::new(
-                409,
-                "session_choice_pending",
-                "Choose a session first",
-            ));
-        }
-        if context.stop.load(Ordering::Acquire) {
-            return Err(ApiError::new(503, "stopped", "Host stopped"));
-        }
+        validate_cast_request(app, context, method, body)?;
         if path == "/api/cast/command"
             && matches!(
                 body["command"].as_str(),
@@ -773,115 +764,6 @@ pub(super) fn route(
                     .replace(Request::Discover(location), Phase::Discovering);
                 app.native().cast.network_facts = crate::cast_platform::network_facts();
             }
-            "/api/cast/connect" => {
-                let session = app.native();
-                if session.local_output.controller.owns_playback
-                    || session.cast.room_busy
-                    || (session.cast.connected
-                        && session.cast.room.as_ref().and_then(|room| room.room_kind())
-                            == Some("home"))
-                {
-                    return Err(ApiError::new(
-                        409,
-                        "cast_busy",
-                        "Stop the current output operation first",
-                    ));
-                }
-                if body.get("device_key").is_none() && body.get("purek_qr").is_none() {
-                    let room = if let Some(url) =
-                        body["url"].as_str().or(body["description_url"].as_str())
-                    {
-                        super::purek::Room::from_input_at(
-                            url,
-                            app.native().cast.discovered_pairing_location(None),
-                        )?
-                    } else {
-                        app.native().cast.room.clone().ok_or_else(|| {
-                            ApiError::invalid("Prepare or discover a receiver first")
-                        })?
-                    };
-                    let output = crate::cast_platform::OutputLease::acquire_retained()
-                        .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
-                    app.native().cast.room_generation += 1;
-                    admit_prepared(
-                        app,
-                        context,
-                        room,
-                        output,
-                        body["address_confirmed"] == true,
-                        None,
-                    )?;
-                    return Ok(json!({"accepted":true,"operation_id":app.native().cast.operation}));
-                }
-                let qr = body
-                    .get("purek_qr")
-                    .map(|_| text(body, "purek_qr"))
-                    .transpose()?;
-                let discovered = app
-                    .native()
-                    .cast
-                    .discovered_pairing_location(body["device_key"].as_str());
-                let qr = match (qr, discovered) {
-                    (Some(raw), Some(location)) => {
-                        super::purek::Room::parse_at(&raw, Some(location))?
-                            .authorization
-                            .map(|room| PairingRoom::Prepared(Box::new(room)))
-                    }
-                    (raw, _) => raw.map(PairingRoom::Raw),
-                };
-                let renderer = if qr.is_some() {
-                    None
-                } else {
-                    let key = text(body, "device_key")?;
-                    Some(Box::new(
-                        app.native()
-                            .cast
-                            .renderers
-                            .iter()
-                            .find(|r| renderer_key(r) == key)
-                            .cloned()
-                            .ok_or_else(|| {
-                                ApiError::new(
-                                    409,
-                                    "cast_renderer_unavailable",
-                                    "Discover the receiver again",
-                                )
-                            })?,
-                    ))
-                };
-                let snapshot = app.native_snapshot(true)?;
-                let output = crate::cast_platform::OutputLease::acquire_retained()
-                    .map_err(|error| ApiError::new(409, error.code(), error.code()))?;
-                app.native().cast.platform_output_id = Some(output.id());
-                app.native().cast.platform_stop_error = None;
-                app.native().cast.network_facts = crate::cast_platform::network_facts();
-                if !app.native().cast.owns_playback
-                    || Some(app.native().cast.playback_generation)
-                        != snapshot["playback_generation"].as_u64()
-                {
-                    app.native().cast.position = local_position(&app.native().cast, &snapshot);
-                    app.native().cast.paused = local_paused(&app.native().cast, &snapshot);
-                }
-                app.native().cast.playback_generation =
-                    snapshot["playback_generation"].as_u64().unwrap_or(0);
-                app.native().cast.replace(
-                    Request::Connect {
-                        output,
-                        renderer,
-                        qr,
-                        confirmed: body["address_confirmed"] == true,
-                        location: None,
-                        assisted: None,
-                    },
-                    Phase::Connecting,
-                );
-                app.native().cast.room = None;
-                app.native().cast.room_generation += 1;
-                app.native().cast.room_busy = true;
-                app.native().cast.room_error = None;
-                app.native().cast.owns_playback = snapshot["current_item"].is_object();
-                app.native().cast.output_enabled = true;
-            }
             "/api/cast/disconnect" => {
                 // The compatibility test disconnects the ordinary session first
                 // (its registration is still revoked by replace below) but needs
@@ -908,6 +790,228 @@ pub(super) fn route(
         app.native().revision += 1;
         ensure_worker(app, context)?;
         Ok(json!({"accepted":true,"operation_id":app.native().cast.operation}))
+    })
+}
+
+fn validate_cast_request(
+    app: &mut crate::app_state::AppState,
+    context: &HostContext,
+    method: &Method,
+    body: &Value,
+) -> Result<(), ApiError> {
+    if method != Method::POST || !body.is_object() {
+        return Err(ApiError::invalid("Cast requires POST JSON"));
+    }
+    if app.native_session_choice_pending() {
+        return Err(ApiError::new(
+            409,
+            "session_choice_pending",
+            "Choose a session first",
+        ));
+    }
+    if context.stop.load(Ordering::Acquire) {
+        return Err(ApiError::new(503, "stopped", "Host stopped"));
+    }
+    Ok(())
+}
+
+pub(super) struct NativeHandoff {
+    deadline: std::time::Instant,
+    room_generation: Option<u64>,
+}
+
+impl NativeHandoff {
+    pub(super) fn ready(&mut self, app: &mut crate::app_state::AppState) -> Result<bool, ApiError> {
+        let session = app.native();
+        if !session.local_output.controller.owns_playback {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= self.deadline {
+            return Err(ApiError::new(
+                409,
+                "cast_native_output_active",
+                "本机原生输出正在停止，请稍后重新连接。",
+            )
+            .with_reason(app, "native_output"));
+        }
+        self.room_generation = Some(session.cast.room_generation);
+        super::native_output::controller::release_for_connect(app);
+        Ok(false)
+    }
+}
+
+/// Revalidate admission and claim the receiver under the same lock. The
+/// native controller needs that lock to publish its completed local handback.
+pub(super) fn with_connect_handoff(
+    mut attempt: impl FnMut(
+        &mut crate::app_state::AppState,
+        &mut NativeHandoff,
+    ) -> Result<Option<Value>, ApiError>,
+) -> Result<Value, ApiError> {
+    let mut handoff = NativeHandoff {
+        deadline: std::time::Instant::now() + Duration::from_secs(3),
+        room_generation: None,
+    };
+    loop {
+        if let Some(value) = with_app(|app| {
+            if handoff
+                .room_generation
+                .is_some_and(|generation| generation != app.native().cast.room_generation)
+            {
+                return Err(ApiError::new(
+                    409,
+                    "cast_cancelled",
+                    "Receiver changed during output handoff",
+                ));
+            }
+            attempt(app, &mut handoff)
+        })? {
+            return Ok(value);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn connect(
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    method: &Method,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    with_connect_handoff(|app, handoff| {
+        app.native_authorize(identity, true)?;
+        validate_cast_request(app, context, method, body)?;
+        let cast = &app.native().cast;
+        if cast.pipeline_running || cast.self_test.running {
+            let reason = if cast.self_test.running {
+                "self_test"
+            } else {
+                "pipeline"
+            };
+            return Err(ApiError::new(409, "cast_busy", "Pipeline test is running")
+                .with_reason(app, reason));
+        }
+        let session = app.native();
+        if session.cast.room_busy
+            || (session.cast.connected
+                && session.cast.room.as_ref().and_then(|room| room.room_kind()) == Some("home"))
+        {
+            let reason = if session.cast.room_busy {
+                "room_busy"
+            } else {
+                "receiver_connected"
+            };
+            return Err(
+                ApiError::new(409, "cast_busy", "Stop the current output operation first")
+                    .with_reason(app, reason),
+            );
+        }
+        if body.get("device_key").is_none() && body.get("purek_qr").is_none() {
+            let room = if let Some(url) = body["url"].as_str().or(body["description_url"].as_str())
+            {
+                super::purek::Room::from_input_at(
+                    url,
+                    app.native().cast.discovered_pairing_location(None),
+                )?
+            } else {
+                app.native()
+                    .cast
+                    .room
+                    .clone()
+                    .ok_or_else(|| ApiError::invalid("Prepare or discover a receiver first"))?
+            };
+            if !handoff.ready(app)? {
+                return Ok(None);
+            }
+            let output = crate::cast_platform::OutputLease::acquire_retained()
+                .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
+            app.native().cast.room_generation += 1;
+            admit_prepared(
+                app,
+                context,
+                room,
+                output,
+                body["address_confirmed"] == true,
+                None,
+            )?;
+            return Ok(Some(
+                json!({"accepted":true,"operation_id":app.native().cast.operation}),
+            ));
+        }
+        let qr = body
+            .get("purek_qr")
+            .map(|_| text(body, "purek_qr"))
+            .transpose()?;
+        let discovered = app
+            .native()
+            .cast
+            .discovered_pairing_location(body["device_key"].as_str());
+        let qr = match (qr, discovered) {
+            (Some(raw), Some(location)) => super::purek::Room::parse_at(&raw, Some(location))?
+                .authorization
+                .map(|room| PairingRoom::Prepared(Box::new(room))),
+            (raw, _) => raw.map(PairingRoom::Raw),
+        };
+        let renderer = if qr.is_some() {
+            None
+        } else {
+            let key = text(body, "device_key")?;
+            Some(Box::new(
+                app.native()
+                    .cast
+                    .renderers
+                    .iter()
+                    .find(|r| renderer_key(r) == key)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            409,
+                            "cast_renderer_unavailable",
+                            "Discover the receiver again",
+                        )
+                    })?,
+            ))
+        };
+        if !handoff.ready(app)? {
+            return Ok(None);
+        }
+        let snapshot = app.native_snapshot(true)?;
+        let output = crate::cast_platform::OutputLease::acquire_retained()
+            .map_err(|error| ApiError::new(409, error.code(), error.code()))?;
+        app.native().cast.platform_output_id = Some(output.id());
+        app.native().cast.platform_stop_error = None;
+        app.native().cast.network_facts = crate::cast_platform::network_facts();
+        if !app.native().cast.owns_playback
+            || Some(app.native().cast.playback_generation)
+                != snapshot["playback_generation"].as_u64()
+        {
+            app.native().cast.position = local_position(&app.native().cast, &snapshot);
+            app.native().cast.paused = local_paused(&app.native().cast, &snapshot);
+        }
+        app.native().cast.playback_generation =
+            snapshot["playback_generation"].as_u64().unwrap_or(0);
+        app.native().cast.replace(
+            Request::Connect {
+                output,
+                renderer,
+                qr,
+                confirmed: body["address_confirmed"] == true,
+                location: None,
+                assisted: None,
+            },
+            Phase::Connecting,
+        );
+        app.native().cast.room = None;
+        app.native().cast.room_generation += 1;
+        app.native().cast.room_busy = true;
+        app.native().cast.room_error = None;
+        app.native().cast.owns_playback = snapshot["current_item"].is_object();
+        app.native().cast.output_enabled = true;
+        app.native().revision += 1;
+        ensure_worker(app, context)?;
+        Ok(Some(
+            json!({"accepted":true,"operation_id":app.native().cast.operation}),
+        ))
     })
 }
 
@@ -1027,6 +1131,8 @@ fn ensure_worker(
             let input = app.native_cast_input()?;
             let state = &mut app.native().cast;
             state.pending = None;
+            state.room_busy = false;
+            state.connection_cancel = None;
             state.phase = Phase::Idle;
             state.owns_playback = false;
             state.platform_output_id = None;

@@ -21,7 +21,7 @@
       "cast_network_wait_expired"].includes(cast().error_code);
   const switching = () => ["scanning","connecting","searching","restoring"].includes(state.data?.network?.switch?.phase);
   const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnectFresh());
-  const castError=code=>{const key=`cast.error.${code||"unknown"}`,value=t(key);return value===key?t("cast.error.unknown"):value;};
+  const castError=code=>{if(code==="cast_native_output_active")return t("purek.error.native_output_active");const key=`cast.error.${code||"unknown"}`,value=t(key);return value===key?t("cast.error.unknown"):value;};
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
   let selfTest=null,nativeTransition=null,networkRequestPending=false;
   function wake(){for(const check of waiters)check();}
@@ -524,7 +524,7 @@
     paintReceivers();
   }
   const errorKey=code=>["camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
-      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","network","http","identity_changed","busy","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
+      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // Host-only stage and stable code for support reports; never addresses or URLs.
   const errorText=code=>{
     const hint=window.BilikaraKtvScanner.vendorHint(code);

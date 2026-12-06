@@ -234,6 +234,33 @@ test('Host home Pure K candidate only offers a connection check',async t=>{
   await idle(page,'#purek-submit');
 });
 
+test('Android Host scans and connects a home Pure K receiver with DLNA already enabled',async t=>{
+  const page=await openManage(t,{platform:'android'});
+  await page.evaluate(()=>fixture.update({media_output:{target:'native',requested_target:'native'},cast:{renderers:[]}}));
+  const raw='https://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
+  await page.evaluate(raw=>{void fixtureDecode(raw);},raw);
+  await page.waitForFunction(()=>fixture.calls.some(call=>call.path==='/api/purek/prepare'));
+  await page.evaluate(raw=>{
+    fixture.update({purek:{room_kind:'home',room_name:'Home receiver',connection_type:'purek'}});
+    fixture.resolve({connection_type:'purek',authorization_url:raw},'/api/purek/prepare');
+  },raw);
+  await page.waitForFunction(()=>!document.querySelector('#purek-submit').disabled);
+  assert.equal(await page.locator('#ktv-host-authorization').isVisible(),false);
+  assert.equal(await page.locator('#purek-submit').innerText(),dictionary.zh['purek.check']);
+  await page.locator('#purek-submit').click();
+  assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
+  await page.evaluate(()=>fixture.reject('cast_native_output_active'));
+  await idle(page,'#purek-submit');
+  assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['purek.error.native_output_active']);
+  await page.locator('#purek-submit').click();
+  await page.evaluate(()=>{
+    fixture.update({purek:{connected:true},cast:{phase:'active',connected:true,output_enabled:true,operation_id:1},media_output:{target:'purek'}});
+    fixture.resolve({accepted:true,operation_id:1});
+  });
+  await idle(page,'#purek-submit');
+  assert.equal(await page.locator('#purek-submit').innerText(),dictionary.zh['purek.disconnect']);
+});
+
 test('connection preserves physical output; the output switch reserves native ownership until suspension',async t=>{
   const page=await openManage(t);
   await page.evaluate(()=>{fixture.native();state.presentationSession={mode:'localDualScreen',phase:'active',generation:1};});

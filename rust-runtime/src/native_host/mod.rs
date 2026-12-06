@@ -158,6 +158,16 @@ impl ApiError {
         self
     }
 
+    /// Only fixed admission reasons are public. Other diagnostic facts stay Host-only.
+    fn with_reason(mut self, app: &mut crate::app_state::AppState, reason: &'static str) -> Self {
+        app.native_diagnostic(
+            &json!({"event":"cast-admission-error","error_code":self.code,"reason":reason}),
+            now(),
+        );
+        self.extra["diagnostic"] = json!({"reason":reason});
+        self
+    }
+
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new(400, "invalid_request", message)
     }

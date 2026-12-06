@@ -11,8 +11,8 @@ pub(crate) use room::Room;
 fn failure(status: u16, code: &str, message: &str) -> ApiError {
     ApiError::new(status, &format!("purek_{code}"), message)
 }
-fn busy() -> ApiError {
-    failure(409, "busy", "房间操作正在进行，请稍后重试")
+fn busy(app: &mut crate::app_state::AppState, reason: &'static str) -> ApiError {
+    failure(409, "busy", "房间操作正在进行，请稍后重试").with_reason(app, reason)
 }
 pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
     use crate::dlna::ErrorCode as Cause;
@@ -160,13 +160,18 @@ pub(super) fn route(
     };
     with_app(|app| {
         let session = app.native();
-        if session.cast.self_test.running
-            || session.cast.room_busy
-            || session.cast.connected
-            || session.cast.pending.is_some()
-            || session.local_output.controller.owns_playback
-        {
-            return Err(busy());
+        let cast = &session.cast;
+        let reason = if cast.self_test.running {
+            Some("self_test")
+        } else if cast.room_busy {
+            Some("room_busy")
+        } else if cast.connected {
+            Some("receiver_connected")
+        } else {
+            cast.pending.is_some().then_some("pending")
+        };
+        if let Some(reason) = reason {
+            return Err(busy(app, reason));
         }
         session.cast.room_generation += 1;
         session.cast.room_error = None;
@@ -184,17 +189,23 @@ pub(super) fn assisted_connect(
     remote: &str,
     binding: (&str, &str),
 ) -> Result<Value, ApiError> {
-    with_app(|app| {
-        assistance::refresh(app);
-        assistance::validate_check(app, remote, binding)?;
-        if app.native().cast.connected
-            || app.native().cast.room_busy
-            || app.native().cast.owns_playback
-            || app.native().local_output.controller.owns_playback
-        {
-            return Err(busy());
+    super::cast_session::with_connect_handoff(|app, handoff| {
+        assistance::validate_connect(app, remote, binding)?;
+        if context.stop.load(Ordering::Acquire) {
+            return Err(ApiError::new(503, "stopped", "Host stopped"));
         }
-        let room = app.native().cast.room.clone().ok_or_else(busy)?;
+        if app.native().cast.self_test.running {
+            return Err(busy(app, "self_test"));
+        }
+        if !handoff.ready(app)? {
+            return Ok(None);
+        }
+        let room = app
+            .native()
+            .cast
+            .room
+            .clone()
+            .ok_or_else(|| assistance::missing_room(app))?;
         let output = crate::cast_platform::OutputLease::acquire()
             .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
         assistance::begin_check(app, remote, binding)?;
@@ -214,7 +225,13 @@ pub(super) fn assisted_connect(
             assistance::release_io(app, generation, binding.1);
             return Err(error);
         }
-        Ok(assistance::connection_frame(app, remote))
+        Ok(Some(assistance::connection_frame(app, remote)))
+    })
+    .map_err(|mut error| {
+        if error.code == "cast_native_output_active" {
+            error.code = "purek_native_output_active".into();
+        }
+        error
     })
 }
 pub(super) fn maintain(context: Arc<HostContext>) {

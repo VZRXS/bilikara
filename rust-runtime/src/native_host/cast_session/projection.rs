@@ -48,6 +48,7 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "cast_reconnect_exhausted"
         | "cast_receiver_stalled"
         | "cast_transport_stopped" => "purek_output_interrupted",
+        "cast_native_output_active" => "purek_native_output_active",
         "cast_busy" => "purek_busy",
         _ => "purek_output_pipeline",
     }

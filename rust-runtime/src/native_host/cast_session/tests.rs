@@ -1728,6 +1728,167 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
     assert_eq!(state.volume_writes.len(), 1);
 }
 
+fn start_native_controller(host: &Host) {
+    let ctx = host.context.clone();
+    host.context
+        .spawn("native-output", move || {
+            super::super::native_output::controller::maintain(ctx)
+        })
+        .unwrap();
+}
+
+fn select_native_preview() {
+    with_app(|app| {
+        app.native().local_output.controller =
+            super::super::native_output::controller::Controller::selected_preview_for_test();
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn purek_native_handoff_times_out_without_admitting_a_receiver() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    select_native_preview();
+    host.post("/api/purek/prepare", json!({"url":receiver.qr()}))
+        .unwrap();
+    assert_eq!(
+        host.snapshot()["media_output"]["requested_target"],
+        "native"
+    );
+    // No controller worker acknowledges this stop.
+    let error = host.post("/api/cast/connect", json!({})).unwrap_err();
+    assert_eq!(error.code, "cast_native_output_active");
+    assert_eq!(
+        projection::legacy_error(&error.code),
+        "purek_native_output_active"
+    );
+    assert_eq!(error.extra["diagnostic"]["reason"], "native_output");
+    assert_eq!(host.snapshot()["media_output"]["requested_target"], "local");
+    assert!(receiver.state.lock().unwrap().actions.is_empty());
+    with_app(|app| {
+        assert!(!app.native().cast.room_busy);
+        let events = app.native_diagnostics()["events"].clone();
+        assert_eq!(
+            events.as_array().unwrap().last().unwrap()["reason"],
+            "native_output"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn purek_native_handoff_is_cancelled_when_the_prepared_room_changes() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for path in ["/api/purek/prepare", "/api/cast/disconnect"] {
+        let host = Host::new();
+        let receiver = Receiver::new();
+        let replacement = Receiver::new();
+        select_native_preview();
+        host.post("/api/purek/prepare", json!({"url":receiver.qr()}))
+            .unwrap();
+        thread::scope(|scope| {
+            let connect = scope.spawn(|| host.post("/api/cast/connect", json!({})));
+            host.wait(|s| s["media_output"]["requested_target"] == "local");
+            let body = if path == "/api/purek/prepare" {
+                json!({"url":replacement.qr()})
+            } else {
+                json!({})
+            };
+            host.post(path, body).unwrap();
+            assert_eq!(connect.join().unwrap().unwrap_err().code, "cast_cancelled");
+        });
+        let snapshot = host.snapshot();
+        assert_eq!(snapshot["purek"]["connected"], false);
+        assert!(!with_app(|app| Ok(app.native().cast.room_busy)).unwrap());
+        assert!(receiver.state.lock().unwrap().actions.is_empty());
+        assert!(replacement.state.lock().unwrap().actions.is_empty());
+    }
+}
+
+#[test]
+fn purek_native_handoff_connects_prepared_and_assisted_rooms() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for assisted in [false, true] {
+        let host = Host::new();
+        let receiver = Receiver::new();
+        assert!(
+            crate::execute_app_state(AppStateRequest::SetCurrentItem {
+                schema_version: 1,
+                expected_queue_version: None,
+                item_id: None,
+                reset_av_delay: false,
+                now: 5.0,
+            })
+            .error()
+            .is_none()
+        );
+        select_native_preview();
+
+        if assisted {
+            let (identity, connection) = with_app(|app| {
+                app.native().state_epoch = "fixture-host-epoch".into();
+                let token = app.native_join_remote("", "phone".into())?;
+                let identity = Identity {
+                    token,
+                    loopback: false,
+                    client: "phone".into(),
+                };
+                app.native_register(&identity, &json!({"name":"Alice","claim":true}), false, 2.0)?;
+                let id = super::super::purek::assistance::open_lan(app, &identity)?;
+                Ok((identity, id))
+            })
+            .unwrap();
+            let remote = |request| {
+                super::super::purek::assistance::lan_route(
+                    &host.context,
+                    &identity,
+                    &json!({"connection_id":connection,"request":request}),
+                )
+            };
+            let session = remote(json!({"operation":"ktv.scan.request"})).unwrap();
+            let id = &session["session"]["request_id"];
+            let epoch = &session["host_epoch"];
+            host.post(
+                "/api/ktv/host",
+                json!({"operation":"approve","request_id":id,"host_epoch":epoch}),
+            )
+            .unwrap();
+            remote(json!({"operation":"ktv.scan.submit","request_id":id,"host_epoch":epoch,"url":receiver.qr()})).unwrap();
+            assert_eq!(host.snapshot()["media_output"]["target"], "native");
+            let check =
+                json!({"operation":"ktv.authorization.check","request_id":id,"host_epoch":epoch});
+            let error = remote(check.clone()).unwrap_err();
+            assert_eq!(error.code, "purek_native_output_active");
+            assert_eq!(error.extra["diagnostic"]["reason"], "native_output");
+            assert!(receiver.state.lock().unwrap().actions.is_empty());
+            start_native_controller(&host);
+            remote(check).unwrap();
+        } else {
+            host.post("/api/purek/prepare", json!({"url":receiver.qr()}))
+                .unwrap();
+            assert_eq!(host.snapshot()["media_output"]["target"], "native");
+            start_native_controller(&host);
+            host.post("/api/cast/connect", json!({})).unwrap();
+        }
+        let snapshot = host.wait(|s| s["purek"]["connected"] == true);
+        assert_eq!(snapshot["cast"]["output_enabled"], true);
+        assert_eq!(snapshot["media_output"]["requested_target"], "purek");
+        assert!(!with_app(|app| Ok(app.native().local_output.controller.owns_playback)).unwrap());
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle");
+    }
+}
+
 #[test]
 fn purek_connected_home_rejects_all_connect_inputs_without_another_authorization() {
     let _serial = GLOBAL_APP_TEST_LOCK
@@ -1856,6 +2017,7 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
         )
         .unwrap();
     };
+    select_native_preview();
     prepare();
     assert_eq!(
         keys(&host.snapshot()),
@@ -1863,6 +2025,7 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
         "preparing sends nothing and keeps rows"
     );
     receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    start_native_controller(&host);
     host.post("/api/cast/connect", json!({})).unwrap();
     let failed = host.wait(|s| {
         s["cast"]["busy"] == false
@@ -1871,6 +2034,8 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
             && s["cast"]["operation_id"] != 0
     });
     assert_ne!(failed["purek"]["connected"], true);
+    assert_eq!(failed["media_output"]["requested_target"], "local");
+    assert_eq!(failed["media_output"]["target"], "local");
     assert_eq!(
         keys(&failed),
         ["gated-same", "gated-other"],

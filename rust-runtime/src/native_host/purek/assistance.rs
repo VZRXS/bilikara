@@ -809,11 +809,25 @@ fn refresh_candidate(app: &mut AppState) {
             && (candidate.binding.matches(s, &state.state_epoch)
                 || s.resume_candidate.as_ref() == Some(&candidate.id))
     });
+    let cause = if valid_user
+        && phase == Phase::Canceled
+        && candidate.binding.room_generation == state.cast.room_generation
+    {
+        if state.cast.connected {
+            Some("ktv_receiver_connected")
+        } else if state.cast.room.is_none() {
+            Some("ktv_scan_required")
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     discard_candidate(state);
     if affected {
         let session = state.ktv.session.as_mut().unwrap();
         session.phase = phase;
-        session.error = None;
+        session.error = cause.map(str::to_owned);
     }
     state.revision += 1;
 }
@@ -848,7 +862,7 @@ fn start(app: &mut AppState, connection: &str, phase: Phase) -> Result<(), ApiEr
         .ok_or_else(|| error("offline"))?;
     let confidential = matches!(presence.owner, Owner::Internet(..));
     if phase == Phase::PendingRemote && state.cast.room_busy {
-        return Err(busy());
+        return Err(busy(app, "room_busy"));
     }
     let (_, user, generation) = state
         .ktv
@@ -932,8 +946,58 @@ fn request_resume(app: &mut AppState, connection: &str) -> Result<(), ApiError> 
     app.native().ktv.session.as_mut().unwrap().resume_candidate = Some(candidate);
     Ok(())
 }
+pub(super) fn missing_room(app: &mut AppState) -> ApiError {
+    error("scan_required").with_reason(app, "room_missing")
+}
+
+// Check only the requesting grant. Refresh may retire its candidate when
+// the receiver connects or the room disappears; neither case permits I/O.
+fn receiver_admission(
+    app: &mut AppState,
+    connection: &str,
+    binding: (&str, &str),
+    require_room: bool,
+) -> Result<(), ApiError> {
+    let state = app.native();
+    let session = state
+        .ktv
+        .session
+        .as_ref()
+        .filter(|s| {
+            state.state_epoch == binding.1 && s.connection == connection && s.id == binding.0
+        })
+        .ok_or_else(|| error("stale"))?;
+    if !session.phase.active() {
+        return Err(match session.error.as_deref() {
+            Some("ktv_receiver_connected") => {
+                error("receiver_connected").with_reason(app, "receiver_connected")
+            }
+            Some("ktv_scan_required") => missing_room(app),
+            _ => error("stale"),
+        });
+    }
+    if state.cast.room_busy {
+        return Err(busy(app, "room_busy"));
+    }
+    if state.cast.connected || state.cast.owns_playback {
+        return Err(error("receiver_connected").with_reason(app, "receiver_connected"));
+    }
+    if require_room && state.cast.room.is_none() {
+        return Err(missing_room(app));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_connect(
+    app: &mut AppState,
+    connection: &str,
+    binding: (&str, &str),
+) -> Result<(), ApiError> {
+    receiver_admission(app, connection, binding, true)?;
+    validate_check(app, connection, binding)
+}
+
 fn approve_resume(app: &mut AppState, binding: (&str, &str)) -> Result<Value, ApiError> {
-    refresh(app);
     let connection = app
         .native()
         .ktv
@@ -941,14 +1005,12 @@ fn approve_resume(app: &mut AppState, binding: (&str, &str)) -> Result<Value, Ap
         .as_ref()
         .map(|s| s.connection.clone())
         .ok_or_else(|| error("stale"))?;
+    receiver_admission(app, &connection, binding, true)?;
     let session = permission(app, &connection, binding)?;
     if session.phase != Phase::PendingHost || session.resume_candidate.is_none() {
         return Err(error("stale"));
     }
     let state = app.native();
-    if state.cast.room_busy || state.cast.connected || state.cast.owns_playback {
-        return Err(busy());
-    }
     let candidate = state
         .ktv
         .candidate
@@ -1058,8 +1120,14 @@ pub(crate) fn host_route(
         host_epoch,
     } = request
     {
-        let connection =
-            with_app(|app| host_candidate_connection(app, (&request_id, &host_epoch)))?;
+        let connection = with_app(|app| {
+            app.native()
+                .ktv
+                .session
+                .as_ref()
+                .map(|s| s.connection.clone())
+                .ok_or_else(|| error("stale"))
+        })?;
         super::assisted_connect(context, &connection, (&request_id, &host_epoch))?;
         return with_app(|app| {
             refresh(app);
@@ -1096,7 +1164,7 @@ pub(crate) fn host_route(
                 return Err(error("confirmation_required"));
             }
             if app.native().cast.room_busy {
-                return Err(busy());
+                return Err(busy(app, "room_busy"));
             }
             let room = &app.native().cast;
             let disconnect = room.connected || room.owns_playback;
@@ -1125,13 +1193,19 @@ pub(crate) fn host_route(
             // T9 release owns a three-second budget; leave time for publication.
             let deadline = Instant::now() + Duration::from_secs(4);
             while with_app(|app| {
-                Ok(app.native().cast.owns_playback
-                    || app.native().cast.connected
-                    || app.native().cast.pending.is_some())
-            })? {
-                if Instant::now() >= deadline {
-                    return Err(busy());
+                let cast = &app.native().cast;
+                let reason = if cast.owns_playback || cast.connected {
+                    Some("receiver_connected")
+                } else {
+                    cast.pending.is_some().then_some("pending")
+                };
+                if let Some(reason) = reason
+                    && Instant::now() >= deadline
+                {
+                    return Err(busy(app, reason));
                 }
+                Ok(reason.is_some())
+            })? {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
@@ -1430,15 +1504,13 @@ fn stage_candidate(
     binding: (&str, &str),
     url: &str,
 ) -> Result<Value, ApiError> {
+    receiver_admission(app, connection, binding, false)?;
     if permission(app, connection, binding)?.phase != Phase::Accepted {
         return Err(error("stale"));
     }
     let room = Room::from_input_at(url, app.native().cast.discovered_pairing_location(None))?;
     let candidate_id = random_id()?;
     let state = app.native();
-    if state.cast.connected || state.cast.room_busy || state.cast.owns_playback {
-        return Err(busy());
-    }
     let authorization = room.authorization_url().map(str::to_owned);
     state.cast.room_generation += 1;
     state.cast.room_error = None;
@@ -1815,6 +1887,29 @@ mod tests {
         stage_candidate(app, id, (&request, "host-epoch"), url).unwrap();
         request
     }
+    #[test]
+    fn bound_candidate_reports_receiver_room_and_busy_reasons() {
+        for (cause, code) in [
+            ("receiver_connected", "ktv_receiver_connected"),
+            ("room_missing", "ktv_scan_required"),
+            ("room_busy", "purek_busy"),
+        ] {
+            let mut app = setup();
+            let (_, id) = lan(&mut app, "phone", true);
+            let request = staged(&mut app, &id);
+            let binding = (&request[..], "host-epoch");
+            match cause {
+                "receiver_connected" => app.native().cast.connected = true,
+                "room_missing" => app.native().cast.room = None,
+                _ => app.native().cast.room_busy = true,
+            }
+            refresh(&mut app);
+            let err = validate_connect(&mut app, &id, binding).unwrap_err();
+            assert_eq!(err.code, code);
+            assert_eq!(err.extra["diagnostic"]["reason"], cause);
+        }
+    }
+
     #[test]
     fn host_handoff_remains_bound_and_never_renews_the_candidate() {
         let mut inner = Url::parse("https://conn.dolphinstar.cn/Remote").unwrap();

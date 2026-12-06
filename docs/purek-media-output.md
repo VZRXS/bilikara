@@ -335,6 +335,8 @@ Host 管理接收端只使用 `/api/cast/*`；除下表注明的播放控制外�
 Host 收到 `410 purek_retired`，Remote 仍为 403。静态 Host、本地 Remote 和公网 Remote
 都不调用退役接口。
 
+连接接收端时，如果本机原生输出正在启动或停止，Host 会等待启停结束后再按需请求切回本地播放；交接等待超过 3 秒就返回 `cast_native_output_active`。
+
 | 路径 | 请求与行为 |
 | --- | --- |
 | `POST /api/cast/discover` | 逐网卡发现；可选 `description_url`（局域网 IPv4 描述地址）。已连接或会话占用播放时 409 |

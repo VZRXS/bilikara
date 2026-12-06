@@ -39,6 +39,17 @@ impl Controller {
         self.thermal_status = (0..=6).contains(&status).then_some(status);
         self.thermal_headroom = (headroom.is_finite() && headroom >= 0.0).then_some(headroom);
     }
+    #[cfg(test)]
+    pub(crate) fn selected_preview_for_test() -> Self {
+        Self {
+            selected: true,
+            owns_playback: true,
+            local_preview: true,
+            playing: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn managed(&self, version: u64) -> bool {
         self.selected && self.owns_playback && self.version == version
     }
@@ -210,11 +221,10 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
                     "此构建没有原生媒体输出",
                 ));
             }
-            let observation = app.native_snapshot(true)?["player_status"].clone();
-            let program = output::signature(app, true).ok();
-            let active = app.native().local_output.output.running.is_some();
-            let c = &mut app.native().local_output.controller;
             if target != "local" {
+                let observation = app.native_snapshot(true)?["player_status"].clone();
+                let program = output::signature(app, true).ok();
+                let c = &mut app.native().local_output.controller;
                 c.local_preview = target == "native";
                 if !c.owns_playback {
                     c.position = observation["current_time"].as_f64().unwrap_or(0.0);
@@ -229,19 +239,36 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
                 c.release_platform = false;
                 c.completed = false;
                 c.transition = None;
+                c.bump();
+                app.native_clear_output_controls();
             } else {
-                c.freeze(Instant::now());
-                c.selected = false;
-                c.owns_playback = c.owns_playback || active;
-                c.error = None;
-                c.release_platform = true;
+                request_local(app);
             }
-            app.native_clear_output_controls();
-            app.native().local_output.controller.bump();
         }
         app.native().revision += 1;
         app.native_snapshot(host)
     })
+}
+
+fn request_local(app: &mut AppState) {
+    let room = &mut app.native().local_output;
+    let c = &mut room.controller;
+    c.freeze(Instant::now());
+    c.selected = false;
+    c.owns_playback |= room.output.running.is_some();
+    c.error = None;
+    c.release_platform = true;
+    c.bump();
+    app.native_clear_output_controls();
+}
+
+/// A start or stop already in flight must finish before changing its version.
+pub(crate) fn release_for_connect(app: &mut AppState) {
+    let room = &app.native().local_output;
+    if !room.busy && (room.controller.selected || !room.controller.release_platform) {
+        request_local(app);
+        app.native().revision += 1;
+    }
 }
 
 fn control(app: &mut AppState, c: &mut Controller, instant: Instant) -> Result<(), ApiError> {

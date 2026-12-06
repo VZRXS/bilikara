@@ -852,7 +852,9 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Desktop explicitly r
   assert.deepEqual(errors,[]);
 });
 
-for(const engine of[chromium,webkit])test(`${engine.name()} non-loopback HTTP LAN imports QR and pastes DLNA without live camera or Internet Remote`,{skip:process.platform!=='linux',timeout:120000},async t=>{
+for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,true]])test(
+  `${engine.name()} non-loopback HTTP LAN imports QR and pastes DLNA${nativeOutput?' with native output handoff':' without live camera or Internet Remote'}`,
+  {skip:process.platform!=='linux'||(nativeOutput&&!process.env.BILIKARA_TEST_LIBAV_COMPANION),timeout:120000},async t=>{
   const {server}=await startHost(t,desktop),tv=await receiver(t),ip=new URL(tv.base).hostname,lanBase=server.base.replace('127.0.0.1',ip);
   const client=new HttpClient(lanBase);await client.request('/remote');await client.api('/api/remote-identity/register',{name:'示例手机'});
   const browser=await engine.launch();t.after(()=>browser.close());const context=await browser.newContext({viewport:{width:393,height:844},hasTouch:true});
@@ -887,6 +889,11 @@ for(const engine of[chromium,webkit])test(`${engine.name()} non-loopback HTTP LA
     assert.equal(await page.locator('#ktv-menu-resume').isVisible(),false);
     await host.locator('#purek-close').click();
   };
+  if(nativeOutput){
+    const selected=await server.api('/api/player/output',{target:'native',experimental:true});
+    assert.equal(selected.media_output.target,'native');
+    assert.equal(selected.purek.connected,false);
+  }
   await page.locator('#ktv-menu-scan').click();await approve();
   assert.equal(await page.locator('#ktv-capture-input').getAttribute('capture'),'environment');
   await page.locator('#ktv-remote-modal .remote-info-button').click();
@@ -911,7 +918,9 @@ for(const engine of[chromium,webkit])test(`${engine.name()} non-loopback HTTP LA
   assert.equal((await client.request('/api/purek/prepare',{url:roomQr(tv.base)})).status,403);
   const projection=JSON.stringify(await client.api('/api/state'));
   assert.ok(!projection.includes('projection_url')&&!projection.includes('synthetic-ktv-private'));
+  if(nativeOutput)assert.equal((await server.api('/api/state')).media_output.target,'native','scanning preserves the native output');
   await page.locator('#ktv-check').click();await waitFor(async()=>(await roomState(server)).connected,'LAN authorized receiver check');
+  if(nativeOutput)assert.equal((await server.api('/api/state')).media_output.requested_target,'purek');
   await page.waitForFunction(()=>document.querySelector('#ktv-authorization-url').value==='');
   await shot(page,`http-lan-authorized-${engine.name()}`,'#ktv-remote-modal');
   await page.locator('#ktv-remote-close').click();
