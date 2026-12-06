@@ -716,6 +716,7 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
     for key in [
         "busy",
         "catalog_stale",
+        "catalog_source",
         "background_busy",
         "blocking",
         "has_more",

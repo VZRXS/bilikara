@@ -25412,7 +25412,8 @@ async function startPolling() {
     state.updateAutomaticEnabled = false;
     preferencesFailed = true;
   });
-  await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetchHostApi).catch(() => {})]);
+  const [, catalogReady] = await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetchHostApi).then(() => true, () => false)]);
+  if (catalogReady === false) setAppMessage(t("gatcha.catalogUnavailable"), true);
   await state.updatePreferencesHydration;
   if (window.BilikaraAndroidPlatform?.remoteMode) {
     try { await readRemoteModeStartup(); } catch (error) { setAppMessage(error.message, true); }

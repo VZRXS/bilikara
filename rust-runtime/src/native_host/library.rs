@@ -165,23 +165,25 @@ pub(super) fn query_number(
 }
 
 fn saved_pool(directory: &Path, key: &str) -> Result<Value, ApiError> {
-    let saved = with_app(|app| Ok(app.native_pool_config(key, &Value::Null)))?;
-    if !saved.is_null() {
-        return Ok(saved);
+    let mut saved = with_app(|app| Ok(app.native_pool_config(key, &Value::Null)))?;
+    if saved.is_null() {
+        let config = execute(directory, GatchaOperation::PoolConfigSnapshot)?;
+        saved = with_app(|app| {
+            app.native_migrate_pool_default(config)?;
+            Ok(app.native_pool_config(key, &Value::Null))
+        })?;
     }
-    let config = execute(directory, GatchaOperation::PoolConfigSnapshot)?;
-    with_app(|app| {
-        app.native_migrate_pool_default(config)?;
-        Ok(app.native_pool_config(key, &Value::Null))
-    })
+    if !saved["scope"]
+        .as_str()
+        .is_some_and(crate::shared_catalog::gatcha::valid_scope)
+    {
+        saved["scope"] = json!("pool");
+    }
+    Ok(saved)
 }
 
 fn pool(directory: &Path, key: &str) -> Result<Value, ApiError> {
     let mut config = saved_pool(directory, key)?;
-    // Native checkpoints created before catalog scopes default to the local pool.
-    if config["scope"].is_null() {
-        config["scope"] = json!("pool");
-    }
     config["uid_options"] = execute(
         directory,
         GatchaOperation::BrowseUid {

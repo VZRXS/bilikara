@@ -190,7 +190,7 @@ pub(crate) struct CatalogState {
     generation: u64,
     sheets: sheets::SnapshotState,
     #[cfg(feature = "native-host")]
-    gatcha: Option<Arc<gatcha::Index>>,
+    gatcha: Option<gatcha::Snapshot>,
     // Conservative process-local exclusions survive snapshot refresh/invalidation.
     exclusions: HashSet<(String, String, String)>,
     exclusions_full: bool,

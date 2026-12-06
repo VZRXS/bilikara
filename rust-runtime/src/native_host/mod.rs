@@ -225,6 +225,7 @@ pub(crate) struct HostContext {
 /// Dropping the handle stops the server and native cache pump. Keep it managed
 /// by the platform shell for the complete foreground Host lifetime.
 pub struct NativeHost {
+    catalog_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     bootstrap_url: String,
     json_client: NativeJsonClient,
     context: Arc<HostContext>,
@@ -333,6 +334,9 @@ impl HostContext {
 impl Drop for NativeHost {
     fn drop(&mut self) {
         self.context.stop.store(true, Ordering::Release);
+        if let Some(sender) = self.catalog_shutdown.take() {
+            let _ = sender.send(());
+        }
         self.context.network.wake(network::RefreshReason::Poll);
         network_diagnostics::configure(false);
         let _ = with_app(|app| {
@@ -675,7 +679,9 @@ fn start_observed(
             })
         })
         .map_err(|e| ApiError::io("runtime", "无法创建 Host 服务线程", e))?;
+    let (catalog_shutdown, shutdown_received) = tokio::sync::oneshot::channel();
     let mut host = NativeHost {
+        catalog_shutdown: Some(catalog_shutdown),
         bootstrap_url: format!("http://127.0.0.1:{port}/bootstrap/{host_token}"),
         json_client: NativeJsonClient::new(port, host_token, context.stop.clone()),
         context: context.clone(),
@@ -749,6 +755,7 @@ fn start_observed(
             crate::shared_catalog::gatcha::maintain(
                 &catalog_context.cache_root,
                 &catalog_context.stop,
+                shutdown_received,
             );
         })
         .is_err()

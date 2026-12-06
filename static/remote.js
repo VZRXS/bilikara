@@ -11174,7 +11174,8 @@ function initPlaybackSheet() {
 async function startRemoteSession() {
   hydrateLocalPreferences();
   initPlaybackSheet();
-  await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetch).catch(() => {})]);
+  const [, catalogReady] = await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetch).then(() => true, () => false)]);
+  if (catalogReady === false) setAppMessage(t("gatcha.catalogUnavailable"), true);
   renderRemoteConnectionStatus();
   initSearchDetailController();
   syncRemoteRequestViewSelection();

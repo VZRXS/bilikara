@@ -27,7 +27,8 @@ export function isolatedEnvironment(home) {
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:BILIKARA_|BB_DOWN|ARIA2C_|FFMPEG_|FFPROBE_|PYTHON|CARGO_|RUSTUP_|RUSTFLAGS|NODE_|LD_LIBRARY_PATH|DYLD_)/i.test(key)));
   const empty = path.join(home, 'empty-path'); mkdirSync(empty, { recursive: true });
   Object.assign(environment, { HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'local'), XDG_DATA_HOME: path.join(home, 'share'), XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), PATH: empty, BILIKARA_SHUTDOWN_TOKEN: 'fixture-shutdown-capability' });
-  // A fixture opts into a loopback Sheets endpoint when it needs the daily snapshot.
+  // Snapshot tests explicitly opt into their loopback providers.
+  environment.BILIKARA_GATCHA_SNAPSHOT_ENABLED = '0';
   environment.BILIKARA_CATALOG_SHEETS_URL = '';
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) environment[key] = 'http://127.0.0.1:1';
   environment.NO_PROXY = environment.no_proxy = '127.0.0.1,localhost';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import http from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -26,75 +26,207 @@ function publicPeer(host, peer = 'fixture-peer') {
   return { async open(profile = 'controller') { await host.api('/api/internet-remote/peer/open', { peer_id: peer, epoch, profile }); }, async dispatch(kind, body) { const result = await host.api('/api/internet-remote/dispatch', { peer_id: peer, lane: 'control', message: JSON.stringify({ v: 1, lane: 'control', epoch, seq: ++seq, id: randomUUID(), kind, body }) }); assert.ok(!('_host_effect' in result)); assert.ok(!('entries' in (result.data || {}))); return result.data; } };
 }
 
-test('Sheets Gacha draws use the saved Host and Internet scopes with zero Worker calls', {timeout: 60000}, async () => {
+test('catalog Gacha revalidates the Worker snapshot, falls back to Google and serves stale draws during backoff', {timeout: 90000}, async () => {
   const {home, data} = seed();
   const csv = readFileSync(path.join(root, 'tests/fixtures/gatcha-catalog.csv'));
-  let sheetsCalls = 0, workerCalls = 0, release, host, offline = false;
+  writeFileSync(path.join(data,'host-state.json'), JSON.stringify({schema_version:1, state:{
+    session_started_at:1, session_played_file:'played.json', updated_at:1, gatcha_pool_preferences:{':default':{scope:'tag:removed'}}
+  }}));
+  const calls = [];
+  let mode = 'worker', host, release;
   const ready = new Promise(resolve => { release = resolve; });
+  const worker = '/catalog-snapshot.csv', google = '/sheets';
   const server = http.createServer(async (req, res) => {
-    if (req.url !== '/sheets') {
-      workerCalls++;
-      res.writeHead(503).end();
-      return;
-    }
-    sheetsCalls++;
+    calls.push([req.url, req.headers['if-none-match'] ?? null]);
     await ready;
-    if (offline) res.writeHead(503).end();
-    else res.writeHead(200, {'Content-Type': 'text/csv'}).end(csv);
+    if (mode === 'stall') {
+      res.writeHead(200, {'Content-Type':'text/csv'});
+      res.write(csv.subarray(0, 16));
+    } else if (mode === 'unchanged') {
+      res.writeHead(304).end();
+    } else if (mode === 'worker' || mode === 'fallback' && req.url === google) {
+      res.writeHead(200, {'Content-Type':'text/csv', ETag: req.url === worker ? '"worker1"' : '"google1"'}).end(csv);
+    } else {
+      res.writeHead(503, {'Retry-After':'60'}).end();
+    }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const start = () => RunningHost.start(executable, home,
     ['--headless', '--port', '0', '--data-dir', data, '--static-dir', path.join(root, 'static')],
-    {...isolatedEnvironment(home), BILIKARA_CF_API_URL: base, BILIKARA_CATALOG_SHEETS_URL: base + '/sheets'});
+    {...isolatedEnvironment(home), BILIKARA_GATCHA_SNAPSHOT_ENABLED:'1', BILIKARA_CF_API_URL:base, BILIKARA_CATALOG_SHEETS_URL:base + google});
   const config = '/api/gatcha/pool-config', draw = '/api/gatcha/candidate';
+  const close = async () => {await host.close(); host = null;};
   try {
     host = await start();
     assert.equal((await host.api(config)).scope, 'pool');
-    await assert.rejects(host.api(config, {scope: 'tag:unknown'}), {status: 400});
-    await host.api(config, {scope: 'category:vocaloid'});
+    await assert.rejects(host.api(config, {scope:'tag:unknown'}), {status:400});
+    await host.api(config, {scope:'category:vocaloid'});
     await assert.rejects(host.api(draw), error => error.status === 503 && error.data.code === 'gatcha_catalog_unavailable');
     release();
-    await waitFor(async () => {
-      const response = await host.request(draw);
-      return response.status === 200 && JSON.parse(response.body).data.bvid === 'BV1234567891';
-    }, 'Sheets index was not published');
+    const waitSource = source => waitFor(async () => {
+      const res = await host.request(draw);
+      return res.status === 200 && JSON.parse(res.body).data.catalog_source === source;
+    }, 'could not draw from ' + source);
+    await waitSource('worker');
     const peer = publicPeer(host);
     await peer.open();
-    await peer.dispatch('session.set_identity', {name: 'Sheets singer'});
-    await peer.dispatch('gatcha.pool_config_set', {scope: 'tag:偶像', uid_weight: 50, favlist_weight: 50, excluded_uids: [], excluded_favlist_folders: []});
+    await peer.dispatch('session.set_identity', {name:'Fixture singer'});
+    await peer.dispatch('gatcha.pool_config_set', {scope:'tag:偶像', uid_weight:50, favlist_weight:50, excluded_uids:[], excluded_favlist_folders:[]});
     assert.equal((await peer.dispatch('gatcha.pool_config_get', {})).scope, 'tag:偶像');
     assert.equal((await peer.dispatch('gatcha.candidate', {})).bvid, 'BV1234567890');
     assert.equal((await host.api(draw)).bvid, 'BV1234567891');
-    await host.close();
+    await close();
+    const receipt = readdirSync(data, {recursive:true}).find(name => path.basename(name) === 'receipt.json');
+    assert.ok(receipt);
+    const file = path.join(data, receipt);
+    const read = () => JSON.parse(readFileSync(file));
+    const expire = () => writeFileSync(file, JSON.stringify({...read(), validated:1, next_attempt:0}));
+    const snapshot = path.join(path.dirname(file), read().alternate ? 'snapshot-alt.csv' : 'snapshot.csv');
+    const original = statSync(snapshot);
     host = await start();
-    await waitFor(async () => (await host.request(draw)).status === 200, 'saved index was not restored');
+    await waitSource('worker');
+    assert.deepEqual(calls, [[worker,null]], 'fresh restart and draws perform no catalog requests');
+    await close();
+    expire();
+    mode = 'unchanged';
+    host = await start();
+    await waitFor(() => read().validated > 1, '304 did not renew receipt');
     assert.equal((await host.api(draw)).catalog_stale, false);
-    assert.equal(sheetsCalls, 1);
-    await host.close();
-    host = null;
-    // Expire on disk, then fail the refresh while serving the old index.
-    const key = createHash('sha256').update(base + '/sheets').digest('hex');
-    const dir = ['cache', 'media'].map(name => path.join(data, name, '.gatcha', key))
-      .find(dir => existsSync(path.join(dir, 'snapshot.csv')));
-    assert.ok(dir);
-    const yesterday = new Date(Date.now() - 25 * 3600_000);
-    for (const file of ['attempt', 'snapshot.csv']) utimesSync(path.join(dir, file), yesterday, yesterday);
-    offline = true;
+    assert.equal(statSync(snapshot).mtimeMs, original.mtimeMs);
+    assert.deepEqual(calls.splice(0), [[worker,null],[worker,'"worker1"']]);
+    await close();
+    expire();
+    mode = 'fallback';
     host = await start();
-    await waitFor(() => sheetsCalls === 2, 'expired index did not refresh');
-    assert.equal((await host.api(draw)).catalog_stale, true);
-    assert.equal((await host.api(draw)).bvid, 'BV1234567891');
-    await host.close();
+    await waitSource('google');
+    assert.deepEqual(calls.splice(0), [[worker,'"worker1"'],[google,null]]);
+    await close();
+    mode = 'offline';
+    for (const failures of [1,2]) {
+      expire();
+      host = await start();
+      await waitFor(() => read().failures === failures, 'both sources failed');
+      const after = read().next_attempt - Math.floor(Date.now()/1000);
+      assert.ok(after >= failures*3600-2 && after <= failures*3600);
+      const old = await host.api(draw);
+      assert.equal(old.bvid, 'BV1234567891');
+      assert.equal(old.catalog_stale, true);
+      assert.deepEqual(calls.splice(0), [[worker,null],[google,'"google1"']]);
+      await close();
+      host = await start();
+      await waitSource('google');
+      assert.equal(calls.length, 0, 'persisted backoff suppresses restart refresh');
+      await close();
+    }
+    expire();
+    mode = 'stall';
     host = await start();
-    await waitFor(async () => (await host.request(draw)).status === 200, 'stale index was not restored');
-    assert.equal(sheetsCalls, 2, 'failed attempt must survive restart');
-    assert.equal(workerCalls, 0);
+    await waitFor(() => existsSync(path.join(path.dirname(file),'snapshot.tmp')), 'stalled body reached disk');
+    const startTime = performance.now();
+    const exited = host.finished.then(() => performance.now()-startTime);
+    await close();
+    const elapsed = await exited;
+    console.log('Host exit during stalled CSV response:', Math.round(elapsed), 'ms');
+    assert.ok(elapsed < 1000, 'shutdown with an outstanding download took ' + elapsed + ' ms');
+    assert.deepEqual(calls, [[worker,null]]);
+    assert.equal(read().failures, 2, 'shutdown must not penalize the next start');
+    assert.equal(existsSync(path.join(path.dirname(file),'snapshot.tmp')), false);
+    // Older Hosts stored only the Google URL hash, the CSV and its mtime.
+    const currentDir = path.dirname(file);
+    const legacyKey = createHash('sha256').update(base + google).digest('hex');
+    const legacy = path.join(path.dirname(currentDir), legacyKey);
+    mkdirSync(legacy);
+    writeFileSync(path.join(legacy, 'snapshot.csv'), csv);
+    rmSync(currentDir, {recursive:true});
+    calls.length = 0;
+    host = await start();
+    await waitSource('google');
+    assert.equal((await host.api(draw)).catalog_stale, false);
+    assert.equal(calls.length, 0, 'a fresh pre-upgrade snapshot stays usable offline');
+    assert.equal(existsSync(legacy), false, 'migration does not keep a second complete CSV');
+
   } finally {
     release();
-    try { await host?.close(); } finally {
+    try {await host?.close();} finally {
+      server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
-      rmSync(home, {recursive: true, force: true});
+      rmSync(home, {recursive:true, force:true});
+    }
+  }
+});
+
+test('catalog Gacha rejects truncated snapshots from either provider before publishing', {timeout: 60000}, async () => {
+  const {home, data} = seed();
+  const header = 'bvid,title,url,mid,owner_name,tag_1,tag_2,tag_3,tag_4,tag_5';
+  let counts, revision = 0, host, receipt;
+  const server = http.createServer((req, res) => {
+    const count = counts[req.url === '/catalog-snapshot.csv' ? 0 : 1];
+    const rows = Array.from({length: count}, (_, i) => `BV123456789${i},version ${revision},,1,A,,,,偶像,`);
+    // Complete CSV rows, including duplicates that give no additional songs.
+    res.writeHead(200, {'Content-Type':'text/csv', ETag:`"${revision}"`})
+      .end([header, ...rows, ...rows].join('\n') + '\n');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const read = () => JSON.parse(readFileSync(receipt));
+  async function refresh(workerSongs, googleSongs) {
+    if (host) {
+      await host.close();
+      host = null;
+      writeFileSync(receipt, JSON.stringify({...read(), next_attempt:0}));
+    }
+    counts = [workerSongs, googleSongs];
+    revision++;
+    host = await RunningHost.start(executable, home,
+      ['--headless','--port','0','--data-dir',data,'--static-dir',path.join(root,'static')],
+      {...isolatedEnvironment(home), BILIKARA_GATCHA_SNAPSHOT_ENABLED:'1',
+        BILIKARA_CF_API_URL:base, BILIKARA_CATALOG_SHEETS_URL:base + '/sheets'});
+    if (!receipt) {
+      const name = await waitFor(() => readdirSync(data, {recursive:true})
+        .find(file => path.basename(file) === 'receipt.json'), 'first snapshot receipt');
+      receipt = path.join(data, name);
+    }
+    await waitFor(() => read().next_attempt > 0, 'refresh did not finish');
+    return read();
+  }
+  const rejections = async () => (await host.api('/api/diagnostics/native')).events
+    .filter(event => event.event === 'gatcha-snapshot-rejected')
+    .map(({kind,reason,message}) => [kind,reason,message]);
+  try {
+    assert.equal((await refresh(1, 0)).etag, '"1"', 'first install accepts a single valid song');
+    await host.api('/api/gatcha/pool-config', {scope:'tag:偶像'});
+    const full = await refresh(5, 0);
+    assert.equal(full.etag, '"2"');
+    const file = path.join(path.dirname(receipt), full.alternate ? 'snapshot-alt.csv' : 'snapshot.csv');
+    const csv = readFileSync(file);
+    const failed = await refresh(2, 1);
+    assert.deepEqual(await rejections(), [
+      ['worker','缩水，拒绝','有效歌曲数从 5 降至 2'],
+      ['google','缩水，拒绝','有效歌曲数从 5 降至 1'],
+    ]);
+    assert.equal(failed.failures, 1);
+    assert.ok(failed.next_attempt >= Math.floor(Date.now()/1000) + 3595);
+    for (const key of ['alternate','source','etag','validated']) assert.equal(failed[key], full[key]);
+    assert.deepEqual(readFileSync(file), csv);
+    const retained = await waitFor(async () => {
+      const song = await host.api('/api/gatcha/candidate');
+      return song.catalog_stale && song;
+    }, 'old index remains playable during backoff');
+    assert.equal(retained.title, 'version 2');
+    assert.equal((await refresh(4, 0)).etag, '"4"', 'normal update clears backoff');
+    const half = await refresh(1, 2);
+    assert.equal(half.source, 'google');
+    assert.equal(half.failures, 0);
+    assert.equal(half.etag, '"5"', 'exactly half is eligible');
+    assert.deepEqual(await rejections(), [['worker','缩水，拒绝','有效歌曲数从 4 降至 1']]);
+    await waitFor(async () => (await host.api('/api/gatcha/candidate')).title === 'version 5',
+      'accepted Google snapshot was not published');
+  } finally {
+    try {await host?.close();} finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      rmSync(home, {recursive:true, force:true});
     }
   }
 });

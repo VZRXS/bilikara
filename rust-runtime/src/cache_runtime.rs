@@ -2977,7 +2977,7 @@ fn cache_metrics(cache_root: &Path) -> Value {
     let mut item_count = 0_u64;
     if let Ok(entries) = fs::read_dir(cache_root) {
         for entry in entries.flatten() {
-            if entry.file_name() == ".ear" {
+            if entry.file_name() == ".ear" || entry.file_name() == ".gatcha" {
                 continue;
             }
             let path = entry.path();
@@ -3046,13 +3046,15 @@ pub(crate) fn append_log(path: &Path, message: &str) {
 mod tests {
     use super::*;
     #[test]
-    fn cache_metrics_excludes_only_ear_derived_storage() {
+    fn cache_metrics_excludes_ear_and_catalog_storage() {
         let root = std::env::temp_dir().join(format!("ear-metrics-{}", std::process::id()));
         fs::create_dir_all(root.join("artifacts")).unwrap();
         fs::create_dir_all(root.join(".cast")).unwrap();
         fs::write(root.join("artifacts/audio"), b"12345").unwrap();
         fs::write(root.join(".cast/output"), b"678").unwrap();
         let before = cache_metrics(&root);
+        fs::create_dir_all(root.join(".gatcha/fixture")).unwrap();
+        fs::write(root.join(".gatcha/fixture/snapshot.csv"), b"catalog").unwrap();
         fs::create_dir_all(root.join(".ear/private")).unwrap();
         fs::write(root.join(".ear/private/output"), b"not counted").unwrap();
         assert_eq!(cache_metrics(&root), before);
