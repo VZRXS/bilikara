@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="/volume-control.css" />
   <link rel="stylesheet" href="/request-tabs.css" />
   <link rel="stylesheet" href="/ui-surfaces.css" />
+  <link rel="stylesheet" href="/play-stats.css" />
   <link rel="stylesheet" href="/media-output.css" />
   <link rel="stylesheet" href="/ktv-remote.css" />
 </head>
@@ -454,8 +455,11 @@
               <span id="list-count" class="list-count">(0首)</span>
             </h2>
           </div>
+          <div class="stats-header-tools">
+          <button type="button" id="history-stats-button" class="secondary-button queue-header-action hidden" aria-controls="play-stats" aria-haspopup="dialog" aria-expanded="false"><span aria-hidden="true">✦</span> <span data-i18n="stats.entry">统计</span></button>
           <button type="button" id="resort-playlist-button" class="secondary-button queue-header-action" data-i18n="request.resort">重新排序</button>
           <button type="button" id="history-export-button" class="secondary-button queue-header-action hidden" data-i18n="history.export" aria-haspopup="dialog" aria-controls="history-export-dialog">导出</button>
+          </div>
         </div>
 
         <div class="view-toggle" role="tablist" aria-label="切换点歌列表和历史记录" data-i18n-aria-label="remote.queueViewToggle">
@@ -1249,7 +1253,8 @@
     <script src="/playback-sheet-gestures.js" defer></script>
     <script src="/media-output.js" defer></script>
     <script src="/remote-ear-monitor.js" defer></script>
-    <script src="/remote.js" defer></script>
+    <script src="/play-stats.js" defer></script>
+  <script src="/remote.js" defer></script>
     <script src="/remote-queue.js" defer></script>
     <script src="/qr-decoder.js" defer></script>
     <script src="/ktv-scanner.js" defer></script>

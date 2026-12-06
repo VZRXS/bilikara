@@ -23,6 +23,8 @@ on:
       - static/qr-decoder.README.md
       - static/internet-remote-transport.js
       - static/part-selector.js
+      - static/play-stats.css
+      - static/play-stats.js
       - static/playback-restart.js
       - static/playback-sheet-gestures.js
       - static/request-input.js
@@ -94,6 +96,7 @@ jobs:
           node --check static/remote-ear-monitor.js
           node --check static/media-output.js
           node --check static/part-selector.js
+          node --check static/play-stats.js
           node --check static/playback-restart.js
           node --check static/playback-sheet-gestures.js
           node --check static/request-input.js

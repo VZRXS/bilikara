@@ -130,11 +130,13 @@ struct Index {
     songs: Vec<Song>,
     text: String,
     pools: HashMap<String, Vec<u32>>,
+    tags: HashMap<[u8; 12], Vec<Arc<str>>>,
 }
 impl Index {
     fn parse(reader: impl Read + Seek, stop: &AtomicBool) -> Result<Self, CatalogError> {
         let mut index = Self::default();
         let mut ids = HashMap::new();
+        let mut names = HashSet::<Arc<str>>::new();
         let mut columns = None;
         let mut pools: Vec<_> = RULES
             .iter()
@@ -162,6 +164,24 @@ impl Index {
                 index.songs.push(Song { bvid: id, offsets });
                 n
             });
+            let tags = index.tags.entry(id).or_default();
+            for token in get(cols.tags[3])
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let name = match names.get(token) {
+                    Some(name) => Arc::clone(name),
+                    None => {
+                        let name = Arc::<str>::from(token);
+                        names.insert(name.clone());
+                        name
+                    }
+                };
+                if !tags.contains(&name) {
+                    tags.push(name);
+                }
+            }
             let fields = cols.tags.map(|i| get(i).to_ascii_lowercase());
             for (_, rules, matches) in &mut pools {
                 if rules.iter().any(|p| {
@@ -231,7 +251,7 @@ enum ShrinkReason {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     index: Arc<Index>,
     source: String,
     validated: u64,
@@ -281,6 +301,23 @@ pub(crate) fn draw(scope: &str) -> Result<Value, CatalogError> {
     Ok(result)
 }
 
+pub(crate) fn local_snapshot() -> Option<Snapshot> {
+    with_catalog(|state| Ok(state.gatcha.clone()))
+        .ok()
+        .flatten()
+}
+
+impl Snapshot {
+    pub(crate) fn version(&self) -> (&str, u64) {
+        (&self.source, self.validated)
+    }
+
+    pub(crate) fn tags(&self, bvid: &str) -> Option<&[Arc<str>]> {
+        let key: &[u8; 12] = bvid.as_bytes().try_into().ok()?;
+        self.index.tags.get(key).map(Vec::as_slice)
+    }
+}
+
 pub(crate) fn retire() {
     let _ = with_catalog(|state| Ok(state.gatcha.take()));
 }
@@ -295,6 +332,11 @@ mod tests {
         let index = Index::parse(file, &AtomicBool::new(false)).unwrap();
         assert_eq!(std::mem::size_of::<Song>(), 44);
         assert_eq!(index.songs.len(), 3);
+        let tokens: Vec<&str> = index.tags[b"BV1234567890"]
+            .iter()
+            .map(AsRef::as_ref)
+            .collect();
+        assert_eq!(tokens, ["音乐", "偶像系", "偶像"]);
         assert_eq!(index.pools["category:idol"].len(), 2);
         let empty = HashSet::new();
         for _ in 0..16 {

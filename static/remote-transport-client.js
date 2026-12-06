@@ -1026,6 +1026,7 @@
       // This capability describes the Host, not the SSE transport. Do not
       // forward local-only transport capabilities such as event_heartbeat.
       capabilities: {
+        stats: remoteState.capabilities?.stats === true,
         source_queue: remoteState.capabilities?.source_queue === true,
         source_queue_titles: remoteState.capabilities?.source_queue_titles === true,
       },
@@ -1241,6 +1242,10 @@
       if (method === "GET" && url.pathname === "/api/state") {
         response = await request("state.get", { since_revision: null }, "bulk");
         return jsonResponse({ ok: true, data: localState(response.data) });
+      }
+      if (method === "GET" && url.pathname === "/api/stats/summary") {
+        response = await request("stats.summary", { range: url.searchParams.get("range") ?? "all" }, "bulk");
+        return jsonResponse({ ok: true, data: response.data });
       }
       if (method === "GET" && (url.pathname === "/api/catalog/search" || url.pathname === "/api/lark/search")) {
         if (url.searchParams.has("table")) {

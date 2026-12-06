@@ -38,6 +38,7 @@ mod diagnostics;
 pub(crate) mod ear_monitor;
 mod environment;
 mod exports;
+mod stats;
 pub use exports::{NativePlaylistExporter, PreparedPlaylistExport, render_rust_export};
 mod files;
 mod internet;
@@ -205,6 +206,7 @@ pub(crate) struct HostContext {
     stop: Arc<AtomicBool>,
     api_slots: Arc<Semaphore>,
     ear_slots: Arc<Semaphore>,
+    stats: stats::Cache,
     export_slots: Arc<Semaphore>,
     export_renderer: std::sync::OnceLock<RemoteExportRenderer>,
     prepared_diagnostic: std::sync::Mutex<Option<diagnostics::Prepared>>,
@@ -600,6 +602,7 @@ fn start_observed(
         stop: Arc::new(AtomicBool::new(false)),
         api_slots: Arc::new(Semaphore::new(32)),
         ear_slots: Arc::new(Semaphore::new(16)),
+        stats: Default::default(),
         export_slots: Arc::new(Semaphore::new(1)),
         export_renderer: std::sync::OnceLock::new(),
         prepared_diagnostic: Default::default(),

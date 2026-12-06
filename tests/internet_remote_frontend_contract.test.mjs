@@ -856,9 +856,13 @@ const {state, localState, createStateSource, scheduleReconnect, disconnect, hand
   assert.equal(local.bbdown.logged_in, false);
   assert.equal(local.capabilities.source_queue, false);
   assert.equal(local.capabilities.source_queue_titles, false);
-  data.capabilities = {source_queue: true, source_queue_titles: true, event_heartbeat: true};
+  assert.equal(local.capabilities.stats, false);
+  data.capabilities = {stats: false};
+  assert.equal(localState(data).capabilities.stats, false);
+  data.capabilities = {stats: true, source_queue: true, source_queue_titles: true, event_heartbeat: true};
   data.gatcha = {background_busy: true, source_queue: {pending: [{uid: "123"}]}};
   local = localState(data);
+  assert.equal(local.capabilities.stats, true);
   assert.equal(local.capabilities.source_queue, true);
   assert.equal(local.capabilities.source_queue_titles, true);
   assert.equal(local.capabilities.event_heartbeat, undefined);

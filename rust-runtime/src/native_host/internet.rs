@@ -11,6 +11,7 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
     let snapshot = app.native_snapshot(false)?;
     state["media_output"] = snapshot["media_output"].clone();
     state["ktv_room"] = snapshot["ktv_room"].clone();
+    state["capabilities"]["stats"] = snapshot["capabilities"]["stats"].clone();
     state["capabilities"]["ktv_assistance"] = json!(true);
     state["capabilities"]["ktv_page_presence"] = json!(true);
     state["song_ratings"] = snapshot["song_ratings"].clone();
@@ -305,6 +306,21 @@ fn effect(
                     )))
                 })?;
             }
+            return Ok(reply);
+        }
+        "stats_summary" => {
+            let mut summary = stats::read(context, &query(&effect, &[("range", "range")]))?;
+            for song in summary["top_songs"].as_array_mut().into_iter().flatten() {
+                song["cover_url"] = json!(asset_url(&song["cover_url"]));
+            }
+            for king in summary["karaoke_king"].as_array_mut().into_iter().flatten() {
+                let song = &mut king["favorite_song"];
+                song["cover_url"] = json!(asset_url(&song["cover_url"]));
+            }
+            if let Some(song) = summary["night_owl"].get_mut("song") {
+                song["cover_url"] = json!(asset_url(&song["cover_url"]));
+            }
+            reply["data"] = summary;
             return Ok(reply);
         }
         "catalog_search" => catalog::read(

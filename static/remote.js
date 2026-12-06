@@ -3380,6 +3380,7 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
     return !previous || previous.cache_status !== "failed" || previous.cache_message !== item.cache_message;
   });
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
+  globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
   syncRemoteEarMonitor(snapshot);
   const volumeControl = globalThis.BilikaraVolumeControl;
@@ -8395,6 +8396,7 @@ function renderListHeader(playlist, history) {
     return Number.isSafeInteger(limit?.total) && limit.total > shown && limit.shown === shown
       ? `${shown}/${limit.total}` : shown;
   };
+  const showStats = isHistoryView && state.data?.capabilities?.stats === true;
   const playlistCount = displayCount("playlist", playlist.length);
   const historyCount = displayCount("history", history.length);
   const signature = JSON.stringify({
@@ -8402,6 +8404,7 @@ function renderListHeader(playlist, history) {
     view: state.listView,
     playlistLength: playlistCount,
     historyLength: historyCount,
+    showStats,
   });
   if (signature === state.listHeaderRenderSignature) {
     return;
@@ -8421,6 +8424,7 @@ function renderListHeader(playlist, history) {
   elements.historyViewButton.classList.toggle("active", isHistoryView);
   elements.historyViewButton.setAttribute("aria-selected", String(isHistoryView));
   elements.resortPlaylistButton?.classList.toggle("hidden", isHistoryView);
+  document.getElementById("history-stats-button")?.classList.toggle("hidden", !showStats);
   elements.historyExportButton?.classList.toggle("hidden", !isHistoryView ||
     /\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) || typeof window.BilikaraRemoteMode?.postMessage === "function");
   setTextContent(elements.queueViewButton, "list.title");
@@ -10738,6 +10742,8 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
     retryBtn.removeAttribute("aria-busy");
   }
 });
+
+window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { headers: clientHeaders(), signal }) });
 
 elements.historyExportButton?.addEventListener("click", openHistoryExportDialog);
 elements.historyExportClose?.addEventListener("click", closeHistoryExportDialog);

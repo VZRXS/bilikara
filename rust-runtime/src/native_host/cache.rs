@@ -669,6 +669,7 @@ mod log_tests {
             api_slots: Arc::new(Semaphore::new(1)),
             ear_slots: Arc::new(Semaphore::new(16)),
             export_slots: Arc::new(Semaphore::new(1)),
+            stats: Default::default(),
             export_renderer: std::sync::OnceLock::new(),
             prepared_diagnostic: Default::default(),
             port: 0,

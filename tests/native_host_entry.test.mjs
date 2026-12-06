@@ -186,7 +186,7 @@ test('native business CI runs once after real Linux prerequisite export and neve
   assert.ok(checks.indexOf('BILIKARA_TEST_LIBAV_COMPANION=') < checks.indexOf(`\n          ${command}\n`));
   const block = checks.split(/\n      - /).find(step => step.includes(`\n          ${command}\n`)); assert.match(block, /set -euo pipefail/); assert.doesNotMatch(block, /python|if: runner.os/);
   const scripts = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts;
-  assert.equal(scripts['test:native-host'], 'node --test tests/native_host_business.test.mjs tests/native_host_sources.test.mjs tests/native_host_recheck.test.mjs');
+  assert.equal(scripts['test:native-host'], 'node --test tests/play_stats.test.mjs tests/native_host_business.test.mjs tests/native_host_sources.test.mjs tests/native_host_recheck.test.mjs');
   const artifacts = readFileSync(path.join(root, 'tests/native_runtime_artifacts.mjs'), 'utf8'); assert.ok(artifacts.includes("'--locked', '--target', 'host-tuple', '--message-format=json'")); assert.ok(artifacts.includes("record.reason === 'compiler-artifact'"));
   for (const entry of ['test:native-http', 'test:native-catalog', 'test:native-qr', 'test:native-images', 'test:native-login', 'test:remote-load']) {
     const invocation = `npm run ${entry}`;

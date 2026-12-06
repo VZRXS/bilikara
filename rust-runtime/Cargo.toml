@@ -45,6 +45,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 tokio-util = { version = "0.7", optional = true, features = ["io"] }
 time = { version = "0.3", optional = true }
 bilikara_rust = { path = "../rust" }
+iana-time-zone = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 cosmic-text = { version = "0.17", default-features = false, features = ["std", "swash", "fontconfig"] }
 csv = "1.4"

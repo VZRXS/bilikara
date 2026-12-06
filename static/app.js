@@ -12563,6 +12563,7 @@ function acceptHostStateSnapshot(snapshot) {
     return !previous || previous.cache_status !== "failed" || previous.cache_message !== item.cache_message;
   });
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
+  globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
   globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
   const network = snapshot.network;
@@ -23648,6 +23649,9 @@ elements.clearHistoryButton?.addEventListener("click", (event) => {
     y: point.y,
   });
 });
+
+window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-workspace-history"),
+  request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }) });
 
 elements.historyExportButton?.addEventListener("click", (event) => {
   const point = anchorPointForEvent(event, elements.historyExportButton);

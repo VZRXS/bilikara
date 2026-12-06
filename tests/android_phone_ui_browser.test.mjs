@@ -135,6 +135,27 @@ const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySe
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
 const go = async (page,name) => {await page.locator(`[data-android-page="${name}"]`).click();await settle(page);};
 
+test('phone Host karaoke stats opens from the resident history heading at 360px', {skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:360,height:760}});
+  await go(page,'queue');
+  await page.locator('[data-android-workspace="history"]').click();
+  const entry=page.locator('#history-stats-button');
+  for (const language of ['zh','en','ja']) {
+    await page.evaluate(language=>setLanguage(language),language);
+    const button=await entry.boundingBox(), exportButton=await page.locator('#history-export-button').boundingBox();
+    assert.ok(button && exportButton && button.x>=0 && exportButton.x+exportButton.width<=361 && button.x+button.width<=exportButton.x+1);
+  }
+  await page.route('**/api/stats/summary?*',route=>route.fulfill({json:{ok:true,data:{
+    scope:'device',range:'all',totals:{plays:0},top_songs:[],top_tags:[],karaoke_king:[],night_owl:null,
+  }}}));
+  await entry.click();
+  const panel=page.locator('#play-stats');
+  await panel.locator('[data-card=empty]').waitFor();
+  assert.equal(await panel.evaluate(el=>el.matches(':modal')),true);
+  await page.keyboard.press('Escape');
+  assert.equal(await entry.getAttribute('aria-expanded'),'false');
+});
+
 async function assertLabelFits(locator) {
   await locator.waitFor({state:'visible'});
   const measured = await locator.evaluate(node => {

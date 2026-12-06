@@ -170,6 +170,9 @@ pub(super) fn dispatch(
         if path == "/api/playlist/export-data" {
             return exports::snapshot(identity, query);
         }
+        if path == "/api/stats/summary" {
+            return stats::read(context, query);
+        }
         if path == "/api/played-sessions" {
             return exports::sessions(identity);
         }

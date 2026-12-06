@@ -298,7 +298,207 @@ test('Remote pool opens at full size on the first reduced-motion frame [UR-036]'
   }
 });
 
+test('karaoke stats discards late replies and queued refreshes after close', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const {page} = await open(t, chromium, 'host', {}, true);
+  await page.locator('#work-rail-history').click();
+  for (const reducedMotion of ['reduce', 'no-preference']) {
+    await page.emulateMedia({reducedMotion});
+    for (const fails of [false, true]) {
+      const result = await page.evaluate(async fails => {
+        const originalFetch = window.fetch;
+        const signals = [];
+        let release;
+        const delayed = new Promise(resolve => { release = resolve; });
+        window.fetch = (url, options) => {
+          if (!String(url).startsWith('/api/stats/summary?')) return originalFetch(url, options);
+          signals.push(options.signal);
+          return delayed.then(() => {
+            if (fails) throw new Error('late stats failure');
+            return Response.json({ok:true, data:{scope:'device', range:'all', totals:{plays:0}}});
+          });
+        };
+        try {
+          document.querySelector('#history-stats-button').click();
+          const panel = document.querySelector('#play-stats');
+          const body = panel.querySelector('.stats-body');
+          BilikaraPlayStats.sync({session_played:[]}, {session_played:[{item_id:'new'}]});
+          const closed = new Promise(resolve => panel.addEventListener('close', resolve, {once:true}));
+          panel.querySelector('[data-act=close]').click();
+          await closed;
+          release();
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          return {aborted:signals[0].aborted, requests:signals.length, attached:panel.isConnected, children:body.childNodes.length};
+        } finally {
+          window.fetch = originalFetch;
+        }
+      }, fails);
+      assert.deepEqual(result, {aborted:true, requests:1, attached:false, children:0}, JSON.stringify({reducedMotion, fails}));
+    }
+  }
+});
+
 for (const role of ['host', 'remote']) {
+  test(role + ' karaoke stats keeps history, stage geometry, periods and accessible slides', {
+    skip: nativeLimit, timeout: 90000,
+  }, async t => {
+    const {page} = await open(t, chromium, role, {reducedMotion:'reduce',hasTouch:true}, role === 'host');
+    let plays = 2, sparse = false, release;
+    let pending = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/stats/summary?*', async route => {
+      await pending;
+      const range = new URL(route.request().url()).searchParams.get('range');
+      const song = {bvid:'BV1234567890',title:'Karaoke '.repeat(20),count:2,top_singer:'Mika',owner_name:'Test',cover_url:''};
+      const king = {singer:'Mika',favorite_song:song,count:2,share:1};
+      await route.fulfill({json:{ok:true,data:{range,scope:'device',from:1700000000,to:1702000000,timezone:'Asia/Tokyo',
+        totals:{plays,distinct_songs:1,sessions:1,distinct_singers:1,unnamed_plays:1},
+        top_songs:[song],karaoke_king:sparse?[]:[king],top_tags:sparse?[]:[{tag:'Rock',count:2,share:1}],
+        tag_unavailable:sparse, night_owl:sparse?null:{singer:'Mika',latest_at:1700000000,latest_local_time:'04:59',night_minutes:1439,late_night_count:2,song},
+      }}});
+    });
+    if(role==='remote') await page.setViewportSize({width:360,height:760});
+    await page.locator(role==='host'?'#work-rail-history':'#history-view-button').click();
+    const entry=page.locator('#history-stats-button'),panel=page.locator('#play-stats');
+    if (role === 'remote') {
+      await page.evaluate(() => {
+        state.eventSource?.close();
+        delete state.data.capabilities.stats;
+        renderListHeader(state.data.playlist, state.data.history);
+      });
+      assert.equal(await entry.isVisible(), false);
+      for (const supported of [true, false, true]) {
+        await page.evaluate(supported => {
+          state.data.capabilities.stats = supported;
+          renderListHeader(state.data.playlist, state.data.history);
+        }, supported);
+        assert.equal(await entry.isVisible(), supported);
+      }
+    }
+    await entry.click();
+    await panel.locator('.stats-skeleton[aria-busy=true]').waitFor();
+    release();
+    await panel.locator('[data-card=intro]').waitFor();
+    assert.equal(await panel.locator('.sc').count(),6);
+    assert.equal(await panel.locator('.chip-few').count(),6);
+    assert.equal(await panel.locator('.scope-chip').evaluate(n=>n.tagName),'SPAN');
+    assert.equal(await panel.locator('.anon').evaluate(el=>getComputedStyle(el).fontStyle),'italic');
+    if(role==='host') {
+      const stage=await page.locator('.left-column').boundingBox(), rect=await panel.boundingBox();
+      assert.ok(rect.x >= stage.x+stage.width-1);
+      assert.equal(await panel.evaluate(el=>el.matches(':modal')),false);
+      assert.ok(rect.height>240);
+      assert.ok(await panel.locator('.sc--song .sc-inner').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length===2));
+      const moon = await panel.locator('.night-moon').boundingBox(), clock = await panel.locator('.night-clock').boundingBox();
+      assert.ok(moon.x + moon.width <= clock.x || moon.y + moon.height <= clock.y);
+      assert.ok(await panel.locator('.sc--intro').evaluate(card => {
+        const eyebrow = card.querySelector('.sc-eb').getBoundingClientRect();
+        const star = card.querySelectorAll('.twinkle')[1].getBoundingClientRect();
+        return star.bottom <= eyebrow.top || star.top >= eyebrow.bottom;
+      }));
+      await page.setViewportSize({width:700,height:760});
+      await page.waitForSelector('.app-shell[data-narrow-tool-layout=overlay] #play-stats');
+      for (const theme of ['light','dark','blue']) {
+        await page.evaluate(theme=>applyTheme(theme),theme);
+        const surface = await panel.evaluate(el=>{
+          const style = getComputedStyle(el);
+          return {filter:style.backdropFilter, color:style.backgroundColor, rgb:style.getPropertyValue('--modal-surface-rgb').trim()};
+        });
+        assert.equal(surface.filter,'none',theme);
+        assert.equal(surface.color,`rgb(${surface.rgb})`,theme);
+      }
+    } else {
+      assert.equal(await panel.evaluate(el=>el.matches(':modal')),true);
+      await panel.locator('[data-act=next]').click();
+      await panel.locator('.sc--song.is-active').waitFor();
+      assert.deepEqual(await panel.locator('.progress .done').evaluateAll(nodes=>nodes.map(n=>n.dataset.go)),['0']);
+      const track=panel.locator('.deck'), box=await track.boundingBox();
+      const cdp=await page.context().newCDPSession(page);
+      const x=box.x+box.width*.8,y=box.y+box.height*.5;
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+      for(let step=1;step<=6;step++) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-step*box.width*.10,y}]});
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      await panel.locator('.sc--tag.is-active').waitFor();
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--tag.is-active').waitFor();
+      assert.deepEqual(await panel.locator('[data-act=next]').evaluate(el=>[el.offsetWidth,el.offsetHeight]),[44,44]);
+      for(const width of [360,700]) {
+        await page.setViewportSize({width,height:760});
+        for(const lang of ['zh','en','ja']) {
+          await page.evaluate(lang=>setLanguage(lang),lang);
+          const colors = new Set();
+          for(const theme of ['light','dark','blue']) {
+            await page.evaluate(theme=>applyTheme(theme),theme);
+            const measure=await panel.evaluate(el=>{
+              const cover=el.querySelector('.sc--intro'), number=cover.querySelector('[data-to]');
+              return {width:el.clientWidth,scroll:el.scrollWidth,
+                gradient:getComputedStyle(cover).backgroundImage, value:number.textContent,
+                duration:getComputedStyle(el.querySelector('.is-active .rise')).animationDuration,
+                overflowing:[...el.querySelectorAll('.sc-inner')].some(n=>n.scrollWidth>n.clientWidth+1)};
+            });
+            assert.ok(measure.scroll<=measure.width+1 && !measure.overflowing,JSON.stringify({lang,width,theme,measure}));
+            assert.ok(measure.gradient.includes('gradient')); colors.add(measure.gradient);
+            assert.equal(measure.value,'2'); assert.equal(measure.duration,'0.12s');
+          }
+          assert.equal(colors.size,3);
+          const nightText = await panel.locator('.sc--night .sc-p').textContent();
+          assert.ok(nightText.includes({zh:'唱了《Karaoke',en:'sang “Karaoke',ja:'「Karaoke'}[lang]));
+          assert.ok(!nightText.includes('2023'));
+          assert.equal(await panel.locator('.scope-chip').textContent(),{zh:'本机',en:'This device',ja:'この端末'}[lang]);
+        }
+      }
+      sparse=true;
+      await panel.locator('[data-range=all]').click();
+      await panel.locator('[data-card=summary]').waitFor({state:'attached'});
+      assert.equal(await panel.locator('.sc').count(),3);
+      plays=0;
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('[data-card=empty]').waitFor();
+      assert.equal(await panel.locator('.deck-nav').isVisible(),false);
+      assert.equal(await panel.locator('[data-act=to-all]').isVisible(),true);
+
+      // Reopen from a scrolled deck while the next reply is pending, then empty.
+      plays=2;
+      await panel.locator('[data-act=to-all]').click();
+      await panel.locator('[data-act=next]').click();
+      await panel.locator('.sc--song.is-active').waitFor();
+      const oldTrack = await panel.locator('.deck').elementHandle();
+      plays=0;
+      pending = new Promise(resolve => { release = resolve; });
+      await panel.locator('[data-act=close]').click();
+      assert.equal(await panel.count(),0);
+      await entry.click();
+      await panel.locator('.stats-skeleton').waitFor();
+      await oldTrack.evaluate(async n=>{
+        n.dispatchEvent(new Event('scroll'));
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      });
+      release();
+      await panel.locator('.sc--empty.is-active').waitFor();
+      assert.equal(await panel.locator('.deck-count').textContent(),'1 / 1');
+
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      const exit = await panel.evaluate(el=>{
+        el.querySelector('[data-act=close]').click();
+        const style=getComputedStyle(el);
+        const result=[el.open,!!el.querySelector('.deck'),style.animationName,style.animationDuration];
+        document.getElementById('history-stats-button').click();
+        return result;
+      });
+      assert.deepEqual(exit,[true,true,'stats-panel-out','0.16s']);
+      await panel.locator('.sc--empty.is-active').waitFor();
+      await panel.evaluate(()=>new Promise(r=>setTimeout(r,200)));
+      assert.equal(await entry.getAttribute('aria-expanded'),'true');
+      await panel.locator('[data-act=close]').click();
+      await panel.waitFor({state:'detached'});
+      await page.emulateMedia({reducedMotion:'reduce'});
+      await entry.click();
+      await panel.locator('.sc--empty.is-active').waitFor();
+    }
+    await panel.locator('[data-act=close]').click();
+    assert.equal(await entry.getAttribute('aria-expanded'),'false');
+    assert.equal(await entry.evaluate(n=>n===document.activeElement),true);
+  });
   test(role + ' Gacha scope selector saves a category or tag and draws once', {
     skip: nativeLimit, timeout: 60000,
   }, async t => {

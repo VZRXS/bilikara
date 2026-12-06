@@ -36,7 +36,7 @@
     "test:media-entry": "node --test tests/media_driver_entry.test.mjs",
     "test:media-fixtures": "node --test tests/media_fixture_contract.test.mjs",
     "test:media": "node media-libav/test_comparison.mjs",
-    "test:native-host": "node --test tests/native_host_business.test.mjs tests/native_host_sources.test.mjs tests/native_host_recheck.test.mjs",
+    "test:native-host": "node --test tests/play_stats.test.mjs tests/native_host_business.test.mjs tests/native_host_sources.test.mjs tests/native_host_recheck.test.mjs",
     "test:native-host-entry": "node --test tests/native_host_entry.test.mjs",
     "test:native-import": "node --test tests/desktop_import.test.mjs",
     "test:playlist-stress": "node tests/run_playlist_stress.mjs",

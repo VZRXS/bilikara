@@ -838,6 +838,50 @@ impl AppState {
         Ok(digest)
     }
 
+    pub(crate) fn stats_revision(&self) -> Result<u64, ApiError> {
+        Ok(self
+            .data
+            .as_ref()
+            .ok_or_else(|| ApiError::new(503, "state_unavailable", "Host 尚未初始化"))?
+            .revision)
+    }
+
+    pub(crate) fn stats_events(&self) -> Vec<super::play_stats::Event> {
+        let Some(data) = &self.data else {
+            return Vec::new();
+        };
+        data.session_archives
+            .iter()
+            .filter(|a| a.file_name != data.session_played_file)
+            .map(|a| &a.items)
+            .chain(std::iter::once(&data.session_played))
+            .enumerate()
+            .flat_map(|(session, entries)| {
+                entries.iter().map(move |e| super::play_stats::Event {
+                    session,
+                    song_key: if e.bvid.is_empty() {
+                        e.key.clone()
+                    } else {
+                        e.bvid.clone()
+                    },
+                    page: e.page,
+                    bvid: e.bvid.clone(),
+                    title: if e.title.is_empty() {
+                        e.display_title.clone()
+                    } else {
+                        e.title.clone()
+                    },
+                    cover_url: e.cover_url.clone(),
+                    owner_name: e.owner_name.clone(),
+                    singer_key: String::new(),
+                    singer_name: e.requester_name.clone(),
+                    at: e.played_at,
+                    threshold: e.threshold_reached,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn native_session_archives(&self) -> Vec<SessionArchiveSeed> {
         self.data
             .as_ref()
@@ -1642,6 +1686,7 @@ impl AppState {
             value["player_status"]["anchor"] = anchor.clone();
         }
         value["capabilities"] = json!({"native_android_alpha":!session.desktop,"native_android_beta":!session.desktop,"desktop_preview":session.desktop,"backend":"rust","platform":if session.desktop {"desktop"} else {"android"},"native_host":true,"event_heartbeat":true,"local_remote":true,"internet_remote":true,"gatcha":true,"shared_search":true,"desktop_tools":false,"playlist_export":session.remote_export_ready,"app_update":true,"announcements":host,"song_rating":true,"catalog_write":true,"maintenance":true});
+        value["capabilities"]["stats"] = json!(true);
         value["capabilities"]["ear_monitor"] = json!(snapshot.player_settings.ear_monitor_enabled);
         if host {
             value["ear_monitor"] =

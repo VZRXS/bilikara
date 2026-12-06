@@ -37,6 +37,8 @@ mod player_control;
 pub use player_control::PlayerControlInput;
 #[cfg(feature = "native-host")]
 pub(crate) mod native_session;
+#[cfg(any(test, feature = "native-host"))]
+pub(crate) mod play_stats;
 use crate::native_host_storage::NativeHostStorage;
 use native_persistence::storage_error_response;
 
@@ -4541,6 +4543,15 @@ impl AppState {
                     &validation,
                     json!(project_remote_state(&snapshot)),
                     None,
+                    false,
+                );
+            }
+            RemoteRequestV1::StatsSummary { range } => {
+                return internet_remote_reply(
+                    data,
+                    &validation,
+                    Value::Null,
+                    Some(json!({"kind":"stats_summary","range":range})),
                     false,
                 );
             }

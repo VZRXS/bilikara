@@ -30,6 +30,8 @@ $files = @(
     "internet-remote-transport.js",
     "qrcode-generator.js",
     "part-selector.js",
+    "play-stats.css",
+    "play-stats.js",
     "playback-restart.js",
     "playback-sheet-gestures.js",
     "request-input.js",

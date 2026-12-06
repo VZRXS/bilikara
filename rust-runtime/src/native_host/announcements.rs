@@ -74,6 +74,7 @@ mod tests {
             api_slots: Arc::new(Semaphore::new(1)),
             ear_slots: Arc::new(Semaphore::new(16)),
             export_slots: Arc::new(Semaphore::new(1)),
+            stats: Default::default(),
             export_renderer: Default::default(),
             prepared_diagnostic: Default::default(),
             port: 0,

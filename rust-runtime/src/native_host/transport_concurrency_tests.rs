@@ -58,6 +58,7 @@ fn http_context(port: u16, assets: AssetSource) -> Arc<HostContext> {
         api_slots: Arc::new(Semaphore::new(32)),
         ear_slots: Arc::new(Semaphore::new(16)),
         export_slots: Arc::new(Semaphore::new(1)),
+        stats: Default::default(),
         export_renderer: Default::default(),
         prepared_diagnostic: Default::default(),
         port,

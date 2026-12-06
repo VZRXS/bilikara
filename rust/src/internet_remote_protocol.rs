@@ -212,6 +212,10 @@ pub enum RemoteRequestV1 {
     StateGet {
         since_revision: Option<u64>,
     },
+    #[serde(rename = "stats.summary")]
+    StatsSummary {
+        range: String,
+    },
     #[serde(rename = "catalog.search")]
     CatalogSearch {
         query: String,
@@ -451,7 +455,7 @@ impl RemoteRequestV1 {
             Self::Ktv(crate::KtvRequestV1::Status {}) => RemoteOperation::StateGet,
             Self::Ktv(_) => RemoteOperation::KtvAssistance,
             Self::ConnectionHealth => RemoteOperation::ConnectionHealth,
-            Self::StateGet { .. } => RemoteOperation::StateGet,
+            Self::StateGet { .. } | Self::StatsSummary { .. } => RemoteOperation::StateGet,
             Self::CatalogSearch { .. } => RemoteOperation::CatalogSearch,
             Self::CatalogBrowse { .. } => RemoteOperation::CatalogBrowse,
             Self::CatalogCategoryBrowse { .. } => RemoteOperation::CatalogCategoryBrowse,
@@ -897,6 +901,7 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
         | RemoteRequestV1::GatchaCandidate
         | RemoteRequestV1::GatchaRefresh => true,
         RemoteRequestV1::StateGet { since_revision } => since_revision.is_none_or(valid_revision),
+        RemoteRequestV1::StatsSummary { range } => matches!(range.as_str(), "all" | "30d"),
         RemoteRequestV1::CatalogSearch {
             query,
             limit,
@@ -1228,6 +1233,16 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
             let body: StateGetBody = body(value)?;
             RemoteRequestV1::StateGet {
                 since_revision: body.since_revision,
+            }
+        }
+        "stats.summary" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct StatsBody {
+                range: String,
+            }
+            RemoteRequestV1::StatsSummary {
+                range: body::<StatsBody>(value)?.range,
             }
         }
         "catalog.search" => {
@@ -1821,6 +1836,28 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn stats_uses_history_authority_including_rejected_sessions() {
+        for profile in [RemoteProfile::Viewer, RemoteProfile::Controller] {
+            let stats = request("stats.summary", json!({"range":"30d"}));
+            let history = request("state.get", json!({}));
+            let decode = |payload: &str, epoch| {
+                decode_remote_request_v1(
+                    payload,
+                    RemoteValidationContext {
+                        expected_epoch: epoch,
+                        ..context(profile)
+                    },
+                )
+                .map(|r| r.request.operation())
+            };
+            assert_eq!(decode(&stats, EPOCH), decode(&history, EPOCH));
+            assert!(decode(&stats, "closed").is_err());
+            assert_eq!(decode(&stats, "closed"), decode(&history, "closed"));
+            assert!(decode(&request("stats.summary", json!({"range":"account"})), EPOCH).is_err());
+        }
     }
 
     #[test]

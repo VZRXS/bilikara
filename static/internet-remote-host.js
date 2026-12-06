@@ -560,7 +560,7 @@
 
   function readOnlyRequest(kind) {
     return kind.startsWith("catalog.") || [
-      "state.get", "ktv.status.get", "ktv.authorization.link.get", "connection.health", "gatcha.search", "gatcha.browse",
+      "state.get", "stats.summary", "ktv.status.get", "ktv.authorization.link.get", "connection.health", "gatcha.search", "gatcha.browse",
       "gatcha.favlist_browse", "gatcha.pool_config_get", "gatcha.candidate",
       "gatcha.uid_preview", "gatcha.favlist_preview",
     ].includes(kind);
