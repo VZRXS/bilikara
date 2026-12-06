@@ -49,7 +49,7 @@ test('review gives remaining space to the result scroller and keeps actions and 
   assert.match(read('host-layout.css'), /#host-workspace-request\.has-catalog-tool\s*{\s*--result-page-panel-scroll-candidate: 0;/);
 });
 
-test('approving the final cached item uses one mutation and leaves the next snapshot to refresh', async () => {
+test('approving the final cached item uses one mutation and retains the session snapshot', async () => {
   const app = read('app.js');
   const bvid = 'BV1tPC2BEEjq';
   const state = {developerMode:true, bilikaraSecret:'fixture', pendingReviewItems:[{bvid}],
@@ -70,8 +70,86 @@ test('approving the final cached item uses one mutation and leaves the next snap
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['/api/admin-review/approve',[bvid],false]]);
   assert.equal(state.pendingReviewItems.length,0);
   assert.equal(state.pendingReviewTotal,20);
-  assert.equal(state.pendingReviewLoaded,false);
+  assert.equal(state.pendingReviewLoaded,true);
   assert.equal(state.pendingReviewError,'');
   await context.approvePendingReviewItems([bvid]);
-  assert.equal(calls[1][2],true);
+  assert.equal(calls[1][2],false);
+});
+
+test('one authorized Host review session reuses its snapshot across mutations, revisits and batch navigation', async () => {
+  const source = read('app.js').replace(/\r\n/g,'\n');
+  const rows = Array.from({length:43}, (_,i) => ({bvid:'BV' + String(i+1).padStart(10,'0')}));
+  const messages = [], approvals = [], rejects = [], reads = [];
+  let snapshots = 0, failing = '';
+  const state = {developerMode:true, bilikaraSecret:'fixture', pendingReviewSeq:0, pendingReviewItems:[]};
+  const ctx = vm.createContext({state, elements:{}, searchResultBvid:item=>item.bvid,
+    t:(key, params)=>JSON.stringify([key,params]), renderPendingReviewView(){},
+    setAppMessage:msg=>messages.push(JSON.parse(msg)), selectedRequesterName:()=>'tester',
+    apiPost:async (path, body) => {
+      if (path.endsWith('/approve')) {
+        assert.equal(body.refresh,false);
+        if (failing === 'mutation') throw Error('mutation failed');
+        approvals.push([...body.bvids]);
+        return {approved_bvids:body.bvids.slice(1),updated:body.bvids.length - 2};
+      }
+      if (path.endsWith('/reject')) {
+        rejects.push(body.bvid);
+        return {found:body.bvid !== rows[21].bvid};
+      }
+      assert.equal(path,'/api/admin-review/pending');
+      if (!body.keys) {
+        snapshots++;
+        if (failing === 'snapshot') throw Error('snapshot failed');
+        return {items:rows.slice(0,20),remaining_keys:rows.slice(20).map(row=>row.bvid),total_pending:43,export_count:65000};
+      }
+      reads.push([...body.keys]);
+      if (failing === 'records') throw Error('records failed');
+      return {items:rows.filter(row=>body.keys.includes(row.bvid) && row !== rows[20])};
+    }});
+  for (const name of ['fetchPendingReviewItems','approvePendingReviewItems','loadPendingReviewItems',
+    'changePendingReviewPage','approvePendingReviewVisibleItems','rejectPendingReviewPage','rejectPendingReviewEntry','removePendingReviewItem']) {
+    const start = new RegExp('^(async )?function '+name+'\\(','m').exec(source).index;
+    vm.runInContext(source.slice(start,source.indexOf('\n}',start)+2),ctx);
+  }
+  await Promise.all([ctx.loadPendingReviewItems(),ctx.loadPendingReviewItems()]);
+  await ctx.loadPendingReviewItems();
+  failing = 'mutation';
+  await ctx.approvePendingReviewVisibleItems();
+  assert.equal(state.pendingReviewError,'mutation failed');
+  assert.equal(state.pendingReviewItems.length,20);
+  failing = '';
+  await ctx.approvePendingReviewVisibleItems();
+  assert.equal(approvals.length,1);
+  assert.deepEqual(JSON.parse(state.pendingReviewMessage),['search.reviewApproved',{count:18,skipped:2}]);
+  assert.equal(state.pendingReviewItems.length,0);
+  await ctx.loadPendingReviewItems();
+  failing = 'records';
+  await ctx.changePendingReviewPage(1);
+  assert.equal(state.pendingReviewPage,0);
+  assert.equal(state.pendingReviewError,'records failed');
+  failing = '';
+  await ctx.changePendingReviewPage(1);
+  assert.equal(state.pendingReviewItems.length,19);
+  assert.deepEqual(JSON.parse(state.pendingReviewMessage),['search.reviewSkipped',{skipped:1}]);
+  await ctx.rejectPendingReviewPage({items:[...state.pendingReviewItems]});
+  assert.equal(rejects.length,19);
+  assert.deepEqual(messages.at(-1),['search.reviewRejected',{count:18,skipped:1}]);
+  await ctx.changePendingReviewPage(1);
+  await ctx.changePendingReviewPage(-1);
+  assert.equal(state.pendingReviewItems.length,0);
+  await ctx.changePendingReviewPage(1);
+  assert.equal(reads.length,3,'two unique record batches and one failed attempt');
+  assert.equal(state.pendingReviewTotal,3);
+  assert.equal(snapshots,1);
+  failing = 'snapshot';
+  await ctx.loadPendingReviewItems({force:true});
+  assert.equal(state.pendingReviewError,'snapshot failed');
+  assert.equal(state.pendingReviewItems.length,3,'failed refresh preserves visible batch');
+  await ctx.loadPendingReviewItems();
+  assert.equal(snapshots,2);
+  failing = '';
+  await ctx.loadPendingReviewItems({force:true});
+  assert.equal(snapshots,3);
+  assert.equal(state.pendingReviewPage,0);
+  assert.equal(state.pendingReviewItems.length,20);
 });

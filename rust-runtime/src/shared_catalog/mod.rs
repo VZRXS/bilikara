@@ -47,6 +47,10 @@ pub enum CatalogOperation {
         limit: Value,
         export_limit: Value,
     },
+    ReviewRecords {
+        secret: String,
+        keys: Vec<String>,
+    },
     ApproveReview {
         refresh: Option<bool>,
         secret: String,

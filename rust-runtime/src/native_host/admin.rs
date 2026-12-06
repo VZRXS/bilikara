@@ -83,6 +83,13 @@ fn perform(
 ) -> Result<Value, ApiError> {
     let limit = body["limit"].as_i64().unwrap_or(20).clamp(1, 20);
     let operation = match path {
+        "/api/admin-review/pending" if body.get("keys").is_some() => {
+            CatalogOperation::ReviewRecords {
+                secret: secret.into(),
+                keys: serde_json::from_value(body["keys"].clone())
+                    .map_err(|_| ApiError::invalid("keys must be a string list"))?,
+            }
+        }
         "/api/admin-review/pending" => CatalogOperation::PendingReview {
             secret: secret.into(),
             limit: json!(limit),
@@ -212,6 +219,18 @@ mod tests {
                     }
                 ));
                 Ok(json!({"approved_bvids":["BV1tPC2BEEjq"]}))
+            },
+        )
+        .unwrap();
+        perform(
+            "/api/admin-review/pending",
+            &json!({"keys":[" raw "] }),
+            "secret",
+            &|op| {
+                assert!(
+                    matches!(op, CatalogOperation::ReviewRecords {keys,..} if keys == [" raw "])
+                );
+                Ok(json!({"items":[]}))
             },
         )
         .unwrap();

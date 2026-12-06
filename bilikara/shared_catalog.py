@@ -95,8 +95,11 @@ def export_cloudflare_pool_records(secret: str, *, limit: int = 5000, timeout: f
     return _items(_request("export", secret=secret, limit=limit, timeout=timeout), "records")
 
 
-def pending_cloudflare_review_items(secret: str, *, limit: int = 20, export_limit: int = 5000) -> dict:
-    result = _request("pending_review", secret=secret, limit=limit, export_limit=export_limit, timeout=120)
+def pending_cloudflare_review_items(secret: str, *, limit: int = 20, export_limit: int = 5000, keys: list[str] | None = None) -> dict:
+    if keys is None:
+        result = _request("pending_review", secret=secret, limit=limit, export_limit=export_limit, timeout=120)
+    else:
+        result = _request("review_records", secret=secret, keys=keys, timeout=120)
     _items(result)
     return result
 

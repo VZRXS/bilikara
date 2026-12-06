@@ -412,6 +412,10 @@ const state = {
   pendingReviewTotal: 0,
   pendingReviewExportCount: 0,
   pendingReviewLoaded: false,
+  pendingReviewAttempted: false,
+  pendingReviewPages: [],
+  pendingReviewPage: 0,
+  pendingReviewPageTarget: null,
   pendingReviewLoading: false,
   pendingReviewApproving: false,
   pendingReviewApproval: null,
@@ -7274,18 +7278,19 @@ async function fetchD1Browse({ kind = "name", letter = "", query = "", tag = "",
   return payload.data || { kind, letter: normalizedLetter, query: normalizedQuery, tag: normalizedTag, tags: [], items: [] };
 }
 
-async function fetchPendingReviewItems() {
+async function fetchPendingReviewItems(keys) {
   return apiPost("/api/admin-review/pending", {
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
     limit: 20,
+    ...(keys ? {keys} : {}),
   });
 }
 
-async function approvePendingReviewItems(bvids, { refresh = true } = {}) {
+async function approvePendingReviewItems(bvids) {
   return apiPost("/api/admin-review/approve", {
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
     bvids: Array.isArray(bvids) ? bvids : [],
-    refresh,
+    refresh:false,
     limit: 20,
   });
 }
@@ -7498,7 +7503,12 @@ function setDeveloperMode(enabled) {
     state.pendingReviewTotal = 0;
     state.pendingReviewExportCount = 0;
     state.pendingReviewLoaded = false;
+    state.pendingReviewApproving = false;
     state.pendingReviewLoading = false;
+    state.pendingReviewAttempted = false;
+    state.pendingReviewPages = [];
+    state.pendingReviewPage = 0;
+    state.pendingReviewPageTarget = null;
     state.pendingReviewSeq += 1;
     state.pendingReviewApproval = null;
     state.pendingReviewMessage = "";
@@ -7772,25 +7782,21 @@ async function deleteDeveloperD1Entry(snapshot) {
     bvid: snapshot.bvid,
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
   });
-  const reviewCacheExhausted = removePendingReviewItem(snapshot.bvid);
-  if (reviewCacheExhausted) {
-    await loadPendingReviewItems({ force: true });
-  }
+  removePendingReviewItem(snapshot.bvid);
   setAppMessage(t("developer.deleted", { bvid: snapshot.bvid }));
 }
 
-async function rejectPendingReviewEntry(snapshot, { refresh = true } = {}) {
-  await apiPost("/api/admin-review/reject", {
+async function rejectPendingReviewEntry(snapshot, { notify = true } = {}) {
+  const result = await apiPost("/api/admin-review/reject", {
     bvid: snapshot.bvid,
     record: snapshot.fields,
     rejected_by: selectedRequesterName() || developerModeRequesterName,
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
   });
-  const reviewCacheExhausted = removePendingReviewItem(snapshot.bvid);
-  if (reviewCacheExhausted && refresh) {
-    await loadPendingReviewItems({ force: true });
-  }
-  if (refresh) setAppMessage(t("developer.rejected", { bvid: snapshot.bvid }));
+  removePendingReviewItem(snapshot.bvid);
+  const skipped = result?.found === false || result?.deleted === false;
+  if (notify) setAppMessage(t(skipped ? "search.reviewAlreadyHandled" : "developer.rejected", { bvid: snapshot.bvid }));
+  return skipped;
 }
 
 function openPendingReviewRejectModal() {
@@ -7804,15 +7810,15 @@ function openPendingReviewRejectModal() {
 }
 
 async function rejectPendingReviewPage(snapshot) {
+  let skipped = 0;
   const count = snapshot.items.length;
   // The confirmed snapshot is the whole scope. Never append the next page.
   while (snapshot.items.length) {
     if (!state.developerMode || !state.bilikaraSecret) throw new Error(t("search.reviewNeedDeveloper"));
-    await rejectPendingReviewEntry(snapshot.items[0], { refresh: false });
+    if (await rejectPendingReviewEntry(snapshot.items[0], { notify:false })) skipped++;
     snapshot.items.shift();
   }
-  await loadPendingReviewItems({ force: true });
-  setAppMessage(t("search.reviewRejected", { count }));
+  setAppMessage(t("search.reviewRejected", { count:count - skipped, skipped }));
 }
 
 async function restoreDeveloperBlacklistEntry(snapshot, restoreVideo) {
@@ -7841,9 +7847,11 @@ async function deleteDeveloperD1EntriesByMid(snapshot) {
     state.pendingReviewItems = state.pendingReviewItems.filter((item) => String(item?.mid || "").trim() !== mid);
     const removedCount = previousCount - state.pendingReviewItems.length;
     state.pendingReviewTotal = Math.max(0, Number(state.pendingReviewTotal || 0) - removedCount);
-    if (removedCount && state.pendingReviewItems.length === 0) {
-      state.pendingReviewLoaded = false;
-      await loadPendingReviewItems({ force: true });
+    for (const [index, page] of (state.pendingReviewPages || []).entries()) {
+      if (index === state.pendingReviewPage || !page.items) continue;
+      const kept = page.items.filter(item => String(item.mid || "").trim() !== mid);
+      state.pendingReviewTotal -= page.items.length - kept.length;
+      page.items = kept;
     }
     if (elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]")) {
       renderPendingReviewView();
@@ -8459,7 +8467,7 @@ function androidBrowseOptions(container, items, emptyText) {
   const owner = requestDetailOriginForContainer(container)?.key;
   let data = {}, key = owner, loading = false, load = null, positionKey;
   if (container.hasAttribute("data-pending-review-results")) {
-    key = positionKey = `review-${state.pendingReviewSeq}`;
+    key = positionKey = `review-${state.pendingReviewSeq}-${state.pendingReviewPage || 0}`;
   } else if (owner === "shared" || owner === "local") {
     const mode = state.searchModeState[owner];
     data = mode.pageData || {}; loading = mode.loading;
@@ -9027,16 +9035,27 @@ function ensurePendingReviewView() {
     </div>
     <div class="search-results pending-review-results hidden" data-pending-review-results></div>
     <p class="gatcha-message pending-review-message" data-pending-review-message role="status"></p>
+    <div class="pending-review-actions blacklist-pagination" data-review-batches hidden>
+      <button type="button" class="toolbar-button" data-review-step="-1"></button>
+      <span data-review-batch-number></span>
+      <button type="button" class="toolbar-button" data-review-step="1"></button>
+    </div>
     <div class="pending-review-actions">
       <button type="button" class="toolbar-button danger-button" data-pending-review-reject></button>
       <button type="button" class="next-button" data-pending-review-approve></button>
     </div>
   `;
+  view.querySelector("[data-pending-review-refresh]").addEventListener("click", () => loadPendingReviewItems({force:true}));
+  view.querySelector("[data-review-batches]").addEventListener("click", event => {
+    const button = event.target.closest("[data-review-step]");
+    if (button && !button.disabled) void changePendingReviewPage(Number(button.dataset.reviewStep));
+  });
   mountCatalogToolFrame(view, restoreBackFocus);
   return view;
 }
 
 function renderPendingReviewView(controlsOnly = false) {
+  if (state.catalogAdvancedTool !== "review") return;
   const view = controlsOnly
     ? elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]")
     : ensurePendingReviewView();
@@ -9059,10 +9078,28 @@ function renderPendingReviewView(controlsOnly = false) {
   if (title) {
     title.textContent = t("search.reviewPending");
   }
+  const batches = view.querySelector("[data-review-batches]");
+  if (batches) {
+    const count = state.pendingReviewPages?.length || 0;
+    batches.classList.toggle("hidden", count < 2);
+    batches.hidden = count < 2;
+    const page = state.pendingReviewPage || 0;
+    batches.querySelector("[data-review-batch-number]").textContent = t("search.reviewBatch", {page:page + 1, count});
+    for (const control of batches.querySelectorAll("[data-review-step]")) {
+      const step = Number(control.dataset.reviewStep);
+      const target = page + step;
+      const loading = state.pendingReviewPageTarget === target;
+      control.disabled = busy || target < 0 || target >= count;
+      if (loading) control.setAttribute("aria-busy","true");
+      else control.removeAttribute("aria-busy");
+      control.textContent = t(loading ? "search.reviewLoading" : step < 0 ? "search.reviewPreviousBatch" : "search.reviewNextBatchButton");
+    }
+  }
   if (refreshButton) {
-    refreshButton.textContent = t("search.reviewRefresh");
+    const refreshing = state.pendingReviewLoading && state.pendingReviewPageTarget == null;
+    refreshButton.textContent = t(refreshing ? "search.reviewLoading" : "search.reviewRefresh");
     refreshButton.disabled = busy;
-    if (state.pendingReviewLoading) refreshButton.setAttribute("aria-busy", "true");
+    if (refreshing) refreshButton.setAttribute("aria-busy", "true");
     else refreshButton.removeAttribute("aria-busy");
   }
   if (message) {
@@ -9092,7 +9129,7 @@ function renderPendingReviewView(controlsOnly = false) {
     rejectButton.disabled = busy || !items.length || !state.developerMode;
   }
   if (results && !controlsOnly) {
-    const morePending = !state.pendingReviewLoaded && !state.pendingReviewError && state.pendingReviewTotal > 0;
+    const morePending = state.pendingReviewPages?.length > 1 && state.pendingReviewTotal > 0;
     const emptyText = morePending ? t("search.reviewNextBatch") : t("search.reviewEmpty");
     renderSearchResultItems(results, items, state.pendingReviewLoading ? t("search.reviewLoading") : emptyText);
   }
@@ -9123,10 +9160,11 @@ async function approvePendingReviewEntry(button, keyboardActivated = false) {
   state.pendingReviewError = "";
   renderPendingReviewView(true);
   try {
-    const result = await approvePendingReviewItems([bvid], {refresh:false});
+    const result = await approvePendingReviewItems([bvid]);
     if (state.pendingReviewApproval !== approval) return;
     // An empty confirmed set means the Worker already removed this record.
     if (!Array.isArray(result?.approved_bvids)) throw new Error(t("error.requestFailed"));
+    if (!result.approved_bvids.length || result.updated === 0) state.pendingReviewMessage = t("search.reviewAlreadyHandled", {bvid});
     removePendingReviewItem(bvid, {keepPosition:true});
   } catch (error) {
     if (state.pendingReviewApproval === approval) state.pendingReviewError = error?.message || t("error.requestFailed");
@@ -9155,10 +9193,12 @@ async function loadPendingReviewItems({ force = false } = {}) {
     renderPendingReviewView();
     return;
   }
-  if (state.pendingReviewApproval || state.pendingReviewLoading || !force && state.pendingReviewLoaded) {
+  if (state.pendingReviewApproval || state.pendingReviewApproving || state.developerTagResetSaving || state.pendingReviewLoading ||
+      (!force && state.pendingReviewAttempted)) {
     renderPendingReviewView();
     return;
   }
+  state.pendingReviewAttempted = true;
   const reviewSeq = state.pendingReviewSeq + 1;
   state.pendingReviewSeq = reviewSeq;
   state.pendingReviewLoading = true;
@@ -9170,19 +9210,58 @@ async function loadPendingReviewItems({ force = false } = {}) {
     if (state.pendingReviewSeq !== reviewSeq) {
       return;
     }
-    state.pendingReviewItems = Array.isArray(payload?.items) ? payload.items : [];
+    if (!Array.isArray(payload?.items) || !Array.isArray(payload.remaining_keys)) throw new Error(t("error.requestFailed"));
+    state.pendingReviewItems = payload.items;
+    state.pendingReviewPage = 0;
+    state.pendingReviewPages = [{items:payload.items}];
+    for (let offset = 0; offset < payload.remaining_keys.length; offset += 20) {
+      state.pendingReviewPages.push({keys:payload.remaining_keys.slice(offset, offset + 20)});
+    }
     state.pendingReviewTotal = Number(payload?.total_pending || 0);
     state.pendingReviewExportCount = Number(payload?.export_count || 0);
     state.pendingReviewLoaded = true;
   } catch (error) {
     if (state.pendingReviewSeq === reviewSeq) {
-      state.pendingReviewItems = [];
-      state.pendingReviewLoaded = false;
       state.pendingReviewError = error?.message || t("error.requestFailed");
     }
   } finally {
     if (state.pendingReviewSeq === reviewSeq) {
       state.pendingReviewLoading = false;
+      renderPendingReviewView();
+    }
+  }
+}
+
+async function changePendingReviewPage(step) {
+  const pages = state.pendingReviewPages;
+  const target = state.pendingReviewPage + step;
+  const page = pages?.[target];
+  if (!page || !state.pendingReviewLoaded || !state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading ||
+      state.pendingReviewApproval || state.pendingReviewApproving || state.developerTagResetSaving) return;
+  pages[state.pendingReviewPage].items = state.pendingReviewItems;
+  state.pendingReviewPageTarget = target;
+  state.pendingReviewLoading = true;
+  state.pendingReviewMessage = "";
+  state.pendingReviewError = "";
+  renderPendingReviewView(true);
+  try {
+    if (!page.items) {
+      const result = await fetchPendingReviewItems(page.keys);
+      if (pages !== state.pendingReviewPages) return;
+      if (!Array.isArray(result?.items)) throw new Error(t("error.requestFailed"));
+      page.items = result.items;
+      const skipped = page.keys.length - page.items.length;
+      state.pendingReviewTotal -= skipped;
+      if (skipped) state.pendingReviewMessage = t("search.reviewSkipped", {skipped});
+    }
+    state.pendingReviewPage = target;
+    state.pendingReviewItems = page.items;
+  } catch (error) {
+    if (pages === state.pendingReviewPages) state.pendingReviewError = error?.message || t("error.requestFailed");
+  } finally {
+    if (pages === state.pendingReviewPages) {
+      state.pendingReviewLoading = false;
+      state.pendingReviewPageTarget = null;
       renderPendingReviewView();
     }
   }
@@ -9200,9 +9279,7 @@ function removePendingReviewItem(bvid, {keepPosition = false} = {}) {
   state.pendingReviewItems = nextItems;
   state.pendingReviewTotal = Math.max(0, Number(state.pendingReviewTotal || 0) - 1);
   const exhausted = nextItems.length === 0;
-  if (exhausted) {
-    state.pendingReviewLoaded = false;
-  }
+
   const view = elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]");
   if (view) {
     const scroll = keepPosition && (view.querySelector(".result-page-viewport") || view.querySelector(".catalog-tool-scroll"));
@@ -9232,34 +9309,28 @@ async function approvePendingReviewVisibleItems() {
   if (!bvids.length) {
     return;
   }
+  const reviewSeq = state.pendingReviewSeq;
   state.pendingReviewApproving = true;
   state.pendingReviewMessage = "";
   state.pendingReviewError = "";
   renderPendingReviewView();
   try {
     const payload = await approvePendingReviewItems(bvids);
-    state.pendingReviewMessage = t("search.reviewApproved", {
-      count: Number(payload?.approved || 0),
-      skipped: Number(payload?.skipped_missing || 0),
-    });
-    if (payload?.refresh_error) {
-      const approved = new Set(payload.approved_bvids || []);
-      const before = state.pendingReviewItems.length;
-      state.pendingReviewItems = state.pendingReviewItems.filter(item => !approved.has(searchResultBvid(item)));
-      state.pendingReviewTotal = Math.max(0, state.pendingReviewTotal - before + state.pendingReviewItems.length);
-      state.pendingReviewLoaded = false;
-      state.pendingReviewError = `${state.pendingReviewMessage} ${t("search.reviewRefreshFailed")}`;
-    } else {
-      state.pendingReviewItems = Array.isArray(payload?.items) ? payload.items : [];
-      state.pendingReviewTotal = Number(payload?.total_pending || 0);
-      state.pendingReviewExportCount = Number(payload?.export_count || 0);
-      state.pendingReviewLoaded = true;
-    }
+    if (reviewSeq !== state.pendingReviewSeq) return;
+    if (!Array.isArray(payload?.approved_bvids)) throw new Error(t("error.requestFailed"));
+    const count = payload.updated ?? payload.approved_bvids.length;
+    state.pendingReviewMessage = t("search.reviewApproved", {count, skipped:bvids.length - count});
+    const handled = new Set(bvids);
+    const remaining = state.pendingReviewItems.filter(item => !handled.has(searchResultBvid(item)));
+    state.pendingReviewTotal -= state.pendingReviewItems.length - remaining.length;
+    state.pendingReviewItems = remaining;
   } catch (error) {
-    state.pendingReviewError = error?.message || t("error.requestFailed");
+    if (reviewSeq === state.pendingReviewSeq) state.pendingReviewError = error?.message || t("error.requestFailed");
   } finally {
-    state.pendingReviewApproving = false;
-    renderPendingReviewView();
+    if (reviewSeq === state.pendingReviewSeq) {
+      state.pendingReviewApproving = false;
+      renderPendingReviewView();
+    }
   }
 }
 
@@ -24847,7 +24918,7 @@ elements.catalogToolButtons?.forEach((button) => {
         ? renderBlacklistView()
         : loadBlacklistItems({ force: true, offset: 0 });
     } else {
-      state.pendingReviewLoaded || state.pendingReviewLoading
+      state.pendingReviewAttempted || state.pendingReviewLoading
         ? renderPendingReviewView()
         : loadPendingReviewItems();
     }
@@ -24966,12 +25037,6 @@ elements.requestWorkspace?.addEventListener("click", (event) => {
       force: true,
       offset: state.blacklistOffset + state.blacklistLimit,
     });
-    return;
-  }
-  const reviewRefreshButton = event.target.closest("[data-pending-review-refresh]");
-  if (reviewRefreshButton && elements.requestWorkspace.contains(reviewRefreshButton)) {
-    if (state.developerTagResetSaving || state.pendingReviewApproving) return;
-    loadPendingReviewItems({ force: true });
     return;
   }
   const reviewApproveButton = event.target.closest("[data-pending-review-approve]");

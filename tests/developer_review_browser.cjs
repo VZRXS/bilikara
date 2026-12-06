@@ -22,7 +22,7 @@ const functions = ["setTextContent", "setElementAttribute", "setElementTitle", "
   "closeDeveloperTagResetModal", "renderDeveloperActionFields", "developerDeleteSnapshot", "developerFieldValue",
   "openPendingReviewRejectModal", "rejectPendingReviewPage", "rejectPendingReviewEntry", "confirmDeveloperAction",
   "ensurePendingReviewView", "renderPendingReviewView", "removePendingReviewItem", "loadPendingReviewItems",
-  "approvePendingReviewVisibleItems"];
+  "approvePendingReviewVisibleItems", "changePendingReviewPage"];
 const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.addEventListener'),
   source.indexOf('elements.developerTagResetDeleteMid?.addEventListener'));
 (async () => {
@@ -39,7 +39,7 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
         const byId = id => document.getElementById(id);
         window.state = { language, developerMode: false, bilikaraSecret: "offline", requestWorkspaceExpansion: null,
           pendingReviewItems: [], pendingReviewTotal: 22, pendingReviewExportCount: 50000,
-          pendingReviewLoaded: true, pendingReviewSeq: 0, developerTagResetSaving: false, catalogAdvancedTool: "review" };
+          pendingReviewLoaded: true, pendingReviewAttempted:true, pendingReviewSeq: 0, developerTagResetSaving: false, catalogAdvancedTool: "review" };
         document.documentElement.style.setProperty("--accent", "#cf593f");
         document.documentElement.style.setProperty("--accent-deep", "#aa3d27");
         window.t = (key, params = {}) => (translations[language][key] || key).replace(/\{(\w+)\}/g, (_, key) => String(params[key] ?? ""));
@@ -75,11 +75,17 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
         };
         window.nextItems = [{ bvid: "BV0000000003", title: "Next page — must not be rejected" }];
         window.refreshes = 0;
-        window.fetchPendingReviewItems = async () => { refreshes++; return { items: nextItems, total_pending: 20, export_count: 50000 }; };
+        window.fetchPendingReviewItems = async keys => {
+          if (keys) return {items:nextItems};
+          refreshes++;
+          return {items:nextItems, remaining_keys:[], total_pending:1, export_count:50000};
+        };
         window.apiCalls = [];
         window.apiPost = async (url, body) => { apiCalls.push(body.bvid); };
         window.fixtureItems = [{ bvid: "BV0000000001", title: "Pending first 日本語 中文" }, { bvid: "BV0000000002", title: "Pending second English" }];
         state.pendingReviewItems = fixtureItems.slice();
+        state.pendingReviewPage = 0;
+        state.pendingReviewPages = [{items:state.pendingReviewItems},{keys:nextItems.map(item=>item.bvid)}];
         for (const panel of document.querySelectorAll("[data-host-workspace-panel]")) { panel.hidden = panel !== elements.requestWorkspace; panel.inert = panel.hidden; }
         for (const panel of document.querySelectorAll("[data-request-panel]")) { panel.hidden = panel.id !== "request-discover-panel"; panel.inert = panel.hidden; }
         byId("request-discover-categories").hidden = true;
@@ -193,7 +199,11 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
       await page.locator("#developer-tag-reset-confirm").press("Enter");
       await page.waitForFunction(() => !state.developerTagResetItem);
       assert.deepEqual(await page.evaluate(() => apiCalls), ["BV0000000001", "BV0000000002", "BV0000000002"]);
-      assert.equal(await page.evaluate(() => refreshes), 1, "only one refresh after the entire confirmed page");
+      assert.equal(await page.evaluate(() => refreshes), 0, "rejecting the confirmed batch makes no snapshot request");
+      const batch = page.locator('[data-review-step="1"]');
+      await batch.click();
+      assert.ok(await batch.isDisabled());
+      assert.equal(await page.locator('[data-review-step="-1"]').isEnabled(),true);
       assert.deepEqual(await page.evaluate(() => state.pendingReviewItems.map(x => x.bvid)), ["BV0000000003"]);
       await page.keyboard.press("Escape");
       await page.locator("#request-workspace-modal").waitFor({ state: "hidden" });
@@ -223,14 +233,20 @@ const handlers = source.slice(source.indexOf('elements.requestWorkspaceExpand?.a
       await page.locator("#developer-tag-reset-modal").waitFor({ state: "hidden" });
       assert.equal(await page.evaluate(() => apiCalls.length), before);
       assert.equal(await page.locator("#developer-tag-reset-modal").isVisible(), false);
-      // Committed writes survive an unavailable next-page refresh.
+      // Approval consumes the cached batch without invalidating the snapshot.
       await page.evaluate(async () => {
-        approvePendingReviewItems = async () => ({ approved: 1, approved_bvids: [nextItems[0].bvid], skipped_missing: 0, refresh_error: "offline" });
+        approvePendingReviewItems = async () => ({ updated:1, approved_bvids:[nextItems[0].bvid] });
         await approvePendingReviewVisibleItems();
       });
       assert.equal(await page.evaluate(() => state.pendingReviewItems.length), 0);
-      assert.equal(await page.evaluate(() => state.pendingReviewLoaded), false);
-      assert.match(await page.locator("[data-pending-review-message]").innerText(), /刷新|refresh|更新/);
+      assert.equal(await page.evaluate(() => state.pendingReviewLoaded), true);
+      assert.equal(await page.locator("[data-pending-review-message]").innerText(),
+        translations[language]["search.reviewApproved"].replace("{count}", "1").replace("{skipped}", "0"));
+      await page.evaluate(() => loadPendingReviewItems());
+      assert.equal(await page.evaluate(() => refreshes),0);
+      await page.locator('[data-pending-review-refresh]').click();
+      assert.equal(await page.evaluate(() => refreshes),1);
+      assert.deepEqual(await page.evaluate(() => state.pendingReviewItems.map(item=>item.bvid)),['BV0000000003']);
       assert.deepEqual(errors, []);
       console.log(`PASS developer review ${width}px / ${language} / portrait=${portrait}`);
       await page.close();

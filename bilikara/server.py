@@ -2115,7 +2115,12 @@ class BilikaraHandler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     limit = 20
                 try:
-                    result = pending_cloudflare_review_items(bilikara_secret, limit=limit)
+                    if "keys" in body:
+                        if not isinstance(body["keys"], list):
+                            raise ValueError("keys must be a list")
+                        result = pending_cloudflare_review_items(bilikara_secret, keys=body["keys"])
+                    else:
+                        result = pending_cloudflare_review_items(bilikara_secret, limit=limit)
                 except CatalogError as exc:
                     self._write_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_GATEWAY)
                     return

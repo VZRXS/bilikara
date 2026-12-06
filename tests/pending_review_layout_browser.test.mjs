@@ -96,7 +96,7 @@ async function assertFooter(page, native, label) {
     const review = document.querySelector('[data-pending-review-view]');
     const owner = review.querySelector('.catalog-tool-scroll');
     const resultViewport = native ? review.querySelector('.result-page-viewport') : owner;
-    const bounds = owner.getBoundingClientRect(), actions = review.querySelector('.pending-review-actions').getBoundingClientRect();
+    const bounds = owner.getBoundingClientRect(), actions = review.querySelector('[data-pending-review-approve]').parentElement.getBoundingClientRect();
     const resultBounds = resultViewport.getBoundingClientRect();
     const frame = (state.requestWorkspaceExpansion ? elements.requestWorkspaceModalCard : elements.requestWorkspace).getBoundingClientRect();
     const footer = review.querySelector('.catalog-tool-footer').getBoundingClientRect();
@@ -336,7 +336,7 @@ test('single approval keeps the review page and scroll position, and restores ac
         await last.press('Enter');
         await page.evaluate(bvid=>complete({approved_bvids:[bvid]}),id);
         await page.waitForFunction(()=>!state.pendingReviewApproval);
-        assert.equal(await page.locator('[data-pending-review-results]').innerText(),translations[language]['search.reviewNextBatch']);
+        assert.equal(await page.locator('[data-pending-review-results]').innerText(),translations[language]['search.reviewEmpty']);
         assert.ok(await page.locator('[data-pending-review-title]:focus-visible').count());
         assert.equal(await page.evaluate(()=>apiCalls.length),4);
         assert.ok(await page.locator('[data-pending-review-refresh]').isEnabled());
