@@ -80,7 +80,7 @@ adapter reconstructs sequential completions from durations, while live callers
 may use `record_stage_at` for measured completion offsets. `purek` records receipt
 offsets and preserves each operation duration. Events sort by completion offset,
 then a locked sequence number. Distinct `device_key`s stay distinct: callers must
-not assume T9's separately salted keys equal T2's discovery keys for one device.
+not assume a location-derived key equals a USN-derived key for one device.
 
 ## Bounds and loss
 
@@ -103,13 +103,13 @@ projections still have their separate 128-device limit.
 
 ## Privacy
 
-All raw device keys (including URL-derived unsalted keys without USN), UDN
-digests and unknown-service digests are re-keyed with HMAC-SHA256 and a fresh
-32-byte OS-random session key. The first 16 bytes identify an entry. Domain
-separation keeps device/UDN/service/metadata namespaces separate. The key and
-original identifiers never enter retained state, JSON, summary, Debug or logs.
-Repeated snapshots of one session correlate; fresh sessions do not correlate.
-The HMAC primitive has an RFC 4231 test vector. No new crypto dependency is used.
+Receiver device keys (including URL-derived keys without USN) and UDN digests
+use domain-separated HMAC-SHA256 with one 32-byte OS-random key held in memory
+for the Host process. The first 16 bytes identify an entry across traces and
+exports until restart. Pure K uses the description location and canonical UDN
+as inputs independently of its per-pairing operational keys. Unknown services
+and free-form metadata use a separate random key per trace. Neither key is
+persisted or exported. The HMAC primitive has an RFC 4231 test vector.
 
 Before identification or hashing, manufacturer/modelName/modelDescription and
 SERVER discard Unicode Cc controls and Cf format characters (including

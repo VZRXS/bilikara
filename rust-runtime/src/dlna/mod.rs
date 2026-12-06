@@ -99,9 +99,24 @@ pub struct DeviceContext {
     /// Remains unchanged when a missing UDN is learned from the description.
     pub device_key: String,
     pub udn_hash: Option<String>,
+    pub(crate) diagnostic_identity: Option<Box<DiagnosticIdentity>>,
     pub source: DiscoverySource,
     pub server: String,
     pub route: Option<RouteFacts>,
+}
+
+/// T9's operational keys rotate on every pairing. Only the T7 exporter uses
+/// these inputs, which follow T2's URL and canonical UDN digest conventions.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DiagnosticIdentity {
+    device: String,
+    udn: Option<String>,
+}
+
+impl std::fmt::Debug for DiagnosticIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiagnosticIdentity").finish_non_exhaustive()
+    }
 }
 
 fn identifier_hash(value: &str) -> String {
@@ -123,6 +138,7 @@ impl DeviceContext {
                 )
             }),
             udn_hash,
+            diagnostic_identity: None,
             source,
             server: server.chars().take(256).collect(),
             route: None,

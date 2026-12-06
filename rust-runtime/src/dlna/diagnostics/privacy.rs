@@ -6,6 +6,31 @@ use std::net::Ipv4Addr;
 pub(super) struct Privacy([u8; 32]);
 
 impl Privacy {
+    pub(super) fn receiver_key() -> Result<&'static Self, super::DiagnosticError> {
+        static KEY: std::sync::OnceLock<Privacy> = std::sync::OnceLock::new();
+        if let Some(key) = KEY.get() {
+            return Ok(key);
+        }
+        let key = Self::new()?;
+        Ok(KEY.get_or_init(|| key))
+    }
+
+    pub(super) fn device(&self, context: &super::DeviceContext) -> String {
+        let input = context
+            .diagnostic_identity
+            .as_ref()
+            .map_or(&context.device_key, |identity| &identity.device);
+        self.id("device", input)
+    }
+
+    pub(super) fn udn(&self, context: &super::DeviceContext) -> Option<String> {
+        let input = match &context.diagnostic_identity {
+            Some(identity) => &identity.udn,
+            None => &context.udn_hash,
+        };
+        input.as_ref().map(|value| self.id("udn", value))
+    }
+
     pub fn new() -> Result<Self, super::DiagnosticError> {
         let mut key = [0; 32];
         getrandom::fill(&mut key).map_err(|_| super::DiagnosticError::EntropyUnavailable)?;
@@ -155,6 +180,48 @@ pub(super) fn version(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restart_rotates_exported_receiver_ids_and_neither_key_is_exported() {
+        use super::super::{Platform, SessionTrace, TargetKind};
+        use crate::dlna::test_support::Fixture;
+        use base64::{
+            Engine,
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        };
+
+        let fixture = Fixture::start(vec![]);
+        let mut renderer = fixture.renderer();
+        fixture.join();
+        renderer.context.udn_hash = Some("example-udn".into());
+        let export = |key: &'static Privacy| {
+            let mut trace =
+                SessionTrace::new(Platform::Windows, TargetKind::Generic, "1", "1").unwrap();
+            trace.receiver_key = key;
+            trace.renderer(&renderer);
+            let report = trace.report();
+            for secret in [
+                key.0
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
+                STANDARD.encode(key.0),
+                URL_SAFE_NO_PAD.encode(key.0),
+                serde_json::to_string(&key.0).unwrap(),
+            ] {
+                assert!(!report.diagnostics().to_string().contains(&secret));
+                assert!(!report.text().contains(&secret));
+            }
+            report.diagnostics()["cast"]["devices"][0]["device"].clone()
+        };
+        static NEXT_RUN: std::sync::OnceLock<Privacy> = std::sync::OnceLock::new();
+        let first = export(Privacy::receiver_key().unwrap());
+        let restarted = export(NEXT_RUN.get_or_init(|| Privacy::new().unwrap()));
+        for field in ["device_key", "udn_hash"] {
+            assert!(first[field].is_string());
+            assert_ne!(first[field], restarted[field]);
+        }
+    }
+
     #[test]
     fn hmac_sha256_matches_rfc4231_case_two() {
         let mut key = [0; 32];

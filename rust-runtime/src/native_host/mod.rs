@@ -436,6 +436,7 @@ fn start_observed(
 ) -> Result<NativeHost, ApiError> {
     use startup::Stage;
     let _ = host_mono_ms();
+    crate::dlna::diagnostics::init_receiver_key();
     progress.enter(Stage::CacheRecovery);
     let directory = directory
         .canonicalize()

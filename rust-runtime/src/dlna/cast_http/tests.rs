@@ -25,6 +25,7 @@ pub(super) fn context() -> DeviceContext {
     DeviceContext {
         device_key: "test-device-digest".into(),
         udn_hash: None,
+        diagnostic_identity: None,
         source: super::super::DiscoverySource::Manual,
         server: "fixture".into(),
         route: None,

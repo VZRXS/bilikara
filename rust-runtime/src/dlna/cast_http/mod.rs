@@ -396,6 +396,7 @@ impl CastEndpoint {
             DeviceContext {
                 device_key: "pipeline".into(),
                 udn_hash: None,
+                diagnostic_identity: None,
                 source: super::DiscoverySource::Manual,
                 server: String::new(),
                 route: None,

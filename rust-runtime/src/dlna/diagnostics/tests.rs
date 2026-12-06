@@ -30,6 +30,7 @@ fn context() -> DeviceContext {
     DeviceContext {
         device_key: "unsalted-enumerable-url-digest".into(),
         udn_hash: Some("unsalted-udn-digest".into()),
+        diagnostic_identity: None,
         source: DiscoverySource::SearchResponse,
         server: "fixture".into(),
         route: None,
@@ -216,7 +217,7 @@ fn confirmed_receiver_outcome_survives_partial_request_closes() {
 }
 
 #[test]
-fn export_redacts_all_untrusted_text_and_resalts_every_identifier() {
+fn exports_redact_text_and_correlate_only_receiver_ids_across_traces() {
     let forbidden = [
         "capability-0123456789abcdef",
         "purek-token+a/b=Secret",
@@ -289,14 +290,25 @@ fn export_redacts_all_untrusted_text_and_resalts_every_identifier() {
     );
     let other = trace(512);
     other.renderer(&r);
+    let other_report = other.report();
+    let first_device = &report.diagnostics()["cast"]["devices"][0]["device"];
+    let same_device = &other_report.diagnostics()["cast"]["devices"][0]["device"];
+    assert_eq!(key, &same_device["device_key"]);
+    assert!(first_device["udn_hash"].is_string());
+    assert_eq!(first_device["udn_hash"], same_device["udn_hash"]);
     assert_ne!(
-        key,
-        &other.report().diagnostics()["cast"]["devices"][0]["device"]["device_key"]
+        first_device["server"]["digest"],
+        same_device["server"]["digest"]
     );
-    assert_ne!(
-        report.diagnostics()["cast"]["devices"][0]["device"]["udn_hash"],
-        other.report().diagnostics()["cast"]["devices"][0]["device"]["udn_hash"]
-    );
+
+    r.context.device_key = "second-receiver".into();
+    r.context.udn_hash = Some("second-udn".into());
+    let distinct = trace(512);
+    distinct.renderer(&r);
+    let distinct_report = distinct.report();
+    let different_device = &distinct_report.diagnostics()["cast"]["devices"][0]["device"];
+    assert_ne!(key, &different_device["device_key"]);
+    assert_ne!(first_device["udn_hash"], different_device["udn_hash"]);
 }
 
 #[test]
@@ -314,11 +326,11 @@ fn metadata_is_unicode_bounded_and_controls_are_removed_before_retention() {
 }
 
 #[test]
-fn no_usn_keys_are_session_hmacs_and_metadata_limits_apply_at_boundary() {
+fn no_usn_keys_are_process_hmacs_and_metadata_limits_apply_at_boundary() {
     let fixture = Fixture::start(vec![]);
     let mut r = fixture.renderer();
     fixture.join();
-    r.context.udn_hash = None;
+    r.context = DeviceContext::new(DiscoverySource::Manual, &r.description.location, "", "");
     r.description.name = format!("\n{}", "房🎤".repeat(200));
     r.description.model_name = format!("\0{}", "型🎤".repeat(200));
     r.description.manufacturer = r.description.model_name.clone();
@@ -345,7 +357,7 @@ fn no_usn_keys_are_session_hmacs_and_metadata_limits_apply_at_boundary() {
     );
     let other = trace(20);
     other.renderer(&r);
-    assert_ne!(
+    assert_eq!(
         key,
         &other.report().diagnostics()["cast"]["devices"][0]["device"]["device_key"]
     );

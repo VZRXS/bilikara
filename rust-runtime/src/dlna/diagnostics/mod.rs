@@ -150,6 +150,7 @@ struct State {
 /// Only safe projections are retained, so Debug/report/logging never sees inputs.
 pub struct SessionTrace {
     privacy: Privacy,
+    receiver_key: &'static Privacy,
     started: Instant,
     started_at: String,
     app_version: Option<String>,
@@ -161,8 +162,7 @@ pub struct SessionTrace {
 }
 
 /// Immutable, already redacted export. Private fields prevent callers injecting
-/// arbitrary JSON/text before packaging. Repeated exports of a session correlate;
-/// a fresh SessionTrace always uses a fresh key. The salt is never exported.
+/// arbitrary JSON/text before packaging. Receiver IDs correlate within one Host run.
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
     diagnostics: Value,
@@ -187,6 +187,12 @@ impl Report {
     }
 }
 
+/// Prime the key at Host startup. If entropy is temporarily unavailable, the
+/// next trace retries without interrupting Host startup or playback.
+pub(crate) fn init_receiver_key() {
+    let _ = Privacy::receiver_key();
+}
+
 fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
@@ -209,6 +215,7 @@ impl SessionTrace {
     ) -> Result<Self, DiagnosticError> {
         Ok(Self {
             privacy: Privacy::new()?,
+            receiver_key: Privacy::receiver_key()?,
             started: Instant::now(),
             started_at: chrono::Local::now().to_rfc3339(),
             app_version: privacy::version(app_version),
@@ -274,7 +281,7 @@ impl SessionTrace {
         id
     }
     fn device(&self, s: &mut State, context: &DeviceContext) -> String {
-        let key = self.privacy.id("device", &context.device_key);
+        let key = self.receiver_key.device(context);
         if !s.devices.contains_key(&key) && s.devices.len() >= DEVICES {
             s.dropped_device_observations = s.dropped_device_observations.saturating_add(1);
             if s.dropped_device_keys.len() < DROPPED_DEVICE_KEYS {
@@ -287,10 +294,7 @@ impl SessionTrace {
         let previous = s.devices.remove(&key);
         let mut d = Device {
             device_key: key.clone(),
-            udn_hash: context
-                .udn_hash
-                .as_ref()
-                .map(|id| self.privacy.id("udn", id)),
+            udn_hash: self.receiver_key.udn(context),
             source: match context.source {
                 super::DiscoverySource::SearchResponse => "search_response",
                 super::DiscoverySource::Notify => "notify",
@@ -510,8 +514,7 @@ impl SessionTrace {
                     self.renderer(r);
                     let mut s = self.lock();
                     if s.discovered.len() < DEVICES {
-                        s.discovered
-                            .insert(self.privacy.id("device", &r.context.device_key));
+                        s.discovered.insert(self.receiver_key.device(&r.context));
                     }
                 }
             }
@@ -561,11 +564,9 @@ impl SessionTrace {
     ) {
         let mut s = self.lock();
         if let Some(c) = s.connections.iter_mut().find(|c| c.id == connection) {
-            c.target_device_key = Some(self.privacy.id("device", &target.device_key));
-            c.matched_before_device_key =
-                matched_before.map(|d| self.privacy.id("device", &d.device_key));
-            c.matched_after_device_key =
-                matched_after.map(|d| self.privacy.id("device", &d.device_key));
+            c.target_device_key = Some(self.receiver_key.device(target));
+            c.matched_before_device_key = matched_before.map(|d| self.receiver_key.device(d));
+            c.matched_after_device_key = matched_after.map(|d| self.receiver_key.device(d));
         }
     }
     pub fn purek(&self, connection: u64, phase: &purek::PhaseResult) {

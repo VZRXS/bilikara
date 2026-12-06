@@ -1170,17 +1170,35 @@ fn self_test_can_inspect_after_rejected_registration_without_registering_or_anno
 
 #[test]
 fn all_phase_records_and_debug_are_redacted_and_hashes_are_salted_per_attempt() {
+    use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+    let fixture = Fixture::start(
+        (0..2)
+            .flat_map(|_| {
+                [
+                    device("uuid:room-secret-udn", false),
+                    authorized(),
+                    device("uuid:room-secret-udn", true),
+                    device("uuid:room-secret-udn", true),
+                    authorized(),
+                ]
+            })
+            .collect(),
+    );
     let mut keys = Vec::new();
+    let mut exported = Vec::new();
     for _ in 0..2 {
-        let fixture = Fixture::start(vec![
-            device("uuid:room-secret-udn", false),
-            authorized(),
-            device("uuid:room-secret-udn", true),
-            device("uuid:room-secret-udn", true),
-            authorized(),
-        ]);
         let operation = connect(&client(), &fixture);
-        let text = format!("{operation:?}");
+        let trace = SessionTrace::new(Platform::Windows, TargetKind::Purek, "1", "1").unwrap();
+        trace.record_purek_operation(trace.begin_connection(), &operation);
+        let report = trace.report();
+        let devices = report.diagnostics()["cast"]["devices"].as_array().unwrap();
+        assert_eq!(devices.len(), 1);
+        let device = &devices[0]["device"];
+        exported.push((
+            device["device_key"].as_str().unwrap().to_owned(),
+            device["udn_hash"].as_str().unwrap().to_owned(),
+        ));
+        let text = format!("{operation:?}{}{}", report.json(), report.text());
         let mut stages = operation.stages;
         let mut session = operation.result.unwrap();
         keys.push(session.context.udn_hash.clone().unwrap());
@@ -1208,9 +1226,10 @@ fn all_phase_records_and_debug_are_redacted_and_hashes_are_salted_per_attempt() 
                 .iter()
                 .all(|step| step.schema_version == 1 && step.stage.context.is_some())
         );
-        fixture.join();
     }
+    fixture.join();
     assert_ne!(keys[0], keys[1]);
+    assert_eq!(exported[0], exported[1]);
 }
 
 #[test]

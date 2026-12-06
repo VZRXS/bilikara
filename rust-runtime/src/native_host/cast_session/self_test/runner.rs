@@ -416,6 +416,7 @@ pub(super) async fn run(
     let unknown = DeviceContext {
         device_key: "no-receiver".into(),
         udn_hash: None,
+        diagnostic_identity: None,
         source: DiscoverySource::Manual,
         server: String::new(),
         route: None,
@@ -917,6 +918,7 @@ mod observation_tests {
             context: DeviceContext {
                 device_key: "fixture".into(),
                 udn_hash: None,
+                diagnostic_identity: None,
                 source: DiscoverySource::Manual,
                 server: String::new(),
                 route: None,

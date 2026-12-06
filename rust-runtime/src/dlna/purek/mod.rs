@@ -329,6 +329,10 @@ impl PureKClient {
         let mut context = DeviceContext {
             device_key: salted_hash(&salt, room.description.as_str()),
             udn_hash: None,
+            diagnostic_identity: Some(Box::new(super::DiagnosticIdentity {
+                device: super::identifier_hash(room.description.as_str()),
+                udn: None,
+            })),
             source: DiscoverySource::Manual,
             server: String::new(),
             route: None,
@@ -570,6 +574,11 @@ impl Session {
             // A changed identity is reported, never silently rebound to the lease.
             if self.context.udn_hash.is_none() {
                 self.context.udn_hash = Some(salted_hash(&self.salt, &description.udn));
+                if let Some(identity) = &mut self.context.diagnostic_identity {
+                    identity.udn = Some(super::identifier_hash(&dlna_policy::canonical_usn(
+                        &description.udn,
+                    )));
+                }
             }
         }
         let mut stage = PhaseResult::new(phase, since, &result, Some(&self.context));
