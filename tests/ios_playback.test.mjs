@@ -7,7 +7,24 @@ import vm from 'node:vm';
 const app=readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
 const volume=app.slice(app.indexOf('function applyMediaVolume('),app.indexOf('function setupAudioPitchShifter('));
 
-test('iOS WebKit prepares its gain before playback; other engines retain native unity-range volume',()=>{
+test('iOS captures only for a non-unity level, before playback when mounted so; other engines retain native unity-range volume',()=>{
+  // Unity volume keeps the native element on every engine (its clock is the
+  // audible position). A song mounted at a non-unity iOS level is captured
+  // while still paused, before its first playback.
+  for(const [platform,webkit,initial] of [['ios',true,.8],['ios',true,1],['ios',false,1]]){
+    const connections=[],context={document:{documentElement:{dataset:{nativeHost:'true',hostPlatform:platform}}},
+      state:{localPlayerVolume:initial,localPlayerMuted:false,audioContext:{currentTime:2}},
+      isWebKitPlaybackRuntime:()=>webkit,
+      ensureAudioPitchSource(media){connections.push(media.paused);media.bilikaraPitchSource={};media.bilikaraVolumeGain={
+        gain:{value:context.state.localPlayerVolume,setTargetAtTime(){}},bilikaraTarget:context.state.localPlayerVolume};return media.bilikaraPitchSource;},
+      resumeAudioContextBestEffort(){},setAppMessage(){assert.fail('working gain must not report unavailable');},t:key=>key};
+    vm.runInNewContext(volume,context);
+    const media={volume:1,paused:true};
+    context.applyMediaVolume(media);
+    assert.deepEqual(connections,initial===1?[]:[true],'a non-unity mount is captured while paused');
+    media.paused=false;context.state.localPlayerVolume=1;context.applyMediaVolume(media);
+    assert.equal(connections.length,initial===1?0:1,'unity never captures');
+  }
   for(const [platform,webkit] of [['ios',false],['ios',true],['android',false],['desktop',true]]){
     const connections=[],changes=[],context={document:{documentElement:{dataset:{nativeHost:'true',hostPlatform:platform}}},
       state:{localPlayerVolume:1,localPlayerMuted:false,audioContext:{currentTime:2}},
@@ -18,12 +35,13 @@ test('iOS WebKit prepares its gain before playback; other engines retain native 
     vm.runInNewContext(volume,context);
     const media={volume:1,paused:true};
     context.applyMediaVolume(media);
-    assert.equal(connections.length,platform==='ios'&&webkit?1:0,'Only iOS WebKit captures the paused element before first playback');
+    assert.equal(connections.length,0,'Unity volume keeps the native element before first playback');
     media.paused=false;
     for(const value of [.25,0,1]){context.state.localPlayerVolume=value;context.applyMediaVolume(media);}
     assert.equal(connections.length,platform==='ios'?1:0);
     assert.equal(media.volume,1);
-    if(platform==='ios')assert.deepEqual(changes,webkit?[.25,0,1]:[0,1]);
+    // The first attenuation creates the gain at its level; later changes ramp it.
+    if(platform==='ios')assert.deepEqual(changes,[0,1]);
     context.state.localPlayerVolume=2;context.applyMediaVolume(media);
     assert.equal(connections.length,1,'Boost and attenuation share the same source');
     context.state.localPlayerMuted=true;context.applyMediaVolume(media);

@@ -79,6 +79,10 @@ for (const [platform,useWebKit] of cases) {
         httpErrors.push(error);
         errorResponses.push(response.json().then(reply=>{error.code=reply.code;}).catch(()=>{}));
       });
+      // Unity volume keeps the native element. A song mounted at a non-unity
+      // iOS level is captured while paused, before first playback: the decoded
+      // startup and context-gap probes below exercise that captured route.
+      if (platform === 'ios' && useWebKit) await host.api('/api/player/volume', {volume_percent: 80});
       await page.goto(host.base);
       await page.waitForFunction(()=>state.hostPlaybackSession?.phase === 'playing' && state.hostPlaybackSession.audio.currentTime > .3);
       assert.equal(await page.title(),'bilikara host');
@@ -101,7 +105,7 @@ for (const [platform,useWebKit] of cases) {
       if(useWebKit){
         await page.evaluate(()=>{
           const {audio}=state.hostPlaybackSession;
-          if(!audio.bilikaraVolumeGain)throw Error('iOS WebKit must capture before first playback');
+          if(!audio.bilikaraVolumeGain)throw Error('a non-unity iOS level must capture before first playback');
           const analyser=state.audioContext.createAnalyser();
           audio.bilikaraVolumeGain.connect(analyser);
           window.startupAudioProbe={analyser,gain:audio.bilikaraVolumeGain,read:()=>{
@@ -570,6 +574,9 @@ test('WebKit resumed EOS rejects the old native end cursor and renders the remai
     page.on('pageerror',error=>errors.push(error.message));
     page.on('console',message=>{if(['error','warning'].includes(message.type())&&consoleErrors.length<64)consoleErrors.push(message.text().replace(/https?:\/\/[^\s)]+/g,'[url]').slice(0,500));});
     page.on('request',request=>{if(new URL(request.url()).pathname==='/api/player/next')next.push(request.postDataJSON());});
+    // The captured EOS tail exists only on the DSP route: a non-unity iOS
+    // level captures the element before first playback (unity stays native).
+    await host.api('/api/player/volume',{volume_percent:80});
     await page.goto(host.base);await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing');
     await page.evaluate(()=>{
       const {audio,video}=state.hostPlaybackSession,clock=audio.bilikaraAudioClock,gain=audio.bilikaraVolumeGain;

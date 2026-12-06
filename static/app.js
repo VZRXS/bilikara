@@ -14133,6 +14133,8 @@ function recordPlaybackTrace(event, origin = "renderer") {
     av_delay_sequence: finite(state.avDelayTraceSequence), previous_offset_ms: finite(state.avDelayTracePreviousOffset),
     av_delay_aligning: Boolean(session?.avOffsetAlignment), requested_rate: finite(state.localPlayerRequestedRate),
     output_alignment_delay_seconds: finite(audio?.bilikaraOutputDelay?.seconds()),
+    input_rebases: finite(audio?.bilikaraAudioClock?.inputRebases),
+    input_rebase_seconds: finite(audio?.bilikaraAudioClock?.inputRebaseSeconds),
     decoded_frames: finite(frames?.totalVideoFrames), dropped_frames: finite(frames?.droppedVideoFrames),
   };
   if (!state.playbackTrace) state.playbackTrace = [];
@@ -15696,6 +15698,7 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   if (audio.seeking) {
     if ((isAndroid || isWebKit) && state.localShouldBePlaying) {
       holdVideoForAudio(video);
+      if (isWebKit && session.avOffsetAlignment) scheduleSplitAudioClockRecovery(video, audio);
     }
     return reportAction("wait-for-audio");
   }
@@ -15830,7 +15833,49 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   const drift = audioTime - targetAudioTime;
   const absoluteDrift = Math.abs(drift);
 
+  if (session.avOffsetAlignment && isWebKit && !audio.bilikaraOutputDelay) {
+    // An uncaptured element's clock is its audible position (v0.7.2). Keep
+    // the frozen video until audio actually runs past its target, then release
+    // it, instead of charging the audio seek/start latency to the delay. A
+    // stuck decoder cannot hold the picture for more than two seconds.
+    const expired = Date.now() - Number(session.avOffsetAlignmentStartedAt || 0) > 2000;
+    if (!expired && (audio.paused || drift <= 0)) {
+      holdVideoForAudio(video);
+      playMediaBestEffort(audio, {video, audio, mediaKind: "audio"});
+      scheduleSplitAudioClockRecovery(video, audio);
+      return reportAction("av-delay-aligning");
+    }
+    session.avOffsetAlignment = false;
+    state.localVideoHeldForAudio = state.localVideoDeferredRecovery = false;
+    clearSplitAudioClockRecovery(session);
+    playMediaBestEffort(video, {internalVideo: true, video, audio, mediaKind: "video"});
+    return reportAction(expired ? "av-delay-align-expired" : "av-delay-aligned", true);
+  }
   if (session.avOffsetPreciseSync && audio.bilikaraOutputDelay) {
+    // The captured clock found its element frozen (or started late) and
+    // rebased onto the element's media time: realign video against it now.
+    if (audio.bilikaraAudioClock?.takeInputRebase?.()) {
+      session.avOffsetAlignment = true;
+      session.avOffsetDriftTicks = 0;
+      state.avDelayTraceUntil = Math.max(Number(state.avDelayTraceUntil || 0), Date.now() + 8000);
+      recordPlaybackTrace("audio-input-rebase");
+    }
+    // Once aligned, a single reading carries WebKit clock quantization (a whole
+    // render buffer on iOS). Correcting every 15 ms excursion would random-walk
+    // the real offset: an added output delay never shrinks and a hold shifts
+    // video. Only a large or persistent drift re-enters alignment.
+    if (!session.avOffsetAlignment) {
+      session.avOffsetDriftTicks = absoluteDrift > localPlayerDriftToleranceSeconds
+        ? Number(session.avOffsetDriftTicks || 0) + 1 : 0;
+      if (absoluteDrift <= localPlayerModerateSyncThresholdSeconds && session.avOffsetDriftTicks < 3) {
+        state.localVideoHeldForAudio = state.localVideoDeferredRecovery = false;
+        playMediaBestEffort(video, {internalVideo: true, video, audio, mediaKind: "video"});
+        playMediaBestEffort(audio, {video, audio, mediaKind: "audio"});
+        return reportAction("av-delay-steady");
+      }
+      session.avOffsetDriftTicks = 0;
+      session.avOffsetAlignment = true;
+    }
     // A ready seek and fulfilled play() still do not say when the video
     // decoder actually restarts. Close that remaining error against output,
     // without another audio seek or inheriting the 140/500ms steady deadband.
@@ -15970,13 +16015,10 @@ function resyncMountedLocalPlayerForOffsetChange(previousOffsetMs = null) {
     syncNativePlaybackSettings();
     return false;
   }
-  // Desktop WebKit may still use native unity volume. Install its existing
-  // captured clock/gain route before the explicit rebase; iOS already owns it.
-  if (isWebKitPlaybackRuntime() && !audio.bilikaraPitchSource) {
-    holdVideoForAudio(video);
-    try { ensureAudioPitchSource(audio); resumeAudioContextBestEffort(); }
-    catch { setAppMessage(t("player.avDelayUnavailable"), true); }
-  }
+  // A delay edit never routes audio through Web Audio by itself (as in v0.7.2):
+  // an uncaptured WebKit element's own clock is its audible position, while a
+  // captured one can freeze or report input ahead of output. Only DSP (key
+  // shift, iOS attenuation, boost) captures it; that path keeps its clock.
   audio.bilikaraOutputDelay?.reset();
   audio.bilikaraPitch?.reset();
   const shouldContinuePlaying = Boolean(
@@ -15994,6 +16036,7 @@ function resyncMountedLocalPlayerForOffsetChange(previousOffsetMs = null) {
   // must not reintroduce a random residual just after the first aligned tick.
   if (isWebKitPlaybackRuntime()) state.hostPlaybackSession.avOffsetPreciseSync = true;
   state.hostPlaybackSession.avOffsetAlignment = alignWebKit;
+  state.hostPlaybackSession.avOffsetAlignmentStartedAt = Date.now();
   if (alignWebKit) holdVideoForAudio(video);
   const rawTargetAudioTime = Number(video.currentTime || 0) - currentAvOffsetSeconds();
   const targetAudioTime = clampMediaTime(audio, rawTargetAudioTime);
@@ -16321,6 +16364,8 @@ function ensureAudioPitchSource(audio) {
   if (needsClock && !globalThis.BilikaraAudioClock) throw new Error("Audio clock unavailable");
   const wasPlaying = !audio.paused;
   const initialTime = Number(audio.currentTime || 0);
+  const reopenInput = needsClock && session.readyCommitted && audio.readyState >= 1
+    && (wasPlaying || audio.played?.length > 0);
   if (needsClock) audio.pause();
 
   addMountedPlayerListener(audio, "play", resumeAudioContextBestEffort);
@@ -16343,6 +16388,9 @@ function ensureAudioPitchSource(audio) {
     context: state.audioContext, destination: gain,
     current: () => isCurrentHostPlaybackSession(session, session.video, audio),
   });
+  // Once DSP captures the element, it aligns against its output clock from
+  // creation, so a seek is aligned like a delay change.
+  if (needsClock) session.avOffsetPreciseSync = true;
   audio.bilikaraPitchSource.connect(audio.bilikaraOutputDelay?.node || gain);
   audio.bilikaraPitchRoute = "direct";
   if (needsClock) {
@@ -16357,6 +16405,19 @@ function ensureAudioPitchSource(audio) {
         if (kind === "context-closed") recoverAudioPitchOutput(audio, kind);
       },
     });
+    if (reopenInput) {
+      // WebKit can keep the old native output queue when a loaded decoder
+      // is first connected to Web Audio. A seek alone leaves its PCM on the
+      // old timeline. Reopen the same resource with the graph already attached.
+      if (wasPlaying) {
+        session.avOffsetAlignment = true;
+        session.avOffsetDriftTicks = 0;
+        holdVideoForAudio(session.video);
+      }
+      const rate = audio.playbackRate;
+      audio.load();
+      audio.playbackRate = rate;
+    }
     audio.bilikaraAudioClock.seek(initialTime, wasPlaying);
   }
   return audio.bilikaraPitchSource;
@@ -16370,16 +16431,16 @@ function applyMediaVolume(media) {
   }
   const volume = Math.max(0, Math.min(5, state.localPlayerVolume));
   // iOS does not expose a writable element volume. Reuse the existing Web
-  // Audio gain route for attenuation as well as boost. WebKit iOS prepares it
-  // before first playback: capturing an already-running decoder can leave a
-  // silent gap in the new source. Other platforms keep their native unity path.
+  // Audio gain route for attenuation as well as boost. Unity volume keeps the
+  // native element, whose clock is its audible position; a song mounted with
+  // a non-unity level is captured here while still paused, before playback.
+  // A later first change captures the running element (a brief gap at most).
   const iosVolume = globalThis.document?.documentElement?.dataset?.nativeHost === "true"
     && globalThis.document.documentElement.dataset.hostPlatform === "ios";
-  const prepareIOSSource = iosVolume && typeof isWebKitPlaybackRuntime === "function" && isWebKitPlaybackRuntime();
   media.bilikaraVolume = volume;
   media.volume = media.bilikaraVolumeGain ? 1 : Math.min(1, volume);
   media.muted = state.localPlayerMuted;
-  if ((volume > 1 || (iosVolume && volume !== 1) || prepareIOSSource) && !media.bilikaraPitchSource && !media.bilikaraGainErrorReported) {
+  if ((volume > 1 || (iosVolume && volume !== 1)) && !media.bilikaraPitchSource && !media.bilikaraGainErrorReported) {
     try {
       if (state.pitchContextFailure === "media-clock") throw new Error("Media source clock unavailable");
       if (!ensureAudioPitchSource(media)) throw new Error("Web Audio unavailable");

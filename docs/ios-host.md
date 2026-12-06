@@ -397,10 +397,13 @@ flushes the source before resume, and drains queued output before normal song
 completion. Signalsmith keeps the same source/gain graph and its explicit DSP
 latency compensation. Media elements and browser `currentTime` are not replaced.
 
-iOS WebKit creates that source/gain route while its element is still paused,
-before the first playback. Capturing an already-playing decoder can introduce
-a source underrun during the initial gain change. Desktop and Android retain
-their native unity-range path; volume/pitch changes keep the existing graph.
+Audio is routed through Web Audio only for DSP: key shift, an iOS level other
+than 100% (iOS exposes no writable element volume) or a boost above 100%.
+Unity playback keeps the native element on every engine, as v0.7.2 did, because
+an uncaptured WebKit element's clock is its audible position. A song mounted
+with a non-unity iOS level is captured while its element is still paused,
+before the first playback; a later first DSP change captures the running
+element and may cause one brief gap. Volume/pitch changes keep the graph.
 
 Clock ownership follows the current Host playback session. User pause cancels
 pending completion, retired listeners cannot restart/advance another song, and
@@ -415,18 +418,36 @@ clock and its drift. The mapping still needs Apple-device validation, including
 real output-route latency and interruptions; it does not declare background
 playback or compensate an unmeasured device route with a fixed offset.
 
+WebKit can freeze a captured element for about 0.3 s after play()/seek, or
+start it late, while the AudioContext clock runs on (WebKit bug 204228; zvid
+#1112 measured it on AVFoundation WebKit). PCM cannot have entered Web Audio
+past the element's own media time, while decoder read-ahead only moves that
+time forward. A running segment extrapolated more than 60 ms past
+`currentTime` is therefore rebased onto it, and video realigns immediately;
+read-ahead never triggers a rebase. Diagnostics count these rebases.
+
 An explicit AV-delay edit on WebKit freezes the video reference before seeking
-audio. Readiness resumes alignment at frame cadence instead of charging the
-decoder's seek duration to the requested delay. The selected relationship stays
-under precise output-clock control for that playback session, including later
-video starvation/recovery. A short Web Audio delay line before volume gain
+audio, and never captures audio by itself. Readiness resumes alignment at frame
+cadence instead of charging the decoder's seek duration to the requested delay.
+Uncaptured, video is released once the element clock actually runs past its
+target (at most two seconds later). User seeks start the pair together and keep
+the ordinary catch-up, as in v0.7.2. A captured route is under
+precise output-clock control for its playback session from creation (when DSP
+first needs it), so seeks align like delay edits, including later video starvation/recovery.
+On the first handoff of an already played WebKit audio element to Web Audio,
+the Host reopens that same source after wiring the DSP graph and seeks back to
+the saved media position. The handoff retains the elements, playback generation,
+rate and play intent. This clears the previous decoder queue before it can
+feed PCM on the wrong timeline. Once
+aligned, single readings carry WebKit clock quantization (a whole render buffer
+on iOS): only a drift above 140 ms, or above 45 ms on three consecutive ticks,
+re-enters alignment, so measurement noise cannot random-walk the real offset. A short Web Audio delay line before volume gain
 absorbs measured residual lead; a leading video waits for audio. The correction
 starts at zero, is capped at one second and resets on seek/pause. A larger
 recovery rebases against the frozen reference instead of clamping the requested
 setting. No fixed device/route latency is assumed. Pause retains the audible
 position, completion drains output, and mute/volume remain immediate after the
-delay line. The first explicit Desktop WebKit AV edit prepares the existing
-captured clock/gain route if native unity volume has not needed it yet.
+delay line.
 Video/audio rates, media nodes, pitch ownership and committed play intent are
 preserved. Audience clocks include the measured output position and DSP latency.
 Chromium's existing Android/Windows path is unchanged. Decoded-PCM tests

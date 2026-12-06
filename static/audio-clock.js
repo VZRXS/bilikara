@@ -2,6 +2,14 @@
 // this object owns only the current renderer's seek/output segment.
 (() => {
   "use strict";
+  // The captured element's own media time bounds what can have entered Web
+  // Audio: WebKit's tap delivers PCM at (or behind) the element position, and
+  // decoder read-ahead only moves currentTime forward. WebKit can freeze a
+  // captured element for ~0.3 s after play()/seek and start it late, while the
+  // context clock runs on (zvid#1112, WebKit 204228). An extrapolated segment
+  // past this bound is therefore known to be wrong; the tolerance absorbs
+  // currentTime update granularity.
+  const INPUT_BOUND_TOLERANCE = 0.06;
   // A short measured renderer correction, never the user's AV-delay setting.
   // It sits before volume gain so mute/volume still take effect immediately.
   class AlignmentDelay {
@@ -48,6 +56,9 @@
       this.running = this.pending = this.resumeWanted = this.needsReposition = this.disposed = false;
       this.holding = true;
       this.inputEnded = false;
+      this.inputRebases = 0;
+      this.inputRebaseSeconds = 0;
+      this.inputRebasePending = false;
       this.listeners = [];
       this.listen(audio, "play", () => {
         if ((audio.paused && !audio.ended) || !this.valid()) return;
@@ -186,6 +197,7 @@
     seek(target, resume = this.shouldPlay()) {
       if (!this.valid() || !Number.isFinite(target)) return false;
       this.cancelPreparedPlay();
+      this.inputRebasePending = false;
       this.seekFromEnd = Boolean(this.seekFromEnd || this.audio.ended);
       // A startup retry can seek again after WebKit clears native ended but
       // before its queued EOS rewind arrives. Keep protection for this source;
@@ -249,11 +261,35 @@
         && this.context.state === "running" && Number.isFinite(duration) && duration > 0
         && this.outputTime() >= duration;
     }
+    /* Rebase a running segment that has passed the element's media time onto
+     * it (see INPUT_BOUND_TOLERANCE). Returns the removed seconds. */
+    reconcileInput() {
+      if (!this.valid() || this.failure || !this.running || this.holding || this.pending
+        || this.needsReposition || this.inputEnded || this.audio.ended || this.audio.paused
+        || this.audio.seeking || this.audio.readyState < 2) return 0;
+      const input = Number(this.audio.currentTime);
+      if (!Number.isFinite(input)) return 0;
+      const excess = this.time() - input;
+      if (!(excess > INPUT_BOUND_TOLERANCE)) return 0;
+      this.position = Math.max(0, input);
+      this.anchor = this.context.currentTime;
+      this.inputRebases += 1;
+      this.inputRebaseSeconds += excess;
+      this.inputRebasePending = true;
+      return excess;
+    }
+    /* True once per rebase, so the Host realigns video against it. */
+    takeInputRebase() {
+      const pending = this.inputRebasePending;
+      this.inputRebasePending = false;
+      return pending;
+    }
     sync() {
       if (!this.valid() || this.failure || !this.shouldPlay() || this.context.state !== "running") return;
       // Reconcile ready state before waiting for events: a context resume or
       // same-position seek need not dispatch another canplay/seeked callback.
       if (this.pending) this.ready();
+      this.reconcileInput();
       if (this.needsReposition && !this.pending && !this.audio.seeking && this.audio.readyState >= 2) {
         this.seek(this.time(), true);
       } else if (!this.pending && this.holding) {

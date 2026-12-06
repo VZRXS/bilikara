@@ -11,10 +11,10 @@ export async function avDelayOutputMatrix({main,output,host,samples,engine}) {
   await control('seek-absolute',20);
   await main.waitForFunction(()=>!state.hostPlaybackSession.seekSettling&&state.hostPlaybackSession.video.currentTime>20);
   if(await main.evaluate(()=>document.documentElement.dataset.hostPlatform==='desktop')){
-    // Begin on native unity volume. WebKit's first AV edit prepares its
-    // captured-output workaround. Chromium retains its native unity route
-    // until DSP is requested; require that route rather than a WebKit workaround.
-    // Both engines still run the complete captured PCM matrix below.
+    // Begin on native unity volume. An AV edit never captures audio by itself
+    // on either engine (as in v0.7.2): an uncaptured element clock is its
+    // audible position, and only DSP needs the Web Audio route. Both engines
+    // still run the complete captured PCM matrix below.
     assert.ok(['chromium','webkit'].includes(engine));
     assert.equal(await main.evaluate(()=>Boolean(state.hostPlaybackSession.audio.bilikaraPitchSource)),false);
     for(const offset of [100,0,-100,0,400,-400,0]){
@@ -26,14 +26,21 @@ export async function avDelayOutputMatrix({main,output,host,samples,engine}) {
           offset:currentAvOffsetSeconds(),captured:Boolean(audio.bilikaraPitchSource),rates:[video.playbackRate,audio.playbackRate]};
       });
       assert.ok(Math.abs(clocks.video-clocks.audio-clocks.offset)<.05,JSON.stringify(clocks));
-      assert.equal(clocks.captured,engine==='webkit');assert.deepEqual(clocks.rates,[1,1]);
+      assert.equal(clocks.captured,false,'an AV edit keeps the native element');assert.deepEqual(clocks.rates,[1,1]);
       samples.push({label:'native-unity AV alignment; physical sound unverified',engine,...clocks});
     }
   }
   await main.evaluate(installPCMChirpClock);
+  await main.waitForFunction(()=>{
+    const {audio,video}=state.hostPlaybackSession;
+    return audio.currentTime>0&&!audio.seeking&&!audio.paused&&!video.paused;
+  },null,{timeout:5000});
+  assert.equal(await main.evaluate(()=>Boolean(state.hostPlaybackSession.audio.bilikaraPitchSource)),false,
+    'DSP handoff must start from playback already running on the native element');
   await main.evaluate(async()=>{
-    const {audio,video}=state.hostPlaybackSession;ensureAudioPitchSource(audio);await state.audioContext.resume();
-    window.delayOriginal={audio,video,gain:audio.bilikaraVolumeGain,context:state.audioContext};
+    const {audio,video,playbackGeneration}=state.hostPlaybackSession;
+    ensureAudioPitchSource(audio);await state.audioContext.resume();
+    window.delayOriginal={audio,video,playbackGeneration,gain:audio.bilikaraVolumeGain,context:state.audioContext};
     const splitter=state.audioContext.createChannelSplitter(2);audio.bilikaraVolumeGain.connect(splitter);
     window.delayAnalysers=[0,1].map(channel=>{const a=state.audioContext.createAnalyser();a.fftSize=8192;a.smoothingTimeConstant=0;splitter.connect(a,channel);return a;});
     window.readDelaySignal=()=>{
@@ -53,9 +60,18 @@ export async function avDelayOutputMatrix({main,output,host,samples,engine}) {
         paused:[video.paused,audio.paused],pending:Boolean(audio.bilikaraAudioClock?.pending),holding:Boolean(audio.bilikaraAudioClock?.holding),
         pitch:shift,gain:audio.bilikaraVolumeGain.gain.value,
         rates:[video.playbackRate,audio.playbackRate],requestedRate:state.localPlayerRequestedRate,
-        same:audio===delayOriginal.audio&&video===delayOriginal.video&&audio.bilikaraVolumeGain===delayOriginal.gain&&state.audioContext===delayOriginal.context};
+        same:audio===delayOriginal.audio&&video===delayOriginal.video&&audio.bilikaraVolumeGain===delayOriginal.gain
+          &&state.audioContext===delayOriginal.context&&state.hostPlaybackSession.playbackGeneration===delayOriginal.playbackGeneration};
     };
   });
+  // Observe the first PCM from the rebased DSP route before any AV-delay
+  // edit can seek it again. Keep the existing matrix's independent clock limit.
+  await main.waitForFunction(()=>{
+    const s=readDelaySignal();
+    return s.same&&s.intent&&s.paused.every(p=>!p)&&!s.pending&&!s.holding
+      &&!state.hostPlaybackSession.avOffsetAlignment&&s.channels.every(r=>r>.005)
+      &&Math.abs(s.video-s.pcmTime-s.offset)<.08;
+  },null,{timeout:5000});
   const delay=async value=>main.evaluate(value=>dispatchAvDelayAction({type:'set_effective',effective_delay_ms:value}),value);
   for(const pitch of [0,2]){
     await main.evaluate(value=>setLocalPlayerKeyShift(value),pitch);

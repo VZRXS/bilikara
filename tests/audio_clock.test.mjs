@@ -398,3 +398,44 @@ test('V7 a ready seek without a second media event releases pending output on re
   assert.equal(f.plays(), 1);
   f.clock.dispose();
 });
+
+// WebKit can freeze a captured element for ~0.3 s after play()/seek, or start
+// it late, while the context clock runs on (zvid#1112, WebKit 204228). PCM
+// cannot have entered Web Audio past the element's own media time, so only a
+// segment extrapolated past that bound is rebased; read-ahead never is.
+test('a captured element frozen after play/seek rebases the extrapolated segment onto its media time',()=>{
+  const f=fixture();f.clock.seek(10,true);f.finish();
+  assert.equal(f.audio.currentTime,11,'decoder read-ahead leads the explicit segment');
+  f.context.currentTime=.5;f.clock.sync();
+  assert.equal(f.clock.time(),10.5);assert.equal(f.clock.inputRebases,0,'read-ahead never rebases');
+  f.context.currentTime=1.05;f.clock.sync();
+  assert.equal(f.clock.inputRebases,0,'currentTime granularity stays within the tolerance');
+  // The element froze at 11 while the context ran on to 1.4 (model 11.4).
+  f.context.currentTime=1.4;f.clock.sync();
+  assert.equal(f.clock.inputRebases,1);assert.equal(f.clock.time(),11);
+  assert.ok(Math.abs(f.clock.inputRebaseSeconds-.4)<1e-9,String(f.clock.inputRebaseSeconds));
+  assert.equal(f.clock.takeInputRebase(),true);assert.equal(f.clock.takeInputRebase(),false,'reported once');
+  assert.equal(f.clock.holding,false);assert.equal(f.clock.running,true,'output keeps running from the bound');
+  // Resumed: the rebased segment advances on the context clock again.
+  Object.defineProperty(f.audio,'currentTime',{configurable:true,get:()=>11.6,set(){}});
+  f.context.currentTime=1.9;f.clock.sync();
+  assert.equal(f.clock.time(),11.5);assert.equal(f.clock.inputRebases,1);
+  f.clock.dispose();
+});
+
+test('a late-starting captured element rebases, but paused, seeking and ended elements never do',()=>{
+  const f=fixture();f.clock.seek(10,true);
+  // Readiness before the decoder delivered: currentTime still at the target.
+  Object.defineProperty(f.audio,'currentTime',{configurable:true,get:()=>10,set(){}});
+  f.audio.seeking=false;f.audio.dispatchEvent(new Event('seeked'));
+  f.context.currentTime=.2;f.clock.sync();
+  assert.equal(f.clock.inputRebases,1,'a start 150-200 ms late is not extrapolated');assert.equal(f.clock.time(),10);
+  f.clock.takeInputRebase();
+  f.context.currentTime=.6;f.audio.seeking=true;f.clock.sync();
+  assert.equal(f.clock.inputRebases,1,'a seeking element is not a bound');f.audio.seeking=false;
+  f.audio.ended=true;f.clock.sync();assert.equal(f.clock.inputRebases,1,'EOS tails keep their output clock');
+  f.audio.ended=false;f.setIntent(false);f.clock.stop();f.context.currentTime=2;f.clock.sync();
+  assert.equal(f.clock.inputRebases,1,'a stopped clock is not reconciled');
+  f.setIntent(true);f.clock.seek(12,true);assert.equal(f.clock.takeInputRebase(),false,'a seek retires a pending rebase');
+  f.clock.dispose();
+});
