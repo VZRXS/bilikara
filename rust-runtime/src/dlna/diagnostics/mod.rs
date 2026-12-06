@@ -610,7 +610,7 @@ impl SessionTrace {
             "same_subnet_24":f.same_subnet_24,"services":services,"udn_same":f.udn_same,
             "registration_endpoint_changed":f.registration_endpoint_changed,"services_changed_after_auth":f.services_changed_after_auth,
             "route_changed":f.route_changed,"unconfirmed_response":f.unconfirmed_response,"alive":f.alive,
-            "announcements_sent":f.announcements_sent,"consecutive_failures":f.consecutive_failures,"recent_delivery":f.recent_delivery});
+            "announcements_sent":f.announcements_sent,"consecutive_failures":f.consecutive_failures,"recent_delivery":f.recent_delivery,"health_veto":f.veto});
         self.push(&mut s, e);
     }
     pub fn record_purek_operation<T>(&self, connection: u64, operation: &purek::PureKOperation<T>) {

@@ -511,6 +511,18 @@ impl CastEndpoint {
     pub(super) fn cancel_watch(&self) {
         drop(self.take_watch());
     }
+    /// The diagnostic snapshot retains the last publication after clear_generation.
+    /// Health evidence belongs only to the URI the listener can still serve.
+    pub(crate) fn active_generation(&self) -> Option<u64> {
+        self.shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media
+            .as_ref()
+            .map(|media| media.id)
+    }
+
     pub(crate) fn last_delivery(&self) -> Option<std::time::Instant> {
         self.shared.diag.last_written()
     }

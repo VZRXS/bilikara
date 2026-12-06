@@ -1,5 +1,8 @@
 use super::*;
 
+const HEALTH_FIRST: usize = 5;
+const HEALTH_LAST: usize = 20;
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EndMechanism {
@@ -30,6 +33,9 @@ pub(super) struct SessionEvidence {
     pub(super) end_mechanism: Option<EndMechanism>,
     http: VecDeque<EndpointEvidence>,
     health_failures: Vec<HealthRead>,
+    dropped_health_failures: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_health_veto: Option<purek::HealthVeto>,
     transport_polls: VecDeque<TimedPoll>,
 }
 
@@ -57,6 +63,8 @@ struct HealthRead {
     description: Option<Box<super::super::DescriptionFacts>>,
     consecutive_failures: usize,
     offline: Option<Offline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    veto: Option<purek::HealthVeto>,
 }
 
 #[derive(Clone, Serialize)]
@@ -73,13 +81,22 @@ impl State {
         if !facts.health_read || facts.health_decision == Some(HealthState::Cancelled) {
             return;
         }
+        if let Some(veto) = facts.veto {
+            self.evidence.last_health_veto = Some(veto);
+        }
         let offline = facts.health_decision == Some(HealthState::Offline);
         if phase.stage.result.is_err() || offline {
             if !self.health_chain_open {
                 self.evidence.health_failures.clear();
+                self.evidence.dropped_health_failures = 0;
                 self.health_chain_open = true;
             }
             let chain = &mut self.evidence.health_failures;
+            if chain.len() == HEALTH_FIRST + HEALTH_LAST {
+                chain.remove(HEALTH_FIRST);
+                self.evidence.dropped_health_failures =
+                    self.evidence.dropped_health_failures.saturating_add(1);
+            }
             let first_ms = chain.first().map_or(event.at_ms, |read| read.at_ms);
             chain.push(HealthRead {
                 phase: event.stage,
@@ -89,10 +106,13 @@ impl State {
                 http_status: event.http_status,
                 description: event.description.clone(),
                 consecutive_failures: if phase.phase == purek::Phase::Health {
-                    usize::from(facts.consecutive_failures)
+                    facts.consecutive_failures
                 } else {
-                    chain.len() + 1
+                    self.evidence
+                        .dropped_health_failures
+                        .saturating_add(chain.len() + 1)
                 },
+                veto: facts.veto,
                 offline: offline.then(|| Offline {
                     recent_delivery: facts.recent_delivery,
                     since_last_delivery_ms: facts.since_delivery.map(ms),

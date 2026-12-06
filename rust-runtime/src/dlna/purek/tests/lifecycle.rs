@@ -127,6 +127,12 @@ fn home_discovered_location_is_preserved_and_route_change_only_releases_the_old_
         .unwrap();
     assert_eq!(confirm.facts.udn_same, Some(true));
     let mut session = operation.result.unwrap();
+    session.record_transport_poll(
+        1,
+        Some(dlna_policy::TransportState::Playing),
+        Some(true),
+        Instant::now(),
+    );
     session.client.route_lookup = |_| Ok(Ipv4Addr::new(127, 0, 0, 2));
     let health = run(session.poll_health(&cancel));
     assert_eq!(health.result.unwrap(), HealthState::Offline);
@@ -963,6 +969,12 @@ fn health_identity_change_releases_even_while_delivering_and_service_changes_do_
         HealthState::Online
     );
     assert!(session.is_registered());
+    session.record_transport_poll(
+        1,
+        Some(dlna_policy::TransportState::Playing),
+        Some(true),
+        Instant::now(),
+    );
     let sample = run(session.poll_health(&CancellationToken::new()));
     assert_eq!(sample.result, Ok(HealthState::IdentityChanged));
     use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
@@ -981,6 +993,59 @@ fn health_identity_change_releases_even_while_delivering_and_service_changes_do_
     assert!(!report.json().contains("uuid:another"));
     assert!(!session.is_registered());
     assert_eq!(fixture.join().len(), 6);
+}
+
+#[test]
+fn advancing_receiver_vetoes_are_exported_through_offline_and_reconnect() {
+    use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+    use dlna_policy::TransportState::{Playing, Stopped};
+    let mut replies = vec![
+        device("uuid:fixture", false),
+        authorized(),
+        device("uuid:fixture", true),
+    ];
+    replies.extend((0..7).map(|_| Reply::raw(None, 503, "busy")));
+    replies.push(authorized());
+    let fixture = Fixture::start(replies);
+    let mut session = connect(&client(), &fixture).result.unwrap();
+    let trace =
+        || SessionTrace::with_capacity(Platform::Windows, TargetKind::Purek, "1", "1", 1).unwrap();
+    let first = trace();
+    let connection = first.begin_receiver_connection();
+    let cancel = CancellationToken::new();
+    for attempt in 1..=7 {
+        let state = if attempt == 7 { Stopped } else { Playing };
+        session.record_transport_poll(1, Some(state), Some(true), Instant::now());
+        session.record_output_delivery(Some(1), 0);
+        let op = run(session.poll_health(&cancel));
+        assert_eq!(
+            op.result,
+            Ok(if attempt == 7 {
+                HealthState::Offline
+            } else {
+                HealthState::Suspect
+            })
+        );
+        assert_eq!(session.is_registered(), attempt < 7);
+        first.record_purek_operation(connection, &op);
+    }
+    first.end_failure("cast_receiver_unreachable");
+    let next = trace();
+    next.inherit_history(&first);
+    let report = next.report();
+    let evidence = &report.diagnostics()["cast"]["previous_sessions"][0]["evidence"];
+    let failures = evidence["health_failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 7);
+    assert!(failures[3]["veto"].is_null());
+    assert_eq!(failures[4]["veto"]["count"], 1);
+    assert_eq!(failures[5]["veto"]["count"], 2);
+    assert!(failures[6]["veto"].is_null());
+    assert_eq!(
+        evidence["last_health_veto"],
+        serde_json::json!({"count":2, "reason":"playing_position_advanced"})
+    );
+    assert!(report.text().contains("playing_position_advanced"));
+    fixture.join();
 }
 
 #[test]

@@ -23,6 +23,7 @@ mod register;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use health::HealthVeto;
 pub use health::{HealthState, NORMAL_INTERVAL, RETRY_INTERVAL};
 pub use protocol::{ServiceKind, ServiceSummary, ServiceSummaryEntry};
 pub use qr::{AddressClass, QrFacts, Room, RoomKind};
@@ -156,7 +157,8 @@ pub struct PhaseFacts {
     pub unconfirmed_response: bool,
     pub alive: Option<bool>,
     pub announcements_sent: usize,
-    pub consecutive_failures: u8,
+    pub consecutive_failures: usize,
+    pub(crate) veto: Option<HealthVeto>,
     pub recent_delivery: bool,
     pub(crate) description: Option<Box<super::DescriptionFacts>>,
     pub(crate) health_read: bool,

@@ -549,7 +549,9 @@ fn shared_listener_token_generation_switch_mp4_mime_and_conversion() {
             endpoint.publish_live(8, live(LiveOptions::default()), TsMime::Mp2t),
             Err(EndpointError::StaleGeneration)
         ));
+        assert!(endpoint.active_generation().is_some());
         endpoint.clear_generation();
+        assert_eq!(endpoint.active_generation(), None);
         assert_eq!(request(&endpoint, "HEAD", &media.uri, "").await.status, 404);
         endpoint.shutdown().await;
     });

@@ -1437,12 +1437,12 @@ async fn play_session(
         let mut next_poll = Instant::now();
         let mut recovery: Option<Instant> = None;
         let mut stopped = 0u8;
-        let mut health_at = Instant::now();
+        let mut last_health_probe = None;
         loop {
             if cancel.is_cancelled() {
                 break;
             }
-            room_health(room, &endpoint, trace, connection, id, cancel, &mut health_at).await?;
+            room_health(room, &endpoint, trace, connection, id, cancel, &mut last_health_probe).await?;
             // The device switched to the composited picture: retire this
             // output and hand the receiver to the continuous cast.
             if wants_show(id) {
@@ -1835,6 +1835,8 @@ async fn play_session(
                     out.clock_running = running;
                 }
                 let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);
+                let transport_observed_at = Instant::now();
+                let mut measured_progress = None;
                 let mut position_failed = false;
                 if position_faults < 3 && !transport_failed && !out.intentional_stop {
                     let result = tokio::select! {
@@ -1866,7 +1868,9 @@ async fn play_session(
                                     let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
                                     let measured = measured_position(position, out.receiver_origin, out.receiver_duration.unwrap_or(out.duration), terminal, out.receiver_position);
                                     if measured.is_some() { out.receiver_position = measured; }
-                                    poll.position_advanced = position.zip(out.last_position).map(|(p, old)| p > old);
+                                    let advanced = position.zip(out.last_position).map(|(p, old)| p > old);
+                                    measured_progress = measured.and(advanced);
+                                    poll.position_advanced = advanced;
                                     let duration = out.receiver_duration.unwrap_or(out.duration);
                                     poll.position_duration_ratio = measured.filter(|_| duration > 0.0).map(|p| p / duration);
                                     let advances = position.is_some_and(|p| out.last_position.is_none_or(|old| p > old));
@@ -1901,6 +1905,9 @@ async fn play_session(
                         }
                         Err(_) => { poll.position_error = Some("timeout"); position_failed = true; position_faults = 0; }
                     }
+                }
+                if let Some(room) = room.as_mut() {
+                    room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
                 }
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
                 trace.transport_poll(poll);
@@ -2158,13 +2165,16 @@ async fn room_health(
     connection: u64,
     id: u64,
     cancel: &CancellationToken,
-    health_at: &mut Instant,
+    last_health_probe: &mut Option<Instant>,
 ) -> Result<(), ApiError> {
     let Some(room) = room.as_mut() else {
         return Ok(());
     };
-    room.record_delivery(endpoint.diagnostics().bytes_written);
-    if Instant::now() < *health_at {
+    room.record_output_delivery(
+        endpoint.active_generation(),
+        endpoint.diagnostics().bytes_written,
+    );
+    if last_health_probe.is_some_and(|last| Instant::now() < room.next_health_probe(last)) {
         return Ok(());
     }
     if let Some(stage) = room.renew_announcement(cancel).await {
@@ -2182,7 +2192,7 @@ async fn room_health(
         network_diagnostics::observe(id, Some(&read.stage), false);
     }
     trace.record_purek_operation(connection, &health);
-    *health_at = Instant::now() + room.health_interval();
+    *last_health_probe = Some(Instant::now());
     if !matches!(
         health.result,
         Ok(purek::HealthState::Online | purek::HealthState::Suspect)
@@ -2260,7 +2270,7 @@ async fn play_show(
     let mut next_observation = Instant::now();
     let mut recovery: Option<Instant> = None;
     let mut stopped = 0u8;
-    let mut health_at = Instant::now();
+    let mut last_health_probe = None;
     let teardown = |running: Option<Running>| async move {
         if let Some(r) = running {
             r.show.stop().await;
@@ -2272,7 +2282,7 @@ async fn play_show(
             if cancel.is_cancelled() {
                 return Err(error("cancelled"));
             }
-            room_health(room, endpoint, trace, connection, id, cancel, &mut health_at).await?;
+            room_health(room, endpoint, trace, connection, id, cancel, &mut last_health_probe).await?;
             let (enabled, picture, refused) = with_app(|app| {
                 let s = &app.native().cast;
                 Ok((s.output_enabled, s.picture, s.composite_refusal))
