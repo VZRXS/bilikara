@@ -14,7 +14,3 @@
 #network-status-detail > span { display: block; margin-top: 6px; }
 #network-status-readings { white-space: pre-line; font-variant-numeric: tabular-nums; }
 #network-status-advice { font-weight: 700; }
-html[data-network-diagnostics][data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar .top-controls {
-  display: flex; width: auto; margin-left: auto;
-}
-html[data-network-diagnostics][data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar .top-controls > :not(#network-status) { display: none; }

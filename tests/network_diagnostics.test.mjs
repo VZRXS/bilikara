@@ -15,11 +15,11 @@ test('network diagnostics is Host-only and all visible strings exist in three la
 });
 
 test('network refresh coalesces snapshots, counts UTF-8 frames only when active and discards retired reads', async () => {
-  const nodes = new Map();
+  const nodes = new Map(), listeners = [];
   const doc = { getElementById(id) {
-    if (!nodes.has(id)) nodes.set(id, {classList:{contains:()=>false}, addEventListener(){}, dataset:{}});
+    if (!nodes.has(id)) nodes.set(id, {classList:{contains:()=>false}, addEventListener(type){listeners.push([id,type]);}, dataset:{}});
     return nodes.get(id);
-  }, documentElement:{toggleAttribute(){}}, querySelector:()=>null };
+  }, documentElement:{dataset:{hostPlatform:'android',hostLayout:'portrait',hostPage:'playback'},toggleAttribute(){}}, querySelector:()=>null };
   const timers = new Map(), reads = [], posts = [];
   let nextTimer = 0, recordFrame = null;
   const scope = { document:doc, TextEncoder, AbortController, t:key=>key, clientHeaders:()=>({}),
@@ -31,6 +31,7 @@ test('network refresh coalesces snapshots, counts UTF-8 frames only when active 
   scope.window = scope;
   vm.runInNewContext(asset('network-diagnostics.js'),scope);
   const meter = scope.BilikaraNetworkDiagnostics;
+  const onPage = page => { doc.documentElement.dataset.hostPage = page; meter.syncVisibility(); };
   meter.sync(false); assert.equal(recordFrame,null);
   assert.equal(reads.length,0); assert.equal(timers.size,0);
   meter.sync(true); meter.sync(true); meter.sync(true);
@@ -40,9 +41,20 @@ test('network refresh coalesces snapshots, counts UTF-8 frames only when active 
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(timers.size,0);
   meter.sync(true);
+  const observer = recordFrame;
+  onPage('queue');
   recordFrame('up','曲'); recordFrame('down','🎤');
-  reads.shift()({ok:true,data:{}});
+  reads.shift()({ok:true,data:{download:4096}});
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nodes.has('network-status-readings'),false,'a read completing off-page does not paint');
+  for (let i=0;i<3;i++) {
+    onPage('playback');
+    assert.match(nodes.get('network-status-readings').textContent,/4\.0 KiB\/s/);
+    onPage('users');
+    assert.equal(recordFrame,observer);
+  }
+  assert.deepEqual(listeners,[['network-diagnostics-toggle','change']]);
+  assert.equal(reads.length,0,'navigation never starts another poll');
   assert.deepEqual([...timers.values()].map(t=>t.ms),[1000]);
   const [id,timer] = [...timers][0]; timers.delete(id); await timer.fn();
   assert.deepEqual(posts,[{up:3,down:4}]);

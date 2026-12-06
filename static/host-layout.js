@@ -265,6 +265,7 @@
     syncPlayerFieldWidths();
     root.dataset.hostPage = page;
     root.dataset.hostSettings = String(settings);
+    window.BilikaraNetworkDiagnostics?.syncVisibility();
     const playingPage = page === "playback";
     const myHome = page === "my" && !settings;
     // Keep the decoder and split-player DOM connected and laid out offscreen.
@@ -539,6 +540,7 @@
       byId("android-account-heading").append(accountStatus);
       navigate(page, {openSettings: settings, remember: false});
     } else {
+      window.BilikaraNetworkDiagnostics?.syncVisibility();
       pageHeadingAnchor.after(pageHeading);
       toolsAnchor.after(tools);
       byId("android-remote-switch").before(byId("remote-mini-control"));

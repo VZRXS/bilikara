@@ -697,6 +697,49 @@ async function screenshot(page,name) {
   await page.screenshot({path:path.join(process.env.BILIKARA_MOBILE_UI_EVIDENCE,name+'.png')});
 }
 
+test('desktop keeps network readings visible in the Request workspace', {skip:unavailable},async t=>{
+  const {page,host}=await open(t,'desktop');
+  await host.api('/api/diagnostics/network',{enabled:true});
+  const button=page.locator('#network-status-button');
+  await button.waitFor();
+  await page.locator('#work-rail-request').click();
+  await page.locator('#url-input').waitFor();
+  assert.equal(await button.isVisible(),true);
+});
+
+for (const nativeDock of [false,true]) test(`iOS ${nativeDock?'native':'web'} dock shows phone network readings only on Playback`, {skip:unavailable,timeout:60000},async t=>{
+  const {page,host}=await open(t,'ios',{nativeDock});
+  if(nativeDock) await page.waitForFunction(()=>document.documentElement.dataset.iosNativeDock==='true');
+  const pages=['playback','queue','request','users','my'];
+  const select=async name=>{
+    if(nativeDock) await page.evaluate(index=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index}})),pages.indexOf(name));
+    else await go(page,name);
+    await page.waitForFunction(name=>document.documentElement.dataset.hostPage===name,name);
+  };
+  await select('playback');
+  await host.api('/api/diagnostics/network',{enabled:true});
+  const button=page.locator('#network-status-button');
+  await button.waitFor();
+  const original=await button.elementHandle();
+  await button.click();
+  assert.equal(await button.getAttribute('aria-expanded'),'true');
+  for(const name of pages.slice(1)) {
+    await select(name);
+    assert.equal(await button.isVisible(),false,name);
+    assert.equal(await button.getAttribute('aria-expanded'),'false',name);
+    assert.equal(await page.locator('.topbar .top-controls').evaluate(node=>node.getClientRects().length),0,name);
+  }
+  await page.locator('#android-open-settings').click();
+  assert.equal(await button.isVisible(),false);
+  await select('playback');
+  await button.waitFor();
+  assert.ok(await original.evaluate(node=>node===document.getElementById('network-status-button')));
+  await select('request');
+  await page.setViewportSize({width:1024,height:768});
+  await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==='landscape');
+  assert.equal(await button.isVisible(),true,'tablet Request workspace');
+});
+
 test('desktop at the native minimum with mixed touch input keeps its rail and workspace', {skip:unavailable,timeout:90000},async t=>{
   const {page}=await open(t,'desktop');
   await page.locator('#work-rail-request').click();

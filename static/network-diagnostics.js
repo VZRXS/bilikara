@@ -9,6 +9,7 @@
   let active = false, generation = 0, timer = 0, warned = false;
   let channel = { up: 0, down: 0 };
   let pendingRead = null;
+  let latest = null;
 
   function rate(value) {
     if (!Number.isFinite(value)) return "—";
@@ -43,7 +44,14 @@
       setCacheAdvancedInfoVisible(status, { pinned: true });
       warned = true;
     }
-    if (!poor && receiver) warned = false;
+  }
+  function syncVisibility() {
+    const { hostLayout, hostPage } = document.documentElement.dataset;
+    const hidden = !active || (hostLayout === "portrait" && hostPage !== "playback");
+    if (status.hidden === hidden) return;
+    if (hidden && status.classList.contains("is-visible")) closeCacheAdvancedInfo();
+    status.hidden = hidden;
+    if (!hidden && latest) paint(latest);
   }
   async function poll(epoch) {
     let result;
@@ -67,7 +75,9 @@
       }
     } catch (_) { /* An unavailable reading does not affect playback. */ }
     if (epoch !== generation) return;
-    paint(result || {});
+    latest = result || {};
+    if (latest.receiver && !latest.receiver.poor) warned = false;
+    if (!status.hidden) paint(latest);
     timer = window.setTimeout(() => poll(epoch), 1000);
   }
   function sync(enabled) {
@@ -79,11 +89,10 @@
     clearTimeout(timer);
     if (pendingRead) pendingRead.abort();
     channel = { up: 0, down: 0 };
+    latest = null;
     warned = false;
     toggle.checked = active;
-    if (status.classList.contains("is-visible")) closeCacheAdvancedInfo();
-    status.hidden = !active;
-    document.documentElement.toggleAttribute("data-network-diagnostics", active);
+    syncVisibility();
     if (active && !encoder) encoder = new TextEncoder();
     window.BilikaraInternetRemoteHost?.measureFrames?.(active ? countFrame : null);
     if (active) poll(generation);
@@ -105,5 +114,5 @@
   function countFrame(direction, frame) {
     if (active && typeof frame === "string") channel[direction] += encoder.encode(frame).length;
   }
-  window.BilikaraNetworkDiagnostics = { sync };
+  window.BilikaraNetworkDiagnostics = { sync, syncVisibility };
 })();

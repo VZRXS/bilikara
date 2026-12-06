@@ -49,7 +49,7 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
       }};
     });
     const polls = [];
-    let poor = true;
+    let poor = true, download = 1048576;
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.origin !== host.base) return route.abort();
@@ -57,7 +57,7 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
         polls.push(performance.now());
         // No physical receiver in this fixture. Keep the preference/transport real.
         return route.fulfill({json:{ok:true,data:{remote_up:6144,remote_down:256,cast_up:1352663,
-          cast_down:128,download:1048576,receiver:poor ? {poor:true,rtt_ms:310,lost:2,samples:10,loss_percent:20}
+          cast_down:128,download,receiver:poor ? {poor:true,rtt_ms:310,lost:2,samples:10,loss_percent:20}
             : {poor:false,rtt_ms:10,lost:0,samples:10,loss_percent:0}}}});
       }
       return route.continue();
@@ -150,18 +150,66 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     assert.equal(await back(),true);
     assert.equal(await help.getAttribute('aria-expanded'),'false');
     assert.equal(await back(),false,'empty playback page delegates to native navigation');
+    await button.click();
+    await page.locator('#network-status.is-pinned').waitFor();
+    const status = page.locator('#network-status');
+    const readings = page.locator('#network-status-readings');
+    const original = await readings.elementHandle();
+    const detachments = await original.evaluateHandle(node => {
+      const removed = [];
+      const observer = new MutationObserver(records => {
+        for (const record of records) for (const child of record.removedNodes) {
+          if (child.contains(node)) removed.push(child.nodeName);
+        }
+      });
+      observer.observe(document.body,{childList:true,subtree:true});
+      return {removed,observer};
+    });
+    const before = await readings.textContent();
+    const noToolbar = async () => {
+      assert.equal(await status.isVisible(),false);
+      assert.equal(await button.getAttribute('aria-expanded'),'false');
+      assert.equal(await page.locator('.topbar .top-controls').evaluate(n=>n.getClientRects().length),0);
+    };
     for (const name of ['queue','request','users','my']) {
       await page.locator('[data-android-page="'+name+'"]').click();
-      await geometry();
+      await noToolbar();
     }
     await page.locator('#android-open-settings').click();
-    // The transition moves Back into a temporary layer. Measure the settled
-    // toolbar once navigation has restored it to the resident heading.
+    // The transition moves Back into a temporary layer. Wait until navigation has
+    // restored it to the resident heading before asserting the settled Settings
+    // page (Settings is not Playback, so the network toolbar must stay hidden).
     await page.locator('#android-page-heading #android-settings-back').waitFor();
+    await noToolbar();
+    download = 8192;
+    poor = false;
+    // Two successive reads guarantee the first sample has completed while hidden.
+    const nextRead = () => page.waitForResponse(r => new URL(r.url()).pathname === endpoint && r.request().method() === 'GET');
+    await nextRead(); await nextRead();
+    assert.equal(await readings.textContent(),before);
+    await page.locator('[data-android-page="playback"]').click();
     await geometry();
+    assert.ok(await original.evaluate(n=>n===document.getElementById('network-status-readings')));
+    assert.deepEqual(await detachments.evaluate(({removed,observer})=>{observer.disconnect();return removed;}),[]);
+    assert.match(await readings.textContent(),/8\.0 KiB\/s/);
+    assert.equal(await status.getAttribute('data-poor'),'false');
+    await button.click();
+    assert.equal(await button.getAttribute('aria-expanded'),'true');
     assert.ok(await page.evaluate(() => window.originalMedia.every(node => node.isConnected)));
+    await page.locator('[data-android-page="my"]').click();
+    await noToolbar();
+    await page.setViewportSize({width:844,height:390});
+    await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
+    await button.waitFor();
+    await page.setViewportSize({width:360,height:844});
+    await page.waitForFunction(() => BilikaraHostLayout.isPortrait());
+    await noToolbar();
+    await page.locator('#android-open-settings').click();
     await label.click();
-    await page.locator('#network-status').waitFor({state:'hidden'});
+    await page.waitForFunction(() => !document.getElementById('network-diagnostics-toggle').checked
+      && !document.getElementById('network-diagnostics-toggle').disabled);
+    await page.locator('[data-android-page="playback"]').click();
+    assert.equal(await status.isVisible(),false);
     const stopped = polls.length;
     await delay(1300);
     assert.equal(polls.length,stopped);
