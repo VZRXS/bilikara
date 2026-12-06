@@ -1031,7 +1031,10 @@ fn advancing_receiver_vetoes_are_exported_through_offline_and_reconnect() {
     }
     first.end_failure("cast_receiver_unreachable");
     let next = trace();
-    next.inherit_history(&first);
+    next.inherit_history(
+        &first,
+        crate::dlna::diagnostics::TraceReplacement::Connection,
+    );
     let report = next.report();
     let evidence = &report.diagnostics()["cast"]["previous_sessions"][0]["evidence"];
     let failures = evidence["health_failures"].as_array().unwrap();

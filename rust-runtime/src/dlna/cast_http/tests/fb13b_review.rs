@@ -275,7 +275,10 @@ fn stalled_retry_keeps_a_late_receipt_in_the_reconnected_report() {
         first.record_operation(Some(first.begin_connection()), None, &op);
         first.end_failure("cast_receiver_stalled");
         let next = trace();
-        next.inherit_history(&first);
+        next.inherit_history(
+            &first,
+            crate::dlna::diagnostics::TraceReplacement::Connection,
+        );
         let receipt = || {
             next.report().diagnostics()["cast"]["previous_sessions"][0]["stages"]
                 .as_array()

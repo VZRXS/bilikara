@@ -41,18 +41,50 @@ pub(super) struct SessionEnd {
     stages: VecDeque<StageSummary>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TraceReplacement {
+    Connection,
+    Discovery,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArchiveState {
+    NoReceiverActivity,
+    ReceiverStages,
+    ReceiverConnection,
+    Archived,
+}
+
+impl ArchiveState {
+    pub(super) fn receiver_activity(&mut self) {
+        if *self == Self::NoReceiverActivity {
+            *self = Self::ReceiverStages;
+        }
+    }
+}
+
 impl SessionTrace {
     pub(crate) fn begin_receiver_connection(&self) -> u64 {
-        self.lock().archive_on_replacement = true;
+        self.lock().archive_state = ArchiveState::ReceiverConnection;
         self.begin_connection()
     }
 
-    pub(crate) fn inherit_history(&self, previous: &Self) {
+    pub(crate) fn inherit_history(&self, previous: &Self, replacement: TraceReplacement) {
         let mut old = previous.lock();
-        if old.archive_on_replacement {
-            // A manual reconnect may supersede a healthy worker before it can
-            // return a terminal error. Its existing stages still belong to it.
-            let reason = if old.finished.as_ref().is_some_and(|f| f.2) {
+        if old.archive_state == ArchiveState::ReceiverConnection
+            || (replacement == TraceReplacement::Discovery
+                && old.archive_state == ArchiveState::ReceiverStages)
+        {
+            // Refine a generic cancellation only once the search installs its
+            // trace. Failed connections have already archived their original R1.
+            let reason = if replacement == TraceReplacement::Discovery
+                && matches!(
+                    old.evidence.end_mechanism,
+                    None | Some(EndMechanism::Superseded)
+                ) {
+                old.evidence.end_mechanism = Some(EndMechanism::SupersededByDiscovery);
+                "superseded_by_discovery"
+            } else if old.finished.as_ref().is_some_and(|f| f.2) {
                 "cancelled"
             } else {
                 "reconnected"
@@ -70,7 +102,7 @@ impl SessionTrace {
     }
     pub(crate) fn archive_cancelled(&self) {
         let mut state = self.lock();
-        if state.archive_on_replacement {
+        if state.archive_state == ArchiveState::ReceiverConnection {
             let stage = state.recent.back().map_or("session", |e| e.stage);
             state.archive(ms(self.elapsed()), "cancelled", stage);
         }
@@ -126,7 +158,7 @@ impl State {
             stage,
             stages: self.recent.clone(),
         });
-        self.archive_on_replacement = false;
+        self.archive_state = ArchiveState::Archived;
     }
 }
 const SESSION_CODES: &[&str] = &[

@@ -533,7 +533,10 @@ mod tests {
         inspect(&previous.report().diagnostics()["cast"]["session_evidence"]);
         previous.archive_cancelled();
         let next = trace();
-        next.inherit_history(&previous);
+        next.inherit_history(
+            &previous,
+            crate::dlna::diagnostics::TraceReplacement::Connection,
+        );
         inspect(&next.report().diagnostics()["cast"]["previous_sessions"][0]["evidence"]);
 
         let mut healthy = PhaseResult::new(Phase::Health, start, &Ok::<_, PureKError>(()), None);

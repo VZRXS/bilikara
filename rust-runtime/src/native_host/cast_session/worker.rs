@@ -7,7 +7,7 @@ use crate::dlna::{
         CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
         StartRequest, TransportMonitor,
     },
-    diagnostics::{self, EndMechanism, OutputConfig, TransportPoll},
+    diagnostics::{self, EndMechanism, OutputConfig, TraceReplacement, TransportPoll},
     discovery,
     dlna_policy::{FileMetadata, PolicyError, TransportState},
     purek,
@@ -325,7 +325,7 @@ async fn discover(
     ) {
         let trace = Arc::new(trace);
         let connection = trace.begin_connection();
-        install_trace(id, &trace);
+        install_trace(id, &trace, TraceReplacement::Discovery);
         let result = if let Some(location) = location {
             record(
                 &trace,
@@ -930,10 +930,10 @@ fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Res
         Ok(())
     })
 }
-fn install_trace(id: u64, trace: &Arc<SessionTrace>) {
+fn install_trace(id: u64, trace: &Arc<SessionTrace>, replacement: TraceReplacement) {
     update(id, |state| {
         if let Some(previous) = &state.trace {
-            trace.inherit_history(previous);
+            trace.inherit_history(previous, replacement);
         }
         state.trace = Some(trace.clone());
     });
@@ -966,7 +966,7 @@ async fn connect(
         .map_err(|_| error("cast_diagnostics_unavailable"))?,
     );
     let connection = trace.begin_receiver_connection();
-    install_trace(id, &trace);
+    install_trace(id, &trace, TraceReplacement::Connection);
     let qr = match qr {
         Some(PairingRoom::Raw(raw)) => {
             super::super::purek::Room::parse_at(&raw, None)?.authorization
@@ -1199,7 +1199,7 @@ pub(super) async fn handoff(
     .map(Arc::new);
     let result = if let Ok(trace) = &trace {
         let connection = trace.begin_receiver_connection();
-        install_trace(id, trace);
+        install_trace(id, trace, TraceReplacement::Connection);
         if cancel.is_cancelled() {
             Err(error("cancelled"))
         } else {
@@ -3675,7 +3675,7 @@ mod tests {
         trace.end_mechanism(EndMechanism::ReceiverSilent);
         trace.end_failure("cast_receiver_unreachable");
         let next = make();
-        next.inherit_history(&trace);
+        next.inherit_history(&trace, TraceReplacement::Connection);
         let report = next.report();
         let end = &report.diagnostics()["cast"]["previous_sessions"][0];
         assert_eq!(end["end_mechanism"], "receiver_silent");

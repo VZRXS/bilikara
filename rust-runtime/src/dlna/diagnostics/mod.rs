@@ -8,7 +8,8 @@ mod evidence;
 use evidence::SessionEvidence;
 pub(crate) use evidence::{EndMechanism, TransportPoll};
 mod history;
-use history::{SessionEnd, StageSummary};
+pub(crate) use history::TraceReplacement;
+use history::{ArchiveState, SessionEnd, StageSummary};
 mod identification;
 mod model;
 mod output;
@@ -119,7 +120,7 @@ struct Connection {
 struct State {
     sequence: u64,
     events: Vec<Event>,
-    archive_on_replacement: bool,
+    archive_state: ArchiveState,
     recent: VecDeque<StageSummary>,
     evidence: SessionEvidence,
     health_chain_open: bool,
@@ -218,7 +219,7 @@ impl SessionTrace {
             state: Mutex::new(State {
                 sequence: 0,
                 events: vec![],
-                archive_on_replacement: false,
+                archive_state: ArchiveState::NoReceiverActivity,
                 recent: VecDeque::new(),
                 evidence: SessionEvidence::default(),
                 health_chain_open: false,
@@ -366,6 +367,7 @@ impl SessionTrace {
     }
     pub fn begin_output(&self, context: &DeviceContext, config: OutputConfig) -> u64 {
         let mut s = self.lock();
+        s.archive_state.receiver_activity();
         let key = self.device(&mut s, context);
         s.sequence = s.sequence.saturating_add(1);
         let id = s.sequence;
@@ -461,6 +463,14 @@ impl SessionTrace {
         stage: &StageResult,
     ) {
         let mut s = self.lock();
+        // A device search also routes and reads descriptions. Only receiver
+        // control or delivery here distinguishes a mixed trace from a scan.
+        if matches!(
+            stage.stage,
+            Stage::Action(_) | Stage::StopUnconfirmed | Stage::DeliveryConfirmation
+        ) {
+            s.archive_state.receiver_activity();
+        }
         let e = self.stage_event(&mut s, connection, output, at, stage);
         if let Some(o) = s.outputs.iter_mut().find(|o| Some(o.id) == output) {
             o.action(&e);
@@ -560,6 +570,7 @@ impl SessionTrace {
     }
     pub fn purek(&self, connection: u64, phase: &purek::PhaseResult) {
         let mut s = self.lock();
+        s.archive_state.receiver_activity();
         let mut e = self.stage_event(&mut s, Some(connection), None, self.elapsed(), &phase.stage);
         e.stage = phase.phase.as_str();
         e.code = phase.error_code.map(|c| c.as_str());

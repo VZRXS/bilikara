@@ -1124,6 +1124,58 @@ fn cast_volume_without_rendering_control_rejects_writes() {
 }
 
 #[test]
+fn failed_room_connection_survives_repeated_discovery_in_the_export() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    let failed = host.wait(|s| s["cast"]["busy"] == false && s["cast"]["error_code"].is_string());
+    let code = failed["cast"]["error_code"].as_str().unwrap();
+
+    // Exercise the discovery worker with a local receiver. Production's route
+    // validation intentionally excludes the loopback fixture address.
+    for _ in 0..4 {
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.replace(
+                Request::Discover(Some(format!("http://{}/description", receiver.address))),
+                Phase::Discovering,
+            );
+            ensure_worker(app, &host.context)
+        })
+        .unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    }
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let request = serde_json::from_value(json!({"app_home":host.context.directory, "log_dir":host.context.directory.join("logs"),
+        "system":{}, "tools_and_tasks":{}, "cache_policy":{}, "runtime_state":{}, "connectivity_override":{}})).unwrap();
+    let artifact = trace.report().artifact(&request).unwrap();
+    let bytes = STANDARD
+        .decode(&artifact.files["diagnostics.cast.json"])
+        .unwrap();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    let cast = &report["diagnostics"]["cast"];
+    assert!(
+        cast["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["stage"] == "description")
+    );
+    let ends = cast["previous_sessions"].as_array().unwrap();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["reason"], code);
+    assert_eq!(ends[0]["stage"], "purek_register");
+    let dlna = artifact.markdown.split_once("## DLNA").unwrap().1;
+    assert!(dlna.contains(code) && dlna.contains("purek_register"));
+}
+
+#[test]
 fn cancelling_discovery_does_not_issue_a_local_resume() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()

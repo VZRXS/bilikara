@@ -13,6 +13,7 @@ pub(crate) enum EndMechanism {
     DeliveryStalled,
     User,
     Superseded,
+    SupersededByDiscovery,
 }
 
 #[derive(Clone, Serialize)]
@@ -139,7 +140,7 @@ impl State {
 impl SessionTrace {
     pub(crate) fn end_mechanism(&self, mechanism: EndMechanism) {
         let mut s = self.lock();
-        if s.archive_on_replacement {
+        if s.archive_state == ArchiveState::ReceiverConnection {
             s.evidence.end_mechanism.get_or_insert(mechanism);
         }
     }

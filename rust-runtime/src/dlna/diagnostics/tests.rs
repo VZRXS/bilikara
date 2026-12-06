@@ -896,7 +896,7 @@ fn previous_sessions_keep_terminal_stages_after_trace_capacity_and_reconnect() {
     first.record_stage_at(Some(connection), None, Duration::from_millis(12), &failure);
     first.end_failure("cast_receiver_stalled");
     let next = trace(1);
-    next.inherit_history(&first);
+    next.inherit_history(&first, TraceReplacement::Connection);
     let report = next.report();
     let end = &report.diagnostics()["cast"]["previous_sessions"][0];
     assert_eq!(end["reason"], "cast_receiver_stalled");
@@ -941,10 +941,10 @@ fn explicit_disconnect_and_replacement_have_distinct_mechanisms() {
     first.end_mechanism(EndMechanism::User);
     first.archive_cancelled();
     let second = trace(1);
-    second.inherit_history(&first);
+    second.inherit_history(&first, TraceReplacement::Connection);
     second.begin_receiver_connection();
     let third = trace(1);
-    third.inherit_history(&second);
+    third.inherit_history(&second, TraceReplacement::Connection);
     let report = third.report();
     let ends = report.diagnostics()["cast"]["previous_sessions"]
         .as_array()
@@ -952,4 +952,43 @@ fn explicit_disconnect_and_replacement_have_distinct_mechanisms() {
     assert_eq!(ends.len(), 2);
     assert_eq!(ends[0]["end_mechanism"], "user");
     assert_eq!(ends[1]["end_mechanism"], "superseded");
+}
+
+#[test]
+fn discovery_archives_room_or_control_activity_even_outside_a_receiver_connection() {
+    for room in [true, false] {
+        let previous = trace(0);
+        let id = previous.begin_connection(); // e.g. a self-test starting with discovery
+        previous.record_stage_at(
+            Some(id),
+            None,
+            Duration::ZERO,
+            &stage(Stage::Description, Ok(())),
+        );
+        let expected = if room {
+            let phase = purek::PhaseResult {
+                schema_version: 1,
+                phase: purek::Phase::Confirm,
+                stage: stage(Stage::Description, Ok(())),
+                error_code: None,
+                facts: Default::default(),
+            };
+            previous.purek(id, &phase);
+            phase.phase.as_str()
+        } else {
+            let control = Stage::Action(SoapAction::Play);
+            previous.record_stage_at(Some(id), None, Duration::ZERO, &stage(control, Ok(())));
+            control.as_str()
+        };
+        let search = trace(0);
+        search.inherit_history(&previous, TraceReplacement::Discovery);
+        let report = search.report();
+        let ends = report.diagnostics()["cast"]["previous_sessions"]
+            .as_array()
+            .unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0]["end_mechanism"], "superseded_by_discovery");
+        assert_eq!(ends[0]["stage"], expected);
+        assert_eq!(ends[0]["stages"][0]["stage"], "description");
+    }
 }
