@@ -2,6 +2,7 @@
 // HTML marker is a transport fixture; this does not run UIKit or WKWebView.
 // Flow: shared Host -> mobile pages/settings/search -> bounded controls with
 // live media, drafts and pending-operation guards preserved.
+import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -76,7 +77,7 @@ async function open(t, platform, {keyboard = false, media = false, expectedHttpE
       localHttpErrors.push(`${url.pathname}: ${response.status()}`);
     }
   });
-  page.on('pageerror',error=>errors.push(error.message));
+  const reloadWithState = watchStateReload(page, browser.browserType().name(), host.base, error => errors.push(error.message));
   page.on('console',message=>{if (['error','warning'].includes(message.type())) consoleErrors.push(message.text());});
   await page.goto(host.base);
   await page.waitForFunction(()=>typeof state !== 'undefined' && state.hasValidStateResponse);
@@ -91,7 +92,7 @@ async function open(t, platform, {keyboard = false, media = false, expectedHttpE
     // for those requests are not JavaScript/application exceptions.
     assert.deepEqual(consoleErrors.filter(message=>!/^Failed to load resource:/.test(message)),[]);
   });
-  return {page,host};
+  return {page,host,reloadWithState};
 }
 
 // Shared contrast helper (from the UI line test helpers; no aesthetic assertions).
@@ -1657,7 +1658,7 @@ test('Compact Host workspaces own the only blur behind song details', {skip: una
 });
 
 test('Chromium compatibility styles preserve the shared song detail surface blur', {skip: unavailable}, async t => {
-  const {page, host} = await open(t, 'android', {userAgent: 'Custom OEM WebView'});
+  const {page, host, reloadWithState} = await open(t, 'android', {userAgent: 'Custom OEM WebView'});
   const bootstrap = new URL(host.bootstrapUrl);
   bootstrap.searchParams.set('webviewMode', 'legacy');
   const response = await host.request(bootstrap.href);
@@ -1665,7 +1666,7 @@ test('Chromium compatibility styles preserve the shared song detail surface blur
   assert.equal(route, '/#bilikara-legacy');
   await page.goto(new URL(route, host.base).href);
   // Fragment navigation keeps the current document. Reload the Host at the selected entry.
-  await page.reload();
+  await reloadWithState();
   await page.waitForFunction(() => document.documentElement.dataset.legacyEngine === '83'
     && [...document.querySelectorAll('link[rel=stylesheet]')].every(link => link.sheet && link.href.includes('/compat83/'))
     && typeof state !== 'undefined' && state.hasValidStateResponse);

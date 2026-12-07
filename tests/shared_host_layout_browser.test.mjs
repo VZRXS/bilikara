@@ -1,3 +1,4 @@
+import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import path from 'node:path';
@@ -315,7 +316,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     await context.addCookies([...host.cookies].map(([cookie, value]) => ({ name: cookie, value, url: host.base })));
     await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
-    const page = await context.newPage();
+    const page = await context.newPage(), errors = [];
+    const reloadWithState = watchStateReload(page, engine.name(), host.base, error => errors.push(error.message));
     await page.goto(host.base);
     await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse);
     await page.locator('#work-rail-users').click();
@@ -352,8 +354,9 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     const route = '/api/player/default-audio-track';
     assert.equal((await remote.request(route, { default_audio_track: 'prefer_on_vocal' })).status, 403);
     assert.equal((await host.request(route, { default_audio_track: 'off' })).status, 400);
-    await page.reload();
+    await reloadWithState();
     await page.waitForFunction(() => document.querySelector('#default-audio-track')?.value === 'prefer_off_vocal');
+    assert.deepEqual(errors, []);
   });
 
   test(`actual ${name} user editor preserves motion, focus and layers through rapid reopening and navigation`, {

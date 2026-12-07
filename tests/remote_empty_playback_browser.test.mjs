@@ -1,4 +1,5 @@
 // Real native Host and Remote transport; Linux engines do not qualify iOS.
+import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -33,7 +34,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} empty Remote doc
   });
   await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
   const page = await context.newPage(), commands = [], errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  const reloadWithState = watchStateReload(page, engine.name(), host.base, error => errors.push(error.message));
   page.on('request', request => {
     if (/^\/api\/(?:player\/(?:control|next)|cache\/retry|audio-variant)/.test(new URL(request.url()).pathname)) commands.push(request.url());
   });
@@ -62,7 +63,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} empty Remote doc
   const evidence = process.env.BILIKARA_EMPTY_REMOTE_EVIDENCE;
   if (evidence) { mkdirSync(evidence, {recursive:true}); await page.screenshot({path:path.join(evidence,`${engine.name()}-empty-remote.png`)}); }
   // A fresh HTTP/SSE connection restores the same empty presentation.
-  await page.reload();
+  await reloadWithState();
   await page.waitForFunction(() => typeof state !== 'undefined' && state.data && !state.remoteIdentityChecking);
   await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
   await verify();

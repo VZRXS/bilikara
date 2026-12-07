@@ -1,3 +1,4 @@
+import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -87,7 +88,8 @@ async function browser(t, host, {android=false, remote=false, origin=host.base, 
     return route.continue();
   });
   const page=await context.newPage(), errors=[], consoleLogs=[];
-  page.on('pageerror',error=>errors.push(error.message));
+  // The page polls /api/state on the origin it was loaded from.
+  const reloadWithState = watchStateReload(page, engine.name(), origin, error => errors.push(error.message));
   page.on('console',message=>{if(['error','warning'].includes(message.type())&&consoleLogs.length<50)consoleLogs.push({type:message.type(),text:message.text().slice(0,300)});});
   await page.goto(origin+(remote?'/remote':'/'));
   await page.waitForFunction(()=>typeof state!=='undefined'&&Boolean(state.data));
@@ -99,7 +101,7 @@ async function browser(t, host, {android=false, remote=false, origin=host.base, 
   await page.waitForFunction(()=>document.title.toLowerCase().includes('bilikara'));
   assert.match(await page.title(),/bilikara/iu);assert.equal(new URL(page.url()).origin,origin);
   await page.evaluate(()=>{window.sourceMediaNodes=[...document.querySelectorAll('video,audio')];});
-  return {page,context,errors,requests,consoleLogs};
+  return {page,context,errors,requests,consoleLogs,reloadWithState};
 }
 async function sources(page, android=false, remote=false) {
   // Reload must finish the same Host bootstrap that browser() awaits on entry;
@@ -994,7 +996,7 @@ test('mobile Host fits 360px and 320px Source frames through 640–1000px height
 });
 
 for(const android of [false,true])test(`${android?'touch portrait shared Android surface':'700px desktop Host'} has persistent order, selection across pages, one confirmation and one batch`,{timeout:120000},async t=>{
-  const {host,data,ids}=await fixture(t,{android,size:android?30:18}),{page,requests,errors}=await browser(t,host,{android});
+  const {host,data,ids}=await fixture(t,{android,size:android?30:18}),{page,requests,errors,reloadWithState}=await browser(t,host,{android});
   await sources(page,android);
   const grid=page.locator('#follow-up-grid'),footer=page.locator('.source-tools[data-source="uid"]');
   const selectionControl=footer.locator('.source-select-mode');
@@ -1064,7 +1066,7 @@ for(const android of [false,true])test(`${android?'touch portrait shared Android
     await new Promise(resolve => setTimeout(resolve, 500));
     await route.continue();
   }, {times:1});
-  await page.reload();await sources(page,android);
+  await reloadWithState();await sources(page,android);
   await page.evaluate(()=>{window.sourceMediaNodes=[...document.querySelectorAll('video,audio')];});
   assert.deepEqual(await grid.locator('.source-removal-card').evaluateAll(nodes=>nodes.slice(0,3).map(n=>n.dataset.sourceId)),['42','44','43']);
   await screenshot(page,android?'host-touch-reordered':'host-desktop-reordered');

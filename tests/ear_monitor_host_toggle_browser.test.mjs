@@ -1,6 +1,7 @@
 // Host LAN ear-monitor permission (E2, plan Q5) against a real Rust Host: the Settings switch
 // #ear-monitor-host-toggle defaults on, persists, drives capabilities.ear_monitor and closes the ear-monitor API
 // (403 ear_monitor_disabled) while off. Desktop and Android Host layouts, Chromium and WebKit.
+import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -16,6 +17,43 @@ let alpha;
 const cleanup = [];
 before(async () => { if (linux) alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout: 600000});
 after(async () => { for (const close of cleanup.reverse()) await close(); });
+
+test('only the exact local WebKit state error during reload is tolerated', async () => {
+  const base = 'http://127.0.0.1:22367';
+  const stateError = {name: 'Fetch API cannot load http', message: '//127.0.0.1:22367/api/state due to access control checks.'};
+  const singleSlash = {...stateError, message: stateError.message.slice(1)};
+  const otherPath = {...stateError, message: stateError.message.replace('/api/state', '/api/events')};
+  const otherHost = {...stateError, message: stateError.message.replace('22367', '22368')};
+  // Unsplit text keeps the whole message; its name does not take part.
+  const unsplit = {name: 'TypeError', message: `Fetch API cannot load ${base}/api/state due to access control checks.`};
+  const otherName = {...stateError, name: 'Fetch API cannot load https'};
+  const query = {...stateError, message: stateError.message.replace('/api/state', '/api/state?x=1')};
+  const unsplitQuery = {...unsplit, message: unsplit.message.replace('/api/state', '/api/state?x=1')};
+  const rejected = [otherPath, otherHost, otherName, query, unsplitQuery];
+  for (const engine of ['webkit', 'chromium']) {
+    const errors = [];
+    let emit;
+    const page = {
+      on(event, listener) { assert.equal(event, 'pageerror'); emit = listener; },
+      async reload() { for (const error of [stateError, singleSlash, unsplit, ...rejected]) emit(error); },
+      async waitForFunction() { emit(stateError); },
+    };
+    const reload = watchStateReload(page, engine, base, error => errors.push(error));
+    emit(stateError);
+    await reload();
+    emit(stateError);
+    assert.deepEqual(errors, engine === 'webkit'
+      ? [stateError, ...rejected, stateError]
+      : [stateError, stateError, singleSlash, unsplit, ...rejected, stateError, stateError]);
+    page.waitForFunction = async () => { throw new Error('state never arrived'); };
+    await assert.rejects(reload, /state never arrived/);
+    // A failed reload closes the window: every accepted form is reported again.
+    for (const error of [stateError, singleSlash, unsplit]) {
+      emit(error);
+      assert.equal(errors.pop(), error);
+    }
+  }
+});
 
 // A fresh Host per test keeps the persisted permission independent between cases.
 async function startHost() {
@@ -40,11 +78,11 @@ async function open(t, browser, host, platform, viewport) {
     return route.continue();
   });
   const page = await context.newPage(), errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  const reloadWithState = watchStateReload(page, browser.browserType().name(), host.base, error => errors.push(error.message));
   await page.goto(host.base);
   await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
   await openSettings(page, platform);
-  return {page, errors};
+  return {page, errors, reloadWithState};
 }
 
 async function openSettings(page, platform) {
@@ -147,7 +185,7 @@ for (const engine of engines) for (const platform of ['desktop', 'android']) {
   test(`${engine.name()} ${platform} Host ear-monitor switch is busy-guarded, closes the ear-monitor API and persists [E2]`, {skip: !linux, timeout: 180000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
     const host = await startHost();
-    const {page, errors} = await open(t, browser, host, platform, platform === 'desktop' ? [1280, 800] : [393, 844]);
+    const {page, errors, reloadWithState} = await open(t, browser, host, platform, platform === 'desktop' ? [1280, 800] : [393, 844]);
     const remote = await remoteClient(host);
     // Defaults: on, capability published, clock open for the Host and a LAN Remote.
     assert.equal(await capability(page), true);
@@ -184,8 +222,7 @@ for (const engine of engines) for (const platform of ['desktop', 'android']) {
       assert.deepEqual([response.status, errorCode(response)], [403, 'ear_monitor_disabled'], `Remote ${route} while off`);
     }
     // Persistence across a reload.
-    await page.reload();
-    await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
+    await reloadWithState();
     await openSettings(page, platform);
     s = await switchState(page);
     assert.equal(s.checked, 'false', 'the switch stays off after reloading'); assert.equal(s.inputChecked, false); assert.equal(s.label, await tr(page, 'earMonitor.hostOff'));
