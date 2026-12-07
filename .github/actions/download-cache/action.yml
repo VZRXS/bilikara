@@ -1,0 +1,35 @@
+name: Dependency downloads
+description: Restore in all jobs and publish only from long-lived branches.
+inputs:
+  path:
+    description: Cache directory or file
+    required: true
+  key:
+    description: Exact cache key
+    required: true
+outputs:
+  cache-hit:
+    description: Exact hit on this runner
+    value: ${{ steps.writer.outputs.cache-hit || steps.reader.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Select package manager download directory
+      if: startsWith(inputs.key, 'bk-npm-') || startsWith(inputs.key, 'bk-pip-')
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.path }}
+        VARIABLE: ${{ startsWith(inputs.key, 'bk-npm-') && 'NPM_CONFIG_CACHE' || 'PIP_CACHE_DIR' }}
+      run: printf '%s=%s\n' "$VARIABLE" "$DIRECTORY" >> "$GITHUB_ENV"
+    - id: reader
+      if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/build/next-ci'
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+    - id: writer
+      if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci'
+      uses: actions/cache@v5
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}

@@ -12,14 +12,20 @@ runs:
       uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python_version }}
-        cache: pip
-        cache-dependency-path: requirements*.txt
+    - uses: ./.github/actions/download-cache
+      with:
+        path: ${{ runner.temp }}/pip-downloads
+        key: bk-pip-${{ runner.os }}-${{ runner.arch }}--${{ hashFiles('requirements*.txt') }}
 
     - name: Setup Node.js
       uses: actions/setup-node@v6
       with:
         node-version: 24
-        cache: npm
+        package-manager-cache: false
+    - uses: ./.github/actions/download-cache
+      with:
+        path: ${{ runner.temp }}/npm-downloads
+        key: bk-npm-${{ runner.os }}-${{ runner.arch }}--${{ hashFiles('package-lock.json') }}
 
     - name: Install locked Node dependencies
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
@@ -63,8 +69,10 @@ runs:
           ./rust-runtime -> target
           ./src-tauri -> target
           ./xtask -> target
-        # Retain our crates as well as dependencies; Cargo still validates them.
-        cache-workspace-crates: true
+        # Rebuild checkout crates; retain the locked dependency graph.
+        prefix-key: bk-rust-${{ runner.os }}-${{ runner.arch }}-test--
+        cache-workspace-crates: false
+        save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
         # Keep valid compiler artifacts when a later behavioral test fails.
         cache-on-failure: true
         # Separate feature sets; rotate once because exact hits are immutable.
@@ -226,7 +234,7 @@ runs:
         grep -Eq "^test result: ok\. ${cast_count} passed; 0 failed; 0 ignored;" "$cast_log"
 
     - name: Save verified Linux media test libraries
-      if: runner.os == 'Linux' && steps.test-libav-cache.outputs.cache-hit != 'true'
+      if: runner.os == 'Linux' && steps.test-libav-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci')
       uses: actions/cache/save@v5
       with:
         path: ${{ runner.temp }}/bilikara-test-libav-cache

@@ -122,7 +122,11 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
+          package-manager-cache: false
+      - uses: ./.github/actions/download-cache
+        with:
+          path: ${{ runner.temp }}/npm-downloads
+          key: bk-npm-${{ runner.os }}-${{ runner.arch }}--${{ hashFiles('package-lock.json') }}
 
       - name: Resolve build source commit
         run: node scripts/source_commit.mjs
@@ -156,7 +160,10 @@ jobs:
             ./rust -> target
             ./rust-runtime -> target
             ./src-tauri -> target
-          cache-workspace-crates: true
+          prefix-key: bk-rust-${{ runner.os }}-${{ runner.arch }}-adhoc--
+          cache-workspace-crates: false
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
+          cache-targets: false
           shared-key: ${{ format('ios-adhoc-aarch64-apple-ios-{0}-release-v1', steps.ios-environment.outputs.sdk-key) }}
 
       - name: Initialize iOS project

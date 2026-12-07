@@ -17,7 +17,7 @@ runs:
         # The cache action extracts archives as the runner user.
         sudo install -d -o "$(id -u)" -g "$(id -g)" /var/cache/apt/archives
         package_hash=$(printf '%s\n' "$APT_PACKAGES" | sha256sum)
-        echo "key=apt-v1-${{ runner.os }}-${{ runner.arch }}-$ImageOS-$ImageVersion-${package_hash%% *}" >> "$GITHUB_OUTPUT"
+        echo "key=bk-apt-${{ runner.os }}-${{ runner.arch }}-${package_hash%% *}--$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
 
     - name: Restore apt archives
       id: apt-cache
@@ -66,7 +66,7 @@ runs:
         done
 
     - name: Save apt archives
-      if: steps.apt-cache.outputs.cache-hit != 'true'
+      if: steps.apt-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci')
       uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
       with:
         path: /var/cache/apt/archives/*.deb

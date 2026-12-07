@@ -324,3 +324,15 @@ test('Docs, Frontend and PR-deduplicated plans do not consult Jobs API; aggregat
   const facts = healthy(ciPlan()); facts.platforms.result = 'failure';
   await assert.rejects(evaluateGate(facts, f), /desktop: expected success/);
 });
+
+test('cache rotation preserves branch visibility, unmanaged caches and priority inputs under pressure', async () => {
+  const {obsoleteCaches} = await import('../scripts/ci_cache.mjs');
+  const row = (id, key, ref = 'main') => ({id, key, ref: 'refs/heads/' + ref, size_in_bytes: 10,
+    created_at: String(id), last_accessed_at: String(id)});
+  const rows = [row(1, 'v0-bk-rust-Linux-X64-test---old'), row(2, 'v0-bk-rust-Linux-X64-test---new'),
+    row(3, 'v0-bk-rust-Linux-X64-test---fork', 'build/next-ci'), row(4, 'unrelated'),
+    row(5, 'libav-v3-Linux-x86_64-' + 'a'.repeat(64)), row(6, 'v0-bk-rust-macOS-ARM64-test---new'),
+    row(7, 'v0-rust-ci-desktop-bundle-workspace-v1-old')];
+  assert.deepEqual(obsoleteCaches(rows), {remove: [7, 1], bytes: 50});
+  assert.deepEqual(obsoleteCaches(rows, 30), {remove: [7, 1, 2, 3], bytes: 30});
+});

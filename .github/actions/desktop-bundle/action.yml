@@ -20,7 +20,11 @@ runs:
       uses: actions/setup-node@v6
       with:
         node-version: 24
-        cache: npm
+        package-manager-cache: false
+    - uses: ./.github/actions/download-cache
+      with:
+        path: ${{ runner.temp }}/npm-downloads
+        key: bk-npm-${{ runner.os }}-${{ runner.arch }}--${{ hashFiles('package-lock.json') }}
 
     - name: Resolve build source commit
       shell: bash
@@ -66,6 +70,7 @@ runs:
         native-target: 'true'
 
     - name: Cache Rust builds
+      if: runner.os != 'Windows'
       id: rust-cache
       uses: Swatinem/rust-cache@v2
       with:
@@ -74,7 +79,10 @@ runs:
           ./rust-runtime -> target
           ./src-tauri -> target
           ./xtask -> target
-        cache-workspace-crates: true
+        prefix-key: bk-rust-${{ runner.os }}-${{ runner.arch }}-bundle-${{ inputs.arch }}--
+        cache-workspace-crates: false
+        save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
+        cache-targets: false
         shared-key: ci-desktop-bundle-workspace-v1
 
     - name: Setup native MSVC environment
@@ -130,6 +138,7 @@ runs:
       if: runner.os == 'Windows'
       uses: msys2/setup-msys2@v2
       with:
+        cache: false
         msystem: MSYS
         path-type: inherit
         install: make diffutils pkgconf perl nasm curl gnupg
@@ -163,7 +172,7 @@ runs:
         BILIKARA_LIBAV_COMPANION="$companion" cargo test --manifest-path rust-runtime/Cargo.toml --release --features native-host --locked --target host-tuple --lib experimental_libav::remux::package_tests::reordered_video_preserves_nonzero_start -- --exact --ignored
 
     - name: Save verified libav libraries
-      if: steps.libav-cache.outputs.cache-hit != 'true'
+      if: runner.os != 'Windows' && steps.libav-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci')
       uses: actions/cache/save@v5
       with:
         path: ${{ env.BILIKARA_LIBAV_CACHE }}

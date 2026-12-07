@@ -131,7 +131,7 @@ test('Ubuntu package steps share bounded apt retries and a pinned archive cache'
   }
   assert.match(action.slice(save), /if: steps\.apt-cache\.outputs\.cache-hit != 'true'/);
   assert.match(action, /package_hash=.*sha256sum/);
-  assert.ok(action.includes('${{ runner.os }}-${{ runner.arch }}-$ImageOS-$ImageVersion-${package_hash%% *}'));
+  assert.ok(action.includes('${{ runner.os }}-${{ runner.arch }}-${package_hash%% *}--$ImageOS-$ImageVersion'));
   const retry = action.slice(install, save);
   assert.match(retry, /for attempt in 1 2 3; do/);
   assert.match(retry, /timeout --kill-after=15s 300s/);

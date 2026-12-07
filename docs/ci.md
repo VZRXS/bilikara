@@ -91,19 +91,43 @@ and companion steps passed. Each later test step also requires intervening test
 steps to succeed; build/preparation, companion, cache or other test failures do
 not gain this exception. Windows/macOS retain their ordinary success-only flow.
 
-iOS Check caches the Tauri graph and keeps its store separate from unsigned
-Bundle, so an immutable Check save cannot prevent storing compiled app artifacts.
-SDK/target identities are part of the effective Rust shared keys, including the
-partial-restore boundary; the action ignores a separate `key` alongside
-`shared-key`. Android caches include xtask and distinguish API/NDK/ABI and debug
-from release. Gradle, npm and pip retain their independent dependency caches.
-Ad Hoc/release profiles remain separate. The cached XcodeGen archive is hashed before every
-extraction. FFmpeg/libav caches remain verified upstream C libraries only;
-companions, native drivers and package metadata are rebuilt after restore.
-Linux saves its verified C cache after the real prerequisite contracts pass,
-so a later unrelated frontend or Python failure does not discard that build.
-CI also saves Cargo compiler artifacts after a later test failure; Cargo still
-validates every selected artifact and no successful test result is cached.
+CI and Bundle restore exact download caches on all refs. Upstream, only `main`
+writes caches. The other allowed writer, `build/next-ci`, exists only in the
+repository used to run CI on our behalf. Branches such as `dev` and `work/*`
+read caches from `main`. When `main` lags behind a branch, its runners compile
+the missing dependencies again on each run.
+
+To let another long-lived branch write caches, run
+`rg -n 'build/next-ci' .github scripts/ci_cache.mjs` from the repository root.
+Add its full ref (for example, `refs/heads/dev`) to each matching writer
+`if:` or `save-if:` condition. In `.github/actions/download-cache/action.yml`,
+also exclude that ref from the `reader` condition. Add the short branch name to
+`on.workflow_run.branches` in `.github/workflows/cache-cleanup.yml` and the
+full ref to the managed refs in `scripts/ci_cache.mjs`. Budget for a full set
+of branch-scoped caches per additional writer. All writers share the
+repository's 10 GB cache limit.
+
+Desktop Test retains Cargo dependencies and
+rebuilds workspace crates. Mobile and package Rust caches retain Cargo downloads
+only. Windows Bundle creates neither Rust nor libav caches. Gradle is read-only.
+Cache keys still include SDK, ABI, toolchain and lockfile identities. Every
+restored XcodeGen archive and libav input receives its ordinary verification.
+
+The default branch's Prune build caches workflow runs after CI, Bundle or their
+Release caller finishes on a writer branch. Only this maintenance job receives
+Actions write permission. It snapshots all pages, keeps the newest creation per
+owned family per visible branch scope, and deletes stale IDs. It drops older
+disposable families by last access above 9 GB, reserving the macOS test graph
+and Linux C libraries. Unrelated caches count toward the budget. The job logs
+estimated remaining bytes and warns if protected/unmanaged entries alone exceed
+it. Deploy the collector on the default branch for workflow-run delivery.
+
+Sizing estimates per active writer branch (compressed, decimal GB) are Linux
+Rust 1.0?1.5, macOS 0.8?1.3, Windows 0.5?1.0, frontend 0.2?0.5, mobile/Bundle
+Cargo downloads 0.2?0.5 combined, verified libav/source 0.1?0.4, apt/npm/pip
+and tools 0.2?0.6. Windows Bundle compiled cache is zero. Compare the actual
+cache inventory after both branches run. Independent branch scopes, concurrent
+saves and caches from other workflows can temporarily exceed the target.
 
 Desktop/Linux checks, the frontend job and Android checks and bundles share
 the Ubuntu package installer. It refreshes apt indexes before each of up to

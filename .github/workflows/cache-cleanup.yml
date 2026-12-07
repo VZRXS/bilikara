@@ -1,0 +1,40 @@
+name: Prune build caches
+
+on:
+  workflow_run:
+    workflows: [CI, Bundle, Release]
+    types: [completed]
+    branches: [main, build/next-ci]
+
+permissions: {}
+
+concurrency:
+  group: prune-build-caches
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    if: github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      # workflow_run uses the default branch. Never load the triggering head.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const {pathToFileURL} = require('node:url');
+            const {obsoleteCaches} = await import(pathToFileURL(require('node:path').resolve('scripts/ci_cache.mjs')).href);
+            const caches = await github.paginate(github.rest.actions.getActionsCacheList, {...context.repo, per_page: 100});
+            const {remove, bytes} = obsoleteCaches(caches);
+            for (const cache_id of remove) {
+              await github.rest.actions.deleteActionsCacheById({...context.repo, cache_id});
+            }
+            core.info(`Removed ${remove.length} caches; estimated remaining bytes: ${bytes}`);
+            if (bytes > 9_000_000_000) core.warning('Protected or unmanaged caches exceed the build cache budget.');

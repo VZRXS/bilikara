@@ -12,7 +12,11 @@ runs:
       uses: actions/setup-node@v6
       with:
         node-version: 24
-        cache: npm
+        package-manager-cache: false
+    - uses: ./.github/actions/download-cache
+      with:
+        path: ${{ runner.temp }}/npm-downloads
+        key: bk-npm-${{ runner.os }}-${{ runner.arch }}--${{ hashFiles('package-lock.json') }}
 
     - name: Install locked Node dependencies
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
@@ -77,7 +81,10 @@ runs:
           ./rust-runtime -> target
           ./src-tauri -> target
           ./xtask -> target
-        cache-workspace-crates: true
+        prefix-key: bk-rust-${{ runner.os }}-${{ runner.arch }}-check-${{ inputs.platform }}--
+        cache-workspace-crates: false
+        save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
+        cache-targets: false
         # rust-cache ignores `key` when shared-key is set. Put SDK/target in
         # the effective prefix, including its partial-restore boundary.
         shared-key: ${{ inputs.platform == 'Android' && 'android-test-arm64-api36-ndk27.0.12077973-v1' || format('ios-check-aarch64-apple-ios-{0}-v1', steps.ios-environment.outputs.sdk-key) }}
@@ -94,7 +101,7 @@ runs:
     - name: Restore Android libav C cache
       if: inputs.platform == 'Android'
       id: media-cache
-      uses: actions/cache@v4
+      uses: ./.github/actions/download-cache
       with:
         path: ${{ runner.temp }}/bilikara-android-libav-cache
         key: ${{ steps.media-key.outputs.key }}

@@ -59,7 +59,7 @@ runs:
           > "$keyring/signature.log" 2>&1
         grep -F '[GNUPG:] VALIDSIG FCF986EA15E6E293A5644F10B4322F04D67658D8 ' "$keyring/signature.log" >/dev/null
     - name: Publish authenticated upstream source bytes
-      if: inputs.phase == 'publish'
+      if: inputs.phase == 'publish' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci')
       uses: actions/cache/save@v5
       with:
         path: ${{ runner.temp }}/bilikara-ffmpeg-source-downloads
