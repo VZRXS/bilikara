@@ -11,6 +11,15 @@ const includes = (source, values) => { for (const value of values) assert.ok(sou
 const excludes = (source, values) => { for (const value of values) assert.ok(!source.includes(value), value); };
 const between = (source, from, to) => { const start = source.indexOf(from); assert.ok(start >= 0); const end = source.indexOf(to, start); assert.ok(end > start); return source.slice(start, end); };
 
+test('the settings cache usage sampler and runtime metrics share the same directory exclusions', () => {
+  const host = read('rust-runtime/src/native_host/cache.rs');
+  const runtime = read('rust-runtime/src/cache_runtime.rs');
+  for (const sampler of [between(host, 'fn usage_bytes(', 'fn cache_error('),
+    between(runtime, 'fn cache_metrics(', 'fn directory_size(')]) {
+    assert.ok(sampler.includes('excluded_from_cache_usage(&entry.file_name())'));
+  }
+});
+
 test('Windows display recovery is installed independently of web controls before startup', () => {
   const desktop = read('src-tauri/src/desktop.rs');
   const setup = between(desktop, '.setup(move |app| {', '.on_window_event');

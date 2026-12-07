@@ -3,7 +3,9 @@
 use super::preferences::{CachePolicy, MediaSelection};
 use super::*;
 use crate::PlaylistItem;
-use crate::cache_runtime::{CacheJobSpec, CacheRuntimeCommand, execute_cache_runtime};
+use crate::cache_runtime::{
+    CacheJobSpec, CacheRuntimeCommand, excluded_from_cache_usage, execute_cache_runtime,
+};
 use bilikara_rust::{CacheItem, CachePlanRequest, plan_cache_window};
 use std::collections::HashMap;
 
@@ -74,6 +76,9 @@ fn usage_bytes(root: &Path) -> std::io::Result<u64> {
             if metadata.is_file() {
                 total = total.saturating_add(metadata.len());
             } else if metadata.is_dir() && depth < 8 {
+                if depth == 0 && excluded_from_cache_usage(&entry.file_name()) {
+                    continue;
+                }
                 pending.push((entry.path(), depth + 1));
             }
         }
@@ -655,6 +660,38 @@ pub(super) fn retry(
 #[cfg(test)]
 mod log_tests {
     use super::*;
+
+    #[test]
+    fn cache_usage_ignores_private_roots_during_snapshot_refresh() {
+        let root = std::env::temp_dir().join(format!("cache-usage-{}", token().unwrap()));
+        let catalog = root.join(".gatcha/source");
+        std::fs::create_dir_all(&catalog).unwrap();
+        std::fs::create_dir_all(root.join(".ear/item")).unwrap();
+        std::fs::write(catalog.join("snapshot.csv"), b"catalog").unwrap();
+        std::fs::write(root.join(".ear/item/audio"), b"ear audio").unwrap();
+        assert_eq!(usage_bytes(&root).unwrap(), 0);
+
+        for name in [
+            "snapshot-alt.csv",
+            "snapshot.tmp",
+            "confirmed.tmp",
+            "receipt.json",
+        ] {
+            std::fs::write(catalog.join(name), b"refresh").unwrap();
+        }
+        assert_eq!(usage_bytes(&root).unwrap(), 0);
+
+        std::fs::create_dir_all(root.join("artifacts/song")).unwrap();
+        std::fs::write(root.join("artifacts/song/audio"), b"media").unwrap();
+        std::fs::write(root.join("download.part"), b"part").unwrap();
+        assert_eq!(usage_bytes(&root).unwrap(), 9);
+        // Only root-level private directories have independent storage.
+        std::fs::create_dir_all(root.join("artifacts/.ear")).unwrap();
+        std::fs::write(root.join("artifacts/.ear/data"), b"nested").unwrap();
+        assert_eq!(usage_bytes(&root).unwrap(), 15);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A Host with `count` cached songs (song0 is current), files on disk.
     fn ready_fixture(count: usize) -> HostContext {
         use crate::app_state::{AppStateRequest, CacheEvent};

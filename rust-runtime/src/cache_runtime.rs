@@ -2971,13 +2971,18 @@ fn nonempty_file(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
+pub(crate) fn excluded_from_cache_usage(directory: &std::ffi::OsStr) -> bool {
+    const EXCLUDED_ROOT_DIRS: &[&str] = &[".ear", ".gatcha"];
+    EXCLUDED_ROOT_DIRS.iter().any(|&name| directory == name)
+}
+
 fn cache_metrics(cache_root: &Path) -> Value {
     let mut item_bytes = serde_json::Map::new();
     let mut total_bytes = 0_u64;
     let mut item_count = 0_u64;
     if let Ok(entries) = fs::read_dir(cache_root) {
         for entry in entries.flatten() {
-            if entry.file_name() == ".ear" || entry.file_name() == ".gatcha" {
+            if excluded_from_cache_usage(&entry.file_name()) {
                 continue;
             }
             let path = entry.path();
