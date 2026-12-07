@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import {createHash} from 'node:crypto';
+import {parseArgs} from 'node:util';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -39,19 +41,64 @@ export function selectTests(suites, scripts, read = file => fs.readFileSync(path
   return {entries, files: [...coverage], requested, duplicates: requested - coverage.size};
 }
 
+export function sharedShards(files, count, timings) {
+  assert.ok(Number.isSafeInteger(count) && count >= 1 && count <= files.length, 'invalid shard count');
+  assert.equal(new Set(files).size, files.length, 'duplicate shared test file');
+  const weights = new Map(Object.entries(timings.measuredSeconds));
+  assert.ok(Number.isFinite(timings.estimatedSeconds) && timings.estimatedSeconds > 0);
+  for (const file of timings.estimatedFiles) {
+    assert.ok(!weights.has(file), `duplicate timing for ${file}`);
+    weights.set(file, timings.estimatedSeconds);
+  }
+  for (const weight of weights.values()) assert.ok(Number.isFinite(weight) && weight > 0, 'invalid test duration');
+  const shards = Array.from({length: count}, () => ({files: [], seconds: 0}));
+  const assign = (shard, file, seconds) => {shard.files.push(file); shard.seconds += seconds;};
+  // Fix new files to their name hash first. LPT can then balance the known
+  // work around those assignments. Equal-duration ties use portable path order.
+  for (const file of files.filter(file => !weights.has(file)).sort()) {
+    const index = createHash('sha256').update(file, 'utf8').digest().readUInt32BE() % count;
+    assign(shards[index], file, timings.estimatedSeconds);
+  }
+  const known = files.filter(file => weights.has(file)).sort();
+  known.sort((a, b) => weights.get(b) - weights.get(a));
+  for (const file of known) {
+    const least = shards.reduce((a, b) => a.seconds <= b.seconds ? a : b);
+    assign(least, file, weights.get(file));
+  }
+  assert.deepEqual(shards.flatMap(shard => shard.files).sort(), [...files].sort(), 'incomplete shard partition');
+  assert.ok(shards.every(shard => shard.files.length > 0), 'empty shard');
+  return shards;
+}
+
 async function main() {
   const group = process.argv[2];
   assert.ok(Object.hasOwn(groups, group), 'Unknown CI test group');
+  const {values} = parseArgs({args: process.argv.slice(3), options: {list: {type: 'boolean'}, shard: {type: 'string'}}});
   const {scripts} = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const plan = selectTests(groups[group], scripts);
-  console.log(`CI ${group}: ${plan.files.length} distinct test files; ${plan.duplicates} duplicate file selections removed.`);
-  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-    `\nNode ${group}: **${plan.files.length}** distinct test files; **${plan.duplicates}** duplicate selections removed.\n`, 'utf8');
-  if (process.argv.includes('--list')) {console.log(plan.entries.join('\n')); return;}
+  let files = plan.entries, label = group;
+  if (values.shard !== undefined) {
+    assert.equal(group, 'shared', '--shard requires shared');
+    assert.match(values.shard, /^[1-9]\d*\/[1-9]\d*$/, 'expected --shard i/N');
+    const [number, count] = values.shard.split('/').map(Number);
+    assert.ok(number <= count, 'shard index exceeds count');
+    const timings = JSON.parse(fs.readFileSync(new URL('./ci_shared_timings.json', import.meta.url), 'utf8'));
+    const shard = sharedShards(plan.files, count, timings)[number - 1];
+    files = shard.files;
+    label += ' ' + values.shard;
+    console.error(`CI ${label}: ${files.length} files, ${(shard.seconds / 120).toFixed(2)} min estimated at concurrency 2.`);
+  }
+  const report = `CI ${label}: ${plan.files.length} distinct test files in group; ${plan.duplicates} duplicate selections removed.`;
+  console.error(report);
+  if (values.list) {console.log((group === 'shared' && !values.shard ? plan.files : files).join('\n')); return;}
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + '\n', 'utf8');
   const started = Date.now();
-  const code = await runFiles(plan.entries, {label: `CI ${group}`});
+  const code = await runFiles(files, {label: `CI ${label}`});
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-    `Node ${group}: ${((Date.now() - started) / 1000).toFixed(1)}s; exit ${code}.\n`, 'utf8');
+    `Node ${label}: ${((Date.now() - started) / 1000).toFixed(1)}s; exit ${code}.\n`, 'utf8');
+  if (code === 0 && values.shard && process.env.GITHUB_OUTPUT) {
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `shard=${values.shard}\n`, 'utf8');
+  }
   process.exitCode = code;
 }
 

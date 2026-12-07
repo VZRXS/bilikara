@@ -21,7 +21,8 @@ Automatic CI requires a complete pull-request or push comparison. Plain Markdown
 documentation uses the docs job. Top-level shared CSS and the existing Host,
 Remote, controller and audience HTML use the Linux frontend job and auxiliary
 contracts. This lane exercises Chromium/WebKit and the actual native Linux Host,
-without scheduling the Full CI platform matrix. Full CI uses one static matrix with five base platforms and independent Linux suites: Linux (`ubuntu-latest`), Windows (`windows-latest`) and macOS
+without scheduling the Full CI platform matrix. Full CI uses one static matrix with five base
+platforms and independent Linux suites. Linux (`ubuntu-latest`), Windows (`windows-latest`) and macOS
 (`macos-latest`) invoke desktop checks; Android (`ubuntu-latest`) and iOS
 (`xcode-27`) invoke mobile checks. JavaScript, generated
 compatibility assets, platform/build/dependency/security paths and unknown changes
@@ -30,8 +31,8 @@ and eligible Frontend-only plans skip the entire platform matrix. Manual CI has
 no scope selector and always runs Full, as do explicit Full and Release calls.
 
 The preflight emits an explicit job plan. CI Gate rejects failures, cancellations,
-missing jobs, unexpected successes and unplanned skips. It validates the actual
-complete platform and suite matrix definition and retains the aggregate result check. Full
+missing jobs, unexpected successes and unplanned skips. It validates the complete
+platform and suite matrix in the workflow and checks its aggregate result. Full
 plans additionally read paginated Jobs API results for the current run using
 the existing `actions: read` permission. Each platform's latest execution must
 be completed and successful, even if the aggregate reports success. All attempts
@@ -48,12 +49,26 @@ Explicit Full calls have separate concurrency groups so they cannot cancel a
 caller's parallel package construction. Automatic branch/PR checks still cancel
 stale automatic runs.
 
-Shared Node suites retain their ordinary npm entry points. CI uses
-`node scripts/ci_tests.mjs shared` to select their union, retaining test-worker
-isolation while removing repeated source and browser tests. Use `--list` to
-inspect selections without running them. The frontend and tooling groups follow
-the same rules. Linux native-host Cargo tests belong to Desktop/Linux; iOS keeps
-its Apple SDK and native-host checks.
+The four Linux shared jobs call `node scripts/ci_tests.mjs shared --shard i/4`.
+The selector expands import-only npm aggregates to their leaf files, removes
+overlap, and checks the sorted union of the four assignments against the
+entire selection, including multiplicity. Each shard runs one Node test runner
+with two file workers and both installed Playwright engines. To reproduce the
+partition, list the unsharded group with `node scripts/ci_tests.mjs shared --list`
+and repeat with `--shard 1/4` through `--shard 4/4`. Stdout contains one file
+per line. Stderr reports the count and estimated wall time at concurrency two.
+Frontend and tooling retain their existing unsharded execution.
+
+Update `scripts/ci_shared_timings.json` from a comparable successful Linux run.
+Sum top-level test durations by leaf file in seconds, without double counting
+nested cases. Put measured paths in `measuredSeconds` and remove them from
+`estimatedFiles`. The initial estimates distribute the historical unmeasured
+remainder evenly. Dropped files no longer contribute to load. A new path absent
+from the table goes to SHA-256(path)'s first big-endian uint32 modulo N.
+Longest-processing-time-first then assigns known files to the least loaded
+shard, with path order breaking duration ties. Run the shard CLI contract test
+after updating weights. Durations affect assignment only.
+
 The update-preferences browser fixture compiles the shell's actual file adapter
 as a test-only Runtime example, reusing the prepared Host graph without building
 unrelated Linux windowing dependencies. Browser teardown stops polling before
@@ -79,7 +94,7 @@ and all native business entries. Windows and macOS keep both groups locally.
 
 The matrix has fail-fast disabled. A failed W2 still fails Gate while other
 runners finish. Every new suite exposes successful test-step outcomes. A
-separate workflow step requires this receipt; Gate checks the latest exact job
+separate workflow step checks the suite name and executed shard. Gate checks the latest exact job
 name, terminal success and successful receipt step through the paginated Jobs API.
 Each runner rebuilds its same-checkout fixtures from read-only Rust dependency
 and verified upstream C caches. Budget about five minutes for a warm Host
@@ -119,9 +134,9 @@ estimated remaining bytes and warns if protected/unmanaged entries alone exceed
 it. Deploy the collector on the default branch for workflow-run delivery.
 
 Sizing estimates per active writer branch (compressed, decimal GB) are Linux
-Rust 1.0?1.5, macOS 0.8?1.3, Windows 0.5?1.0, frontend 0.2?0.5, mobile/Bundle
-Cargo downloads 0.2?0.5 combined, verified libav/source 0.1?0.4, apt/npm/pip
-and tools 0.2?0.6. Windows Bundle compiled cache is zero. Compare the actual
+Rust 1.0–1.5, macOS 0.8–1.3, Windows 0.5–1.0, frontend 0.2–0.5, mobile/Bundle
+Cargo downloads 0.2–0.5 combined, verified libav/source 0.1–0.4, apt/npm/pip
+and tools 0.2–0.6. Windows Bundle compiled cache is zero. Compare the actual
 cache inventory after both branches run. Independent branch scopes, concurrent
 saves and caches from other workflows can temporarily exceed the target.
 
@@ -173,23 +188,15 @@ names use seven characters, and branch desktop archive names use twelve. For an
 offline distribution rehearsal of a wrapping branch, pass its declared SHA as
 `sourceCommit` in the rehearsal JSON while keeping `sha` as the Actions run SHA.
 
-## Known durations and job-splitting options
+## Full run budget
 
-CI-1's 2026-11-22 Linux runs reached the previous 90-minute job limit:
-[round 1](https://github.com/kevinx96/bilikara/actions/runs/44965783431) was cancelled
-during `Verify rendered native ratings and media workflows` after that step had
-run for 34m06s; [round 2](https://github.com/kevinx96/bilikara/actions/runs/44973193272)
-completed in 86m59s, with a separate
-browser assertion failure. The rendered step took 35m50s in round 2 (at least
-34 minutes in both rounds), `Verify real libav prerequisite contracts` took
-18m57s / 19m23s (about 19 minutes), and `Rust Checks and Build` took
-14m57s / 8m10s (about 8–15 minutes depending on cache warmth). Linux therefore
-has a 120-minute job budget to accommodate the observed cache-dependent variation.
-Windows, macOS, Android and iOS retain 90 minutes, including Android on Ubuntu;
-the separate frontend and other jobs retain their existing limits. This change
-does not relax test assertions or resolve the separate browser failure.
-As a follow-up proposal for upstream, split rendered-browser and real-companion
-verification from Rust build checks into dependent jobs. Such a split needs
-explicit transfer and validation of same-commit Host binaries, companion libraries
-and their private dependencies, plus planned cache ownership and complete Gate
-coverage; cache reuse alone is not an artifact handoff. No jobs are split here.
+Full CI can use 15 simultaneous runners: five base platforms, one Linux libav,
+one companion, two cast, one native business, four shared, and Checks. Plan
+and Gate run outside that peak. Frontend and Docs have separate Fast plans.
+With warm dependency caches, budget roughly 11 minutes of shared tests plus
+5–8 minutes preparation per shard, 15–20 minutes for cast and companion, and
+20–30 minutes for Linux business including both release FFI builds. The full
+workflow target is 25–30 minutes including startup, compared with 107 minutes
+in the measured serial run. Hosted runner variance, a cold release dependency
+graph or queue delays can increase this. Use per-step timings and cache byte
+counts from the first hosted runs to replace these estimates.

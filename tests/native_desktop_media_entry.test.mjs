@@ -94,12 +94,12 @@ test('native browser media caller runs once after required prefix, test oracle a
   assert.equal(existsSync(path.join(root,'tests/run_desktop_rust_host.py')),false);
   const workflow=desktopWorkflow;
   const job=desktopChecks;
-  const call='node scripts/ci_tests.mjs shared',invocation=`\n          ${call}\n`;assert.equal(job.split('\n').filter(line=>line.trim()===call).length,1);
+  const call='node scripts/ci_tests.mjs shared --shard "$SHARD"',invocation=`\n          ${call}\n`;assert.equal(job.split('\n').filter(line=>line.trim()===call).length,1);
   assert.ok(job.indexOf('BILIKARA_TEST_LIBAV_COMPANION=')<job.indexOf(invocation));
   assert.ok(job.indexOf('ffmpeg')<job.indexOf(invocation),'FFmpeg is an explicit test oracle, never a product executable');
   const step=job.split(/^      - name:/m).find(block=>block.includes(invocation));
   assert.equal(step.match(/^\s*if: (.+)$/m)?.[1],
-    "runner.os == 'Linux' && inputs.suite == 'core'");
+    "inputs.suite == 'shared'");
   assert.match(step,/set -euo pipefail/);
   const browserOwner = job.split(/^      - name:/m).find(block => block.includes('Prepare shared browser fixtures'));
   assert.ok(browserOwner?.includes('playwright install --with-deps chromium webkit'));

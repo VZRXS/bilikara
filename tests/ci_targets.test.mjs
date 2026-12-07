@@ -76,7 +76,10 @@ test('shared test ownership is explicit while Full retains native data/media/pac
   const desktop = desktopChecks, mobile = mobileChecks;
   assert.ok(desktop.includes('node scripts/ci_tests.mjs shared'));
   assert.ok(desktop.includes("needs.preflight.outputs.scope == 'full'"));
-  assert.ok(desktop.includes('CI_SCOPE: full'));
+  assert.ok(desktop.includes("if: inputs.suite == 'core'"));
+  assert.ok(desktop.includes("if: inputs.suite == 'business'"));
+  assert.ok(desktop.includes('for manifest in rust/Cargo.toml rust-runtime/Cargo.toml; do'));
+  assert.ok(desktop.includes('env -u CARGO_BUILD_TARGET cargo build --manifest-path "$manifest" --release --locked'));
   assert.ok(!desktop.includes('inputs.scope'), 'A Fast request that falls back to Full must execute every native check');
   assert.ok(!mobile.includes('npm run test:frontend'));
   assert.ok(!mobile.includes('cargo test --manifest-path rust/Cargo.toml'));
@@ -89,6 +92,6 @@ test('shared test ownership is explicit while Full retains native data/media/pac
   assert.ok(mobile.includes('cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked'));
   assert.ok(mobile.includes('node scripts/ios.mjs check'));
   assert.ok(!mobile.includes('test:ios-playback'));
-  assert.ok(desktop.includes("if: failure() && runner.os == 'Linux'"));
+  assert.ok(desktop.includes("if: failure() && inputs.suite == 'shared'"));
   assert.ok(desktop.includes('retention-days: 3'));
 });

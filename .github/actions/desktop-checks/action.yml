@@ -12,12 +12,18 @@ inputs:
     required: false
     default: '3.11'
 outputs:
-  verified:
-    description: Selected Linux test steps completed successfully
-    value: ${{ (inputs.suite == 'libav' && steps.libav.outcome == 'success') || (inputs.suite == 'companion' && steps.companion.outcome == 'success' && steps.ear-transcode.outcome == 'success') || (inputs.suite == 'cast' && steps.cast.outcome == 'success') || (inputs.suite == 'business' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success') }}
+  executed-suite:
+    description: Name of the suite whose required test steps succeeded
+    value: >-
+      ${{ (steps.shared.outcome == 'success' && 'shared')
+       || (steps.libav.outcome == 'success' && 'libav')
+       || (steps.companion.outcome == 'success' && steps.ear-transcode.outcome == 'success' && 'companion')
+       || (steps.cast.outcome == 'success' && 'cast')
+       || (steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success' && 'business')
+       || '' }}
   executed-shard:
     description: Shard reported by the successful test process
-    value: ${{ steps.cast.outputs.shard }}
+    value: ${{ steps.cast.outputs.shard || steps.shared.outputs.shard }}
 runs:
   using: composite
   steps:
@@ -105,8 +111,6 @@ runs:
     - name: Rust Checks and Build
       if: inputs.suite == 'core'
       shell: bash
-      env:
-        CI_SCOPE: full
       run: |
         set -euo pipefail
         cd rust
@@ -150,7 +154,7 @@ runs:
       run: |
         set -euo pipefail
         # Actual locked manifest checks run after the native Cargo graphs exist.
-        # Shared frontend contracts run in the union below, after all graphs exist.
+        # The shell smoke suite uses this runner's prepared Cargo graphs.
         npm run test:native-smoke
 
     - name: Compile Python files
@@ -170,14 +174,14 @@ runs:
       run: node --test tests/youtube_quick_request.test.mjs
 
     - name: Restore platform-independent signed media source
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && inputs.suite != 'core'
       id: ffmpeg-source
       uses: ./.github/actions/libav-source-cache
       with:
         phase: restore
 
     - name: Resolve Linux media test cache identity
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && inputs.suite != 'core'
       id: test-libav-key
       env:
         BILIKARA_LIBAV_PREFIX: ${{ runner.temp }}/bilikara-test-libav
@@ -185,7 +189,7 @@ runs:
       run: cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- libav-cache key >> "$GITHUB_OUTPUT"
 
     - name: Cache verified Linux media test libraries
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && inputs.suite != 'core'
       id: test-libav-cache
       uses: actions/cache/restore@v5
       with:
@@ -193,7 +197,7 @@ runs:
         key: ${{ steps.test-libav-key.outputs.key }}
 
     - name: Build libav prerequisite for packaged media tests
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && inputs.suite != 'core'
       env:
         BILIKARA_LIBAV_PREFIX: ${{ runner.temp }}/bilikara-test-libav
         BILIKARA_LIBAV_CACHE: ${{ runner.temp }}/bilikara-test-libav-cache
@@ -213,12 +217,23 @@ runs:
         echo "BILIKARA_TEST_CAST_COMPANION=$BILIKARA_LIBAV_PREFIX/bin/libbilikara_media_libav_test.so" >> "$GITHUB_ENV"
 
     - name: Prepare shared browser fixtures
-      if: runner.os == 'Linux' && inputs.suite != 'cast'
+      if: inputs.suite == 'companion' || inputs.suite == 'business' || inputs.suite == 'shared'
       env:
         BILIKARA_IOS_PLAYBACK_EVIDENCE: ${{ runner.temp }}/bilikara-shared-playback
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
         npm exec -- playwright install --with-deps chromium webkit
+
+    - name: Build real media test binary before timed hooks
+      if: inputs.suite == 'libav' || inputs.suite == 'companion'
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        set -euo pipefail
+        features=()
+        if [[ "$SUITE" == companion ]]; then features=(--features native-host); fi
+        cargo test --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --lib --no-run "${features[@]}"
 
     - name: Verify real libav prerequisite contracts
       id: libav
@@ -270,6 +285,11 @@ runs:
         set -euo pipefail
         npm run test:ear-transcode
 
+    - name: Build shared Linux Host fixtures
+      if: inputs.suite == 'shared' || inputs.suite == 'business'
+      shell: bash
+      run: cargo build --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --features native-host --bin bilikara-desktop-host --example native_host_alpha --example update_preferences_fixture
+
     - name: Build Linux Python FFI libraries
       if: inputs.suite == 'business'
       shell: bash
@@ -312,21 +332,23 @@ runs:
         fi
 
     - name: Verify rendered native ratings and media workflows
-      if: runner.os == 'Linux' && inputs.suite == 'core'
+      id: shared
+      if: inputs.suite == 'shared'
       shell: bash
       env:
+        SHARD: ${{ inputs.shard }}
         BILIKARA_REQUIRE_REMOTE_SYNC_TEST: '1'
         BILIKARA_IOS_PLAYBACK_EVIDENCE: ${{ runner.temp }}/bilikara-shared-playback
         BILIKARA_PRESENTATION_TIMING_EVIDENCE: ${{ runner.temp }}/bilikara-shared-playback/presentation
       run: |
         set -euo pipefail
-        node scripts/ci_tests.mjs shared
+        node scripts/ci_tests.mjs shared --shard "$SHARD"
 
     - name: Upload failed playback diagnostics
-      if: failure() && runner.os == 'Linux' && inputs.suite == 'core'
+      if: failure() && inputs.suite == 'shared'
       uses: actions/upload-artifact@v7
       with:
-        name: shared-playback-linux
+        name: shared-playback-linux-${{ strategy.job-index }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/bilikara-shared-playback
         if-no-files-found: ignore
         retention-days: 3

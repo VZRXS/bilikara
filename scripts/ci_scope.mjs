@@ -84,6 +84,7 @@ export const ciPlatforms = [
   {label: 'Linux cast 1/2', os: 'ubuntu-latest', kind: 'desktop', suite: 'cast', shard: '1'},
   {label: 'Linux cast 2/2', os: 'ubuntu-latest', kind: 'desktop', suite: 'cast', shard: '2'},
   {label: 'Linux native business', os: 'ubuntu-latest', kind: 'desktop', suite: 'business'},
+  ...[1, 2, 3, 4].map(i => ({label: `Linux shared ${i}/4`, os: 'ubuntu-latest', kind: 'desktop', suite: 'shared', shard: `${i}/4`})),
 ];
 
 export function readCiPlatformMatrix(workflow) {
@@ -92,9 +93,9 @@ export function readCiPlatformMatrix(workflow) {
   assert.ok(block.includes("    if: needs.preflight.outputs.run == 'true' && needs.preflight.outputs.scope == 'full'\n"));
   assert.ok(!block.includes('continue-on-error'), 'Platform failures must be fatal');
   assert.equal((block.match(/^      matrix:/gm) ?? []).length, 1, 'Ambiguous platform matrix');
-  const definition = block.match(/    strategy:\n      fail-fast: false\n(?:      #.*\n)*      matrix: (\{[^\n]+\})\n/);
+  const definition = block.match(/    strategy:\n      fail-fast: false\n(?:      #.*\n)*      matrix:\n        include:\n((?:          - \{[^\n]+\}\n)+)(?=    \S)/);
   assert.ok(definition, 'Expected a static, non-fail-fast platform matrix');
-  const matrix = JSON.parse(definition[1]);
+  const matrix = {include: definition[1].trimEnd().split('\n').map(line => JSON.parse(line.slice('          - '.length)))};
   assert.deepEqual(matrix, {include: ciPlatforms}, 'Incomplete or unexpected CI platforms');
   return matrix;
 }

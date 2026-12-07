@@ -546,6 +546,48 @@ test('Linux desktop Checks run every R1 cast session/self-test real-companion ca
   }
 });
 
+test('cast runner partitions the real allowlist and fails listing, selection and test errors', async () => {
+  const directory = ownedDirectory('cast shard');
+  const manifest = '.github/actions/desktop-checks/cast-session-companion-tests.txt';
+  const names = read(manifest).trimEnd().split('\n');
+  const body = `cargo() {
+    if [[ " $* " == *" --list "* ]]; then
+      sed 's/$/: test/' "${manifest}"
+      if [[ "$FAULT" == drift ]]; then echo 'unexpected: test'; fi
+      if [[ "$FAULT" == list-exit ]]; then return 3; fi
+    else
+      while [[ "$1" != --test-threads=1 ]]; do shift; done
+      shift
+      printf '%s\\n' "$@" > selected
+      count=$#
+      if [[ "$FAULT" == count ]]; then count=0; fi
+      echo "test result: ok. $count passed; 0 failed; 0 ignored;"
+      if [[ "$FAULT" == test-exit ]]; then return 3; fi
+    fi
+  }
+  set -- "$PART"
+  ` + read('scripts/ci_cast_session.sh');
+  try {
+    mkdirSync(path.dirname(path.join(directory, manifest)), {recursive: true});
+    writeFileSync(path.join(directory, manifest), names.join('\n') + '\n', 'utf8');
+    writeFileSync(path.join(directory, 'companion'), '');
+    const invoke = (part, fault) => runBash(body, directory, {...process.env, PART: part, FAULT: fault,
+      RUNNER_TEMP: '.', BILIKARA_TEST_CAST_COMPANION: 'companion', GITHUB_OUTPUT: 'receipt'});
+    const all = [];
+    for (const part of ['1', '2']) {
+      const result = await invoke(part, '');
+      assert.equal(result.status, 0, result.stderr);
+      const selected = readFileSync(path.join(directory, 'selected'), 'utf8').trimEnd().split('\n');
+      assert.deepEqual(selected, names.filter((_, i) => i % 2 + 1 === Number(part)));
+      all.push(...selected);
+    }
+    assert.deepEqual(all.sort(), names);
+    for (const fault of ['drift', 'list-exit', 'count', 'test-exit']) assert.notEqual((await invoke('1', fault)).status, 0, fault);
+    assert.notEqual((await invoke('3', '')).status, 0);
+    assert.equal(readFileSync(path.join(directory, 'receipt'), 'utf8'), 'shard=1\nshard=2\n');
+  } finally {rmSync(directory, {recursive: true, force: true});}
+});
+
 test('lightweight performance summaries preserve artifact downloads and avoid a separate summary job', () => {
   for (const workflow of [ci, manual, pipeline, bundle, android]) excludes(workflow, ['\n  summary:', 'scripts/ci_summary.mjs', 'GITHUB_STEP_SUMMARY']);
   for (const workflow of [ci, bundle, android]) includes(workflow, ['uses: ./.github/actions/ci-diagnostics']);

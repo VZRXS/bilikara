@@ -5,7 +5,7 @@ import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {groups, selectTests, runFiles, processTree, parseProcesses, quietLimitMs, identify, sameProcess} from '../scripts/ci_tests.mjs';
+import {groups, selectTests, sharedShards, runFiles, processTree, parseProcesses, quietLimitMs, identify, sameProcess} from '../scripts/ci_tests.mjs';
 import {lifecycleCounter} from '../scripts/ci_test_progress.mjs';
 import v8 from 'node:v8';
 import {runInNewContext} from 'node:vm';
@@ -49,13 +49,13 @@ test('W2, unit/business and shared failures stay fatal and independent across Li
     ['Verify ear transcode browser contracts', ['companion']],
     ['Run unit tests', ['business', 'Windows', 'macOS']],
     ['Verify native desktop business workflows', ['business', 'Windows', 'macOS']],
-    ['Verify rendered native ratings and media workflows', ['core']],
+    ['Verify rendered native ratings and media workflows', ['shared']],
   ];
   for (const [name, expected] of checks) {
     const step = desktopStep(name);
     const condition = step.match(/^        if: (.+)$/m)[1];
     assert.doesNotMatch(step, /continue-on-error|cancelled\(|always\(|failure\(/);
-    for (const lane of ['core', 'business', 'companion', 'libav', 'cast', 'Windows', 'macOS']) {
+    for (const lane of ['core', 'business', 'companion', 'libav', 'cast', 'shared', 'Windows', 'macOS']) {
       const os = ['Windows', 'macOS'].includes(lane) ? lane : 'Linux';
       assert.equal(runInNewContext(condition, {runner: {os}, inputs: {suite: os === 'Linux' ? lane : 'core'}}), expected.includes(lane));
     }
@@ -176,6 +176,40 @@ test('CI shared selection retains every public suite test exactly once, includin
     assert.equal(selection.entries.filter(file => file === 'tests/user_sync_browser.test.mjs').length, 1);
     assert.equal(selection.files.filter(file => file === 'tests/user_sync_frontend.test.mjs').length, 1);
   }
+});
+
+test('all four actual shared CLI shards cover the expanded union exactly once', () => {
+  const list = (...args) => {
+    const result = spawnSync(process.execPath, ['scripts/ci_tests.mjs', 'shared', ...args, '--list'], {encoding: 'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split(/\r?\n/);
+  };
+  const files = [1, 2, 3, 4].flatMap(i => list('--shard', i + '/4'));
+  const expected = selectTests(groups.shared, scripts).files;
+  assert.equal(new Set(files).size, files.length);
+  assert.deepEqual(files.sort(), list().sort());
+  assert.deepEqual(files, expected.sort());
+  for (const shard of ['0/4', '1/0', '5/4', '1/99999', '1', '1/4extra']) {
+    assert.notEqual(spawnSync(process.execPath, ['scripts/ci_tests.mjs', 'shared', '--shard', shard, '--list']).status, 0);
+  }
+});
+
+test('the workflow passes the matrix shard and verifies receipts from the test command', () => {
+  assert.ok(desktopChecks.includes("suite: ${{ matrix.suite || 'core' }}"));
+  for (const binding of ['shard: ${{ matrix.shard }}', 'SHARD: ${{ inputs.shard }}',
+    'node scripts/ci_tests.mjs shared --shard "$SHARD"', 'EXPECTED_SHARD: ${{ matrix.shard }}',
+    'EXECUTED_SHARD: ${{ steps.desktop.outputs.executed-shard }}', 'test "$EXECUTED_SHARD" = "$EXPECTED_SHARD"',
+    'test "$EXECUTED_SUITE" = "$EXPECTED_SUITE"']) assert.ok(desktopChecks.includes(binding), binding);
+});
+
+test('LPT places known long files first and new files stay on their name hash', () => {
+  const timings = {measuredSeconds: {a: 10, b: 8, c: 4, d: 2}, estimatedFiles: ['e'], estimatedSeconds: 1};
+  const files = ['a', 'b', 'c', 'd', 'e'];
+  assert.deepEqual(sharedShards(files, 2, timings), [{files: ['a', 'd', 'e'], seconds: 13}, {files: ['b', 'c'], seconds: 12}]);
+  const assigned = entries => sharedShards(entries, 2, timings).findIndex(shard => shard.files.includes('new.test.mjs'));
+  assert.equal(assigned([...files, 'new.test.mjs']), assigned(['new.test.mjs', 'z', ...files.reverse()]));
+  assert.throws(() => sharedShards(['a', 'a'], 2, timings), /duplicate/);
+  assert.throws(() => sharedShards(files, 2, {...timings, estimatedFiles: ['a']}), /duplicate/);
 });
 
 test('the manual D1 group runs only the end-to-end file and fails when the fixture is missing', () => {

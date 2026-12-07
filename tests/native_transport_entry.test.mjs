@@ -17,11 +17,11 @@ test('transport browser command validates arguments before building or starting 
 test('normal transport gate runs once after actual native inputs and installed Chromium; old drivers are retired', () => {
   const workflow=desktopWorkflow;
   const checks=desktopChecks;
-  const command='node scripts/ci_tests.mjs shared', entry='npm run test:native-transport-entry';
+  const command='node scripts/ci_tests.mjs shared --shard "$SHARD"', entry='npm run test:native-transport-entry';
   for(const invocation of [command,entry]) assert.equal(checks.split('\n').filter(line=>line.trim()===invocation).length,1);
   const block=checks.split(/\n      - /).find(step=>step.split('\n').some(line=>line.trim()===command));
   assert.equal(block.match(/^\s*if: (.+)$/m)?.[1],
-    "runner.os == 'Linux' && inputs.suite == 'core'");
+    "inputs.suite == 'shared'");
   assert.match(block,/set -euo pipefail/);
   assert.ok(block.indexOf('playwright install --with-deps chromium webkit')<block.indexOf(command));
   assert.ok(checks.indexOf('BILIKARA_TEST_LIBAV_COMPANION=')<checks.indexOf(command));

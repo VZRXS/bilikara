@@ -5,7 +5,8 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {ciPlan, checkCiGate, groupCiPlatformResults, readCiPlatformMatrix, ciPlatforms, changeKind, resolveCiPlan, verifyCiPlatformJobs} from '../scripts/ci_scope.mjs';
 
-const linuxSuites = ['Linux libav', 'Linux companion', 'Linux cast 1/2', 'Linux cast 2/2', 'Linux native business'];
+const linuxSuites = ['Linux libav', 'Linux companion', 'Linux cast 1/2', 'Linux cast 2/2', 'Linux native business',
+  'Linux shared 1/4', 'Linux shared 2/4', 'Linux shared 3/4', 'Linux shared 4/4'];
 const platformNames = ['Linux', 'Windows', 'macOS', 'Android', 'iOS', ...linuxSuites];
 const required = {
   full: ['desktop', 'mobile', 'auxiliary'], frontend: ['frontend', 'auxiliary'], docs: ['docs'],
@@ -166,11 +167,13 @@ test('the actual static matrix contains every required platform exactly once and
   const matrix = readCiPlatformMatrix(workflow);
   assert.deepEqual(matrix.include.map(row => [row.label, row.os, row.kind]), expected);
   assert.equal(new Set(matrix.include.map(row => row.label)).size, platformNames.length);
+  const matrixText = matrix => matrix.include.map(row => '          - ' + JSON.stringify(row)).join('\n')
+    + (matrix.exclude ? '\n        exclude: ' + JSON.stringify(matrix.exclude) : '');
   for (const mutate of [m => m.include.pop(), m => m.include.push(m.include[0]),
     m => m.include[4].os = 'ubuntu-latest', m => m.include[3].kind = 'desktop',
     m => m.exclude = [m.include[0]], m => m.include.reverse()]) {
     const bad = structuredClone(matrix); mutate(bad);
-    assert.throws(() => readCiPlatformMatrix(workflow.replace(JSON.stringify(matrix), JSON.stringify(bad))));
+    assert.throws(() => readCiPlatformMatrix(workflow.replace(matrixText(matrix), matrixText(bad))));
     assert.throws(() => groupCiPlatformResults(healthy(ciPlan()), bad));
   }
   for (const modified of [workflow.replace('fail-fast: false', 'fail-fast: true'),
@@ -204,7 +207,7 @@ function jobsFixture(prefix = '', runAttempt = 1) {
   return {github, context, runAttempt, jobs, job, calls};
 }
 
-test('Full Gate independently verifies all five successful jobs, using only read permission', async () => {
+test('Full Gate independently verifies every required job, using only read permission', async () => {
   const f = jobsFixture();
   assert.deepEqual(await verifyCiPlatformJobs(f), platformNames
     .map((name, index) => ({name, id: index + 1, attempt: 1})));
@@ -239,6 +242,16 @@ test('a green Linux job cannot hide an unexecuted test suite', async () => {
       f.jobs.find(job => job.name === name).steps = steps;
       await assert.rejects(evaluateGate(healthy(ciPlan()), f), /missing successful test execution/);
     }
+  }
+});
+
+test('Gate rejects a missing shared shard in either the static matrix or successful REST jobs', async () => {
+  for (const label of linuxSuites.filter(name => name.includes('shared'))) {
+    const without = workflow.split('\n').filter(line => !line.includes(`"label":"${label}"`)).join('\n');
+    assert.throws(() => readCiPlatformMatrix(without), /Incomplete or unexpected/);
+    const fixture = jobsFixture();
+    fixture.jobs.splice(fixture.jobs.findIndex(job => job.name === label), 1);
+    await assert.rejects(evaluateGate(healthy(ciPlan()), fixture), /Missing platform job/);
   }
 });
 
