@@ -204,7 +204,7 @@ test('shared Rust release split, native libav callers and prerequisite ordering 
 test('native matrices and assembly preserve prerequisites, extracted gates and tag-only publication', () => {
   const testJob = desktopChecks;
   const job = desktopPackages;
-  assert.deepEqual(readCiPlatformMatrix(ci).include.filter(row => row.kind === 'desktop').map(row => row.os),
+  assert.deepEqual(readCiPlatformMatrix(ci).include.filter(row => row.kind === 'desktop' && !row.suite).map(row => row.os),
     ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.deepEqual(selectTargets('all').desktop.include, [
     {os: 'windows-latest', label: 'Windows x64', slug: 'windows', arch: 'x64'},
@@ -492,19 +492,16 @@ test('macOS native-host tests add the loopback aliases and require them', () => 
 });
 
 test('Linux desktop Checks run every R1 cast session/self-test real-companion case', () => {
-  const linux = step(desktopChecks, 'Verify real libav prerequisite contracts');
-  includes(linux, ["if: runner.os == 'Linux'", 'npm run test:purek-output', 'test -f "$BILIKARA_TEST_CAST_COMPANION"',
+  const linux = step(desktopChecks, 'Verify ignored cast session cases');
+  includes(linux, ["if: inputs.suite == 'cast'", 'CAST_SHARD: ${{ inputs.shard }}', 'bash scripts/ci_cast_session.sh "$CAST_SHARD"']);
+  const cast = read('scripts/ci_cast_session.sh');
+  includes(cast, ['set -euo pipefail', 'test -f "$BILIKARA_TEST_CAST_COMPANION"',
     'cargo test --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --lib --features native-host --',
-    'native_host::cast_session:: --ignored --test-threads=1 2>&1 | tee "$cast_log"',
-    String.raw`native_host::cast_session:: --ignored --list | sed -n 's/: test$//p' | LC_ALL=C sort > "$cast_cases"`,
-    'diff -u .github/actions/desktop-checks/cast-session-companion-tests.txt "$cast_cases"',
-    'cast_count=$(wc -l < "$cast_cases")', 'test "$cast_count" -gt 0',
-    'grep -Eq "^test result: ok\\. ${cast_count} passed; 0 failed; 0 ignored;" "$cast_log"']);
-  excludes(linux, ['35 passed']);
-  // The whole-Host scan case needs Node/Playwright, not the companion: it has
-  // its own entry after Playwright is installed, outside the pinned prefix.
-  includes(linux, ['npm run test:cast-scan']);
-  assert.ok(desktopChecks.indexOf('- name: Prepare shared browser fixtures') < desktopChecks.indexOf('- name: Verify real libav prerequisite contracts'));
+    'native_host::cast_session:: --ignored --list', 'diff -u "$manifest" "$work/actual"',
+    'diff -u "$manifest" "$work/union"', '--ignored --exact --test-threads=1 "${cases[@]}"',
+    'grep -Eq "^test result: ok\\. ${#cases[@]} passed; 0 failed; 0 ignored;"']);
+  includes(step(desktopChecks, 'Verify real companion contracts'), ['npm run test:purek-output', 'npm run test:cast-scan']);
+  assert.ok(desktopChecks.indexOf('- name: Prepare shared browser fixtures') < desktopChecks.indexOf('- name: Verify real companion contracts'));
   assert.match(read('package.json'), /"test:cast-scan": "node --test tests\/cast_scan_gate\.test\.mjs"/);
   assert.match(read('tests/cast_scan_gate.test.mjs'), /'native_host::cast_scan_gate_tests::[a-z0-9_]+'/);
   const companion = step(desktopChecks, 'Build libav prerequisite for packaged media tests');

@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       # JSON is valid YAML and lets Gate independently verify the actual target set.
-      matrix: {"include":[{"label":"Linux","os":"ubuntu-latest","kind":"desktop"},{"label":"Windows","os":"windows-latest","kind":"desktop"},{"label":"macOS","os":"macos-latest","kind":"desktop"},{"label":"Android","os":"ubuntu-latest","kind":"mobile"},{"label":"iOS","os":"xcode-27","kind":"mobile"}]}
+      matrix: {"include":[{"label":"Linux","os":"ubuntu-latest","kind":"desktop"},{"label":"Windows","os":"windows-latest","kind":"desktop"},{"label":"macOS","os":"macos-latest","kind":"desktop"},{"label":"Android","os":"ubuntu-latest","kind":"mobile"},{"label":"iOS","os":"xcode-27","kind":"mobile"},{"label":"Linux libav","os":"ubuntu-latest","kind":"desktop","suite":"libav"},{"label":"Linux companion","os":"ubuntu-latest","kind":"desktop","suite":"companion"},{"label":"Linux cast 1/2","os":"ubuntu-latest","kind":"desktop","suite":"cast","shard":"1"},{"label":"Linux cast 2/2","os":"ubuntu-latest","kind":"desktop","suite":"cast","shard":"2"},{"label":"Linux native business","os":"ubuntu-latest","kind":"desktop","suite":"business"}]}
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -79,7 +79,22 @@ jobs:
       - uses: actions/checkout@v5
       - name: Desktop checks
         if: matrix.kind == 'desktop'
+        id: desktop
         uses: ./.github/actions/desktop-checks
+        with:
+          suite: ${{ matrix.suite || 'core' }}
+          shard: ${{ matrix.shard }}
+      - name: Verify Linux suite execution
+        if: matrix.suite
+        shell: bash
+        env:
+          VERIFIED: ${{ steps.desktop.outputs.verified }}
+          EXPECTED_SHARD: ${{ matrix.shard }}
+          EXECUTED_SHARD: ${{ steps.desktop.outputs.executed-shard }}
+        run: |
+          set -euo pipefail
+          test "$VERIFIED" = true
+          test "$EXECUTED_SHARD" = "$EXPECTED_SHARD"
       - name: Mobile checks
         if: matrix.kind == 'mobile'
         uses: ./.github/actions/mobile-checks

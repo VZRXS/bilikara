@@ -5,6 +5,8 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {ciPlan, checkCiGate, groupCiPlatformResults, readCiPlatformMatrix, ciPlatforms, changeKind, resolveCiPlan, verifyCiPlatformJobs} from '../scripts/ci_scope.mjs';
 
+const linuxSuites = ['Linux libav', 'Linux companion', 'Linux cast 1/2', 'Linux cast 2/2', 'Linux native business'];
+const platformNames = ['Linux', 'Windows', 'macOS', 'Android', 'iOS', ...linuxSuites];
 const required = {
   full: ['desktop', 'mobile', 'auxiliary'], frontend: ['frontend', 'auxiliary'], docs: ['docs'],
 };
@@ -159,10 +161,11 @@ test('the actual static matrix contains every required platform exactly once and
   const expected = [
     ['Linux', 'ubuntu-latest', 'desktop'], ['Windows', 'windows-latest', 'desktop'],
     ['macOS', 'macos-latest', 'desktop'], ['Android', 'ubuntu-latest', 'mobile'], ['iOS', 'xcode-27', 'mobile'],
+    ...linuxSuites.map(label => [label, 'ubuntu-latest', 'desktop']),
   ];
   const matrix = readCiPlatformMatrix(workflow);
   assert.deepEqual(matrix.include.map(row => [row.label, row.os, row.kind]), expected);
-  assert.equal(new Set(matrix.include.map(row => row.label)).size, 5);
+  assert.equal(new Set(matrix.include.map(row => row.label)).size, platformNames.length);
   for (const mutate of [m => m.include.pop(), m => m.include.push(m.include[0]),
     m => m.include[4].os = 'ubuntu-latest', m => m.include[3].kind = 'desktop',
     m => m.exclude = [m.include[0]], m => m.include.reverse()]) {
@@ -188,9 +191,10 @@ test('manual CI always requests complete checks without consulting change APIs',
 function jobsFixture(prefix = '', runAttempt = 1) {
   const context = {repo: {owner: 'VZRXS', repo: 'bilikara-next'}, runId: 777};
   const job = (name, id, attempt = runAttempt) => ({name: prefix + name, id, run_id: context.runId,
-    run_attempt: attempt, status: 'completed', conclusion: 'success'});
-  const jobs = ['Linux', 'Windows', 'macOS', 'Android', 'iOS'].map((name, index) => job(name, index + 1));
-  jobs.push({...job('Gate', 6), status: 'in_progress', conclusion: null});
+    run_attempt: attempt, status: 'completed', conclusion: 'success',
+    steps: [{name: 'Verify Linux suite execution', status: 'completed', conclusion: 'success'}]});
+  const jobs = platformNames.map((name, index) => job(name, index + 1));
+  jobs.push({...job('Gate', 60), status: 'in_progress', conclusion: null});
   const calls = [];
   const github = {rest: {actions: {listJobsForWorkflowRun: async args => {
     calls.push(args);
@@ -202,7 +206,7 @@ function jobsFixture(prefix = '', runAttempt = 1) {
 
 test('Full Gate independently verifies all five successful jobs, using only read permission', async () => {
   const f = jobsFixture();
-  assert.deepEqual(await verifyCiPlatformJobs(f), ['Linux', 'Windows', 'macOS', 'Android', 'iOS']
+  assert.deepEqual(await verifyCiPlatformJobs(f), platformNames
     .map((name, index) => ({name, id: index + 1, attempt: 1})));
   assert.equal(f.calls.length, 1);
   await evaluateGate(healthy(ciPlan()));
@@ -211,7 +215,7 @@ test('Full Gate independently verifies all five successful jobs, using only read
 });
 
 test('individual platform failure, cancellation without a runner and incompleteness defeat a successful aggregate', async () => {
-  for (const name of ['Linux', 'Windows', 'macOS', 'Android', 'iOS']) {
+  for (const name of platformNames) {
     for (const [status, conclusion] of [['completed', 'failure'], ['completed', 'cancelled'],
       ['completed', 'skipped'], ['completed', 'neutral'], ['completed', 'timed_out'],
       ['completed', null], ['queued', null], ['in_progress', null], ['queued', 'success']]) {
@@ -220,19 +224,29 @@ test('individual platform failure, cancellation without a runner and incompleten
       await assert.rejects(evaluateGate(healthy(ciPlan()), f), undefined, `${name}/${status}/${conclusion}`);
     }
   }
-  for (const name of ['Linux', 'Windows', 'macOS', 'Android', 'iOS', 'Gate']) {
+  for (const name of [...platformNames, 'Gate']) {
     const f = jobsFixture(); f.jobs.splice(f.jobs.findIndex(job => job.name === name), 1);
     await assert.rejects(evaluateGate(healthy(ciPlan()), f), /Missing/);
   }
-  const f = jobsFixture(); f.jobs.push(f.job('iOS', 7));
+  const f = jobsFixture(); f.jobs.push(f.job('iOS', 70));
   await assert.rejects(evaluateGate(healthy(ciPlan()), f), /Duplicate platform job: iOS/);
+});
+
+test('a green Linux job cannot hide an unexecuted test suite', async () => {
+  for (const name of linuxSuites) {
+    for (const steps of [[], [{name: 'Verify Linux suite execution', status: 'completed', conclusion: 'skipped'}]]) {
+      const f = jobsFixture();
+      f.jobs.find(job => job.name === name).steps = steps;
+      await assert.rejects(evaluateGate(healthy(ciPlan()), f), /missing successful test execution/);
+    }
+  }
 });
 
 test('workflow_call jobs must share the running Gate exact prefix; unrelated names cannot substitute', async () => {
   for (const prefix of ['', 'CI / ', 'Release / CI / ']) {
     const f = jobsFixture(prefix);
-    f.jobs.push({...f.job('iOS', 7), name: 'Other / iOS', conclusion: 'failure'},
-      {...f.job('Gate', 8), name: 'Other / Gate'});
+    f.jobs.push({...f.job('iOS', 70), name: 'Other / iOS', conclusion: 'failure'},
+      {...f.job('Gate', 80), name: 'Other / Gate'});
     await evaluateGate(healthy(ciPlan()), f);
     f.calls.length = 0;
     f.jobs.find(job => job.name === prefix + 'iOS').name = 'Unrelated / iOS';
@@ -244,7 +258,7 @@ test('workflow_call jobs must share the running Gate exact prefix; unrelated nam
     await assert.rejects(verifyCiPlatformJobs(f), /Missing platform job/);
   }
   f.jobs[4].name = 'CI / iOS';
-  f.jobs.push({...f.job('Gate', 7), name: 'Other / Gate', status: 'in_progress'}); f.calls.length = 0;
+  f.jobs.push({...f.job('Gate', 70), name: 'Other / Gate', status: 'in_progress'}); f.calls.length = 0;
   await assert.rejects(verifyCiPlatformJobs(f), /ambiguous running CI Gate/);
 });
 
@@ -258,7 +272,7 @@ test('partial reruns use the latest execution per exact name, retaining only unr
   await evaluateGate(healthy(ciPlan()), f);
   f.calls.length = 0;
   const checked = await verifyCiPlatformJobs(f);
-  assert.deepEqual(checked.map(job => job.attempt), [1, 1, 1, 1, 3]);
+  assert.deepEqual(checked.map(job => job.attempt), [1, 1, 1, 1, 3, ...linuxSuites.map(() => 3)]);
   assert.equal(checked[4].id, 20);
   // A prior success cannot hide the most recent cancellation or queued rerun.
   for (const [status, conclusion] of [['completed', 'cancelled'], ['queued', null]]) {

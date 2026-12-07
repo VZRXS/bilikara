@@ -79,6 +79,11 @@ export const ciPlatforms = [
   {label: 'macOS', os: 'macos-latest', kind: 'desktop'},
   {label: 'Android', os: 'ubuntu-latest', kind: 'mobile'},
   {label: 'iOS', os: 'xcode-27', kind: 'mobile'},
+  {label: 'Linux libav', os: 'ubuntu-latest', kind: 'desktop', suite: 'libav'},
+  {label: 'Linux companion', os: 'ubuntu-latest', kind: 'desktop', suite: 'companion'},
+  {label: 'Linux cast 1/2', os: 'ubuntu-latest', kind: 'desktop', suite: 'cast', shard: '1'},
+  {label: 'Linux cast 2/2', os: 'ubuntu-latest', kind: 'desktop', suite: 'cast', shard: '2'},
+  {label: 'Linux native business', os: 'ubuntu-latest', kind: 'desktop', suite: 'business'},
 ];
 
 export function readCiPlatformMatrix(workflow) {
@@ -150,7 +155,7 @@ export async function verifyCiPlatformJobs({github, context, runAttempt}) {
     && job.run_attempt === runAttempt && job.status === 'in_progress');
   assert.equal(gates.length, 1, 'Missing/ambiguous running CI Gate');
   const prefix = gates[0].name.slice(0, -'Gate'.length);
-  return ciPlatforms.map(({label}) => {
+  return ciPlatforms.map(({label, suite}) => {
     const name = prefix + label;
     const executions = jobs.filter(job => job.name === name);
     assert.ok(executions.length > 0, `Missing platform job: ${name}`);
@@ -160,6 +165,11 @@ export async function verifyCiPlatformJobs({github, context, runAttempt}) {
     const job = latest[0];
     assert.equal(job.status, 'completed', `${name}: latest execution is incomplete`);
     assert.equal(job.conclusion, 'success', `${name}: latest execution did not succeed`);
+    if (suite) {
+      const receipt = job.steps?.filter(step => step.name === 'Verify Linux suite execution');
+      assert.ok(receipt?.length === 1 && receipt[0].status === 'completed' && receipt[0].conclusion === 'success',
+        `${name}: missing successful test execution`);
+    }
     return {name, id: job.id, attempt};
   });
 }

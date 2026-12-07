@@ -99,7 +99,7 @@ test('native browser media caller runs once after required prefix, test oracle a
   assert.ok(job.indexOf('ffmpeg')<job.indexOf(invocation),'FFmpeg is an explicit test oracle, never a product executable');
   const step=job.split(/^      - name:/m).find(block=>block.includes(invocation));
   assert.equal(step.match(/^\s*if: (.+)$/m)?.[1],
-    "${{ !cancelled() && runner.os == 'Linux' && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success')) }}");
+    "runner.os == 'Linux' && inputs.suite == 'core'");
   assert.match(step,/set -euo pipefail/);
   const browserOwner = job.split(/^      - name:/m).find(block => block.includes('Prepare shared browser fixtures'));
   assert.ok(browserOwner?.includes('playwright install --with-deps chromium webkit'));

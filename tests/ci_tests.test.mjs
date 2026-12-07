@@ -12,97 +12,57 @@ import {runInNewContext} from 'node:vm';
 import {releaseAll} from './release_all.cjs';
 
 const {scripts} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-test('required ear-transcode browser gate runs once after all companion contracts and cache saves', () => {
+const desktopStep = name => {
+  const block = desktopChecks.split('\n      - name: ').find(step => step.startsWith(name + '\n'));
+  assert.ok(block, name);
+  return block;
+};
+const commands = step => step.split('\n').map(line => line.trim()).filter(line => line.startsWith('npm run test:'));
+
+test('real libav, companion and W2 run in their required Linux jobs with native prerequisites', () => {
+  const real = desktopStep('Verify real libav prerequisite contracts');
+  const companion = desktopStep('Verify real companion contracts');
+  const w2 = desktopStep('Verify ear transcode browser contracts');
+  assert.deepEqual(commands(real), ['npm run test:libav-prerequisites']);
+  assert.deepEqual(commands(companion), ['ear-companion', 'purek-output', 'purek-l1', 'purek-controller', 'cast-scan'].map(name => 'npm run test:' + name));
+  assert.deepEqual(commands(w2), ['npm run test:ear-transcode']);
+  for (const [step, lane] of [[real, 'libav'], [companion, 'companion'], [w2, 'companion']]) {
+    assert.ok(step.includes(`if: inputs.suite == '${lane}'`));
+    assert.match(step, /^        shell: bash$/m);
+    assert.match(step, /^          set -euo pipefail$/m);
+    assert.doesNotMatch(step, /continue-on-error|\|\|\s*true|timeout-minutes:/);
+  }
+  assert.doesNotMatch(w2, /env:/);
+  for (const input of ['echo "BILIKARA_TEST_LIBAV_COMPANION=', 'npm exec -- playwright install --with-deps chromium webkit',
+    'packages: g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev patchelf ffmpeg']) {
+    assert.ok(desktopChecks.indexOf(input) >= 0 && desktopChecks.indexOf(input) < desktopChecks.indexOf(companion), input);
+  }
+  assert.ok(desktopChecks.indexOf(companion) < desktopChecks.indexOf(w2));
+  assert.equal((desktopWorkflow.match(/^\s*npm run test:ear-transcode$/gm) ?? []).length, 1);
   const file = 'tests/ear_monitor_transcode_browser.test.mjs';
   assert.equal(scripts['test:ear-transcode'], `node --test ${file}`);
-  const steps = desktopChecks.split('\n      - name: ');
-  const selected = steps.filter(step => step.startsWith('Verify real libav prerequisite contracts\n'));
-  assert.equal(selected.length, 1);
-  const step = selected[0];
-  assert.match(step, /^        if: runner\.os == 'Linux'$/m);
-  assert.match(step, /^        shell: bash$/m);
-  assert.match(step, /^          set -euo pipefail$/m);
-  assert.doesNotMatch(step, /continue-on-error|\|\|\s*true/);
-  assert.deepEqual(step.split('\n').map(line => line.trim()).filter(line => line.startsWith('npm run test:')),
-    ['libav-prerequisites', 'ear-companion', 'purek-output', 'purek-l1', 'purek-controller', 'cast-scan'].map(name => `npm run test:${name}`));
-  assert.ok(step.indexOf('native_host::cast_session:: --ignored --test-threads=1') > step.indexOf('npm run test:cast-scan'));
-  const w2Steps = steps.filter(step => step.startsWith('Verify ear transcode browser contracts\n'));
-  assert.equal(w2Steps.length, 1);
-  const w2 = w2Steps[0];
-  assert.match(w2, /^        id: ear-transcode$/m);
-  assert.match(w2, /^        if: runner\.os == 'Linux'$/m, 'implicit success gate protects every earlier dependency');
-  assert.match(w2, /^        shell: bash$/m);
-  assert.match(w2, /^          set -euo pipefail\n          npm run test:ear-transcode$/m);
-  assert.doesNotMatch(w2, /continue-on-error|\|\|\s*true|env:|timeout-minutes:/, 'inherit exported environment and existing test/job timeouts');
-  const w2Index = desktopChecks.indexOf('name: Verify ear transcode browser contracts');
-  for (const name of ['Verify real libav prerequisite contracts', 'Save verified Linux media test libraries', 'Preserve verified source for other native runners']) {
-    assert.ok(desktopChecks.indexOf(`name: ${name}`) < w2Index, name);
-  }
-  assert.ok(w2Index < desktopChecks.indexOf('name: Run unit tests'));
-  assert.equal((desktopWorkflow.match(/^\s*npm run test:ear-transcode$/gm) ?? []).length, 1);
-  const gate = desktopChecks.indexOf('name: Verify real libav prerequisite contracts');
-  for (const prerequisite of ['echo "BILIKARA_TEST_LIBAV_COMPANION=',
-    'npm exec -- playwright install --with-deps chromium webkit',
-    'packages: g++ libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev patchelf ffmpeg']) {
-    const index = desktopChecks.indexOf(prerequisite);
-    assert.ok(index >= 0 && index < gate, prerequisite);
-  }
-  // These groups can execute before a real companion is available.
-  for (const suites of [groups.frontend, groups.shared]) {
-    assert.ok(!selectTests(suites, scripts).files.includes(file));
-  }
+  for (const suites of [groups.frontend, groups.shared]) assert.ok(!selectTests(suites, scripts).files.includes(file));
 });
 
-test('desktop continuation permits only W2 failure and preserves cancellation and later failure gates', () => {
-  const names = ['Verify ear transcode browser contracts', 'Run unit tests',
-    'Verify native desktop business workflows', 'Verify rendered native ratings and media workflows'];
-  const blocks = names.map(name => {
-    const block = desktopChecks.split('\n      - name: ').find(step => step.startsWith(`${name}\n`));
-    assert.ok(block, name);
-    assert.doesNotMatch(block, /continue-on-error/);
-    return block;
-  });
-  assert.match(blocks[1], /^        id: unit-tests$/m);
-  assert.match(blocks[2], /^        id: native-business$/m);
-  // Evaluate the actual simple boolean expressions, including Actions' implicit
-  // success() for conditions without a status function, against outcome cases.
-  const conditions = blocks.map(block => block.match(/^        if: (.+)$/m)[1]
-    .replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/steps\.([\w-]+)\./g, 'steps["$1"].'));
-  for (const condition of conditions.slice(1)) assert.match(condition, /!cancelled\(\)/);
-  const cases = [
-    {label: 'Linux success', expected: [true, true, true, true]},
-    {label: 'W2 failure', w2: 'failure', expected: [true, true, true, true]},
-    {label: 'earlier build/preparation/companion/cache failure', earlier: false, expected: [false, false, false, false]},
-    {label: 'cancelled', cancelled: true, earlier: false, expected: [false, false, false, false]},
-    {label: 'cancelled after W2 failure', w2: 'failure', cancelAfterW2: true, expected: [true, false, false, false]},
-    {label: 'unit failure after W2 failure', w2: 'failure', unit: 'failure', expected: [true, true, false, false]},
-    {label: 'business failure after W2 failure', w2: 'failure', business: 'failure', expected: [true, true, true, false]},
-    {label: 'ordinary unit failure', unit: 'failure', expected: [true, true, false, false]},
-    {label: 'ordinary business failure', business: 'failure', expected: [true, true, true, false]},
-    ...['Windows', 'macOS'].flatMap(os => [
-      {label: `${os} success`, os, expected: [false, true, true, false]},
-      {label: `${os} preparation failure`, os, earlier: false, expected: [false, false, false, false]},
-      {label: `${os} unit failure`, os, unit: 'failure', expected: [false, true, false, false]},
-    ]),
+test('W2, unit/business and shared failures stay fatal and independent across Linux runners', () => {
+  const checks = [
+    ['Verify ear transcode browser contracts', ['companion']],
+    ['Run unit tests', ['business', 'Windows', 'macOS']],
+    ['Verify native desktop business workflows', ['business', 'Windows', 'macOS']],
+    ['Verify rendered native ratings and media workflows', ['core']],
   ];
-  for (const scenario of cases) {
-    let success = scenario.earlier !== false, cancelled = Boolean(scenario.cancelled);
-    const steps = {}, ran = [];
-    for (const [index, condition] of conditions.entries()) {
-      if (index === 1 && scenario.cancelAfterW2) cancelled = true;
-      const hasStatus = /(?:success|failure|cancelled|always)\(/.test(condition);
-      const execute = (hasStatus || success) && Boolean(runInNewContext(condition, {
-        runner: {os: scenario.os ?? 'Linux'}, steps, success: () => success, cancelled: () => cancelled,
-      }));
-      ran.push(execute);
-      const outcome = execute ? [scenario.w2, scenario.unit, scenario.business, 'success'][index] ?? 'success' : 'skipped';
-      const id = blocks[index].match(/^        id: (.+)$/m)?.[1];
-      if (id) steps[id] = {outcome};
-      if (outcome === 'failure') success = false;
+  for (const [name, expected] of checks) {
+    const step = desktopStep(name);
+    const condition = step.match(/^        if: (.+)$/m)[1];
+    assert.doesNotMatch(step, /continue-on-error|cancelled\(|always\(|failure\(/);
+    for (const lane of ['core', 'business', 'companion', 'libav', 'cast', 'Windows', 'macOS']) {
+      const os = ['Windows', 'macOS'].includes(lane) ? lane : 'Linux';
+      assert.equal(runInNewContext(condition, {runner: {os}, inputs: {suite: os === 'Linux' ? lane : 'core'}}), expected.includes(lane));
     }
-    assert.deepEqual(ran, scenario.expected, scenario.label);
-    if (scenario.w2 === 'failure') assert.equal(success, false, 'W2 remains a job failure');
   }
+  assert.ok(desktopChecks.indexOf(desktopStep('Build Linux Python FFI libraries')) < desktopChecks.indexOf(desktopStep('Run unit tests')));
+  assert.ok(desktopChecks.indexOf(desktopStep('Run unit tests')) < desktopChecks.indexOf(desktopStep('Verify native desktop business workflows')));
+  assert.match(desktopChecks, /fail-fast: false/);
 });
 
 test('Ubuntu package steps share bounded apt retries and a pinned archive cache', () => {
@@ -151,7 +111,7 @@ test('required ear gate follows companion export and fails missing inputs before
   const prerequisites = desktopWorkflow.indexOf('npm run test:libav-prerequisites');
   const gate = desktopWorkflow.indexOf('npm run test:ear-companion');
   const save = desktopWorkflow.indexOf('name: Save verified Linux media test libraries');
-  assert.ok(exported >= 0 && exported < prerequisites && prerequisites < gate && gate < save);
+  assert.ok(exported >= 0 && exported < prerequisites && prerequisites < gate && prerequisites < save);
   assert.equal(desktopWorkflow.split('npm run test:ear-companion').length, 2);
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !['BILIKARA_TEST_LIBAV_COMPANION', 'NODE_TEST_CONTEXT'].includes(key.toUpperCase())));

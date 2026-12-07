@@ -81,7 +81,7 @@ test('shared test ownership is explicit while Full retains native data/media/pac
   assert.ok(!mobile.includes('npm run test:frontend'));
   assert.ok(!mobile.includes('cargo test --manifest-path rust/Cargo.toml'));
   assert.ok(desktop.includes('if [ "${RUNNER_OS:-Linux}" = Linux ]; then\n            cargo fmt --check'));
-  assert.ok(desktop.includes('if [ "${CI_SCOPE:-full}" = full ]; then env -u CARGO_BUILD_TARGET cargo build --release --locked; fi'));
+  assert.ok(desktop.includes('if [ "$RUNNER_OS" != Linux ]; then env -u CARGO_BUILD_TARGET cargo build --release --locked; fi'));
   const shell = desktop.split('cd ../src-tauri')[1].split('cd ..')[0];
   assert.ok(!shell.includes('build --release'));
   for (const command of ['test:native-import', 'test:native-smoke', 'ci_tests.mjs shared', 'test:libav-prerequisites',

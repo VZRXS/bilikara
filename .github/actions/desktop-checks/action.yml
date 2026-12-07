@@ -1,10 +1,23 @@
 name: Desktop Checks
 description: Native desktop checks with shared verified setup
 inputs:
+  suite:
+    description: Desktop core or one required Linux suite
+    default: core
+  shard:
+    description: Shard selected by the static workflow matrix
+    default: ''
   python_version:
     description: 'python version'
     required: false
     default: '3.11'
+outputs:
+  verified:
+    description: Selected Linux test steps completed successfully
+    value: ${{ (inputs.suite == 'libav' && steps.libav.outcome == 'success') || (inputs.suite == 'companion' && steps.companion.outcome == 'success' && steps.ear-transcode.outcome == 'success') || (inputs.suite == 'cast' && steps.cast.outcome == 'success') || (inputs.suite == 'business' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success') }}
+  executed-shard:
+    description: Shard reported by the successful test process
+    value: ${{ steps.cast.outputs.shard }}
 runs:
   using: composite
   steps:
@@ -72,13 +85,14 @@ runs:
         # Rebuild checkout crates; retain the locked dependency graph.
         prefix-key: bk-rust-${{ runner.os }}-${{ runner.arch }}-test--
         cache-workspace-crates: false
-        save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
+        save-if: ${{ inputs.suite == 'core' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
         # Keep valid compiler artifacts when a later behavioral test fails.
         cache-on-failure: true
         # Separate feature sets; rotate once because exact hits are immutable.
         shared-key: ci-test-workspace-v1
 
     - name: Desktop construction tool checks
+      if: inputs.suite == 'core'
       shell: bash
       run: |
         set -euo pipefail
@@ -89,6 +103,7 @@ runs:
         node scripts/ci_tests.mjs tooling
 
     - name: Rust Checks and Build
+      if: inputs.suite == 'core'
       shell: bash
       env:
         CI_SCOPE: full
@@ -101,12 +116,12 @@ runs:
           cargo test --locked
         fi
         # Full Python/FFI tests below consume these host-native cdylibs.
-        if [ "${CI_SCOPE:-full}" = full ]; then env -u CARGO_BUILD_TARGET cargo build --release --locked; fi
+        if [ "$RUNNER_OS" != Linux ]; then env -u CARGO_BUILD_TARGET cargo build --release --locked; fi
         cd ../rust-runtime
         cargo fmt --check
         cargo clippy --all-targets --locked -- -D warnings
         cargo test --locked
-        if [ "${CI_SCOPE:-full}" = full ]; then env -u CARGO_BUILD_TARGET cargo build --release --locked; fi
+        if [ "$RUNNER_OS" != Linux ]; then env -u CARGO_BUILD_TARGET cargo build --release --locked; fi
         if [ "${RUNNER_OS:-Linux}" = Linux ]; then
           cargo clippy --features native-host --all-targets --locked -- -D warnings
           cargo test --features native-host --locked
@@ -120,6 +135,7 @@ runs:
         cd ..
 
     - name: Verify offline desktop data import
+      if: inputs.suite == 'core'
       shell: bash
       run: |
         set -euo pipefail
@@ -129,6 +145,7 @@ runs:
         npm run test:native-import
 
     - name: Verify frontend and native shell test tooling
+      if: inputs.suite == 'core'
       shell: bash
       run: |
         set -euo pipefail
@@ -137,15 +154,18 @@ runs:
         npm run test:native-smoke
 
     - name: Compile Python files
+      if: inputs.suite == 'core'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
         python -m compileall -q bilikara
 
     - name: Test release mirror verification
+      if: inputs.suite == 'core'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: node --test tests/release_mirror.test.mjs
 
     - name: Test native YouTube quick-request contract
+      if: inputs.suite == 'core'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: node --test tests/youtube_quick_request.test.mjs
 
@@ -193,7 +213,7 @@ runs:
         echo "BILIKARA_TEST_CAST_COMPANION=$BILIKARA_LIBAV_PREFIX/bin/libbilikara_media_libav_test.so" >> "$GITHUB_ENV"
 
     - name: Prepare shared browser fixtures
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && inputs.suite != 'cast'
       env:
         BILIKARA_IOS_PLAYBACK_EVIDENCE: ${{ runner.temp }}/bilikara-shared-playback
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
@@ -201,47 +221,42 @@ runs:
         npm exec -- playwright install --with-deps chromium webkit
 
     - name: Verify real libav prerequisite contracts
-      if: runner.os == 'Linux'
+      id: libav
+      if: inputs.suite == 'libav'
       shell: bash
       run: |
         set -euo pipefail
         npm run test:libav-prerequisites
+
+    - name: Verify real companion contracts
+      id: companion
+      if: inputs.suite == 'companion'
+      shell: bash
+      run: |
+        set -euo pipefail
         npm run test:ear-companion
-        # Uses this job's actual rebuilt companion and an isolated Rust Host.
-        # A synthetic renderer does not qualify physical G2/G2b support.
         npm run test:purek-output
         npm run test:purek-l1
         npm run test:purek-controller
-        # Whole native Host + production pages + Playwright: Find devices lists
-        # a receiver that refuses its description (pupnp 204) for scan
-        # authorization, and its scan action sends nothing. Same test binary.
         npm run test:cast-scan
-        # R1 T5/T8 cast session and self-test cases against the exported test
-        # companion. Same flags as buildPurekTests, so its binary is reused.
-        # The Linux selection must equal the checked-in name list (platform-
-        # gated ignored cases are simply absent from it), and every selected
-        # case must pass, so a silently shrinking selection fails closed.
-        cast_log="$RUNNER_TEMP/bilikara-cast-session-ignored.log"
-        cast_cases="$RUNNER_TEMP/bilikara-cast-session-ignored.txt"
-        test -f "$BILIKARA_TEST_CAST_COMPANION"
-        cargo test --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --lib --features native-host -- \
-          native_host::cast_session:: --ignored --list | sed -n 's/: test$//p' | LC_ALL=C sort > "$cast_cases"
-        diff -u .github/actions/desktop-checks/cast-session-companion-tests.txt "$cast_cases"
-        cast_count=$(wc -l < "$cast_cases")
-        test "$cast_count" -gt 0
-        cargo test --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --lib --features native-host -- \
-          native_host::cast_session:: --ignored --test-threads=1 2>&1 | tee "$cast_log"
-        grep -Eq "^test result: ok\. ${cast_count} passed; 0 failed; 0 ignored;" "$cast_log"
+
+    - name: Verify ignored cast session cases
+      id: cast
+      if: inputs.suite == 'cast'
+      shell: bash
+      env:
+        CAST_SHARD: ${{ inputs.shard }}
+      run: bash scripts/ci_cast_session.sh "$CAST_SHARD"
 
     - name: Save verified Linux media test libraries
-      if: runner.os == 'Linux' && steps.test-libav-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci')
+      if: inputs.suite == 'libav' && steps.test-libav-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci')
       uses: actions/cache/save@v5
       with:
         path: ${{ runner.temp }}/bilikara-test-libav-cache
         key: ${{ steps.test-libav-key.outputs.key }}
 
     - name: Preserve verified source for other native runners
-      if: runner.os == 'Linux' && steps.ffmpeg-source.outputs.hit != 'true'
+      if: inputs.suite == 'libav' && steps.ffmpeg-source.outputs.hit != 'true'
       uses: ./.github/actions/libav-source-cache
       with:
         phase: publish
@@ -249,17 +264,24 @@ runs:
 
     - name: Verify ear transcode browser contracts
       id: ear-transcode
-      if: runner.os == 'Linux'
+      if: inputs.suite == 'companion'
       shell: bash
       run: |
         set -euo pipefail
         npm run test:ear-transcode
 
-    # W2 can fail only after all preparation, companion checks and cache saves
-    # succeeded. Bypass only that failure; later failures keep their usual gates.
+    - name: Build Linux Python FFI libraries
+      if: inputs.suite == 'business'
+      shell: bash
+      run: |
+        set -euo pipefail
+        for manifest in rust/Cargo.toml rust-runtime/Cargo.toml; do
+          env -u CARGO_BUILD_TARGET cargo build --manifest-path "$manifest" --release --locked
+        done
+
     - name: Run unit tests
       id: unit-tests
-      if: ${{ !cancelled() && (success() || steps.ear-transcode.outcome == 'failure') }}
+      if: inputs.suite == 'business' || runner.os != 'Linux'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
         python -m unittest discover -s tests -v
@@ -269,7 +291,7 @@ runs:
 
     - name: Verify native desktop business workflows
       id: native-business
-      if: ${{ !cancelled() && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success')) }}
+      if: inputs.suite == 'business' || runner.os != 'Linux'
       shell: bash
       run: |
         set -euo pipefail
@@ -290,7 +312,7 @@ runs:
         fi
 
     - name: Verify rendered native ratings and media workflows
-      if: ${{ !cancelled() && runner.os == 'Linux' && (success() || (steps.ear-transcode.outcome == 'failure' && steps.unit-tests.outcome == 'success' && steps.native-business.outcome == 'success')) }}
+      if: runner.os == 'Linux' && inputs.suite == 'core'
       shell: bash
       env:
         BILIKARA_REQUIRE_REMOTE_SYNC_TEST: '1'
@@ -301,7 +323,7 @@ runs:
         node scripts/ci_tests.mjs shared
 
     - name: Upload failed playback diagnostics
-      if: failure() && runner.os == 'Linux'
+      if: failure() && runner.os == 'Linux' && inputs.suite == 'core'
       uses: actions/upload-artifact@v7
       with:
         name: shared-playback-linux

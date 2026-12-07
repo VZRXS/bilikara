@@ -21,8 +21,7 @@ Automatic CI requires a complete pull-request or push comparison. Plain Markdown
 documentation uses the docs job. Top-level shared CSS and the existing Host,
 Remote, controller and audience HTML use the Linux frontend job and auxiliary
 contracts. This lane exercises Chromium/WebKit and the actual native Linux Host,
-without scheduling the Full CI platform matrix. Full CI uses one five-platform
-matrix: Linux (`ubuntu-latest`), Windows (`windows-latest`) and macOS
+without scheduling the Full CI platform matrix. Full CI uses one static matrix with five base platforms and independent Linux suites: Linux (`ubuntu-latest`), Windows (`windows-latest`) and macOS
 (`macos-latest`) invoke desktop checks; Android (`ubuntu-latest`) and iOS
 (`xcode-27`) invoke mobile checks. JavaScript, generated
 compatibility assets, platform/build/dependency/security paths and unknown changes
@@ -32,7 +31,7 @@ no scope selector and always runs Full, as do explicit Full and Release calls.
 
 The preflight emits an explicit job plan. CI Gate rejects failures, cancellations,
 missing jobs, unexpected successes and unplanned skips. It validates the actual
-five-platform matrix definition and retains the aggregate result check. Full
+complete platform and suite matrix definition and retains the aggregate result check. Full
 plans additionally read paginated Jobs API results for the current run using
 the existing `actions: read` permission. Each platform's latest execution must
 be completed and successful, even if the aggregate reports success. All attempts
@@ -68,28 +67,25 @@ release/native-host test profile prepared by `libav-finish`; Cargo still selects
 the current artifact. Release, debug, target and feature distinctions remain
 under Cargo's validation.
 
-Desktop/Linux runs `npm run test:ear-companion` after exporting the rebuilt
-`BILIKARA_TEST_LIBAV_COMPANION`. This required gate generates private FLAC
-fixtures, sets `BILIKARA_TEST_EAR_FIXTURES`, and executes the two H1 audio ABI
-tests, H2's transcode/read/eviction and cancellation/Host-HTTP tests, and the
-media-routing and remux cancellation-isolation tests individually with `--exact --ignored`.
-Every selection must report exactly one passing test; missing inputs, invalid
-companions and renamed or skipped cases fail the job. It reuses the native-host
-test artifact selected by Cargo, without rebuilding the upstream C libraries.
+Linux core runs the native construction, Rust, import and smoke checks. Linux
+libav validates and saves the verified C prerequisite. Linux companion executes
+ear-companion, Pure K output/L1/controller, cast scan and W2 ear-transcode,
+including real FFmpeg and both browser engines. Two cast runners independently
+diff Cargo's ignored Linux listing against the checked-in manifest, split the
+sorted names by alternating line, diff the sorted union against the manifest,
+and pass exact names to libtest with one test thread and an exact passing count.
+Linux native business builds the release FFI libraries and runs Python unittest
+and all native business entries. Windows and macOS keep both groups locally.
 
-Desktop/Linux runs `npm run test:ear-transcode` in its own required step after
-all real companion contracts and verified cache saves, before unit tests.
-It inherits the same exported companion paths, FFmpeg, Chromium/WebKit, private
-IPv4 interface and existing test/job timeouts. W2 checks real preparing/fallback
-responses and Chromium per-marker alignment within 5 ms; WebKit verifies decoded
-alignment and played marker presence/order, with element-time alignment left
-unverified for physical-device gate V.
-W2 failure still fails the job, but unit, native business and rendered browser
-steps can continue using `!cancelled()` and the failed W2 outcome. W2 itself
-retains the default success gate, so its failure proves all earlier preparation
-and companion steps passed. Each later test step also requires intervening test
-steps to succeed; build/preparation, companion, cache or other test failures do
-not gain this exception. Windows/macOS retain their ordinary success-only flow.
+The matrix has fail-fast disabled. A failed W2 still fails Gate while other
+runners finish. Every new suite exposes successful test-step outcomes. A
+separate workflow step requires this receipt; Gate checks the latest exact job
+name, terminal success and successful receipt step through the paginated Jobs API.
+Each runner rebuilds its same-checkout fixtures from read-only Rust dependency
+and verified upstream C caches. Budget about five minutes for a warm Host
+build, one for C restore/companion and three to five for cast's test binary.
+A cold C miss adds about five minutes per consumer. This avoids transferring
+executable trees, ABI-specific libraries and absolute-prefix metadata.
 
 CI and Bundle restore exact download caches on all refs. Upstream, only `main`
 writes caches. The other allowed writer, `build/next-ci`, exists only in the
