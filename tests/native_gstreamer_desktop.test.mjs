@@ -13,10 +13,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { root, executableOnPath, runNative } from './desktop_construction_support.mjs';
+import { root, executableOnPath, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { CapturedProcess } from './macos_smoke_process.mjs';
 import { HttpClient, isolatedEnvironment, waitFor } from './native_host_support.mjs';
 import { videoFixture } from './video_service_fixture.mjs';
@@ -152,9 +152,9 @@ test('assembled Linux shell plays, seeks and advances songs on the native GStrea
   }));
   tools.parec = process.env.BILIKARA_TEST_PAREC || executableOnPath('parec');
   assert.ok(tools.parec && existsSync(tools.parec), 'required test prerequisite missing: parec (or BILIKARA_TEST_PAREC)');
-  const output = process.env.BILIKARA_TEST_EVIDENCE_DIR || mkdtempSync(path.join(root, '.tmp/gstreamer desktop 中文 '));
+  const output = process.env.BILIKARA_TEST_EVIDENCE_DIR || workspaceTempDirectory('gstreamer desktop 中文 ');
   mkdirSync(output, { recursive: true });
-  const home = mkdtempSync(path.join(root, '.tmp/gstreamer desktop home '));
+  const home = workspaceTempDirectory('gstreamer desktop home ');
   // An explicit evidence directory keeps the isolated fixture home for diagnosis.
   if (!process.env.BILIKARA_TEST_EVIDENCE_DIR) t.after(() => rmSync(home, { recursive: true, force: true }));
   const files = await fixtures(home);

@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { root } from './desktop_construction_support.mjs';
+import { workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { runRatings } from './run_native_ratings_catalog.mjs';
 
 test('real native HTTP, Internet dispatch and rendered Host/Remote ratings remain isolated', {
   skip: process.platform !== 'linux' && 'local TLS fixture requires Linux SSL_CERT_FILE; foreign GUI not qualified',
   timeout: 300000,
 }, async t => {
-  const evidence = mkdtempSync(path.join(root, '.tmp/ratings screenshots 中文 & '));
+  const evidence = workspaceTempDirectory('ratings screenshots 中文 & ');
   t.after(() => rmSync(evidence, { recursive: true, force: true }));
   const result = await runRatings(evidence);
   assert.match(result.stdout, /closed-peer checks: PASS/);

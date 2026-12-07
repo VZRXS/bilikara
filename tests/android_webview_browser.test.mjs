@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { before } from 'node:test';
 import { chromium } from 'playwright';
-import { root } from './desktop_construction_support.mjs';
+import { root, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
 import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
@@ -18,7 +18,7 @@ before(async () => { binary = await buildNativeAlpha(); }, { timeout: 300000 });
 for (const missingTimeout of [true, false]) test(`Host startup, LAN QR, fixture public room and recovery in ${legacyMode ? "legacy" : "latest"} (timeout API ${missingTimeout ? 'absent' : 'unchanged'})`, {
   timeout: 90000,
 }, async t => {
-  const home = mkdtempSync(path.join(root, '.tmp/webview-compat-'));
+  const home = workspaceTempDirectory('webview-compat-');
   let host, browser;
   t.after(async () => {
     try {

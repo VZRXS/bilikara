@@ -2,14 +2,14 @@
 // on the host. Android runtime qualification belongs to device tests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,rmSync,readdirSync,realpathSync,existsSync} from 'node:fs';
+import {readFileSync,mkdirSync,writeFileSync,rmSync,readdirSync,realpathSync,existsSync} from 'node:fs';
 import {userInfo} from 'node:os';
 import './android_media_check.test.mjs';
 import './android_libav_contract.test.mjs';
 import {verifyPrivacy} from '../scripts/android_media_check.mjs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {buildXtask,runNative,root} from './desktop_construction_support.mjs';
+import {buildXtask,runNative,root,workspaceTempDirectory} from './desktop_construction_support.mjs';
 import {inventory} from './libav_prerequisite_support.mjs';
 import {zipEntries} from './native_export_support.mjs';
 
@@ -17,7 +17,7 @@ test('actual Android companion, ELF closure, C cache reuse and failure preserve 
   const ndk=process.env.BILIKARA_TEST_ANDROID_NDK,cache=process.env.BILIKARA_TEST_ANDROID_LIBAV_CACHE;
   assert.ok(ndk&&path.isAbsolute(ndk),'actual pinned NDK required');
   assert.ok(cache&&path.isAbsolute(cache),'explicit private C cache required');
-  const base=realpathSync(mkdtempSync(path.join(path.join(root,'.tmp'),'bilikara-android-media 中文 & ')));
+  const base=realpathSync(workspaceTempDirectory('bilikara-android-media 中文 & '));
   t.after(()=>rmSync(base,{recursive:true,force:true}));
   const {tool}=await buildXtask(),out=path.join(base,'media 输出');
   const common=['android-libav','--ndk',ndk,'--abi','arm64-v8a','--cache',cache,'--out',out];

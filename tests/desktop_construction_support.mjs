@@ -10,6 +10,12 @@ import { assertInventory, expectedPackage, inventory, nativeTarget, suffix } fro
 export const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
+export function workspaceTempDirectory(prefix) {
+  const parent = path.join(root, '.tmp');
+  mkdirSync(parent, { recursive: true });
+  return mkdtempSync(path.join(parent, prefix));
+}
+
 function assertCommands(actual, expected) {
   // Rust Path::join retains a slash inside a joined component on Windows,
   // while Node path.join emits native separators. Compare only those native
@@ -95,8 +101,7 @@ export class ConstructionFixtures {
     const fixtures = new ConstructionFixtures(); await fixtures.initialize(); return fixtures;
   }
   constructor() {
-    mkdirSync(path.join(root, '.tmp'), { recursive: true });
-    this.temporary = mkdtempSync(path.join(root, '.tmp/desktop-construction-fixtures-'));
+    this.temporary = workspaceTempDirectory('desktop-construction-fixtures-');
   }
   async initialize() {
     try {

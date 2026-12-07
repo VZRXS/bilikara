@@ -1,8 +1,9 @@
 import {desktopChecks, desktopWorkflow, mobileChecks, mobilePackages, workflowJob} from './ci_workflow_support.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs';
+import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {readCiPlatformMatrix} from '../scripts/ci_scope.mjs';
@@ -21,6 +22,56 @@ const desktopStep = name => {
   return block;
 };
 const commands = step => step.split('\n').map(line => line.trim()).filter(line => line.startsWith('npm run test:'));
+
+test('Linux suites and standalone fixtures both start with an empty workspace', async t => {
+  const step = desktopStep('Prepare Linux test workspace');
+  assert.match(step, /^        if: runner\.os == 'Linux'$/m);
+  assert.match(step, /^        run: mkdir -p \.tmp$/m);
+  assert.ok(desktopChecks.indexOf(step) < desktopChecks.indexOf(desktopStep('Desktop construction tool checks')));
+
+  const checkout = mkdtempSync(path.join(tmpdir(), 'clean-checkout-'));
+  t.after(() => rmSync(checkout, {recursive: true, force: true}));
+  await assertWorkspaceScratch(checkout);
+});
+
+test('workspace scratch directories keep their checkout identity through a linked path', async t => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'linked-checkout-'));
+  t.after(() => rmSync(parent, {recursive: true, force: true}));
+  const real = path.join(parent, 'real');
+  const linked = path.join(parent, 'linked');
+  mkdirSync(real);
+  try {
+    // A junction needs no Windows symlink privilege; POSIX uses a directory symlink.
+    symlinkSync(real, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    t.skip(`cannot create a linked directory here: ${error.code || error.message}`);
+    return;
+  }
+  // The imported helper resolves through the link, so the raw spellings differ.
+  assert.notEqual(path.join(linked, '.tmp'), path.join(realpathSync.native(real), '.tmp'));
+  await assertWorkspaceScratch(linked);
+});
+
+// Copy the scratch helper into an empty checkout reached through `checkout`,
+// then require each scratch directory to sit directly in that checkout's .tmp.
+async function assertWorkspaceScratch(checkout) {
+  const tests = path.join(checkout, 'tests');
+  mkdirSync(tests);
+  writeFileSync(path.join(checkout, 'package.json'), readFileSync(new URL('../package.json', import.meta.url)));
+  for (const file of ['desktop_construction_support.mjs', 'desktop_construction_expectations.mjs']) {
+    writeFileSync(path.join(tests, file), readFileSync(new URL(file, import.meta.url)));
+  }
+  const {workspaceTempDirectory} = await import(pathToFileURL(path.join(tests, 'desktop_construction_support.mjs')));
+  const first = workspaceTempDirectory('webview-compat-');
+  const second = workspaceTempDirectory('webview-compat-');
+  assert.notEqual(first, second);
+  for (const home of [first, second]) {
+    // ESM resolves the imported helper's own URL through links (for example
+    // macOS /var -> /private/var), so compare native filesystem identities.
+    assert.equal(realpathSync.native(path.dirname(home)), realpathSync.native(path.join(checkout, '.tmp')));
+    writeFileSync(path.join(home, 'fixture'), 'ready');
+  }
+}
 
 test('real libav, companion and W2 run in their required Linux jobs with native prerequisites', () => {
   const real = desktopStep('Verify real libav prerequisite contracts');
@@ -199,6 +250,8 @@ test('all four actual shared CLI shards cover the expanded union exactly once', 
 });
 
 test('Linux fixture preparation follows selected files and includes the native business variants', () => {
+  assert.deepEqual(fixtureBuilders('libav'), [fixtures.buildMediaTests]);
+  assert.deepEqual(fixtureBuilders('companion'), [fixtures.buildPurekTests, fixtures.buildNativeAlpha]);
   const ordinary = [fixtures.buildNativeAlpha, fixtures.buildNativeHost];
   assert.deepEqual(fixtureBuilders('shared', ['tests/layout.test.mjs']), ordinary);
   assert.deepEqual(fixtureBuilders('shared', ['tests/portable_loudness.test.mjs', 'tests/app_update_startup_browser.test.mjs']),

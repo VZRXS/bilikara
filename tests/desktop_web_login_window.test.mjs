@@ -2,9 +2,9 @@
 // HTTP is deliberate for this fixture. Production uses a fixed HTTPS URL only.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {root, executableOnPath, runNative} from './desktop_construction_support.mjs';
+import {root, executableOnPath, runNative, workspaceTempDirectory} from './desktop_construction_support.mjs';
 import {CapturedProcess} from './macos_smoke_process.mjs';
 import {isolatedEnvironment, waitFor} from './native_host_support.mjs';
 import {localServer} from './video_service_fixture.mjs';
@@ -16,7 +16,7 @@ test('actual native login WebView denies IPC/downloads, reads HttpOnly cookies a
   assert.equal(build.status,0,build.stderr);
   const artifacts = build.stdout.split('\n').filter(Boolean).map(JSON.parse).filter(record=>record.reason==='compiler-artifact'&&record.target.name==='bilikara_app'&&record.executable);
   assert.equal(artifacts.length,1);
-  const home=mkdtempSync(path.join(root,'.tmp/native web login '));
+  const home=workspaceTempDirectory('native web login ');
   const output=process.env.BILIKARA_TEST_WEB_LOGIN_EVIDENCE;
   if(output)mkdirSync(output,{recursive:true});
   let fixture,display,wm,app,release;

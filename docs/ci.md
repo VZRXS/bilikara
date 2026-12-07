@@ -81,11 +81,11 @@ Each Linux shared and business job prepares its Runtime executables with the
 same locked host target, features and test profile used by the fixture helpers.
 The selected files determine the extra shared fixtures if weights change.
 
-| Job (initial assignment) | Prepared Runtime targets |
+| Job (assignment at `8e668cd6`) | Prepared Runtime targets |
 | --- | --- |
 | All four shared jobs | `native_host_alpha` and `bilikara-desktop-host` with `native-host` |
-| Shared with `portable_loudness.test.mjs` (2/4) | Also `portable_loudness_alpha` and the lib test binary, both with `native-host,portable-loudness` (Symphonia) |
-| Shared with `app_update_startup_browser.test.mjs` (4/4) | Also `update_preferences_fixture` with `native-host` |
+| Shared with `portable_loudness.test.mjs` (3/4) | Also `portable_loudness_alpha` and the lib test binary, both with `native-host,portable-loudness` (Symphonia) |
+| Shared with `app_update_startup_browser.test.mjs` (1/4) | Also `update_preferences_fixture` with `native-host` |
 | Linux native business | Both ordinary Host targets, portable alpha, `native_host_http` and `validate_announcements` with their Host features, plus default-feature `bilikara-catalog-refresh`, `native_images`, `native_desktop_login`, `native_playlist_stress` and `libav_metadata` |
 
 Preparation pins each Cargo-reported executable beside the original so later
@@ -107,15 +107,36 @@ release/native-host test profile prepared by `libav-finish`; Cargo still selects
 the current artifact. Release, debug, target and feature distinctions remain
 under Cargo's validation.
 
-Linux core runs the native construction, Rust, import and smoke checks. Linux
-libav validates and saves the verified C prerequisite. Linux companion executes
-ear-companion, Pure K output/L1/controller, cast scan and W2 ear-transcode,
-including real FFmpeg and both browser engines. Two cast runners independently
-diff Cargo's ignored Linux listing against the checked-in manifest, split the
-sorted names by alternating line, diff the sorted union against the manifest,
-and pass exact names to libtest with one test thread and an exact passing count.
-Linux native business builds the release FFI libraries and runs Python unittest
-and all native business entries. Windows and macOS keep both groups locally.
+### Linux runner inputs
+
+The former single Linux job ran tooling and compiled the native graphs before
+the media and business tests. Full CI now starts each row from a separate
+checkout. Each desktop Linux runner creates `.tmp/`, installs Node 24 and the
+locked npm dependencies, Python and `requirements-packaging.txt`, the pinned
+Rust toolchain and the apt packages in `desktop-checks` (including GStreamer
+and WebKit development files, a C++ compiler and FFmpeg). Tests serve the
+tracked `static/` tree, including `static/compat83/`, and use checked-in test
+media and cast samples. No row needs another job's `npm run build` output.
+Shared tests that compile Android Java fixtures or exercise Remote asset sync
+also use the JDK and PowerShell supplied by the Ubuntu runner image.
+
+Every non-core row restores or builds its own verified FFmpeg C prefix, builds
+the production and test companion libraries from this checkout, checks both
+files and exports their absolute paths as `BILIKARA_TEST_LIBAV_COMPANION` and
+`BILIKARA_TEST_CAST_COMPANION`. Cargo creates the selected target directories.
+The C cache key includes the prefix path. A cold miss uses verified signed
+source to build the libraries at the selected prefix.
+
+| Linux job | Input formerly available from earlier steps | Preparation on this runner |
+| --- | --- | --- |
+| core | Scratch space for construction, native Cargo graphs for import and smoke | Creates the workspace scratch directory before tooling. Builds xtask and the core, Runtime and shell graphs before their checks. Import fixtures select the current Host from Cargo. |
+| libav | Verified C prefix, product companion, xtask and default-feature Runtime test executable | Builds the companions and pins the default-feature lib test executable before the real-library tests. Tests compile their probe and operate on isolated copies of the prefix. |
+| companion / W2 | Both companion libraries, native-host lib test executable, alpha Host, FFmpeg and browser engines | Pins the native-host lib test and `native_host_alpha` before the hooks. Installs Chromium and WebKit with their system dependencies. W2 generates its media fixtures with FFmpeg. |
+| cast 1/2 and 2/2 | Test companion, native-host lib test executable and ignored-case list | Each runner builds the native-host test executable via Cargo, compares Cargo's ignored list and the sorted union of both shards to the tracked manifest, then runs its exact subset with one thread and checks the passing count. |
+| native business | Release FFI libraries, Host and integration fixtures, browser engines and per-test data | Builds both release cdylibs at the implicit paths used by Python and enables the required Rust/strict-equivalence flags. Prepares the business fixture manifest listed above and installs both browsers. Each test owns its data directory. |
+| shared 1/4 through 4/4 | Workspace scratch directory, Host binaries, browser engines, generated evidence and media fixtures | Each runner installs both browsers and pins the variants required by its actual file list. The tests create their own temporary directories and evidence as needed. The runner supplies the remote-sync requirement and runner-local playback/presentation evidence paths. |
+
+Windows and macOS keep their native business and Python groups locally.
 
 The matrix has fail-fast disabled. A failed W2 still fails Gate while other
 runners finish. Every new suite exposes successful test-step outcomes. A

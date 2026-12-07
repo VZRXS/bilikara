@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test, { before } from 'node:test';
 import { chromium } from 'playwright';
-import { root } from './desktop_construction_support.mjs';
+import { workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { TransportFixture } from './native_transport_support.mjs';
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
 import { runDesktopBrowser } from './run_desktop_rust_host.mjs';
@@ -79,7 +79,7 @@ for (const [name, options, marker] of [
   skip: process.platform !== 'linux' && 'Linux scoped TLS/WebKit media gate; native Windows/macOS gates remain separate',
   timeout: 360000,
 }, async t => {
-  const evidence = mkdtempSync(path.join(root, '.tmp/native desktop media 中文 $() & '));
+  const evidence = workspaceTempDirectory('native desktop media 中文 $() & ');
   t.after(() => rmSync(evidence, { recursive: true, force: true }));
   const result = await runDesktopBrowser(evidence, options);
   assert.ok(result.stdout.includes(marker), result.stdout);

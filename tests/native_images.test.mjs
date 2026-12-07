@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { root, runNative } from './desktop_construction_support.mjs';
+import { root, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { buildNativeImages, buildNativeHost } from './native_runtime_artifacts.mjs';
 import { RunningHost, HttpClient, isolatedEnvironment } from './native_host_support.mjs';
 import { zipEntries, csvRows } from './native_export_support.mjs';
@@ -11,7 +11,7 @@ const binary = await buildNativeImages();
 // Compiler preparation has its own bounded build guard. Keep the HTTP/export
 // deadline for application behavior instead of a queued cold Cargo build.
 const hostBinary = await buildNativeHost();
-const homeFor = t => { const home = mkdtempSync(path.join(root, '.tmp/native images 中文 & ')); t.after(() => rmSync(home, { recursive: true, force: true })); return home; };
+const homeFor = t => { const home = workspaceTempDirectory('native images 中文 & '); t.after(() => rmSync(home, { recursive: true, force: true })); return home; };
 async function checked(args, env, cwd) { const result = await runNative(binary, args, env, 90000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /[1-9]\d* passed; 0 failed/); }
 
 test('actual native PNG/QR/export services use independent decoder and strict ABI expectations', async t => {

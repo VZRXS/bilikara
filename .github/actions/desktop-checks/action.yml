@@ -27,6 +27,11 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Prepare Linux test workspace
+      if: runner.os == 'Linux'
+      shell: bash
+      run: mkdir -p .tmp
+
     - name: Setup Python
       uses: actions/setup-python@v6
       with:
@@ -231,9 +236,7 @@ runs:
         SUITE: ${{ inputs.suite }}
       run: |
         set -euo pipefail
-        features=()
-        if [[ "$SUITE" == companion ]]; then features=(--features native-host); fi
-        cargo test --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --lib --no-run "${features[@]}"
+        node scripts/ci_prepare_fixtures.mjs "$SUITE"
 
     - name: Verify real libav prerequisite contracts
       id: libav

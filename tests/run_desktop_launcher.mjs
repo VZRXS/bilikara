@@ -1,13 +1,13 @@
 // Compile the existing Linux child reaper so only this test owns its processes.
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { root, runNative } from './desktop_construction_support.mjs';
+import { root, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { nativeTarget } from './desktop_construction_expectations.mjs';
 assert.equal(process.argv.length, 3, 'usage: node tests/run_desktop_launcher.mjs EVIDENCE_DIRECTORY');
 assert.equal(process.platform, 'linux', 'real launcher regression requires Linux X11/WebKit');
-const directory = mkdtempSync(path.join(root, '.tmp/launcher supervisor 中文 '));
+const directory = workspaceTempDirectory('launcher supervisor 中文 ');
 try {
   const fixture = path.join(directory, 'supervisor');
   const env = { ...process.env }; delete env.CARGO_BUILD_TARGET;
