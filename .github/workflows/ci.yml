@@ -80,8 +80,8 @@ jobs:
           - {"label":"iOS","os":"xcode-27","kind":"mobile"}
           - {"label":"Linux libav","os":"ubuntu-latest","kind":"desktop","suite":"libav"}
           - {"label":"Linux companion","os":"ubuntu-latest","kind":"desktop","suite":"companion"}
-          - {"label":"Linux cast 1/2","os":"ubuntu-latest","kind":"desktop","suite":"cast","shard":"1"}
-          - {"label":"Linux cast 2/2","os":"ubuntu-latest","kind":"desktop","suite":"cast","shard":"2"}
+          - {"label":"Linux cast 1/2","os":"ubuntu-latest","kind":"desktop","suite":"cast","shard":"1/2"}
+          - {"label":"Linux cast 2/2","os":"ubuntu-latest","kind":"desktop","suite":"cast","shard":"2/2"}
           - {"label":"Linux native business","os":"ubuntu-latest","kind":"desktop","suite":"business"}
           - {"label":"Linux shared 1/4","os":"ubuntu-latest","kind":"desktop","suite":"shared","shard":"1/4"}
           - {"label":"Linux shared 2/4","os":"ubuntu-latest","kind":"desktop","suite":"shared","shard":"2/4"}

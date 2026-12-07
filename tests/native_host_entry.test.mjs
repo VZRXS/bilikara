@@ -213,3 +213,17 @@ test('native business CI runs once after real Linux prerequisite export and neve
     if (/(?:npm (run test:|exec -- playwright)|node scripts\/ci_tests\.mjs)/.test(step)) assert.ok(install < index, 'npm ci must precede its consumers');
   }
 });
+
+test('core desktop jobs run the actual import entry after native setup', () => {
+  const steps = desktopChecks.split(/\n      - /);
+  const command = 'npm run test:native-import';
+  const check = steps.findIndex(step => step.includes(command));
+  assert.equal(desktopChecks.split(command).length, 2);
+  for (const setup of ['uses: ./.github/actions/rust-toolchain', 'run: npm ci']) {
+    const index = steps.findIndex(step => step.includes(setup));
+    assert.ok(index >= 0 && index < check, setup);
+  }
+  assert.match(steps[check], /^        if: inputs\.suite == 'core'$/m);
+  assert.match(steps[check], /--features native-host --locked --target host-tuple --lib native_host::desktop_import\s+fi\s+npm run test:native-import\s*$/);
+  assert.doesNotMatch(steps[check], /continue-on-error|python|--port/);
+});

@@ -288,7 +288,16 @@ runs:
     - name: Build shared Linux Host fixtures
       if: inputs.suite == 'shared' || inputs.suite == 'business'
       shell: bash
-      run: cargo build --manifest-path rust-runtime/Cargo.toml --locked --target host-tuple --features native-host --bin bilikara-desktop-host --example native_host_alpha --example update_preferences_fixture
+      env:
+        SUITE: ${{ inputs.suite }}
+        SHARD: ${{ inputs.shard }}
+      run: |
+        set -euo pipefail
+        if [[ "$SUITE" == shared ]]; then
+          node scripts/ci_tests.mjs "$SUITE" --list --shard "$SHARD" | node scripts/ci_prepare_fixtures.mjs shared
+        else
+          node scripts/ci_prepare_fixtures.mjs business
+        fi
 
     - name: Build Linux Python FFI libraries
       if: inputs.suite == 'business'
@@ -328,7 +337,7 @@ runs:
         npm run test:native-login
         npm run test:remote-load
         if [ "$RUNNER_OS" = Linux ]; then
-          cargo run --manifest-path rust-runtime/Cargo.toml --locked --features native-host --example validate_announcements -- announcements/index.json
+          "$BILIKARA_CI_VALIDATE_ANNOUNCEMENTS" announcements/index.json
         fi
 
     - name: Verify rendered native ratings and media workflows

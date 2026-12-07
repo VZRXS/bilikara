@@ -13,8 +13,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prune:
+  repository:
     if: github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      managed: ${{ steps.scope.outputs.managed }}
+    steps:
+      - id: scope
+        shell: bash
+        env:
+          MANAGED: ${{ github.repository == 'VZRXS/bilikara-next' || github.repository == 'kevinx96/bilikara-next' }}
+        run: |
+          if [[ "$MANAGED" != true ]]; then
+            echo "Skipping cache cleanup: $GITHUB_REPOSITORY is outside the managed repositories."
+          fi
+          echo "managed=$MANAGED" >> "$GITHUB_OUTPUT"
+
+  prune:
+    needs: repository
+    if: needs.repository.outputs.managed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -30,11 +47,5 @@ jobs:
         with:
           script: |
             const {pathToFileURL} = require('node:url');
-            const {obsoleteCaches} = await import(pathToFileURL(require('node:path').resolve('scripts/ci_cache.mjs')).href);
-            const caches = await github.paginate(github.rest.actions.getActionsCacheList, {...context.repo, per_page: 100});
-            const {remove, bytes} = obsoleteCaches(caches);
-            for (const cache_id of remove) {
-              await github.rest.actions.deleteActionsCacheById({...context.repo, cache_id});
-            }
-            core.info(`Removed ${remove.length} caches; estimated remaining bytes: ${bytes}`);
-            if (bytes > 9_000_000_000) core.warning('Protected or unmanaged caches exceed the build cache budget.');
+            const {pruneCaches} = await import(pathToFileURL(require('node:path').resolve('scripts/ci_cache.mjs')).href);
+            await pruneCaches({github, context, core});

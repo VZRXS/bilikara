@@ -5,7 +5,10 @@ import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {readCiPlatformMatrix} from '../scripts/ci_scope.mjs';
 import {groups, selectTests, sharedShards, runFiles, processTree, parseProcesses, quietLimitMs, identify, sameProcess} from '../scripts/ci_tests.mjs';
+import {fixtureBuilders} from '../scripts/ci_prepare_fixtures.mjs';
+import * as fixtures from './native_runtime_artifacts.mjs';
 import {lifecycleCounter} from '../scripts/ci_test_progress.mjs';
 import v8 from 'node:v8';
 import {runInNewContext} from 'node:vm';
@@ -108,10 +111,10 @@ test('Ubuntu package steps share bounded apt retries and a pinned archive cache'
 test('required ear gate follows companion export and fails missing inputs before Cargo', () => {
   assert.equal(scripts['test:ear-companion'], 'node --test tests/ear_companion.test.mjs');
   const exported = desktopWorkflow.indexOf('echo "BILIKARA_TEST_LIBAV_COMPANION=');
-  const prerequisites = desktopWorkflow.indexOf('npm run test:libav-prerequisites');
+  const prepare = desktopWorkflow.indexOf('name: Build real media test binary before timed hooks');
   const gate = desktopWorkflow.indexOf('npm run test:ear-companion');
-  const save = desktopWorkflow.indexOf('name: Save verified Linux media test libraries');
-  assert.ok(exported >= 0 && exported < prerequisites && prerequisites < gate && prerequisites < save);
+  assert.ok(exported >= 0 && exported < prepare && prepare < gate);
+  assert.match(desktopStep('Build real media test binary before timed hooks'), /if: inputs\.suite == 'libav' \|\| inputs\.suite == 'companion'$/m);
   assert.equal(desktopWorkflow.split('npm run test:ear-companion').length, 2);
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !['BILIKARA_TEST_LIBAV_COMPANION', 'NODE_TEST_CONTEXT'].includes(key.toUpperCase())));
@@ -184,7 +187,8 @@ test('all four actual shared CLI shards cover the expanded union exactly once', 
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim().split(/\r?\n/);
   };
-  const files = [1, 2, 3, 4].flatMap(i => list('--shard', i + '/4'));
+  const matrix = readCiPlatformMatrix(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  const files = matrix.include.filter(row => row.suite === 'shared').flatMap(row => list('--shard', row.shard));
   const expected = selectTests(groups.shared, scripts).files;
   assert.equal(new Set(files).size, files.length);
   assert.deepEqual(files.sort(), list().sort());
@@ -192,6 +196,61 @@ test('all four actual shared CLI shards cover the expanded union exactly once', 
   for (const shard of ['0/4', '1/0', '5/4', '1/99999', '1', '1/4extra']) {
     assert.notEqual(spawnSync(process.execPath, ['scripts/ci_tests.mjs', 'shared', '--shard', shard, '--list']).status, 0);
   }
+});
+
+test('Linux fixture preparation follows selected files and includes the native business variants', () => {
+  const ordinary = [fixtures.buildNativeAlpha, fixtures.buildNativeHost];
+  assert.deepEqual(fixtureBuilders('shared', ['tests/layout.test.mjs']), ordinary);
+  assert.deepEqual(fixtureBuilders('shared', ['tests/portable_loudness.test.mjs', 'tests/app_update_startup_browser.test.mjs']),
+    [fixtures.buildPortableLoudnessAlpha, fixtures.buildNativeAlpha, fixtures.buildPortableLoudnessTests,
+      fixtures.buildNativeHost, fixtures.buildUpdatePreferences]);
+  assert.deepEqual(new Set(fixtureBuilders('business')), new Set([...ordinary, fixtures.buildNativeHostHttp,
+    fixtures.buildPortableLoudnessAlpha, fixtures.buildCatalogMaintenance, fixtures.buildNativeImages,
+    fixtures.buildDesktopLoginTests, fixtures.buildPlaylistStressTests, fixtures.buildMediaDriver, fixtures.buildValidateAnnouncements]));
+  const step = desktopStep('Build shared Linux Host fixtures');
+  assert.ok(step.includes('node scripts/ci_tests.mjs "$SUITE" --list --shard "$SHARD" | node scripts/ci_prepare_fixtures.mjs shared'));
+  assert.ok(step.includes('node scripts/ci_prepare_fixtures.mjs business'));
+  assert.ok(desktopChecks.indexOf(step) < desktopChecks.indexOf(desktopStep('Verify native desktop business workflows')));
+});
+
+test('Linux test hooks use the exact prepared executable after relinks and producer exit', {skip: process.platform !== 'linux'}, () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'ci-prepared-runtime-'));
+  try {
+    const envFile = path.join(directory, 'env');
+    // Simulate Cargo replacing its output name for every build. A mutable path
+    // or a link owned only by the preparation process cannot survive this test.
+    const cargo = `#!${process.execPath}
+      const fs = require('node:fs');
+      const args = process.argv.slice(2), directory = process.env.RUNNER_TEMP;
+      if (args[0] === 'metadata') { console.log(JSON.stringify({target_directory: directory})); process.exit(0); }
+      const end = args.indexOf('--manifest-path'), variant = args.slice(0, end).join(' ');
+      const flag = args.includes('--bin') ? '--bin' : '--example';
+      const name = args.includes('--lib') ? 'bilikara_runtime' : args[args.indexOf(flag) + 1];
+      require('node:assert/strict').deepEqual(args.slice(end + 2), ['--locked', '--target', 'host-tuple', '--message-format=json']);
+      const executable = directory + '/mutable';
+      fs.rmSync(executable, {force: true});
+      fs.writeFileSync(executable, variant, {mode: 0o755});
+      console.log(JSON.stringify({reason: 'compiler-artifact', target: {name}, profile: {test: args[0] === 'test'}, executable}));`;
+    writeFileSync(path.join(directory, 'cargo'), cargo, {mode: 0o755});
+    const env = {...process.env, PATH: directory, RUNNER_TEMP: directory, GITHUB_ENV: envFile};
+    const prepared = spawnSync(process.execPath, ['scripts/ci_prepare_fixtures.mjs', 'shared'],
+      {env, encoding: 'utf8', input: 'tests/portable_loudness.test.mjs\n', timeout: 20000});
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const file = readFileSync(envFile, 'utf8').trim().slice('BILIKARA_CI_RUNTIME_FIXTURES='.length);
+    const lookup = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import {readFileSync} from 'node:fs';
+      import * as fixtures from './tests/native_runtime_artifacts.mjs';
+      for (const [get, expected] of [
+        [fixtures.buildPortableLoudnessAlpha, 'build --features native-host,portable-loudness --example portable_loudness_alpha'],
+        [fixtures.buildNativeAlpha, 'build --features native-host --example native_host_alpha'],
+        [fixtures.buildPortableLoudnessTests, 'test --features native-host,portable-loudness --lib --no-run'],
+        [fixtures.buildNativeHost, 'build --features native-host --bin bilikara-desktop-host'],
+      ]) assert.equal(readFileSync(await get(), 'utf8'), expected);
+      await assert.rejects(fixtures.buildPurekTests(), /Missing prepared fixture/);
+    `], {env: {...env, PATH: '', BILIKARA_CI_RUNTIME_FIXTURES: file}, encoding: 'utf8', timeout: 20000});
+    assert.equal(lookup.status, 0, lookup.stderr);
+  } finally { rmSync(directory, {recursive: true, force: true}); }
 });
 
 test('the workflow passes the matrix shard and verifies receipts from the test command', () => {
@@ -241,18 +300,16 @@ test('selection refuses shell commands, unsupported flags and aggregates that al
   assert.throws(() => selectTests(['aggregate'], fake, () => "import './a.test.mjs';\ntest('own',()=>{});"), /only imports/);
 });
 
-test('Linux C cache saves only after real prerequisites pass and before unrelated test gates', () => {
+test('the Linux libav job saves the verified C cache only after its real prerequisites pass', () => {
   const workflow = desktopWorkflow;
   const restore = workflow.indexOf('name: Cache verified Linux media test libraries');
   const build = workflow.indexOf('name: Build libav prerequisite');
   const verify = workflow.indexOf('name: Verify real libav prerequisite contracts');
   const save = workflow.indexOf('name: Save verified Linux media test libraries');
-  const tests = workflow.indexOf('name: Run unit tests');
-  assert.ok(restore >= 0 && restore < build && build < verify && verify < save && save < tests);
-  const browsers = workflow.indexOf('npm exec -- playwright install --with-deps chromium webkit');
-  assert.ok(browsers >= 0 && browsers < verify, 'real L1 decoder tests need both installed engines before their first consumer');
+  assert.ok(restore >= 0 && restore < build && build < verify && verify < save);
   assert.match(workflow.slice(restore, build), /actions\/cache\/restore@v5/);
-  const saving = workflow.slice(save, tests);
+  const saving = desktopStep('Save verified Linux media test libraries');
+  assert.match(saving, /if: inputs\.suite == 'libav' && steps\.test-libav-cache\.outputs\.cache-hit != 'true'/);
   assert.match(saving, /actions\/cache\/save@v5/);
   assert.match(saving, /steps\.test-libav-key\.outputs\.key/);
   assert.doesNotMatch(saving, /always\(\)|continue-on-error/);

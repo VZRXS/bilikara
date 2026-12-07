@@ -37,16 +37,21 @@ test('real local and CI entries keep required native validation after the prefix
   assert.equal(scripts['test:libav-wrapper'], 'node --test tests/libav_xtask_wrapper.test.mjs tests/libav_prerequisite_entry.test.mjs');
   assert.equal(scripts['test:libav-prerequisites'], 'node --test tests/libav_prerequisite_contract.test.mjs');
   assert.ok(!scripts['test:desktop-build'].includes('libav_prerequisite_contract'), 'early desktop fixtures cannot become an all-skipped real-library gate');
-  const workflow = desktopWorkflow.replace(/\r\n/g, '\n');
   const job = desktopChecks;
   const wrapper = job.indexOf('node scripts/ci_tests.mjs tooling'), real = job.indexOf('npm run test:libav-prerequisites');
   const prefix = job.indexOf('echo "BILIKARA_TEST_LIBAV_COMPANION=');
   assert.ok(wrapper >= 0 && prefix > wrapper && real > prefix);
   for (const setup of ['actions/setup-node@v6', 'node-version: 24', 'uses: ./.github/actions/rust-toolchain', 'cargo test --manifest-path xtask/Cargo.toml --locked --target host-tuple']) assert.ok(job.indexOf(setup) >= 0 && job.indexOf(setup) < wrapper, setup);
-  assert.ok(job.indexOf('bash media-libav/build-posix-libraries.sh') < prefix);
-  assert.ok(job.indexOf('libav-companion --prefix') < prefix);
-  const block = job.split(/^      - name:/m).find(step => step.includes('npm run test:libav-prerequisites'));
-  assert.match(block, /if: runner.os == 'Linux'/); assert.match(block, /shell: bash/); assert.match(block, /set -euo pipefail\s+npm run test:libav-prerequisites/);
+  for (const command of ['bash media-libav/build-posix-libraries.sh', 'libav-companion --prefix']) {
+    const index = job.indexOf(command);
+    assert.ok(index >= 0 && index < prefix, command);
+  }
+  const block = job.split('\n      - name: ').find(step => step.startsWith('Verify real libav prerequisite contracts\n'));
+  assert.ok(block, 'missing real libav prerequisite step');
+  assert.match(block, /^        id: libav$/m);
+  assert.match(block, /^        if: inputs\.suite == 'libav'$/m);
+  assert.match(block, /^        shell: bash$/m);
+  assert.match(block, /set -euo pipefail\s+npm run test:libav-prerequisites/);
   assert.doesNotMatch(block, /\|\|\s*true|continue-on-error|python/);
   for (const command of ['node scripts/ci_tests.mjs tooling', 'npm run test:libav-prerequisites']) assert.equal(job.split(command).length, 2, `run ${command} once`);
   for (const file of ['tests/test_libav_prerequisite_contract.py', 'tests/test_libav_xtask_wrapper.py']) assert.equal(existsSync(path.join(root, file)), false, `retire ${file}`);

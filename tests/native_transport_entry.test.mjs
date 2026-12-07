@@ -1,4 +1,4 @@
-import {desktopWorkflow, desktopChecks} from './ci_workflow_support.mjs';
+import {desktopChecks} from './ci_workflow_support.mjs';
 import { readSourceText as readFileSync } from './frontend_contract_support.mjs';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -15,7 +15,6 @@ test('transport browser command validates arguments before building or starting 
 });
 
 test('normal transport gate runs once after actual native inputs and installed Chromium; old drivers are retired', () => {
-  const workflow=desktopWorkflow;
   const checks=desktopChecks;
   const command='node scripts/ci_tests.mjs shared --shard "$SHARD"', entry='npm run test:native-transport-entry';
   for(const invocation of [command,entry]) assert.equal(checks.split('\n').filter(line=>line.trim()===invocation).length,1);
@@ -23,8 +22,11 @@ test('normal transport gate runs once after actual native inputs and installed C
   assert.equal(block.match(/^\s*if: (.+)$/m)?.[1],
     "inputs.suite == 'shared'");
   assert.match(block,/set -euo pipefail/);
-  assert.ok(block.indexOf('playwright install --with-deps chromium webkit')<block.indexOf(command));
-  assert.ok(checks.indexOf('BILIKARA_TEST_LIBAV_COMPANION=')<checks.indexOf(command));
+  const sharedRun = checks.indexOf(command);
+  for (const prerequisite of ['playwright install --with-deps chromium webkit', 'echo "BILIKARA_TEST_LIBAV_COMPANION=']) {
+    const index = checks.indexOf(prerequisite);
+    assert.ok(index >= 0 && index < sharedRun, prerequisite);
+  }
   assert.doesNotMatch(block,/python|continue-on-error|\|\| true/);
   const scripts=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8')).scripts;
   assert.equal(scripts['test:native-transport'],'node --test tests/native_transport.test.mjs tests/native_transport_browser.test.mjs');

@@ -71,6 +71,15 @@ export async function resolveCiPlan({github, context, requested = 'fast', warn =
   }
 }
 
+const shardCounts = {cast: 2, shared: 4};
+function shardRows(suite) {
+  const count = shardCounts[suite];
+  return Array.from({length: count}, (_, index) => {
+    const shard = `${index + 1}/${count}`;
+    return {label: `Linux ${suite} ${shard}`, os: 'ubuntu-latest', kind: 'desktop', suite, shard};
+  });
+}
+
 // Keep the complete definition reviewable in ci.yml. Gate validates that actual
 // definition, not a second preflight output that could drift from execution.
 export const ciPlatforms = [
@@ -81,10 +90,9 @@ export const ciPlatforms = [
   {label: 'iOS', os: 'xcode-27', kind: 'mobile'},
   {label: 'Linux libav', os: 'ubuntu-latest', kind: 'desktop', suite: 'libav'},
   {label: 'Linux companion', os: 'ubuntu-latest', kind: 'desktop', suite: 'companion'},
-  {label: 'Linux cast 1/2', os: 'ubuntu-latest', kind: 'desktop', suite: 'cast', shard: '1'},
-  {label: 'Linux cast 2/2', os: 'ubuntu-latest', kind: 'desktop', suite: 'cast', shard: '2'},
+  ...shardRows('cast'),
   {label: 'Linux native business', os: 'ubuntu-latest', kind: 'desktop', suite: 'business'},
-  ...[1, 2, 3, 4].map(i => ({label: `Linux shared ${i}/4`, os: 'ubuntu-latest', kind: 'desktop', suite: 'shared', shard: `${i}/4`})),
+  ...shardRows('shared'),
 ];
 
 export function readCiPlatformMatrix(workflow) {

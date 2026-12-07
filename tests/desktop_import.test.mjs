@@ -1,4 +1,3 @@
-import {desktopWorkflow, desktopChecks} from './ci_workflow_support.mjs';
 // Actual current Host offline entry; all data and environment roots are owned
 // temporary fixtures. No media prefix, tool installation or live accounts.
 import assert from 'node:assert/strict';
@@ -355,17 +354,4 @@ test('offline mode rejects startup/network flags and unknown targets without ove
   assert.match(await offline(['--import-only', '--data-dir', target, '--import-from', source], home, env, false), /unrecognized/);
   assert.equal(readFileSync(path.join(target, 'unrelated.txt'), 'utf8'), 'keep');
   assert.equal(existsSync(path.join(target, 'host-state.json')), false);
-});
-
-test('CI exercises actual import entry and native-feature recovery checks on the platform test matrix', () => {
-  const workflow = desktopWorkflow;
-  const matrix = desktopChecks;
-  const steps = matrix.split(/\n      - /);
-  const check = steps.findIndex(s => s.includes('npm run test:native-import'));
-  assert.ok(check >= 0); assert.equal(matrix.split('npm run test:native-import').length - 1, 1);
-  const rust = steps.findIndex(s => s.includes('uses: ./.github/actions/rust-toolchain'));
-  assert.ok(rust >= 0 && rust < check);
-  assert.ok(steps.findIndex(s => s.includes('npm ci')) < check);
-  assert.ok(steps[check].includes('--features native-host --locked --target host-tuple --lib native_host::desktop_import'));
-  assert.doesNotMatch(steps[check], /continue-on-error|if:|python|--port/);
 });

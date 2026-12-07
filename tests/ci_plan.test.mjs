@@ -5,9 +5,8 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {ciPlan, checkCiGate, groupCiPlatformResults, readCiPlatformMatrix, ciPlatforms, changeKind, resolveCiPlan, verifyCiPlatformJobs} from '../scripts/ci_scope.mjs';
 
-const linuxSuites = ['Linux libav', 'Linux companion', 'Linux cast 1/2', 'Linux cast 2/2', 'Linux native business',
-  'Linux shared 1/4', 'Linux shared 2/4', 'Linux shared 3/4', 'Linux shared 4/4'];
-const platformNames = ['Linux', 'Windows', 'macOS', 'Android', 'iOS', ...linuxSuites];
+const linuxSuites = ciPlatforms.filter(row => row.suite).map(row => row.label);
+const platformNames = ciPlatforms.map(row => row.label);
 const required = {
   full: ['desktop', 'mobile', 'auxiliary'], frontend: ['frontend', 'auxiliary'], docs: ['docs'],
 };
@@ -245,8 +244,42 @@ test('a green Linux job cannot hide an unexecuted test suite', async () => {
   }
 });
 
-test('Gate rejects a missing shared shard in either the static matrix or successful REST jobs', async () => {
-  for (const label of linuxSuites.filter(name => name.includes('shared'))) {
+test('Full CI requires the real libav step on exactly one Linux desktop runner', () => {
+  const matrix = readCiPlatformMatrix(workflow);
+  const libav = {label: 'Linux libav', os: 'ubuntu-latest', kind: 'desktop', suite: 'libav'};
+  assert.deepEqual(matrix.include.filter(row => row.suite === 'libav'), [libav]);
+  const platforms = workflow.split('\n  platforms:\n')[1].split(/\n  [\w-]+:\n/)[0];
+  assert.match(platforms, /^    runs-on: \$\{\{ matrix\.os \}\}$/m);
+  const row = '          - ' + JSON.stringify(libav) + '\n';
+  for (const replacement of ['', row.replace('ubuntu-latest', 'windows-latest')]) {
+    assert.throws(() => readCiPlatformMatrix(workflow.replace(row, replacement)), /Incomplete or unexpected CI platforms/);
+  }
+});
+
+test('the libav receipt depends on the real step outcome and Full Gate rejects a skipped receipt', async () => {
+  const action = readFileSync(new URL('../.github/actions/desktop-checks/action.yml', import.meta.url), 'utf8');
+  const output = action.split('  executed-suite:')[1].split('  executed-shard:')[0];
+  const expression = output.match(/value: >-\s+\$\{\{([\s\S]*?)\}\}/)[1];
+  // Actions accepts hyphenated step IDs in property notation.
+  const executedSuite = new Function('steps', 'return (' + expression.replace(/steps\.([\w-]+)/g, "steps['$1']") + ');');
+  for (const outcome of ['success', 'skipped', 'failure', 'cancelled']) {
+    const steps = Object.fromEntries([...action.matchAll(/^      id: ([\w-]+)/gm)].map(([, id]) => [id, {outcome: 'skipped'}]));
+    steps.libav.outcome = outcome;
+    assert.equal(executedSuite(steps), outcome === 'success' ? 'libav' : '');
+  }
+  const receipt = workflow.split('      - name: Verify Linux suite execution\n')[1].split('      - name:')[0];
+  assert.match(receipt, /^        if: matrix\.suite$/m);
+  assert.match(receipt, /EXPECTED_SUITE: \$\{\{ matrix\.suite \}\}/);
+  assert.match(receipt, /EXECUTED_SUITE: \$\{\{ steps\.desktop\.outputs\.executed-suite \}\}/);
+  assert.match(receipt, /set -euo pipefail\s+test "\$EXECUTED_SUITE" = "\$EXPECTED_SUITE"\s*$/m);
+  assert.doesNotMatch(receipt, /continue-on-error/);
+  const fixture = jobsFixture();
+  fixture.jobs.find(job => job.name === 'Linux libav').steps[0].conclusion = 'skipped';
+  await assert.rejects(evaluateGate(healthy(ciPlan()), fixture), /Linux libav: missing successful test execution/);
+});
+
+test('Gate rejects a missing cast or shared shard in either the static matrix or successful REST jobs', async () => {
+  for (const {label} of ciPlatforms.filter(row => row.shard)) {
     const without = workflow.split('\n').filter(line => !line.includes(`"label":"${label}"`)).join('\n');
     assert.throws(() => readCiPlatformMatrix(without), /Incomplete or unexpected/);
     const fixture = jobsFixture();
@@ -360,6 +393,29 @@ test('cache rotation preserves branch visibility, unmanaged caches and priority 
     row(3, 'v0-bk-rust-Linux-X64-test---fork', 'build/next-ci'), row(4, 'unrelated'),
     row(5, 'libav-v3-Linux-x86_64-' + 'a'.repeat(64)), row(6, 'v0-bk-rust-macOS-ARM64-test---new'),
     row(7, 'v0-rust-ci-desktop-bundle-workspace-v1-old')];
-  assert.deepEqual(obsoleteCaches(rows), {remove: [7, 1], bytes: 50});
-  assert.deepEqual(obsoleteCaches(rows, 30), {remove: [7, 1, 2, 3], bytes: 30});
+  for (const repo of ['kevinx96/bilikara', 'VZRXS/bilikara', 'someone/bilikara-next', undefined]) {
+    const skipped = obsoleteCaches(repo, rows, 0);
+    assert.deepEqual(skipped.remove, []);
+    assert.equal(skipped.bytes, 70);
+    assert.match(skipped.skipped, /disabled for repository/);
+  }
+  assert.deepEqual(obsoleteCaches('VZRXS/bilikara-next', rows), {remove: [7, 1], bytes: 50});
+  assert.deepEqual(obsoleteCaches('kevinx96/bilikara-next', rows, 30), {remove: [7, 1, 2, 3], bytes: 30});
+});
+
+test('cache deletion tolerates an ID evicted after listing and propagates other failures', async () => {
+  const {pruneCaches} = await import('../scripts/ci_cache.mjs');
+  const calls = [], logs = [];
+  let status = 404;
+  const args = {context: {repo: {owner: 'VZRXS', repo: 'bilikara-next'}}, core: {info: msg => logs.push(msg)},
+    github: {paginate: async () => [1, 2, 3].map(id => ({id, ref: 'refs/heads/main', size_in_bytes: 1,
+      key: 'bk-npm-Linux-X64--' + id, created_at: String(id), last_accessed_at: String(id)})),
+    rest: {actions: {deleteActionsCacheById: async ({cache_id}) => {
+      calls.push(cache_id);
+      if (cache_id === 2) throw Object.assign(new Error('delete failed'), {status});
+    }}}}};
+  await pruneCaches(args);
+  assert.deepEqual(calls, [2, 1]);
+  assert.ok(logs.some(msg => msg.includes('already removed')));
+  for (status of [403, 500]) await assert.rejects(pruneCaches(args), /delete failed/);
 });

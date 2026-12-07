@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-case "${1:-}" in 1|2) shard=$1 ;; *) exit 2 ;; esac
+[[ ${1:-} =~ ^([1-9][0-9]{0,3})/([1-9][0-9]{0,3})$ ]] || exit 2
+shard=${BASH_REMATCH[1]}
+parts=${BASH_REMATCH[2]}
+(( shard <= parts )) || exit 2
 test -f "$BILIKARA_TEST_CAST_COMPANION"
 work=$(mktemp -d "$RUNNER_TEMP/cast-cases.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -9,13 +12,15 @@ cargo_test=(cargo test --manifest-path rust-runtime/Cargo.toml --locked --target
 "${cargo_test[@]}" native_host::cast_session:: --ignored --list | sed -n 's/: test$//p' | LC_ALL=C sort > "$work/actual"
 diff -u "$manifest" "$work/actual"
 # Alternating sorted names leave the two longest cases on different runners.
-for part in 1 2; do
-  awk -v part="$part" '(NR - 1) % 2 + 1 == part' "$manifest" > "$work/$part"
+chunks=()
+for ((part=1; part<=parts; part++)); do
+  awk -v part="$part" -v parts="$parts" '(NR - 1) % parts + 1 == part' "$manifest" > "$work/$part"
   test -s "$work/$part"
+  chunks+=("$work/$part")
 done
-LC_ALL=C sort "$work/1" "$work/2" > "$work/union"
+LC_ALL=C sort "${chunks[@]}" > "$work/union"
 diff -u "$manifest" "$work/union"
 mapfile -t cases < "$work/$shard"
 "${cargo_test[@]}" --ignored --exact --test-threads=1 "${cases[@]}" 2>&1 | tee "$work/results"
 grep -Eq "^test result: ok\. ${#cases[@]} passed; 0 failed; 0 ignored;" "$work/results"
-printf 'shard=%s\n' "$shard" >> "$GITHUB_OUTPUT"
+printf 'shard=%s\n' "$1" >> "$GITHUB_OUTPUT"

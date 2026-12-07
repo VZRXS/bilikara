@@ -5,7 +5,11 @@ function family(key) {
     ?? key.match(/^(xcodegen-[^-]+-[^-]+|bilikara-ffmpeg-signed-source)-/)?.[1];
 }
 
-export function obsoleteCaches(rows, budget = 9_000_000_000) {
+export function obsoleteCaches(repository, rows, budget = 9_000_000_000) {
+  if (!['vzrxs/bilikara-next', 'kevinx96/bilikara-next'].includes(repository?.toLowerCase())) {
+    return {remove: [], bytes: rows.reduce((sum, row) => sum + row.size_in_bytes, 0),
+      skipped: `Cache cleanup is disabled for repository ${repository}.`};
+  }
   const remove = [], latest = new Map();
   let bytes = 0;
   // Snapshot the entire inventory before deleting by immutable ID. A concurrent
@@ -32,4 +36,23 @@ export function obsoleteCaches(rows, budget = 9_000_000_000) {
     bytes -= row.size_in_bytes;
   }
   return {remove, bytes};
+}
+
+export async function pruneCaches({github, context, core}) {
+  const repository = `${context.repo.owner}/${context.repo.repo}`;
+  const rows = await github.paginate(github.rest.actions.getActionsCacheList, {...context.repo, per_page: 100});
+  const plan = obsoleteCaches(repository, rows);
+  if (plan.skipped) {core.info(plan.skipped); return;}
+  let removed = 0;
+  for (const cache_id of plan.remove) {
+    try {
+      await github.rest.actions.deleteActionsCacheById({...context.repo, cache_id});
+      removed++;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      core.info(`Cache ${cache_id} was already removed.`);
+    }
+  }
+  core.info(`Removed ${removed} caches; estimated remaining bytes: ${plan.bytes}`);
+  if (plan.bytes > 9_000_000_000) core.warning('Protected or unmanaged caches exceed the build cache budget.');
 }

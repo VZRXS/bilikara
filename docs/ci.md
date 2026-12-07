@@ -59,15 +59,40 @@ and repeat with `--shard 1/4` through `--shard 4/4`. Stdout contains one file
 per line. Stderr reports the count and estimated wall time at concurrency two.
 Frontend and tooling retain their existing unsharded execution.
 
-Update `scripts/ci_shared_timings.json` from a comparable successful Linux run.
-Sum top-level test durations by leaf file in seconds, without double counting
-nested cases. Put measured paths in `measuredSeconds` and remove them from
-`estimatedFiles`. The initial estimates distribute the historical unmeasured
-remainder evenly. Dropped files no longer contribute to load. A new path absent
+The initial 144-file table contains 18 measured files and 126 estimates of
+8.64 seconds each. The projected shard times include those estimates. After
+the first successful hosted Full CI, save the four shared jobs' spec logs and
+use `--list --shard i/4` at the run's commit to identify each job's files.
+Match top-level case names in each log to their leaf source files, sum passing
+top-level durations per file, and convert milliseconds to seconds. Count suites
+once, excluding their nested case durations. For each fully measured file, set
+its value in `measuredSeconds` in `scripts/ci_shared_timings.json` and remove
+it from `estimatedFiles`. Keep ambiguous or incomplete measurements estimated
+until a comparable per-file run supplies the missing duration. Rerun all four
+list commands and the shared CLI union contract, then compare the new predicted
+loads with observed shared-test step times in the next run.
+
+Dropped files no longer contribute to load. A new path absent
 from the table goes to SHA-256(path)'s first big-endian uint32 modulo N.
 Longest-processing-time-first then assigns known files to the least loaded
-shard, with path order breaking duration ties. Run the shard CLI contract test
-after updating weights. Durations affect assignment only.
+shard, with path order breaking duration ties. Durations affect assignment only.
+
+Each Linux shared and business job prepares its Runtime executables with the
+same locked host target, features and test profile used by the fixture helpers.
+The selected files determine the extra shared fixtures if weights change.
+
+| Job (initial assignment) | Prepared Runtime targets |
+| --- | --- |
+| All four shared jobs | `native_host_alpha` and `bilikara-desktop-host` with `native-host` |
+| Shared with `portable_loudness.test.mjs` (2/4) | Also `portable_loudness_alpha` and the lib test binary, both with `native-host,portable-loudness` (Symphonia) |
+| Shared with `app_update_startup_browser.test.mjs` (4/4) | Also `update_preferences_fixture` with `native-host` |
+| Linux native business | Both ordinary Host targets, portable alpha, `native_host_http` and `validate_announcements` with their Host features, plus default-feature `bilikara-catalog-refresh`, `native_images`, `native_desktop_login`, `native_playlist_stress` and `libav_metadata` |
+
+Preparation pins each Cargo-reported executable beside the original so later
+feature switches cannot replace it. Timed fixture hooks resolve the exact
+argument list in the job manifest without invoking Cargo or taking the build
+lock. A missing variant fails immediately. The business job separately builds
+both release FFI libraries before Python tests.
 
 The update-preferences browser fixture compiles the shell's actual file adapter
 as a test-only Runtime example, reusing the prepared Host graph without building
@@ -125,9 +150,12 @@ Cache keys still include SDK, ABI, toolchain and lockfile identities. Every
 restored XcodeGen archive and libav input receives its ordinary verification.
 
 The default branch's Prune build caches workflow runs after CI, Bundle or their
-Release caller finishes on a writer branch. Only this maintenance job receives
+Release caller finishes on a writer branch. Only `VZRXS/bilikara-next` and `kevinx96/bilikara-next` enable deletion.
+Other repositories, including `kevinx96/bilikara`, log the reason and skip the
+write-enabled job. Only this maintenance job receives
 Actions write permission. It snapshots all pages, keeps the newest creation per
-owned family per visible branch scope, and deletes stale IDs. It drops older
+owned family per visible branch scope, and deletes stale IDs. A deletion returning HTTP 404 counts as already gone;
+other deletion errors fail the job. It drops older
 disposable families by last access above 9 GB, reserving the macOS test graph
 and Linux C libraries. Unrelated caches count toward the budget. The job logs
 estimated remaining bytes and warns if protected/unmanaged entries alone exceed

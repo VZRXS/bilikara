@@ -1,7 +1,7 @@
 // Child Cargo builds, never links Runtime into xtask or selects a stale glob.
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import {appendFileSync, constants, copyFileSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync} from 'node:fs';
+import {accessSync, appendFileSync, constants, copyFileSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import { root, runNative } from './desktop_construction_support.mjs';
@@ -213,11 +213,35 @@ export function publish(executable, directory, {remove = unlinkSync} = {}) {
   return destination;
 }
 
-async function artifact(args, name, test) {
+// A Linux CI job prepares exact argument/feature variants before starting its
+// timed test processes. An incomplete manifest must fail before acquiring a lock.
+function artifact(args, name, test) {
+  const key = args.join(' ');
+  const get = async () => {
+    const file = process.env.BILIKARA_CI_RUNTIME_FIXTURES;
+    if (!file) return buildArtifact(args, name, test, 300_000);
+    const executable = JSON.parse(readFileSync(file, 'utf8'))[key];
+    assert.ok(typeof executable === 'string' && path.isAbsolute(executable), `Missing prepared fixture: ${key}`);
+    assert.ok(statSync(executable).isFile(), `Invalid prepared fixture: ${executable}`);
+    accessSync(executable, constants.X_OK);
+    return executable;
+  };
+  get.prepare = async () => {
+    const executable = await buildArtifact(args, name, test, 30 * 60_000);
+    // publish() owns the first link until process exit. Keep a job-owned link
+    // in the same directory through later Cargo relinks and test subprocesses.
+    const pinned = executable + '.' + randomUUID() + '.ci';
+    linkSync(executable, pinned);
+    return [key, pinned];
+  };
+  return get;
+}
+
+async function buildArtifact(args, name, test, timeout) {
   const directory = await selectedTargetDirectory();
   return exclusive(directory, async () => {
     const result = await runNative('cargo', [...args, '--manifest-path', manifest,
-      '--locked', '--target', 'host-tuple', '--message-format=json'], environment(), 300_000);
+      '--locked', '--target', 'host-tuple', '--message-format=json'], environment(), timeout);
     const messages = result.stdout.trim().split('\n').filter(Boolean).map(JSON.parse);
     assert.equal(result.status, 0, messages.filter(record => record.reason === 'compiler-message').map(record => record.message.rendered).join('\n') + result.stderr);
     const records = messages.filter(record => record.reason === 'compiler-artifact'
@@ -232,16 +256,17 @@ async function artifact(args, name, test) {
     return publish(records[0].executable, directory);
   });
 }
-export const buildMediaDriver = () => artifact(['build', '--example', 'libav_metadata'], 'libav_metadata', false);
-export const buildCatalogMaintenance = () => artifact(['build', '--bin', 'bilikara-catalog-refresh'], 'bilikara-catalog-refresh', false);
-export const buildMediaTests = () => artifact(['test', '--lib', '--no-run'], 'bilikara_runtime', true);
-export const buildPurekTests = () => artifact(['test', '--features', 'native-host', '--lib', '--no-run'], 'bilikara_runtime', true);
-export const buildNativeHost = () => artifact(['build', '--features', 'native-host', '--bin', 'bilikara-desktop-host'], 'bilikara-desktop-host', false);
-export const buildNativeHostHttp = () => artifact(['test', '--features', 'native-host', '--test', 'native_host_http', '--no-run'], 'native_host_http', true);
-export const buildNativeAlpha = () => artifact(['build', '--features', 'native-host', '--example', 'native_host_alpha'], 'native_host_alpha', false);
-export const buildUpdatePreferences = () => artifact(['build', '--features', 'native-host', '--example', 'update_preferences_fixture'], 'update_preferences_fixture', false);
-export const buildPortableLoudnessAlpha = () => artifact(['build', '--features', 'native-host,portable-loudness', '--example', 'portable_loudness_alpha'], 'portable_loudness_alpha', false);
-export const buildPortableLoudnessTests = () => artifact(['test', '--features', 'native-host,portable-loudness', '--lib', '--no-run'], 'bilikara_runtime', true);
-export const buildNativeImages = () => artifact(['test', '--test', 'native_images', '--no-run'], 'native_images', true);
-export const buildDesktopLoginTests = () => artifact(['test', '--test', 'native_desktop_login', '--no-run'], 'native_desktop_login', true);
-export const buildPlaylistStressTests = () => artifact(['test', '--test', 'native_playlist_stress', '--no-run'], 'native_playlist_stress', true);
+export const buildMediaDriver = artifact(['build', '--example', 'libav_metadata'], 'libav_metadata', false);
+export const buildCatalogMaintenance = artifact(['build', '--bin', 'bilikara-catalog-refresh'], 'bilikara-catalog-refresh', false);
+export const buildMediaTests = artifact(['test', '--lib', '--no-run'], 'bilikara_runtime', true);
+export const buildPurekTests = artifact(['test', '--features', 'native-host', '--lib', '--no-run'], 'bilikara_runtime', true);
+export const buildNativeHost = artifact(['build', '--features', 'native-host', '--bin', 'bilikara-desktop-host'], 'bilikara-desktop-host', false);
+export const buildNativeHostHttp = artifact(['test', '--features', 'native-host', '--test', 'native_host_http', '--no-run'], 'native_host_http', true);
+export const buildNativeAlpha = artifact(['build', '--features', 'native-host', '--example', 'native_host_alpha'], 'native_host_alpha', false);
+export const buildUpdatePreferences = artifact(['build', '--features', 'native-host', '--example', 'update_preferences_fixture'], 'update_preferences_fixture', false);
+export const buildPortableLoudnessAlpha = artifact(['build', '--features', 'native-host,portable-loudness', '--example', 'portable_loudness_alpha'], 'portable_loudness_alpha', false);
+export const buildPortableLoudnessTests = artifact(['test', '--features', 'native-host,portable-loudness', '--lib', '--no-run'], 'bilikara_runtime', true);
+export const buildNativeImages = artifact(['test', '--test', 'native_images', '--no-run'], 'native_images', true);
+export const buildDesktopLoginTests = artifact(['test', '--test', 'native_desktop_login', '--no-run'], 'native_desktop_login', true);
+export const buildPlaylistStressTests = artifact(['test', '--test', 'native_playlist_stress', '--no-run'], 'native_playlist_stress', true);
+export const buildValidateAnnouncements = artifact(['build', '--features', 'native-host', '--example', 'validate_announcements'], 'validate_announcements', false);

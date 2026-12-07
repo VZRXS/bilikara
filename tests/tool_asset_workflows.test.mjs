@@ -574,17 +574,18 @@ test('cast runner partitions the real allowlist and fails listing, selection and
     const invoke = (part, fault) => runBash(body, directory, {...process.env, PART: part, FAULT: fault,
       RUNNER_TEMP: '.', BILIKARA_TEST_CAST_COMPANION: 'companion', GITHUB_OUTPUT: 'receipt'});
     const all = [];
-    for (const part of ['1', '2']) {
+    const shards = readCiPlatformMatrix(ci).include.filter(row => row.suite === 'cast').map(row => row.shard);
+    for (const part of shards) {
       const result = await invoke(part, '');
       assert.equal(result.status, 0, result.stderr);
       const selected = readFileSync(path.join(directory, 'selected'), 'utf8').trimEnd().split('\n');
-      assert.deepEqual(selected, names.filter((_, i) => i % 2 + 1 === Number(part)));
+      assert.deepEqual(selected, names.filter((_, i) => i % shards.length + 1 === Number(part.split('/')[0])));
       all.push(...selected);
     }
     assert.deepEqual(all.sort(), names);
-    for (const fault of ['drift', 'list-exit', 'count', 'test-exit']) assert.notEqual((await invoke('1', fault)).status, 0, fault);
-    assert.notEqual((await invoke('3', '')).status, 0);
-    assert.equal(readFileSync(path.join(directory, 'receipt'), 'utf8'), 'shard=1\nshard=2\n');
+    for (const fault of ['drift', 'list-exit', 'count', 'test-exit']) assert.notEqual((await invoke(shards[0], fault)).status, 0, fault);
+    for (const invalid of ['3/2', '1/0', '1', '1/2x']) assert.notEqual((await invoke(invalid, '')).status, 0);
+    assert.equal(readFileSync(path.join(directory, 'receipt'), 'utf8'), shards.map(shard => `shard=${shard}\n`).join(''));
   } finally {rmSync(directory, {recursive: true, force: true});}
 });
 
