@@ -94,7 +94,6 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     assert.ok(tv.state.actions.includes('GetProtocolInfo'));
     assert.equal(tv.state.actions.includes('SetDeviceAuthorization'),false,'Plain DLNA classification comes from Rust, never a fabricated Pure K authorization');
     assert.deepEqual(outputPosts,[],'connection does not issue a browser-side duplicate output command');
-    assert.equal((await host.api('/api/state')).media_output.target,'local');
     await page.locator('#purek-close').click();
     await page.locator('#purek-modal').waitFor({state:'hidden'});
     // Native Alpha has no packaged live-TS companion. This is actual missing
@@ -110,6 +109,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       return output.target==='local'&&!state.data.cast?.busy&&control&&!control.checked
         &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#purek-dlna-connect[aria-busy="true"]');
     });
+    assert.equal((await host.api('/api/state')).media_output.target,'local');
     assert.equal(await toggle.isEnabled(),true);
     // Use an actionable label and observe the first POST from this click,
     // including an incorrect local request if the switch toggles the wrong way.

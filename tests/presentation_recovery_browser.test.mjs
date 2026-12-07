@@ -104,11 +104,10 @@ for(const platform of ['desktop','ios']){
       await host.api('/api/player/audio-variant',{item_id:item.id,variant_id:variant,expected_item_incarnation_id:item.item_incarnation_id});
       await page.waitForFunction(variant=>state.data.current_item.selected_audio_variant_id===variant&&state.hostPlaybackSession.phase==='playing',variant);
     }
-    if(platform==='desktop'){
-      // Desktop keeps native output at unity. The supported gain boost creates
-      // its real Web Audio route; iOS already uses that route for volume.
-      await page.evaluate(()=>setLocalPlayerVolume(1.2));
-    }
+    // Request a level that requires the Web Audio route on each platform
+    // before checking the recovered PCM through its real gain node.
+    const gainLevel = platform === 'ios' ? 0.8 : 1.2;
+    await page.evaluate(level => setLocalPlayerVolume(level), gainLevel);
     await page.evaluate(()=>{
       const gain=state.hostPlaybackSession.audio.bilikaraVolumeGain;
       if(!gain)throw Error('WebKit output must use the actual audio gain graph');

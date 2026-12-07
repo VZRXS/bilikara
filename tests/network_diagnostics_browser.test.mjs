@@ -155,6 +155,9 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
       await geometry();
     }
     await page.locator('#android-open-settings').click();
+    // The transition moves Back into a temporary layer. Measure the settled
+    // toolbar once navigation has restored it to the resident heading.
+    await page.locator('#android-page-heading #android-settings-back').waitFor();
     await geometry();
     assert.ok(await page.evaluate(() => window.originalMedia.every(node => node.isConnected)));
     await label.click();
