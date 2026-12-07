@@ -2016,13 +2016,13 @@
         <span data-i18n="gatcha.scope">抽取范围</span>
         <span class="runtime-settings-select-shell"><select id="gatcha-pool-scope" class="runtime-settings-select"></select></span>
       </label>
-      <div class="pool-config-weight-row">
+      <div class="pool-config-weight-row" data-gatcha-personal-pool>
         <span data-i18n="gatcha.poolWeight">抽取概率</span>
         <strong id="gatcha-pool-weight-label">UID 50% | 收藏夹 50%</strong>
         <input type="range" id="gatcha-pool-weight-slider" class="volume-slider pool-config-weight-slider"
           min="0" max="100" step="1" value="50" />
       </div>
-      <div id="gatcha-pool-source-list" class="selection-modal-grid pool-config-source-list" tabindex="0"
+      <div id="gatcha-pool-source-list" class="selection-modal-grid pool-config-source-list" data-gatcha-personal-pool tabindex="0"
         aria-label="卡池来源列表" data-i18n-aria-label="gatcha.poolSourceListLabel">
         <section class="selection-modal-column pool-config-column">
           <div class="pool-config-list-head">

@@ -383,6 +383,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   white-space: nowrap;
 }
 :root .pool-config-list-head + :is(.selection-option-list, .pool-config-option-list) { margin-top: 0; }
+.pool-config-option :is(.selection-option-title, .binding-option-title) {
+  overflow-wrap: anywhere;
+}
+.pool-config-option :is(.selection-option-meta, .binding-option-meta) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 @media (max-width: 600px) {
   :root .selection-modal-grid.pool-config-source-list {
     grid-template-columns: minmax(0, 1fr);
@@ -398,14 +406,18 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   max-width: 100%;
 }
 
-/* Android keeps the Host dialog shell, with Remote's unframed pool sections. */
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card {
+/* Only the source list gives up space when the Host dialog reaches its height limit. */
+:root .gatcha-pool-config-card {
   display: flex;
   flex-direction: column;
 }
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card > :not(.pool-config-source-list) {
+:root .gatcha-pool-config-card > :not(.pool-config-source-list) {
   flex: 0 0 auto;
 }
+:root [data-gatcha-personal-pool][hidden],
+:root #gatcha-pool-config-message:empty { display: none; }
+
+/* Mobile Host uses Remote's unframed pool sections. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-weight-row { margin-top: 18px; }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list {
   grid-template-columns: minmax(0, 1fr);
@@ -451,7 +463,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   font-weight: 400;
   line-height: 1.35;
 }
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) #gatcha-pool-config-message:empty { display: none; }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card .selection-modal-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

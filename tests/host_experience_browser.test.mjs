@@ -339,6 +339,81 @@ test('karaoke stats discards late replies and queued refreshes after close', {
   }
 });
 
+for (const scale of [1, 1.25, 1.5]) {
+  test(`desktop Gacha pool geometry at ${scale * 100}% display scaling`, {skip: nativeLimit, timeout: 120000}, async t => {
+    const {page} = await open(t, chromium, 'host', {deviceScaleFactor: scale}, true);
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    const owners = Array.from({length: 24}, (_, i) => ({uid: String(100 + i), name: 'Music library ' + i, count: 50}));
+    owners[0].name = 'MusicLibrary'.repeat(12);
+    await page.route('**/api/gatcha/pool-config*', route => route.fulfill({json: {ok: true, data: {
+      scope: 'pool', uid_options: owners, favlist_folder_options: [{id: '546', title: 'Favorites', count: 8}],
+    }}}));
+    await page.setViewportSize({width: 700, height: 600});
+    await page.locator('#work-rail-random').click();
+    await page.waitForSelector('.host-tool-sheet-open');
+    const layouts = new Set();
+    for (const [width, height] of [[700,600], [1024,768], [1280,800], [1920,1080]]) {
+      await page.setViewportSize({width, height});
+      for (const lang of ['zh', 'en', 'ja']) {
+        await page.evaluate(lang => setLanguage(lang), lang);
+        await page.locator('#gatcha-pool-config-toggle').click();
+        const scope = page.locator('#gatcha-pool-scope');
+        await page.waitForFunction(() => !elements.poolConfigScope.disabled && !state.poolConfigLoading);
+        for (const theme of ['light', 'dark', 'blue']) {
+          await page.evaluate(theme => applyTheme(theme), theme);
+          const bounds = await page.evaluate(() => {
+            const card = document.querySelector('.gatcha-pool-config-card');
+            const box = node => {
+              const {left, top, right, bottom, height} = node.getBoundingClientRect();
+              return {left, top, right, bottom, height};
+            };
+            const one = selector => box(card.querySelector(selector));
+            return {
+              layout: document.documentElement.dataset.hostColumns, dpr: devicePixelRatio,
+              card: box(card), header: one('.selection-modal-head'), scope: one('#gatcha-pool-scope'),
+              weight: one('#gatcha-pool-weight-label'), slider: one('#gatcha-pool-weight-slider'),
+              list: one('.pool-config-source-list'), actions: one('.selection-modal-actions'),
+              overflowingOption: [...card.querySelectorAll('.pool-config-option')].some(node => node.scrollWidth > node.clientWidth + 1),
+              headings: [...card.querySelectorAll('.pool-config-list-head')].map(head => ({
+                title: box(head.querySelector('h3')), tools: box(head.querySelector('.pool-config-bulk-actions')),
+                button: box(head.querySelector('button')),
+              })),
+            };
+          });
+          layouts.add(bounds.layout);
+          const detail = JSON.stringify({width, lang, theme, ...bounds});
+          assert.equal(bounds.dpr, scale);
+          assert.equal(bounds.scope.height, 34, detail);
+          assert.equal(bounds.overflowingOption, false, detail);
+          for (const {title, tools, button} of bounds.headings) {
+            assert.ok(bounds.slider.bottom <= Math.min(title.top, tools.top) + 0.5, detail);
+            assert.ok(title.right <= tools.left + 0.5 || title.bottom <= tools.top + 0.5, detail);
+            assert.equal(button.height, 30, detail);
+          }
+          for (const [upper, lower] of [[bounds.header,bounds.scope], [bounds.scope,bounds.weight],
+            [bounds.weight,bounds.slider], [bounds.slider,bounds.list], [bounds.list,bounds.actions]]) {
+            assert.ok(upper.bottom <= lower.top + 0.5, detail);
+          }
+          assert.ok(bounds.card.left >= 0 && bounds.card.right <= width && bounds.card.top >= 0
+            && bounds.actions.bottom <= height && bounds.list.height > 0, detail);
+          await scope.selectOption('tag:宝可梦系列');
+          assert.equal(await page.locator('#gatcha-pool-weight-slider').boundingBox(), null);
+          assert.equal(await page.locator('#gatcha-pool-source-list').boundingBox(), null);
+          const compact = await page.locator('.gatcha-pool-config-card').evaluate(node => ({
+            height: node.offsetHeight,
+            gap: node.querySelector('.selection-modal-actions').getBoundingClientRect().top
+              - node.querySelector('.gatcha-scope-row').getBoundingClientRect().bottom,
+          }));
+          assert.ok(compact.height < bounds.card.height && compact.gap >= 0 && compact.gap <= 16, JSON.stringify(compact));
+          await scope.selectOption('pool');
+        }
+        await page.locator('#gatcha-pool-config-modal-cancel').click();
+      }
+    }
+    assert.deepEqual(layouts, new Set(['compact', 'two']));
+  });
+}
+
 for (const role of ['host', 'remote']) {
   test(role + ' karaoke stats keeps history, stage geometry, periods and accessible slides', {
     skip: nativeLimit, timeout: 90000,
@@ -506,18 +581,18 @@ for (const role of ['host', 'remote']) {
     await page.emulateMedia({reducedMotion: 'reduce'});
     if (role === 'host') await page.locator('#work-rail-random').click();
     else await page.setViewportSize({width: 360, height: 740});
-    let scope = 'pool', draws = 0;
+    let saved = {scope: 'pool', uid_weight: 50, excluded_uids: [], excluded_favlist_folders: []}, draws = 0;
     await page.route('**/api/gatcha/pool-config*', route => {
-      if (route.request().method() === 'POST') scope = route.request().postDataJSON().scope;
-      return route.fulfill({json: {ok: true, data: {scope, uid_weight: 50,
-        uid_options: [], favlist_folder_options: [], excluded_uids: [], excluded_favlist_folders: []}}});
+      if (route.request().method() === 'POST') saved = route.request().postDataJSON();
+      return route.fulfill({json: {ok: true, data: {...saved, uid_options: [{uid:'123', name:'Fixture UP', count:4}],
+        favlist_folder_options: [{id:'456', title:'Fixture folder', count:2}]}}});
     });
     const choices = {'category:vocaloid': 'VOCALOID fixture', 'tag:偶像': 'Idol fixture'};
     let drawGate;
     await page.route('**/api/gatcha/candidate*', async route => {
       draws++;
       await drawGate;
-      await route.fulfill({json: {ok: true, data: {bvid: 'BV1234567890', title: choices[scope],
+      await route.fulfill({json: {ok: true, data: {bvid: 'BV1234567890', title: choices[saved.scope],
         catalog_stale: true, catalog_reason: draws === 1 ? 'shrink_rejected' : 'shrink_accepted_after_confirm',
         source: 'sheets', url: 'https://www.bilibili.com/video/BV1234567890'}}});
     });
@@ -528,22 +603,64 @@ for (const role of ['host', 'remote']) {
       if (typeof renderGatchaWorkspace === 'function') renderGatchaWorkspace();
       else renderGatchaView();
     });
+    // Adding and refreshing sources lives in the separate Sources workspace.
+    const sourceInput = page.locator(role === 'host' ? '#modal-follow-uid-input' : '#sources-follow-uid-input');
+    const originalSourceInput = await sourceInput.elementHandle();
+    await sourceInput.evaluate(input => { input.value = '123456'; });
     for (const [choice, title] of Object.entries(choices)) {
       await page.locator('#gatcha-pool-config-toggle').click();
       const select = page.locator('#gatcha-pool-scope');
       await select.waitFor({state: 'visible'});
-      assert.equal(await select.inputValue(), scope);
+      assert.equal(await select.inputValue(), saved.scope);
       const geometry = await select.evaluate(node => {
         const r = node.getBoundingClientRect(), label = node.closest('label').getBoundingClientRect();
         return {height: r.height, layoutHeight: node.offsetHeight, inside: r.left >= label.left && r.right <= label.right + 1};
       });
       assert.equal(geometry.layoutHeight, 34);
       assert.ok(geometry.inside && Math.abs(geometry.height - 34) < 0.5, JSON.stringify(geometry));
+      const sections = page.locator('[data-gatcha-personal-pool]');
+      const visibleSections = page.locator('[data-gatcha-personal-pool]:visible');
+      const weight = page.locator('#gatcha-pool-weight-slider');
+      const uid = page.locator('input[name="gatcha-pool-uid"]');
+      const folder = page.locator('input[name="gatcha-pool-favlist"]');
+      if (saved.scope === 'pool') {
+        await weight.focus();
+        await weight.press('Home');
+        await weight.press('ArrowRight');
+        await uid.uncheck();
+        await folder.uncheck();
+      } else {
+        assert.equal(await visibleSections.count(), 0);
+      }
+      const originalUid = await uid.elementHandle();
+      await select.selectOption(choice);
+      assert.ok(await sections.count() >= 2);
+      assert.equal(await visibleSections.count(), 0);
+      assert.ok(await sections.evaluateAll(nodes => nodes.every(node => node.getClientRects().length === 0)));
+      await select.selectOption('pool');
+      assert.equal(await visibleSections.count(), await sections.count());
+      assert.equal(await sourceInput.inputValue(), '123456');
+      assert.equal(await sourceInput.evaluate((node, original) => node === original, originalSourceInput), true);
+      assert.equal(await uid.evaluate((node, original) => node === original, originalUid), true);
+      assert.equal(await weight.inputValue(), '1');
+      assert.equal(await uid.isChecked(), false);
+      assert.equal(await folder.isChecked(), false);
+      await select.selectOption(choice);
+      await page.locator(role === 'host' ? '#gatcha-pool-config-modal-reset' : '#gatcha-pool-config-sheet-reset').click();
+      assert.equal(await select.inputValue(), 'pool');
+      assert.equal(await weight.inputValue(), '1');
+      assert.equal(await uid.isChecked(), false);
+      assert.equal(await folder.isChecked(), false);
+      assert.equal(await uid.evaluate((node, original) => node === original, originalUid), true);
+      await originalUid.dispose();
       await select.selectOption(choice);
       const save = page.locator(role === 'host' ? '#gatcha-pool-config-modal-save' : '#gatcha-pool-config-sheet-save');
       await save.click();
       await select.waitFor({state: 'hidden'});
-      assert.equal(scope, choice);
+      assert.equal(saved.scope, choice);
+      assert.equal(saved.uid_weight, 1);
+      assert.deepEqual(saved.excluded_uids, ['123']);
+      assert.deepEqual(saved.excluded_favlist_folders, ['456']);
       const button = page.locator(draws ? '#gatcha-retry-button' : '#gatcha-button');
       const previous = draws;
       let releaseDraw;
@@ -564,6 +681,7 @@ for (const role of ['host', 'remote']) {
       assert.equal(draws, previous + 1);
       assert.equal(await button.getAttribute('aria-busy'), null);
     }
+    await originalSourceInput.dispose();
   });
 
   test(role + ' history row menu honors reduced motion at its first painted frame', {

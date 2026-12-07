@@ -20623,6 +20623,10 @@ function resetPoolConfigControls() {
   if (!state.poolConfigDraft || state.poolConfigLoading || state.poolConfigSaving) {
     return;
   }
+  if (window.BilikaraCatalogCategories?.resetCatalogScope(elements.poolConfigScope)) {
+    poolConfigSetMessage("");
+    return;
+  }
   state.poolConfigDraft = {
     ...state.poolConfigDraft,
     scope: state.poolConfigDraft.scope ? "pool" : undefined,
@@ -24250,7 +24254,10 @@ elements.poolConfigModalBackdrop?.addEventListener("click", () => {
   closePoolConfigModal();
 });
 
-elements.poolConfigScope?.addEventListener("change", capturePoolConfigDraftFromControls);
+elements.poolConfigScope?.addEventListener("change", ({ currentTarget }) => {
+  capturePoolConfigDraftFromControls();
+  window.BilikaraCatalogCategories.updatePoolVisibility(currentTarget, currentTarget.value);
+});
 elements.poolConfigWeightSlider?.addEventListener("input", () => {
   capturePoolConfigDraftFromControls();
   updatePoolConfigWeightLabel();

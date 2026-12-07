@@ -13,8 +13,23 @@
     fullFields = new Set(definitions.full_field_tags.map(tagKey));
   }
 
+  function updatePoolVisibility(select, scope) {
+    const dialog = select.closest('[role="dialog"]');
+    for (const section of dialog.querySelectorAll("[data-gatcha-personal-pool]")) {
+      section.hidden = Boolean(scope && scope !== "pool");
+    }
+  }
+
+  function resetCatalogScope(select) {
+    if (!select?.value || select.value === "pool") return false;
+    select.value = "pool";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }
+
   function renderScope(select, value, disabled, translate) {
     if (!select) return;
+    updatePoolVisibility(select, value);
     // An older or source-mode Host only supports its existing local pool.
     select.closest("label").hidden = typeof value !== "string";
     if (typeof value !== "string") {
@@ -45,7 +60,7 @@
         default: return null;
       }
     },
-    load, renderScope, get categories() { return categories; },
+    load, renderScope, updatePoolVisibility, resetCatalogScope, get categories() { return categories; },
     usesFullField: tag => fullFields.has(tagKey(tag)),
   };
 })();
