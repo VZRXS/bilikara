@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFileSync} from 'node:fs';
+import {globSync, readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {ciPlan, checkCiGate, groupCiPlatformResults, readCiPlatformMatrix, ciPlatforms, changeKind, resolveCiPlan, verifyCiPlatformJobs} from '../scripts/ci_scope.mjs';
@@ -385,6 +385,84 @@ test('Docs, Frontend and PR-deduplicated plans do not consult Jobs API; aggregat
   await assert.rejects(evaluateGate(facts, f), /desktop: expected success/);
 });
 
+test('cache writers skip failed jobs and restore remains independent', () => {
+  // Each "- key:" list item, whatever its first key, runs until a nonblank line
+  // at its own indentation or shallower. Steps therefore never merge, and
+  // job-level keys such as a reusable workflow's uses: stay outside them.
+  function listItems(source) {
+    const items = [];
+    let item = null, base = -1;
+    for (const line of source.split(/\r?\n/)) {
+      const indent = line.match(/^[ \t]*/)[0].length;
+      if (item && line.trim() && indent <= base) { items.push(item.join('\n')); item = null; }
+      const start = item ? null : line.match(/^[ \t]*-[ \t]+([\w-]+:.*)$/);
+      if (start) { item = [' '.repeat(indent + 2) + start[1]]; base = indent; } else if (item) item.push(line);
+    }
+    if (item) items.push(item.join('\n'));
+    return items;
+  }
+  const cacheAction = /^(?:swatinem\/rust-cache|actions\/cache(?:\/save)?|gradle\/actions\/setup-gradle)$/;
+  function checkSteps(source, file) {
+    let checked = 0;
+    for (const step of listItems(source)) {
+      // A second uses: would mean two steps merged and one went unchecked.
+      assert.ok((step.match(/^[ \t]*uses:/gm) ?? []).length <= 1, `${file}: one uses: per step`);
+      const action = step.match(/^[ \t]*uses: ([^@\s]+)@/m)?.[1]?.toLowerCase();
+      if (cacheAction.test(action ?? '')) checked++;
+      if (action === 'swatinem/rust-cache') {
+        // rust-cache's post step checks job status unless this input opts out.
+        const onFailure = step.match(/^[ \t]*cache-on-failure:[ \t]*(.*)$/m);
+        if (onFailure) assert.match(onFailure[1], /^(?:false|'false'|"false")\s*(?:#.*)?$/, file);
+      } else if (action === 'actions/cache/save' || action === 'actions/cache') {
+        // An if without status functions gets GitHub's implicit success() guard.
+        const condition = step.match(/^[ \t]*if:[ \t]*([\s\S]*?)(?=\n[ \t]*[\w-]+:|(?![\s\S]))/m)?.[1]?.trim() ?? '';
+        if (/\b(?:always|failure|cancelled|success)\s*\(/i.test(condition)) {
+          const expression = condition.replace(/^[>|]-?\s*/, '').replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+          assert.match(expression, /^success\(\)(?:\s*&&|$)/i, file);
+          // A top-level OR could bypass success(); alternatives inside the
+          // branch predicate are fine. Collapse balanced groups from the inside.
+          let flat = expression;
+          while (/\([^()]*\)/.test(flat)) flat = flat.replace(/\([^()]*\)/g, 'group');
+          assert.doesNotMatch(flat, /\|\||[()]/, file);
+        }
+      } else if (action === 'gradle/actions/setup-gradle') {
+        assert.match(step, /^[ \t]*cache-read-only: true\s*$/m, file);
+      }
+    }
+    return checked;
+  }
+
+  const files = globSync('.github/{workflows/*,actions/*/action}.{yml,yaml}', {cwd: root});
+  // Both workflows and composite actions must be in scope.
+  for (const required of ['.github/workflows/ci.yml', '.github/actions/desktop-checks/action.yml']) {
+    assert.ok(files.some(file => file.replaceAll('\\', '/') === required), required);
+  }
+  let cacheSteps = 0;
+  for (const file of files) {
+    const source = readFileSync(new URL('../' + file.replaceAll('\\', '/'), import.meta.url), 'utf8');
+    // Every cache action reference must belong to a parsed and checked step.
+    const references = [...source.matchAll(/^[ \t]*(?:-[ \t]+)?uses:[ \t]*([^@\s]+)@/gm)]
+      .filter(([, action]) => cacheAction.test(action.toLowerCase())).length;
+    const checked = checkSteps(source, file);
+    assert.equal(checked, references, file);
+    cacheSteps += checked;
+  }
+  assert.ok(cacheSteps > 0, 'the repository has cache steps to check');
+  for (const value of ['true', "'true'", '"true"', '${{ true }}']) {
+    assert.throws(() => checkSteps(`- uses: Swatinem/rust-cache@v2\n  with:\n    cache-on-failure: ${value}`, 'Rust'), /Rust/, value);
+  }
+  checkSteps('- uses: Swatinem/rust-cache@v2\n  with:\n    cache-on-failure: false', 'Rust opt-out');
+  checkSteps('- if: success() && (a || b)\n  uses: actions/cache/save@v5', 'verified save');
+  assert.throws(() => checkSteps('- if: success() || failure()\n  uses: actions/cache/save@v5', 'bypass'), /bypass/);
+  assert.throws(() => checkSteps('- if: always()\n  uses: actions/cache/save@v5', 'libav'), /libav/);
+  assert.throws(() => checkSteps('- if: always()\n  uses: actions/cache@v5', 'restore-save'), /restore-save/);
+  assert.throws(() => checkSteps('- uses: gradle/actions/setup-gradle@v5\n  with:\n    cache-read-only: false', 'Gradle'), /Gradle/);
+  assert.throws(() => checkSteps('- uses: gradle/actions/setup-gradle@v5', 'Gradle default'), /Gradle default/);
+  // A step whose first key is not name/if/uses/id/run is still checked separately.
+  assert.throws(() => checkSteps('- name: Restore\n  uses: actions/checkout@v5\n- env:\n    A: b\n  uses: Swatinem/rust-cache@v2\n  with:\n    cache-on-failure: true', 'env first'), /env first/);
+  assert.throws(() => checkSteps('- uses: actions/checkout@v5\n  uses: actions/cache/save@v5', 'merged'), /merged/);
+});
+
 test('cache rotation preserves branch visibility, unmanaged caches and priority inputs under pressure', async () => {
   const {obsoleteCaches} = await import('../scripts/ci_cache.mjs');
   const row = (id, key, ref = 'main') => ({id, key, ref: 'refs/heads/' + ref, size_in_bytes: 10,
@@ -401,6 +479,27 @@ test('cache rotation preserves branch visibility, unmanaged caches and priority 
   }
   assert.deepEqual(obsoleteCaches('VZRXS/bilikara-next', rows), {remove: [7, 1], bytes: 50});
   assert.deepEqual(obsoleteCaches('kevinx96/bilikara-next', rows, 30), {remove: [7, 1, 2, 3], bytes: 30});
+});
+
+test('cache rotation keeps live entries that share a key but differ in version', async () => {
+  const {obsoleteCaches} = await import('../scripts/ci_cache.mjs');
+  // The two live CI-13 entries: same key and ref, different path/compression version.
+  const key = 'bilikara-ffmpeg-signed-source-9.0.1-v1', ref = 'refs/heads/build/next-ci';
+  const newer = {id: 11697518007, key, ref, size_in_bytes: 12041904,
+    version: 'e80993e9c2c0654076c03a5fd9eaa07815c35a66a4e340adf1de818304402917',
+    created_at: '2026-12-07T08:49:44.316635Z', last_accessed_at: '2026-12-08T00:50:31.930733Z'};
+  const older = {id: 11681630730, key, ref, size_in_bytes: 12042702,
+    version: 'ade8bebd4e78d98d2e5350efbb79e23a77ba4329fb8a5415382962f0d3347bdc',
+    created_at: '2026-12-07T01:22:28.795292Z', last_accessed_at: '2026-12-08T00:35:45.421473Z'};
+  for (const rows of [[newer, older], [older, newer]]) {
+    assert.deepEqual(obsoleteCaches('kevinx96/bilikara-next', rows), {remove: [], bytes: 24084606});
+  }
+  // A superseded entry with the same version still rotates out.
+  const stale = {...older, id: 11600000000, key: 'bilikara-ffmpeg-signed-source-9.0.0-v1',
+    created_at: '2026-12-01T00:00:00Z', last_accessed_at: '2026-12-01T00:00:00Z'};
+  assert.deepEqual(obsoleteCaches('kevinx96/bilikara-next', [newer, older, stale]).remove, [stale.id]);
+  // The budget still applies to both live versions, least recently used first.
+  assert.deepEqual(obsoleteCaches('kevinx96/bilikara-next', [newer, older], 12041904).remove, [older.id]);
 });
 
 test('cache deletion tolerates an ID evicted after listing and propagates other failures', async () => {

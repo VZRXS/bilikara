@@ -20,7 +20,11 @@ export function obsoleteCaches(repository, rows, budget = 9_000_000_000) {
     const group = family(row.key);
     const retired = !group && /-(?:ci-test-workspace-v1|ci-desktop-bundle-workspace-v1)-/.test(row.key);
     if (!group && !retired) continue;
-    const identity = row.ref + '/' + group;
+    // GitHub's version encodes the cached paths and compression. Entries that
+    // share a key but differ in version are separate live caches (for example
+    // two jobs restoring the same source archive to different paths); only a
+    // newer entry with the same version supersedes an older key.
+    const identity = JSON.stringify([row.ref, group, row.version ?? '']);
     if (retired || latest.has(identity)) {
       remove.push(row.id);
       bytes -= row.size_in_bytes;

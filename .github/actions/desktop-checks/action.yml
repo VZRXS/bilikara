@@ -97,8 +97,6 @@ runs:
         prefix-key: bk-rust-${{ runner.os }}-${{ runner.arch }}-test--
         cache-workspace-crates: false
         save-if: ${{ inputs.suite == 'core' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
-        # Keep valid compiler artifacts when a later behavioral test fails.
-        cache-on-failure: true
         # Separate feature sets; rotate once because exact hits are immutable.
         shared-key: ci-test-workspace-v1
 

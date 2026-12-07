@@ -149,8 +149,6 @@ jobs:
           prefix-key: bk-rust-${{ runner.os }}-${{ runner.arch }}-frontend--
           cache-workspace-crates: false
           save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
-          # Keep valid compiler artifacts when a later behavioral test fails.
-          cache-on-failure: true
           shared-key: ci-frontend-workspace-v1
       - name: Build shared Linux Host fixtures
         # The browser suites still select their current compiler-artifact outputs.

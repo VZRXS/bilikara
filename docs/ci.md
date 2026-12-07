@@ -77,12 +77,15 @@ from the table goes to SHA-256(path)'s first big-endian uint32 modulo N.
 Longest-processing-time-first then assigns known files to the least loaded
 shard, with path order breaking duration ties. Durations affect assignment only.
 
-Each Linux shared and business job prepares its Runtime executables with the
-same locked host target, features and test profile used by the fixture helpers.
-The selected files determine the extra shared fixtures if weights change.
+Each Linux libav, companion, shared and business job prepares its Runtime
+executables with `scripts/ci_prepare_fixtures.mjs`, using the same locked host
+target, features and test profile as the fixture helpers. The selected files
+determine the extra shared fixtures if weights change.
 
 | Job (assignment at `8e668cd6`) | Prepared Runtime targets |
 | --- | --- |
+| Linux libav | The default-feature Runtime lib test binary |
+| Linux companion | The `native-host` Runtime lib test binary and `native_host_alpha` |
 | All four shared jobs | `native_host_alpha` and `bilikara-desktop-host` with `native-host` |
 | Shared with `portable_loudness.test.mjs` (3/4) | Also `portable_loudness_alpha` and the lib test binary, both with `native-host,portable-loudness` (Symphonia) |
 | Shared with `app_update_startup_browser.test.mjs` (1/4) | Also `update_preferences_fixture` with `native-host` |
@@ -153,6 +156,9 @@ writes caches. The other allowed writer, `build/next-ci`, exists only in the
 repository used to run CI on our behalf. Branches such as `dev` and `work/*`
 read caches from `main`. When `main` lags behind a branch, its runners compile
 the missing dependencies again on each run.
+Cache saves require all preceding steps to succeed. Rust and dependency
+download post-job saves skip failed jobs, so an early tooling failure cannot
+publish a partial Cargo target under an immutable key.
 
 To let another long-lived branch write caches, run
 `rg -n 'build/next-ci' .github scripts/ci_cache.mjs` from the repository root.
@@ -175,7 +181,10 @@ Release caller finishes on a writer branch. Only `VZRXS/bilikara-next` and `kevi
 Other repositories, including `kevinx96/bilikara`, log the reason and skip the
 write-enabled job. Only this maintenance job receives
 Actions write permission. It snapshots all pages, keeps the newest creation per
-owned family per visible branch scope, and deletes stale IDs. A deletion returning HTTP 404 counts as already gone;
+owned family, cache version and visible branch scope, and deletes stale IDs.
+The version encodes the cached paths and compression, so two live entries that
+share a key but differ in version are both kept; only the budget below can
+remove one of them. A deletion returning HTTP 404 counts as already gone;
 other deletion errors fail the job. It drops older
 disposable families by last access above 9 GB, reserving the macOS test graph
 and Linux C libraries. Unrelated caches count toward the budget. The job logs
