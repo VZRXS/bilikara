@@ -28,6 +28,7 @@
   <link rel="stylesheet" href="/purek-room.css" />
   <link rel="stylesheet" href="/media-output.css" />
   <link rel="stylesheet" href="/network-diagnostics.css" />
+  <link rel="stylesheet" href="/host-desktop.css" />
   <link rel="stylesheet" href="/webview-legacy.css" />
   <script src="/webview83.js"></script>
 </head>
@@ -622,6 +623,7 @@
           <div class="panel-head host-peer-head">
             <div class="host-peer-heading">
               <p class="section-tag" data-i18n="player.tag">Now Playing</p>
+              <p class="stage-context" id="stage-context" hidden><span class="stage-context-singer" id="stage-context-singer"></span><span class="stage-context-next" id="stage-context-next" hidden><span class="stage-context-label" data-i18n="player.nextSongLabel">下一首</span> <span id="stage-context-next-text"></span></span></p>
               <h2 id="current-title">
                 <span id="current-title-text" class="current-title-text" data-i18n="player.noSong">还没有歌曲</span>
               </h2>
@@ -736,6 +738,17 @@
 
           <div class="player-frame" id="player-frame">
             <div class="empty-state">
+              <div class="stage-invite" id="stage-invite">
+                <div class="stage-invite-qr">
+                  <img id="stage-invite-qr-image" class="hidden" alt="手机访问二维码" data-i18n-alt="remote.qrAlt" />
+                  <span id="stage-invite-qr-placeholder" data-i18n="remote.qrLoading">正在生成二维码...</span>
+                </div>
+                <div class="stage-invite-copy">
+                  <h3 data-i18n="player.idleInviteTitle">扫码点歌</h3>
+                  <p data-i18n="player.idleInviteHint">用手机选歌，缓存好后会在这里开始播放。</p>
+                  <span class="stage-invite-url" id="stage-invite-url"></span>
+                </div>
+              </div>
               <p data-i18n="player.empty">把 Bilibili 或 YouTube 视频链接加入点歌列表后，这里会开始播放。</p>
             </div>
             <div class="presentation-host-announcement" id="presentation-host-announcement" hidden
@@ -1675,6 +1688,7 @@
                 </button>
                 <p class="queue-current-tag" id="queue-current-tag" data-i18n="status.playing">播放中</p>
               </div>
+              <div class="queue-current-cover" aria-hidden="true"><img alt="" loading="lazy" referrerpolicy="no-referrer" hidden /></div>
               <div class="queue-current-main">
                 <h3 class="queue-current-title" id="queue-current-title" data-i18n="player.noSong">还没有歌曲</h3>
                 <div class="queue-current-meta">
@@ -1822,6 +1836,7 @@
         </button>
         <span class="song-size-label"></span>
       </div>
+      <div class="song-cover" aria-hidden="true"><img alt="" loading="lazy" referrerpolicy="no-referrer" hidden /></div>
       <div class="song-main">
         <h3 class="song-title"></h3>
         <div class="song-meta-row">
@@ -2274,6 +2289,7 @@
   <script src="/presentation-feedback.js"></script>
   <script src="/fullscreen-controls.js"></script>
   <script src="/queue-defer.js" defer></script>
+  <script src="/person-tone.js" defer></script>
   <script src="/session-user-editor.js" defer></script>
   <script src="/playback-restart.js" defer></script>
   <script src="/desktop-platform.js" defer></script>
