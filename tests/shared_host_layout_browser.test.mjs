@@ -340,7 +340,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         const style = getComputedStyle(select);
         return { height: select.getBoundingClientRect().height, font: style.fontSize,
           weight: style.fontWeight, radius: style.borderRadius, appearance: style.appearance };
-      }), { height: 34, font: '13px', weight: '700', radius: '999px', appearance: 'auto' });
+      }), { height: 34, font: '13px', weight: '700', radius: '999px', appearance: 'none' });
     }
     const track = page.locator('#default-audio-track');
     assert.equal(await track.inputValue(), 'default');

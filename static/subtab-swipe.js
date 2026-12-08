@@ -52,7 +52,7 @@
   function blocked(root) {
     return Boolean(document.fullscreenElement || document.querySelector('.is-tauri-fullscreen'))
       || document.hidden
-      || [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(node =>
+      || [...document.querySelectorAll(':is(dialog[open],[role="dialog"])[aria-modal="true"]')].some(node =>
         !node.contains(root) && node.getClientRects().length && !node.closest('[hidden],[inert]') && getComputedStyle(node).visibility !== 'hidden')
       || Boolean(document.querySelector('[data-source-editing="true"],.source-editor.is-editing'));
   }

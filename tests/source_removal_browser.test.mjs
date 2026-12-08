@@ -235,13 +235,11 @@ async function footerBounds(page, source='uid') {
     const pager=panel.querySelector('.source-frame-footer > .host-result-pager');
     return {portrait:document.documentElement.dataset.hostLayout==='portrait',footer:box(footer),scroll:box(scroll),panel:box(panel),pager:pager&&!pager.hidden?box(pager):null,editing:footer.querySelector('.source-select-mode').getAttribute('aria-pressed')==='true',hidden:footer.hidden,mobile:document.documentElement.dataset.hostPlatform==='android',position:style.position,background:style.backgroundColor,shadow:style.boxShadow,paddingBottom:parseFloat(getComputedStyle(panel).paddingBottom),window:innerHeight,dock:document.querySelector('#android-host-nav')?.getBoundingClientRect().top||innerHeight};
   },source);
-  // Portrait phones (upstream 8c24a0d): the tools row is positioned to overlap the last card row.
-  assert.equal(value.position,value.portrait?'relative':'static','resident tools use the Session Users footer layout');
+  assert.equal(value.position,'static','resident tools use the Session Users footer layout');
   assert.equal(value.background,'rgba(0, 0, 0, 0)');assert.equal(value.shadow,'none','no full-width toolbar surface');
   if(value.hidden){assert.equal(value.footer.height,0,'hidden list views reserve no toolbar space');return value;}
   {
-    if(value.portrait)assert.ok(Math.abs(value.scroll.bottom-28-value.footer.top)<=1,'portrait tools overlap the last card row by 28px (upstream 8c24a0d)');
-    else assert.ok(value.footer.top>=value.scroll.bottom+4,'resident tools stay outside list scrolling');
+    assert.ok(value.footer.top>=value.scroll.bottom+4,'resident tools stay outside list scrolling');
     assert.equal(value.footer.height,52,'the shared trash slot owns the stable footer height');
     if(value.pager)assert.equal(value.pager.top-value.footer.bottom,0,'the padded page track follows the reserved trash slot without a second gap');
   }
@@ -382,8 +380,7 @@ for(const android of [false,true])test(`${android?'phone':'desktop'} resident So
     assert.equal(await footer.isVisible(),true);assert.equal(await trash.isVisible(),true);assert.equal(await trash.getAttribute('aria-disabled'),'true');
     await footerBounds(page);await assertNativeSourceFrame(page);if(android)await assertFullSourceCapacity(page);
     const spacing=await footerSpacing(page,false,`${width}x${height}`);
-    // Portrait phones (upstream 8c24a0d): the 8px gap minus the 36px overlap.
-    assert.equal(spacing.listToTools,spacing.portrait?-28:8,'Sources share Session Users list-to-footer spacing');
+    assert.equal(spacing.listToTools,8,'Sources share the 8px Session Users list-to-footer gap on desktop and phone');
     if(android){assert.equal(spacing.toolsToPager,0);assert.equal(spacing.buttonToPagerTargets,8,'the trash slot inset and pager padding supply the full control gap');assert.equal(spacing.pagerHeight,52);assert.equal(spacing.pagerToPanelBottom,4);}
     else {
       const columns=await page.evaluate(()=>document.documentElement.dataset.hostColumns);

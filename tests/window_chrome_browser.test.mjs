@@ -53,16 +53,18 @@ for(const engine of [chromium,webkit])test(`${engine.name()} macOS runtime selec
         await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
         assert.equal(await shell.evaluate(n=>getComputedStyle(n).overflow),'visible','AppKit painting and native focus must not be clipped');
         assert.deepEqual(await select.evaluate(n=>{const s=getComputedStyle(n);return [s.height,s.fontSize,s.fontWeight,s.appearance,s.borderRadius];}),['34px','13px','700','none','999px']);
-        assert.equal(await shell.evaluate(n=>getComputedStyle(n,'::after').pointerEvents),'none','the custom closed-field arrow must not intercept native select activation');
+        assert.match(await select.evaluate(n=>getComputedStyle(n).backgroundImage),/m6 9 6 6 6-6/,'the shared chevron is painted on the native select');
         assert.equal(await select.evaluate(n=>getComputedStyle(n).colorScheme),theme==='light'?'light':'dark',
           'native menu colors follow the selected app theme when the system theme differs');
       }
     }
     await select.focus();await page.keyboard.press('ArrowDown');await page.keyboard.press('Tab');
     assert.equal(await select.inputValue(),'Instrumental');
+    const chevron=await select.evaluate(n=>getComputedStyle(n).backgroundImage);
     await page.evaluate(()=>document.documentElement.dataset.tauriPlatform='windows');
     assert.equal(await shell.evaluate(n=>getComputedStyle(n).overflow),'hidden','other WebViews retain their pill painting correction');
-    assert.equal(await select.evaluate(n=>getComputedStyle(n).appearance),'auto');
+    assert.equal(await select.evaluate(n=>getComputedStyle(n).backgroundImage),chevron);
+    assert.equal(await select.evaluate(n=>getComputedStyle(n).appearance),'none');
   }finally{await browser.close();}
 });
 

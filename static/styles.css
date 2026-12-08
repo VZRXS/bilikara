@@ -3589,7 +3589,14 @@ select {
   outline: none;
 }
 
+input:not([type]):focus,
 input[type="text"]:focus,
+input[type="url"]:focus,
+input[type="search"]:focus,
+input[type="email"]:focus,
+input[type="tel"]:focus,
+input[type="password"]:focus,
+textarea:focus,
 select:focus {
   border-color: var(--focus-border-color);
   outline: var(--field-focus-outline, none);

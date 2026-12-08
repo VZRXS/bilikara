@@ -565,7 +565,7 @@ test('button page turns never dim or slide the live result container (IOS-09-11)
   // for button/number navigation; only the swipe settle path may move content.
   assert.doesNotMatch(navigate,/opacity/);
   assert.doesNotMatch(navigate,/animate\(\s*container/);
-  assert.match(navigate,/settleSwipe\(distance, -direction \* pageStride\(\), ticket\)/);
+  assert.match(navigate,/settleSwipe\(distance, -direction \* pageStride\(\), ticket, direction\)/);
   // Every remaining motion goes through animate(), which yields to reduced motion.
   assert.match(source,/function animate\(element, frames, duration = 220\) \{\n\s+if \(reducedMotion\.matches\) return null;/);
   assert.doesNotMatch(source,/opacity:\s*\.5\b|opacity:\s*0\.5\b/);

@@ -550,10 +550,29 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   margin-inline-end: var(--panel-header-control-offset);
 }
 
-/* Explicit form geometry avoids Safari's compact native select rendering. */
-:root :is(.confirm-source, .confirm-page-size, .history-export-source, .history-export-page-size) {
+button:focus-visible {
+  outline: var(--field-focus-outline, var(--accent-focus-outline, 2px solid var(--accent)));
+  outline-offset: var(--field-focus-outline-offset, 2px);
+}
+
+/* One closed-field chevron. The select still opens the platform picker. */
+:root {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%2388817b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+:root:is([data-theme="dark"], [data-theme="blue"]) {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23aab8c8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+:root select:not([multiple]):not([size]) {
   appearance: none;
   -webkit-appearance: none;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-inline-end: 33px;
+}
+
+/* Explicit form geometry avoids Safari's compact native select rendering. */
+:root :is(.confirm-source, .confirm-page-size, .history-export-source, .history-export-page-size) {
   width: 100%;
   height: 44px;
   min-height: 44px;
@@ -561,9 +580,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border: 1px solid var(--line);
   border-radius: 14px;
   background-color: var(--input-bg);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%2388817b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 12px center;
   color: var(--ink);
   font-size: 16px;
   font-weight: 400;
@@ -592,22 +608,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   outline-offset: var(--field-focus-outline-offset, 0px);
   box-shadow: var(--field-focus-shadow, var(--focus-ring-shadow));
 }
-/* Keep the native select popup; paint its closed macOS field as the shared
-   pill rather than an AppKit bezel that ignores the CSS corner radius. */
-:root[data-tauri-platform="macos"] .runtime-settings-select-shell { overflow: visible; position: relative; }
-:root[data-tauri-platform="macos"] .runtime-settings-select-shell::after,
-:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell::after {
-  content: "";
-  position: absolute;
-  top: 12px;
-  right: 14px;
-  width: 6px;
-  height: 6px;
-  border-right: 2px solid var(--muted);
-  border-bottom: 2px solid var(--muted);
-  transform: rotate(45deg);
-  pointer-events: none;
-}
+/* AppKit owns the popup and must be able to paint outside the closed pill. */
+:root[data-tauri-platform="macos"] .runtime-settings-select-shell { overflow: visible; }
 /* Keep the two runtime settings on one row when their translated labels fit.
    host-layout.js measures content, size and font changes for every Host. */
 :root #cache-source-row {
@@ -642,8 +644,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 
 /* Inline runtime choices retain the Preview 2 native dropdown treatment. */
 :root :is(.cache-quality-select, .runtime-settings-select) {
-  appearance: auto;
-  -webkit-appearance: auto;
   width: 100%;
   height: 34px;
   min-height: 34px;
@@ -651,7 +651,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border: 0;
   border-radius: 999px;
   padding: 0 30px 0 12px;
-  background: var(--quality-select-bg, var(--input-bg));
+  background-color: var(--quality-select-bg, var(--input-bg));
   color: var(--ink);
   font-family: inherit;
   font-size: 13px;
@@ -664,13 +664,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border: 1px solid var(--line);
   box-shadow: none;
 }
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) :is(.cache-quality-select, .runtime-settings-select):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: var(--field-focus-outline-offset, 2px);
-}
-:root[data-tauri-platform="macos"] :is(.cache-quality-select, .runtime-settings-select) {
-  appearance: none;
-  -webkit-appearance: none;
+:root .runtime-settings-select-shell > select:focus {
+  outline: none;
 }
 /* iOS keeps the real select as its sole hit/focus/event owner. Paint the
    existing 34px closed pill on its shell, with a 44px native target extending
@@ -689,14 +684,10 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   height: 44px;
   min-height: 44px;
   padding: 0 33px 0 13px;
-  appearance: none;
-  -webkit-appearance: none;
   border: 0;
-  background: transparent;
+  background-color: transparent;
   box-shadow: none;
 }
-/* The shell owns the complete focus ring inside the scrollport. */
-:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell > select:focus-visible { outline: none; }
 
 /* Experimental markers share one quiet inline label on both clients. */
 :root .experimental-label { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.2; white-space: nowrap; }

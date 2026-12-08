@@ -723,8 +723,8 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} Android phone kee
   assert.ok(Math.abs(afterScroll.y-frame.y)<1,'Video stays fixed while the controls scroll');
   assert.equal(await page.locator('.left-column').evaluate(n=>n.scrollTop),0);
   const dockTop=await page.locator('#android-host-dock').evaluate(n=>n.getBoundingClientRect().top);
-  assert.ok(scrolled.bottom>dockTop&&scrolled.bottom<=520,'The scrolling page extends behind the floating dock');
-  assert.ok(await page.locator('#stage-control-tray').evaluate(n=>parseFloat(getComputedStyle(n).paddingBottom)>=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mobile-dock-height'))+14),
+  assert.ok(Math.abs(scrolled.bottom-dockTop)<=1,'The scrolling controls end above the floating dock');
+  assert.ok(await page.locator('#stage-control-tray').evaluate(n=>parseFloat(getComputedStyle(n).paddingBottom)===14),
     'Trailing scroll space keeps the final controls reachable above the dock');
   await page.evaluate(()=>{
     const button=document.getElementById('player-fullscreen-button');
