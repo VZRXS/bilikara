@@ -433,7 +433,12 @@ Uncaptured, video is released once the element clock actually runs past its
 target (at most two seconds later). User seeks start the pair together and keep
 the ordinary catch-up, as in v0.7.2. A captured route is under
 precise output-clock control for its playback session from creation (when DSP
-first needs it), so seeks align like delay edits, including later video starvation/recovery. Once
+first needs it), so seeks align like delay edits, including later video starvation/recovery.
+On the first handoff of an already played WebKit audio element to Web Audio,
+the Host reopens that same source after wiring the DSP graph and seeks back to
+the saved media position. The handoff retains the elements, playback generation,
+rate and play intent. This clears the previous decoder queue before it can
+feed PCM on the wrong timeline. Once
 aligned, single readings carry WebKit clock quantization (a whole render buffer
 on iOS): only a drift above 140 ms, or above 45 ms on three consecutive ticks,
 re-enters alignment, so measurement noise cannot random-walk the real offset. A short Web Audio delay line before volume gain

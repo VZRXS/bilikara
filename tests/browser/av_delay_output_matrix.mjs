@@ -31,9 +31,16 @@ export async function avDelayOutputMatrix({main,output,host,samples,engine}) {
     }
   }
   await main.evaluate(installPCMChirpClock);
+  await main.waitForFunction(()=>{
+    const {audio,video}=state.hostPlaybackSession;
+    return audio.currentTime>0&&!audio.seeking&&!audio.paused&&!video.paused;
+  },null,{timeout:5000});
+  assert.equal(await main.evaluate(()=>Boolean(state.hostPlaybackSession.audio.bilikaraPitchSource)),false,
+    'DSP handoff must start from playback already running on the native element');
   await main.evaluate(async()=>{
-    const {audio,video}=state.hostPlaybackSession;ensureAudioPitchSource(audio);await state.audioContext.resume();
-    window.delayOriginal={audio,video,gain:audio.bilikaraVolumeGain,context:state.audioContext};
+    const {audio,video,playbackGeneration}=state.hostPlaybackSession;
+    ensureAudioPitchSource(audio);await state.audioContext.resume();
+    window.delayOriginal={audio,video,playbackGeneration,gain:audio.bilikaraVolumeGain,context:state.audioContext};
     const splitter=state.audioContext.createChannelSplitter(2);audio.bilikaraVolumeGain.connect(splitter);
     window.delayAnalysers=[0,1].map(channel=>{const a=state.audioContext.createAnalyser();a.fftSize=8192;a.smoothingTimeConstant=0;splitter.connect(a,channel);return a;});
     window.readDelaySignal=()=>{
@@ -53,9 +60,18 @@ export async function avDelayOutputMatrix({main,output,host,samples,engine}) {
         paused:[video.paused,audio.paused],pending:Boolean(audio.bilikaraAudioClock?.pending),holding:Boolean(audio.bilikaraAudioClock?.holding),
         pitch:shift,gain:audio.bilikaraVolumeGain.gain.value,
         rates:[video.playbackRate,audio.playbackRate],requestedRate:state.localPlayerRequestedRate,
-        same:audio===delayOriginal.audio&&video===delayOriginal.video&&audio.bilikaraVolumeGain===delayOriginal.gain&&state.audioContext===delayOriginal.context};
+        same:audio===delayOriginal.audio&&video===delayOriginal.video&&audio.bilikaraVolumeGain===delayOriginal.gain
+          &&state.audioContext===delayOriginal.context&&state.hostPlaybackSession.playbackGeneration===delayOriginal.playbackGeneration};
     };
   });
+  // Observe the first PCM from the rebased DSP route before any AV-delay
+  // edit can seek it again. Keep the existing matrix's independent clock limit.
+  await main.waitForFunction(()=>{
+    const s=readDelaySignal();
+    return s.same&&s.intent&&s.paused.every(p=>!p)&&!s.pending&&!s.holding
+      &&!state.hostPlaybackSession.avOffsetAlignment&&s.channels.every(r=>r>.005)
+      &&Math.abs(s.video-s.pcmTime-s.offset)<.08;
+  },null,{timeout:5000});
   const delay=async value=>main.evaluate(value=>dispatchAvDelayAction({type:'set_effective',effective_delay_ms:value}),value);
   for(const pitch of [0,2]){
     await main.evaluate(value=>setLocalPlayerKeyShift(value),pitch);

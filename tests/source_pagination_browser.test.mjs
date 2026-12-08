@@ -45,7 +45,15 @@ async function pagerTargets(pager) {
     });
     const controls=rect(node.querySelector('.result-pager-controls')),input=node.querySelector('[data-page-input]');
     const frame=node.closest('.android-result-frame,.source-mode-panel')||node.parentElement;
-    const contentViewports=[...frame.querySelectorAll('.result-page-viewport')].filter(viewport=>viewport.getClientRects().length).map(rect);
+    const contentViewports=[...frame.querySelectorAll('.result-page-viewport')].filter(viewport=>viewport.getClientRects().length).map(viewport=>{
+      const box=rect(viewport),style=getComputedStyle(viewport);
+      // iOS paints through the bottom controls. Their reserved inset is
+      // outside the unobscured result swipe band; the arrows still have to
+      // own their full real hit regions above, even when cards paint beneath.
+      const covered=style.getPropertyValue('--result-page-dock-overlap').trim()==='1'
+        ? parseFloat(style.scrollPaddingBottom)||0 : 0;
+      return {...box,bottom:box.bottom-covered,height:box.height-covered};
+    });
     const style=getComputedStyle(node);
     return {slot:rect(node),controls,arrows,input:rect(input),inputTarget:rect(input.parentElement),
       contentViewports,padding:[style.paddingTop,style.paddingBottom],viewport:innerWidth};

@@ -16369,6 +16369,8 @@ function ensureAudioPitchSource(audio) {
   if (needsClock && !globalThis.BilikaraAudioClock) throw new Error("Audio clock unavailable");
   const wasPlaying = !audio.paused;
   const initialTime = Number(audio.currentTime || 0);
+  const reopenInput = needsClock && session.readyCommitted && audio.readyState >= 1
+    && (wasPlaying || audio.played?.length > 0);
   if (needsClock) audio.pause();
 
   addMountedPlayerListener(audio, "play", resumeAudioContextBestEffort);
@@ -16408,6 +16410,19 @@ function ensureAudioPitchSource(audio) {
         if (kind === "context-closed") recoverAudioPitchOutput(audio, kind);
       },
     });
+    if (reopenInput) {
+      // WebKit can keep the old native output queue when a loaded decoder
+      // is first connected to Web Audio. A seek alone leaves its PCM on the
+      // old timeline. Reopen the same resource with the graph already attached.
+      if (wasPlaying) {
+        session.avOffsetAlignment = true;
+        session.avOffsetDriftTicks = 0;
+        holdVideoForAudio(session.video);
+      }
+      const rate = audio.playbackRate;
+      audio.load();
+      audio.playbackRate = rate;
+    }
     audio.bilikaraAudioClock.seek(initialTime, wasPlaying);
   }
   return audio.bilikaraPitchSource;

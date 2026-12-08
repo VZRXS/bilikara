@@ -1109,7 +1109,7 @@ html[data-native-host="true"][data-host-platform="ios"] .app-shell {
     max(9px, var(--ios-safe-bottom)) max(9px, var(--ios-safe-left));
 }
 html[data-host-platform="ios"][data-host-layout="portrait"] {
-  --request-pager-edge-inset: 0px;
+  --request-pager-edge-inset: 4px;
   /* 24px icon + 3px gap + label line + 4px button padding, at least 44pt.
      Add the dock's 4/6px padding and 1px border once, then the safe area.
      The ordinary 16px root font gives a 56px body; larger text can grow it. */
@@ -1401,12 +1401,12 @@ html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-
   overflow: visible;
 }
 html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view)
-  .android-result-frame:not(.catalog-tool-scroll .android-result-frame):has(> .host-result-pager:not([hidden])) {
-  --ios-result-overlap: calc(var(--mobile-content-trailing-inset) + var(--host-result-pager-block-size, 52px));
+  .android-result-frame:not(.catalog-tool-scroll .android-result-frame):is(:has(> .host-result-pager:not([hidden])), :where([data-legacy-has~="r32"])) {
+  --ios-result-overlap: calc(var(--mobile-content-trailing-inset) + var(--host-result-pager-block-size, 52px) + var(--request-pager-edge-inset));
 }
 html[data-host-platform="ios"][data-host-layout="portrait"] :is(
   .request-search-view, .request-discover-view, .request-sources-view, .request-search-view > .request-mode-panel
-):has(.android-result-frame:not([hidden])) {
+):is(:has(.android-result-frame:not([hidden])), :where([data-legacy-has~="r33"])) {
   overflow: visible;
 }
 html[data-host-platform="ios"][data-host-layout="portrait"] .android-result-frame > .result-page-viewport {

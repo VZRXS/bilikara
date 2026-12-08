@@ -605,6 +605,12 @@ for (const role of ['host', 'remote']) {
         source: 'sheets', url: 'https://www.bilibili.com/video/BV1234567890'}}});
     });
     // This fixture exercises an already logged-in client, including its existing draw guard.
+    // The real Host's poll reports a logged-out account. Drain any response
+    // already in flight before installing the fixture's account state.
+    if (role === 'host') {
+      await page.evaluate(() => { fetchState = async () => false; });
+      await page.waitForFunction(() => !state.statePollInFlight);
+    }
     await page.evaluate(() => {
       state.eventSource?.close();
       state.data.bbdown = {logged_in: true};
