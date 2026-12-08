@@ -41,9 +41,27 @@ export function selectTests(suites, scripts, read = file => fs.readFileSync(path
   return {entries, files: [...coverage], requested, duplicates: requested - coverage.size};
 }
 
-export function sharedShards(files, count, timings) {
+// Pairs of shared files that must run on different shard runners. This is a
+// mitigation for load-sensitive product behavior tracked separately; it does
+// not change any assertion, threshold or per-runner concurrency.
+export const sharedSeparations = [
+  // W1 keeps a runner busy for ~7 minutes; WebKit iOS playback tails then miss
+  // their deadline (bilikara-next-73 ci13-ios-playback-webkit-tail).
+  {files: ['tests/ear_monitor_browser.test.mjs', 'tests/ios_playback_browser.test.mjs'], reason: 'W1 load delays WebKit iOS playback tails'},
+  {files: ['tests/ear_monitor_browser.test.mjs', 'tests/ios_output_ui_browser.test.mjs'], reason: 'W1 load delays WebKit iOS playback tails'},
+];
+
+export function sharedShards(files, count, timings, separations = []) {
   assert.ok(Number.isSafeInteger(count) && count >= 1 && count <= files.length, 'invalid shard count');
   assert.equal(new Set(files).size, files.length, 'duplicate shared test file');
+  const apart = new Map(files.map(file => [file, new Set()]));
+  for (const {files: pair} of separations) {
+    assert.ok(Array.isArray(pair) && pair.length === 2 && pair[0] !== pair[1], `invalid separation ${JSON.stringify(pair)}`);
+    for (const file of pair) assert.ok(apart.has(file), `separation names a file outside the group: ${file}`);
+    apart.get(pair[0]).add(pair[1]);
+    apart.get(pair[1]).add(pair[0]);
+  }
+  const allowed = (shard, file) => shard.files.every(other => !apart.get(file).has(other));
   const weights = new Map(Object.entries(timings.measuredSeconds));
   assert.ok(Number.isFinite(timings.estimatedSeconds) && timings.estimatedSeconds > 0);
   for (const file of timings.estimatedFiles) {
@@ -55,18 +73,26 @@ export function sharedShards(files, count, timings) {
   const assign = (shard, file, seconds) => {shard.files.push(file); shard.seconds += seconds;};
   // Fix new files to their name hash first. LPT can then balance the known
   // work around those assignments. Equal-duration ties use portable path order.
+  // Both steps skip shards holding a separated file; none left fails closed.
   for (const file of files.filter(file => !weights.has(file)).sort()) {
-    const index = createHash('sha256').update(file, 'utf8').digest().readUInt32BE() % count;
+    const start = createHash('sha256').update(file, 'utf8').digest().readUInt32BE() % count;
+    const index = Array.from({length: count}, (_, step) => (start + step) % count).find(i => allowed(shards[i], file));
+    assert.ok(index !== undefined, `no shard can hold ${file} apart from its separated files`);
     assign(shards[index], file, timings.estimatedSeconds);
   }
   const known = files.filter(file => weights.has(file)).sort();
   known.sort((a, b) => weights.get(b) - weights.get(a));
   for (const file of known) {
-    const least = shards.reduce((a, b) => a.seconds <= b.seconds ? a : b);
+    const eligible = shards.filter(shard => allowed(shard, file));
+    assert.ok(eligible.length, `no shard can hold ${file} apart from its separated files`);
+    const least = eligible.reduce((a, b) => a.seconds <= b.seconds ? a : b);
     assign(least, file, weights.get(file));
   }
   assert.deepEqual(shards.flatMap(shard => shard.files).sort(), [...files].sort(), 'incomplete shard partition');
   assert.ok(shards.every(shard => shard.files.length > 0), 'empty shard');
+  for (const {files: [a, b]} of separations) {
+    assert.ok(!shards.some(shard => shard.files.includes(a) && shard.files.includes(b)), `separated files share a shard: ${a}, ${b}`);
+  }
   return shards;
 }
 
@@ -83,7 +109,7 @@ async function main() {
     const [number, count] = values.shard.split('/').map(Number);
     assert.ok(number <= count, 'shard index exceeds count');
     const timings = JSON.parse(fs.readFileSync(new URL('./ci_shared_timings.json', import.meta.url), 'utf8'));
-    const shard = sharedShards(plan.files, count, timings)[number - 1];
+    const shard = sharedShards(plan.files, count, timings, sharedSeparations)[number - 1];
     files = shard.files;
     label += ' ' + values.shard;
     console.error(`CI ${label}: ${files.length} files, ${(shard.seconds / 120).toFixed(2)} min estimated at concurrency 2.`);

@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {readCiPlatformMatrix} from '../scripts/ci_scope.mjs';
-import {groups, selectTests, sharedShards, runFiles, processTree, parseProcesses, quietLimitMs, identify, sameProcess} from '../scripts/ci_tests.mjs';
+import {groups, selectTests, sharedShards, sharedSeparations, runFiles, processTree, parseProcesses, quietLimitMs, identify, sameProcess} from '../scripts/ci_tests.mjs';
 import {fixtureBuilders} from '../scripts/ci_prepare_fixtures.mjs';
 import * as fixtures from './native_runtime_artifacts.mjs';
 import {lifecycleCounter} from '../scripts/ci_test_progress.mjs';
@@ -244,6 +244,14 @@ test('all four actual shared CLI shards cover the expanded union exactly once', 
   assert.equal(new Set(files).size, files.length);
   assert.deepEqual(files.sort(), list().sort());
   assert.deepEqual(files, expected.sort());
+  // The actual separation table names group files and holds in the CLI output.
+  const shards = matrix.include.filter(row => row.suite === 'shared').map(row => list('--shard', row.shard));
+  assert.ok(sharedSeparations.length > 0);
+  for (const {files: [a, b], reason} of sharedSeparations) {
+    assert.ok(expected.includes(a) && expected.includes(b), `${a} ${b}`);
+    assert.ok(reason);
+    assert.ok(!shards.some(shard => shard.includes(a) && shard.includes(b)), `${a} and ${b} share a shard`);
+  }
   for (const shard of ['0/4', '1/0', '5/4', '1/99999', '1', '1/4extra']) {
     assert.notEqual(spawnSync(process.execPath, ['scripts/ci_tests.mjs', 'shared', '--shard', shard, '--list']).status, 0);
   }
@@ -322,6 +330,40 @@ test('LPT places known long files first and new files stay on their name hash', 
   assert.equal(assigned([...files, 'new.test.mjs']), assigned(['new.test.mjs', 'z', ...files.reverse()]));
   assert.throws(() => sharedShards(['a', 'a'], 2, timings), /duplicate/);
   assert.throws(() => sharedShards(files, 2, {...timings, estimatedFiles: ['a']}), /duplicate/);
+});
+
+test('separated shared files never share a shard and an impossible or unknown separation fails closed', () => {
+  const timings = {measuredSeconds: {a: 10, b: 8, c: 4, d: 2}, estimatedFiles: ['e'], estimatedSeconds: 1};
+  const files = ['a', 'b', 'c', 'd', 'e', 'new.test.mjs', 'other.test.mjs'];
+  const legal = (shards, separations) => {
+    assert.deepEqual(shards.flatMap(shard => shard.files).sort(), [...files].sort());
+    for (const {files: [x, y]} of separations) assert.ok(!shards.some(shard => shard.files.includes(x) && shard.files.includes(y)), `${x} ${y}`);
+  };
+  // Unconstrained LPT puts a and d together; each kind of file can be kept apart.
+  assert.ok(sharedShards(files, 2, timings).some(shard => shard.files.includes('a') && shard.files.includes('d')));
+  for (const separations of [[{files: ['a', 'd']}], [{files: ['a', 'e']}, {files: ['b', 'c']}],
+    [{files: ['new.test.mjs', 'other.test.mjs']}]]) {
+    legal(sharedShards(files, 2, timings, separations), separations);
+    legal(sharedShards(files, 3, timings, separations), separations);
+  }
+  // Hash-placed new files never move, so placement is greedy: every result is
+  // either legal or a closed failure, never a silently ignored separation.
+  const both = [{files: ['a', 'new.test.mjs']}, {files: ['a', 'other.test.mjs']}];
+  legal(sharedShards(files, 3, timings, both), both);
+  for (const count of [2, 3, 4]) {
+    let shards;
+    try { shards = sharedShards(files, count, timings, both); } catch (error) { assert.match(error.message, /no shard can hold/); continue; }
+    legal(shards, both);
+  }
+  // A shard count that cannot hold a pair apart fails instead of ignoring it.
+  assert.throws(() => sharedShards(files, 1, timings, [{files: ['a', 'd']}]), /no shard can hold/);
+  assert.throws(() => sharedShards(files, 1, timings, [{files: ['new.test.mjs', 'other.test.mjs']}]), /no shard can hold/);
+  assert.throws(() => sharedShards(files, 2, timings, [{files: ['a', 'b']}, {files: ['b', 'c']}, {files: ['a', 'c']}]), /no shard can hold/);
+  // The table must name files in the group and form real pairs.
+  assert.throws(() => sharedShards(files, 2, timings, [{files: ['a', 'tests/missing.test.mjs']}]), /outside the group: tests\/missing/);
+  for (const pair of [['a', 'a'], ['a'], ['a', 'b', 'c'], undefined]) {
+    assert.throws(() => sharedShards(files, 2, timings, [{files: pair}]), /invalid separation/);
+  }
 });
 
 test('the manual D1 group runs only the end-to-end file and fails when the fixture is missing', () => {

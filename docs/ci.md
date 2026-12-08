@@ -59,10 +59,13 @@ and repeat with `--shard 1/4` through `--shard 4/4`. Stdout contains one file
 per line. Stderr reports the count and estimated wall time at concurrency two.
 Frontend and tooling retain their existing unsharded execution.
 
-The initial 144-file table contains 18 measured files and 126 estimates of
-8.64 seconds each. The projected shard times include those estimates. After
-the first successful hosted Full CI, save the four shared jobs' spec logs and
-use `--list --shard i/4` at the run's commit to identify each job's files.
+The table was backfilled from CI-13 (two hosted runs of the split shards): 143
+of the 145 files are measured. The two Android WebView compatibility files only
+run behind environment gates, so they keep the 8.64-second estimate. Files
+that failed in one run use the other run; a file that failed in both keeps its
+previous value. Fast contract files are floored to 0.1 seconds because zero
+weights are rejected. To refresh the table, save the four shared jobs' spec
+logs and use `--list --shard i/4` at the run's commit to identify each job's files.
 Match top-level case names in each log to their leaf source files, sum passing
 top-level durations per file, and convert milliseconds to seconds. Count suites
 once, excluding their nested case durations. For each fully measured file, set
@@ -77,18 +80,30 @@ from the table goes to SHA-256(path)'s first big-endian uint32 modulo N.
 Longest-processing-time-first then assigns known files to the least loaded
 shard, with path order breaking duration ties. Durations affect assignment only.
 
+`sharedSeparations` in `scripts/ci_tests.mjs` lists file pairs that must run on
+different shard runners. Both placement steps skip a shard that already holds
+the other file of a pair. If no shard remains, or the table names a file outside
+the shared group, the selector fails instead of ignoring the pair, and every
+result is checked again before use. The table currently keeps
+`ear_monitor_browser.test.mjs` (W1) apart from `ios_playback_browser.test.mjs`
+and `ios_output_ui_browser.test.mjs`: under W1's sustained load the WebKit iOS
+playback tail misses its deadline. This separation is only a CI mitigation. The
+underlying product behavior is tracked separately, and assertions, thresholds
+and the per-runner concurrency of two are unchanged. Remove a pair once its
+product issue is fixed.
+
 Each Linux libav, companion, shared and business job prepares its Runtime
 executables with `scripts/ci_prepare_fixtures.mjs`, using the same locked host
 target, features and test profile as the fixture helpers. The selected files
 determine the extra shared fixtures if weights change.
 
-| Job (assignment at `8e668cd6`) | Prepared Runtime targets |
+| Job (assignment with the CI-13 timings) | Prepared Runtime targets |
 | --- | --- |
 | Linux libav | The default-feature Runtime lib test binary |
 | Linux companion | The `native-host` Runtime lib test binary and `native_host_alpha` |
 | All four shared jobs | `native_host_alpha` and `bilikara-desktop-host` with `native-host` |
-| Shared with `portable_loudness.test.mjs` (3/4) | Also `portable_loudness_alpha` and the lib test binary, both with `native-host,portable-loudness` (Symphonia) |
-| Shared with `app_update_startup_browser.test.mjs` (1/4) | Also `update_preferences_fixture` with `native-host` |
+| Shared with `portable_loudness.test.mjs` (1/4) | Also `portable_loudness_alpha` and the lib test binary, both with `native-host,portable-loudness` (Symphonia) |
+| Shared with `app_update_startup_browser.test.mjs` (2/4) | Also `update_preferences_fixture` with `native-host` |
 | Linux native business | Both ordinary Host targets, portable alpha, `native_host_http` and `validate_announcements` with their Host features, plus default-feature `bilikara-catalog-refresh`, `native_images`, `native_desktop_login`, `native_playlist_stress` and `libav_metadata` |
 
 Preparation pins each Cargo-reported executable beside the original so later
@@ -251,10 +266,12 @@ offline distribution rehearsal of a wrapping branch, pass its declared SHA as
 Full CI can use 15 simultaneous runners: five base platforms, one Linux libav,
 one companion, two cast, one native business, four shared, and Checks. Plan
 and Gate run outside that peak. Frontend and Docs have separate Fast plans.
-With warm dependency caches, budget roughly 11 minutes of shared tests plus
-5–8 minutes preparation per shard, 15–20 minutes for cast and companion, and
-20–30 minutes for Linux business including both release FFI builds. The full
-workflow target is 25–30 minutes including startup, compared with 107 minutes
-in the measured serial run. Hosted runner variance, a cold release dependency
-graph or queue delays can increase this. Use per-step timings and cache byte
-counts from the first hosted runs to replace these estimates.
+With warm dependency caches, budget about 13–15 minutes per shared job
+(roughly 8–12 minutes of tests plus fixture preparation), 8–13 minutes for cast
+and companion, about 19 minutes for Linux business including both release FFI
+builds, and about 20 minutes for the Windows platform job. Windows and business
+form the critical path, so the full workflow takes about 20 minutes including
+startup, compared with 107 minutes in the former serial run; a run with cold
+Rust caches takes about 26 minutes. Hosted runner variance, a cold release
+dependency graph or queue delays can increase this. Refresh these figures from
+per-step timings when the job layout changes.
