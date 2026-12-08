@@ -65,6 +65,16 @@ const settle=page=>page.evaluate(async()=>{
   await new Promise(resolve=>requestAnimationFrame(resolve));
 });
 
+// The receiver can become authorized while Rust still owns the temporary cast
+// output. Wait for local handback as well as connection before testing the switch.
+const connectedLocal=()=>{
+  const {purek,media_output:output,cast}=state.data||{};
+  const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
+  return purek?.connected===true&&output?.authorized===true&&output.target==='local'
+    &&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()&&control&&!control.checked
+    &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#purek-dlna-connect[aria-busy="true"]');
+};
+
 for(const [engineName,engine]of Object.entries({chromium,webkit})) {
   for(const platform of ['desktop','android','ios'])test(`${engineName} ${platform}: DLNA management stays accessible and plain description URLs use real Rust admission`,{
     skip:process.platform!=='linux',timeout:90000,
@@ -99,16 +109,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // Native Alpha has no packaged live-TS companion. This is actual missing
     // capability, distinct from an iOS marker pretending to disable Linux.
     assert.equal((await host.api('/api/state')).media_output.available,false);
-    // Connection admission is published before the Rust operation guard is
-    // released. Keep the switch disabled during that real pending operation;
-    // assert availability only after its terminal snapshot, not an SSE race.
-    await page.waitForFunction(()=>{
-      const output=state.data?.media_output;
-      if(output?.authorized!==true||output.available||output.busy||BilikaraMediaOutput.busy())return false;
-      const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
-      return output.target==='local'&&!state.data.cast?.busy&&control&&!control.checked
-        &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#purek-dlna-connect[aria-busy="true"]');
-    });
+    await page.waitForFunction(connectedLocal);
     assert.equal((await host.api('/api/state')).media_output.target,'local');
     assert.equal(await toggle.isEnabled(),true);
     // Use an actionable label and observe the first POST from this click,
@@ -179,12 +180,12 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     const outputDiagnostics=async()=>JSON.stringify({posts:outputPosts,page:await page.evaluate(()=>{
       const control=document.querySelector('[data-media-output="settings"] .media-output-toggle'),output=state.data?.media_output;
       return {ms:Math.round(performance.now()),output:output&&{busy:output.busy,target:output.target,status:output.status,authorized:output.authorized},
-        control:control&&{disabled:control.disabled,checked:control.checked,busy:control.getAttribute('aria-busy')},pending:BilikaraMediaOutput.busy(),
+        control:control&&{disabled:control.disabled,checked:control.checked,busy:control.getAttribute('aria-busy'),focused:document.activeElement===control},pending:BilikaraMediaOutput.busy(),
         presentation:state.presentationSession&&{mode:state.presentationSession.mode,phase:state.presentationSession.phase},snapshots:window.outputSnapshots};
     })});
     const waitForOutput=async(predicate,label)=>{
       try{await page.waitForFunction(predicate);}
-      catch(error){error.message+=` (${label}: ${await outputDiagnostics()})`;throw error;}
+      catch(error){throw new Error(`${label}: ${await outputDiagnostics()}`,{cause:error});}
     };
     // Output commands are answered by a fixture snapshot: no physical receiver or companion qualifies them here.
     await page.route('**/api/player/output',async route=>{
@@ -241,7 +242,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // Plain DLNA connection through the existing dialog (real Rust admission, simulated receiver).
     await page.locator('#purek-dlna-entry summary').click();await page.locator('#purek-dlna-url').fill(tv.description);
     await page.locator('#purek-dlna-connect').click();
-    await page.waitForFunction(()=>state.data?.purek?.connected===true&&state.data.media_output?.authorized===true&&!state.data.media_output.busy&&!BilikaraMediaOutput.busy());
+    await waitForOutput(connectedLocal,'finish connecting and return playback to local');
     await page.locator('#purek-close').click();await page.locator('#purek-modal').waitFor({state:'hidden'});
     assert.equal(await entry.getAttribute('data-media-output-add-device'),null,'a connected device removes the add-device role');
     assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'purek.manage':'purek.disconnect'));
@@ -251,22 +252,21 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     if(mobile){await entry.click();await page.locator('#purek-modal').waitFor({state:'visible'});
       assert.equal(await page.locator('#purek-dlna-entry').isVisible(),false,'mobile Manage opens management, not a new connection');
       await page.locator('#purek-close').click();await page.locator('#purek-modal').waitFor({state:'hidden'});}
-    // Authorized output starts and returns to local through the switch only. These output commands are answered
-    // by fixture snapshots, while the Host keeps polling the real Rust /api/state (target local) and playback
-    // observations keep advancing its revision; a later real poll would replace the fixture snapshot (F4, seen
-    // under parallel CI load). Pause polling for this fixture section only, after any in-flight poll settles.
+    // The switch commands below receive fixture snapshots. Pause polling only
+    // after real connection and local handback have both completed.
     await page.evaluate(()=>{
-      state.eventSource?.close();
       window.realFetchState=fetchState;
       fetchState=async()=>false;
     });
     await page.waitForFunction(()=>!state.statePollInFlight);
-    await toggle.press('Space');await waitForOutput(()=>state.data.media_output.target==='purek'&&!BilikaraMediaOutput.busy(),'start network output');
+    const offSwitch=targets.filter({has:page.locator('.media-output-toggle:enabled:not(:checked)')});
+    const onSwitch=targets.filter({has:page.locator('.media-output-toggle:enabled:checked')});
+    await offSwitch.click();await waitForOutput(()=>state.data.media_output.target==='purek'&&!BilikaraMediaOutput.busy(),'start network output');
     assert.deepEqual(outputPosts,[{target:'purek',experimental:true}]);assert.equal(await toggle.isChecked(),true);
     assert.equal(await page.locator('#purek-modal').isVisible(),false);
-    await toggle.press('Space');await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return to local');
+    await onSwitch.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
-    // Real state again: the real Rust output never left local, so polling agrees with the fixture's final state.
+    // Restore polling against the real Rust output, which stayed local during the simulated switch.
     await page.evaluate(()=>{fetchState=window.realFetchState;});
     if(!mobile){
       // Desktop keeps its disconnect shortcut; disconnecting restores the add-device role.
@@ -282,14 +282,14 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.equal(await page.locator('#purek-modal').isVisible(),false,'disconnect does not open a dialog');
       assert.equal(await toggle.isDisabled(),true);
       // Drain a real poll that could otherwise overwrite the fixture's native output.
-      await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+      await page.evaluate(()=>{fetchState=async()=>{};});
       await page.waitForFunction(()=>!state.statePollInFlight);
     }
     // An already running standalone (native) pipeline can still be switched back to local.
-    await page.evaluate(mobile=>{if(mobile){state.eventSource?.close();fetchState=async()=>{};}state.data.state_revision++;
+    await page.evaluate(mobile=>{if(mobile)fetchState=async()=>{};state.data.state_revision++;
       Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();},mobile);
     assert.equal(await toggle.isChecked(),true);assert.equal(await toggle.isEnabled(),true,'native output keeps its way back to local');
-    await targets.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return to local');
+    await onSwitch.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return from standalone output to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
     assert.equal(await toggle.isDisabled(),true,'back to local without a device, the switch is disabled again');
     assert.deepEqual(await page.evaluate(()=>({same:state.hostPlaybackSession.video===pair.video&&state.hostPlaybackSession.audio===pair.audio})),{same:true});
