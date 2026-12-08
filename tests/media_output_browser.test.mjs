@@ -46,6 +46,10 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     const errors=[],commands=[];let release,gate=null,failOutput=false;
     await context.route('**/*',async route=>{
       const url=new URL(route.request().url());if(url.origin!==host.base)return route.abort();
+      if(!android && ['/', '/index.html'].includes(url.pathname)) {
+        const response=await route.fetch();
+        return route.fulfill({response,body:(await response.text()).replace('data-host-platform="android"','data-host-platform="desktop"')});
+      }
       if(/^\/api\/(catalog\/|d1\/)/.test(url.pathname))return route.fulfill({json:{ok:true,data:{items:[],categories:[],total:0}}});
       if(['/api/player/output','/api/player/control'].includes(url.pathname)) {
         if(failOutput&&url.pathname==='/api/player/output')return route.fulfill({json:{ok:false,error:'synthetic output failure',code:'purek_output_backend_unavailable'}});
@@ -72,7 +76,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     await page.goto(host.base);assert.match(await page.title(),/^bilikara(?: host)?$/);assert.equal(new URL(page.url()).origin,host.base);
     await page.waitForFunction(()=>state.hostPlaybackSession?.readyCommitted);
     await page.evaluate(android=>{
-      state.eventSource?.close();fetchState=async()=>{};if(!android)document.documentElement.dataset.hostPlatform='desktop';
+      state.eventSource?.close();fetchState=async()=>{};
       const session=state.hostPlaybackSession;ensureAudioPitchSource(session.audio);
       window.outputIdentity={video:session.video,audio:session.audio,pitch:session.audio.bilikaraPitch,gain:session.audio.bilikaraVolumeGain,source:session.audio.bilikaraPitchSource,controls:elements.presentationHostControls,announcement:elements.presentationHostAnnouncement,progress:elements.presentationHostProgress};
       state.data.media_output={schema_version:1,target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,qualified:false,offset_mode:'splice',position:3,duration:120,busy:false,desired_playing:true,measured_adjust_latency_ms:null};

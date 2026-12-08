@@ -672,6 +672,9 @@ for(const engine of [chromium,webkit])for(const [client,nativeDock] of [['androi
         assert.ok(Math.abs((await pager.boundingBox()).y+52-bottom)<=1,'hiding tools preserves the pager bottom anchor');
         await tools.evaluate(node=>node.style.removeProperty('display'));await settle();
         assert.ok(Math.abs((await pager.boundingBox()).y+52-bottom)<=1,'restoring tools preserves the pager bottom anchor');
+        // Start the anchor/selection exercise on a viewport that requires
+        // pagination. A tablet and large font can select the full-width dock.
+        await page.setViewportSize({width:393,height:844});await settle();
         await pager.locator('[data-page-action="next"]').click();await settle();
         const anchor=await panel.locator('.source-removal-card').first().getAttribute('data-source-id');
         await panel.locator('.source-select-mode').click();

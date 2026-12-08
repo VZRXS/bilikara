@@ -39,7 +39,15 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
     ? { width: 1920, height: 1080 } : { width: 440, height: 956 } });
   if (role === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
-  await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+  await context.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== host.base) return route.abort();
+    if (role === 'host' && !desktopEntry && ['/', '/index.html'].includes(url.pathname)) {
+      const response = await route.fetch();
+      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
+    }
+    return route.continue();
+  });
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(host.base + (role === 'remote' ? '/remote' : ''));
@@ -48,7 +56,7 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
     await page.waitForFunction(() => !state.remoteIdentityChecking);
     await page.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', { name: 'Alice', claim: true })));
     await page.locator('#remote-identity-modal').waitFor({ state: 'hidden' });
-  } else if (!desktopEntry) await page.evaluate(() => { document.documentElement.dataset.hostPlatform = 'desktop'; });
+  }
   t.after(() => assert.deepEqual(errors, []));
   return { page, home, host };
 }

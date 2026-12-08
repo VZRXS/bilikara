@@ -13,7 +13,7 @@ const executablePath = process.env.BILIKARA_TEST_WEBVIEW_CHROMIUM;
 const legacyMode = process.env.BILIKARA_TEST_WEBVIEW_MODE === "legacy";
 const evidence = process.env.BILIKARA_TEST_SCREENSHOT_DIR;
 let binary;
-before(async () => { binary = await buildNativeAlpha(); }, { timeout: 300000 });
+before(async () => { binary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, { timeout: 300000 });
 
 for (const missingTimeout of [true, false]) test(`Host startup, LAN QR, fixture public room and recovery in ${legacyMode ? "legacy" : "latest"} (timeout API ${missingTimeout ? 'absent' : 'unchanged'})`, {
   timeout: 90000,
@@ -135,8 +135,8 @@ for (const missingTimeout of [true, false]) test(`Host startup, LAN QR, fixture 
   await page.evaluate(() => fetchState());
   await page.waitForFunction(() => state.remoteAccessFailure === null && issue117Deadlines.size === 0);
   await page.keyboard.press('Escape');
-  await page.locator('#work-rail-request').click();
-  await page.waitForFunction(() => state.activeHostWorkspace === 'request');
+  await page.locator('[data-android-page="request"]').click();
+  await page.waitForFunction(() => document.documentElement.dataset.hostPage === 'request' && state.activeHostWorkspace === 'request');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('[data-android-page="queue"]').click();
   await page.waitForFunction(() => document.documentElement.dataset.hostPage === 'queue');

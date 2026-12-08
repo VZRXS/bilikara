@@ -11,7 +11,7 @@ import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 
 let alpha;
-before(async () => {if (process.platform === 'linux') alpha = await buildNativeAlpha();}, {timeout: 300000});
+before(async () => {if (process.platform === 'linux') alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();}, {timeout: 300000});
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses bounded native bridge and retains Host/QR/media nodes`,
   {skip: process.platform !== 'linux', timeout: 90000}, async t => {
     const directory = ownedDirectory('ios login bridge'); t.after(() => rmSync(directory, {recursive: true, force: true}));
@@ -48,7 +48,11 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
     assert.equal(await page.locator('.app-shell').isVisible(), true);
     assert.equal(await page.locator('vite-error-overlay,nextjs-portal,webpack-dev-server-client-overlay').count(), 0);
     await page.evaluate(() => {
-      state.eventSource?.close(); window.loginRefreshes = 0; fetchState = async () => {loginRefreshes++;};
+      state.eventSource?.close();
+      window.loginRefreshes = 0;
+      pollHostState = async options => {
+        if (options?.replace) loginRefreshes++;
+      };
       window.loginMediaNodes = [...document.querySelectorAll('video,audio')];
       state.data.bbdown.login = {state: 'waiting', logged_in: false, message: 'fixture',
         login_url: 'https://account.bilibili.com/login?fixture=1',
@@ -67,6 +71,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
     await page.evaluate(() => BilikaraIosPlatform._receive({...iosNativeRequests[0], ok: true, data: {opened: true}}));
     await page.waitForFunction(() => !document.getElementById('bbdown-login-link').hasAttribute('aria-busy'));
     await page.evaluate(() => {
+      loginRefreshes = 0;
       Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'});
       document.dispatchEvent(new Event('visibilitychange'));
       Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'visible'});

@@ -25,6 +25,12 @@ const [exe, directory, executablePath] = process.argv.slice(2);
     const errors=[];
     const hostContext=await browser.newContext({viewport:{width:1280,height:800}});
     const remoteContexts=[];
+    // The Alpha HTTP fixture serves Android by default. Choose the desktop
+    // shell before its layout script runs for these desktop mouse assertions.
+    await hostContext.route(url => url.pathname === '/' && !url.search, async route => {
+      const response = await route.fetch();
+      await route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
+    });
     const host=await hostContext.newPage();
     host.on("pageerror", error => errors.push(error.message));
     const checks=[];
