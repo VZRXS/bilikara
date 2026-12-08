@@ -303,6 +303,12 @@ html[data-native-video="active"] .presentation-output-frame {
   background: transparent;
 }
 
+/* styles.css paints the Host gradient on body::before when its native
+   stage opens a hole. The Audience is transparent across the entire stage. */
+html[data-native-video="active"] body::before {
+  content: none;
+}
+
 .presentation-output-frame .native-video-stage {
   position: absolute;
   inset: 0;

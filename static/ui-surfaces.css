@@ -849,6 +849,25 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   opacity: 1;
   pointer-events: auto;
 }
+/* The inline and fullscreen iOS native stage share one tap-controlled row. */
+html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-frame {
+  touch-action: pan-y;
+}
+html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-panel:not(.is-tauri-fullscreen) .presentation-host-controls:not([hidden]) {
+  position: absolute;
+  inset: auto 8px var(--ios-native-transport-bottom, 8px);
+  z-index: 20;
+  width: auto;
+  padding: 6px 8px;
+  background: var(--modal-card-bg);
+  border: var(--modal-card-border);
+  border-radius: 14px;
+}
+html[data-host-platform="ios"][data-native-video-engine="ios"] .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* iOS fullscreen keeps the overlay clear of the notch and home indicator. */
 html[data-host-platform="ios"]:root[data-native-video="active"][data-native-video-engine="ios"] .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
   right: max(24px, var(--ios-safe-right, 0px));
@@ -1718,7 +1737,9 @@ html[data-host-layout="portrait"] .category-browser-tab {
 html[data-host-layout="portrait"] .category-browser-tab-name {font-size:16px;font-weight:400;}
 html[data-host-layout="portrait"] .category-browser-tab.active {box-shadow:none;}
 html[data-host-layout="portrait"] .category-browser-tab.active .category-browser-tab-name {font-weight:700;}
-html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mode-panel:is(:has(.android-result-frame:not([hidden]) .host-result-pager:not([hidden])), :where([data-legacy-has~="r29"])) {padding-bottom:4px;}
+html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mode-panel:is(:has(.android-result-frame:not([hidden]) .host-result-pager:not([hidden])), :where([data-legacy-has~="r29"])) {
+  padding-bottom: var(--request-pager-edge-inset, 4px);
+}
 
 /* Fixed labels in the owned mobile document are not selectable prose.
    Declare descendants too: WebKit's auto value does not inherit this property. */

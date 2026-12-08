@@ -3530,7 +3530,9 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
     : false);
   // Native engines have no WebView video controls; every one of them uses
   // the shared transport row (GStreamer on Linux included).
-  const showTransport = active || ["android", "ios", "macos", "windows", "gstreamer"].includes(session?.engine);
+  const showTransport = active || (session?.engine === "ios"
+    ? iosNativeStageInput.controlsOpen(session)
+    : ["android", "macos", "windows", "gstreamer"].includes(session?.engine));
   const layoutChanged = document.body?.classList.contains("is-presentation-control-host") !== active
     || Boolean(elements.presentationHostControls && elements.presentationHostControls.hidden === showTransport);
   document.body?.classList.toggle("is-presentation-control-host", active);
@@ -3891,6 +3893,10 @@ async function togglePlayerFullscreen() {
   setPlayerFullscreenRemotePinned(false);
   hideMountedPlayerControls();
   state.playerFullscreenTransitioning = true;
+  if (state.hostPlaybackSession?.engine === "ios") {
+    iosNativeStageInput.reset();
+    renderPresentationHostSurface();
+  }
   state.playerFullscreenRevision += 1;
   const revision = state.playerFullscreenRevision;
   renderPlayerFullscreenButton();
@@ -5203,9 +5209,9 @@ function syncNarrowToolLayout() {
   const presentationActive = ["purek","native"].includes(state.data?.media_output?.target) || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
     : false);
-  // The transport row also shows for native local engines; a hidden or
-  // undisplayed row measures zero.
+  // iOS Native transport overlays single-screen video and takes no row.
   const presentationControlsHeight = elements.presentationHostControls
+    && (presentationActive || state.hostPlaybackSession?.engine !== "ios")
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect?.().height || 0
     : 0;
@@ -5912,9 +5918,8 @@ function fitPersistentStage() {
   const variantHeight = elements.audioVariantAnchor && !elements.audioVariantAnchor.hidden
     ? elements.audioVariantAnchor.getBoundingClientRect().height
     : 0;
-  // Native local engines show the same transport row below the stage; its
-  // height is reserved whenever it is displayed, not only for dual-screen.
   const presentationControlsHeight = elements.presentationHostControls
+    && (presentationActive || state.hostPlaybackSession?.engine !== "ios")
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect().height
     : 0;
@@ -17558,6 +17563,8 @@ function deactivateNativeVideoSurface() {
   }
   document.documentElement.style.removeProperty("--native-video-hole");
   elements.playerPanel?.style.removeProperty("--native-video-panel-hole");
+  elements.playerPanel?.style.removeProperty("--ios-native-transport-bottom");
+  iosNativeStageInput.reset();
   if (state.nativeHoleFrame) window.cancelAnimationFrame(state.nativeHoleFrame);
   state.nativeHoleFrame = null;
 }
@@ -17592,6 +17599,9 @@ function updateNativeVideoHoles() {
     );
     const panel = elements.playerPanel?.getBoundingClientRect();
     if (panel) {
+      if (state.hostPlaybackSession?.engine === "ios") {
+        elements.playerPanel.style.setProperty("--ios-native-transport-bottom", `${Math.max(0, panel.bottom - frame.bottom) + 8}px`);
+      }
       const local = roundedRectPath(frame.x - panel.x, frame.y - panel.y, frame.width, frame.height, radius);
       elements.playerPanel.style.setProperty(
         "--native-video-panel-hole",
@@ -23766,7 +23776,8 @@ state.playerFullscreenInteraction = window.BilikaraFullscreenControls.bindPlayer
 // cursor (CSS); keyboard focus inside it keeps it visible.
 ["pointermove", "pointerdown", "keydown"].forEach((name) => {
   elements.playerPanel?.addEventListener(name, (event) => {
-    if (!state.hostPlaybackSession?.native || !isPlayerPanelFullscreen()) return;
+    const session = state.hostPlaybackSession;
+    if (!session?.native || session.engine === "ios" || !isPlayerPanelFullscreen()) return;
     if (state.playerFullscreenInteraction?.allowsReveal(event)) {
       elements.playerPanel.classList.add("is-native-transport-revealed");
     }
@@ -23803,12 +23814,107 @@ elements.playerFullscreenButton?.addEventListener("click", async () => {
 
 elements.presentationOutputButton?.addEventListener("click", toggleLocalPresentation);
 
+// The native iOS stage has no HTML video controls. Keep one transport, and
+// bind gestures to this exact native session and presentation mode.
+const iosNativeStageInput = (() => {
+  const frame = elements.playerFrame, controls = elements.presentationHostControls;
+  let owner = null, press = null, pendingTap = null, hideTimer = null;
+  const currentSession = () => {
+    const session = state.hostPlaybackSession;
+    return session?.engine === "ios" && session.native && !presentationCompositionActive()
+      && !networkOutputOwnsPlayback() && !state.playerFullscreenTransitioning ? session : null;
+  };
+  const valid = gesture => gesture?.session === currentSession()
+    && gesture.fullscreen === isPlayerPanelFullscreen();
+  const clearTap = () => {
+    if (pendingTap) window.clearTimeout(pendingTap.timer);
+    pendingTap = null;
+  };
+  const close = () => {
+    window.clearTimeout(hideTimer);
+    owner = null;
+    renderPresentationHostSurface();
+  };
+  const scheduleHide = () => {
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(() => {
+      if (state.presentationHostProgressScrubbing) scheduleHide();
+      else close();
+    }, 5000);
+  };
+  const show = gesture => {
+    owner = gesture;
+    renderPresentationHostSurface();
+    scheduleHide();
+  };
+  frame?.addEventListener("pointerdown", event => {
+    const session = currentSession();
+    if (!session || event.isPrimary === false || event.button !== 0
+      || (event.target !== frame && event.target !== session.nativeStage)) return;
+    press = {session, fullscreen:isPlayerPanelFullscreen(), id:event.pointerId,
+      x:event.clientX, y:event.clientY, moved:false};
+    frame.setPointerCapture(event.pointerId);
+  });
+  frame?.addEventListener("pointermove", event => {
+    if (press?.id !== event.pointerId) return;
+    if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 12) press.moved = true;
+  });
+  frame?.addEventListener("pointerup", event => {
+    if (press?.id !== event.pointerId) return;
+    const gesture = press;
+    press = null;
+    if (!valid(gesture)) return;
+    const x = event.clientX - gesture.x, y = event.clientY - gesture.y;
+    if (gesture.moved || Math.hypot(x, y) > 12) {
+      clearTap();
+      if (Math.abs(x) >= 42 && Math.abs(x) > Math.abs(y) * 1.25) {
+        const button = x < 0 ? elements.presentationHostBack : elements.presentationHostForward;
+        void handlePresentationHostControl("seek-relative", button);
+        show(gesture);
+      }
+      return;
+    }
+    if (pendingTap && valid(pendingTap.gesture)
+      && Math.hypot(event.clientX - pendingTap.x, event.clientY - pendingTap.y) < 44) {
+      clearTap();
+      toggleMountedLocalPlayback();
+      show(gesture);
+      return;
+    }
+    clearTap();
+    pendingTap = {gesture, x:event.clientX, y:event.clientY, timer:window.setTimeout(() => {
+      pendingTap = null;
+      if (!valid(gesture)) return;
+      if (valid(owner)) close();
+      else show(gesture);
+    }, 270)};
+  });
+  for (const name of ["pointercancel", "lostpointercapture"]) {
+    frame?.addEventListener(name, event => {
+      if (press?.id === event.pointerId) press = null;
+    });
+  }
+  for (const name of ["pointerdown", "pointerup", "keydown"]) {
+    controls?.addEventListener(name, () => { if (valid(owner)) scheduleHide(); }, {passive:true});
+  }
+  return {
+    controlsOpen: session => owner?.session === session && valid(owner),
+    reset() {
+      clearTap();
+      window.clearTimeout(hideTimer);
+      owner = null;
+      press = null;
+    },
+  };
+})();
+
 elements.playerFrame?.addEventListener("click", (event) => {
   if (event.target.closest("button, input, select, textarea, a")) {
     return;
   }
-  // A native stage passes pointer input through to the frame itself; a click
-  // there toggles playback like a click on the WebView video.
+  // Native iOS pointer input is owned by the tap/swipe recognizer above.
+  if (state.hostPlaybackSession?.engine === "ios") return;
+  // A desktop native stage passes pointer input through to the frame itself.
   if (
     state.hostPlaybackSession?.native
     && (event.target === elements.playerFrame || event.target.closest(".native-video-stage"))

@@ -318,7 +318,12 @@ async function capture(page, source, referenceUrl) {
     // Every asynchronous stage has its own deadline, so a stalled engine names the stage instead of the test timeout.
     const within = (promise, limit, stage) => Promise.race([promise, new Promise((_, reject) =>
       setTimeout(() => reject(Error(`${stage} timed out after ${limit} ms (${source})`)), limit))]);
-    const url = source === 'reference' ? referenceUrl : source;
+    // Chromium can play a same-origin reference Blob directly. WebKit uses
+    // real HTTP byte ranges to keep the independent media process supplied.
+    const blobUrl = source === 'reference' && !referenceUrl
+      ? URL.createObjectURL(await (await fetch('/__w2/reference.wav')).blob())
+      : null;
+    const url = source === 'reference' ? (blobUrl ?? referenceUrl) : source;
     const context = new AudioContext({sampleRate: 48000});
     const module = URL.createObjectURL(new Blob([worklet], {type: 'text/javascript'}));
     await within(context.audioWorklet.addModule(module), 10000, 'worklet load');
@@ -326,7 +331,7 @@ async function capture(page, source, referenceUrl) {
     await within(context.resume(), 5000, 'context resume');
     const element = new Audio();
     element.preload = 'auto';
-    if (source === 'reference') element.crossOrigin = 'anonymous';
+    if (source === 'reference' && referenceUrl) element.crossOrigin = 'anonymous';
     const input = context.createMediaElementSource(element);
     element.src = url;
     await within(new Promise((resolve, reject) => {
@@ -348,6 +353,7 @@ async function capture(page, source, referenceUrl) {
     input.disconnect(); node.disconnect();
     const duration = element.duration, sampleRate = context.sampleRate;
     await within(context.close(), 5000, 'context close');
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
     const view = new Uint8Array(captured.samples.buffer, captured.samples.byteOffset, captured.samples.byteLength);
     let text = '';
     for (let i = 0; i < view.length; i += 0x8000) text += String.fromCharCode(...view.subarray(i, i + 0x8000));
@@ -627,7 +633,7 @@ for (const engine of [chromium, webkit]) {
         `AAC control decoded duration ${decodedAac.duration} s`);
 
       // 5b. Media-element playback (the Remote engine's path) through MediaElementAudioSourceNode.
-      const referenceUrl = await serveReference(t);
+      const referenceUrl = engineName === 'webkit' ? await serveReference(t) : null;
       const played = [await capture(flacMeter, 'reference', referenceUrl), await capture(flacMeter, ready.track.url),
         await capture(aacMeter, 'reference', referenceUrl), await capture(aacMeter, plain.track.url)];
       const playedLabels = ['reference (FLAC Host)', 'transcoded', 'reference (AAC Host)', 'ordinary AAC'].map(label => `${engineName} played ${label}`);

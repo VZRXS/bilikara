@@ -1007,11 +1007,12 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
       const end=last.getBoundingClientRect();
       return {bottom:r.bottom,dockTop:dock.top,dockBottom:dock.bottom,scroll:n.scrollTop,lastBottom:end.bottom,overflow:n.scrollHeight-n.clientHeight};
     },name);
-    // B3 D1 (user decision, b3-measure.md §4): the My scrollport ends at the dock top so the native indicator
-    // never crosses the dock; only the background shows behind it. Playback keeps its dock underlap below.
-    if(name==='my')assert.ok(Math.abs(result.bottom-result.dockTop)<=1,'My scroller stops exactly at the dock top [B3 D1]: '+JSON.stringify(result));
-    else {
-      assert.ok(result.bottom>=result.dockBottom-1,'Playback scroll content extends behind the dock: '+JSON.stringify(result));
+    if(platform==='android'&&name==='my'){
+      assert.ok(Math.abs(result.bottom-result.dockTop)<=1,'Android My scroller stops at the dock top: '+JSON.stringify(result));
+    } else {
+      assert.ok(result.bottom>=result.dockBottom-1,'the scroller extends behind the dock: '+JSON.stringify(result));
+    }
+    if(name==='playback'){
       const frameAfter=await page.locator('#player-frame').boundingBox();
       assert.deepEqual(frameAfter,frameBefore,'control scrolling keeps the stage fixed');
       assert.equal(await page.locator('.left-column').evaluate(n=>n.scrollTop),0);

@@ -531,7 +531,11 @@
       // without changing how many complete grid rows the panel can hold.
       const itemStyle = getComputedStyle(item);
       const borderBox = itemBlockSize(itemStyle);
-      const availableHeight = fit.clientHeight;
+      const fitStyle = getComputedStyle(fit);
+      const overlap = fitStyle.getPropertyValue?.("--result-page-dock-overlap")?.trim() === "1"
+        ? parseFloat(fitStyle.scrollPaddingBottom) || 0
+        : 0;
+      const availableHeight = fit.clientHeight - overlap;
       const rowFloor = typeof minimumRows === "function" ? minimumRows() : minimumRows;
       const panelScroll = style.getPropertyValue("--result-page-scroll-owner").trim() === "panel";
       // Card identity alone cannot invalidate fit. Actual border-box or frame

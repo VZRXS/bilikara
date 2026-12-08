@@ -736,9 +736,9 @@ hit target, native focus, value/change events and disabled state. Other
 platforms retain their existing native select treatment.
 
 Playback keeps its media stage and track selector fixed and scrolls only the
-inline controls. Playback, Queue/History, My and Settings extend beneath the
-floating dock, with trailing scroll space keeping final controls reachable
-above the dock/keyboard; there is no horizontal content cutoff at its top.
+inline controls. Portrait iOS content extends beneath the floating dock.
+Trailing scroll space keeps the last row reachable above the dock or keyboard.
+The Request pager and Users editing tools remain above the dock.
 The connected decoder/DSP nodes are preserved. My and Settings move across
 the complete usable viewport, retaining 14px content gutters inside that frame during
 forward/back gestures; their final controls can scroll above the dock and
@@ -938,9 +938,13 @@ audio master. The main-frame WK bridge uses the existing shared Native
 Playback contract. Legacy remains the default; an independent external
 Audience receives the same native picture (its one display layer moves beneath
 the Audience WKWebView, see `docs/media-backend.md`). Without an AVPlayer
-there is no system video overlay: in single-screen fullscreen the native
-picture uses the desktop native transport overlay, absent on entry, shown after
-a tap and hidden when idle, inset from the safe areas. Volume, mute, key shift
+there is no system video overlay. In single-screen inline or fullscreen playback,
+a tap toggles the shared transport, which also hides after five idle seconds.
+A double tap toggles play/pause. A horizontal swipe seeks by 15 seconds on
+release, and returning inside the gesture threshold cancels it. Fullscreen
+keeps transport controls within the scene safe areas. Starting a dual-screen
+session while Identify is visible closes the number cards and transfers the
+existing display connection to the session. Volume, mute, key shift
 and signed AV delay are engine settings only; changing the delay never seeks,
 pauses or captures the program facade. Apple compile/link and
 physical playback qualification remain outstanding. The separate local HLS preview, WebKit audio, and cache routes continue

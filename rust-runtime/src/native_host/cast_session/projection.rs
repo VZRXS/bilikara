@@ -89,7 +89,9 @@ impl State {
             "starting"
         } else if self.connected
             && self.output_enabled
-            && !self.capability_unverified()
+            // A failed capability query is advisory when a successor has
+            // already reserved output, and actionable while the room is idle.
+            && (self.owns_playback || self.protocol_error.is_none())
             && self.receiver_state == Some("stopped")
             && !self.delivered
         {
@@ -673,6 +675,7 @@ mod tests {
             vec!["http-get:*:video/mpeg:DLNA.ORG_PN=MPEG_PS_PAL".into()],
         ] {
             state.protocol_state = Some(crate::dlna::diagnostics::ProtocolState::Reported);
+            state.output_enabled = false;
             state.sink_protocols = protocols;
             assert_eq!(state.output_projection(false, None)["status"], "unverified");
             assert_eq!(state.room_snapshot()["output"]["status"], "unverified");
@@ -683,8 +686,11 @@ mod tests {
             state.receiver_state = Some("stopped");
             state.output_enabled = true;
             state.delivered = false;
+            assert_eq!(state.output_projection(false, None)["status"], "waiting");
+            state.protocol_error = Some("timeout".into());
             assert_eq!(state.output_projection(false, None)["status"], "unverified");
             assert_eq!(state.room_snapshot()["output"]["status"], "unverified");
+            state.protocol_error = None;
             // Advisory metadata must not relabel actual, already delivered media.
             state.owns_playback = true;
             state.output_enabled = true;
