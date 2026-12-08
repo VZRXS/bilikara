@@ -5126,6 +5126,22 @@ function trapDeveloperDialogFocus(event, dialog) {
   }
 }
 
+function hostTwoColumnsFit(bounds, { includeDesktopChrome = false } = {}) {
+  if (!bounds || typeof window.getComputedStyle !== "function") return false;
+  const style = window.getComputedStyle(elements.appShell);
+  const rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+  const length = name => parseFloat(style.getPropertyValue(name)) || 0;
+  const gap = length("--host-shell-gap") || 12;
+  // Android measures the desktop shell's available space even while the phone
+  // dock is visible. The phone layout must not change its own admission input.
+  const inlineChrome = includeDesktopChrome
+    ? 2 * length("--host-shell-padding-inline") + length("--host-rail-width") + gap : 0;
+  const blockChrome = includeDesktopChrome
+    ? length("--host-shell-header-height") + length("--host-shell-header-gap") + length("--host-shell-padding-bottom") : 0;
+  return bounds.width - inlineChrome >= (length("--host-stage-min-rem") + length("--host-workspace-min-rem")) * rem + gap
+    && bounds.height - blockChrome >= length("--host-two-column-min-block-rem") * rem;
+}
+
 function syncHostColumnAdmission() {
   const root = document.documentElement;
   if (state.stageLayoutFrozen) return root.dataset.hostColumns || "compact";
@@ -5138,14 +5154,9 @@ function syncHostColumnAdmission() {
   }
   const bounds = elements.hostContentRegion?.getBoundingClientRect?.();
   if (!bounds || typeof window.getComputedStyle !== "function") return "compact";
-  const style = window.getComputedStyle(elements.appShell);
-  const rem = parseFloat(window.getComputedStyle(root).fontSize) || 16;
-  const minimum = name => (parseFloat(style.getPropertyValue(name)) || 0) * rem;
-  const gap = parseFloat(style.getPropertyValue("--host-shell-gap")) || 12;
-  const fits = bounds.width >= minimum("--host-stage-min-rem")
-      + minimum("--host-workspace-min-rem") + gap
-    && bounds.height >= minimum("--host-two-column-min-block-rem");
-  const layout = fits ? "two" : "compact";
+  // Android admits the landscape shell only when it has room for two columns.
+  const androidLandscape = root.dataset.hostPlatform === "android" && globalThis.BilikaraHostLayout;
+  const layout = androidLandscape || hostTwoColumnsFit(bounds) ? "two" : "compact";
   if (root.dataset.hostColumns !== layout) {
     root.dataset.hostColumns = layout;
     if (recording) recording.counts.columns_changes++;

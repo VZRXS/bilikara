@@ -581,7 +581,8 @@ assert.ok(contains("initializeWindowChrome", this.script));
 async test_integrated_titlebar_and_followed_sources_use_peer_sizing() {
 let brand_rule, eyebrow_rule, request_follow_grids, request_follow_name, rule, shell_rule, title_rule, topbar_rule, transition_out_rule, transition_styles, value, values, window_controls;
 shell_rule = Array.from(this.styles.matchAll(new RegExp("^\\.app-shell\\s*\\{([^}]*)\\}","gm")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1)).at((-1));
-assert.ok(contains("padding: 0 var(--host-shell-padding-inline) 12px", shell_rule));
+assert.ok(contains("padding: 0 var(--host-shell-padding-inline) var(--host-shell-padding-bottom)", shell_rule));
+assert.ok(contains("--host-shell-padding-bottom: 12px", this.styles));
 brand_rule = Array.from(this.styles.matchAll(new RegExp("^\\.host-brand\\s*\\{([^}]*)\\}","gm")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1)).at((-1));
 assert.ok(contains("min-width: 142px", brand_rule));
 assert.ok(contains("display: flex", brand_rule));

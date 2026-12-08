@@ -127,9 +127,9 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
             preferences.setOrientation(mode)
             // Fullscreen temporarily overrides direction without overwriting
             // the user's preference. Some large-screen ROMs ignore requests.
-            if (active) previousOrientation = requestedDirection(mode)
-            else activity.requestedOrientation = requestedDirection(mode)
+            applyWindowedDirection(requestedDirection(mode))
           }
+          "set-layout-direction" -> setLayoutDirection(mode)
           else -> error("unsupported_window_action")
         }
         result.put("ok", true).put("data", snapshot())
@@ -139,12 +139,21 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
       }
       reply.postMessage(result.toString())
     }
-    // Ordinary windows follow the device's system auto-rotation setting, even
-    // after upgrading from a build with a saved manual direction. Fullscreen
-    // remains a temporary landscape request and restores this system mode.
+    // The Host document supplies the transient layout direction once it can
+    // measure its window. Ignore any saved manual direction at startup.
     activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     installed = true
     return true
+  }
+
+  internal fun setLayoutDirection(mode: String) {
+    require(mode == "system" || mode == "portrait")
+    applyWindowedDirection(requestedDirection(mode))
+  }
+
+  private fun applyWindowedDirection(direction: Int) {
+    if (active) previousOrientation = direction
+    else if (activity.requestedOrientation != direction) activity.requestedOrientation = direction
   }
 
   internal fun setFullscreen(enabled: Boolean) {

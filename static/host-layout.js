@@ -495,17 +495,34 @@
     navigate(target, {openSettings: target === "my"});
   }
 
-  const inPagePlayerFullscreen = () => Boolean(document.body?.classList.contains("is-tauri-fullscreen-active"));
+  const android = root.dataset.hostPlatform === "android";
+  const inPagePlayerFullscreen = () => Boolean(document.body?.classList.contains("is-tauri-fullscreen-active")
+    || (android && typeof isPlayerPanelFullscreen === "function" && isPlayerPanelFullscreen()));
+  let androidLayoutDirection;
+  function syncAndroidLayoutDirection({width, height}) {
+    // Compare the same available size in landscape before locking. A tablet
+    // with a narrow portrait view can still rotate into its two-column layout.
+    const fitsLandscape = hostTwoColumnsFit({width: Math.max(width, height), height: Math.min(width, height)},
+      {includeDesktopChrome: true});
+    const direction = fitsLandscape ? "system" : "portrait";
+    if (!layoutApi?.client?.setLayoutDirection || direction === androidLayoutDirection) return;
+    androidLayoutDirection = direction;
+    layoutApi.client.setLayoutDirection(direction).catch(() => {
+      if (androidLayoutDirection === direction) androidLayoutDirection = undefined;
+    });
+  }
   function updateOrientation() {
     // This is a layout choice, not a physical orientation lock. Window width
-    // handles tablets, folding and split windows without treating IME height
-    // changes as rotation. The shared desktop shell adapts to remaining height.
-    // In-page player fullscreen (iOS, desktop) may rotate a phone to landscape
-    // (V7). Keep the current shell underneath until it ends: rebuilding the
-    // landscape shell there left its rail column beside the iOS player.
+    // handles iPad split windows. Android uses the desktop shell only when
+    // both columns fit. Android's native IME overlays the layout viewport.
+    // Fullscreen can rotate a phone or resize its window. Preserve the shell
+    // and its requested windowed direction until fullscreen ends.
     if (root.dataset.hostLayout && inPagePlayerFullscreen()) return;
     const width = document.documentElement.clientWidth || window.innerWidth;
-    const next = window.BilikaraLayoutPolicy.resolveLayout(preferences.layout, width) === "phone";
+    const phoneWidth = window.BilikaraLayoutPolicy.resolveLayout(preferences.layout, width) === "phone";
+    const bounds = android ? elements.appShell.getBoundingClientRect() : null;
+    if (bounds?.width > 0 && bounds.height > 0) syncAndroidLayoutDirection(bounds);
+    const next = phoneWidth || (android && !hostTwoColumnsFit(bounds, {includeDesktopChrome: true}));
     if (next !== portrait) finishSettingsTransition?.({restoreFocus: false});
     root.dataset.hostLayoutMode = preferences.layout;
     if (root.dataset.hostLayout && next === portrait) return;
@@ -578,8 +595,8 @@
 
   if (layoutApi?.client) {
     layoutApi.client.load().then(() => {
-      // Normal windows follow system rotation and available width. Former
-      // manual preferences must not pin the shared responsive interface.
+      // Former manual preferences must not pin the responsive layout or
+      // replace the transient phone orientation policy.
       preferences = {layout: "auto", orientation: "system"};
       preferencesReady = true;
       updateOrientation();
@@ -783,6 +800,10 @@
     else { page = route.page; settings = Boolean(route.settings); }
   });
   window.screen?.orientation?.addEventListener("change", updateOrientation);
+  if (android && typeof ResizeObserver === "function") {
+    new ResizeObserver(updateOrientation).observe(elements.appShell, {box: "border-box"});
+  }
+  if (android) document.addEventListener("fullscreenchange", updateOrientation);
   // Re-evaluate the deferred layout once in-page player fullscreen ends.
   let playerFullscreen = inPagePlayerFullscreen();
   if (typeof MutationObserver === "function" && document.body) new MutationObserver(() => {

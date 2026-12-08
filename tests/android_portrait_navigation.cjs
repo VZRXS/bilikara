@@ -52,7 +52,7 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
   requestTabs.children.push(random);
   const root={dataset:{nativeHost:native?"true":"false",hostPlatform:native?platform:"desktop"}};
   const state={activeHostWorkspace:"queue",requestSubview:"quick",cacheSettingsOpen:false};
-  const elements={leftColumn:get("stage"),hostWorkspaceRegion:get("workspace"),cachePanel:get("cache-panel")};
+  const elements={appShell:{getBoundingClientRect:()=>({width:window.innerWidth,height:window.innerHeight})},leftColumn:get("stage"),hostWorkspaceRegion:get("workspace"),cachePanel:get("cache-panel")};
   const listeners={};
   const orientation={type:orientationType,addEventListener:(k,fn)=>{listeners.orientation=fn;}};
   const history={state:null,entries:[],replaceState(s){this.state=s;this.entries[this.entries.length-1]=s;},pushState(s){this.state=s;this.entries.push(s);}};
@@ -61,6 +61,8 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
   const context={window,history,state,elements,clearTimeout:()=>{},t:key=>key,
     document:{querySelectorAll:selector=>selector==='[data-host-workspace]'?workspaceButtons:[],documentElement:root,getElementById:get,querySelector:selector=>selector.includes("settings-workspace-body") ? get("settings-body") : requestTabs,createElement:tag=>new Node(tag),createComment:()=>new Node("anchor"),addEventListener:()=>{}},
     leaveSourceEditors:()=>{state.sourceEditCancels=(state.sourceEditCancels||0)+1;},
+    hostTwoColumnsFit:({width,height})=>width>=976 && height>=474,
+    isPlayerPanelFullscreen:()=>Boolean(state.playerFullscreen),
     syncSessionUserControls:()=>{},syncHostAccountPresentation:()=>{},
     resetMobileLogoutConfirmation:()=>{state.logoutConfirmationResets=(state.logoutConfirmationResets||0)+1;},
     syncCachePanelVisibility:()=>{},schedulePersistentStageMeasurement:()=>{},
@@ -138,6 +140,9 @@ mobile.listeners.resize();
 assert.equal(mobile.root.dataset.hostLayout,"portrait");
 mobile.window.innerWidth=850;
 mobile.orientation.type="landscape-primary"; mobile.listeners.orientation();
+assert.equal(mobile.dock.hidden,false,"A short landscape window stays in the phone layout");
+mobile.window.innerWidth=1024; mobile.window.innerHeight=768;
+mobile.listeners.resize();
 assert.equal(mobile.dock.hidden,true);
 assert.equal(mobile.elements.leftColumn.inert,false);
 assert.equal(mobile.get("cache-settings").parentElement.id,"top-controls");
@@ -163,28 +168,40 @@ assert.equal(mobile.root.dataset.hostPage,"request");
 (async()=>{
   // Tablet portrait is wide enough for shared desktop UI. Split-window width,
   // not device orientation or IME height, selects the compact phone layout.
-  const tablet=setup(true,"portrait-primary",800);
+  const tablet=setup(true,"portrait-primary",1024);
   assert.equal(tablet.dock.hidden,true);
   tablet.context.activateHostWorkspace("users");
-  tablet.window.innerWidth=600;tablet.listeners.resize();
+  tablet.window.innerWidth=900;tablet.listeners.resize();
   assert.equal(tablet.root.dataset.hostPage,"users");
   assert.equal(tablet.dock.hidden,false);
-  const writes=[];
+  const writes=[], directions=[];
   let finish;
-  const client={load:()=>new Promise(resolve=>{finish=resolve;}),
+  const client={setLayoutDirection:async mode=>{directions.push(mode);},load:()=>new Promise(resolve=>{finish=resolve;}),
     saveLayout:mode=>{writes.push(mode);throw Error('Retired layout selector must not write');},
     saveOrientation:mode=>{writes.push(mode);throw Error('Ordinary windows must follow system rotation');}};
   const automatic=setup(true,"portrait-primary",412,client);
   assert.equal(automatic.dock.hidden,false,"Layout is usable while native preferences load");
+  assert.deepEqual(directions,["portrait"]);
   assert.equal(automatic.get("android-orientation-switch").listeners.click,undefined);
   finish({layout:"desktop",orientation:"portrait"});await Promise.resolve();
   assert.equal(automatic.dock.hidden,false,"Former manual desktop preference cannot pin phone layout");
   assert.match(automatic.window.BilikaraHostLayout.diagnosticsMarkdown(),/requested_orientation.*system/);
-  automatic.window.innerWidth=1280;automatic.orientation.type="landscape-primary";automatic.listeners.orientation();
+  automatic.window.innerWidth=412;automatic.window.innerHeight=844;automatic.listeners.resize();
+  assert.deepEqual(directions,["portrait"],"Resizes in the same phone layout do not repeat the lock");
+  automatic.state.playerFullscreen=true;
+  automatic.window.innerWidth=1280;automatic.window.innerHeight=800;automatic.listeners.resize();
+  assert.equal(automatic.dock.hidden,false,"Preserve the phone shell beneath fullscreen");
+  assert.deepEqual(directions,["portrait"],"Fullscreen must not replace the saved windowed direction");
+  automatic.state.playerFullscreen=false;
+  automatic.window.innerWidth=800;automatic.window.innerHeight=1280;automatic.listeners.resize();
+  assert.equal(automatic.dock.hidden,false,"A portrait tablet can use the dock until it rotates");
+  assert.deepEqual(directions,["portrait","system"],"A tablet can rotate into the two-column layout");
+  automatic.window.innerWidth=1280;automatic.window.innerHeight=800;automatic.orientation.type="landscape-primary";automatic.listeners.orientation();
   assert.equal(automatic.dock.hidden,true,"System rotation to a wide viewport uses the desktop layout");
   automatic.window.innerWidth=412;automatic.orientation.type="portrait-primary";automatic.listeners.orientation();
   assert.equal(automatic.dock.hidden,false,"System rotation back restores the phone layout");
-  assert.deepEqual(writes,[],"Rotation does not write preferences or request a native orientation lock");
+  assert.deepEqual(directions,["portrait","system","portrait"]);
+  assert.deepEqual(writes,[],"Rotation does not write preferences");
   const failed=setup(true,"portrait-primary",412,{load:async()=>{throw Error("disk");}});
   await Promise.resolve();await Promise.resolve();
   assert.equal(failed.dock.hidden,false,"Failed native preference reads cannot prevent responsive layout");

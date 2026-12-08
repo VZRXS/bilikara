@@ -39,6 +39,14 @@ function fixture() {
   await assert.rejects(f.client.saveLayout("tablet"),/invalid_layout/);
   await assert.rejects(f.client.saveOrientation("upside-down"),/invalid_orientation/);
   assert.equal(f.requests.length,3,"Invalid values never cross the native boundary");
+  const windowed=fixture();
+  const lock=windowed.client.setLayoutDirection("portrait");
+  assert.equal(windowed.requests[0].action,"set-layout-direction");
+  assert.equal(windowed.requests[0].mode,"portrait");
+  windowed.reply(0,{layout:"auto",orientation:"system"});
+  assert.equal((await lock).orientation,"system","A transient layout lock does not change stored preferences");
+  await assert.rejects(windowed.client.setLayoutDirection("landscape"),/invalid_orientation/);
+  assert.equal(windowed.requests.length,1,"Only fullscreen may request landscape");
   const invalid=f.client.load();f.reply(3,{layout:"arbitrary",orientation:"system"});await assert.rejects(invalid,/window_preferences_failed/);
   const denied=f.client.load();f.reply(4,{},false);await assert.rejects(denied,/window_preferences_failed/);
   const timeout=f.client.load();f.timers.values().next().value();await assert.rejects(timeout,/window_preferences_timeout/);

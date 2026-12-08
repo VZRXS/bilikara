@@ -40,7 +40,11 @@
             android:windowSoftInputMode="adjustNothing"
             android:label="@string/main_activity_title"
             android:name=".NativeHostActivity"
-            android:exported="false" />
+            android:exported="false">
+            <!-- Keep Host portrait/fullscreen requests effective on API 36. -->
+            <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+                android:value="true" />
+        </activity>
         <activity android:name=".RemoteModeActivity" android:launchMode="singleTask" android:exported="false"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|fontScale|density|smallestScreenSize|screenLayout|uiMode" />
         <activity android:name=".RemoteModeRestart" android:process=":restart"

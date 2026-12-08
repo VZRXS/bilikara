@@ -7986,6 +7986,9 @@ body {
 
 .app-shell {
   --host-shell-padding-inline: 12px;
+  --host-shell-padding-bottom: 12px;
+  --host-shell-header-height: 52px;
+  --host-shell-header-gap: 10px;
   --host-shell-gap: 12px;
   --host-stage-min-rem: 28;
   --host-workspace-min-rem: 25;
@@ -7996,7 +7999,7 @@ body {
   height: 100vh;
   height: calc(var(--legacy-vh, 1vh) * 100); height: 100dvh;
   min-height: 0;
-  padding: 0 var(--host-shell-padding-inline) 12px;
+  padding: 0 var(--host-shell-padding-inline) var(--host-shell-padding-bottom);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 0;
@@ -9085,9 +9088,9 @@ body {
    and one persistent Stage/control tree. */
 .topbar {
   width: 100%;
-  height: 52px;
-  min-height: 52px;
-  margin-bottom: 10px;
+  height: var(--host-shell-header-height);
+  min-height: var(--host-shell-header-height);
+  margin-bottom: var(--host-shell-header-gap);
   padding: 0 0 0 17px;
   gap: 10px;
   flex-direction: row;
@@ -10197,7 +10200,7 @@ body.is-presentation-stage-only .left-column {
 }
 
 .app-shell {
-  padding: 0 var(--host-shell-padding-inline) 12px;
+  padding: 0 var(--host-shell-padding-inline) var(--host-shell-padding-bottom);
 }
 
 .panel-head,

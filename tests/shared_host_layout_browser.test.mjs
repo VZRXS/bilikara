@@ -25,7 +25,7 @@ test('actual shared Android layout releases desktop popup coordinates and keeps 
   t.after(() => host.close());
   const browser = await webkit.launch({ headless: true });
   t.after(() => browser.close());
-  const context = await browser.newContext({ viewport: { width: 800, height: 900 }, hasTouch: true });
+  const context = await browser.newContext({ viewport: { width: 1024, height: 900 }, hasTouch: true });
   await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
   await context.addInitScript(() => {
     localStorage.setItem('bilikara.update.automatic', 'false');
@@ -42,7 +42,7 @@ test('actual shared Android layout releases desktop popup coordinates and keeps 
   await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse && window.BilikaraHostLayout);
   await page.evaluate(() => { window.layoutNodes = ['cache-panel', 'cache-settings', 'cache-download-source-select'].map(id => document.getElementById(id)); });
   for (const width of [412, 390, 412]) {
-    await page.setViewportSize({ width: 800, height: 900 });
+    await page.setViewportSize({ width: 1024, height: 900 });
     await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
     await page.locator('#cache-settings-toggle').click();
     await page.waitForFunction(() => document.getElementById('cache-panel').style.position === 'fixed');
@@ -91,7 +91,7 @@ test('Android semantic headings retain no visual track and tools keep their role
   t.after(() => host.close());
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
-  const context = await browser.newContext({ viewport: { width: 800, height: 900 }, hasTouch: true });
+  const context = await browser.newContext({ viewport: { width: 1024, height: 900 }, hasTouch: true });
   await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
   await context.addInitScript(() => {
     localStorage.setItem('bilikara.update.automatic', 'false');
@@ -223,7 +223,7 @@ test('Android semantic headings retain no visual track and tools keep their role
     const displayMenu = await page.locator('#presentation-settings-panel').boundingBox();
     assert.ok(displayMenu.x >= 0 && displayMenu.x + displayMenu.width <= width + 1);
     await page.keyboard.press('Escape');
-    await page.setViewportSize({ width: 800, height: 900 });
+    await page.setViewportSize({ width: 1024, height: 900 });
     await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
     assert.equal(await page.locator('#history-export-button').evaluate(n => Boolean(n.closest('.queue-card-head'))), true, 'Return the same actions to the desktop header');
     assert.equal(await page.evaluate(() => originalHeadings.every(({ title, heading, parent }) =>
@@ -373,7 +373,13 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     t.after(() => browser.close());
     const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
     await context.addCookies([...host.cookies].map(([cookie, value]) => ({ name: cookie, value, url: host.base })));
-    await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+    await context.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== host.base) return route.abort();
+      if (url.pathname !== '/') return route.continue();
+      const response = await route.fetch();
+      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
+    });
     const page = await context.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(host.base);

@@ -121,6 +121,26 @@ class HostWindowControlsTest {
     }
   }
 
+  @Test fun phoneOrientationRestoresAfterFullscreenAndAllowsTabletHandoff() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
+      scenario.onActivity { activity ->
+        val controls = HostWindowControls(activity)
+        controls.setLayoutDirection("portrait")
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, activity.requestedOrientation)
+        controls.setFullscreen(true)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, activity.requestedOrientation)
+        controls.setFullscreen(false)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, activity.requestedOrientation)
+        controls.setFullscreen(true)
+        controls.setLayoutDirection("system")
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, activity.requestedOrientation)
+        controls.setFullscreen(false)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, activity.requestedOrientation)
+      }
+    }
+  }
+
   @Test fun fullscreenRestoresOriginalOrientationAndRejectsForeignOrigins() {
     // Exercise the Android window adapter without launching the Rust/WebView
     // bootstrap concurrently with instrumented Activity lifecycle changes.

@@ -297,7 +297,8 @@ multitasking and safe-area acceptance require an installed device build.
 ## Shared mobile presentation
 
 `static/host-layout.js` selects the common mobile workflow only for native
-Android/iOS Hosts; available width then selects phone or landscape arrangement.
+Android/iOS Hosts. iOS uses available width to select its phone or desktop shell.
+Android uses the phone shell whenever the shared two-column layout does not fit.
 A narrow desktop retains its rail, workspace and desktop controls, independently
 of touch input. Existing `android-*` DOM hooks and browse helper names remain
 compatibility hooks for one shared component tree, rather than a second iOS UI.

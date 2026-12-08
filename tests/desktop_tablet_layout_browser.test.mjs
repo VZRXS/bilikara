@@ -13,7 +13,7 @@ let alpha;
 before(async()=>{if(process.platform==='linux') alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();},{timeout:300000});
 
 for (const [engineName,engine] of Object.entries({chromium,webkit})) {
-  for (const platform of ['desktop','ios']) test(`${engineName} ${platform}: shared Desktop/Tablet admission and local control scrolling preserve media`, {
+  for (const platform of ['desktop','ios','android']) test(`${engineName} ${platform}: shared Desktop/Tablet admission and local control scrolling preserve media`, {
     skip:process.platform!=='linux'&&'Linux rendered browser evidence; physical Apple/Windows gates remain separate',timeout:120000,
   },async t=>{
     const home=mkdtempSync(path.join(tmpdir(),'bilikara-shared-columns-'));
@@ -58,10 +58,26 @@ for (const [engineName,engine] of Object.entries({chromium,webkit})) {
       assert.ok(end.y>=after.tray.y-1&&end.y+end.height<=after.tray.bottom+1,'Last control group is reachable');
       assert.deepEqual(after.frame,current.frame,'Only controls scroll, never the video');
     }
+    const narrowColumns=platform==='android'?'phone':'compact';
     for(const [width,height] of [[900,700],[700,600],[1024,360]]) {
       await page.setViewportSize({width,height});
-      await page.waitForFunction(()=>document.documentElement.dataset.hostColumns==='compact');
+      await page.waitForFunction(expected=>document.documentElement.dataset.hostColumns===expected,narrowColumns);
+      assert.equal(await page.locator('#android-host-dock').isVisible(),platform==='android');
+      assert.equal(await page.locator('.work-rail').isVisible(),platform!=='android');
       assert.ok((await sample()).same);
+    }
+    if(platform==='android') {
+      for(const [width,height,expected] of [
+        [975,768,'phone'],[976,768,'two'],[975,768,'phone'],
+        [1024,473,'phone'],[1024,474,'two'],[1024,473,'phone'],
+      ]) {
+        await page.setViewportSize({width,height});
+        await page.waitForFunction(expected=>document.documentElement.dataset.hostColumns===expected,expected);
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+        const current=await sample();
+        assert.equal(current.columns,expected);
+        assert.ok(current.same&&!current.viewportOverflow);
+      }
     }
     // Admission must not change its own available shell padding/header and
     // oscillate forever at a split-window boundary.
@@ -75,13 +91,13 @@ for (const [engineName,engine] of Object.entries({chromium,webkit})) {
     }
     await page.setViewportSize({width:1024,height:768});
     await page.evaluate(()=>{document.documentElement.style.fontSize='32px';schedulePersistentStageMeasurement();});
-    await page.waitForFunction(()=>document.documentElement.dataset.hostColumns==='compact');
+    await page.setViewportSize({width:1025,height:768});
+    await page.waitForFunction(expected=>document.documentElement.dataset.hostColumns===expected,narrowColumns);
     await page.evaluate(()=>{document.documentElement.style.fontSize='';schedulePersistentStageMeasurement();});
     for(const [width,height] of [[390,844],[844,390]]) {
       await page.setViewportSize({width,height});
-      // Auto remains the existing shared preference resolver: phone below 700,
-      // compact Desktop-type shell above it, regardless of device label.
-      await page.waitForFunction(({width,platform})=>document.documentElement.dataset.hostColumns===(platform!=='desktop'&&width<700?'phone':'compact'),{width,platform});
+      const expected=platform==='android'||(platform==='ios'&&width<700)?'phone':'compact';
+      await page.waitForFunction(expected=>document.documentElement.dataset.hostColumns===expected,expected);
       assert.ok((await sample()).same);
     }
     assert.deepEqual(errors,[]);

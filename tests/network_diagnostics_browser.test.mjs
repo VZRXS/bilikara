@@ -48,11 +48,15 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
         queueMicrotask(() => this.onmessage({ data:JSON.stringify({id,ok:true,data:{layout:'auto',orientation:'system'}}) }));
       }};
     });
-    const polls = [];
-    let poor = true, download = 1048576;
-    await context.route('**/*', route => {
+    let polls = [];
+    let poor = true, download = 1048576, desktopShell = true;
+    await context.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== host.base) return route.abort();
+      if (desktopShell && url.pathname === '/') {
+        const response = await route.fetch();
+        return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
+      }
       if (url.pathname === endpoint && route.request().method() === 'GET') {
         polls.push(performance.now());
         // No physical receiver in this fixture. Keep the preference/transport real.
@@ -68,7 +72,6 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     page.setDefaultTimeout(10000);
     await page.goto(host.base);
     await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse);
-    await page.evaluate(() => {window.originalMedia = Array.from(document.querySelectorAll('video,audio'));});
     await page.locator('#work-rail-settings').click();
     assert.equal(await page.locator('#network-status').isVisible(), false);
     assert.equal(polls.length, 0);
@@ -105,10 +108,15 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     await page.setViewportSize({width:700,height:650});
     await geometry();
     assert.equal(await page.locator('#network-status-summary').isVisible(), false);
-    await page.evaluate(() => { delete document.body.dataset.tauriPlatform; });
     await device.send('Emulation.setTouchEmulationEnabled', {enabled:true});
     await page.setViewportSize({width:390,height:844});
-    await page.waitForFunction(() => BilikaraHostLayout.isPortrait());
+    // Each document owns its poll deadline. The Android reload starts a new one.
+    const desktopPolls = polls;
+    polls = [];
+    desktopShell = false;
+    await page.reload();
+    await page.waitForFunction(() => state.hasValidStateResponse && BilikaraHostLayout.isPortrait());
+    await page.evaluate(() => {window.originalMedia = Array.from(document.querySelectorAll('video,audio'));});
     await page.locator('[data-android-page="playback"]').click();
     const access = page.locator('#remote-mini-trigger');
     for (const width of [412,360]) {
@@ -199,6 +207,9 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     await page.locator('[data-android-page="my"]').click();
     await noToolbar();
     await page.setViewportSize({width:844,height:390});
+    await page.waitForFunction(() => BilikaraHostLayout.isPortrait());
+    await noToolbar();
+    await page.setViewportSize({width:1024,height:768});
     await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
     await button.waitFor();
     await page.setViewportSize({width:360,height:844});
@@ -214,7 +225,9 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     await delay(1300);
     assert.equal(polls.length,stopped);
     assert.ok(polls.length>=2);
-    for (let i=1;i<polls.length;i++) assert.ok(polls[i]-polls[i-1]>=975);
+    for (const samples of [desktopPolls,polls]) {
+      for (let i=1;i<samples.length;i++) assert.ok(samples[i]-samples[i-1]>=975);
+    }
     assert.equal(JSON.parse(readFileSync(path.join(directory,'native-preferences.json'))).network_diagnostics,false);
   } finally {
     try { await browser?.close(); } finally {
