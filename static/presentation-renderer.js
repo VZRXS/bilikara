@@ -7,7 +7,6 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createPresentationRenderer() {
   "use strict";
 
-  const overlaySelector = ".player-delay-overlay";
   const svgNamespace = "http://www.w3.org/2000/svg";
 
   // Element-level iOS policy only. Leave split audio/system audio routes and
@@ -112,7 +111,9 @@
     if (!root) {
       return null;
     }
-    const existing = root.querySelector(overlaySelector);
+    // Only the root's own overlay: a nested announcement (the Host's network/
+    // dual-screen next-song list inside the player frame) is a separate overlay.
+    const existing = Array.from(root.children || []).find((child) => child.classList?.contains("player-delay-overlay"));
     if (existing) {
       return existing;
     }

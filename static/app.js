@@ -1362,6 +1362,17 @@ function publishHostAppearance() {
 }
 
 function syncNativeWindowTheme() {
+  // Android draws its edge-to-edge system bars over the native root, which
+  // follows the page background and the theme's light/dark icon contrast.
+  const androidWindow = window.BilikaraHostWindow;
+  if (typeof androidWindow?.postMessage === "function") {
+    const background = getComputedStyle(document.documentElement).getPropertyValue("--bg-middle").trim();
+    if (/^#[0-9a-f]{6}$/i.test(background)) {
+      try {
+        androidWindow.postMessage(`system-bars:${background}:${state.theme === "light" ? "light" : "dark"}`);
+      } catch { /* Window chrome is presentation only. */ }
+    }
+  }
   const invoke = tauriInvoke();
   if (typeof invoke !== "function") return;
   const style = getComputedStyle(document.documentElement);

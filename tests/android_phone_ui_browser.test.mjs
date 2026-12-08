@@ -1999,6 +1999,48 @@ test('Android Settings/My switches keep the page frame still; hidden rows and pi
   for(const pill of view.pills)assert.deepEqual(pill,view.peer,'settings tools share the visible compact pill');
 });
 
+test('Android playback dock, network-output stage and native window theme', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842},liveFixture:true});
+  await page.waitForFunction(()=>state.data.current_item&&document.querySelector('.split-playback-start-button'),null,{timeout:15000});
+  const dock=await page.evaluate(()=>{
+    window.auditMedia=[...document.querySelectorAll('#player-frame video, audio')];
+    const tray=document.getElementById('stage-control-tray'),d=document.getElementById('android-host-dock').getBoundingClientRect();
+    tray.scrollTop=40;
+    return {endsAtDock:Math.abs(tray.getBoundingClientRect().bottom-d.top)<=1,
+      owner:[[d.left+2,d.top+2],[d.right-2,d.bottom-2],[d.left+d.width/2,d.top+1]].every(([x,y])=>document.getElementById('android-host-dock').contains(document.elementFromPoint(x,y)))};
+  });
+  assert.ok(dock.endsAtDock,'the scrolling inline controls end at the floating dock (bounded scroll owner)');
+  assert.ok(dock.owner,'the dock surface owns its area over the scrolled controls');
+  const cast=await page.evaluate(()=>{
+    state.data.media_output={...state.data.media_output,target:'native',desired_playing:true,position:1,duration:30};
+    renderPresentationHostSurface();
+    const frame=document.getElementById('player-frame').getBoundingClientRect(),list=document.getElementById('presentation-host-announcement');
+    return {cast:document.body.classList.contains('is-presentation-control-host'),height:frame.height,width:frame.width,
+      fits:list.scrollHeight<=list.clientHeight+1,mounted:auditMedia.length>0&&auditMedia.every(n=>n.isConnected)};
+  });
+  assert.ok(cast.cast);
+  assert.ok(cast.height<cast.width*9/16-20,`a short next-song list does not reserve the 16:9 stage (${cast.height}px)`);
+  assert.ok(cast.fits,'the next-song list remains complete');
+  assert.ok(cast.mounted,'media nodes stay mounted');
+  await page.evaluate(()=>{state.data.media_output={...state.data.media_output,target:'local'};renderPresentationHostSurface();});
+  assert.equal(await page.locator('.split-playback-start-button').getAttribute('data-i18n'),'player.startPlayback');
+  for(const language of ['en','ja']){
+    await page.evaluate(language=>setLanguage(language),language);
+    assert.equal(await page.locator('.split-playback-start-button').textContent(),await page.evaluate(()=>t('player.startPlayback')));
+  }
+  const bars=await page.evaluate(()=>{
+    const sent=[],expected=[],bridge=window.BilikaraHostWindow,original=bridge.postMessage;
+    bridge.postMessage=function(raw){if(String(raw).startsWith('system-bars:'))sent.push(raw);else return original.call(this,raw);};
+    for(const theme of ['dark','blue','light']){
+      applyTheme(theme);
+      expected.push(`system-bars:${getComputedStyle(document.documentElement).getPropertyValue('--bg-middle').trim()}:${theme==='light'?'light':'dark'}`);
+    }
+    bridge.postMessage=original;
+    return {sent,expected};
+  });
+  assert.deepEqual(bars.sent,bars.expected,'the native system bars follow the page background and contrast');
+});
+
 test('Android Remote switch actions and My output group order', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
   for(const id of ['android-remote-force','android-remote-cancel','android-remote-enter'])
@@ -2034,4 +2076,54 @@ test('Android page title shows the ellipsis alone when one glyph and the ellipsi
   await view(412,'ja');
   assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'書き出し');
   assert.equal((await view(393,'en')).fit,null,'393px English keeps its native one-glyph ellipsis (H…)');
+});
+test('Android network-output stage keeps the next-song list inside a tight stage, in fullscreen and after a scene render', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:360,height:734},liveFixture:true});
+  await page.waitForFunction(()=>state.data.current_item&&state.data.playlist?.length>=1&&document.querySelector('#player-frame video'),null,{timeout:15000});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};window.stageMedia=[...document.querySelectorAll('#player-frame video, audio')];});
+  const cast=pending=>page.evaluate(pending=>{
+    const base=state.data.playlist[0];
+    state.data.playlist=Array.from({length:pending},(_,i)=>({...base,id:`stage-${i}`,item_incarnation_id:`stage-${i}`,title:`Pending fixture song ${i+1}`}));
+    state.data.media_output={...state.data.media_output,target:'native',desired_playing:true,position:1,duration:30};
+    renderPresentationHostSurface();
+  },pending);
+  const geometry=()=>page.evaluate(()=>{
+    const frame=document.getElementById('player-frame').getBoundingClientRect(),list=document.getElementById('presentation-host-announcement');
+    const box=list.getBoundingClientRect(),heading=list.querySelector('.player-delay-heading')?.getBoundingClientRect();
+    return {frame:{top:frame.top,bottom:frame.bottom,height:frame.height,width:frame.width},list:{top:box.top,bottom:box.bottom,height:box.height},
+      heading:heading&&{top:heading.top,height:heading.height},scrollable:list.scrollHeight>list.clientHeight+1,overflow:getComputedStyle(list).overflowY,
+      mounted:stageMedia.length>0&&stageMedia.every(n=>n.isConnected)};
+  });
+  // 360x734 as reported; 360x640 forces the flexed (compressed) stage here.
+  for(const height of [734,640])for(const pending of [2,5]){
+    await page.setViewportSize({width:360,height});
+    await cast(pending);
+    const g=await geometry();
+    assert.ok(g.list.top>=g.frame.top-.5&&g.list.bottom<=g.frame.bottom+.5,`${height}px/${pending} pending: the list stays inside the stage ${JSON.stringify(g)}`);
+    assert.ok(g.heading&&g.heading.height>0&&g.heading.top>=g.list.top-.5,`${height}px/${pending} pending: the heading is not cut ${JSON.stringify(g)}`);
+    if(g.scrollable)assert.equal(g.overflow,'auto','an overflowing list scrolls within itself');
+    assert.ok(g.mounted,'media nodes stay mounted');
+  }
+  // Fullscreen keeps its own stage layout: no portrait 16:9 cap on the list.
+  await page.evaluate(()=>{document.querySelector('.player-panel').classList.add('is-tauri-fullscreen');});
+  const full=await geometry();
+  assert.ok(full.list.height>=full.frame.height-1,`fullscreen: the list fills the stage ${JSON.stringify(full)}`);
+  assert.ok(full.frame.height>full.frame.width*9/16+1,`fullscreen: the stage is not held at the portrait 16:9 cap ${JSON.stringify(full)}`);
+  await page.evaluate(()=>{document.querySelector('.player-panel').classList.remove('is-tauri-fullscreen');});
+  // After a reload under network output the stage's own overlay does not exist
+  // yet when the scene first renders; it must not take over the nested list.
+  await page.evaluate(()=>{
+    for(const own of [...document.getElementById('player-frame').children].filter(n=>n.matches('.player-delay-overlay')))own.remove();
+    renderCurrentPresentationScene();
+  });
+  const scene=await page.evaluate(()=>{const overlay=document.querySelector('#presentation-host-announcement .presentation-host-next-song-overlay');
+    return {compact:overlay.classList.contains('is-compact'),heading:overlay.querySelector('.player-delay-heading').getBoundingClientRect().height,
+      own:[...document.getElementById('player-frame').children].filter(n=>n.matches('.player-delay-overlay')).length};});
+  assert.equal(scene.compact,false,'the next-song list keeps its content after a scene render');
+  assert.ok(scene.heading>0);
+  assert.equal(scene.own,1,'the player frame keeps its own direct overlay');
+  // The 412px single-pending stage still sizes to its short list.
+  await page.setViewportSize({width:412,height:842});await cast(1);
+  const wide=await geometry();
+  assert.ok(wide.frame.height<wide.frame.width*9/16-20,`412px: a short list does not reserve the 16:9 stage ${JSON.stringify(wide)}`);
 });

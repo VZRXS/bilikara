@@ -17,9 +17,42 @@ html[data-native-host="true"][data-host-platform="ios"] .player-panel:is(:fullsc
   color: var(--ink);
 }
 
-html[data-host-layout="portrait"] body.is-presentation-control-host #player-frame {
-  aspect-ratio: 16 / 9;
+/* Under external/network output the ordinary (not fullscreen) phone stage
+   carries only the next-song list. Size the stage to that list, capped at the
+   former 16:9 stage, so the inline controls receive the reclaimed height. When
+   the stage is flexed smaller, the list shrinks with it and scrolls within
+   itself rather than being clipped. Its container units still resolve against
+   the 16:9 cap, so the list typography is unchanged. Fullscreen keeps its own
+   layout. */
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame {
+  --portrait-stage-block-size: calc((100vw - 28px - var(--ios-safe-left, 0px) - var(--ios-safe-right, 0px)) * 9 / 16);
+  aspect-ratio: auto;
   height: auto;
+  max-height: var(--portrait-stage-block-size);
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame > .presentation-host-announcement {
+  --legacy-cqh: calc(var(--portrait-stage-block-size) / 100);
+  position: relative;
+  inset: auto;
+  flex: 0 1 auto;
+  width: 100%;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  container-type: inline-size;
+}
+/* The retained (transparent, inert) media nodes stay mounted but no longer
+   size the list-only stage. */
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame > :is(video, iframe, .empty-state) {
+  position: absolute;
+  inset: 0;
+}
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame .presentation-host-next-song-overlay {
+  position: relative;
+  inset: auto;
 }
 html[data-host-layout="portrait"] body.is-presentation-control-host .presentation-host-transport-row {
   grid-template-columns: auto minmax(0, 1fr) var(--playback-song-actions-width, 44px);
@@ -556,6 +589,12 @@ html[data-host-layout="portrait"] .android-settings-back[hidden] { display: none
 
 html[data-host-layout="portrait"] .android-host-dock {
   grid-row: 4;
+  /* The Playback page (its positioned content region and panel) continues
+     behind the dock even though its scroll owner ends above it. Keep the dock
+     surface, divider and targets above that page and below every header,
+     modal, tooltip and fullscreen layer. */
+  position: relative;
+  z-index: 20;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: stretch;
