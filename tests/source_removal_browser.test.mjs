@@ -380,8 +380,7 @@ for(const android of [false,true])test(`${android?'phone':'desktop'} resident So
     assert.equal(await footer.isVisible(),true);assert.equal(await trash.isVisible(),true);assert.equal(await trash.getAttribute('aria-disabled'),'true');
     await footerBounds(page);await assertNativeSourceFrame(page);if(android)await assertFullSourceCapacity(page);
     const spacing=await footerSpacing(page,false,`${width}x${height}`);
-    // Portrait phones (upstream 8c24a0d): the 8px gap minus the 36px overlap.
-    assert.equal(spacing.listToTools,spacing.portrait?-28:8,'Sources share Session Users list-to-footer spacing');
+    assert.equal(spacing.listToTools,8,'Sources share the 8px Session Users list-to-footer gap on desktop and phone');
     if(android){assert.equal(spacing.toolsToPager,0);assert.equal(spacing.buttonToPagerTargets,8,'the trash slot inset and pager padding supply the full control gap');assert.equal(spacing.pagerHeight,52);assert.equal(spacing.pagerToPanelBottom,4);}
     else {
       const columns=await page.evaluate(()=>document.documentElement.dataset.hostColumns);
