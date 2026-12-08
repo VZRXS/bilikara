@@ -1964,3 +1964,74 @@ for (const action of ['play','toggle-play']) test(`Android return whose readines
         && status.anchor.play_intent===true && status.current_time>=0.45;
     },'Rust observes the resumed program playing from the saved position');
   });
+// Android Host UI audit (2026-12-08): rendered geometry on the 412px Pixel 6 viewport.
+test('Android Settings/My switches keep the page frame still; hidden rows and pills stay consistent', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
+  const frames=()=>page.evaluate(()=>[...document.querySelectorAll('#host-workspace-region,.host-content-region')].map(n=>Math.round(n.scrollTop)));
+  // A switch input escaping its label made focus scrolling move an overflow-hidden
+  // ancestor the user could not scroll back.
+  const checkSwitches=async scope=>{
+    for(const label of await page.locator(`${scope} label:is(.cache-preview-field,.cache-hires-field):visible`).all()){
+      await label.scrollIntoViewIfNeeded();
+      const placement=await label.evaluate(l=>{const i=l.querySelector('input'),a=i.getBoundingClientRect(),b=l.getBoundingClientRect();
+        i.focus();return {id:i.id,inside:a.top>=b.top-.5&&a.bottom<=b.bottom+.5&&a.left>=b.left-.5&&a.right<=b.right+.5};});
+      assert.ok(placement.inside,`${placement.id} stays inside its switch label`);
+      assert.deepEqual(await frames(),[0,0],`focusing ${placement.id} leaves the bounded page frame unscrolled`);
+      await page.evaluate(()=>document.activeElement?.blur());
+    }
+  };
+  await go(page,'my');
+  await page.locator('#android-account-slot').evaluate(n=>n.querySelector('.bbdown-login-panel')?.classList.remove('hidden'));
+  await checkSwitches('#android-my-page');
+  await page.locator('#android-open-settings').click();await settle(page);
+  await checkSwitches('#host-workspace-settings');
+  const view=await page.evaluate(()=>(document.getElementById('network-diagnostics-row').hidden=false,{
+    leaked:[...document.querySelectorAll('#host-workspace-settings [hidden], #android-my-page [hidden]')]
+      .filter(n=>getComputedStyle(n).display!=='none').map(n=>n.id||n.className),
+    performance:getComputedStyle(document.getElementById('performance-diagnostics-row')).display,
+    network:getComputedStyle(document.getElementById('network-diagnostics-row')).borderTopWidth,
+    pills:['pool-contributor-save','pool-contributor-clear','diagnostic-text-button'].map(id=>{const s=getComputedStyle(document.getElementById(id));return [s.backgroundColor,s.height,s.borderRadius];}),
+    peer:(s=>[s.backgroundColor,s.height,s.borderRadius])(getComputedStyle(document.getElementById('diagnostic-copy-button'))),
+  }));
+  assert.deepEqual(view.leaked,[],'platform rows hidden by attribute stay hidden');
+  assert.equal(view.performance,'none','the desktop-only performance row stays hidden on Android');
+  assert.equal(view.network,'0px','network diagnostics continues the Diagnostics group without a group divider');
+  for(const pill of view.pills)assert.deepEqual(pill,view.peer,'settings tools share the visible compact pill');
+});
+
+test('Android Remote switch actions and My output group order', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
+  for(const id of ['android-remote-force','android-remote-cancel','android-remote-enter'])
+    assert.notEqual(await page.locator('#'+id).evaluate(n=>getComputedStyle(n).borderTopStyle),'outset',`${id} uses the shared button surface`);
+  await go(page,'my');
+  const order=await page.evaluate(()=>{const output=document.getElementById('purek-settings'),entry=document.getElementById('android-open-settings');
+    return {home:output.parentElement===entry.parentElement,before:Boolean(output.compareDocumentPosition(entry)&Node.DOCUMENT_POSITION_FOLLOWING)};});
+  if(order.home)assert.ok(order.before,'the Settings entry stays after My\'s output group');
+});
+test('Android page title shows the ellipsis alone when one glyph and the ellipsis do not fit', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+  await go(page,'queue');await page.locator('[data-android-workspace="history"]').click();await settle(page);
+  const view=async (width,language,fit=null)=>{
+    await page.setViewportSize({width,height:842});
+    await page.evaluate(async language=>{await setLanguage(language);renderListHeader(Array(12),Array(12));
+      document.getElementById('clear-history-button').classList.remove('hidden');await document.fonts.ready;},language);
+    // The coalesced measurement follows the size/content change; wait for its state.
+    await page.waitForFunction(fit=>(document.querySelector('#workspace-history-heading > [data-i18n]').dataset.headingFit??null)===fit,fit,{timeout:5000});
+    return page.locator('#workspace-history-heading > [data-i18n]').evaluate(n=>({fit:n.dataset.headingFit??null,text:n.textContent,
+      fits:n.scrollWidth<=n.clientWidth+.5,mark:getComputedStyle(n,'::after').content,count:document.getElementById('history-count').textContent}));
+  };
+  const narrow=await view(360,'ja','ellipsis');
+  assert.equal(narrow.fit,'ellipsis','360px Japanese: no room for one glyph plus the ellipsis');
+  assert.equal(narrow.text,'履歴','the DOM keeps the complete title');
+  assert.match(narrow.mark,/…/);
+  assert.equal(narrow.count,'(12 曲)','the phone History count uses the compact form');
+  const wide=await view(412,'ja');
+  assert.deepEqual([wide.fit,wide.fits],[null,true],'412px Japanese: the complete title returns');
+  assert.deepEqual(await view(393,'ja').then(v=>[v.fit,v.fits]),[null,true],'393px Japanese keeps the complete title');
+  assert.equal((await view(360,'zh')).fit,null,'360px Chinese keeps its native ellipsis after a glyph');
+  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'导出');
+  await view(412,'ja');
+  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'書き出し');
+  assert.equal((await view(393,'en')).fit,null,'393px English keeps its native one-glyph ellipsis (H…)');
+});

@@ -1587,6 +1587,11 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   gap: 14px;
 }
 
+/* Row display rules must not reveal a platform-specific row hidden by attribute. */
+:root .cache-panel-row[hidden] {
+  display: none;
+}
+
 .cache-panel-footer {
   padding-top: 10px;
   border-top: 1px solid var(--line);
@@ -1900,6 +1905,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 .cache-preview-field {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -1912,7 +1918,14 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 .cache-preview-field input {
+  /* Stay inside the switch label: an escaped input makes focus scrolling move an
+     overflow-hidden ancestor that the user cannot scroll back. */
   position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
   opacity: 0;
   pointer-events: none;
 }
@@ -2195,6 +2208,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 .cache-hires-field {
+  position: relative;
   display: grid;
   justify-items: end;
   gap: 7px;
@@ -2207,7 +2221,14 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 .cache-hires-field input {
+  /* Stay inside the switch label: an escaped input makes focus scrolling move an
+     overflow-hidden ancestor that the user cannot scroll back. */
   position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
   opacity: 0;
   pointer-events: none;
 }
@@ -11264,6 +11285,16 @@ body.is-tauri-fullscreen-active .left-column {
 
 .settings-section-card > .cache-panel-row:not([hidden]):not(.hidden) ~ .cache-panel-row:not([hidden]):not(.hidden) {
   border-top: 1px solid var(--line);
+}
+
+/* Diagnostic switches belong to the Diagnostics group: no group divider before
+   them, and only the visible subrows take space. */
+.settings-section-card > .cache-panel-row:not([hidden]):not(.hidden) ~ .cache-panel-row.cache-panel-subrow:not([hidden]):not(.hidden) {
+  border-top: 0;
+}
+
+:root .settings-section-card > .cache-panel-row.cache-panel-subrow {
+  padding-top: 0;
 }
 
 .settings-section-card.cache-advanced-inline-view {

@@ -824,7 +824,10 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
     assert.equal(await page.evaluate(()=>mobileSession===state.hostPlaybackSession),true);
   }
   await go(page,'my');
-  const scroll=80;
+  // The Settings entry follows My's groups (login, playback/download, output);
+  // save the furthest reachable offset, where the entry is in view.
+  const scroll=await page.locator('#android-my-scroll').evaluate(port=>Math.floor(port.scrollHeight-port.clientHeight));
+  assert.ok(scroll>0,'My scrolls on this viewport');
   const point=await page.locator('#android-open-settings').evaluate((button,offset)=>{
     const port=document.querySelector('#android-my-scroll');
     port.scrollTop=offset;

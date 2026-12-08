@@ -11688,7 +11688,11 @@ function renderListHeader(playlist, history) {
   setTextContent(elements.listTag, t("list.tag"));
   setTextContent(elements.listTitle, t("list.title"));
   setTextContent(elements.queueCount, t("list.count", { count: playlist.length }));
-  setTextContent(elements.historyCount, t("history.count", { count: history.length }));
+  // The Android phone History toolbar uses the compact count form (Japanese
+  // half-width brackets); every other layout keeps the ordinary count.
+  const compactHistoryCount = document.documentElement.dataset.hostPlatform === "android"
+    && document.documentElement.dataset.hostLayout === "portrait";
+  setTextContent(elements.historyCount, t(compactHistoryCount ? "history.countCompact" : "history.count", { count: history.length }));
   setClassToggle(elements.clearHistoryButton, "hidden", !history.length);
 }
 
@@ -15494,6 +15498,8 @@ function createSplitPlaybackStartOverlay(video, audio) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "split-playback-start-button";
+  // The label has no busy variant; a runtime language change localizes it in place.
+  button.dataset.i18n = "player.startPlayback";
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();

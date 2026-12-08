@@ -422,7 +422,9 @@
   function position(){
     const phone=["android","ios"].includes(document.documentElement.dataset.hostPlatform)&&document.documentElement.dataset.hostLayout==="portrait";
     const destination=phone?byId("android-my-scroll"):anchor.parentElement;
-    if(phone&&section.parentElement!==destination)destination.append(section);
+    // On phone the output group joins My's groups; the Settings entry stays last.
+    const settingsEntry=phone?byId("android-open-settings"):null;
+    if(phone&&section.parentElement!==destination){if(settingsEntry?.parentElement===destination)settingsEntry.before(section);else destination.append(section);}
     else if(!phone&&anchor.nextSibling!==section)anchor.after(section);
     section.classList.toggle("android-my-card",phone);
   }
@@ -609,9 +611,11 @@
   byId("purek-output-manage").addEventListener("click",()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();show();});
   byId("purek-close").addEventListener("click",close);byId("purek-cancel").addEventListener("click",close);
   let backdrop=false;
-  modal.addEventListener("pointerdown",event=>{backdrop=event.target===modal;});
+  // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.
+  const awayTarget=target=>target===modal||target===byId("purek-modal-backdrop");
+  modal.addEventListener("pointerdown",event=>{backdrop=awayTarget(event.target);});
   modal.addEventListener("pointercancel",()=>{backdrop=false;});
-  modal.addEventListener("click",event=>{if(backdrop&&event.target===modal&&!pending&&assistance.session?.status!=="approval_pending"&&!(officialUrl&&!snapshot?.connected))close();backdrop=false;});
+  modal.addEventListener("click",event=>{if(backdrop&&awayTarget(event.target)&&!pending&&assistance.session?.status!=="approval_pending"&&!(officialUrl&&!snapshot?.connected))close();backdrop=false;});
   byId("ktv-host-load-authorization").addEventListener("click",()=>void action(byId("ktv-host-load-authorization"),async()=>{
     const owner=candidateKey(),ticket=localLife,s=assistance.session;
     if(!opened||!owner||!s)return;

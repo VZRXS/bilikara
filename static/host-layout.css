@@ -509,6 +509,37 @@ html[data-host-layout="portrait"] .android-page-heading .queue-toolbar button {
   min-height: 44px;
   white-space: nowrap;
 }
+/* Android phone page-toolbar actions yield only inline padding, so the page
+   title keeps room beside its complete count. Height, the 44px target, shape
+   and translated labels are unchanged. */
+html[data-host-platform="android"][data-host-layout="portrait"] {
+  --phone-page-action-padding-inline: 10px;
+}
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .queue-toolbar button {
+  padding-inline: var(--phone-page-action-padding-inline);
+}
+/* A page action may carry a shorter phone label; desktop, tablet and Remote
+   keep the full label. The button's accessible name comes from its aria-label. */
+.page-action-short-label { display: none; }
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .page-action-full-label { display: none; }
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .page-action-short-label { display: inline; }
+/* Too narrow for one whole glyph plus the ellipsis: show the ellipsis alone.
+   The title text stays in place (unpainted), so layout and the accessible
+   name are unchanged; the mark itself is presentational. */
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .queue-card-heading h2 > [data-heading-fit="ellipsis"] {
+  position: relative;
+  overflow: visible;
+  text-overflow: clip;
+  -webkit-text-fill-color: transparent;
+}
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .queue-card-heading h2 > [data-heading-fit="ellipsis"]::after {
+  content: "\2026";
+  content: "\2026" / "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  -webkit-text-fill-color: currentColor;
+}
 html[data-host-layout="portrait"] .android-page-heading > .android-settings-back { grid-area: 1 / 1; justify-self: start; }
 html[data-host-layout="portrait"] .android-page-heading[hidden] { display: none; }
 /* My/Settings move their original heading nodes and divider with the body.
@@ -1268,6 +1299,10 @@ html[data-host-layout="portrait"] .settings-section > .settings-section-card {
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row { padding-block: 12px; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:first-child { padding-top: 0; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:last-child { padding-bottom: 0; }
+/* Diagnostic subrows end the maintenance group even when a later desktop-only
+   subrow stays hidden; two visible subrows keep the ordinary 12px spacing. */
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.cache-panel-subrow { padding-bottom: 0; }
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-subrow:not([hidden]) ~ .cache-panel-subrow { padding-top: 12px; }
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
   margin: 0;
   padding: 14px;

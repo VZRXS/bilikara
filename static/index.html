@@ -989,8 +989,8 @@
                 <p role="status" id="pool-contributor-status"></p>
                 <input id="pool-contributor-key" class="host-text-input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="none">
                 <div class="user-sync-tools">
-                  <button class="toolbar-button" type="submit" id="pool-contributor-save" data-i18n="poolContributor.save">保存密钥</button>
-                  <button class="toolbar-button" type="button" id="pool-contributor-clear" data-i18n="poolContributor.clear">清除密钥</button>
+                  <button class="toolbar-button cache-retry-current-button settings-tool-button" type="submit" id="pool-contributor-save" data-i18n="poolContributor.save">保存密钥</button>
+                  <button class="toolbar-button cache-retry-current-button settings-tool-button" type="button" id="pool-contributor-clear" data-i18n="poolContributor.clear">清除密钥</button>
                 </div>
               </form>
             </section>
@@ -1131,7 +1131,7 @@
                     <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-copy-button">
                       <span data-i18n="service.copyDiagnosticsMarkdown">复制 .md</span>
                     </button>
-                    <button type="button" class="toolbar-button settings-tool-button" id="diagnostic-text-button" hidden>
+                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-text-button" hidden>
                       <span data-i18n="service.shareDiagnosticsText">分享为 .txt</span>
                     </button>
                     <button type="button" class="toolbar-button cache-update-button" id="diagnostic-package-button">
@@ -1139,14 +1139,14 @@
                     </button>
                   </div>
                 </div>
-                <div class="cache-panel-row" id="network-diagnostics-row" hidden>
+                <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
                   <label class="cache-preview-field" for="network-diagnostics-toggle">
                     <span data-i18n="network.title">网络诊断</span>
                     <input type="checkbox" id="network-diagnostics-toggle">
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
-                <div class="cache-panel-row" id="performance-diagnostics-row" hidden>
+                <div class="cache-panel-row cache-panel-subrow" id="performance-diagnostics-row" hidden>
                   <label class="cache-preview-field" for="performance-freeze">
                     <span data-i18n="service.freezeStage">冻结舞台布局（对照）</span>
                     <input type="checkbox" id="performance-freeze">
@@ -1694,7 +1694,7 @@
             <div class="queue-subview-actions">
               <button type="button" id="history-stats-button" class="toolbar-button ghost" aria-controls="play-stats" aria-haspopup="dialog" aria-expanded="false"><span data-i18n="stats.entry">统计</span></button>
               <button type="button" id="history-export-button" class="toolbar-button ghost" title="导出歌单"
-                aria-label="导出歌单" data-i18n-aria-label="history.exportTitle" data-i18n-title="history.exportTitle"><span data-i18n="history.export">导出</span></button>
+                aria-label="导出歌单" data-i18n-aria-label="history.exportTitle" data-i18n-title="history.exportTitle"><span class="page-action-full-label" data-i18n="history.export">导出</span><span class="page-action-short-label" data-i18n="history.exportShort">导出</span></button>
               <button type="button" id="clear-history-button" class="toolbar-button ghost hidden"
                 aria-label="清空" data-i18n-aria-label="common.clear" data-i18n="common.clear">清空</button>
             </div>
@@ -2129,13 +2129,14 @@
     <p id="android-remote-confirmation" hidden data-i18n="remoteMode.warning">本机 Host 将停止，其他点歌设备会断开。</p>
     <p id="android-remote-status" role="status"></p>
     <div class="android-remote-actions">
-      <button type="button" class="purek-action" id="android-remote-force" hidden data-i18n="remoteMode.force">仍然切换</button>
-      <button type="button" class="purek-action" id="android-remote-cancel" data-i18n="common.cancel">取消</button>
-      <button type="button" class="purek-action purek-primary" id="android-remote-enter" hidden data-i18n="remoteMode.enter">切换到 Remote</button>
+      <button type="button" class="toolbar-button purek-action" id="android-remote-force" hidden data-i18n="remoteMode.force">仍然切换</button>
+      <button type="button" class="toolbar-button purek-action" id="android-remote-cancel" data-i18n="common.cancel">取消</button>
+      <button type="button" class="toolbar-button purek-action purek-primary" id="android-remote-enter" hidden data-i18n="remoteMode.enter">切换到 Remote</button>
     </div>
   </dialog>
 
   <div class="selection-modal hidden" id="purek-modal" role="dialog" aria-modal="true" aria-labelledby="purek-dialog-title">
+    <div class="selection-modal-backdrop" id="purek-modal-backdrop"></div>
     <div class="selection-modal-card purek-card">
       <div class="selection-modal-head">
         <div class="purek-dialog-heading cache-contextual-info-region">

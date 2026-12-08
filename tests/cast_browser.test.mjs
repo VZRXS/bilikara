@@ -362,6 +362,8 @@ for(const [platform,width]of [['desktop',700],['desktop',360],['android',360],['
         manageBlur:getComputedStyle(document.getElementById('purek-modal')).backdropFilter};
     });
     assert.equal(layer.background,layer.reference,`${platform}/${theme}: use the shared large-dialog surface`);
+    assert.equal(await page.locator('#purek-modal-backdrop').evaluate(n=>getComputedStyle(n).backgroundColor),layer.reference,
+      `${platform}/${theme}: Manage itself dims like the other large dialogs (desktop stays undimmed)`);
     assert.equal(layer.blur,'none');assert.equal(layer.manageBlur,'none');
     assert.equal(layer.opacity,'1');
     assert.equal(layer.background==='rgba(0, 0, 0, 0)',platform==='desktop');
