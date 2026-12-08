@@ -131,6 +131,11 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
   t.after(()=>assert.deepEqual(errors,[]));
   return {page,host,choices,processA,beforePage};
 }
+// Overlays enter with a short scale/opacity animation, and boundingBox()
+// includes transforms. Measure only after the entry animations of the overlay
+// and its descendants have finished; fast machines otherwise read mid-transition.
+const settledAnimations = locator => locator.evaluate(node => Promise.allSettled(
+  [node, ...node.querySelectorAll('*')].flatMap(element => element.getAnimations()).map(animation => animation.finished)));
 const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region')]
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
 const go = async (page,name) => {await page.locator(`[data-android-page="${name}"]`).click();await settle(page);};
@@ -277,6 +282,7 @@ test('localized Android dock, search, categories, favorites and theme fit at 320
     const csv = page.locator('#confirm-secondary'), image = page.locator('#confirm-ok');
     await assertLabelFits(csv);
     await assertLabelFits(image);
+    await settledAnimations(page.locator('.confirm-popover:not(.hidden)'));
     const boxes = await Promise.all([csv.boundingBox(),image.boundingBox()]);
     assert.ok(Math.abs(boxes[0].y - boxes[1].y) <= 1 && boxes[0].x + boxes[0].width <= boxes[1].x + 1,
       'Both export actions fit on one row');
@@ -498,6 +504,8 @@ test('desktop phone-access menu explains the Android Remote switch in all three 
       assert.match(await bubble.innerText(), instructions);
       assert.equal(await bubble.locator('use').getAttribute('href'), await page.locator('#android-remote-switch use').getAttribute('href'));
       assert.ok(await bubble.locator('use').evaluate(icon => icon.getBBox().width > 0), 'the shared icon renders while the Android switch is hidden');
+      await settledAnimations(page.locator('#remote-mini-popover'));
+      await settledAnimations(bubble);
       for (const element of [page.locator('#remote-mini-popover'),button,bubble]) {
         const bounds = await element.boundingBox();
         assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1, JSON.stringify({lang,width,bounds}));
@@ -563,7 +571,7 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   await page.locator('#remote-identity-modal').waitFor({state:'visible'});
   await identityExit.waitFor({state:'visible'});
   // Measure the settled card, not its scale-to-center entry animation.
-  await page.locator('.remote-identity-card').evaluate(card=>Promise.allSettled(card.getAnimations().map(animation=>animation.finished)));
+  await settledAnimations(page.locator('.remote-identity-card'));
   const [exitBox, submitBox] = [await identityExit.boundingBox(), await page.locator('#remote-identity-submit').boundingBox()];
   assert.equal(exitBox.height, submitBox.height);
   const card = await page.locator('.remote-identity-card').boundingBox();
@@ -1370,7 +1378,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
       list.scrollTop+=(r.top+r.bottom)/2-(p.top+Math.min(p.bottom,dock.top))/2;
     });await toggle.focus();await page.keyboard.press('Enter');
     const popup=list.locator('.menu-content:not(.hidden)').first();
-    await popup.evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
+    await settledAnimations(popup);
     const before=await popup.boundingBox();
     const triggerBefore=await toggle.boundingBox();
     const scrollBefore=await list.evaluate(n=>({top:n.scrollTop,range:n.scrollHeight-n.clientHeight,count:n.children.length}));
@@ -1702,6 +1710,8 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
     assert.equal(await error.innerText(),await page.evaluate(()=>t('remoteMode.missingRoom')));
     assert.equal(await submit.innerText(),await page.evaluate(()=>t('remoteMode.retry')));
     const rescan=form.locator('[data-i18n="remoteMode.rescan"]');
+    // The join card scales in from 0.96 over 200 ms; measure the settled card.
+    await settledAnimations(page.locator('.internet-remote-join-card'));
     assert.equal((await rescan.boundingBox()).height,44);
     await rescan.click();
     assert.ok(await page.evaluate(()=>actions.includes('rescan-remote-mode')));
