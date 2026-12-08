@@ -85,8 +85,12 @@ internal class HostExports(private val activity: AppCompatActivity) {
     companion object {
       private val io = Executors.newSingleThreadExecutor { task -> Thread(task, "bilikara-diagnostics") }
     }
-    private val files = DiagnosticFiles(File(activity.cacheDir, "diagnostics")) { file ->
-      activity.revokeUriPermission(uri(file), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    // MainActivity builds this while Android instantiates it, before its base
+    // Context is attached; cacheDir is only safe once an export runs.
+    private val files by lazy {
+      DiagnosticFiles(File(activity.cacheDir, "diagnostics")) { file ->
+        activity.revokeUriPermission(uri(file), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
     }
     private var busy = false
     private var closed = false
