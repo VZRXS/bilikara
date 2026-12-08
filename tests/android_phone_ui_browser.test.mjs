@@ -2127,3 +2127,73 @@ test('Android network-output stage keeps the next-song list inside a tight stage
   const wide=await geometry();
   assert.ok(wide.frame.height<wide.frame.width*9/16-20,`412px: a short list does not reserve the 16:9 stage ${JSON.stringify(wide)}`);
 });
+
+test('Android phone volume -/+ snap to 10%, merge rapid presses and keep media nodes', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:360,height:734},liveFixture:true});
+  await page.waitForFunction(()=>state.data.current_item&&document.querySelector('.split-playback-start-button'),null,{timeout:15000});
+  // Pure snapping rule, including both bounds and the receiver 100% cap.
+  const snaps=await page.evaluate(()=>{const s=BilikaraVolumeControl.snapStep;
+    return [s(53,1),s(53,-1),s(60,1),s(60,-1),s(0,-1),s(4,-1),s(500,1),s(495,1),s(100,1,100),s(95,1,100),s(130,-1,100)];});
+  assert.deepEqual(snaps,[60,50,70,50,0,0,500,500,100,100,100]);
+  const layout=await page.evaluate(()=>{
+    window.auditMedia=[...document.querySelectorAll('#player-frame video, audio')];
+    const box=n=>{const r=n.getBoundingClientRect();return {l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,h:r.height,cy:r.top+r.height/2};};
+    const row=document.querySelector('#volume-panel .volume-controls');
+    const parts=[document.getElementById('volume-mute-button'),row.querySelector('[data-volume-inline-step="-1"]'),
+      row.querySelector('.volume-range-wrap'),row.querySelector('[data-volume-inline-step="1"]'),document.getElementById('volume-value')];
+    const style=n=>{const c=getComputedStyle(n);return [c.fontSize,c.fontWeight,c.borderRadius,c.borderTopWidth,c.backgroundColor].join('|');};
+    return {boxes:parts.map(box),row:box(row),panel:box(document.getElementById('volume-panel')),
+      same:style(parts[1])===style(document.getElementById('key-shift-dec-button'))&&style(parts[3])===style(parts[1]),
+      font:getComputedStyle(parts[1]).fontSize,text:[parts[1].textContent,parts[3].textContent]};
+  });
+  const [mute,minus,range,plus,value]=layout.boxes;
+  for(const [i,b] of [minus,plus].entries())assert.ok(Math.abs(b.w-44)<=0.5&&Math.abs(b.h-44)<=0.5,`step ${i} is a 44px target ${JSON.stringify(b)}`);
+  assert.ok([mute,minus,range,plus,value].every(b=>Math.abs(b.cy-mute.cy)<=1),`one row ${JSON.stringify(layout.boxes)}`);
+  assert.ok(mute.r<=minus.l&&minus.r<=range.l&&range.r<=plus.l&&plus.r<=value.l,'mute, -, slider, +, value in order without overlap');
+  assert.ok(range.w>=80,`the slider keeps a usable width at 360px (${range.w}px)`);
+  assert.ok(value.r<=layout.panel.r+0.5&&mute.l>=layout.panel.l-0.5,'the row stays inside its panel');
+  assert.ok(layout.same,'the -/+ steps reuse the key-shift step definition');
+  assert.equal(layout.font,'16px');
+  assert.deepEqual(layout.text,['−','+']);
+  // Single presses snap, unmute through the shared commit rule and persist.
+  const press=async(direction,times=1)=>page.evaluate(({direction,times})=>{
+    const button=document.querySelector(`[data-volume-inline-step="${direction}"]`);
+    for(let i=0;i<times;i+=1)button.click();
+    return {local:Math.round(state.localPlayerVolume*100),muted:state.localPlayerMuted,slider:document.getElementById('volume-slider').value,
+      value:document.getElementById('volume-value').textContent,boosted:document.querySelector('#volume-panel .volume-control').classList.contains('is-boosted')};
+  },{direction,times});
+  const persisted=percent=>page.waitForFunction(p=>state.data.player_settings.volume_percent===p&&!state.playerSettingsWriteActive&&!(state.playerSettingsWrites||[]).length,percent,{timeout:10000});
+  await page.evaluate(()=>setLocalPlayerVolumeAndMuted(0.53,true));await persisted(53);
+  assert.deepEqual(await press(1),{local:60,muted:false,slider:'60',value:'60%',boosted:false},'muted 53% + unmutes to 60%');
+  await persisted(60);
+  assert.equal(await page.evaluate(()=>state.data.player_settings.is_muted),false);
+  assert.equal((await press(-1)).local,50);await persisted(50);
+  // Rapid presses step from the latest local value and merge their writes.
+  await page.evaluate(()=>{window.volumeWrites=0;const f=window.fetch;window.fetch=function(url,...rest){if(String(url).includes('/api/player/volume'))window.volumeWrites+=1;return f.call(this,url,...rest);};});
+  assert.deepEqual(await press(1,8),{local:130,muted:false,slider:'100',value:'130%',boosted:true},'eight presses from 50% reach 130% and mark the boost range');
+  await persisted(130);
+  const writes=await page.evaluate(()=>window.volumeWrites);
+  assert.ok(writes>=1&&writes<=2,`eight presses are merged into at most two writes (${writes})`);
+  // Bounds disable the step that cannot move.
+  await page.evaluate(()=>setLocalPlayerVolumeAndMuted(4.95,false));await persisted(495);
+  assert.equal((await press(1)).local,500);await persisted(500);
+  assert.equal(await page.locator('[data-volume-inline-step="1"]').isDisabled(),true);
+  await page.evaluate(()=>setLocalPlayerVolumeAndMuted(0.05,true));await persisted(5);
+  const zero=await press(-1);
+  assert.equal(zero.local,0);assert.equal(zero.muted,true,'reaching 0% keeps the existing mute state');
+  await persisted(0);
+  assert.equal(await page.locator('[data-volume-inline-step="-1"]').isDisabled(),true);
+  assert.equal(await page.locator('[data-volume-inline-step="1"]').isDisabled(),false);
+  // Localized accessible names follow the language in place.
+  for(const [language,labels] of [['zh',['减小音量','增大音量']],['en',['Decrease volume','Increase volume']],['ja',['音量を下げる','音量を上げる']]]){
+    await page.evaluate(language=>setLanguage(language),language);
+    assert.deepEqual(await page.evaluate(()=>[-1,1].map(d=>{const b=document.querySelector(`[data-volume-inline-step="${d}"]`);return [b.getAttribute('aria-label'),b.title];})),
+      labels.map(label=>[label,label]),language);
+  }
+  assert.ok(await page.evaluate(()=>auditMedia.length>0&&auditMedia.every(n=>n.isConnected)
+    &&[...document.querySelectorAll('#player-frame video, audio')].every(n=>auditMedia.includes(n))),'media nodes are neither recreated nor removed');
+  // Other platforms keep the steps in the DOM but do not render them.
+  assert.deepEqual(await page.evaluate(()=>{const root=document.documentElement,before=root.dataset.hostPlatform;
+    const shown=()=>[...document.querySelectorAll('.volume-inline-step')].map(b=>getComputedStyle(b).display);
+    root.dataset.hostPlatform='ios';const ios=shown();root.dataset.hostPlatform=before;return ios;}),['none','none']);
+});
