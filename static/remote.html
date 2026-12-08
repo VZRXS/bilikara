@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="/request-tabs.css" />
   <link rel="stylesheet" href="/ui-surfaces.css" />
   <link rel="stylesheet" href="/play-stats.css" />
+  <link rel="stylesheet" href="/gatcha-dice.css" />
   <link rel="stylesheet" href="/media-output.css" />
   <link rel="stylesheet" href="/ktv-remote.css" />
 </head>
@@ -544,8 +545,10 @@
             </button>
           </div>
         </div>
+        <div id="gatcha-dice" class="gatcha-dice" aria-hidden="true">
+          <span class="gatcha-dice-fallback">🎲</span>
+        </div>
         <div id="gatcha-init-view" class="gatcha-content">
-          <div class="gatcha-icon">🎲</div>
           <p class="gatcha-desc" data-i18n="gatcha.description">从所选范围随机抽取一首歌曲</p>
           <p id="gatcha-login-notice" class="gatcha-login-notice" data-i18n="gatcha.loginRequired">请登录 Bilibili 账号</p>
           <button type="button" id="gatcha-button" class="primary-button" data-i18n="gatcha.title">试试运气</button>
@@ -1254,6 +1257,7 @@
     <script src="/media-output.js" defer></script>
     <script src="/remote-ear-monitor.js" defer></script>
     <script src="/play-stats.js" defer></script>
+    <script src="/gatcha-dice.js" defer></script>
   <script src="/remote.js" defer></script>
     <script src="/remote-queue.js" defer></script>
     <script src="/qr-decoder.js" defer></script>

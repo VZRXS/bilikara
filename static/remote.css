@@ -3429,10 +3429,6 @@ select:disabled {
 }
 
 
-.gatcha-icon {
-  font-size: 32px;
-}
-
 .gatcha-desc,
 .gatcha-label {
   color: var(--muted);

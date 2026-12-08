@@ -382,8 +382,14 @@ gatcha_rail = this.markup.match(new RegExp("id=\"work-rail-random\"(?<body>.*?)<
 assert.ok(contains("<rect", gatcha_rail));
 assert.ok(countOccurrences(gatcha_rail, "<circle") >= 5);
 idle_view = this.markup.match(new RegExp("id=\"gatcha-init-view\"(?<body>.*?)</section>","s")).groups["body"];
-assert.ok(contains("<div class=\"gatcha-icon\" aria-hidden=\"true\">🎲</div>", idle_view));
+// The shared pixel dice stage replaced the per-view glyph; it keeps the dice
+// glyph as its fallback, stays decorative and precedes the idle view.
+const dice_stage = this.markup.match(new RegExp("<div id=\"gatcha-dice\" class=\"gatcha-dice\" aria-hidden=\"true\">(?<body>.*?)</div>","s")).groups["body"];
+assert.ok(contains("<span class=\"gatcha-dice-fallback\">🎲</span>", dice_stage));
+assert.ok(sourceIndex(this.markup, "id=\"gatcha-dice\"") < sourceIndex(this.markup, "id=\"gatcha-init-view\""));
+assert.ok(!contains("gatcha-icon", idle_view));
 assert.ok(!contains("<svg", idle_view));
+assert.ok(!contains("<svg", dice_stage));
 },
 async test_empty_player_uses_one_i18n_key_before_and_after_runtime_render() {
 let empty_renderer, expected;

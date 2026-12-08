@@ -5611,20 +5611,41 @@ async function previewGatchaFavlistFromInput(input, { messageTarget = "sources-f
   }
 }
 
-async function handleGatchaDraw() {
+// The shared pixel dice is presentation only; without it, draws complete as before.
+let gatchaDiceController;
+function gatchaDice() {
+  if (gatchaDiceController === undefined) {
+    gatchaDiceController = window.BilikaraGatchaDice?.create?.(document.getElementById("gatcha-dice")) || null;
+  }
+  return gatchaDiceController;
+}
+
+async function handleGatchaDraw(event = null) {
   if (state.gatchaDrawBusy || !gatchaLoggedIn()) return;
+  const control = event?.currentTarget === elements.gatchaRetryButton ? elements.gatchaRetryButton : elements.gatchaButton;
+  // Keyboard activation moves focus to the next action once the result is in.
+  const keyboardFocus = event?.detail === 0 && document.activeElement === control;
+  let drawn = false;
   state.gatchaDrawBusy = true;
+  // The busy button and the rolling die already show progress (AGENTS 5.7).
   renderGatchaView();
-  setGatchaMessage(t("gatcha.drawing"));
-  try {
+  const request = (async () => {
     const response = await fetch("/api/gatcha/candidate", { headers: clientHeaders() });
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
       throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
     }
+    return payload;
+  })();
+  const dice = gatchaDice();
+  try {
+    // One complete throw plays even for a fast response; a slow one loops.
+    if (dice) await dice.play(request, { onSlow: () => setGatchaMessage(t("gatcha.drawSlow")) });
+    const payload = await request;
 
     state.gatchaCandidate = payload.data;
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
+    drawn = true;
     renderGatchaView();
     setGatchaMessage(window.BilikaraCatalogCategories?.shrinkMessage?.(payload.data, t)
       ?? (payload.data.catalog_stale ? t("gatcha.catalogStale") : ""));
@@ -5633,11 +5654,25 @@ async function handleGatchaDraw() {
   } finally {
     state.gatchaDrawBusy = false;
     renderGatchaView();
+    if (drawn) dice?.reveal(elements.gatchaResultView?.querySelector(".gatcha-result-copy"));
+    const next = drawn ? elements.gatchaConfirmButton
+      : (state.gatchaCandidate ? elements.gatchaRetryButton : elements.gatchaButton);
+    // Only take focus back if the user has not moved it elsewhere meanwhile.
+    const active = document.activeElement;
+    const focusIsLocal = !active || active === document.body || Boolean(control.closest(".gatcha-panel")?.contains(active));
+    if (keyboardFocus && focusIsLocal && next && !next.disabled) next.focus({ preventScroll: true });
   }
 }
 
 function setGatchaMessage(message, isError = false) {
   setAppMessage(message, isError);
+}
+
+// Accepting the candidate returns to the idle view and clears a failure dim.
+function clearGatchaCandidate() {
+  state.gatchaCandidate = null;
+  renderGatchaView();
+  gatchaDice()?.reset();
 }
 
 function setGatchaUidMessage(message, isError = false) {
@@ -5676,7 +5711,11 @@ function renderGatchaView() {
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
   }
   syncGatchaMainContent(hasCandidate);
-  if (elements.gatchaConfirmButton && !elements.gatchaConfirmButton.disabled) {
+  gatchaDice()?.setResult(hasCandidate && !state.gatchaDrawBusy);
+  // A redraw keeps the previous candidate visible; it cannot be confirmed
+  // until the new draw settles (AGENTS 5.2). Its own submission keeps aria-busy.
+  if (elements.gatchaConfirmButton && !elements.gatchaConfirmButton.hasAttribute("aria-busy")) {
+    elements.gatchaConfirmButton.disabled = Boolean(state.gatchaDrawBusy);
     elements.gatchaConfirmButton.textContent = t("gatcha.confirm");
   }
   if (elements.gatchaButton) {
@@ -7985,8 +8024,7 @@ async function confirmBindingSheet() {
       elements.urlInput.value = "";
     }
     if (intent.source === "gatcha") {
-      state.gatchaCandidate = null;
-      renderGatchaView();
+      clearGatchaCandidate();
     }
     setAppMessage(intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail"));
   } catch (error) {
@@ -9181,8 +9219,7 @@ async function addByUrl(url, position = "tail", source = "search") {
     }
     applyStateSnapshot(result.data, { forceRender: true });
     if (source === "gatcha") {
-      state.gatchaCandidate = null;
-      renderGatchaView();
+      clearGatchaCandidate();
     }
     setAppMessage(t("request.success"));
     return true;
@@ -9209,7 +9246,7 @@ async function addByUrl(url, position = "tail", source = "search") {
 
 async function confirmGatchaCandidate() {
   const button = elements.gatchaConfirmButton;
-  if (!button || button.disabled || state.submitting || !state.gatchaCandidate?.url) {
+  if (!button || button.disabled || state.submitting || state.gatchaDrawBusy || !state.gatchaCandidate?.url) {
     return false;
   }
 

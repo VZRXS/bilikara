@@ -4831,13 +4831,14 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   display: none;
 }
 
-.gatcha-icon {
-  font-size: 32px;
-}
-
 .gatcha-desc {
   font-size: 13px;
   color: var(--muted);
+}
+
+#gatcha-error-view .gatcha-desc {
+  color: var(--red);
+  font-weight: 700;
 }
 
 .gatcha-message {
@@ -9618,13 +9619,6 @@ body[data-tauri-platform="linux"] .app-shell {
   transition: opacity 120ms ease, visibility 120ms ease;
 }
 
-.gatcha-icon svg {
-  display: block;
-  width: 34px;
-  height: 34px;
-  color: var(--accent);
-}
-
 .app-shell[data-stage-controls-layout^="inline"] .stage-control-tray.is-open {
   transform: none;
 }
@@ -10724,12 +10718,7 @@ body.is-presentation-stage-only .left-column {
   font-size: var(--host-peer-action-font-size);
 }
 
-/* The web workspace used a friendly dice glyph and a compact vertical rhythm. */
-.gatcha-icon {
-  font-size: 32px;
-  line-height: 1;
-}
-
+/* The shared pixel dice (gatcha-dice.css) sits above a compact state view. */
 .gatcha-stage-inner {
   min-height: 0;
   display: block;
@@ -10741,7 +10730,7 @@ body.is-presentation-stage-only .left-column {
 
 .gatcha-state-view {
   flex: 0 0 auto;
-  min-height: 144px;
+  min-height: 0;
 }
 
 .gatcha-actions {
@@ -11153,7 +11142,7 @@ body.is-tauri-fullscreen-active .left-column {
 
 .gatcha-main-view:is(:has(.gatcha-prerequisite-notices:not([hidden])), :where([data-legacy-has~="r9"])) .gatcha-state-view {
   flex-grow: 0;
-  min-height: 128px;
+  min-height: 0;
 }
 
 /* Global preferences reuse the existing Host workspace system. */

@@ -20,6 +20,8 @@ $files = @(
     "browse-search.css",
     "export-download.js",
     "export-guard.js",
+    "gatcha-dice.css",
+    "gatcha-dice.js",
     "i18n.json",
     "ktv-remote.css",
     "ktv-remote.js",

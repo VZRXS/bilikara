@@ -1,0 +1,88 @@
+/* Shared pixel dice stage for the Host and Remote Gacha draw (gatcha-dice.js).
+   The canvas keeps whole device pixels per art pixel; the glyph remains only
+   until the sprite has loaded, or when the script is unavailable. */
+.gatcha-dice {
+  --gatcha-dice-scale: 3;
+  --gatcha-dice-shadow: rgba(87, 63, 43, 0.22);
+  --gatcha-dice-puff: rgba(109, 98, 88, 0.55);
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 138px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+:root[data-theme="dark"] .gatcha-dice {
+  --gatcha-dice-shadow: rgba(0, 0, 0, 0.45);
+  --gatcha-dice-puff: rgba(181, 168, 158, 0.5);
+}
+
+:root[data-theme="blue"] .gatcha-dice {
+  --gatcha-dice-shadow: rgba(0, 0, 0, 0.55);
+  --gatcha-dice-puff: rgba(0, 210, 255, 0.45);
+}
+
+/* Desktop and landscape Host panels have room for the larger 4x die. */
+html:not([data-host-layout="portrait"]) #gatcha-panel .gatcha-dice {
+  --gatcha-dice-scale: 4;
+  height: 170px;
+}
+
+/* Phone Host and Remote: a landed die becomes a small marker beside the result,
+   so the card and its actions stay above the dock. A new draw restores it. */
+.gatcha-dice[data-dice-result="true"] {
+  --gatcha-dice-scale: 2;
+  height: 76px;
+}
+
+.gatcha-dice.is-dimmed {
+  opacity: 0.42;
+}
+
+.gatcha-dice-fallback {
+  font-size: 32px;
+  line-height: 1;
+}
+
+.gatcha-dice[data-dice-ready="true"] .gatcha-dice-fallback {
+  display: none;
+}
+
+.gatcha-dice-canvas {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  image-rendering: pixelated;
+}
+
+.gatcha-dice:not([data-dice-ready="true"]) .gatcha-dice-canvas {
+  visibility: hidden;
+}
+
+/* Result reveal: a four-step pixel pop, or an opacity fade for reduced motion. */
+.is-gatcha-pixel-pop {
+  animation: gatcha-pixel-pop 240ms steps(4, jump-end) both;
+}
+
+.is-gatcha-fade-in {
+  animation: gatcha-fade-in 160ms linear both;
+}
+
+@keyframes gatcha-pixel-pop {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes gatcha-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gatcha-dice { transition: none; }
+  .is-gatcha-pixel-pop { animation: gatcha-fade-in 160ms linear both; }
+}

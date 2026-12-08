@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="/request-tabs.css" />
   <link rel="stylesheet" href="/ui-surfaces.css" />
   <link rel="stylesheet" href="/play-stats.css" />
+  <link rel="stylesheet" href="/gatcha-dice.css" />
   <link rel="stylesheet" href="/incoming-request.css" />
   <link rel="stylesheet" href="/announcements.css" />
   <link rel="stylesheet" href="/user-sync.css" />
@@ -1560,15 +1561,16 @@
               aria-label="随机点歌内容；局部滚动区域" data-i18n-aria-label="gatcha.scrollLabel">
               <div class="gatcha-stage-inner">
                 <div id="gatcha-main-view" class="gatcha-main-view">
+                  <div id="gatcha-dice" class="gatcha-dice" aria-hidden="true">
+                    <span class="gatcha-dice-fallback">🎲</span>
+                  </div>
                   <section id="gatcha-init-view" class="gatcha-state-view" data-gatcha-view="idle">
-                    <div class="gatcha-icon" aria-hidden="true">🎲</div>
                     <p class="gatcha-desc" data-i18n="gatcha.description">从所选范围随机抽取一首歌曲</p>
                   </section>
 
                   <section id="gatcha-drawing-view" class="gatcha-state-view" data-gatcha-view="drawing"
                     hidden inert aria-hidden="true">
-                    <div class="gatcha-icon" aria-hidden="true">🎲</div>
-                    <p class="gatcha-desc" data-i18n="gatcha.drawing">正在寻找幸运投稿...</p>
+                    <p class="gatcha-desc" data-i18n="gatcha.description">从所选范围随机抽取一首歌曲</p>
                   </section>
 
                   <section id="gatcha-result-view" class="gatcha-state-view" data-gatcha-view="candidate"
@@ -1582,7 +1584,6 @@
 
                   <section id="gatcha-error-view" class="gatcha-state-view" data-gatcha-view="error"
                     hidden inert aria-hidden="true">
-                    <div class="gatcha-icon" aria-hidden="true">↻</div>
                     <p class="gatcha-desc" data-i18n="gatcha.drawFailed">获取幸运歌曲失败</p>
                   </section>
 
@@ -2271,6 +2272,7 @@
   <script src="/default-audio-track.js" defer></script>
   <script src="/host-observation-clock.js" defer></script>
   <script src="/play-stats.js" defer></script>
+  <script src="/gatcha-dice.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/cast-self-test.js" defer></script>
   <script src="/purek-room.js" defer></script>

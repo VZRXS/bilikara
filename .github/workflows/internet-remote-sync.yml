@@ -35,6 +35,8 @@ on:
       - static/remote-queue.js
       - static/remote-transport-client.js
       - static/remote-ear-monitor.js
+      - static/gatcha-dice.css
+      - static/gatcha-dice.js
       - static/media-output.js
       - static/media-output.css
       - static/remote.css
@@ -94,6 +96,7 @@ jobs:
           node --check static/internet-remote-transport.js
           node --check static/remote-transport-client.js
           node --check static/remote-ear-monitor.js
+          node --check static/gatcha-dice.js
           node --check static/media-output.js
           node --check static/part-selector.js
           node --check static/play-stats.js

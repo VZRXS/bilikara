@@ -866,6 +866,7 @@ const elements = {
   gatchaButton: document.getElementById("gatcha-button"),
   gatchaPoolConfigToggle: document.getElementById("gatcha-pool-config-toggle"),
   gatchaMainView: document.getElementById("gatcha-main-view"),
+  gatchaDice: document.getElementById("gatcha-dice"),
   gatchaConfirmButton: document.getElementById("gatcha-confirm-button"),
   gatchaRetryButton: document.getElementById("gatcha-retry-button"),
   gatchaMessage: document.getElementById("gatcha-message"),
@@ -10372,7 +10373,17 @@ function setGatchaControlVisibility(control, visible) {
   control.setAttribute("aria-hidden", String(!visible));
 }
 
+// The shared pixel dice is presentation only; without it, draws complete as before.
+let gatchaDiceController;
+function gatchaDice() {
+  if (gatchaDiceController === undefined) {
+    gatchaDiceController = window.BilikaraGatchaDice?.create?.(elements.gatchaDice) || null;
+  }
+  return gatchaDiceController;
+}
+
 function renderGatchaWorkspace() {
+  gatchaDice();
   let view = normalizedGatchaView(state.gatchaView);
   if (state.gatchaDrawBusy) {
     view = "drawing";
@@ -10380,6 +10391,8 @@ function renderGatchaWorkspace() {
     view = state.gatchaDrawError ? "error" : "idle";
   }
   state.gatchaView = view;
+  gatchaDice()?.setResult(view === "candidate");
+  if (view === "idle") gatchaDice()?.reset();
 
   elements.gatchaStateViews?.forEach((panel) => {
     const visible = panel.dataset.gatchaView === view;
@@ -10492,23 +10505,38 @@ async function handleGatchaDraw(event = null) {
   const control = event?.currentTarget === elements.gatchaRetryButton
     ? elements.gatchaRetryButton
     : elements.gatchaButton;
-  const idleLabel = control?.textContent || "";
+  // Keyboard activation moves focus to the next action once the result is in.
+  const keyboardFocus = event?.detail === 0 && document.activeElement === control;
   const drawSequence = state.gatchaDrawSequence + 1;
   state.gatchaDrawSequence = drawSequence;
   state.gatchaDrawControlId = control?.id || "gatcha-button";
   state.gatchaDrawBusy = true;
   state.gatchaView = "drawing";
   state.gatchaDrawError = "";
-  setGatchaMessage(t("gatcha.drawing"));
+  // The busy button and the rolling die already show progress (AGENTS 5.7).
+  setGatchaMessage("");
   renderGatchaWorkspace();
-  try {
+  const request = (async () => {
     const response = await fetchHostApi(`/api/gatcha/candidate?${new URLSearchParams({ requester_name: selectedRequesterName() })}`, { headers: clientHeaders() });
     const payload = await response.json();
+    if (state.gatchaDrawSequence === drawSequence && (!response.ok || !payload.ok)) {
+      throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
+    }
+    return payload;
+  })();
+  const dice = gatchaDice();
+  try {
+    // One complete throw plays even for a fast response; a slow one loops.
+    if (dice) {
+      await dice.play(request, {
+        onSlow: () => {
+          if (state.gatchaDrawSequence === drawSequence) setGatchaMessage(t("gatcha.drawSlow"));
+        },
+      });
+    }
+    const payload = await request;
     if (state.gatchaDrawSequence !== drawSequence) {
       return false;
-    }
-    if (!response.ok || !payload.ok) {
-      throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
     }
 
     state.gatchaCandidate = payload.data;
@@ -10527,9 +10555,17 @@ async function handleGatchaDraw(event = null) {
   } finally {
     if (state.gatchaDrawSequence === drawSequence) {
       state.gatchaDrawBusy = false;
+      // renderGatchaWorkspace restores the localized idle label in the current language.
       renderGatchaWorkspace();
-      if (control) {
-        control.textContent = idleLabel;
+      if (state.gatchaView === "candidate") {
+        dice?.reveal(elements.gatchaResultView?.querySelector(".gatcha-result-copy"));
+      }
+      const next = state.gatchaView === "candidate" ? elements.gatchaConfirmButton : elements.gatchaRetryButton;
+      // Only take focus back if the user has not moved it elsewhere meanwhile.
+      const active = document.activeElement;
+      const focusIsLocal = !active || active === document.body || Boolean(elements.gatchaMainView?.contains(active));
+      if (keyboardFocus && focusIsLocal && state.activeHostWorkspace === "random" && next && !next.hidden) {
+        next.focus({ preventScroll: true });
       }
     }
   }
@@ -25756,7 +25792,7 @@ elements.gatchaPoolConfigToggle?.addEventListener("click", async () => {
 
 async function confirmGatchaCandidate(event = null) {
   event?.stopPropagation?.();
-  if (!state.gatchaCandidate || state.gatchaRequestBusy) {
+  if (!state.gatchaCandidate || state.gatchaRequestBusy || state.gatchaDrawBusy) {
     return false;
   }
 
