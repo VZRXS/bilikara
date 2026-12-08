@@ -238,6 +238,13 @@ test('catalog Gacha rejects truncated snapshots from either provider before publ
   const rejections = async () => (await host.api('/api/diagnostics/native')).events
     .filter(event => event.event === 'gatcha-snapshot-rejected')
     .map(({kind,reason,message}) => [kind,reason,message]);
+  // When the other provider is installed, the Host saves its receipt before it
+  // reports the rejected provider. Each refresh restarts the Host, so its
+  // in-memory diagnostics contain only this refresh's events: wait for them.
+  const reportedRejections = () => waitFor(async () => {
+    const events = await rejections();
+    return events.length && events;
+  }, 'rejected snapshot was not reported');
   try {
     assert.equal((await refresh(1, 0)).etag, '"1"', 'first install accepts a single valid song');
     await host.api('/api/gatcha/pool-config', {scope:'tag:偶像'});
@@ -265,7 +272,7 @@ test('catalog Gacha rejects truncated snapshots from either provider before publ
     assert.equal(half.source, 'google');
     assert.equal(half.failures, 0);
     assert.equal(half.etag, '"5"', 'exactly half is eligible');
-    assert.deepEqual(await rejections(), [['worker','shrink_rejected','4 → 1']]);
+    assert.deepEqual(await reportedRejections(), [['worker','shrink_rejected','4 → 1']]);
     await waitFor(async () => (await host.api('/api/gatcha/candidate')).title === 'version 5',
       'accepted Google snapshot was not published');
     await refresh(5, 0);
@@ -288,9 +295,13 @@ test('catalog Gacha rejects truncated snapshots from either provider before publ
       assert.equal(complete.pending_shrinks.worker.consecutive, consecutive);
       const cached = path.join(path.dirname(receipt), complete.alternate ? 'snapshot-alt.csv' : 'snapshot.csv');
       assert.match(readFileSync(cached, 'utf8'), /BV1234567894/);
-      const events = (await host.api('/api/diagnostics/native')).events;
-      assert.ok(events.some(e => e.reason === 'shrink_rejected' && e.kind === 'worker'
-        && e.consecutive === consecutive && e.first_rejected === complete.pending_shrinks.worker.first_rejected));
+      const reported = e => e.reason === 'shrink_rejected' && e.kind === 'worker'
+        && e.consecutive === consecutive && e.first_rejected === complete.pending_shrinks.worker.first_rejected;
+      const events = await waitFor(async () => {
+        const events = (await host.api('/api/diagnostics/native')).events;
+        return events.some(reported) && events;
+      }, `worker shrink ${consecutive} was not reported`);
+      assert.ok(events.some(reported));
       assert.ok(!events.some(e => e.reason === 'shrink_accepted_after_confirm'));
     }
     const unchanged = await refresh(2, 'unchanged', {version:8, editReceipt:expireValidation});

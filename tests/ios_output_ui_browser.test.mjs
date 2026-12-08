@@ -133,11 +133,30 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // The DLNA flow must not interrupt local playback or replace its media. Assert playback intent and ownership,
     // not an instantaneous video.paused sample: the split-player sync (holdVideoForAudio) may briefly hold video
     // while headless WebKit's audio clock lags, on e4d1ba3 as well (bilikara-next-8 b5b-r1-diagnosis.md).
+    const transitions=async()=>'intent transitions: '+JSON.stringify(await page.evaluate(()=>({intent:window.intentLog,commands:window.commandLog})));
+    const intentEntries=await page.evaluate(()=>window.intentLog.length);
+    assert.deepEqual(await page.evaluate(()=>({same:state.hostPlaybackSession.video===pair.video&&state.hostPlaybackSession.audio===pair.audio,
+      intent:state.hostPlaybackSession.logicalPlayIntent,local:state.localShouldBePlaying,
+      networkHold:Boolean(state.networkOutputHoldingLocal),target:state.data.media_output.target})),
+      {same:true,intent:true,local:true,networkHold:false,target:'local'},await transitions());
+    // Each failed output attempt hands playback back to local with seek(P) + play. The second hand-back (after the
+    // switch click) restarts the split session, and headless WebKit can take seconds to reach playing from starting
+    // (bilikara-next-71 ci12e-ios-output-ui-136-regression.md). phase is that asynchronous transition, so wait for it
+    // with a bound; intent is the invariant, so any loss of play intent while waiting fails immediately.
+    const waitStarted=Date.now();
+    const outcome=await page.waitForFunction(()=>{
+      const session=state.hostPlaybackSession;
+      if(!session.logicalPlayIntent)return 'intent-lost';
+      return session.phase==='playing'&&'playing';
+    },null,{timeout:15000}).then(handle=>handle.jsonValue(),error=>{if(error.name!=='TimeoutError')throw error;return 'timeout';});
+    t.diagnostic(`phase wait ${engineName} ${platform}: ${Date.now()-waitStarted} ms (${outcome})`);
+    assert.equal(outcome,'playing','phase did not reach playing with play intent kept; '+await transitions());
+    // A flip to false and back between two samples is still recorded by the intent log.
+    assert.deepEqual(await page.evaluate(from=>window.intentLog.slice(from).filter(entry=>entry.to===false),intentEntries),[],await transitions());
     assert.deepEqual(await page.evaluate(()=>({same:state.hostPlaybackSession.video===pair.video&&state.hostPlaybackSession.audio===pair.audio,
       phase:state.hostPlaybackSession.phase,intent:state.hostPlaybackSession.logicalPlayIntent,local:state.localShouldBePlaying,
       networkHold:Boolean(state.networkOutputHoldingLocal),target:state.data.media_output.target})),
-      {same:true,phase:'playing',intent:true,local:true,networkHold:false,target:'local'},
-      'intent transitions: '+JSON.stringify(await page.evaluate(()=>({intent:window.intentLog,commands:window.commandLog}))));
+      {same:true,phase:'playing',intent:true,local:true,networkHold:false,target:'local'},await transitions());
   });
 
   // B5b (R8 §14.3): the output group's add-device entry is separate from DLNA availability. Native Alpha has no
@@ -146,6 +165,27 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     skip:process.platform!=='linux',timeout:150000,
   },async t=>{
     const {page}=await open(t,engine,platform),tv=await receiver(t),outputPosts=[],mobile=platform!=='desktop';
+    // Diagnostics only: record the output state of every snapshot the page accepts, so a failed wait on the
+    // fixture-driven switch below names its path (no request, a rejected snapshot or a busy control).
+    await page.evaluate(()=>{
+      window.outputSnapshots=[];const accept=acceptHostStateSnapshot;
+      acceptHostStateSnapshot=function(snapshot){
+        const accepted=accept(snapshot),output=snapshot?.media_output||{};
+        if(window.outputSnapshots.length<40)window.outputSnapshots.push({ms:Math.round(performance.now()),accepted,revision:snapshot?.state_revision,
+          busy:output.busy,target:output.target,status:output.status,authorized:output.authorized});
+        return accepted;
+      };
+    });
+    const outputDiagnostics=async()=>JSON.stringify({posts:outputPosts,page:await page.evaluate(()=>{
+      const control=document.querySelector('[data-media-output="settings"] .media-output-toggle'),output=state.data?.media_output;
+      return {ms:Math.round(performance.now()),output:output&&{busy:output.busy,target:output.target,status:output.status,authorized:output.authorized},
+        control:control&&{disabled:control.disabled,checked:control.checked,busy:control.getAttribute('aria-busy')},pending:BilikaraMediaOutput.busy(),
+        presentation:state.presentationSession&&{mode:state.presentationSession.mode,phase:state.presentationSession.phase},snapshots:window.outputSnapshots};
+    })});
+    const waitForOutput=async(predicate,label)=>{
+      try{await page.waitForFunction(predicate);}
+      catch(error){error.message+=` (${label}: ${await outputDiagnostics()})`;throw error;}
+    };
     // Output commands are answered by a fixture snapshot: no physical receiver or companion qualifies them here.
     await page.route('**/api/player/output',async route=>{
       const body=route.request().postDataJSON();outputPosts.push(body);
@@ -217,10 +257,10 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // under parallel CI load). Pause polling for this fixture section only, after any in-flight poll settles.
     await page.evaluate(()=>{window.realFetchState=fetchState;fetchState=async()=>false;});
     await page.waitForFunction(()=>!state.statePollInFlight);
-    await targets.click();await page.waitForFunction(()=>state.data.media_output.target==='purek'&&!BilikaraMediaOutput.busy());
+    await targets.click();await waitForOutput(()=>state.data.media_output.target==='purek'&&!BilikaraMediaOutput.busy(),'start network output');
     assert.deepEqual(outputPosts,[{target:'purek',experimental:true}]);assert.equal(await toggle.isChecked(),true);
     assert.equal(await page.locator('#purek-modal').isVisible(),false);
-    await targets.click();await page.waitForFunction(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy());
+    await targets.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
     // Real state again: the real Rust output never left local, so polling agrees with the fixture's final state.
     await page.evaluate(()=>{fetchState=window.realFetchState;});
@@ -245,7 +285,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.evaluate(mobile=>{if(mobile){state.eventSource?.close();fetchState=async()=>{};}state.data.state_revision++;
       Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();},mobile);
     assert.equal(await toggle.isChecked(),true);assert.equal(await toggle.isEnabled(),true,'native output keeps its way back to local');
-    await targets.click();await page.waitForFunction(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy());
+    await targets.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
     assert.equal(await toggle.isDisabled(),true,'back to local without a device, the switch is disabled again');
     assert.deepEqual(await page.evaluate(()=>({same:state.hostPlaybackSession.video===pair.video&&state.hostPlaybackSession.audio===pair.audio})),{same:true});
