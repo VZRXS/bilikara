@@ -326,16 +326,6 @@
     "r31",
     ".queue-card > .list-stage",
     "> #queue-current:not(.hidden):not([hidden])"
-  ],
-  [
-    "r32",
-    "html[data-host-platform=ios] .android-result-frame",
-    "> .host-result-pager:not([hidden])"
-  ],
-  [
-    "r33",
-    "html[data-host-platform=ios] .request-search-view, html[data-host-platform=ios] .request-discover-view, html[data-host-platform=ios] .request-sources-view, html[data-host-platform=ios] .request-search-view > .request-mode-panel",
-    ".android-result-frame:not([hidden])"
   ]
 ];
   if (window.BilikaraWebViewCompatibility.engine === 83) relations.forEach(function (rule) {

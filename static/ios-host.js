@@ -33,9 +33,11 @@
     if (!api?.syncDock || !dock) return;
     if (nativeBusy) {nativeDirty = true; return;}
     const buttons = [...dock.querySelectorAll("[data-android-page]")];
-    const blocked = [...scope.document.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden]):not(.hidden)')]
-      .some(node => node.getClientRects().length && scope.getComputedStyle(node).visibility !== "hidden");
-    const visible = !dock.hidden && root.dataset.hostLayout === "portrait"
+    const modals = [...scope.document.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden]):not(.hidden)')]
+      .filter(node => node.getClientRects().length && scope.getComputedStyle(node).visibility !== "hidden");
+    const blocked = modals.length > 0;
+    const coversDock = modals.some(node => node.hasAttribute("data-cover-native-dock"));
+    const visible = !dock.hidden && !coversDock && root.dataset.hostLayout === "portrait"
       && !scope.document.body.classList.contains("is-tauri-fullscreen-active");
     const editing = scope.document.activeElement?.matches('input,textarea,[contenteditable="true"]');
     let backEnabled = visible && !blocked && !editing && root.dataset.hostPage === "my" && root.dataset.hostSettings === "true";
@@ -183,7 +185,7 @@
       // Observe dynamic modals too. Attribute filters exclude style writes
       // from our own geometry measurement and avoid a self-triggered loop.
       nativeChanges?.observe(scope.document.body, {subtree: true, childList: true, characterData: true,
-        attributes: true, attributeFilter: ["class", "hidden", "open", "aria-modal", "aria-current"]});
+        attributes: true, attributeFilter: ["class", "hidden", "open", "aria-modal", "aria-current", "data-cover-native-dock"]});
     }
     viewport?.addEventListener("resize", schedule);
     viewport?.addEventListener("scroll", schedule);

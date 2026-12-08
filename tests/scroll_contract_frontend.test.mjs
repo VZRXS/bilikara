@@ -80,9 +80,10 @@ test('portrait My/Queue routes end before the dock while Playback keeps its decl
   grid-row: 3 / 5;
   padding-bottom: var(--mobile-ime-height, var(--android-ime-height, 0px));
 }`));
-  assert.ok(css.includes(`html[data-host-layout="portrait"] #stage-control-tray {
-  padding-bottom: calc(var(--mobile-content-trailing-inset) + 14px);
-  scroll-padding-bottom: calc(var(--mobile-content-trailing-inset) + 14px);
+  assert.ok(css.includes(`html[data-host-layout="portrait"][data-host-page="playback"] .app-shell[data-stage-controls-layout="inline"] #stage-control-tray {
+  margin-bottom: var(--mobile-content-trailing-inset);
+  padding-bottom: 14px;
+  scroll-padding-bottom: 14px;
 }`));
   const routes = css.match(/html\[data-host-layout="portrait"\]:is\(\[data-host-page="my"\], \[data-host-page="queue"\]\) \.shell-body\s*\{([^}]+)\}/)?.[1];
   assert.match(routes || '', /grid-row: 3;/);

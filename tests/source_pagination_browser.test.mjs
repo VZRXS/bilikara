@@ -248,7 +248,7 @@ for(const engine of [chromium,webkit])for(const client of ['android','ios','remo
   });
 
 for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
-  `${engine.name()} ${client} cached result images survive turns and uncached pages commit after decode [IOS-09-11]`,
+  `${engine.name()} ${client} cached result images survive turns and held covers do not block paging [IOS-09-11]`,
   {skip:process.platform!=='linux',timeout:90000},async t=>{
     const {page,host}=await open(t,client,engine),requests=[],pendingApi=[],pendingImages=[];
     let hold=false,holdOffset=null;
@@ -282,10 +282,12 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
       const sample=()=>{if(n.getClientRects().length){paintFrames.samples++;if(!n.children.length)paintFrames.empty++;if(parseFloat(getComputedStyle(n).opacity)<.99)paintFrames.dim++;}window.paintSampler=requestAnimationFrame(sample);};sample();
     });
     const turn=async action=>{await pager.locator(`[data-page-action="${action}"]`).click();await ready();};
+    await settlePager(page);
+    const pageSize=Number(await pager.getAttribute('data-page-size'));
+    await waitFor(()=>requests.includes(rows[pageSize].cover_url),'the next page starts loading covers before navigation');
     const initialApi=requests.filter(url=>url.startsWith('/api/')).length;
     await turn('next');
     const cachedImageRequests=requests.filter(url=>url.startsWith('/test-covers/')),cachedImageUrls=new Set(cachedImageRequests);
-    const pageSize=Number(await pager.getAttribute('data-page-size'));
     const neighbourImageUrls=new Set(rows.slice(2*pageSize,3*pageSize).map(row=>row.cover_url));
     await turn('previous');
     assert.equal(await results.evaluate(n=>[...n.children].every((node,index)=>node===firstPaintRows[index])&&[...n.querySelectorAll('img')].every((image,index)=>image===firstPaintImages[index])),true);
@@ -302,12 +304,16 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
     const editor=pager.locator('input[data-page-input]');await editor.fill('40');await editor.press('Enter');
     await waitFor(()=>pendingApi.length,'held real HTTP browse read');
     assert.equal(await results.evaluate(n=>n.firstElementChild===firstPaintRows[0]),true,'old page stays readable during the read');
-    await pendingApi.shift()();await waitFor(()=>pendingImages.length,'target image decode requests');
-    assert.equal(await results.evaluate(n=>n.firstElementChild===firstPaintRows[0]),true,'old page stays readable during image preparation');
-    assert.equal(await pager.getAttribute('data-page'),'1','page metadata commits atomically with the prepared cards');
-    assert.equal(await results.evaluate(n=>n.inert),true,'pending page controls retain their asynchronous guard');
+    assert.equal(await results.evaluate(n=>n.inert),true,'the pending data read retains its asynchronous guard');
+    await pendingApi.shift()();await waitFor(()=>pendingImages.length,'target cover requests');
+    await waitFor(async()=>await pager.getAttribute('data-page')==='40','real records paint while covers are held');
+    const coversPending=()=>results.evaluate(n=>!n.inert&&[...n.querySelectorAll('img')].some(img=>!img.complete));
+    assert.ok(await coversPending(),'page 40 exposes its cards while their images are in flight');
+    assert.equal(await dragPageTarget(results.locator('img').first()),true);
+    await waitFor(async()=>await pager.getAttribute('data-page')==='41','sideways paging commits with the next covers held');
+    assert.ok(await coversPending(),'the new page does not wait for image decode');
     hold=false;for(const send of pendingImages.splice(0))await send();await ready();
-    assert.equal(await pager.getAttribute('data-page'),'40');
+    assert.equal(await pager.getAttribute('data-page'),'41');
     await page.emulateMedia({reducedMotion:'reduce'});await turn('previous');await turn('next');
     const stats=await results.evaluate(n=>{
       const pager=typeof remoteResultPagers==='undefined'?androidBrowsePages.get(n).pager:remoteResultPagers.get(n);
@@ -318,7 +324,7 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
     // Returning to the source list retires image work as well as provider reads.
     hold=true;holdOffset=69*Number(await pager.getAttribute('data-page-size'));await editor.fill('70');await editor.press('Enter');
     await waitFor(()=>pendingApi.length,'second held provider read');await pendingApi.shift()();
-    await waitFor(()=>pendingImages.length,'late page image preparation');
+    await waitFor(()=>pendingImages.length,'late cover requests');
     await page.locator(remote?'#sources-follow-back':'#follow-browse-back').click();
     await page.locator(remote?'#sources-follow-grid [data-uid="42"]':'#follow-up-grid [data-uid="42"]').waitFor({state:'visible'});
     hold=false;for(const send of pendingImages.splice(0))await send();
@@ -372,12 +378,12 @@ for(const engine of [chromium,webkit])test(`${engine.name()} iOS source pages an
     const last=n.lastElementChild.getBoundingClientRect();
     const dock=document.getElementById('android-host-dock').getBoundingClientRect();
     const pager=frame.querySelector('.host-result-pager').getBoundingClientRect();
-    return {bottom:last.bottom,limit:pager.top,portBottom:port.getBoundingClientRect().bottom,dockBottom:dock.bottom,dockTop:dock.top,
+    return {bottom:last.bottom,limit:pager.top,portBottom:port.getBoundingClientRect().bottom,dockTop:dock.top,
       pagerBottom:pager.bottom,itemHeight:last.height,gap:parseFloat(getComputedStyle(n).rowGap)};
   });
   assert.ok(geometry.bottom<=geometry.limit+1&&geometry.limit-geometry.bottom<geometry.itemHeight+geometry.gap,JSON.stringify(geometry));
-  assert.ok(Math.abs(geometry.portBottom-geometry.dockBottom)<=1&&geometry.pagerBottom<=geometry.dockTop+1,
-    'iOS cards scroll behind the dock and keep the complete pager above it: '+JSON.stringify(geometry));
+  assert.ok(Math.abs(geometry.portBottom-geometry.limit)<=1&&geometry.pagerBottom<=geometry.dockTop+1,
+    'iOS cards clip above the pager, which stays above the dock: '+JSON.stringify(geometry));
   if(process.env.BILIKARA_PAGINATION_EVIDENCE)await page.screenshot({path:path.join(process.env.BILIKARA_PAGINATION_EVIDENCE,`ios-${engine.name()}-name-rows.png`)});
   await page.locator('[data-discover-mode="categories"]').click();
   let known=true;
@@ -674,11 +680,8 @@ for(const engine of [chromium,webkit])for(const [client,nativeDock] of [['androi
             assert.ok(sample.targets.every(r=>r.height>=44&&r.right<=sample.panel.right+.5&&r.left>=sample.panel.left-.5),'full tool and pager targets retain their bounds');
             assert.equal(sample.tools.height,52,'the approved trash slot is preserved');
             assert.equal(sample.pager.top-sample.tools.bottom,0,'the two inner insets replace the old footer gap');
-            if(sample.portrait){
-              // Portrait phones: the tools row overlaps the last card row by 28px.
-              assert.ok(Math.abs(sample.scroll.bottom-28-sample.tools.top)<=1,'the tools row overlaps the cards by 28px');
-              assert.equal(sample.footer.height,68,'52px tools minus the 36px overlap, plus the 52px pager');
-            }else assert.equal(sample.footer.height,104,'52px tools and 52px pager have no extra gap');
+            assert.ok(sample.scroll.bottom<=sample.tools.top,'the list clips above the tools');
+            assert.equal(sample.footer.height,104,'52px tools and 52px pager have no extra gap');
             await pagerTargets(pager);
             if(sample.columns===3&&sample.scroll.height>=sample.cards[0].height*5+sample.gap*4+sample.padding)assert.ok(sample.pageSize>=15,'five fitting rows require at least 15 records per page');
             if(evidence&&font===16&&width===393)await page.screenshot({path:path.join(evidence,`sources-${engine.name()}-${client}-${nativeDock?'native':'web'}-${mode}-${height}.png`)});

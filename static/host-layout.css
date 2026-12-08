@@ -1194,8 +1194,8 @@ html[data-host-layout="portrait"][data-host-page="playback"] .shell-body {
   grid-row: 3 / 5;
   padding-bottom: var(--mobile-ime-height, var(--android-ime-height, 0px));
 }
-/* My/Settings and Queue/History end at the dock's top track boundary. Only
-   background remains behind it; keyboard avoidance belongs to content. */
+/* My/Settings and Queue/History end at the dock's top track boundary.
+   The app backdrop continues underneath it. */
 html[data-host-layout="portrait"]:is([data-host-page="my"], [data-host-page="queue"]) .shell-body {
   grid-row: 3;
   padding-bottom: max(0px, calc(var(--mobile-ime-height, var(--android-ime-height, 0px)) - var(--mobile-dock-height)));
@@ -1203,9 +1203,10 @@ html[data-host-layout="portrait"]:is([data-host-page="my"], [data-host-page="que
 html[data-host-layout="portrait"][data-host-navigation-transition="true"] :is(.shell-body, .layout, .host-content-region) {
   overflow: visible;
 }
-html[data-host-layout="portrait"] #stage-control-tray {
-  padding-bottom: calc(var(--mobile-content-trailing-inset) + 14px);
-  scroll-padding-bottom: calc(var(--mobile-content-trailing-inset) + 14px);
+html[data-host-layout="portrait"][data-host-page="playback"] .app-shell[data-stage-controls-layout="inline"] #stage-control-tray {
+  margin-bottom: var(--mobile-content-trailing-inset);
+  padding-bottom: 14px;
+  scroll-padding-bottom: 14px;
 }
 html[data-host-layout="portrait"] :is(.queue-card, .history-card) :is(.playlist, .history-list) {
   padding-bottom: 0;
@@ -1343,84 +1344,6 @@ html[data-host-layout="portrait"][data-host-page="request"] .shell-body {
    moving. The outer app viewport still owns clipping; media nodes stay put. */
 html[data-host-layout="portrait"][data-host-subtab-motion="true"] :is(.shell-body, .layout, .host-content-region, .host-workspace-region) {
   overflow: visible;
-}
-
-
-/* A portrait iOS page paints behind the dock. Its actual scroll owners
-   reserve the dock and keyboard insets at the end of their content. */
-html[data-host-platform="ios"][data-host-layout="portrait"]:not([data-host-page="playback"]) .shell-body {
-  grid-row: 3 / 5;
-  padding-bottom: var(--mobile-ime-height, 0px);
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] :is(
-  :is(.queue-card, .history-card) :is(.playlist, .history-list), .android-my-scroll, .settings-workspace-body
-)::after {
-  height: calc(14px + var(--mobile-content-trailing-inset));
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] :is(
-  .playlist, .history-list, .queue-card > .list-stage.is-whole-list-scrollable, .android-my-scroll, .settings-workspace-body, .request-quick-view
-) {
-  scroll-padding-bottom: calc(14px + var(--mobile-content-trailing-inset));
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] .request-quick-view::after {
-  content: "";
-  display: block;
-  height: calc(14px + var(--mobile-content-trailing-inset));
-}
-
-/* Keep fixed actions usable above the glass. The variable scroll tracks
-   behind them have their own clearance for the last row. */
-html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-stage {
-  position: relative;
-  grid-template-rows: minmax(0, 1fr);
-  gap: 0;
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-tools {
-  position: absolute;
-  inset-inline: 0;
-  bottom: var(--mobile-content-trailing-inset);
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-list {
-  scroll-padding-bottom: calc(60px + var(--mobile-content-trailing-inset));
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-list::after {
-  content: "";
-  display: block;
-  flex: 0 0 100%;
-  height: calc(60px + var(--mobile-content-trailing-inset));
-  pointer-events: none;
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view) {
-  padding-bottom: var(--mobile-content-trailing-inset);
-}
-/* Browse keeps its fixed pager above the dock. Let the card scrollport
-   continue beneath it, while page fitting still counts only unobscured rows. */
-html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view)
-  .android-result-frame:not(.catalog-tool-scroll .android-result-frame) {
-  --ios-result-overlap: var(--mobile-content-trailing-inset);
-  overflow: visible;
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view)
-  .android-result-frame:not(.catalog-tool-scroll .android-result-frame):is(:has(> .host-result-pager:not([hidden])), :where([data-legacy-has~="r32"])) {
-  --ios-result-overlap: calc(var(--mobile-content-trailing-inset) + var(--host-result-pager-block-size, 52px) + var(--request-pager-edge-inset));
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] :is(
-  .request-search-view, .request-discover-view, .request-sources-view, .request-search-view > .request-mode-panel
-):is(:has(.android-result-frame:not([hidden])), :where([data-legacy-has~="r33"])) {
-  overflow: visible;
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] .android-result-frame > .result-page-viewport {
-  --result-page-dock-overlap: 1;
-  margin-bottom: calc(-1 * var(--ios-result-overlap, 0px));
-  scroll-padding-bottom: var(--ios-result-overlap, 0px);
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] .android-result-frame > .result-page-viewport::after {
-  content: "";
-  display: block;
-  height: var(--ios-result-overlap, 0px);
-}
-html[data-host-platform="ios"][data-host-layout="portrait"] .android-result-frame > .host-result-pager {
-  position: relative;
 }
 
 

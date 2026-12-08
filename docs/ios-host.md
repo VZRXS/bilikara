@@ -737,13 +737,15 @@ Playback's single-line brand centers with its action row; other sections retain
 the shared title/subtitle axes. On iOS, default quality and downloader use
 their original visible HTML selects and the WKWebView system Picker. Their
 closed fields retain the 34px pill appearance; the real select owns a 44px
-hit target, native focus, value/change events and disabled state. Other
-platforms retain their existing native select treatment.
+hit target, native focus, value/change events and disabled state. Closed
+single-choice fields share the downward chevron across platforms.
 
 Playback keeps its media stage and track selector fixed and scrolls only the
-inline controls. Portrait iOS content extends beneath the floating dock.
-Trailing scroll space keeps the last row reachable above the dock or keyboard.
-The Request pager and Users editing tools remain above the dock.
+inline controls. The stage background extends beneath the floating dock.
+Scrollports start below fixed headings and end above any resident footer and
+the dock or keyboard. The Request pager and Users tools occupy their own
+tracks. Phone playback statistics cover the dock through dialog exit, including
+the native UIKit tab bar.
 The connected decoder/DSP nodes are preserved. My and Settings move across
 the complete usable viewport, retaining 14px content gutters inside that frame during
 forward/back gestures; their final controls can scroll above the dock and

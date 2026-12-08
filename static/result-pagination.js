@@ -144,12 +144,14 @@
 
     get lastPage() { return Math.min(this.pageCount ?? maximumPage, Math.floor(100000 / this.pageSize) + 1); }
 
-    peek(page) {
+    peek(page, {remember = false} = {}) {
       if (this.cache.has(page)) return this.cache.get(page);
       const start = (page - 1) * this.pageSize;
-      return start >= 0 && start < this.initialItems.length
-        && (start + this.pageSize <= this.initialItems.length || !this.initialHasMore)
-        ? this.initialItems.slice(start, start + this.pageSize) : null;
+      if (start < 0 || start >= this.initialItems.length
+        || (start + this.pageSize > this.initialItems.length && this.initialHasMore)) return null;
+      const items = this.initialItems.slice(start, start + this.pageSize);
+      if (remember) this.remember(page, items);
+      return items;
     }
 
     get canNext() {
@@ -197,8 +199,10 @@
             ?? (data.has_more === false ? offset + data.items.length : this.total);
           this.hasMore = Boolean(data.has_more);
           for (let start = 0; start < data.items.length; start += this.pageSize) {
+            const next = page + start / this.pageSize;
+            if (this.cache.has(next)) continue;
             const items = data.items.slice(start, start + this.pageSize);
-            if (items.length === this.pageSize || !this.hasMore) this.remember(page + start / this.pageSize, items);
+            if (items.length === this.pageSize || !this.hasMore) this.remember(next, items);
           }
           this.onChange();
         } catch (_) {
@@ -219,23 +223,22 @@
         throw new RangeError("page_out_of_range");
       }
       this.direction = page < this.page ? -1 : 1;
+      const start = (page - 1) * pageSize;
+      let items = this.peek(page);
       const pending = this.prefetchPending;
-      if (pending && page >= pending.page && page < pending.end) {
+      if (!items && pending && page >= pending.page && page < pending.end) {
         const version = this.version;
         this.busy = true;
         this.onChange();
         await pending.promise;
         if (version !== this.version) return false;
         this.busy = false;
+        items = this.cache.get(page);
       }
-      const start = (page - 1) * pageSize;
-      if (!this.cache.has(page) && start < this.initialItems.length
-        && (start + pageSize <= this.initialItems.length || !this.initialHasMore)) {
-        this.remember(page, this.initialItems.slice(start, start + pageSize));
-      }
-      if (this.cache.has(page)) {
+      if (items) {
         this.page = page;
-        this.items = this.cache.get(page);
+        this.items = items;
+        if (!this.cache.has(page)) this.remember(page, items);
         if (!preserveAnchor) {
           this.anchorIndex = start;
           this.anchorKey = this.itemKey && this.items[0] ? this.itemKey(this.items[0]) : undefined;
@@ -302,9 +305,6 @@
     return Array.from({ length }, (_, index) => start + index);
   }
 
-  // Longest wait for a prepared page's covers before its cards commit anyway.
-  const PAINT_PATIENCE_MS = 300;
-
   function create(container, { translate, renderItems, reportError, rows = 0, ignoreSwipe = "", footer = null, fit = null, minimumRows = 1, minimumFrame = null, retainPages = false, onCommit = () => {} }) {
     const viewport = document.createElement("div");
     viewport.className = "result-page-viewport";
@@ -353,10 +353,9 @@
     let layoutFrame = null, observedItem = null, fittedGeometry = null;
     let capacityReady = !fit;
     // Three rendered pages at most, in addition to the existing bounded data
-    // cache. Detached cards keep decoded images and their pending-action nodes.
+    // cache. Detached cards can fetch their covers and keep pending-action nodes.
     const paintedPages = new Map();
-    let paintTicket = 0, paintBusy = false, deferPaint = false, livePaint = null;
-    let paintPromise = Promise.resolve(), paintSize = 0;
+    let deferPaint = false, livePaint = null, paintSize = 0;
 
     function discardPaint(entry) {
       for (const node of entry.nodes) if (!node.isConnected) {
@@ -364,9 +363,8 @@
       }
     }
     function retirePaint(clear = false) {
-      paintTicket += 1;
-      paintBusy = false; deferPaint = false;
-      for (const [items, entry] of paintedPages) if (clear || !entry.ready || entry !== livePaint) {
+      deferPaint = false;
+      for (const [items, entry] of paintedPages) if (clear || entry !== livePaint) {
         discardPaint(entry); paintedPages.delete(items);
       }
     }
@@ -379,11 +377,8 @@
         const target = container.cloneNode(false);
         target.removeAttribute("id");
         renderItems(items, message, target);
-        entry = {items,nodes:Array.from(target.childNodes), language:options.language, message, ready:false};
-        const images = Array.from(target.querySelectorAll("img"));
-        for (const image of images) { image.loading = "eager"; image.decoding = "async"; }
-        entry.promise = Promise.allSettled(images.map(image => image.decode?.())).then(() => { entry.ready = true; return entry; });
-        if (!images.length || images.every(image => image.complete)) entry.ready = true;
+        entry = {items,nodes:Array.from(target.childNodes), language:options.language, message};
+        for (const image of target.querySelectorAll("img")) { image.loading = "eager"; image.decoding = "async"; }
       }
       paintedPages.delete(items); paintedPages.set(items, entry);
       while (paintedPages.size > 3) {
@@ -406,8 +401,8 @@
       scheduleLayout();
       warmNeighbors();
     }
-    // Render and decode the loaded neighbouring pages off-DOM while idle, so a
-    // swipe previews and commits them without first fetching their covers.
+    // Prepare neighbouring cards off-DOM while idle. Their cover requests can
+    // finish before or after the card is shown.
     // The paint cache holds three pages: the current one and its neighbours.
     let warmScheduled = false;
     function warmNeighbors() {
@@ -415,11 +410,11 @@
       warmScheduled = true;
       const run = () => {
         warmScheduled = false;
-        if (paintBusy || deferPaint || paintSize !== model.pageSize || (fit && !fitPanelVisible())) return;
-        // Only cached pages: goTo() commits that same array, which keys the
-        // paint cache (peek() slices a fresh array for uncached pages).
+        if (drag || settling || paintSize !== model.pageSize || (fit && !fitPanelVisible())) return;
+        // Initial batches can exceed the data cache. Retain the array warmed
+        // here so goTo() can commit the same card and image nodes.
         for (const next of [model.page + 1, model.page - 1]) {
-          const items = model.cache.get(next);
+          const items = model.peek(next, {remember:true});
           if (items) preparedPage(items, options.emptyText);
         }
       };
@@ -427,23 +422,9 @@
       else setTimeout(run, 120);
     }
     function prepareModelPaint() {
-      const ticket = ++paintTicket, items = model.items, language = options.language;
       if (paintSize !== model.pageSize) { for (const entry of paintedPages.values()) discardPaint(entry); paintedPages.clear(); paintSize = model.pageSize; }
-      const entry = preparedPage(items, options.emptyText);
-      paintBusy = !entry.ready || deferPaint;
-      if (!deferPaint && (entry.ready || !container.childNodes.length)) commitPaint(entry);
-      // A turn waits for the prepared page's covers at most PAINT_PATIENCE_MS
-      // (neighbours are normally prepared ahead by warmNeighbors). A slow
-      // cover never stalls the turn: the committed card nodes keep loading
-      // and decode in place, as v0.8 pages did.
-      const patience = new Promise(resolve => setTimeout(resolve, PAINT_PATIENCE_MS));
-      paintPromise = Promise.race([entry.promise, patience]).then(() => {
-        if (ticket !== paintTicket || items !== model.items || language !== options.language) return;
-        if (!deferPaint && (livePaint !== entry || paintBusy)) {
-          commitPaint(entry); paintBusy = false; model.onChange();
-        }
-        return entry;
-      });
+      const entry = preparedPage(model.items, options.emptyText);
+      if (!deferPaint) commitPaint(entry);
     }
     const ignoresSwipe = target => typeof ignoreSwipe === "function"
       ? ignoreSwipe(target) : Boolean(ignoreSwipe && target.closest(ignoreSwipe));
@@ -531,11 +512,7 @@
       // without changing how many complete grid rows the panel can hold.
       const itemStyle = getComputedStyle(item);
       const borderBox = itemBlockSize(itemStyle);
-      const fitStyle = getComputedStyle(fit);
-      const overlap = fitStyle.getPropertyValue?.("--result-page-dock-overlap")?.trim() === "1"
-        ? parseFloat(fitStyle.scrollPaddingBottom) || 0
-        : 0;
-      const availableHeight = fit.clientHeight - overlap;
+      const availableHeight = fit.clientHeight;
       const rowFloor = typeof minimumRows === "function" ? minimumRows() : minimumRows;
       const panelScroll = style.getPropertyValue("--result-page-scroll-owner").trim() === "panel";
       // Card identity alone cannot invalidate fit. Actual border-box or frame
@@ -622,7 +599,7 @@
         viewportWidth = viewport.clientWidth;
         viewport.style.minHeight = "";
       }
-      if (fit && !model.loading && !paintBusy) {
+      if (fit && !model.loading && !deferPaint) {
         const item = container.firstElementChild;
         if (!item || item.classList.contains("search-empty")) return;
         if (observedItem !== item) {
@@ -756,7 +733,7 @@
         if (retainPages) prepareModelPaint();
         else renderItems(model.items, options.emptyText);
       }
-      const busy = model.loading || paintBusy;
+      const busy = model.loading || deferPaint;
       // Prefetched neighbour data arrives here; prepare its cards too.
       if (!busy) warmNeighbors();
       pager.setAttribute("aria-label", translate("pagination.label"));
@@ -776,7 +753,7 @@
       }
       // Keep the page number/range paired with the readable outgoing cards
       // until the prepared replacement and any swipe settle commit together.
-      if(retainPages&&paintBusy&&livePaint&&livePaint.items!==model.items){
+      if(retainPages&&deferPaint&&livePaint&&livePaint.items!==model.items){
         for(const control of [input,submit]){control.disabled=true;control.setAttribute("aria-busy","true");}
         return;
       }
@@ -843,16 +820,10 @@
         preview.dataset.previewPage = String(next);
         preview.inert = true;
         preview.setAttribute("aria-hidden", "true");
-        const items = model.peek(next);
+        const items = model.peek(next, {remember:retainPages});
         const cached = retainPages && items ? preparedPage(items, options.emptyText) : null;
-        if (cached?.ready && cached !== livePaint) preview.replaceChildren(...cached.nodes);
-        else if (cached) {
-          renderItems([], translate("search.browseLoading"), preview);
-          const pending = preview;
-          void cached.promise.then(() => {
-            if (preview === pending && pending.isConnected && paintedPages.get(items) === cached && cached !== livePaint) pending.replaceChildren(...cached.nodes);
-          });
-        } else renderItems(items || [], items ? options.emptyText : translate("search.browseLoading"), preview);
+        if (cached && cached !== livePaint) preview.replaceChildren(...cached.nodes);
+        else renderItems(items || [], items ? options.emptyText : translate("search.browseLoading"), preview);
         viewport.append(preview);
       }
       preview.style.transform = `translateX(${direction * pageStride() + distance}px)`;
@@ -874,7 +845,7 @@
     }
 
     async function navigate(page, distance = null) {
-      if (settling || model.loading || paintBusy || page === model.page) return;
+      if (settling || model.loading || page === model.page) return;
       settling = true;
       deferPaint = retainPages && distance !== null;
       closeEditor();
@@ -886,21 +857,18 @@
         pager.classList.remove("is-interacting");
       }
       try {
-        if (!retainPages && distance !== null && !await settleSwipe(distance, -direction * pageStride(), ticket)) return;
         if (!container.getClientRects().length) return;
+        if (distance !== null && !preview) dragPreview(direction, distance, page);
+        const swipe = distance !== null && settleSwipe(distance, -direction * pageStride(), ticket, direction);
+        if (!retainPages && swipe && !await swipe) return;
         // Preserve document height on shorter pages, including the last page.
         if (!fit) viewport.style.minHeight = `${viewport.getBoundingClientRect().height}px`;
         if (await model.goTo(page) && ticket === navigationVersion) {
-          if (retainPages) {
-            const entry = await paintPromise;
-            if (ticket !== navigationVersion || !entry) return;
-            if (distance !== null) {
-              if (!preview) dragPreview(direction, distance, model.page);
-              preview.replaceChildren(...entry.nodes);
-              preview.style.transform = `translateX(${direction * pageStride() + distance}px)`;
-              if (!await settleSwipe(distance, -direction * pageStride(), ticket, direction)) return;
-              commitPaint(entry);
-            }
+          if (retainPages && swipe) {
+            const entry = preparedPage(model.items, options.emptyText);
+            if (entry.nodes.some(node => node.parentNode !== preview)) preview.replaceChildren(...entry.nodes);
+            if (!await swipe) return;
+            commitPaint(entry);
           }
           clearSwipe();
           if (!pager.getClientRects().length) return;
@@ -916,7 +884,7 @@
         reportError(pageErrorMessage(error));
       } finally {
         if (ticket === navigationVersion) {
-          deferPaint = false; paintBusy = false;
+          deferPaint = false;
           clearSwipe();
           settling = false;
           if (retainPages) model.onChange();
@@ -1106,7 +1074,7 @@
         if (!pager.hidden) model.onChange();
       },
       resources() {
-        return {pages:paintedPages.size, limit:3, preparing:paintBusy,
+        return {pages:paintedPages.size, limit:3, preparing:deferPaint,
           nodes:Array.from(paintedPages.values()).reduce((sum, entry) => sum + entry.nodes.length, 0)};
       },
       hide() {

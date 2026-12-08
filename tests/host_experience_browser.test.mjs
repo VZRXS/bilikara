@@ -502,7 +502,18 @@ for (const role of ['host', 'remote']) {
       for(let step=1;step<=6;step++) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-step*box.width*.10,y}]});
       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
       await panel.locator('.sc--tag.is-active').waitFor();
-      await panel.locator('[data-range="30d"]').click();
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','poster gestures stay in the deck');
+      const swipe = async (x,y,dx) => {
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+        for(let step=1;step<=6;step++) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*step/6,y}]});
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      };
+      const header=await panel.locator('.stats-head').boundingBox();
+      await swipe(header.x+header.width-32,header.y+header.height-5,-100);
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','the fixed header excludes range gestures');
+      const nav=await panel.locator('.deck-nav').boundingBox();
+      await swipe(nav.x+nav.width-34,nav.y+20,-100);
+      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true','unused content space switches range');
       await panel.locator('.sc--tag.is-active').waitFor();
       assert.deepEqual(await panel.locator('[data-act=next]').evaluate(el=>[el.offsetWidth,el.offsetHeight]),[44,44]);
       for(const width of [360,700]) {
@@ -577,6 +588,11 @@ for (const role of ['host', 'remote']) {
       await page.emulateMedia({reducedMotion:'reduce'});
       await entry.click();
       await panel.locator('.sc--empty.is-active').waitFor();
+      const emptyBox=await track.boundingBox();
+      await swipe(emptyBox.x+emptyBox.width*.8,emptyBox.y+emptyBox.height-24,-110);
+      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true','a single poster has no carousel gesture to reserve');
+      await panel.locator('.sc--empty.is-active').waitFor();
+      await cdp.detach();
     }
     await panel.locator('[data-act=close]').click();
     assert.equal(await entry.getAttribute('aria-expanded'),'false');

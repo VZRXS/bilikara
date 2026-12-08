@@ -154,16 +154,16 @@ function install({t, request, workspace}) {
   const panel = document.createElement("dialog");
   panel.id = "play-stats";
   panel.setAttribute("aria-labelledby","stats-title");
-  panel.innerHTML = `<header class="stats-head"><div class="stats-title-row"><div class="t">
-    <p class="stats-eyebrow" data-key="eb"></p><h2 class="stats-title" id="stats-title" data-key="title"></h2>
+  panel.innerHTML = `<header class="stats-head"><div class="stats-title-row selection-modal-head"><div class="t">
+    <h2 class="stats-title" id="stats-title" data-key="title"></h2>
     <div class="stats-meta"><span class="scope-chip is-static"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span data-key="scopeDevice"></span></span><p class="stats-sub"></p></div></div>
-    <button class="icon-close" type="button" data-act="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <button class="banner-close icon-close" type="button" data-act="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
     <div class="seg" role="group"><button type="button" data-range="all" data-key="all"></button><button type="button" data-range="30d" data-key="month"></button></div>
     </header><div class="stats-body"></div>`;
   const body = panel.querySelector(".stats-body");
   const phoneMode = () => workspace ? document.documentElement.dataset.hostLayout === "portrait" : matchMedia("(max-width: 700px)").matches;
   let active = "intro", range = "all", data = null, allHasPlays = false, pending = null;
-  let observer, layoutObserver, frame, generation = 0;
+  let observer, layoutObserver, rangeSwipe, frame, generation = 0;
   let phone = false, dirty = false, exitTimer = null;
   function outside(event) {
     if (!phone && !panel.contains(event.target) && !entry.contains(event.target)) close(false);
@@ -200,6 +200,8 @@ function install({t, request, workspace}) {
     if (!workspace) entry.closest(".queue-panel").classList.toggle("stats-remote-open", !phone);
     workspace?.classList.toggle("stats-workspace-open",!phone);
     panel.className = (phone ? "phone-mode" : "desk-mode") + (opening ? " is-entering" : "");
+    panel.toggleAttribute("data-cover-native-dock", phone);
+    if (phone) panel.setAttribute("aria-modal", "true"); else panel.removeAttribute("aria-modal");
     if (phone) panel.showModal(); else panel.show();
   }
   function cancelPendingLoad() {
@@ -212,6 +214,7 @@ function install({t, request, workspace}) {
     if (!panel.open || exitTimer !== null) return;
     document.removeEventListener("pointerdown", outside, true);
     observer?.disconnect(); layoutObserver?.disconnect(); cancelAnimationFrame(frame);
+    rangeSwipe?.destroy();
     entry.setAttribute("aria-expanded","false");
     if (reduced()) finishClose(restoreFocus);
     else {
@@ -277,7 +280,7 @@ function install({t, request, workspace}) {
     const many = types.length > 1;
     body.innerHTML = phone ? `<div class="progress" ${many?"":"hidden"}>
       ${types.map((_,i)=>`<button type="button" data-go="${i}" aria-label="${i+1} / ${types.length}"></button>`).join("")}</div>
-      <div class="deck" tabindex="0" role="region" aria-roledescription="carousel" aria-label="${esc(tr("title"))}">${cards}</div>
+      <div class="deck" ${many?"data-subtab-swipe-owner":""} tabindex="0" role="region" aria-roledescription="carousel" aria-label="${esc(tr("title"))}">${cards}</div>
       <div class="deck-nav" ${many?"":"hidden"}><button type="button" class="circle44" data-act="prev" aria-label="${esc(tr("prev"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button><span class="deck-count" aria-live="polite"></span><button type="button" class="circle44" data-act="next" aria-label="${esc(tr("next"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button></div>` : cards;
     if (!phone) {
       observer = new IntersectionObserver(entries => {
@@ -346,7 +349,7 @@ function install({t, request, workspace}) {
   function layout() {
     if (!panel.open || exitTimer !== null) return;
     if (!entry.getClientRects().length) { close(); return; }
-    if (phone!==phoneMode()) {panel.close(); overlay(false); paint();}
+    if (phone!==phoneMode()) {rangeSwipe?.cancel(); panel.close(); overlay(false); paint();}
   }
   entry.addEventListener("click",()=>{
     if (exitTimer !== null) {
@@ -355,7 +358,7 @@ function install({t, request, workspace}) {
       panel.classList.remove("is-leaving");
       if (phone !== phoneMode()) { panel.close(); overlay(true); }
     } else {
-      if (panel.open) return;
+      if (panel.open) { close(); return; }
       overlay(true);
     }
     active="intro"; allHasPlays=false; entry.setAttribute("aria-expanded","true");
@@ -368,6 +371,13 @@ function install({t, request, workspace}) {
     if(workspace) layoutObserver.observe(workspace,{attributes:true,attributeFilter:["hidden","inert"]});
     layoutObserver.observe(entry,{attributes:true,attributeFilter:["class"]});
     document.addEventListener("pointerdown", outside, true);
+    rangeSwipe = window.BilikaraSubTabSwipe?.bind(body, {
+      scope: () => "play-stats",
+      tree: () => [{id: "all"}, {id: "30d"}],
+      current: () => range,
+      commit: ([period]) => { void load(period); },
+      allowed: () => panel.open && exitTimer === null && !pending && Boolean(data),
+    });
     load("all");
   });
   window.addEventListener("resize",layout);

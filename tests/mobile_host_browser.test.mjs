@@ -220,7 +220,7 @@ test('phone queue headings keep the complete count beside a single-line title', 
   }
 });
 
-for (const platform of ['android','ios']) test(`${platform} phone pages use viewport motion and continuous dock underlap`,
+for (const platform of ['android','ios']) test(`${platform} phone pages use viewport motion and bound scrollports above the dock`,
   {skip:unavailable,timeout:90000}, async t=>{
     const {page}=await open(t,platform,{media:true});
     const startButton=page.locator('.split-playback-start-button');
@@ -242,11 +242,11 @@ for (const platform of ['android','ios']) test(`${platform} phone pages use view
       n.scrollTop=n.scrollHeight;const r=n.getBoundingClientRect();return{bottom:r.bottom,scroll:n.scrollTop,padding:parseFloat(getComputedStyle(n).paddingBottom)};
     });
     const dock=await page.locator('#android-host-dock').boundingBox();
-    assert.ok(controls.bottom>dock.y&&controls.bottom<=600);
-    assert.ok(controls.padding>=dock.height+14&&controls.scroll>0);
+    assert.ok(Math.abs(controls.bottom-dock.y)<=1, JSON.stringify({controls,dock}));
+    assert.ok(controls.padding===14&&controls.scroll>0);
     assert.ok(Math.abs((await page.locator('#player-frame').boundingBox()).y-frame.y)<1,'only the controls scroll');
     await go(page,'queue');
-    const dockBoundary=platform==='ios'?'bottom':'top';
+    const dockBoundary='top';
     const endsAtDock=selector=>page.locator(selector).evaluate((n,boundary)=>{
       const dock=document.getElementById('android-host-dock').getBoundingClientRect();
       return Math.abs(n.getBoundingClientRect().bottom-dock[boundary])<=1;
@@ -255,7 +255,7 @@ for (const platform of ['android','ios']) test(`${platform} phone pages use view
     await go(page,'my');
     assert.ok(await endsAtDock('#android-my-scroll'),`My reaches the dock ${dockBoundary}`);
     const fields=await page.locator('#cache-quality-select,#cache-download-source-select').evaluateAll(nodes=>nodes.map(n=>{
-      const s=getComputedStyle(n);return ['appearance','backgroundColor','backdropFilter','webkitBackdropFilter','borderRadius','fontSize','fontWeight','height','boxShadow'].map(k=>s[k]);
+      const s=getComputedStyle(n);return ['appearance','backgroundColor','backgroundImage','backdropFilter','webkitBackdropFilter','borderRadius','fontSize','fontWeight','height','boxShadow'].map(k=>s[k]);
     }));
     assert.deepEqual(fields[0],fields[1],'both runtime selects share the same CSS skin; native OS popovers require device inspection');
     await page.locator('#android-open-settings').click();
@@ -280,6 +280,15 @@ for (const platform of ['android','ios']) test(`${platform} phone pages use view
       if(process.env.BILIKARA_MOBILE_UI_EVIDENCE){mkdirSync(process.env.BILIKARA_MOBILE_UI_EVIDENCE,{recursive:true});await page.screenshot({path:path.join(process.env.BILIKARA_MOBILE_UI_EVIDENCE,`viewport-back-${process.env.BILIKARA_MOBILE_UI_ENGINE||platform}.png`)});}
       await progress('cancelled',.5);
     }
+    await go(page,'users');
+    const users=await page.locator('#session-users-panel').evaluate(panel=>{
+      const top=panel.querySelector('.session-user-form').getBoundingClientRect().bottom;
+      const list=panel.querySelector('.session-user-list').getBoundingClientRect();
+      const tools=panel.querySelector('.session-user-tools').getBoundingClientRect();
+      return {top,listTop:list.top,listBottom:list.bottom,toolsTop:tools.top,toolsBottom:tools.bottom,
+        dockTop:document.getElementById('android-host-dock').getBoundingClientRect().top};
+    });
+    assert.ok(users.listTop>=users.top-.5&&users.listBottom<=users.toolsTop+.5&&users.toolsBottom<=users.dockTop+.5, JSON.stringify(users));
   });
 
 for (const platform of ['android','ios']) test(`${platform} primary navigation stays tap-only through touch cancellation and empty-space swipes [P0-UI-3]`,
@@ -487,13 +496,17 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
         await field.scrollIntoViewIfNeeded();
         const style=await field.evaluate((node,ios)=>{
           const owner=ios?node.parentElement:node,s=getComputedStyle(owner);
+          const select=getComputedStyle(node);
           return {tag:node.tagName,hidden:node.hidden,height:owner.getBoundingClientRect().height,
             nativeHeight:node.getBoundingClientRect().height,border:s.borderTopWidth,shadow:s.boxShadow,
             color:ios?s.boxShadow.match(/rgba?\([^)]+\)/)?.[0]:s.borderTopColor,
-            background:s.backgroundColor,radius:parseFloat(s.borderRadius)};
+            background:s.backgroundColor,radius:parseFloat(s.borderRadius),
+            chevron:select.backgroundImage,appearance:select.appearance};
         },platform==='ios');
         assert.equal(style.tag,'SELECT');assert.equal(style.hidden,false);
         assert.equal(style.height,34);assert.ok(style.radius>=17);
+        assert.equal(style.appearance,'none');
+        assert.match(style.chevron,/m6 9 6 6 6-6/);
         assert.equal(style.nativeHeight,platform==='ios'?44:34);
         if(platform==='ios') {
           assert.match(style.shadow,/inset/);assert.match(style.shadow,/0px 0px 0px 1px/,'the shell retains its 1px theme-aware outline');
@@ -957,6 +970,37 @@ test('iOS native dock mirrors shared routes, reserves height once and keeps moda
   await page.waitForFunction(()=>nativeDockRequests.at(-1)?.visible===true);
 });
 
+test('iOS phone karaoke stats covers the native dock until exit completes', {skip:unavailable,timeout:60000}, async t => {
+  const {page} = await open(t,'ios',{nativeDock:true});
+  await page.waitForFunction(()=>document.documentElement.dataset.iosNativeDock==='true');
+  await page.route('**/api/stats/summary?*',route=>route.fulfill({json:{ok:true,data:{
+    scope:'device',range:'all',totals:{plays:2,distinct_songs:1,sessions:1,distinct_singers:1,unnamed_plays:0},
+    top_songs:[{bvid:'BV1234567890',title:'Fixture song',count:2,owner_name:'Fixture owner'}],
+    top_tags:[],karaoke_king:[],night_owl:null,
+  }}}));
+  await page.evaluate(()=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index:1}})));
+  await page.locator('[data-android-workspace="history"]').click();
+  const entry=page.locator('#history-stats-button'),panel=page.locator('#play-stats');
+  const buttonTheme=n=>[getComputedStyle(n).backgroundColor,getComputedStyle(n).color];
+  assert.deepEqual(await entry.evaluate(buttonTheme),await page.locator('#history-export-button').evaluate(buttonTheme));
+  assert.equal(await entry.locator('[aria-hidden="true"]').count(),0);
+  await entry.click();
+  await page.waitForFunction(()=>nativeDockRequests.at(-1)?.visible===false && nativeDockRequests.at(-1)?.modal_covered);
+  const next=panel.locator('[data-act=next]');
+  await next.waitFor();
+  assert.ok((await next.boundingBox()).y>844-83,'deck controls occupy the area previously taken by the dock');
+  await next.click();
+  await panel.locator('[data-card=song].is-active').waitFor();
+  await panel.locator('[data-act=close]').evaluate(node=>{
+    node.click();
+    if (!node.closest('dialog').open || nativeDockRequests.at(-1)?.visible) throw new Error('The dock was restored during stats exit');
+  });
+  await panel.waitFor({state:'detached'});
+  await page.waitForFunction(()=>nativeDockRequests.at(-1)?.visible && nativeDockRequests.at(-1)?.interactive);
+  assert.equal(await entry.getAttribute('aria-expanded'),'false');
+  assert.equal(await entry.evaluate(node=>document.activeElement===node),true);
+});
+
 
 test('iOS native dock failure retains the accessible Web navigation fallback', {skip:unavailable,timeout:120000}, async t => {
   const {page} = await open(t,'ios',{nativeDock:'unavailable'});
@@ -1017,11 +1061,7 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
       const end=last.getBoundingClientRect();
       return {bottom:r.bottom,dockTop:dock.top,dockBottom:dock.bottom,scroll:n.scrollTop,lastBottom:end.bottom,overflow:n.scrollHeight-n.clientHeight};
     },name);
-    if(platform==='android'&&name==='my'){
-      assert.ok(Math.abs(result.bottom-result.dockTop)<=1,'Android My scroller stops at the dock top: '+JSON.stringify(result));
-    } else {
-      assert.ok(result.bottom>=result.dockBottom-1,'the scroller extends behind the dock: '+JSON.stringify(result));
-    }
+    assert.ok(Math.abs(result.bottom-result.dockTop)<=1,'the scrollport stops at the dock top: '+JSON.stringify(result));
     if(name==='playback'){
       const frameAfter=await page.locator('#player-frame').boundingBox();
       assert.deepEqual(frameAfter,frameBefore,'control scrolling keeps the stage fixed');
@@ -1086,7 +1126,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         assert.equal(sample.glowVisible,false,'mobile inline playback has no residual glow');
         assert.ok(Math.abs(sample.scroller.right-width)<=1&&Math.abs(sample.scroller.left)<=1,'the scrollbar viewport reaches the outer page edge: '+JSON.stringify(sample));
         assert.ok(Math.abs(sample.controls.left-14)<=1&&Math.abs(width-sample.controls.right-14)<=1,'the white controls keep equal 14px outer gutters: '+JSON.stringify(sample));
-        assert.ok(Math.abs(sample.scroller.bottom-sample.dock.bottom)<1,'the scrolling page extends to the viewport bottom: '+JSON.stringify(sample));
+        assert.ok(Math.abs(sample.scroller.bottom-sample.dock.top)<1,'the scrolling region ends at the dock: '+JSON.stringify(sample));
         assert.ok(sample.last.top>=sample.scroller.top-1&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>r.top>=sample.scroller.top-1&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
         assert.deepEqual(sample.outerScroll,[0,0]);
         assert.deepEqual(await page.locator('#player-frame').boundingBox(),stageBefore,'only the lower control region scrolls');
@@ -1164,7 +1204,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const required=sample.current.height+sample.currentToPending+sample.firstTwo[0].height+sample.gap+sample.firstTwo[1].height;
       if(sample.dock.top-sample.stage.top>=required)assert.ok(sample.complete>=3,JSON.stringify(sample));
       else assert.ok(height<=667,'only physically constrained phones may require scrolling for the third row');
-      const dockBoundary=platform==='ios'?'bottom':'top';
+      const dockBoundary='top';
       assert.ok(Math.abs(sample.port.bottom-sample.dock[dockBoundary])<1,
         `queue scrollport reaches the dock ${dockBoundary}: `+JSON.stringify(sample));
       assert.ok(Math.abs(sample.port.left)<1&&Math.abs(sample.port.right-width)<1,'queue scrollbar belongs at the page edge: '+JSON.stringify(sample));
@@ -1202,7 +1242,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     await page.locator('[data-android-workspace="history"]').click();
     await page.locator('#history-list').evaluate(n=>{n.scrollTop=n.scrollHeight;});
     assert.equal(await page.locator('#history-list').evaluate(n=>{const r=n.getBoundingClientRect(),last=n.lastElementChild.getBoundingClientRect(),dock=document.getElementById('android-host-dock').getBoundingClientRect();return Math.abs(r.left)<1&&Math.abs(r.right-innerWidth)<1&&last.top>=r.top-.5&&last.bottom<=Math.min(r.bottom,dock.top)+.5;}),true,'History shares the outer scrollbar and fully reachable last row');
-    const dockBoundary=platform==='ios'?'bottom':'top';
+    const dockBoundary='top';
     assert.ok(await page.locator('#history-list').evaluate((n,boundary)=>{
       const dock=document.getElementById('android-host-dock').getBoundingClientRect();
       return Math.abs(n.getBoundingClientRect().bottom-dock[boundary])<=1;
