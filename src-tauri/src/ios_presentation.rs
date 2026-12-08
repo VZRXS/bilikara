@@ -666,8 +666,9 @@ impl Presentation {
             config.userContentController().addUserScript(&script);
             #[allow(deprecated)]
             let frame = scene.coordinateSpace().bounds();
+            let bounds = CGRect::new(CGPoint::new(0., 0.), frame.size);
             let stage: Retained<HostWebView> =
-                msg_send![HostWebView::alloc(mtm), initWithFrame: frame, configuration: &*config];
+                msg_send![HostWebView::alloc(mtm), initWithFrame: bounds, configuration: &*config];
             crate::ios_platform::constrain_owned_view(&stage);
             stage.setAutoresizingMask(
                 UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
@@ -683,11 +684,13 @@ impl Presentation {
                 ProtocolObject::from_ref(&*handler);
             let _: () = msg_send![&*stage, setNavigationDelegate: delegate];
             let controller = UIViewController::new(mtm);
-            // UIKit sizes the root view in the external scene's coordinate
-            // space. Adding an external-sized subview to a controller's
-            // initially phone-sized default view applies the parent resize
-            // delta a second time, cropping the page to its upper-left corner.
-            controller.setView(Some(&stage));
+            // Give the native video matte and WKWebView a stable common
+            // parent with scene-sized bounds from the start. Starting from
+            // a phone-sized default view would apply the resize delta twice.
+            let container = UIView::initWithFrame(UIView::alloc(mtm), bounds);
+            container.setBackgroundColor(Some(&UIColor::blackColor()));
+            container.addSubview(&stage);
+            controller.setView(Some(&container));
             let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &scene);
             window.setFrame(frame);
             window.setRootViewController(Some(&controller));
@@ -715,29 +718,39 @@ impl Presentation {
             "get_presentation_displays" => Ok(self.displays(mtm)),
             "get_presentation_session" => Ok(self.session.snapshot()),
             "activate_local_presentation" => {
-                if self.identifier_reply.is_some() {
+                if self.accessory_request.is_some() || self.session.target.is_some() {
                     return Err("display_busy");
                 }
-                if a["displayId"].as_str() == Some(TARGET) {
-                    if self.accessory_request.is_some() || self.session.target.is_some() {
-                        return Err("display_busy");
+                let requested = a["displayId"].as_str().ok_or("display_request")?;
+                let attached = if requested == TARGET {
+                    scenes(mtm).into_iter().next().map(|(id, _)| id)
+                } else {
+                    None
+                };
+                let target = attached.as_deref().unwrap_or(requested);
+                if target == TARGET {
+                    if !self.accessory.as_ref().is_some_and(Accessory::available) {
+                        return Err("display_unavailable");
                     }
-                    let accessory = self
-                        .accessory
-                        .as_ref()
-                        .filter(|v| v.available())
-                        .ok_or("display_unavailable")?;
+                    // Transfer the Identify accessory lease before closing the
+                    // cards. Closing must not disable a connection in flight.
                     self.accessory_request = Some((
                         request.document_id.clone(),
                         request.id.clone().ok_or("display_request")?,
                         Instant::now(),
                     ));
-                    accessory.enable(true);
+                    self.close_identifiers(None);
+                    if let Some(accessory) = &self.accessory {
+                        accessory.enable(true);
+                    }
                     return Ok(Value::Null); // reply after Scene attachment, not before
                 }
                 let before = self.session.generation;
-                let result = self.activate(a["displayId"].as_str().ok_or("display_request")?, mtm);
-                if result.is_err() && self.session.generation != before {
+                let result = self.activate(target, mtm);
+                if result.is_ok() {
+                    // The active session now owns the display and accessory.
+                    self.close_identifiers(None);
+                } else if self.session.generation != before {
                     self.stop("outputCreateFailed");
                 }
                 result

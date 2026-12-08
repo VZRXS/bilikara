@@ -359,8 +359,17 @@ for(const engine of [chromium,webkit])test(`${engine.name()} iOS source pages an
   await page.locator('[data-request-view="discover"]').click();await page.locator('[data-discover-mode="name"]').click();
   await page.locator('[data-letter="A"]').click();
   await page.waitForFunction(()=>document.querySelectorAll('.tag-browser-tags .tag-browser-tag').length>12);
-  const geometry=await page.locator('.tag-browser-tags:visible').evaluate(n=>{const v=n.closest('.result-page-viewport'),r=n.lastElementChild.getBoundingClientRect(),p=v.getBoundingClientRect();return {bottom:r.bottom,limit:p.bottom,height:v.clientHeight,itemHeight:r.height,gap:getComputedStyle(n).rowGap,padding:getComputedStyle(n).paddingBottom,frame:n.closest('.android-result-frame').getBoundingClientRect().height};});
-  assert.ok(geometry.bottom<=geometry.limit+1&&geometry.limit-geometry.bottom<geometry.itemHeight+parseFloat(geometry.gap),JSON.stringify(geometry));
+  const geometry=await page.locator('.tag-browser-tags:visible').evaluate(n=>{
+    const frame=n.closest('.android-result-frame'),port=n.closest('.result-page-viewport');
+    const last=n.lastElementChild.getBoundingClientRect();
+    const dock=document.getElementById('android-host-dock').getBoundingClientRect();
+    const pager=frame.querySelector('.host-result-pager').getBoundingClientRect();
+    return {bottom:last.bottom,limit:pager.top,portBottom:port.getBoundingClientRect().bottom,dockBottom:dock.bottom,dockTop:dock.top,
+      pagerBottom:pager.bottom,itemHeight:last.height,gap:parseFloat(getComputedStyle(n).rowGap)};
+  });
+  assert.ok(geometry.bottom<=geometry.limit+1&&geometry.limit-geometry.bottom<geometry.itemHeight+geometry.gap,JSON.stringify(geometry));
+  assert.ok(Math.abs(geometry.portBottom-geometry.dockBottom)<=1&&geometry.pagerBottom<=geometry.dockTop+1,
+    'iOS cards scroll behind the dock and keep the complete pager above it: '+JSON.stringify(geometry));
   if(process.env.BILIKARA_PAGINATION_EVIDENCE)await page.screenshot({path:path.join(process.env.BILIKARA_PAGINATION_EVIDENCE,`ios-${engine.name()}-name-rows.png`)});
   await page.locator('[data-discover-mode="categories"]').click();
   let known=true;
@@ -379,10 +388,11 @@ for(const engine of [chromium,webkit])test(`${engine.name()} iOS source pages an
       const viewport = node.closest('.result-page-viewport'), cards = [...node.children];
       const style = getComputedStyle(node), box = viewport.getBoundingClientRect();
       const rects = cards.map(card => card.getBoundingClientRect());
-      return {height:viewport.clientHeight,card:rects[0].height,gap:parseFloat(style.rowGap)||0,
+      const covered=parseFloat(getComputedStyle(viewport).scrollPaddingBottom)||0;
+      return {height:viewport.clientHeight-covered,card:rects[0].height,gap:parseFloat(style.rowGap)||0,
         padding:(parseFloat(style.paddingTop)||0)+(parseFloat(style.paddingBottom)||0),
         rows:new Set(rects.map(rect=>Math.round(rect.top))).size,
-        complete:rects.every(rect=>rect.top>=box.top-1&&rect.bottom<=box.bottom+1)};
+        complete:rects.every(rect=>rect.top>=box.top-1&&rect.bottom<=box.bottom-covered+1)};
     });
     assert.equal(rows.complete, true, JSON.stringify({width,...rows}));
     if (rows.height >= rows.card*3+rows.gap*2+rows.padding) assert.ok(rows.rows>=3,JSON.stringify({width,...rows}));

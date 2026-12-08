@@ -1109,6 +1109,7 @@ html[data-native-host="true"][data-host-platform="ios"] .app-shell {
     max(9px, var(--ios-safe-bottom)) max(9px, var(--ios-safe-left));
 }
 html[data-host-platform="ios"][data-host-layout="portrait"] {
+  --request-pager-edge-inset: 0px;
   /* 24px icon + 3px gap + label line + 4px button padding, at least 44pt.
      Add the dock's 4/6px padding and 1px border once, then the safe area.
      The ordinary 16px root font gives a 56px body; larger text can grow it. */
@@ -1342,4 +1343,92 @@ html[data-host-layout="portrait"][data-host-page="request"] .shell-body {
    moving. The outer app viewport still owns clipping; media nodes stay put. */
 html[data-host-layout="portrait"][data-host-subtab-motion="true"] :is(.shell-body, .layout, .host-content-region, .host-workspace-region) {
   overflow: visible;
+}
+
+
+/* A portrait iOS page paints behind the dock. Its actual scroll owners
+   reserve the dock and keyboard insets at the end of their content. */
+html[data-host-platform="ios"][data-host-layout="portrait"]:not([data-host-page="playback"]) .shell-body {
+  grid-row: 3 / 5;
+  padding-bottom: var(--mobile-ime-height, 0px);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] :is(
+  :is(.queue-card, .history-card) :is(.playlist, .history-list), .android-my-scroll, .settings-workspace-body
+)::after {
+  height: calc(14px + var(--mobile-content-trailing-inset));
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] :is(
+  .playlist, .history-list, .queue-card > .list-stage.is-whole-list-scrollable, .android-my-scroll, .settings-workspace-body, .request-quick-view
+) {
+  scroll-padding-bottom: calc(14px + var(--mobile-content-trailing-inset));
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] .request-quick-view::after {
+  content: "";
+  display: block;
+  height: calc(14px + var(--mobile-content-trailing-inset));
+}
+
+/* Keep fixed actions usable above the glass. The variable scroll tracks
+   behind them have their own clearance for the last row. */
+html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-stage {
+  position: relative;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-tools {
+  position: absolute;
+  inset-inline: 0;
+  bottom: var(--mobile-content-trailing-inset);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-list {
+  scroll-padding-bottom: calc(60px + var(--mobile-content-trailing-inset));
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] .session-user-list::after {
+  content: "";
+  display: block;
+  flex: 0 0 100%;
+  height: calc(60px + var(--mobile-content-trailing-inset));
+  pointer-events: none;
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view) {
+  padding-bottom: var(--mobile-content-trailing-inset);
+}
+/* Browse keeps its fixed pager above the dock. Let the card scrollport
+   continue beneath it, while page fitting still counts only unobscured rows. */
+html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view)
+  .android-result-frame:not(.catalog-tool-scroll .android-result-frame) {
+  --ios-result-overlap: var(--mobile-content-trailing-inset);
+  overflow: visible;
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view)
+  .android-result-frame:not(.catalog-tool-scroll .android-result-frame):has(> .host-result-pager:not([hidden])) {
+  --ios-result-overlap: calc(var(--mobile-content-trailing-inset) + var(--host-result-pager-block-size, 52px));
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] :is(
+  .request-search-view, .request-discover-view, .request-sources-view, .request-search-view > .request-mode-panel
+):has(.android-result-frame:not([hidden])) {
+  overflow: visible;
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] .android-result-frame > .result-page-viewport {
+  --result-page-dock-overlap: 1;
+  margin-bottom: calc(-1 * var(--ios-result-overlap, 0px));
+  scroll-padding-bottom: var(--ios-result-overlap, 0px);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] .android-result-frame > .result-page-viewport::after {
+  content: "";
+  display: block;
+  height: var(--ios-result-overlap, 0px);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"] .android-result-frame > .host-result-pager {
+  position: relative;
+}
+
+
+/* The phone stage is already borderless. Only the viewport background
+   needs a hole for native video; the desktop panel fill would cover the page. */
+html[data-host-layout="portrait"]:is([data-native-video-engine="ios"], [data-native-video-engine="android"]) .player-panel:not(.is-tauri-fullscreen)::after {
+  content: none;
+}
+html[data-host-layout="portrait"]:is([data-native-video-engine="ios"], [data-native-video-engine="android"]) .left-column {
+  background-image: none;
 }

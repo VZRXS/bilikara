@@ -22,7 +22,9 @@ function installFakeEngine(engine = "gstreamer") {
   const same=(a,b)=>Boolean(a&&b&&fields.every(k=>a[k]===b[k]));
   const listeners=new Set(),log=[];let seq=0,seekId=0,current=null,preference=engine==='android'?'legacy':engine,failLoad=false;
   // Both shells report whether a replaced document's execution still owns a sink.
-  const status=()=>engine==='android'?{platform:'android',configured:preference,android:{available:true},
+  const status=()=>engine==='ios'?{platform:'ios',preference,configured:preference,
+    ios:{available:true},retirement_pending:false,active_execution:current?.execution??null}
+    : engine==='android'?{platform:'android',configured:preference,android:{available:true},
     retirement_pending:false,active_execution:current?.execution??null}:({platform:'linux',preference,default_engine:'gstreamer',configured:preference,
     gstreamer:{available:true,qualification:'browser-test',reason:null,version:'test',missing:[]},retirement_pending:false});
   const emit=(program,type,extra={})=>{
@@ -357,6 +359,8 @@ test('Android opt-in uses the shared claim and Legacy waits for native retiremen
       throw new Error(JSON.stringify(debug), {cause:error});
     }
     assert.equal(await page.locator('#player-frame video,#player-frame audio').count(),0);
+    assert.equal(await page.locator('.player-panel').evaluate(panel=>getComputedStyle(panel,'::after').content),'none',
+      'the Android phone stage also uses the borderless mobile page background');
     // Dual-screen keeps the selected Android engine: its one decoder stays
     // loaded, the Audience scene carries the native picture and the Host
     // stage yields it. Leaving dual-screen returns the picture.
@@ -395,4 +399,77 @@ test('Android opt-in uses the shared claim and Legacy waits for native retiremen
     await browser?.close();
     await host.close();
   }
+});
+
+test('iOS native stage taps toggle the overlay and playback; swipe commits only on release',{timeout:90000},async t=>{
+  const {rmSync}=await import('node:fs');
+  const home=mkdtempSync(path.join(tmpdir(),'ios-native-gestures-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const {video,audio}=await media(home);
+  const host=await RunningHost.start(await fixtureHost(),home,[home,path.join(root,'static'),video,audio,'2'],isolatedEnvironment(home),true);
+  const browser=await chromium.launch({headless:true});
+  try {
+    const context=await browser.newContext({viewport:{width:393,height:844},hasTouch:true});
+    await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+    await context.addInitScript(installFakeEngine,'ios');
+    await context.route('**/*',async route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==host.base)return route.abort();
+      if(url.pathname!=='/')return route.continue();
+      const response=await route.fetch();
+      return route.fulfill({response,body:(await response.text()).replace('data-host-platform="android"','data-host-platform="ios"')});
+    });
+    const page=await context.newPage();
+    await page.goto(host.base);
+    await page.waitForFunction(()=>state.hostPlaybackSession?.engine==='ios'&&state.hostPlaybackSession.phase==='playing');
+    const controls=page.locator('#presentation-host-controls');
+    assert.equal(await controls.isVisible(),false);
+    assert.equal(await page.locator('.player-panel').evaluate(panel=>getComputedStyle(panel,'::after').content),'none');
+    const audience=await context.newPage();
+    await audience.route('**/controller.js', route=>route.fulfill({body:'',contentType:'application/javascript'}));
+    await audience.goto(host.base+'/controller.html?presentationGeneration=42');
+    await audience.evaluate(()=>{document.documentElement.dataset.nativeVideo='active';});
+    assert.equal(await audience.locator('body').evaluate(body=>getComputedStyle(body,'::before').content),'none',
+      'the shared Host gradient must not mask the native audience surface');
+    await audience.close();
+    let box=await page.locator('#player-frame').boundingBox();
+    const point=()=>({x:box.x+box.width/2,y:box.y+box.height/3});
+    const commands=name=>page.evaluate(name=>__fakeEngine.log.filter(row=>row.command===name),name);
+    const pausesBefore=(await commands('pause')).length;
+    let {x,y}=point();
+    await page.touchscreen.tap(x,y);
+    await controls.waitFor({state:'visible'});
+    assert.equal((await commands('pause')).length,pausesBefore);
+    await page.touchscreen.tap(x,y);
+    await controls.waitFor({state:'hidden'});
+    await page.touchscreen.tap(x,y);
+    await page.touchscreen.tap(x,y);
+    await page.waitForFunction(()=>state.hostPlaybackSession.phase==='paused');
+    assert.equal((await commands('pause')).length,pausesBefore+1);
+
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+85,y);
+    assert.equal((await commands('seek')).length,0,'no seek before release');
+    await page.mouse.move(x+6,y);await page.mouse.up();
+    assert.equal((await commands('seek')).length,0,'dragging back cancels');
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+85,y);await page.mouse.up();
+    await page.waitForFunction(()=>__fakeEngine.log.some(row=>row.command==='seek'));
+    const [seek]=await commands('seek');
+    assert.ok(seek.seconds>=15&&seek.seconds<20);
+    assert.equal(seek.play,false,'seeking retains pause intent');
+
+    await page.evaluate(()=>{
+      document.body.classList.add('is-tauri-fullscreen-active');
+      elements.playerPanel.classList.add('is-tauri-fullscreen');
+      renderPresentationHostSurface();
+    });
+    await controls.waitFor({state:'hidden'});
+    box=await page.locator('#player-frame').boundingBox();({x,y}=point());
+    await page.touchscreen.tap(x,y);
+    await controls.waitFor({state:'visible'});
+    await page.waitForTimeout(2200);
+    assert.equal(await controls.isVisible(),true,'the former 1.8s cursor timer cannot hide the iOS transport');
+    await controls.waitFor({state:'hidden',timeout:5000});
+    assert.equal((await commands('pause')).length,pausesBefore+1);
+    assert.equal((await commands('seek')).length,1);
+  } finally {await browser.close();await host.close();}
 });
