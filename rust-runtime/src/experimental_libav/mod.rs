@@ -5,11 +5,32 @@
 //! Application routing lives in media_routing; this module owns native mechanics.
 //! See `media-libav/README.md` for the trusted-artifact contract and build.
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 mod wire;
 
+pub mod cast_mux;
 /// Pure developer comparison semantics; never consulted by normal media work.
 pub mod comparison;
+pub mod ear_audio;
+pub mod live_audio;
+pub mod live_ts;
+pub(crate) mod load_cache;
+#[cfg(any(
+    all(target_os = "android", any(feature = "native-host", test)),
+    all(target_os = "ios", any(feature = "native-host", test)),
+    target_os = "macos",
+    target_os = "windows",
+    all(test, target_os = "linux")
+))]
+pub(crate) mod local_pcm;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use local_pcm::LocalPcm;
 mod pcm;
 mod scan;
 pub use pcm::LoudnessMeasurement;
@@ -18,7 +39,13 @@ pub(crate) mod remux;
 pub use remux::{CopyProfile, CopyRemuxRequest, CopyRemuxResult, FlacStreamInfo};
 
 use crate::MediaError;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 use crate::MediaErrorKind;
 use serde::Serialize;
 use std::path::Path;
@@ -31,12 +58,21 @@ pub(crate) static TEST_LOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum ProbeError {
     Unavailable(String),
+    NegotiationFailed(NegotiationFailure),
     Media(MediaError),
     /// A recognized demuxer outside this metadata preview's MOV/FLAC scope.
     /// Detection does not certify that the input is valid in that format.
     UnsupportedFormat(String),
     Cancelled,
     BackendFailure(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NegotiationFailure {
+    Abi,
+    RuntimeConfiguration,
+    LayoutOrBuild,
 }
 
 impl std::fmt::Display for ProbeError {
@@ -114,23 +150,60 @@ pub struct Metadata {
 /// values and released in the companion before each call returns.
 pub struct LibavMetadataProbe {
     info: BackendInfo,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     probe: wire::Probe,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     release: wire::Release,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     _library: wire::Library,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     scan: Result<scan::Capability, ProbeError>,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     remux: Result<remux::Capability, ProbeError>,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     pcm: Result<pcm::Capability, ProbeError>,
 }
 
 impl LibavMetadataProbe {
     /// Load one trusted absolute companion path; never scan PATH/CWD.
-    /// Missing dependencies and incompatible ABI/build report `Unavailable`.
+    /// Missing dependencies report `Unavailable`; ABI/build failures are typed.
+    /// Failed loads are reused until the trusted artifact identity changes.
     ///
     /// # Safety
     /// The caller must trust the artifact and its dependency location. Loading
@@ -138,9 +211,20 @@ impl LibavMetadataProbe {
     /// negotiation checks compatibility, not malicious-library safety or crash
     /// containment. Do not replace artifacts while loading/using this handle.
     pub unsafe fn load(companion: &Path) -> Result<Self, ProbeError> {
+        // R2 A2 (6742d8d): cache failed negotiation until file identity changes.
+        // SAFETY: preserves the caller's trusted artifact precondition.
+        load_cache::load(companion, || unsafe { Self::load_uncached(companion) })
+    }
+    unsafe fn load_uncached(companion: &Path) -> Result<Self, ProbeError> {
         #[cfg(test)]
         TEST_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        #[cfg(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        ))]
         {
             if !companion.is_absolute() || !companion.is_file() {
                 return Err(ProbeError::Unavailable(
@@ -152,7 +236,7 @@ impl LibavMetadataProbe {
             let library = unsafe { wire::Library::open(companion)? };
             let abi: wire::Abi = unsafe { std::mem::transmute(library.symbol(c"bm_abi_version")?) };
             if unsafe { abi() } != wire::ABI {
-                return Err(ProbeError::Unavailable("incompatible companion ABI".into()));
+                return Err(ProbeError::NegotiationFailed(NegotiationFailure::Abi));
             }
             let get_info: wire::GetInfo =
                 unsafe { std::mem::transmute(library.symbol(c"bm_get_info")?) };
@@ -160,8 +244,8 @@ impl LibavMetadataProbe {
             let status =
                 unsafe { get_info(std::mem::size_of::<wire::Info>() as u32, raw.as_mut_ptr()) };
             if status != 0 {
-                return Err(ProbeError::Unavailable(
-                    "companion runtime build/configuration negotiation failed".into(),
+                return Err(ProbeError::NegotiationFailed(
+                    NegotiationFailure::RuntimeConfiguration,
                 ));
             }
             let raw = unsafe { raw.assume_init() };
@@ -189,7 +273,13 @@ impl LibavMetadataProbe {
                 _library: library,
             })
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        )))]
         {
             let _ = companion;
             Err(ProbeError::Unavailable(
@@ -211,11 +301,23 @@ impl LibavMetadataProbe {
         source: &Path,
         cancelled: &AtomicBool,
     ) -> Result<Metadata, ProbeError> {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        #[cfg(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        ))]
         {
             self.probe_with_callback(source, &Callback::new(cancelled))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        )))]
         {
             let _ = (source, cancelled);
             Err(ProbeError::Unavailable(
@@ -224,7 +326,13 @@ impl LibavMetadataProbe {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
     pub(crate) fn probe_with_callback(
         &self,
         source: &Path,
@@ -262,7 +370,13 @@ impl LibavMetadataProbe {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 pub(crate) fn open_input(source: &Path) -> Result<std::fs::File, ProbeError> {
     use std::fs::OpenOptions;
     #[cfg(unix)]
@@ -295,7 +409,13 @@ pub(crate) fn open_input(source: &Path) -> Result<std::fs::File, ProbeError> {
     Ok(file)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn media_error(kind: MediaErrorKind, message: &str) -> ProbeError {
     ProbeError::Media(MediaError {
         kind,
@@ -303,7 +423,13 @@ fn media_error(kind: MediaErrorKind, message: &str) -> ProbeError {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn input_error(error: std::io::Error) -> ProbeError {
     let kind = match error.kind() {
         std::io::ErrorKind::NotFound => MediaErrorKind::SourceMissing,
@@ -313,25 +439,46 @@ fn input_error(error: std::io::Error) -> ProbeError {
     media_error(kind, &error.to_string())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn backend_error(message: &str) -> ProbeError {
     ProbeError::BackendFailure(message.into())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 pub(crate) struct Callback<'a> {
+    // Caller-owned shutdown is an input, never a callback output.
     pub(crate) flag: &'a AtomicBool,
+    cancelled: AtomicBool,
     poll: Option<&'a dyn Fn() -> bool>,
     #[cfg(test)]
     cancel_on_observation: u32,
     #[cfg(test)]
     observations: std::sync::atomic::AtomicU32,
 }
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 impl<'a> Callback<'a> {
     fn new(flag: &'a AtomicBool) -> Self {
         Self {
             flag,
+            cancelled: AtomicBool::new(false),
             poll: None,
             #[cfg(test)]
             cancel_on_observation: 0,
@@ -349,17 +496,28 @@ impl<'a> Callback<'a> {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         use std::sync::atomic::Ordering;
+        if self.cancelled.load(Ordering::Acquire) {
+            return true;
+        }
         // A panicking host callback fails closed as cancellation. It cannot
         // unwind through the C interrupt callback or invite backend fallback.
-        if self.poll.is_some_and(|poll| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).unwrap_or(true)
-        }) {
-            self.flag.store(true, Ordering::Relaxed);
+        if self.flag.load(Ordering::Acquire)
+            || self.poll.is_some_and(|poll| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).unwrap_or(true)
+            })
+        {
+            self.cancelled.store(true, Ordering::Release);
         }
-        self.flag.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Acquire)
     }
 }
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 extern "C" fn cancellation_callback(opaque: *mut std::ffi::c_void) -> i32 {
     #[cfg(test)]
     use std::sync::atomic::Ordering;
@@ -368,17 +526,29 @@ extern "C" fn cancellation_callback(opaque: *mut std::ffi::c_void) -> i32 {
     let callback = unsafe { &*opaque.cast::<Callback<'_>>() };
     #[cfg(test)]
     if callback.observations.fetch_add(1, Ordering::Relaxed) + 1 == callback.cancel_on_observation {
-        callback.flag.store(true, Ordering::Relaxed);
+        callback.cancelled.store(true, Ordering::Release);
     }
     i32::from(callback.is_cancelled())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 struct OwnedResult<'a> {
     pointer: *mut wire::ProbeResult,
     owner: &'a LibavMetadataProbe,
 }
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 impl Drop for OwnedResult<'_> {
     fn drop(&mut self) {
         // SAFETY: only the allocating companion releases its aggregate. This
@@ -389,7 +559,13 @@ impl Drop for OwnedResult<'_> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn text<const N: usize>(value: &wire::Text<N>) -> Result<String, ProbeError> {
     let bytes = value
         .bytes
@@ -400,7 +576,13 @@ fn text<const N: usize>(value: &wire::Text<N>) -> Result<String, ProbeError> {
         .map_err(|_| backend_error("non-UTF-8 companion string"))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn convert_info(i: &wire::Info) -> Result<BackendInfo, ProbeError> {
     let convert = || {
         let build_configuration = text(&i.build_config)?;
@@ -444,10 +626,16 @@ fn convert_info(i: &wire::Info) -> Result<BackendInfo, ProbeError> {
         }
         Ok(info)
     };
-    convert().map_err(|error| ProbeError::Unavailable(error.to_string()))
+    convert().map_err(|_| ProbeError::NegotiationFailed(NegotiationFailure::LayoutOrBuild))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn status_error(status: u32, message: String) -> ProbeError {
     match status {
         1 => ProbeError::Unavailable(message),
@@ -464,7 +652,13 @@ fn status_error(status: u32, message: String) -> ProbeError {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn ticks_us(value: i64, base: TimeBase) -> Result<i64, ProbeError> {
     if value == i64::MIN || base.numerator <= 0 || base.denominator <= 0 {
         return Err(backend_error("invalid known timestamp/time base"));
@@ -477,12 +671,24 @@ fn ticks_us(value: i64, base: TimeBase) -> Result<i64, ProbeError> {
     i64::try_from(rounded).map_err(|_| backend_error("timestamp conversion overflow"))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn known<T: Copy>(bits: u32, bit: u32, value: T) -> Option<T> {
     (bits & bit != 0).then_some(value)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
 fn convert_metadata(r: &wire::ProbeResult, backend: &str) -> Result<Metadata, ProbeError> {
     use wire::*;
     if r.status != 0 {
@@ -583,3 +789,15 @@ fn convert_metadata(r: &wire::ProbeResult, backend: &str) -> Result<Metadata, Pr
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(all(
+    test,
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android",
+        target_os = "ios"
+    )
+))]
+mod negotiation_tests;

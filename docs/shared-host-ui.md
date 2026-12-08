@@ -39,6 +39,20 @@ selection and applicable focus/scroll state. They do not reparent the player,
 recreate its media elements or create another Signalsmith graph. The existing
 `android-*` DOM hooks remain stable while the layout implementation is shared.
 
+Uncached part-audio pills request an in-place audio supplement. They retain
+their label, use a dashed outline and show a horizontal progress fill without
+percentage/status text or a plus. Progress-only snapshots retain pill nodes,
+expanded lists and scroll position; paints coalesce to once per second, with
+terminal state delivered immediately. Verified completion gives the pill a
+solid outline and enables selection, without switching the playing part.
+Desktop/mobile Hosts and Remote share this presentation in `part-selector.js`.
+The action never adds another playlist entry. HTTP admission and background
+worker failures both release the pill for explicit retry, retain the reason
+and mark the failed page. Existing error feedback reports once per attempt,
+including retries whose queued frame was not observed. The diagnostic copy
+includes bounded supplement status, page, attempt and reason. Reduced motion removes the
+indeterminate sweep and progress transitions.
+
 Playback circles share their ordinary outline; disabled controls have no hover
 feedback or help. Restart becomes available after the current Host playback
 generation is ready. Desktop Host shows it inline and supports mouse-hover or
@@ -73,10 +87,20 @@ playback is observed; it shares a feedback slot with seek and play/pause.
 Desktop workspace and scroll ownership remain explicit:
 
 Sources and Session Users keep the same 8px list-to-tool spacing; desktop also
-shares their platform panel inset. Android Source pagination uses Remote's
-44px track and 4px bottom inset, in one native footer frame below the tools.
-The tools' reserved trash slot and the frame's 4px gap supply 8px between visible
-controls. Session-user name actions retain horizontal ellipsis and a 20px
+shares their platform panel inset. Every Host/Remote result pager uses one
+52px outer slot: 44px controls with 4px above and below. Host keeps that slot
+outside list scrolling at the same bottom anchor; Remote keeps document flow.
+Arrow targets are separate 44px squares. Below a 375px viewport, previous/next
+and numeric entry remain visible; numeric entry and Home/End reach boundaries.
+Source tools retain their approved 52px trash slot and 1.15 drag enlargement.
+There is no extra gap between tools and pager: the trash slot's 4px lower inset
+and the pager's 4px upper inset preserve 8px between visible controls. The two
+slots occupy 104px together. Hiding tools collapses their slot without moving
+the pager's bottom edge. A source page filled by the pager's content remains
+within that pager's gesture ownership; change source tabs by tapping (N1).
+Only the result viewport supports swipe paging. Dragging the footer or its
+arrows does not turn pages or switch sub-tabs; short arrow presses turn pages.
+Session-user name actions retain horizontal ellipsis and a 20px
 line with vertical paint room, so descenders such as `g` fit without increasing
 the badge's height.
 
@@ -113,6 +137,84 @@ retaining the in-flight worker's lease until it retires; late completion uses
 only the remaining source selection.
 The favorite chooser presents its folder count beside the section heading using
 the shared small count style. Its single body/footer gap equals the outer inset.
+UP/favorites details hide the outer source-add row and retain their own search.
+Returning restores the same add-input nodes and their unsubmitted drafts.
+The UID field and add/fetch/manual-refresh actions stay on one shared row.
+`request-tabs.css` reserves a 128px input minimum for English Remote; its narrow
+button treatment uses intrinsic text widths, compact inline padding and natural
+word wrapping. Action tracks reserve their longest word as well as the ordinary
+44px button minimum, including busy labels. Remote UID addition uses the existing
+`search.adding` translation; the generic `gatcha.adding` label keeps its other uses.
+At 360px, labels may occupy two 18px lines at 16px within the same
+44px control, without stacking actions or clipping text. At 393px and wider,
+labels remain single-line; Chinese and Japanese keep their existing single-line
+treatment. Rendered input width, line count and text bounds require browser checks.
+Android and iOS source lists share horizontal pagination and selection tools.
+Their browse pages measure the available viewport and fit complete card rows;
+desktop retains its existing workspace layout. Background source metadata that
+does not change visible card content must retain the card's image nodes.
+Search results fill the panel's remaining height after visible query/status
+content; empty status nodes leave neither a track nor a gap. Native name/artist
+contextual navigation stays above its result frame in portrait, landscape and
+two-column tablet layouts, including when a session-user notice is visible.
+The complete contextual bar, including its search toggle, shares the outer
+query/source-form axis. RequestTopSlot spacing is owned by `request-tabs.css`:
+`--request-top-content-gap` is 12px from the bar's bottom to the first card,
+including the grid's 2px `--request-content-paint-inset`. Search, discovery,
+source lists and source details use this same contract on Host and Remote;
+only visible status/notice content adds an intermediate row. Sources add any
+extra top spacing at the TopSlot, retaining the independent 8px list-to-tools
+gap. Header hover paint room extends outside the measured TopSlot/content gap
+without shifting the header.
+Category cover strips preserve their Preview 2 geometry and scroll cues: Host
+74px covers (64px at widths up to 760px), Remote 64px, with their existing
+padding and scrollbar behavior. Their content-role height is an explicit
+exception to ordinary TopSlot height equality; their lower-edge-to-first-card
+gap remains 12px. Only the existing phone text-button strip uses the ordinary
+44px control track. Do not shrink covers or hide desktop horizontal scrollbars
+to make the entire strip match an ordinary query row.
+Desktop name/artist browsing keeps its persistent alphabet filter as separate
+navigation above the contextual TopSlot. Its multi-row height is excluded from
+TopSlot equal-height and cross-page y comparisons, without hiding or collapsing
+the filter. The alphabet-to-TopSlot sequence remains in normal flow, and the
+following TopSlot's lower edge to the first card still measures the shared 12px
+gap. This exception does not apply to native/Remote contextual levels.
+Song results and large category covers default to `--request-song-grid-gap: 8px`;
+UP/favorites and name/artist entry grids default to `--request-compact-grid-gap: 10px`.
+`ui-surfaces.css` owns both tokens and all scoped values; Host and Remote sheets
+only consume them. Native Android/iOS Hosts, including tablets, portrait Host
+and Remote retain 8px song gaps and 10px compact gaps at every width.
+Desktop Host preserves Preview 2 spacing with token overrides: song grids use
+10px; category covers use 16px, or 12px at widths up to 760px; 220px tag grids
+use 12px, while the workspace's 104px compact entries retain 10px. Desktop here
+means non-portrait, non-Remote Host whose `data-host-platform` is neither
+`android` nor `ios`; an unmarked Web Host counts as desktop. Platform markers
+select this exception, not viewport width. The category breakpoint only retains
+the existing desktop spacing response; grid columns and the 200px default
+admission are unchanged.
+Host song grids retain a 200px minimum by default. In a workspace already
+admitted as `data-host-columns="two"`, CSS may yield toward 178px only when
+the actual grid width can hold two cards plus the shared SongGrid gap. Wider
+tracks retain 200px, while insufficient width keeps one column. This follows
+measured stage/workspace admission, never a device name or 1180px threshold.
+Equal-width song cards use nonshrinking 16:9 covers and the existing two-line
+title box. `ui-surfaces.css` reserves a 16px metadata row whether or not an
+owner is present, keeping complete card heights equal without truncating more
+title text or changing the existing title-overflow behavior.
+Category pagination uses the server's exact matched count when supplied; when
+the provider omits it, keep navigation available without displaying a guessed
+total. Phone category switches use ordinary 44px controls and 16px text, with
+accent color and bold text for the selected category, without a glow.
+Mobile Host song details use a page-wide backdrop, dialog semantics and a
+contained keyboard focus cycle; desktop details retain their contextual
+workspace surface. The same detail node survives reopening and layout changes.
+Phone queue action menus use equal 12px gaps between visible controls, wrapping
+when translated labels need more room. Their compact 32px visuals retain 44px
+touch targets. Shared Host/Remote toasts fit their content up to 75% of viewport
+width, retaining at least 16px at each viewport edge; short notices stay compact.
+Remote keeps its playback dock visible without a song: it opens a localized
+empty sheet with disabled transport/seek/rating controls. New snapshots and
+reconnections reuse that sheet; a missing item cannot submit playback commands.
 
 - `session-user-editor.js` owns shared stable-ID roster editing, selection, rename,
   ordered batch dragging and deletion. `app.js` connects it to authoritative
@@ -122,6 +224,20 @@ the shared small count style. Its single body/footer gap equals the outer inset.
   the same keyboard-accessible actions; pointer layouts also retain dragging.
   Touch targets adapt to input capability; narrow width alone does not disable
   desktop dragging. A mixed mouse/touch device retains its mouse operations.
+  Tags keep the same 36px pill body on touch devices, with a separate 44px hit
+  region. In ordinary mode a 350ms hold anywhere on the tag starts its visible
+  drag; movement before the hold belongs to native scrolling. Selection mode
+  retains immediate group dragging outside the checkbox. Ordinary short taps
+  no longer open a second action menu: Rename and Select remain explicit tools.
+  Alt+Up/Down on a focused name reorders by stable ID through the same
+  version-checked command. Roster changes and interrupted gestures cancel holds
+  and drags without submitting an edit.
+  These rules implement V6 N04 and C01/C02: application long-press dragging is
+  retained, while browser text selection/callouts are suppressed on tags and
+  editing-tool chrome, including tool-row gaps and trash icons. Source tools
+  use the same distinction. Editable fields, page numbers and copyable URLs
+  retain native selection. Shared surfaces suppress the browser's default tap
+  tint while preserving application pressed states and keyboard focus outlines.
 - `index.html` groups account status and login into one section. Layout code
   moves that section and the cache-settings container as units. Cache fields
   retain their common order and wrap through shared Flex rules; a new field
@@ -129,6 +245,11 @@ the shared small count style. Its single body/footer gap equals the outer inset.
 - The desktop workspace rail defines equivalent navigation labels, icons,
   targets and compact-page grouping. The dock and compact workspace tabs reuse
   those definitions. Playback and My remain compact outer-page entries.
+  Phone navigation selects the accent-colored icon and bold label without a
+  filled tile; all five complete button targets and pressed/focus states remain.
+  V7 restores visible localized title pairs on phone pages; queue actions and
+  contextual tabs retain their own rows. Existing headings are reused and their
+  measured space participates in result capacity. Desktop headings stay visible.
 - `styles.css` owns component visuals and tokens. `host-layout.css` adapts
   placement, available space and touch geometry without a second component
   renderer. A shared component change must reach both native Hosts from that
@@ -161,3 +282,62 @@ Android remains a preview. Background playback, external display/audio routing
 and device-specific WebView behavior retain their documented limitations;
 sharing the interface does not certify long sessions or casting. Desktop
 feature parity and platform acceptance remain separate from UI convergence.
+
+### V7 scanner, selection and bounded result geometry
+
+The shared live scanner reserves its stage before acquisition and paints the
+first frame with centered `object-fit: cover`, without scale/size transitions.
+The decoder receives that same visible source rectangle; image imports still
+use their entire image. Lens autofocus/zoom behavior is a separate device gate.
+
+Closed runtime selects retain native selection semantics, 34px pill geometry
+and a 1px `--line` boundary in each theme. Fixed heading/label/status chrome
+suppresses selection; inputs, copyable links, user prose and diagnostic/error
+details retain native copying. This does not install a document-wide gesture
+blocker.
+
+Compact columns and an overlay tool sheet make a landscape mobile Host eligible
+for whole-panel scrolling. Admission additionally requires that the bounded
+layout cannot fit one complete card row after its TopSlot and full footer,
+including the visible 52px tools and 52px Pager, reserve their normal space.
+Overlays with enough height retain their internal owner and Pager bottom anchor,
+including when tools hide. Pagination temporarily restores the bounded layout
+at uninset width with content-dependent scrollbars suppressed to measure that
+budget, then restores styles and scroll offsets
+before paint. This same baseline governs entry and exit, so natural whole-panel
+height cannot feed back into admission. The existing observer also watches the
+panel and its header/body tracks for height and toolbar changes; no polling is
+added. No device or viewport-size breakpoint selects this mode, and portrait,
+two-column and desktop geometry stay unchanged.
+When admitted, the complete Request tool panel is the sole vertical scroll owner.
+Its header, active content, source tools and Pager scroll together. Internal
+source/list/result wrappers use natural height and visible overflow.
+Each page retains its configured minimum rows (at least one complete row),
+measured from real columns; natural content height cannot increase capacity.
+The same outer frame retains safe-area clearance; the scrollport adds 12px
+trailing space and the actual keyboard overlay inset so the Pager stays reachable.
+Source editing cancels pending holds on the actual owner's scroll and uses that
+owner's bounds/offset for drag placement and edge scrolling.
+
+Bounded result grids measure layout border boxes rather than animated paint
+bounds. The first card is observed alongside viewport/content/font changes.
+Headings, footer, safe area and native dock occupy their existing layout tracks
+once. The first native page measures an unpainted real card before committing
+capacity. Hidden, inert or inactive panels wait until visible. A visible panel
+with no measurable height still displays one page: its real grid columns and
+configured minimum rows (at least one) determine capacity even when no full row
+fits. Short-screen scroll ownership remains a separate layout decision.
+Fit cache keys include the actual card border-box height and available fit
+height, along with columns, spacing, fonts, minimum rows and scroll-owner policy.
+The existing coalesced ResizeObserver and font events remeasure current geometry
+after text scaling, rotation, dock/keyboard or tool-row changes. Hiding a page
+clears fit geometry and releases its observed card; re-entry's existing render
+lifecycle observes the new card and schedules a fresh measurement. No timer or
+polling is added. B3's uninset-width overflow decision stays unchanged.
+Loading and refresh retain fitted capacity. Complete rows follow the measured
+floor policy; phone song pages keep their approved minimum of three rows and
+scroll within the same viewport when those rows cannot fit. Remote uses shared
+document-flow budgets of 6 songs or 12 compact/category entries, because its
+content itself expands the document height. Numeric recent geometry is available
+through the shared pager's
+bounded diagnostic snapshot; no query or source identity is recorded.

@@ -1,4 +1,4 @@
-/* Narrow Android display adapter. No Tauri IPC emulation and no application
+/* Narrow mobile display adapter. No Tauri IPC emulation and no application
    state: the shared Host/controller own playback and rendering as on desktop. */
 (() => {
   "use strict";
@@ -16,6 +16,8 @@
     "publish_presentation_playback_state", "show_presentation_display_identifiers",
     "dismiss_presentation_display_identifiers", "diagnostics",
     "get_playback_restart_hint_seen", "mark_playback_restart_hint_seen",
+    // Audience only: its stage rectangle for the Host's native picture.
+    "set_media_engine_surface",
   ]);
 
   function dispatch(name, payload) {
@@ -58,6 +60,7 @@
     try { bridge.postMessage(JSON.stringify({command, args})); } catch { /* Teardown. */ }
   }
   const api = {
+    platform: bridge.platform === "ios" ? "ios" : "android",
     invoke,
     listen: async (name, handler) => {
       if (!listeners.has(name)) listeners.set(name, new Set());
@@ -70,7 +73,8 @@
     refreshDiagnostics: async () => { latest = await invoke("diagnostics"); return latest; },
     diagnostics: () => ({...latest, foreground, output: output || latest?.output || null}),
   };
-  window.BilikaraAndroidPresentation = api;
+  window.BilikaraNativePresentation = api;
+  if (api.platform === "android") window.BilikaraAndroidPresentation = api;
   window.addEventListener("pagehide", () => {
     for (const request of pending.values()) {
       clearTimeout(request.timeout);

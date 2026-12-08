@@ -6,16 +6,187 @@ import path from 'node:path';
 import net from 'node:net';
 import { root, runNative } from './desktop_construction_support.mjs';
 import { nativeTarget, suffix } from './desktop_construction_expectations.mjs';
-import { buildNativeHost } from './native_runtime_artifacts.mjs';
-import { HttpClient, isolatedEnvironment, RunningHost, waitFor } from './native_host_support.mjs';
+import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
+import { HttpClient, isolatedEnvironment, readPlaybackCheckpoint, RunningHost, waitFor } from './native_host_support.mjs';
 import { localServer, videoFixture } from './video_service_fixture.mjs';
 import { csvRows, zipEntries } from './native_export_support.mjs';
+
+import {writeR7Seed} from './queue_r7_support.mjs';
 
 const executable = process.env.BILIKARA_TEST_NATIVE_PACKAGE || process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
 assert.ok(path.isAbsolute(executable) && existsSync(executable), 'declared native Host must exist');
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function home(t) { const result = mkdtempSync(path.join(tmpdir(), 'native business 中文 $() & ')); t.after(() => rmSync(result, { recursive: true, force: true })); return result; }
 const start = (directory, env = isolatedEnvironment(directory), assets = path.join(root, 'static')) => RunningHost.start(executable, directory, ['--headless', '--port', '0', '--data-dir', path.join(directory, 'data'), '--static-dir', assets], env);
+
+test('manual Next persists A before B starts, even if the Host restarts during the hold', {timeout:300000}, async t => {
+  const directory = home(t);
+  const fixtures = path.join(root, 'tests/fixtures/bbdown');
+  const alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  const args = [directory, path.join(root, 'static'), path.join(fixtures, 'video.mp4'),
+    path.join(fixtures, 'audio.m4a'), '3'];
+  const startFixture = (extra = {}) => RunningHost.start(alpha, directory, args, {
+    ...isolatedEnvironment(directory), ...extra,
+  }, true);
+  const checkpoint = () => waitFor(() => readPlaybackCheckpoint(directory), 'stable playback checkpoint');
+  let host = await startFixture();
+  const headers = {'X-Bilikara-Client':'timestamp-fixture'};
+  const claim = async state => {
+    const {item_incarnation_id, artifact_set_id} = state.current_item;
+    assert.equal((await host.api('/api/player/claim-program', {
+      playback_generation:state.playback_generation, item_incarnation_id, artifact_set_id,
+    }, headers)).claimed, true);
+    return state;
+  };
+  const observe = (state, phase, sequence, time = 0) => host.api('/api/player/status', {
+    item_id:state.current_item.id, playback_generation:state.playback_generation, status_sequence:sequence,
+    observed_phase:phase, is_paused:phase !== 'playing', current_time:time, duration:90,
+    transition_hold:phase === 'ready-paused',
+  }, headers);
+  const next = state => host.api('/api/player/next', {
+    playback_generation:state.playback_generation, expected_queue_version:state.queue_version,
+  });
+  try {
+    await host.api('/api/player/advance-delay', {delay_seconds:3});
+    const first = await claim(await host.api('/api/state'));
+    await observe(first, 'playing', 1, 1);
+    const before = (await checkpoint()).played[0];
+    const second = await next(first);
+    const committed = await checkpoint();
+    assert.equal(committed.current, 'fixture-second');
+    assert.equal(committed.played.length, 1);
+    assert.equal(committed.played[0].item_id, 'fixture-first');
+    assert.equal(committed.played[0].played_at, before.played_at);
+    assert.ok(committed.played[0].ended_at >= before.played_at);
+    await claim(second);
+    await observe(second, 'ready-paused', 1);
+    assert.equal((await host.request('/api/player/next', {playback_generation:first.playback_generation})).status, 409);
+    assert.deepEqual(await checkpoint(), committed);
+
+    // Interrupt the hold through a real process exit and reopen the checkpoint.
+    host.kill();
+    await host.finished;
+    host = null;
+    host = await startFixture({BILIKARA_NATIVE_FIXTURE_REPUBLISH:'1'});
+    const restored = await host.api('/api/session/startup-choice', {choice:'continue'});
+    await claim(restored);
+    assert.deepEqual(await checkpoint(), committed);
+    await observe(restored, 'failed', 1);
+    assert.deepEqual(await checkpoint(), committed, 'B startup failure cannot create a play');
+    await observe(restored, 'playing', 2, .1);
+    const started = (await checkpoint()).played;
+    assert.equal(started.length, 2);
+    assert.deepEqual(started[0], committed.played[0]);
+    assert.equal(started[1].item_id, 'fixture-second');
+    assert.ok(started[1].played_at >= started[0].ended_at);
+
+    // Skip the next hold before the third song confirms playback.
+    const third = await claim(await next(restored));
+    assert.equal(third.current_item.id, 'fixture-third');
+    await observe(third, 'ready-paused', 1);
+    const held = await checkpoint();
+    assert.equal(held.played.length, 2);
+    assert.ok(held.played[1].ended_at >= started[1].played_at);
+    assert.equal((await next(third)).current_item, null);
+    assert.deepEqual((await checkpoint()).played, held.played);
+  } finally { if (host) await host.close(); }
+});
+
+test('ear-monitor audio uses real Range/HEAD, rejects ordinary originals and bounds live responses', {timeout:300000}, async t => {
+  const {default:http} = await import('node:http');
+  const {buildNativeAlpha} = await import('./native_runtime_artifacts.mjs');
+  const binary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  const directory = home(t), video = path.join(directory, 'video.mp4'), audio = path.join(directory, 'audio.m4a');
+  writeFileSync(video, 'video'); writeFileSync(audio, Buffer.alloc(8 * 1024 * 1024, 7));
+  const host = await RunningHost.start(binary, directory, [directory, path.join(root, 'static'), video, audio, '3'], isolatedEnvironment(directory), true);
+  const held = [];
+  const open = (client, url, method='GET') => new Promise((resolve, reject) => {
+    const request = http.request(new URL(url, client.base), {method, headers:{Cookie:[...client.cookies].map(([k,v])=>`${k}=${v}`).join('; ')}}, response => {
+      response.on('error', ()=>{}); response.pause(); resolve({request,response});
+    });
+    request.on('error', reject); request.end();
+  });
+  try {
+    const remotes = [];
+    for (let i=0;i<7;i++) {
+      const remote = new HttpClient(host.base); await remote.request('/remote');
+      await remote.api('/api/remote-identity/register', {name:'Alice',claim:true}); remotes.push(remote);
+    }
+    const listing = await remotes[0].api('/api/ear-monitor/tracks');
+    assert.deepEqual(listing.items.map(item=>item.role), ['current','next']);
+    const track = listing.items[0].tracks[0], url = track.url;
+    assert.equal(track.delivery, 'original'); assert.equal('original_url' in track, false);
+    const range = await remotes[0].request(url, undefined, {Range:'bytes=2-4'});
+    assert.equal(range.status,206); assert.deepEqual(range.body,Buffer.from([7,7,7]));
+    assert.equal(range.headers['content-range'],`bytes 2-4/${8*1024*1024}`);
+    assert.match(range.headers['cache-control'],/private.*immutable/);
+    const head = await open(remotes[0], url, 'HEAD');
+    assert.equal(head.response.statusCode,200); assert.equal(head.response.headers['content-length'],String(8*1024*1024));
+    head.response.resume();
+    const badRange = await remotes[0].request(url, undefined, {Range:'bytes=99999999-'});
+    assert.equal(badRange.status,416);
+    const original = url.replace('/audio/','/original/');
+    const ordinaryOriginal = await remotes[0].request(original);
+    assert.equal(ordinaryOriginal.status,404); assert.equal(JSON.parse(ordinaryOriginal.body).code,'not_transcoded_track');
+    assert.equal((await host.request(url)).status,403); assert.equal((await host.request(original)).status,403);
+    for (let i=0;i<16;i++) {
+      const client = remotes[Math.floor(i/3)];
+      const stream = await open(client,url); assert.equal(stream.response.statusCode,200); held.push(stream);
+      if(i===2) assert.equal((await remotes[0].request(url)).status,429,'one device has at most three live responses');
+    }
+    assert.equal((await remotes[6].request(url)).status,429,'sixteen live responses exhaust the shared budget');
+    assert.equal((await remotes[6].request(original)).status,429,'original and audio share the same budget');
+    assert.equal((await host.api('/api/state')).ear_monitor.listeners,6);
+    assert.equal('ear_monitor' in await remotes[6].api('/api/state'),false);
+    for(const stream of held) {stream.response.destroy();stream.request.destroy();} held.length=0;
+    await waitFor(async()=> (await remotes[0].request(url,undefined,{Range:'bytes=0-0'})).status===206,'audio permits were not retired');
+    const beforePermission = await host.api('/api/state');
+    const disabled = await host.api('/api/ear-monitor/settings',{enabled:false});
+    assert.equal(disabled.player_settings.ear_monitor_enabled,false); assert.equal(disabled.capabilities.ear_monitor,false);
+    assert.equal(disabled.playback_generation,beforePermission.playback_generation);
+    assert.equal(disabled.current_item.item_incarnation_id,beforePermission.current_item.item_incarnation_id);
+    assert.equal(disabled.current_item.artifact_set_id,beforePermission.current_item.artifact_set_id);
+    for(const route of ['/api/ear-monitor/clock','/api/ear-monitor/tracks',url,original]) {
+      const denied=await remotes[0].request(route); assert.equal(denied.status,403);assert.equal(JSON.parse(denied.body).code,'ear_monitor_disabled');
+    }
+    const enabled = await host.api('/api/ear-monitor/settings',{enabled:true});
+    assert.equal(enabled.capabilities.ear_monitor,true);
+    assert.equal((await remotes[0].request('/api/ear-monitor/settings',{enabled:false})).status,403);
+  } finally {
+    for(const stream of held) {stream.response.destroy();stream.request.destroy();}
+    await host.close();
+  }
+});
+
+test('ear-monitor clock round trips share a monotonic origin for Host and LAN Remote', async t => {
+  const directory = home(t);
+  const host = await start(directory);
+  try {
+    const anonymous = new HttpClient(host.base);
+    const denied = await anonymous.request('/api/ear-monitor/clock');
+    assert.equal(denied.status, 403);
+    const remote = new HttpClient(host.base);
+    assert.equal((await remote.request('/remote')).status, 200);
+    const snapshot = await host.api('/api/state');
+    assert.equal(snapshot.capabilities.ear_monitor, true);
+    let previous;
+    for (let i = 0; i < 8; i++) {
+      const client = i % 2 ? remote : host;
+      const t0 = performance.now();
+      const sample = await client.api('/api/ear-monitor/clock');
+      const t1 = performance.now();
+      assert.equal(typeof sample.host_mono_ms, 'number');
+      assert.ok(Number.isFinite(sample.host_mono_ms) && sample.host_mono_ms >= 0);
+      if (previous) {
+        const elapsed = sample.host_mono_ms - previous.stamp;
+        assert.ok(elapsed >= 0, 'shared Host/Remote clock never moves backward');
+        assert.ok(elapsed >= t0 - previous.t1 - 1 && elapsed <= t1 - previous.t0 + 1,
+          'Host clock interval lies within the measured request intervals');
+      }
+      previous = {t0, t1, stamp: sample.host_mono_ms};
+    }
+  } finally { await host.close(); }
+});
 
 test('real roster and fixed queue markers survive previous-session restart with fresh incarnations', { skip: process.platform !== 'linux' && 'local TLS fixture requires Linux native trust', timeout: 60000 }, async t => {
   const directory = home(t), data = path.join(directory, 'data'); mkdirSync(data);
@@ -202,4 +373,41 @@ test('v1 storage/preferences migrate losslessly; Host/Remote paginated exports a
   function privateFiles(directory) { for (const entry of readdirSync(directory, { withFileTypes: true })) { const file = path.join(directory, entry.name); if (entry.isDirectory()) privateFiles(file); else if (entry.isFile()) assert.ok(!readFileSync(file).includes(Buffer.from(remoteToken)), 'Remote token persisted'); } } privateFiles(data);
   host = await launch(); remote.base = host.base;
   try { assert.notEqual((await host.api('/api/state')).state_epoch, epoch); assert.equal((await host.api('/api/state')).cache_policy.max_cache_items, 2); assert.equal((await host.api('/api/gatcha/pool-config')).uid_weight, 17); await remote.request('/remote'); assert.equal((await remote.api('/api/remote-identity')).name, 'Migration singer'); } finally { await host.close(); }
+});
+
+test('R7 actual Host and LAN Remote reject stale queue mutations and atomically promote after delete', async t => {
+  const directory=home(t);writeR7Seed(directory);const host=await start(directory);
+  try {
+    await host.api('/api/session/startup-choice',{choice:'continue'});
+    const initial=await host.api('/api/state');
+    const remote=new HttpClient(host.base);await remote.request('/remote');
+    await remote.api('/api/remote-identity/register',{name:'A',claim:true});
+    const topped=await remote.api('/api/playlist/move-next',{item_id:'C1',expected_queue_version:initial.queue_version});
+    assert.deepEqual(topped.playlist.map(i=>i.id),['C1','B1','A1','B2','C2','A2']);
+    for(const client of [host,remote])for(const [route,body] of [
+      ['/api/playlist/move-next',{item_id:'B2'}],['/api/playlist/remove',{item_id:'B1'}],
+      ['/api/playlist/play-now',{item_id:'B1'}],['/api/playlist/resort',{}],
+      ['/api/playlist/reorder',{item_id:'B1',index:3}],
+      ['/api/player/next',{playback_generation:topped.playback_generation}],
+    ]) {
+      const response=await client.request(route,{...body,expected_queue_version:initial.queue_version});
+      const data=JSON.parse(response.body);assert.equal(response.status,409,route);assert.equal(data.code,'queue_changed');
+      assert.equal(data.data.queue_version,topped.queue_version);assert.deepEqual(data.data.playlist.map(i=>i.id),topped.playlist.map(i=>i.id));
+    }
+    const next=await host.api('/api/player/next',{playback_generation:topped.playback_generation,expected_queue_version:topped.queue_version});
+    assert.equal(next.current_item.id,'C1');assert.deepEqual(next.playlist.map(i=>i.id),['B1','A1','B2','C2','A2']);
+    await host.api('/api/player/av-delay-action',{type:'adjust',delta_ms:150});
+    const removed=await remote.api('/api/playlist/remove',{item_id:'C1',expected_queue_version:next.queue_version});
+    assert.equal(removed.player_settings.av_offset_ms,0);
+    assert.equal(removed.current_item.id,'B1');assert.deepEqual(removed.playlist.map(i=>i.id),['A1','B2','C2','A2']);
+    const diagnostics=await host.api('/api/diagnostics/native');
+    assert.ok(diagnostics.queue_departures.some(e=>e.item_id==='A0'&&e.reason==='skipped_unstarted'&&e.actor_channel==='host'));
+    assert.ok(diagnostics.queue_departures.some(e=>e.item_id==='C1'&&e.operation==='explicit_delete'&&e.actor_channel==='lan_remote'));
+    const exported=await host.request('/api/diagnostics/package',{});assert.equal(exported.status,200);
+    const runtime=JSON.parse(zipEntries(exported.body).get('runtime-state.json'));
+    assert.ok(runtime.diagnostics.queue_departures.some(e=>e.item_id==='C1'&&e.operation==='explicit_delete'));
+
+    const denied=await remote.request('/api/diagnostics/native');assert.equal(denied.status,501);assert.equal(denied.body.includes(Buffer.from('queue_departures')),false);
+    assert.equal('queue_departures' in await remote.api('/api/state'),false);
+  } finally {await host.close();}
 });

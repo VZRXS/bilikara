@@ -1,0 +1,556 @@
+//! Private account checkpoint. Only Host management explicitly projects these rows.
+use super::*;
+#[cfg(test)]
+mod tests;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+pub(crate) fn decimal(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 20 && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn uuid4(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            14 => b == b'4',
+            19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+fn id() -> Option<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).ok()?;
+    b[6] = (b[6] & 15) | 64;
+    b[8] = (b[8] & 63) | 128;
+    let hex = u128::from_be_bytes(b);
+    let s = format!("{hex:032x}");
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &s[..8],
+        &s[8..12],
+        &s[12..16],
+        &s[16..20],
+        &s[20..]
+    ))
+}
+pub(crate) fn name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.trim() == s
+        && s.chars().count() <= 24
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Singer {
+    pub singer_id: String,
+    pub display_name: String,
+    pub name_updated_at: u64,
+    pub last_used_at: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Song {
+    pub event_id: String,
+    pub singer_id: String,
+    pub bvid: String,
+    pub page: i64,
+    pub ended_at: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Favlist {
+    pub media_id: String,
+    pub imported_at: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Source {
+    pub source_uid: String,
+    pub added_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Rows {
+    pub singers: Vec<Singer>,
+    pub songs: Vec<Song>,
+    pub favlists: Vec<Favlist>,
+    pub sources: Vec<Source>,
+}
+fn latest<T>(rows: &mut Vec<T>, limit: usize, key: impl Fn(&T) -> (u64, &str)) {
+    rows.sort_unstable_by(|a, b| key(b).cmp(&key(a)));
+    rows.truncate(limit);
+}
+impl Rows {
+    pub fn count(&self) -> usize {
+        self.singers.len() + self.songs.len() + self.favlists.len() + self.sources.len()
+    }
+    fn singer(&mut self, input: &Singer) {
+        let mut s = input.clone();
+        s.display_name = icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+            .normalize(&s.display_name)
+            .into_owned();
+        if let Some(old) = self.singers.iter_mut().find(|x| x.singer_id == s.singer_id) {
+            if (s.name_updated_at, &s.display_name) > (old.name_updated_at, &old.display_name) {
+                old.display_name.clone_from(&s.display_name);
+                old.name_updated_at = s.name_updated_at;
+            }
+            old.last_used_at = old.last_used_at.max(s.last_used_at);
+        } else if self.singers.len() < 30 {
+            self.singers.push(s);
+        }
+        latest(&mut self.singers, 30, |s| (s.last_used_at, &s.singer_id));
+    }
+    fn merge(&mut self, rhs: &Rows) {
+        for s in &rhs.singers {
+            self.singer(s);
+        }
+        let mut ids: HashSet<_> = self.songs.iter().map(|s| s.event_id.clone()).collect();
+        self.songs.extend(
+            rhs.songs
+                .iter()
+                .filter(|s| ids.insert(s.event_id.clone()))
+                .cloned(),
+        );
+        latest(&mut self.songs, 10000, |s| (s.ended_at, &s.event_id));
+        for f in &rhs.favlists {
+            if let Some(old) = self.favlists.iter_mut().find(|x| x.media_id == f.media_id) {
+                old.imported_at = old.imported_at.max(f.imported_at);
+            } else {
+                self.favlists.push(f.clone());
+            }
+        }
+        latest(&mut self.favlists, 50, |f| (f.imported_at, &f.media_id));
+        for s in &rhs.sources {
+            if let Some(old) = self
+                .sources
+                .iter_mut()
+                .find(|x| x.source_uid == s.source_uid)
+            {
+                old.added_at = old.added_at.max(s.added_at);
+            } else {
+                self.sources.push(s.clone());
+            }
+        }
+        latest(&mut self.sources, 500, |s| (s.added_at, &s.source_uid));
+    }
+    fn remove(&mut self, id: &str) {
+        self.singers.retain(|s| s.singer_id != id);
+        self.songs.retain(|s| s.singer_id != id);
+    }
+    pub(crate) fn merge_body(&self) -> Value {
+        let mut body = json!(self);
+        body.as_object_mut()
+            .unwrap()
+            .retain(|_, rows| rows.as_array().is_some_and(|v| !v.is_empty()));
+        body
+    }
+    fn batches(self) -> VecDeque<Rows> {
+        // Begin with {}. Charge a field name, colon and array brackets only for the first row.
+        let mut bytes = 2;
+        let mut result = VecDeque::new();
+        let mut batch = Self::default();
+        macro_rules! append {
+            ($field:ident) => {
+                for row in self.$field {
+                    let len = serde_json::to_vec(&row).unwrap().len();
+                    let field_bytes = |batch: &Rows| {
+                        if batch.$field.is_empty() {
+                            stringify!($field).len() + 5 + usize::from(batch.count() > 0)
+                        } else {
+                            1
+                        }
+                    };
+                    if batch.count() >= 512 || bytes + len + field_bytes(&batch) > 128 * 1024 {
+                        result.push_back(std::mem::take(&mut batch));
+                        bytes = 2;
+                    }
+                    bytes += len + field_bytes(&batch);
+                    batch.$field.push(row);
+                }
+            };
+        }
+        append!(singers);
+        append!(songs);
+        append!(favlists);
+        append!(sources);
+        if batch.count() > 0 {
+            result.push_back(batch);
+        }
+        result
+    }
+    pub fn valid(&self) -> bool {
+        self.fields_valid()
+            && self
+                .songs
+                .iter()
+                .all(|s| self.singers.iter().any(|v| v.singer_id == s.singer_id))
+    }
+    fn fields_valid(&self) -> bool {
+        let time = |n| n > 0 && n <= MAX_SAFE_JSON_INTEGER;
+        self.singers.len() <= 30
+            && self.songs.len() <= 10000
+            && self.favlists.len() <= 50
+            && self.sources.len() <= 500
+            && self.singers.iter().all(|s| {
+                uuid4(&s.singer_id)
+                    && name_ok(&s.display_name)
+                    && time(s.name_updated_at)
+                    && time(s.last_used_at)
+            })
+            && self.songs.iter().all(|s| {
+                uuid4(&s.event_id)
+                    && uuid4(&s.singer_id)
+                    && bv(&s.bvid)
+                    && (1..=10000).contains(&s.page)
+                    && time(s.ended_at)
+            })
+            && self
+                .favlists
+                .iter()
+                .all(|f| decimal(&f.media_id) && time(f.imported_at))
+            && self
+                .sources
+                .iter()
+                .all(|s| decimal(&s.source_uid) && time(s.added_at))
+    }
+}
+fn bv(s: &str) -> bool {
+    s.len() == 12 && s.starts_with("BV") && s[2..].bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Account {
+    pub disabled: bool,
+    pub view: Rows,
+    draft: Rows,
+    pub sealed: VecDeque<Rows>,
+    pub bindings: BTreeMap<String, String>,
+    pub retry_at: u64,
+    pub failures: u32,
+    pub pending_delete: Option<String>,
+    pub needs_pull: bool,
+    confirmed_singers: std::collections::BTreeSet<String>,
+}
+impl Account {
+    pub fn seal(&mut self) {
+        self.sealed
+            .extend(std::mem::take(&mut self.draft).batches());
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn restore(&mut self, mut cloud: Rows) {
+        // A read settles an ambiguous DELETE without issuing another one.
+        if let Some(id) = self.pending_delete.take() {
+            if id.is_empty() && cloud.count() == 0 {
+                *self = Self::default();
+            } else if !id.is_empty() && !cloud.singers.iter().any(|s| s.singer_id == id) {
+                self.remove(&id);
+            }
+        }
+        self.retry_at = 0;
+        self.needs_pull = false;
+        let confirmed: std::collections::BTreeSet<_> =
+            cloud.singers.iter().map(|s| s.singer_id.clone()).collect();
+        for removed in
+            std::mem::replace(&mut self.confirmed_singers, confirmed.clone()).difference(&confirmed)
+        {
+            self.remove(removed);
+        }
+        let mut known: HashSet<_> = cloud.singers.iter().map(|s| s.singer_id.clone()).collect();
+        for batch in self
+            .sealed
+            .iter_mut()
+            .chain(std::iter::once(&mut self.draft))
+        {
+            known.extend(batch.singers.iter().map(|s| s.singer_id.clone()));
+            batch.songs.retain(|s| known.contains(&s.singer_id));
+        }
+        self.sealed.retain(|b| b.count() > 0);
+        for batch in &self.sealed {
+            cloud.merge(batch);
+        }
+        cloud.merge(&self.draft);
+        self.bindings
+            .retain(|_, id| cloud.singers.iter().any(|s| &s.singer_id == id));
+        cloud
+            .songs
+            .retain(|s| cloud.singers.iter().any(|v| v.singer_id == s.singer_id));
+        self.view = cloud;
+    }
+    #[cfg(feature = "native-host")]
+    pub fn acknowledge(&mut self, batch: &Rows) {
+        self.confirmed_singers
+            .extend(batch.singers.iter().map(|s| s.singer_id.clone()));
+        self.sealed.pop_front();
+        self.retry_at = 0;
+        self.failures = 0;
+    }
+    pub fn record(&mut self, rows: Rows) {
+        if self.pending_delete.as_deref() == Some("") {
+            return;
+        }
+        let mut rows = rows;
+        if let Some(id) = &self.pending_delete {
+            rows.remove(id);
+        }
+        self.view.merge(&rows);
+        self.draft.merge(&rows);
+    }
+    #[cfg(feature = "native-host")]
+    pub fn rename(&mut self, id: &str, name: &str, now: u64) -> bool {
+        let Some(mut singer) = self
+            .view
+            .singers
+            .iter()
+            .find(|s| s.singer_id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        if !name_ok(name) {
+            return false;
+        }
+        singer.display_name = name.into();
+        singer.name_updated_at = now.max(singer.name_updated_at + 1);
+        self.view.singer(&singer);
+        self.draft.singer(&singer);
+        true
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn remove(&mut self, id: &str) {
+        self.confirmed_singers.remove(id);
+        self.view.remove(id);
+        self.draft.remove(id);
+        for batch in &mut self.sealed {
+            batch.remove(id);
+        }
+        self.sealed.retain(|b| b.count() > 0);
+        self.bindings.retain(|_, v| v != id);
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn prepare_delete(&mut self, id: &str) {
+        if id.is_empty() {
+            self.sealed.clear();
+            self.draft = Rows::default();
+        } else {
+            self.draft.remove(id);
+            for batch in &mut self.sealed {
+                batch.remove(id);
+            }
+            self.sealed.retain(|b| b.count() > 0);
+        }
+        self.pending_delete = Some(id.into());
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn disable(&mut self) {
+        self.disabled = true;
+        self.draft = Rows::default();
+        self.sealed.clear();
+        self.failures = 0;
+        self.retry_at = 0;
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn failed(&mut self, now: u64, after: u64) {
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = now.saturating_add(after.max(1000 << self.failures.min(12)));
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Attribution {
+    uid: String,
+    singer_id: String,
+    event_id: String,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Store {
+    pub accounts: BTreeMap<String, Arc<Account>>,
+    pub(super) items: BTreeMap<String, Attribution>,
+    #[serde(skip)]
+    pub active: Option<String>,
+    #[serde(skip)]
+    pub generation: u64,
+    #[serde(skip)]
+    pub root: String,
+    #[serde(skip)]
+    pub status: String,
+}
+impl Store {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.accounts.is_empty() && self.items.is_empty()
+    }
+    pub(super) fn checkpoint(&self) -> Self {
+        Self {
+            accounts: self.accounts.clone(),
+            items: self.items.clone(),
+            ..Default::default()
+        }
+    }
+    pub(super) fn validate(&self) -> bool {
+        self.accounts.iter().all(|(uid, a)| {
+            decimal(uid)
+                && a.view.valid()
+                && a.draft.fields_valid()
+                && a.sealed.iter().all(|b| {
+                    (1..=512).contains(&b.count())
+                        && b.fields_valid()
+                        && serde_json::to_vec(&b.merge_body()).is_ok_and(|v| v.len() <= 128 * 1024)
+                })
+                && a.bindings.values().all(|id| uuid4(id))
+                && a.pending_delete
+                    .as_deref()
+                    .is_none_or(|id| id.is_empty() || uuid4(id))
+        }) && self
+            .items
+            .values()
+            .all(|v| decimal(&v.uid) && uuid4(&v.singer_id) && uuid4(&v.event_id))
+    }
+    #[cfg(feature = "native-host")]
+    pub(super) fn durable_eq(&self, other: &Self) -> bool {
+        self.items == other.items && self.accounts == other.accounts
+    }
+    #[cfg(feature = "native-host")]
+    pub fn label(&self) -> &str {
+        if self.root.is_empty() {
+            "unconfigured"
+        } else if self
+            .active
+            .as_ref()
+            .and_then(|u| self.accounts.get(u))
+            .is_some_and(|a| a.disabled)
+        {
+            "disabled"
+        } else {
+            &self.status
+        }
+    }
+    pub fn account_mut(&mut self) -> Option<&mut Account> {
+        Some(Arc::make_mut(
+            self.accounts.entry(self.active.clone()?).or_default(),
+        ))
+    }
+    pub fn enabled(&self) -> bool {
+        !self.root.is_empty()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|uid| !self.accounts.get(uid).is_some_and(|a| a.disabled))
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn singer_capacity_reached(&self) -> bool {
+        self.enabled()
+            && self
+                .active
+                .as_ref()
+                .and_then(|uid| self.accounts.get(uid))
+                .is_some_and(|a| a.view.singers.len() >= 30)
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn login(&mut self, uid: Option<String>, status: &str) {
+        self.generation += 1;
+        if uid.is_none() && status == "pending" {
+            // A legacy cookie may identify the owner only after nav resolves.
+            self.active = None;
+            self.status = status.into();
+            return;
+        }
+        self.resolve_identity(uid, status);
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn resolve_identity(&mut self, uid: Option<String>, status: &str) {
+        self.items.retain(|_, v| Some(&v.uid) == uid.as_ref());
+        self.active = uid;
+        self.status = status.to_owned();
+    }
+    #[cfg(feature = "native-host")]
+    pub fn cancel_items(&mut self, singer: Option<&str>) {
+        self.items.retain(|_, v| {
+            Some(&v.uid) != self.active.as_ref() || singer.is_some_and(|s| s != v.singer_id)
+        });
+    }
+    pub(super) fn request(&mut self, item: &str, member: &str, name: &str, now: u64) {
+        if !self.enabled() {
+            return;
+        }
+        let uid = self.active.clone().unwrap();
+        let a = self.account_mut().unwrap();
+        let name = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name.trim());
+        let existing = a
+            .bindings
+            .get(member)
+            .and_then(|id| a.view.singers.iter().find(|s| s.singer_id == *id))
+            .or_else(|| a.view.singers.iter().find(|s| s.display_name == name));
+        let singer = if let Some(s) = existing {
+            let mut s = s.clone();
+            s.last_used_at = s.last_used_at.max(now);
+            s
+        } else {
+            if !name_ok(&name) || a.view.singers.len() >= 30 {
+                return;
+            }
+            let Some(singer_id) = id() else { return };
+            Singer {
+                singer_id,
+                display_name: name.into_owned(),
+                name_updated_at: now,
+                last_used_at: now,
+            }
+        };
+        if a.pending_delete
+            .as_ref()
+            .is_some_and(|id| id.is_empty() || id == &singer.singer_id)
+        {
+            return;
+        }
+        a.bindings.insert(member.into(), singer.singer_id.clone());
+        a.draft.singer(&singer);
+        a.view.singer(&singer);
+        if let Some(event_id) = id() {
+            self.items.insert(
+                item.into(),
+                Attribution {
+                    uid,
+                    singer_id: singer.singer_id,
+                    event_id,
+                },
+            );
+        }
+    }
+    pub(super) fn ended(&mut self, entry: &SessionPlayedEntry, now: u64) {
+        let Some(who) = self.items.remove(&entry.item_id) else {
+            return;
+        };
+        if !self.enabled()
+            || Some(&who.uid) != self.active.as_ref()
+            || !entry.threshold_reached
+            || !bv(&entry.bvid)
+            || !(1..=10000).contains(&entry.page)
+        {
+            return;
+        }
+        let account = self.account_mut().unwrap();
+        if !account
+            .view
+            .singers
+            .iter()
+            .any(|s| s.singer_id == who.singer_id)
+        {
+            return;
+        }
+        account.record(Rows {
+            songs: vec![Song {
+                event_id: who.event_id,
+                singer_id: who.singer_id,
+                bvid: entry.bvid.clone(),
+                page: entry.page,
+                ended_at: now,
+            }],
+            ..Rows::default()
+        });
+    }
+}

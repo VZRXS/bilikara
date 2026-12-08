@@ -1,3 +1,4 @@
+import {desktopWorkflow, mobileWorkflow} from './ci_workflow_support.mjs';
 import { readSourceText as readFileSync } from './frontend_contract_support.mjs';
 // Static source contracts remain source contracts; these do not qualify native GUI.
 import assert from 'node:assert/strict';
@@ -10,6 +11,15 @@ const includes = (source, values) => { for (const value of values) assert.ok(sou
 const excludes = (source, values) => { for (const value of values) assert.ok(!source.includes(value), value); };
 const between = (source, from, to) => { const start = source.indexOf(from); assert.ok(start >= 0); const end = source.indexOf(to, start); assert.ok(end > start); return source.slice(start, end); };
 
+test('the settings cache usage sampler and runtime metrics share the same directory exclusions', () => {
+  const host = read('rust-runtime/src/native_host/cache.rs');
+  const runtime = read('rust-runtime/src/cache_runtime.rs');
+  for (const sampler of [between(host, 'fn usage_bytes(', 'fn cache_error('),
+    between(runtime, 'fn cache_metrics(', 'fn directory_size(')]) {
+    assert.ok(sampler.includes('excluded_from_cache_usage(&entry.file_name())'));
+  }
+});
+
 test('Windows display recovery is installed independently of web controls before startup', () => {
   const desktop = read('src-tauri/src/desktop.rs');
   const setup = between(desktop, '.setup(move |app| {', '.on_window_event');
@@ -20,18 +30,38 @@ test('Windows display recovery is installed independently of web controls before
   excludes(native, ['setInterval', 'window.unmaximize(', 'window.show(', 'window.set_focus(']);
 });
 
-test('shared category declarations and full-field tags retain Host/Remote parity', () => {
-  const other = read('static/remote.js');
-  function definitions(text, name) { const block = text.match(new RegExp(`const ${name} = \\[(.*?)\\n\\];`, 's')); assert.ok(block); return Object.fromEntries([...block[1].matchAll(/\{\s*key:\s*"([^"]+)",\s*tags:\s*\[(.*?)\]\s*\}/gs)].map(([, key, tags]) => [key, [...tags.matchAll(/"([^"]+)"/g)].map(v => v[1])])); }
-  assert.deepEqual(definitions(other, 'categoryBrowseDefinitionsRaw'), definitions(app, 'CATEGORY_BROWSE_DEFINITIONS'));
-  function tags(text, name) { const block = text.match(new RegExp(`const ${name} = new Set\\(\\[(.*?)\\]\\.map`, 's')); assert.ok(block); return [...block[1].matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"/g)].map(v => v[1]); }
-  assert.deepEqual(tags(other, 'categoryBrowseFullFieldTags'), tags(app, 'CATEGORY_BROWSE_FULL_FIELD_TAGS'));
+test('Host, Remote and Rust use the same browse definitions and eligible Gacha selections', () => {
+  const definitions = JSON.parse(read('static/catalog-categories.json'));
+  const shared = read('static/catalog-categories.js');
+  for (const markup of [host, remote]) includes(markup, ['/catalog-categories.js', 'id="gatcha-pool-scope"']);
+  for (const client of [app, read('static/remote.js')]) {
+    includes(client, ['BilikaraCatalogCategories?.categories', 'BilikaraCatalogCategories?.usesFullField', 'BilikaraCatalogCategories?.renderScope']);
+  }
+  includes(shared, ['"/catalog-categories.json"', 'definitions.full_field_tags', 'definitions.gatcha_tags']);
+  includes(read('rust-runtime/src/shared_catalog/gatcha.rs'), ['include_str!("../../../static/catalog-categories.json")']);
+  assert.equal(new Set(definitions.categories.map(c => c.key)).size, definitions.categories.length);
+  for (const {key} of definitions.categories) {
+    for (const lang of Object.values(translations)) assert.ok(lang[`search.category.${key}`], key);
+  }
+  for (const {tag, mode, count} of definitions.gatcha_tags) {
+    assert.ok(count >= 100, tag);
+    assert.ok(['tag45', 'full'].includes(mode), tag);
+  }
 });
 
 test('Android display bridge keeps origin, role/generation, local rendering and no Remote adapter', () => {
   const native = read('src-tauri/gen/android/app/src/main/java/com/bilikara/app/HostPresentation.kt');
   includes(native, ['sourceOrigin != expected', '!isMainFrame', 'view !== output', 'generation != windowGeneration', 'listOf("/controller.html")', 'listOf("/", "/index.html")', 'setOf(origin)', 'args.optLong("generation", -1) == generation', 'DisplayManager.DISPLAY_CATEGORY_PRESENTATION', 'allowFileAccess = false', 'allowContentAccess = false', 'setSupportMultipleWindows(false)', 'while (events.size > 40)', 'remove("name")', 'oldView?.destroy()']);
   excludes(native, ['addJavascriptInterface', 'setOf("*")', 'MediaPlayer(', 'ExoPlayer', '/api/player/', 'SESSDATA', 'getCookie(']);
+  // Dual-screen native picture: the Audience reports only its stage; the one
+  // decoder switches output surfaces and gets the Host's back before dismissal.
+  includes(native, ['if (stage) common + setOf("mark_presentation_controller_ready", "set_media_engine_surface")', 'localPlayback?.audienceSurface(windowGeneration, surface)', 'localPlayback?.attachAudience(lease, frame, view)']);
+  assert.ok(native.indexOf('localPlayback?.detachAudience()') < native.indexOf('oldDialog?.dismiss()'));
+  const local = read('src-tauri/gen/android/app/src/main/java/com/bilikara/app/HostLocalPlayback.kt');
+  const player = read('src-tauri/gen/android/app/src/main/java/com/bilikara/app/AndroidLocalPlayer.kt');
+  includes(local, ['worker?.post { moveTo(next) }', 'if (painting) moveTo(fallback)', 'put("audience", true)']);
+  includes(player, ['media.setOutputSurface(next)']);
+  includes(read('static/android-presentation.js'), ['"set_media_engine_surface",']);
   for (const text of [host, read('static/controller.html')]) assert.ok(text.indexOf('/android-presentation.js') < text.indexOf(text === host ? '/app.js' : '/controller.js')); excludes(remote, ['/android-presentation.js']);
 });
 
@@ -47,7 +77,7 @@ test('shared desktop layout stays responsive and Android follows system rotation
 test('Android pages/languages/visibility reuse native desktop source defaults and keep Remote separate', () => {
   includes(host, ['/android-host.js', '/host-layout.css', '/host-layout.js', '/native-session.js']); excludes(remote, ['/android-host.js']);
   for (const page of ['playback', 'queue', 'request', 'users', 'my']) assert.equal(host.split(`data-android-page="${page}"`).length - 1, 1);
-  for (const locale of ['zh', 'ja', 'en']) for (const key of ['navigation', 'playback', 'queue', 'me', 'backToMe', 'settingsHint', 'downloadSettings', 'betaLabel', 'betaNotice']) assert.ok(translations[locale][`mobile.${key}`]);
+  for (const locale of ['zh', 'ja', 'en']) for (const key of ['navigation', 'playback', 'queue', 'me', 'backToMe', 'settingsHint', 'downloadSettings', 'androidLabel', 'iosLabel', 'androidBetaLabel', 'iosBetaLabel', 'betaNotice']) assert.ok(translations[locale][`mobile.${key}`]);
   excludes(host, ['android-login-hint', 'android-login-persistence']);
   assert.ok(host.indexOf('/app.js') < host.indexOf('/android-playback.js')); assert.ok(host.indexOf('/android-playback.js') < host.indexOf('/android-host.js'));
   const expected = ['3145040', '671767', '33091201', '3494356589742209', '44627483', '8474818', '10077309', '74089392', '1879151', '87101327', '99061404', '602998', '1159885664', '215040', '31624333', '21129450', '2625848', '29955371', '3014315', '80148988', '464873', '41924655', '356716', '174980119', '1326466', '13775191', '524220885'];
@@ -87,16 +117,24 @@ test('caption locale/icon updates and native pointer regions preserve authorizat
 });
 
 test('Linux/macOS caption controls and shared palette stay native', () => {
-  includes(read('src-tauri/src/platform.rs'), ['gtk::HeaderBar::new()', 'header.set_show_close_button(true)', 'gtk_window.is_realized()']); const window = JSON.parse(read('src-tauri/tauri.macos.conf.json')).app.windows[0]; assert.equal(window.decorations, true); assert.equal(window.titleBarStyle, 'Overlay'); includes(app, ['getPropertyValue("--bg-middle")', 'getPropertyValue("--ink")']);
+  includes(read('src-tauri/src/platform.rs'), ['gtk::HeaderBar::new()', 'header.set_show_close_button(true)', 'gtk_window.is_realized()']);
+  const window = JSON.parse(read('src-tauri/tauri.macos.conf.json')).app.windows[0];
+  assert.equal(window.decorations, true);
+  assert.equal(window.hiddenTitle, true);
+  assert.equal(window.titleBarStyle, 'Transparent');
+  includes(app, ['getPropertyValue("--bg-middle")', 'getPropertyValue("--ink")']);
 });
 
 test('manual bundle labels do not authorize publication/mirroring', () => {
-  const workflow = read('.github/workflows/ci-bundle.yml') + read('.github/workflows/desktop.yml'); includes(workflow, ['bundle_version:', "BILIKARA_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_version || '' }}", "github.ref_name || inputs.bundle_version || ''", "-preview\\.[0-9]+)?$'"]);
-  const release = workflow.slice(workflow.indexOf('- name: Upload bundle to GitHub Release')); assert.ok(release.split('\n')[1].includes("if: startsWith(github.ref, 'refs/tags/v')")); assert.ok(workflow.slice(workflow.indexOf('  mirror-release-r2:'), workflow.indexOf('  mirror-release-r2:') + 400).includes("if: startsWith(github.ref, 'refs/tags/v')"));
+  const workflow = read('.github/workflows/release.yml') + read('.github/workflows/bundle.yml'); includes(workflow, ['workflow_dispatch:', 'default: All', 'BILIKARA_EXPECT_RELEASE_VERSION:']); assert.ok(!workflow.includes('bundle_version'));
+  const release = read('.github/workflows/release.yml');
+  includes(release, ['needs: [checks, packages]', 'collectRelease', 'prepareDraft', 'publishDraft', "if: startsWith(github.ref, 'refs/tags/v')"]);
+  assert.ok(!desktopWorkflow.includes('action-gh-release'));
+  assert.ok(!mobileWorkflow.includes('action-gh-release'));
 });
 
 test('all real Cargo/Node application manifests and lock roots preserve the release version and shell boundary', async () => {
-  const expected = '0.8.0'; assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, expected);
+  const expected = '0.9.0'; assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, expected);
   for (const manifest of ['src-tauri', 'rust', 'rust-runtime']) { const result = await runNative('cargo', ['metadata', '--manifest-path', path.join(root, manifest, 'Cargo.toml'), '--locked', '--no-deps', '--format-version=1']); assert.equal(result.status, 0, result.stderr); const metadata = JSON.parse(result.stdout), member = metadata.packages.find(v => path.resolve(v.manifest_path) === path.join(root, manifest, 'Cargo.toml')); assert.ok(member); assert.equal(member.version, expected); if (manifest === 'src-tauri') { const lib = member.targets.find(v => v.name === 'bilikara_app'); assert.deepEqual(new Set(lib.crate_types), new Set(['staticlib', 'cdylib', 'rlib'])); } }
   assert.equal(read('rust-runtime/Cargo.lock').match(/\[\[package\]\]\nname = "bilikara_runtime"\nversion = "([^"]+)"/)[1], expected);
   assert.equal(JSON.parse(read('package.json')).version, expected); const lock = JSON.parse(read('package-lock.json')); assert.equal(lock.version, expected); assert.equal(lock.packages[''].version, expected);

@@ -19,9 +19,8 @@ const localPlayerSeekSettleMaxMs = 1400;
 const splitPlaybackStartupWatchdogMs = 3000;
 const tauriMediaSessionPositionUpdateMs = 1000;
 const playerStatusMaxSeconds = 7 * 24 * 60 * 60;
-const mediaPlayPromisesInFlight = new WeakSet();
+const mediaPlayPromisesInFlight = new WeakMap();
 const audioVariantSwitchDebounceMs = 350;
-const playerSettingsEchoSuppressMs = 1800;
 const playerClickDelayMs = 220;
 const playerControlsAutoHideMs = 5000;
 const defaultSongAdvanceDelaySeconds = 3;
@@ -45,7 +44,7 @@ function openExternalUrl(url) {
   }
   if (document.documentElement?.dataset?.nativeHost === "true" && document.documentElement?.dataset?.hostPlatform !== "desktop") {
     // External-link integration is deferred; never navigate the player away.
-    setAppMessage("Android Beta：请在另一台设备打开链接，保持本机播放页面在前台。");
+    setAppMessage(t("mobile.externalLinkUnavailable"));
     return;
   }
   if (window.__TAURI__) {
@@ -55,6 +54,38 @@ function openExternalUrl(url) {
     });
   } else {
     window.open(url, "_blank");
+  }
+}
+
+async function openBilibiliVideo(url, trigger) {
+  if (trigger?.getAttribute('aria-busy') === 'true') return false;
+  if (window.BilikaraSongDetail.canonicalBilibiliUrl({url}) !== url) {
+    setAppMessage(t('mobile.externalLinkUnavailable'), true);
+    return false;
+  }
+  const disabled = trigger?.getAttribute('aria-disabled');
+  trigger?.setAttribute('aria-busy', 'true');
+  trigger?.setAttribute('aria-disabled', 'true');
+  try {
+    const platform = document.documentElement.dataset.hostPlatform;
+    if (document.documentElement.dataset.nativeHost === 'true' && ['ios', 'android'].includes(platform)) {
+      const adapter = platform === 'ios' ? window.BilikaraIosPlatform : window.BilikaraAndroidPlatform;
+      if (typeof adapter?.openBilibiliVideo !== 'function') throw new Error('video_opener_unavailable');
+      const result = await adapter.openBilibiliVideo(url);
+      if (result?.opened !== true) throw new Error('video_opener_failed');
+    } else if (platform === 'desktop') {
+      await window.BilikaraDesktopPlatform.openExternal(url);
+    } else {
+      openExternalUrl(url);
+    }
+    return true;
+  } catch {
+    setAppMessage(t('mobile.externalLinkUnavailable'), true);
+    return false;
+  } finally {
+    trigger?.removeAttribute('aria-busy');
+    if (disabled == null) trigger?.removeAttribute('aria-disabled');
+    else trigger?.setAttribute('aria-disabled', disabled);
   }
 }
 
@@ -144,6 +175,7 @@ const state = {
   cachePolicyControlRenderSignature: "",
   playerFullscreenButtonRenderSignature: "",
   volumeControlsRenderSignature: "",
+  receiverVolumeDraft: null,
   queueCurrentRenderSignature: "",
   audioVariantBarRenderSignature: "",
   hostPlaybackSession: null,
@@ -184,7 +216,6 @@ const state = {
   cacheSettingsOpen: false,
   remoteQrPinned: false,
   playerFullscreenRemotePinned: false,
-  playerFullscreenLastPointerType: "",
   playerFullscreenTransitioning: false,
   playerFullscreenRevision: 0,
   playerFullscreenInteraction: null,
@@ -200,6 +231,10 @@ const state = {
   cacheLimitActiveRequestSequence: 0,
   cachePolicySaving: false,
   diagnosticsBusy: false,
+  recentDiagnosticErrors: [],
+  stageLayoutFrozen: false,
+  performanceRecording: null,
+  lastPerformanceRecording: null,
   diagnosticsCopyController: null,
   applicationRestartInFlight: false,
   avOffsetSaving: false,
@@ -260,6 +295,8 @@ const state = {
   poolConfigOpener: null,
   poolConfigRequester: "",
   startupWarningSeen: "",
+  networkPortFallbackSeen: "",
+  networkRefreshUnsupported: false,
   bilikaraSecretOpener: null,
   developerTagResetOpener: null,
   ratingPromptOpener: null,
@@ -322,8 +359,8 @@ const state = {
     favorites: { selectedKey: "", origin: null, focusElement: null, closedForNavigation: false },
   },
   activeRequestDetailOriginKey: "",
-  larkSearchLoading: false,
-  larkSearchSeq: 0,
+  sharedSearchLoading: false,
+  sharedSearchSeq: 0,
   followBrowseData: null,
   followBrowseSelectedUid: "",
   followBrowseLoading: false,
@@ -365,6 +402,7 @@ const state = {
   categoryBrowseItems: [],
   categoryBrowseOffset: 0,
   categoryBrowseHasMore: false,
+  categoryBrowseMatchedCount: null,
   categoryBrowseLoading: false,
   categoryBrowseSeq: 0,
   categoryBrowseError: "",
@@ -374,8 +412,13 @@ const state = {
   pendingReviewTotal: 0,
   pendingReviewExportCount: 0,
   pendingReviewLoaded: false,
+  pendingReviewAttempted: false,
+  pendingReviewPages: [],
+  pendingReviewPage: 0,
+  pendingReviewPageTarget: null,
   pendingReviewLoading: false,
   pendingReviewApproving: false,
+  pendingReviewApproval: null,
   pendingReviewSeq: 0,
   pendingReviewMessage: "",
   pendingReviewError: "",
@@ -463,6 +506,8 @@ const state = {
   presentationOutputChannel: null,
   presentationOutputSenderId: `host-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
   presentationOutputSequence: 0,
+  presentationOutputLastPublication: null,
+  presentationOutputHeartbeatTimer: null,
   presentationOutputRelayPending: null,
   presentationOutputRelayInFlight: false,
   presentationHostControlBusy: false,
@@ -472,6 +517,7 @@ const state = {
   activeHostWorkspace: "request",
   focusedHostWorkspace: "request",
   hostWorkspaceOverlayOpen: false,
+  hostWorkspaceOverlayRestoreOpen: false,
   hostNarrowToolSheetActive: false,
   hostWorkspaceTransition: null,
   hostWorkspaceTransitionTimer: null,
@@ -486,6 +532,14 @@ const state = {
   translations: {},
   translationsLoaded: false,
   theme: "light",
+  mediaEngineStatus: null,
+  nativeDocumentRetirement: null,
+  localNativeRetirement: null,
+  mediaEngineFallback: null,
+  mediaEngineSwitchInFlight: false,
+  hostPlaybackSessionCarry: null,
+  nativeSurfaceTracker: null,
+  nativeHoleFrame: null,
 };
 
 function legacyPlaybackStartStateForSession(session = state.hostPlaybackSession) {
@@ -518,6 +572,11 @@ function setHostPlaybackSessionPhase(session, phase) {
     return false;
   }
   session.phase = phase;
+  session.mediaBackend?.observe(session.mediaBackend.program, {
+    type: phase === "playing" ? "playing" : phase === "failed" ? "error" : "phase",
+    phase,
+    ...(phase === "failed" ? { code: "legacy-playback-failed" } : {}),
+  });
   return true;
 }
 
@@ -565,6 +624,7 @@ const elements = {
   cacheHiresCheckbox: document.getElementById("cache-hires-checkbox"),
   resetOffsetCheckbox: document.getElementById("reset-offset-checkbox"),
   dataResetButton: document.getElementById("data-reset-button"),
+  cacheClearButton: document.getElementById("cache-clear-button"),
   currentCacheRetryButton: document.getElementById("current-cache-retry-button"),
   playerResetButton: document.getElementById("player-reset-button"),
   updatePreviewCheckbox: document.getElementById("update-preview-checkbox"),
@@ -578,6 +638,7 @@ const elements = {
   applicationRestartRow: document.getElementById("application-restart-row"),
   applicationRestartButton: document.getElementById("application-restart-button"),
   diagnosticCopyButton: document.getElementById("diagnostic-copy-button"),
+  diagnosticTextButton: document.getElementById("diagnostic-text-button"),
   diagnosticPackageButton: document.getElementById("diagnostic-package-button"),
   currentTitle: document.getElementById("current-title"),
   currentTitleText: document.getElementById("current-title-text"),
@@ -691,6 +752,7 @@ const elements = {
   playlistTemplate: document.getElementById("playlist-item-template"),
   historyTemplate: document.getElementById("history-item-template"),
   confirmPopover: document.getElementById("confirm-popover"),
+  confirmExportBackdrop: document.getElementById("confirm-export-backdrop"),
   confirmText: document.getElementById("confirm-text"),
   confirmSource: document.getElementById("confirm-source"),
   confirmPageSize: document.getElementById("confirm-page-size"),
@@ -721,6 +783,7 @@ const elements = {
   poolConfigModalReset: document.getElementById("gatcha-pool-config-modal-reset"),
   poolConfigModalSave: document.getElementById("gatcha-pool-config-modal-save"),
   poolConfigSourceList: document.getElementById("gatcha-pool-source-list"),
+  poolConfigScope: document.getElementById("gatcha-pool-scope"),
   poolConfigWeightSlider: document.getElementById("gatcha-pool-weight-slider"),
   poolConfigWeightLabel: document.getElementById("gatcha-pool-weight-label"),
   poolConfigUidOptions: document.getElementById("gatcha-pool-uid-options"),
@@ -851,11 +914,11 @@ const elements = {
   favlistSearchButton: document.getElementById("favlist-search-button"),
   favlistSongResults: document.getElementById("favlist-song-results"),
   favlistBrowseMessage: document.getElementById("favlist-browse-message"),
-  larkSearchForm: document.getElementById("lark-search-form"),
-  larkSearchQuery: document.getElementById("lark-search-query"),
-  larkSearchButton: document.getElementById("lark-search-button"),
-  larkSearchMessage: document.getElementById("lark-search-message"),
-  larkSearchResults: document.getElementById("lark-search-results"),
+  sharedSearchForm: document.getElementById("shared-search-form"),
+  sharedSearchQuery: document.getElementById("shared-search-query"),
+  sharedSearchButton: document.getElementById("shared-search-button"),
+  sharedSearchMessage: document.getElementById("shared-search-message"),
+  sharedSearchResults: document.getElementById("shared-search-results"),
   refreshGatchaCacheButton: document.getElementById("refresh-gatcha-cache-button"),
   gatchaUidMessage: document.getElementById("gatcha-uid-message"),
 };
@@ -907,8 +970,8 @@ function setMessageForSource(source, message, isError = false) {
     setSearchMessage(message, isError);
     return;
   }
-  if (source === "lark") {
-    setLarkSearchMessage(message, isError);
+  if (source === "shared") {
+    setSharedSearchMessage(message, isError);
     return;
   }
   if (source === "modalFollow") {
@@ -937,10 +1000,35 @@ function setMessageForSource(source, message, isError = false) {
   setFormMessage(message, isError);
 }
 
-function setAppMessage(message, isError = false) {
+function recordHostDiagnosticError(key, code) {
+  const catalog = state.translations?.en || state.translations?.zh;
+  if (!catalog || typeof key !== "string" || key.length > 96 || !Object.prototype.hasOwnProperty.call(catalog, key)) return;
+  const knownCode = typeof code === "string" && code.length <= 64 && (
+    [`cast.error.${code}`, `ktv.error.${code}`, code.replace(/^(purek|ktv)_/, "$1.error.")].some(
+      candidate => candidate !== code && Object.prototype.hasOwnProperty.call(catalog, candidate))
+    || ["qr_open_failed","network_switch_permission","network_switch_unsupported","purek_output_backend_unavailable",
+      "cast_native_output_active","purek_native_output_active",
+      "diagnostics_busy","diagnostics_clipboard_too_large","diagnostics_share_unavailable","diagnostics_copy_unavailable"].includes(code));
+  const recent = state.recentDiagnosticErrors;
+  recent.push({key, code:knownCode ? code : null});
+  if (recent.length > 20) recent.shift();
+}
+
+function setAppMessage(message, isError = false, key = null, code = null) {
+  if (isError && message === "This action requires the desktop application.") message = t("error.desktop");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
     return;
+  }
+  if (isError && message) {
+    // Older toast producers pass translated text only. Resolve an exact, unique
+    // catalog value; free text, parameters and ambiguous messages stay private.
+    if (!key) {
+      const catalog = state.translations?.[state.language] || state.translations?.zh || {};
+      const matches = Object.keys(catalog).filter(candidate => catalog[candidate] === message);
+      if (matches.length === 1) key = matches[0];
+    }
+    recordHostDiagnosticError(key, code);
   }
   if (state.appToastTimer) {
     window.clearTimeout(state.appToastTimer);
@@ -976,7 +1064,12 @@ function showFullscreenRequestToast(title) {
 
 function maybeShowIncomingRequestToast(previousData, nextData) {
   const item = window.BilikaraIncomingRequest?.newestAddition(previousData, nextData);
-  if (!item) return;
+  if (!item) {
+    // A composited cast also needs its card labels once it starts; the
+    // overlay post is deduplicated.
+    publishCastOverlay();
+    return;
+  }
   const title = item.display_title || item.title || t("toast.incomingRequest");
   state.presentationIncomingRequest = {
     key: `${nextData.state_revision}:${item.id}`,
@@ -985,6 +1078,47 @@ function maybeShowIncomingRequestToast(previousData, nextData) {
   };
   if (isAudiencePlayerSurface()) fullscreenRequestNotice().show(state.presentationIncomingRequest);
   publishPresentationOutputState();
+  publishCastOverlay();
+}
+
+// A composited cast re-encodes the receiver's video under the same notices
+// the Audience window shows. Rust rasterizes this display-ready model and
+// expires entries itself; only content changes are posted.
+function castCompositedActive() {
+  const output = state.data?.media_output;
+  return output?.picture === "composited" && output.target === "purek";
+}
+function castOverlayText(value, max) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
+}
+function publishCastOverlay() {
+  if (!castCompositedActive()) {
+    state.castOverlayPosted = "";
+    return;
+  }
+  const now = Date.now();
+  const toast = state.presentationIncomingRequest;
+  const entries = state.presentationActionFeedback?.entries || [];
+  const body = JSON.stringify({
+    toast: toast && toast.expiresAt > now ? {
+      key: castOverlayText(toast.key, 200), label: castOverlayText(t("toast.incomingRequest"), 40),
+      title: castOverlayText(toast.title, 300), expires_at: Math.round(toast.expiresAt),
+    } : null,
+    feedback: entries.filter(entry => entry.expiresAt > now).slice(-2).map(entry => ({
+      key: castOverlayText(entry.key, 200),
+      label: castOverlayText(t(`presentation.feedback.${entry.kind}`), 40),
+      value: castOverlayText(entry.kind === "muted" ? "" : entry.kind === "delay-lock"
+        ? t(`presentation.feedback.${entry.value}`) : entry.value, 40),
+      expires_at: Math.round(entry.expiresAt),
+    })),
+    // Text of the TV's own cards (next song, waiting, paused) in this UI's language.
+    labels: Object.fromEntries(["next", "later", "requester", "countdown", "waiting", "caching", "paused", "failed", "finished"]
+      .map(key => [key, castOverlayText(t(`cast.tv.${key}`), 40)])),
+  });
+  if (body === state.castOverlayPosted) return;
+  state.castOverlayPosted = body;
+  void apiPost("/api/cast/overlay", JSON.parse(body), { timeoutMs: 5000 })
+    .catch(() => { state.castOverlayPosted = ""; });
 }
 
 function renderPresentationFeedback() {
@@ -1001,7 +1135,7 @@ function renderPresentationFeedback() {
     state.presentationFeedbackView.hide();
     state.presentationActionFeedback = null;
   }
-  if (!isAudiencePlayerSurface() && !dualScreen) {
+  if (!isAudiencePlayerSurface() && !dualScreen && !castCompositedActive()) {
     state.presentationFeedbackView.hide();
     state.presentationActionFeedback = null;
     return;
@@ -1017,7 +1151,8 @@ function showPresentationOperationFeedback(changes) {
   const feedback = window.BilikaraPresentationFeedback;
   const dualScreen = state.presentationSession?.mode === "localDualScreen"
     && ["activating", "active"].includes(state.presentationSession.phase);
-  if (!feedback || !elements.presentationFeedback || (!isAudiencePlayerSurface() && !dualScreen)) return;
+  if (!feedback || !elements.presentationFeedback
+    || (!isAudiencePlayerSurface() && !dualScreen && !castCompositedActive())) return;
   const notices = (Array.isArray(changes) ? changes : [changes]).map(change => ({
     ...change,
     key: `${state.presentationOutputSenderId}:${state.presentationFeedbackSequence = (state.presentationFeedbackSequence || 0) + 1}`,
@@ -1027,6 +1162,7 @@ function showPresentationOperationFeedback(changes) {
   if (!state.presentationFeedbackView) state.presentationFeedbackView = feedback.create(elements.presentationFeedback, t);
   if (isAudiencePlayerSurface()) state.presentationFeedbackView.show(state.presentationActionFeedback);
   publishPresentationOutputState();
+  publishCastOverlay();
 }
 
 function confirmPresentationPlaybackFeedback(session) {
@@ -1254,7 +1390,7 @@ async function loadTranslations() {
     catch { languageLoadFailed = true; }
   }
   try {
-    const response = await fetch("/i18n.json", { cache: "no-store" });
+    const response = await fetchHostApi("/i18n.json", { cache: "no-store" });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -1285,6 +1421,100 @@ async function loadTranslations() {
   if (languageLoadFailed) setAppMessage(t("settings.languageLoadFailed"), true);
 }
 
+const rowMenuAnimations = new WeakMap();
+let rowMenuGeometryObserver = null;
+let observedRowMenu = null;
+let rowMenuGeometryFrame = null;
+
+function positionPhoneRowMenu(menu) {
+  const properties = ["--row-menu-x", "--row-menu-y", "--row-menu-max-width", "--row-menu-max-height"];
+  if (!globalThis.BilikaraHostLayout?.isPortrait?.()) {
+    properties.forEach(name => menu.style.removeProperty(name));
+    return;
+  }
+  const card = menu.closest(".song-item, .history-item");
+  const trigger = card?.querySelector('[data-action="toggle-menu"]');
+  if (!card || !trigger) return;
+  const anchor = trigger.getBoundingClientRect(), row = card.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const viewportLeft = viewport?.offsetLeft || 0, viewportTop = viewport?.offsetTop || 0;
+  const style = getComputedStyle(menu);
+  const inset = parseFloat(style.getPropertyValue("--row-menu-inset"));
+  const gap = parseFloat(style.getPropertyValue("--row-menu-anchor-gap"));
+  const padding = parseFloat(style.paddingLeft);
+  const left = Math.max(viewportLeft + inset, row.left + padding);
+  const right = Math.min(anchor.left - gap, row.right - padding, viewportLeft + (viewport?.width || innerWidth) - inset);
+  const top = viewportTop + inset;
+  const dock = document.getElementById("android-host-dock")?.getBoundingClientRect();
+  const bottom = Math.min(viewportTop + (viewport?.height || innerHeight) - inset,
+    dock && dock.height ? dock.top - inset : Infinity);
+  const set = (name, value) => {
+    const next = `${Math.max(0, value).toFixed(2)}px`;
+    if (menu.style.getPropertyValue(name) !== next) menu.style.setProperty(name, next);
+  };
+  set("--row-menu-max-width", right - left);
+  set("--row-menu-max-height", bottom - top);
+  // Use the untransformed border box while an entry/exit animation is active.
+  set("--row-menu-x", Math.max(left, right - menu.offsetWidth));
+  set("--row-menu-y", Math.max(top, Math.min((anchor.top + anchor.bottom - menu.offsetHeight) / 2, bottom - menu.offsetHeight)));
+}
+
+function scheduleRowMenuGeometry() {
+  if (!observedRowMenu || rowMenuGeometryFrame !== null) return;
+  rowMenuGeometryFrame = requestAnimationFrame(() => {
+    rowMenuGeometryFrame = null;
+    if (observedRowMenu?.isConnected && !observedRowMenu.inert) positionPhoneRowMenu(observedRowMenu);
+  });
+}
+
+function setRowMenuVisible(menu, visible) {
+  const previous = rowMenuAnimations.get(menu);
+  if (!visible && previous && menu.inert) return;
+  const visual = previous ? getComputedStyle(menu) : null;
+  const from = visual ? { opacity: visual.opacity, transform: visual.transform } : null;
+  previous?.cancel();
+  rowMenuAnimations.delete(menu);
+  if (visible) {
+    menu.classList.remove("hidden");
+    positionPhoneRowMenu(menu);
+    observedRowMenu = menu;
+    rowMenuGeometryObserver?.disconnect();
+    if (typeof ResizeObserver === "function") {
+      if (!rowMenuGeometryObserver) rowMenuGeometryObserver = new ResizeObserver(scheduleRowMenuGeometry);
+      rowMenuGeometryObserver.observe(menu);
+      const card = menu.closest(".song-item, .history-item");
+      if (card) rowMenuGeometryObserver.observe(card);
+    }
+  } else if (observedRowMenu === menu) {
+    rowMenuGeometryObserver?.disconnect();
+    observedRowMenu = null;
+  }
+  const animate = globalThis.BilikaraHostLayout?.isPortrait?.()
+    && !hostWorkspaceReducedMotion() && typeof menu.animate === "function";
+  if (!animate || (!visible && menu.classList.contains("hidden"))) {
+    menu.classList.toggle("hidden", !visible);
+    menu.inert = false;
+    return;
+  }
+  menu.classList.remove("hidden");
+  menu.inert = !visible;
+  const transform = getComputedStyle(menu).transform;
+  const base = transform === "none" ? "" : transform;
+  const rest = { opacity: 1, transform: `${base} translateX(0px)` };
+  const away = { opacity: 0, transform: `${base} translateX(6px)` };
+  const animation = menu.animate([from || (visible ? away : rest), visible ? rest : away], {
+    duration: visible ? 160 : 120, easing: "ease-out",
+  });
+  rowMenuAnimations.set(menu, animation);
+  animation.onfinish = () => {
+    if (rowMenuAnimations.get(menu) !== animation) return;
+    menu.classList.toggle("hidden", !visible);
+    menu.inert = false;
+    rowMenuAnimations.delete(menu);
+    animation.cancel();
+  };
+}
+
 function closeOpenMenus({ restoreFocus = false } = {}) {
   const trigger = state.openRowMenuTrigger;
   let closed = false;
@@ -1292,7 +1522,7 @@ function closeOpenMenus({ restoreFocus = false } = {}) {
     if (!menu.classList.contains("hidden")) {
       closed = true;
     }
-    menu.classList.add("hidden");
+    setRowMenuVisible(menu, false);
     menu.closest(".song-actions-wrap, .history-actions-wrap")
       ?.querySelector('[data-action="toggle-menu"]')
       ?.setAttribute("aria-expanded", "false");
@@ -1326,7 +1556,7 @@ function showSessionUsersRequiredToast() {
   [
     elements.formMessage,
     elements.searchMessage,
-    elements.larkSearchMessage,
+    elements.sharedSearchMessage,
     elements.followBrowseMessage,
     elements.favlistBrowseMessage,
     elements.gatchaMessage,
@@ -1386,12 +1616,12 @@ function isTauriWebKitRuntime() {
 function isAndroidNativePlaybackRuntime() {
   return typeof document !== "undefined"
     && document.documentElement?.dataset?.nativeHost === "true"
-    && document.documentElement?.dataset?.hostPlatform !== "desktop"
+    && document.documentElement?.dataset?.hostPlatform === "android"
     && typeof navigator !== "undefined"
     && /Android/i.test(navigator.userAgent || "");
 }
 
-function clearAndroidAudioClockRecovery(session = state.hostPlaybackSession) {
+function clearSplitAudioClockRecovery(session = state.hostPlaybackSession) {
   if (!session) {
     return;
   }
@@ -1419,8 +1649,16 @@ function isAudiencePlayerSurface() {
   return isPlayerPanelFullscreen();
 }
 
+function iosPlayerFullscreenPlatform() {
+  return document.documentElement?.dataset?.nativeHost === "true"
+    && document.documentElement?.dataset?.hostPlatform === "ios"
+    && window.BilikaraIosPlatform?.available?.() === true
+    && typeof window.BilikaraIosPlatform.setPlayerFullscreen === "function"
+    ? window.BilikaraIosPlatform : null;
+}
+
 function supportsPlayerFullscreen() {
-  if (typeof tauriInvoke() === "function") {
+  if (iosPlayerFullscreenPlatform() || typeof tauriInvoke() === "function") {
     return Boolean(elements.playerPanel);
   }
   return Boolean(
@@ -1440,13 +1678,15 @@ function canTogglePlayerFullscreen() {
   if (state.playerFullscreenTransitioning || presentationCompositionActive()) {
     return false;
   }
+  const item = state.data?.current_item;
+  const playable = Boolean(item);
   return state.presentationSession.phase === "inactive"
     && supportsPlayerFullscreen()
-    && (Boolean(state.data?.current_item) || isPlayerPanelFullscreen());
+    && (Boolean(playable) || isPlayerPanelFullscreen());
 }
 
 function tauriInvoke(capability = "desktop") {
-  if (capability === "presentation" && window.BilikaraAndroidPresentation) return window.BilikaraAndroidPresentation.invoke;
+  if (capability === "presentation" && (window.BilikaraNativePresentation || window.BilikaraAndroidPresentation)) return (window.BilikaraNativePresentation || window.BilikaraAndroidPresentation).invoke;
   if (typeof document !== "undefined" && document.documentElement?.dataset?.nativeHost === "true" && document.documentElement?.dataset?.hostPlatform !== "desktop") return null;
   return window.__TAURI__?.core?.invoke || null;
 }
@@ -1702,11 +1942,14 @@ function presentationOverlayModel() {
 function currentPresentationScene() {
   const currentItem = state.data?.current_item || null;
   const mountedVideo = activePrimaryVideoElement();
-  const videoUrl = selectedVideoUrlForItem(currentItem)
+  const nativeOutput=state.data?.media_output?.target === "native";
+  const videoUrl = nativeOutput ? state.nativeOutputPreview?.url() || "" : selectedVideoUrlForItem(currentItem)
     || String(mountedVideo?.currentSrc || mountedVideo?.src || "");
   const sceneKey = JSON.stringify({
     generation: state.presentationSession.generation,
     item: currentItem?.id || "",
+    nativePeriod:nativeOutput?state.nativeOutputPreview?.period():null,
+    nativeSurface: !nativeOutput && NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine),
     title: currentItem?.display_title || currentItem?.title || "",
     theme: state.theme,
     language: state.language,
@@ -1721,6 +1964,9 @@ function currentPresentationScene() {
     currentItemIdentity: String(currentItem?.id || ""),
     title: String(currentItem?.display_title || currentItem?.title || ""),
     videoUrl,
+    nativeOutput,
+    nativeOutputPeriod:nativeOutput?state.nativeOutputPreview?.period():null,
+    nativeSurface: !nativeOutput && NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine),
     displayMetadata: {
       requester: String(currentItem?.requester_name || ""),
       duration: formatDurationSeconds(durationSecondsForItem(currentItem)),
@@ -1753,6 +1999,31 @@ function presentationSyncApi() {
   return window.BilikaraPresentationSync || null;
 }
 
+const presentationOutputClockIntervalMs = 250;
+const presentationOutputHeartbeatMs = 1000;
+
+function stopPresentationOutputHeartbeat() {
+  if (state.presentationOutputHeartbeatTimer !== null) {
+    window.clearInterval(state.presentationOutputHeartbeatTimer);
+    state.presentationOutputHeartbeatTimer = null;
+  }
+}
+
+function syncPresentationOutputHeartbeat() {
+  const session = state.presentationSession;
+  if (session.mode !== "localDualScreen" || !["activating", "active"].includes(session.phase)) {
+    stopPresentationOutputHeartbeat();
+    return;
+  }
+  if (state.presentationOutputHeartbeatTimer === null) {
+    // A live Host lease is independent of decoder readiness, media events,
+    // cache waits and paused playback. Keep the existing publication cadence.
+    state.presentationOutputHeartbeatTimer = window.setInterval(
+      () => publishPresentationOutputState(), presentationOutputClockIntervalMs,
+    );
+  }
+}
+
 function ensurePresentationOutputChannel() {
   const sync = presentationSyncApi();
   if (!sync) {
@@ -1767,7 +2038,7 @@ function ensurePresentationOutputChannel() {
       previous = candidate;
       // The initial scene can precede the new window's session initialization.
       // Replay after readiness, including when no song/state changes follow.
-      publishPresentationOutputState();
+      publishPresentationOutputState(undefined, { force: true });
     };
     state.presentationOutputReadyListener = ready;
     window.addEventListener("storage", event => {
@@ -1788,11 +2059,11 @@ function ensurePresentationOutputChannel() {
 function relayPresentationOutputState(envelope) {
   const invoke = tauriInvoke("presentation");
   if (typeof invoke !== "function") {
-    return;
+    return false;
   }
   state.presentationOutputRelayPending = { generation: state.presentationSession.generation, envelope };
   if (state.presentationOutputRelayInFlight) {
-    return;
+    return true;
   }
   const next = state.presentationOutputRelayPending;
   state.presentationOutputRelayPending = null;
@@ -1808,9 +2079,10 @@ function relayPresentationOutputState(envelope) {
         state.presentationOutputRelayPending = null;
       }
     });
+  return true;
 }
 
-function publishPresentationOutputState(session = state.hostPlaybackSession) {
+function publishPresentationOutputState(session = state.hostPlaybackSession, { force = false } = {}) {
   const sync = presentationSyncApi();
   if (
     !sync
@@ -1819,25 +2091,45 @@ function publishPresentationOutputState(session = state.hostPlaybackSession) {
   ) {
     return false;
   }
-  const video = session?.video || activePrimaryVideoElement();
+  const nativeOutput=state.data?.media_output?.target==='native';
+  const video = nativeOutput ? state.nativeOutputPreview?.video() : session?.video || activePrimaryVideoElement();
+  const audio = session?.audio;
+  const now = Date.now();
   const scene = currentPresentationScene();
   const internetQrImage = String(state.internetRemoteDisplay?.qr_image || "");
+  const ownsAudio = !nativeOutput && session?.readyCommitted && audio
+    && isCurrentHostPlaybackSession(session, video, audio);
+  const outputClock = ownsAudio && !session.seekSettling ? audio.bilikaraAudioClock : null;
+  const outputTime = ownsAudio && !session.seekSettling
+    ? Number(outputClock ? (outputClock.outputTime?.() ?? outputClock.time()) : audio.currentTime) : NaN;
+  // Host video can pause/seek internally to follow captured audio. Forwarding
+  // those decoder observations as transport intent makes the audience repeat
+  // every hold/correction, even while the actual audio output keeps advancing.
+  const outputRate = Number((ownsAudio ? audio : video)?.playbackRate || 1);
+  const pitchDelay = Number(audio?.bilikaraPitch?.delay(outputRate) || 0);
+  const mediaTime = Number.isFinite(outputTime)
+    ? outputTime + currentAvOffsetSeconds() - pitchDelay : Number(video?.currentTime || 0);
+  const outputPlaying = ownsAudio && !session.seekSettling
+    ? session.logicalPlayIntent && state.localShouldBePlaying && mediaTime >= 0
+      && (outputClock ? outputClock.isOutputRunning()
+        : !audio.paused && audio.readyState >= 2 && !audio.seeking && !audio.error)
+    : video && !video.paused;
   const clock = {
     itemIdentity: scene.currentItemIdentity,
-    mediaTime: Math.max(0, Number(video?.currentTime || 0)),
-    sampledAt: Date.now(),
-    paused: !video || Boolean(video.paused),
-    playbackRate: Math.max(0.1, Number(video?.playbackRate || 1)),
-    seeking: Boolean(video?.seeking),
+    mediaTime: Math.max(0, mediaTime),
+    sampledAt: now,
+    paused: nativeOutput ? !state.data.media_output.desired_playing : !outputPlaying,
+    playbackRate: Math.max(0.1, Number((ownsAudio ? audio : video)?.playbackRate || 1)),
+    seeking: ownsAudio ? Boolean(session.seekSettling) : Boolean(video?.seeking),
   };
-  const envelope = sync.makeEnvelope("master-state", {
+  const payload = {
     scene,
     clock,
     language: state.language,
     incomingRequest: state.presentationIncomingRequest || null,
     actionFeedback: state.presentationActionFeedback || null,
     remoteAccess: remoteAccessForPresentation(),
-    remoteMenuVisible: Boolean(window.BilikaraAndroidPresentation && state.remoteQrPinned),
+    remoteMenuVisible: Boolean((window.BilikaraNativePresentation || window.BilikaraAndroidPresentation) && state.remoteQrPinned),
     internetRemote: {
       active: Boolean(state.internetRemoteDisplay?.active),
       hint: String(state.internetRemoteDisplay?.hint || "").slice(0, 512),
@@ -1848,17 +2140,44 @@ function publishPresentationOutputState(session = state.hostPlaybackSession) {
         ? internetQrImage.slice(0, 524_288)
         : "",
     },
-  }, {
+  };
+  // Only the media clock needs periodic transport. Metadata and explicit
+  // playback changes must bypass that cadence, including an unchanged replay
+  // requested by a newly opened audience window.
+  const signature = JSON.stringify({
+    ...payload,
+    // QR data images are immutable strings; compare them directly below rather
+    // than encoding up to 512 KiB on every suppressed clock observation. Keep
+    // the complete payload on every actual send and on forced output replay.
+    remoteAccess: { ...payload.remoteAccess, qr_image: undefined },
+    internetRemote: { ...payload.internetRemote, qr_image: undefined },
+    clock: { ...clock, mediaTime: undefined, sampledAt: undefined },
+  });
+  const previous = state.presentationOutputLastPublication;
+  const clockJumped = previous && Math.abs(
+    sync.predictedMediaTime(previous.clock, now) - clock.mediaTime,
+  ) > sync.softSyncThresholdSeconds;
+  const interval = clock.paused ? presentationOutputHeartbeatMs : presentationOutputClockIntervalMs;
+  if (!force && previous?.signature === signature
+    && previous.remoteQrImage === payload.remoteAccess.qr_image
+    && previous.internetQrImage === payload.internetRemote.qr_image && !clockJumped
+    && now - previous.sentAt < interval) return false;
+  state.presentationOutputLastPublication = { signature, clock, sentAt: now,
+    remoteQrImage: payload.remoteAccess.qr_image, internetQrImage: payload.internetRemote.qr_image };
+  const envelope = sync.makeEnvelope("master-state", payload, {
     senderId: state.presentationOutputSenderId,
     sequence: ++state.presentationOutputSequence,
-    sentAt: Date.now(),
+    sentAt: now,
   });
-  if (window.BilikaraAndroidPresentation) {
-    window.BilikaraAndroidPresentation.postMaster(envelope);
+  if ((window.BilikaraNativePresentation || window.BilikaraAndroidPresentation)) {
+    (window.BilikaraNativePresentation || window.BilikaraAndroidPresentation).postMaster(envelope);
     return true;
   }
-  relayPresentationOutputState(envelope);
+  // Native WebViews have an explicit relay. Repeating the same large scene
+  // through browser storage synchronously blocks both windows for no benefit.
+  if (relayPresentationOutputState(envelope)) return true;
   ensurePresentationOutputChannel()?.postMessage(envelope);
+  if(nativeOutput)return true; // The private live URI never enters browser storage.
   try {
     localStorage.setItem(sync.storageKey, JSON.stringify(envelope));
     localStorage.removeItem(sync.storageKey);
@@ -1868,7 +2187,7 @@ function publishPresentationOutputState(session = state.hostPlaybackSession) {
   return true;
 }
 
-const presentationModes = new Set(["singleScreen", "localDualScreen"]);
+const presentationModes = new Set(["singleScreen", "localDualScreen", "networkRenderer"]);
 const presentationPhases = new Set(["inactive", "activating", "active", "recovering"]);
 
 function normalizePresentationSession(candidate) {
@@ -1891,7 +2210,9 @@ function normalizePresentationSession(candidate) {
     || lastAppliedCommandSequence < 0
     || lastAppliedCommandSequence > lastAcceptedCommandSequence
     || candidate.playbackAuthority !== "host"
-    || candidate.mediaRendererOwner !== "host"
+    || (mode === "networkRenderer"
+      ? candidate.mediaRendererOwner !== "networkRenderer"
+      : candidate.mediaRendererOwner !== "host")
   ) {
     return null;
   }
@@ -1906,7 +2227,7 @@ function normalizePresentationSession(candidate) {
     lastAcceptedCommandSequence,
     lastAppliedCommandSequence,
     playbackAuthority: "host",
-    mediaRendererOwner: "host",
+    mediaRendererOwner: candidate.mediaRendererOwner,
     recoveryReason: String(candidate.recoveryReason || ""),
   };
 }
@@ -1923,6 +2244,15 @@ function presentationCompositionActive(session = state.presentationSession) {
   return state.presentationAppliedComposition === "stageOnly"
     && session.mode === "localDualScreen"
     && (session.phase === "activating" || session.phase === "active");
+}
+
+// Every native engine can paint into the dual-screen Audience window: its one
+// decoder keeps running and only the picture moves between windows.
+const NATIVE_AUDIENCE_ENGINES = ["gstreamer", "windows", "macos", "android", "ios"];
+
+function nativeAudienceSurfaceActive(session = state.hostPlaybackSession) {
+  return Boolean(session?.native) && NATIVE_AUDIENCE_ENGINES.includes(session.engine)
+    && presentationCompositionActive();
 }
 
 function clearPresentationCursorTimer() {
@@ -1953,9 +2283,13 @@ function applyPresentationCompositionDom(generation, composition) {
     && state.presentationSession.mode === "localDualScreen"
     && ["activating", "active"].includes(state.presentationSession.phase);
   state.presentationAppliedComposition = active ? "stageOnly" : "combined";
+  const local = state.hostPlaybackSession;
+  if (["android", "ios", "macos", "windows"].includes(local?.engine) && selectedMediaEngine() === "legacy") {
+    remountCurrentHostPlaybackSession(local, { reason: "presentation" });
+  }
   state.playerFullscreenInteraction?.sync();
   state.presentationCompositionGeneration = generation;
-  document.body?.classList.toggle("is-presentation-control-host", active);
+  document.body?.classList.toggle("is-presentation-control-host", active || ["purek","native"].includes(state.data?.media_output?.target));
   document.body?.classList.remove("is-presentation-stage-only");
   if (elements.playerFrame) {
     elements.playerFrame.inert = active;
@@ -2022,7 +2356,7 @@ async function applyPresentationComposition(candidate) {
     state.presentationHostReadyKey = "";
     setAppMessage(t("display.presentationReadyFailed", {
       message: error?.message || String(error),
-    }), true);
+    }), true, "display.presentationReadyFailed");
     return false;
   }
   return true;
@@ -2050,6 +2384,8 @@ function applyPresentationSession(candidate) {
     state.presentationHostReadyKey = "";
   }
   state.presentationSession = session;
+  state.performanceRecording?.controlsChanged();
+  syncPresentationOutputHeartbeat();
   state.presentationLastAppliedCommandSequence = Math.max(
     state.presentationLastAppliedCommandSequence,
     session.lastAppliedCommandSequence,
@@ -2087,7 +2423,11 @@ function normalizePresentationDisplayInfo(candidate) {
       selectable: Boolean(display.selectable),
       mirrored: Boolean(display.mirrored),
       identityStable: Boolean(display.identityStable),
-      identityQuality: display.identityQuality === "stable" ? "stable" : "unstable",
+      identityQuality: ["stable", "pending"].includes(display.identityQuality) ? display.identityQuality : "unstable",
+      ...(display.requiresConnection === true ? {requiresConnection: true} : {}),
+      ...(display.identifiable === false ? {identifiable: false} : {}),
+      ...(display.identificationRequiresConnection === true ? {identificationRequiresConnection:true} : {}),
+      ...(typeof display.replacesDisplayId === "string" ? {replacesDisplayId: display.replacesDisplayId} : {}),
     }];
   });
   return {
@@ -2095,6 +2435,8 @@ function normalizePresentationDisplayInfo(candidate) {
     displays,
     controllerDisplayId: String(candidate.controllerDisplayId || ""),
     recommendedDisplayId: String(candidate.recommendedDisplayId || ""),
+    ...(candidate.preferRecommendedOnDisconnect === true ? {preferRecommendedOnDisconnect: true} : {}),
+    ...(candidate.discoveryStatus === undefined ? {} : {discoveryStatus: candidate.discoveryStatus}),
   };
 }
 
@@ -2130,10 +2472,10 @@ function applyPresentationDisplayInfo(candidate) {
   state.presentationDisplayInfo = info;
   state.presentationDisplayError = "";
   if (state.presentationSession.phase === "inactive" && !state.presentationSelectionInitialized) {
-    state.presentationSelectionInitialized = true;
     if (info.displays.some(
       (display) => display.id === info.recommendedDisplayId && display.selectable,
     )) {
+      state.presentationSelectionInitialized = true;
       state.presentationSelectedDisplayId = info.recommendedDisplayId;
     }
   }
@@ -2144,7 +2486,9 @@ function applyPresentationDisplayInfo(candidate) {
       (display) => display.id === state.presentationSelectedDisplayId && display.selectable,
     )
   ) {
-    state.presentationSelectedDisplayId = "";
+    state.presentationSelectedDisplayId = info.displays.find(display => display.selectable
+      && display.replacesDisplayId === state.presentationSelectedDisplayId)?.id
+      || (info.preferRecommendedOnDisconnect ? info.recommendedDisplayId : "");
   }
   const selected = info.displays.find(
     (display) => display.id === state.presentationSelectedDisplayId,
@@ -2186,7 +2530,7 @@ async function refreshPresentationDisplays({ announceError = false } = {}) {
     if (announceError) {
       setAppMessage(t("display.presentationDiscoveryFailed", {
         message: state.presentationDisplayError,
-      }), true);
+      }), true, "display.presentationDiscoveryFailed");
     }
     return null;
   } finally {
@@ -2202,6 +2546,7 @@ async function refreshPresentationDisplays({ announceError = false } = {}) {
 async function showPresentationDisplayIdentifiers({ announceError = false } = {}) {
   const invoke = tauriInvoke("presentation");
   const displayIds = (state.presentationDisplayInfo?.displays || [])
+    .filter(display => display && (display.identifiable !== false || display.identificationRequiresConnection === true))
     .map((display) => display.id)
     .filter(Boolean);
   if (
@@ -2221,19 +2566,42 @@ async function showPresentationDisplayIdentifiers({ announceError = false } = {}
       displayIds,
       theme: normalizeTheme(state.theme),
       language: normalizeLanguage(state.language),
+      ...(globalThis.document?.documentElement?.dataset?.hostPlatform === "ios" ? presentationIdentifierAppearance(displayIds) : {}),
     });
     return true;
   } catch (error) {
     if (announceError) {
       setAppMessage(t("display.identificationFailed", {
         message: error?.message || String(error),
-      }), true);
+      }), true, "display.identificationFailed");
     }
     return false;
   } finally {
     state.presentationIdentifiersBusy = false;
     renderPresentationOutputControl();
   }
+}
+
+function presentationIdentifierAppearance(displayIds) {
+  // Resolve the real shared theme tokens once, on explicit Identify. Send only
+  // five bounded sRGB tuples; native code accepts no arbitrary CSS or HTML.
+  const probe=document.createElement("span"),canvas=document.createElement("canvas");
+  canvas.width=canvas.height=1;
+  probe.style.cssText="position:fixed;visibility:hidden;pointer-events:none;width:1px;height:1px";
+  document.body.append(probe);
+  try {
+    const context=canvas.getContext("2d");
+    if(!context)throw new Error("display_unavailable");
+    const read=(property,value)=>{
+      probe.style.setProperty(property,value);
+      const style=getComputedStyle(probe),color=property==="border"?style.borderTopColor:style.getPropertyValue(property);
+      context.clearRect(0,0,1,1);context.fillStyle=color;context.fillRect(0,0,1,1);
+      return Array.from(context.getImageData(0,0,1,1).data);
+    };
+    return {displayNumbers:Object.fromEntries(displayIds.map(id=>[id,presentationDisplayNumber(id)])),
+      colors:{fill:read("background-color","var(--settings-panel-bg)"),ink:read("color","var(--ink)"),muted:read("color","var(--muted)"),accent:read("color","var(--accent)"),outline:read("border","var(--settings-panel-border)")},
+      reduceMotion:Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches)};
+  }finally{probe.remove();}
 }
 
 function dismissPresentationDisplayIdentifiers() {
@@ -2247,6 +2615,7 @@ function dismissPresentationDisplayIdentifiers() {
 const presentationDisplayRefreshDebounceMs = 280;
 
 function schedulePresentationDisplayRefreshFromWindowEvent() {
+  state.performanceRecording?.geometryChanged();
   if (
     !state.presentationSettingsOpen
     || state.presentationSession.phase !== "inactive"
@@ -2273,14 +2642,16 @@ function schedulePresentationDisplayRefreshFromWindowEvent() {
 }
 
 function presentationDisplayById(displayId) {
-  return state.presentationDisplayInfo?.displays?.find(
-    (display) => display.id === displayId,
+  const displays = state.presentationDisplayInfo?.displays;
+  return (Array.isArray(displays) ? displays : []).find(
+    (display) => display?.id === displayId,
   ) || null;
 }
 
 function presentationDisplayNumber(displayId) {
-  const index = (state.presentationDisplayInfo?.displays || []).findIndex(
-    (display) => display.id === displayId,
+  const displays = state.presentationDisplayInfo?.displays;
+  const index = (Array.isArray(displays) ? displays : []).findIndex(
+    (display) => display?.id === displayId,
   );
   return index >= 0 ? index + 1 : 0;
 }
@@ -2387,7 +2758,9 @@ function createPresentationDisplayOption(
     ? `${display.width} × ${display.height}`
     : t("display.resolutionUnknown");
   const builtInSuffix = display.builtIn ? ` · ${t("display.builtInDisplay")}` : "";
-  detail.textContent = display.mirrored
+  detail.textContent = display.requiresConnection
+    ? t("display.connectForScreenInfo")
+    : display.mirrored
     ? `${resolution} · ${t("display.presentationMirrored")}`
     : display.identityStable && display.identityQuality === "stable"
       ? `${resolution}${builtInSuffix}`
@@ -2429,22 +2802,41 @@ function createPresentationHostDisplayOption(display) {
   return button;
 }
 
+function presentationDiscoveryStatus() {
+  if (typeof tauriInvoke("presentation") !== "function") return "unsupported";
+  if (state.presentationDisplayBusy) return "discovering";
+  if (state.presentationDisplayError) return "failed";
+  const info = state.presentationDisplayInfo;
+  if (!info) return "discovering";
+  if (!Array.isArray(info.displays) || info.displays.some(display => !display || typeof display !== "object")) return "failed";
+  const selectable = info.displays.some(display => display.selectable);
+  if (info.discoveryStatus) {
+    if (!["available", "no_targets", "mirroring_only", "unsupported"].includes(info.discoveryStatus)) return "failed";
+    if ((info.discoveryStatus === "available") !== selectable) return "failed";
+    return info.discoveryStatus;
+  }
+  return selectable ? "available"
+    : info.displays.some(display => display.mirrored === true) ? "mirroring_only" : "no_targets";
+}
+
 function renderPresentationDisplayList() {
   const list = elements.presentationDisplayList;
   if (!list) {
     return;
   }
-  const displays = state.presentationDisplayInfo?.displays || [];
+  const displays = Array.isArray(state.presentationDisplayInfo?.displays)
+    ? state.presentationDisplayInfo.displays.filter(display => display && typeof display === "object") : [];
+  const discovery = presentationDiscoveryStatus();
+  list.dataset.discoveryStatus = discovery;
   const fragment = document.createDocumentFragment();
   for (const display of displays) {
     fragment.append(createPresentationDisplayOption(display));
   }
-  if (!displays.some((display) => display.selectable)) {
+  if (discovery !== "available") {
     const empty = document.createElement("p");
     empty.className = "presentation-display-empty";
-    empty.textContent = state.presentationDisplayError
-      ? t("display.presentationUnavailable")
-      : t("display.presentationNoExternalDisplay");
+    empty.setAttribute("role", "status");
+    empty.textContent = t(`display.discovery.${discovery}`);
     fragment.append(empty);
   }
   if (state.presentationDisplayBusy) {
@@ -2490,21 +2882,26 @@ function renderPresentationOutputControl() {
     return;
   }
   const nativeAvailable = typeof tauriInvoke("presentation") === "function";
+  const discovery = presentationDiscoveryStatus();
   settings.classList.toggle("hidden", false);
   if (!nativeAvailable) {
     button.disabled = true;
     button.removeAttribute("aria-busy");
-    setElementAttribute(button, "aria-label", t("display.presentationUnavailable"));
-    setTextContent(status, t("display.presentationUnavailable"));
+    setElementAttribute(button, "aria-label", t("display.discovery.unsupported"));
+    setTextContent(status, t("display.discovery.unsupported"));
     setTextContent(elements.presentationOutputSummary, t("display.outputOff"));
-    setTextContent(elements.presentationOutputMeta, t("display.presentationUnavailable"));
+    setTextContent(elements.presentationOutputMeta, t("display.discovery.unsupported"));
+    if (elements.presentationRefreshButton) elements.presentationRefreshButton.disabled = true;
     if (elements.presentationIdentifyButton) {
       elements.presentationIdentifyButton.disabled = true;
       elements.presentationIdentifyButton.removeAttribute("aria-busy");
     }
+    renderPresentationDisplayList();
     return;
   }
-  const session = state.presentationSession;
+  // The network lease does not turn on the physical display switch.
+  const networkRenderer = state.presentationSession.mode === "networkRenderer";
+  const session = networkRenderer ? { ...state.presentationSession, phase: "inactive" } : state.presentationSession;
   const selectedId = session.selectedOutputDisplayId || state.presentationSelectedDisplayId;
   const selected = presentationDisplayById(selectedId);
   const hostDisplayId = typeof resolvedPresentationHostDisplayId === "function"
@@ -2512,9 +2909,7 @@ function renderPresentationOutputControl() {
     : "";
   const requiresHostConfirmation = Boolean(selected?.controller && !hostDisplayId);
   const monitorName = selected?.name || t("display.secondaryDisplay");
-  const hasSelectableDisplay = Boolean(
-    state.presentationDisplayInfo?.displays?.some((display) => display.selectable),
-  );
+  const hasSelectableDisplay = discovery === "available";
   const noExternalDisplayAvailable = (
     session.phase === "inactive"
       && !state.presentationDisplayBusy
@@ -2522,7 +2917,9 @@ function renderPresentationOutputControl() {
       && Boolean(state.presentationDisplayInfo)
       && !hasSelectableDisplay
   );
-  const statusText = state.presentationControlBusy
+  const statusText = session.phase === "inactive" && ["unsupported", "mirroring_only"].includes(discovery)
+    ? t(`display.discovery.${discovery}`)
+    : state.presentationControlBusy
     ? t("display.presentationTransitioning")
     : session.phase === "active"
       ? t("display.presentationActive", { monitor: monitorName })
@@ -2544,7 +2941,9 @@ function renderPresentationOutputControl() {
       : session.phase === "inactive"
         ? t("display.outputOff")
         : t("display.presentationTransitioning");
-  const metaText = state.presentationDisplayBusy
+  const metaText = ["unsupported", "mirroring_only", "failed"].includes(discovery)
+    ? t(`display.discovery.${discovery}`)
+    : state.presentationDisplayBusy
     ? t("display.detectingDisplays")
     : state.presentationDisplayError
       ? t("display.presentationUnavailable")
@@ -2552,10 +2951,11 @@ function renderPresentationOutputControl() {
         ? t("display.displayCount", { count: state.presentationDisplayInfo.monitorCount })
         : t("display.detectingDisplays");
   const canActivate = session.phase === "inactive"
+    && discovery === "available"
     && Boolean(selected?.selectable)
     && !requiresHostConfirmation;
   const canDeactivate = session.phase === "active" || session.phase === "activating";
-  const disabled = state.presentationControlBusy
+  const disabled = networkRenderer || state.data?.media_output?.target === "purek" || state.presentationControlBusy
     || state.presentationDisplayBusy
     || !(canActivate || canDeactivate);
   const signature = JSON.stringify({
@@ -2566,6 +2966,7 @@ function renderPresentationOutputControl() {
     displayError: state.presentationDisplayError,
     displayBusy: state.presentationDisplayBusy,
     controlBusy: state.presentationControlBusy,
+    networkOutput:networkOutputOwnsPlayback(),
     identifiersBusy: state.presentationIdentifiersBusy,
     language: state.language,
   });
@@ -2597,7 +2998,7 @@ function renderPresentationOutputControl() {
   );
   setClassToggle(elements.presentationRefreshButton, "is-loading", state.presentationDisplayBusy);
   if (elements.presentationRefreshButton) {
-    elements.presentationRefreshButton.disabled = state.presentationDisplayBusy
+    elements.presentationRefreshButton.disabled = discovery === "unsupported" || state.presentationDisplayBusy
       || state.presentationControlBusy
       || session.phase !== "inactive";
     if (state.presentationDisplayBusy) {
@@ -2611,7 +3012,8 @@ function renderPresentationOutputControl() {
       || state.presentationDisplayBusy
       || state.presentationControlBusy
       || session.phase !== "inactive"
-      || !(state.presentationDisplayInfo?.displays?.length);
+      || !(Array.isArray(state.presentationDisplayInfo?.displays)
+        && state.presentationDisplayInfo.displays.some(display => display && (display.identifiable !== false || display.identificationRequiresConnection === true)));
     if (state.presentationIdentifiersBusy) {
       elements.presentationIdentifyButton.setAttribute("aria-busy", "true");
     } else {
@@ -2628,7 +3030,7 @@ async function handlePresentationSession(candidate) {
   }
   await applyPresentationComposition({
     generation: session.generation,
-    composition: ["activating", "active"].includes(session.phase)
+    composition: session.mode === "localDualScreen" && ["activating", "active"].includes(session.phase)
       ? "stageOnly"
       : "combined",
   });
@@ -2641,14 +3043,16 @@ async function handlePresentationSession(candidate) {
     state.presentationSelectedDisplayId = "";
     setAppMessage(t("display.presentationDisconnected"), true);
     await refreshPresentationDisplays();
-  } else if (window.BilikaraAndroidPresentation && session.phase === "inactive"
+  } else if ((window.BilikaraNativePresentation || window.BilikaraAndroidPresentation) && session.phase === "inactive"
     && session.recoveryReason.startsWith("output")) {
-    setAppMessage(t("display.presentationTransitionFailed", {message:session.recoveryReason}), true);
+    setAppMessage(t("display.presentationTransitionFailed", {message:session.recoveryReason}), true, "display.presentationTransitionFailed");
   }
+  window.BilikaraPureK?.syncPresentation();
   return session;
 }
 
 async function activateLocalPresentation() {
+  if(state.data?.media_output?.target === "purek" || state.presentationSession.mode === "networkRenderer")throw new Error(t("mediaOutput.chooseLocal"));
   const invoke = tauriInvoke("presentation");
   const displayId = state.presentationSelectedDisplayId;
   const selected = presentationDisplayById(displayId);
@@ -2675,7 +3079,7 @@ async function deactivateLocalPresentation() {
 }
 
 async function toggleLocalPresentation() {
-  if (state.presentationControlBusy || state.presentationDisplayBusy) {
+  if (state.presentationControlBusy || state.presentationDisplayBusy || state.presentationSession.mode === "networkRenderer") {
     return;
   }
   state.presentationControlBusy = true;
@@ -2689,7 +3093,7 @@ async function toggleLocalPresentation() {
   } catch (error) {
     setAppMessage(t("display.presentationTransitionFailed", {
       message: error?.message || String(error),
-    }), true);
+    }), true, "display.presentationTransitionFailed");
   } finally {
     state.presentationControlBusy = false;
     renderPresentationOutputControl();
@@ -2767,14 +3171,14 @@ function validControllerSeekTarget(value) {
 
 function seekHostPlayer(video, audio, targetTime) {
   if (!video || !validControllerSeekTarget(targetTime)) {
-    return Promise.reject(new Error("Invalid Controller seek target"));
+    return Promise.reject(new Error(t("error.seekTarget")));
   }
   if (!audio || !isActiveSplitPlayer(video, audio)) {
-    return Promise.reject(new Error("The Host player is not ready for seeking"));
+    return Promise.reject(new Error(t("error.seekPlayer")));
   }
   const playbackSession = state.hostPlaybackSession;
   if (!playbackSession.readyCommitted) {
-    const error = new Error("The Host playback session is not ready for seeking");
+    const error = new Error(t("error.seekSession"));
     error.name = "AbortError";
     return Promise.reject(error);
   }
@@ -2783,8 +3187,8 @@ function seekHostPlayer(video, audio, targetTime) {
       const retired = !isCurrentHostPlaybackSession(playbackSession, video, audio);
       const error = new Error(
         retired
-          ? "The Host playback session retired before seeking completed"
-          : "The Host seek was cancelled before completion",
+          ? t("error.seekRetired")
+          : t("error.seekCanceled"),
       );
       if (retired) {
         error.name = "AbortError";
@@ -2817,7 +3221,7 @@ function seekHostPlayer(video, audio, targetTime) {
 async function acknowledgeControllerCommand(generation, sequence) {
   const invoke = tauriInvoke("presentation");
   if (typeof invoke !== "function") {
-    throw new Error("Tauri presentation commands are unavailable");
+    throw new Error(t("error.presentation"));
   }
   await handlePresentationSession(await invoke("acknowledge_presentation_command", {
     generation,
@@ -2850,7 +3254,7 @@ async function applyControllerCommand(candidate) {
       !Number.isSafeInteger(expectedPlaybackGeneration)
       || expectedPlaybackGeneration < 1
     ) {
-      throw new Error("Invalid Controller playback target");
+      throw new Error(t("error.playbackTarget"));
     }
     const playbackSession = state.hostPlaybackSession;
     if (
@@ -2870,20 +3274,20 @@ async function applyControllerCommand(candidate) {
         if (!video || !audio || !setSplitPlaybackIntent(video, audio, true, {
           source: "presentation-controller-play",
         })) {
-          throw new Error("The Host player is not ready to play");
+          throw new Error(t("error.play"));
         }
         break;
       case "pause":
         if (!video || !audio || !setSplitPlaybackIntent(video, audio, false, {
           source: "presentation-controller-pause",
         })) {
-          throw new Error("The Host player is not ready to pause");
+          throw new Error(t("error.pause"));
         }
         break;
       case "seekRelative": {
         const deltaSeconds = Number(envelope.command.deltaSeconds);
         if (!Number.isFinite(deltaSeconds) || deltaSeconds === 0 || Math.abs(deltaSeconds) > 600) {
-          throw new Error("Invalid Controller relative seek command");
+          throw new Error(t("error.relative"));
         }
         const targetTime = Math.max(0, Number(video?.currentTime || 0) + deltaSeconds);
         await seekHostPlayer(video, audio, targetTime);
@@ -2892,7 +3296,7 @@ async function applyControllerCommand(candidate) {
       case "seekAbsolute": {
         const targetSeconds = Number(envelope.command.targetSeconds);
         if (!validControllerSeekTarget(targetSeconds)) {
-          throw new Error("Invalid Controller absolute seek command");
+          throw new Error(t("error.absolute"));
         }
         await seekHostPlayer(video, audio, targetSeconds);
         break;
@@ -2906,7 +3310,7 @@ async function applyControllerCommand(candidate) {
             && state.hostPlaybackSession?.playbackGeneration === expectedPlaybackGeneration
             && isCurrentHostPlaybackSession(state.hostPlaybackSession)
           ) {
-            throw new Error("The Host could not advance to the next track");
+            throw new Error(t("error.next"));
           }
           cancelledByPlaybackProgramChange = true;
         }
@@ -2920,7 +3324,7 @@ async function applyControllerCommand(candidate) {
           || volumePercent > 500
           || typeof envelope.command.muted !== "boolean"
         ) {
-          throw new Error("Invalid Controller volume command");
+          throw new Error(t("error.volume"));
         }
         await setLocalPlayerVolumeAndMuted(volumePercent / 100, envelope.command.muted, {
           reportError: false,
@@ -2928,7 +3332,7 @@ async function applyControllerCommand(candidate) {
         break;
       }
       default:
-        throw new Error("Unsupported Controller command");
+        throw new Error(t("error.command"));
     }
   } catch (error) {
     if (
@@ -2962,8 +3366,7 @@ function hostPlaybackSessionObservedPlaying(
     && session.video === video
     && session.audio === audio
     && isActiveSplitPlayer(video, audio)
-    && !video.paused
-    && !audio.paused
+    && ((!video.paused && !audio.paused) || audio.bilikaraAudioClock?.hasPlayingTail?.())
   );
 }
 
@@ -3056,11 +3459,15 @@ function renderPresentationHostAnnouncement() {
     return null;
   }
   overlay.classList.add("presentation-host-next-song-overlay");
-  renderer.renderOverlay(overlay, presentationHostAnnouncementSnapshot(), {
-    manageVisibility: true,
-    now: 0,
-    primaryIndex: state.data?.playlist?.length ? 1 : null,
-  });
+  const model = presentationHostAnnouncementSnapshot();
+  if (overlay.bilikaraPresentationModel !== model) {
+    renderer.renderOverlay(overlay, model, {
+      manageVisibility: true,
+      now: 0,
+      primaryIndex: state.data?.playlist?.length ? 1 : null,
+    });
+    overlay.bilikaraPresentationModel = model;
+  }
   return overlay;
 }
 
@@ -3108,12 +3515,36 @@ function paintPresentationHostProgress(currentSeconds, durationSeconds) {
   );
 }
 
+function usesIosApplicationTransport() {
+  return document.documentElement.dataset.nativeHost === "true"
+    && document.documentElement.dataset.hostPlatform === "ios";
+}
+
 function renderPresentationHostSurface(session = state.hostPlaybackSession) {
-  const active = typeof presentationCompositionActive === "function"
+  const network = ["purek","native"].includes(state.data?.media_output?.target);
+  const output = state.data?.media_output;
+  const preview=state.nativeOutputPreview?.video();
+  if(preview)preview.muted=presentationCompositionActive();
+  const active = network || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
-    : false;
+    : false);
+  // Native engines have no WebView video controls; every one of them uses
+  // the shared transport row (GStreamer on Linux included).
+  const showTransport = active || ["android", "ios", "macos", "windows", "gstreamer"].includes(session?.engine);
+  const layoutChanged = document.body?.classList.contains("is-presentation-control-host") !== active
+    || Boolean(elements.presentationHostControls && elements.presentationHostControls.hidden === showTransport);
+  document.body?.classList.toggle("is-presentation-control-host", active);
+  if (layoutChanged && typeof schedulePersistentStageMeasurement === "function") schedulePersistentStageMeasurement();
+  // Entering or leaving dual-screen moves a native picture between windows.
+  if (layoutChanged) state.nativeSurfaceTracker?.refresh();
   const currentItem = state.data?.current_item || null;
-  const playback = presentationPlaybackStateModel(session);
+  const playback = network ? {
+    paused: !output.desired_playing,
+    currentTimeSeconds: output.position,
+    durationSeconds: output.duration,
+    canSkip: Boolean(currentItem),
+  } : presentationPlaybackStateModel(session);
+  const busy = state.presentationHostControlBusy || (network && (output.busy || globalThis.BilikaraMediaOutput?.busy?.()));
   if (elements.presentationHostAnnouncement) {
     elements.presentationHostAnnouncement.hidden = !active;
     elements.presentationHostAnnouncement.setAttribute("aria-hidden", String(!active));
@@ -3122,7 +3553,7 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
     }
   }
   if (elements.presentationHostControls) {
-    elements.presentationHostControls.hidden = !active;
+    elements.presentationHostControls.hidden = !showTransport;
   }
   const playLabel = playback.paused ? t("controller.play") : t("controller.pause");
   setTextContent(
@@ -3143,26 +3574,27 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
       ?.classList.toggle("hidden", playback.paused);
   }
   const hasPlayableMedia = Boolean(
-    active
+    showTransport
     && currentItem
-    && session?.readyCommitted
-    && isCurrentHostPlaybackSession(session, session.video, session.audio),
+    && (network || (session?.readyCommitted
+      && isCurrentHostPlaybackSession(session, session.video, session.audio))),
   );
   if (elements.presentationHostPlay) {
-    elements.presentationHostPlay.disabled = !hasPlayableMedia
-      || state.presentationHostControlBusy;
+    elements.presentationHostPlay.disabled = !(hasPlayableMedia || (showTransport && canRetryHostPlaybackReadiness(session)))
+      || busy;
   }
   const durationAvailable = Number(playback.durationSeconds || 0) > 0;
   for (const button of [elements.presentationHostBack, elements.presentationHostForward]) {
     if (button) {
       button.disabled = !hasPlayableMedia
-        || state.presentationHostControlBusy;
+        || busy;
     }
   }
   if (elements.presentationHostProgress) {
     elements.presentationHostProgress.disabled = !hasPlayableMedia
       || !durationAvailable
-      || state.presentationHostControlBusy;
+      || busy;
+    elements.presentationHostProgress.setAttribute("aria-label",t(network?"mediaOutput.seek":"controller.seek"));
   }
   if (!state.presentationHostProgressScrubbing) {
     paintPresentationHostProgress(
@@ -3173,12 +3605,12 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
   if (elements.presentationHostNext) {
     elements.presentationHostNext.disabled = !active
       || !playback.canSkip
-      || state.presentationHostControlBusy;
+      || busy;
   }
   playbackRestartMenu?.refresh();
 }
 
-function publishPresentationPlaybackState(session = state.hostPlaybackSession) {
+function publishPresentationPlaybackState(session = state.hostPlaybackSession, { force = false } = {}) {
   const invoke = tauriInvoke("presentation");
   const capturedVideo = session?.video;
   const capturedAudio = session?.audio;
@@ -3204,9 +3636,9 @@ function publishPresentationPlaybackState(session = state.hostPlaybackSession) {
     generation: state.presentationSession.generation,
     playbackGeneration: session?.playbackGeneration ?? null,
     playbackProgram: session?.playbackProgram ?? null,
-    playbackState,
+    playbackState: { ...playbackState, currentTimeSeconds: Math.floor(playbackState.currentTimeSeconds) },
   });
-  if (signature === state.presentationPlaybackPublishSignature) {
+  if (!force && signature === state.presentationPlaybackPublishSignature) {
     return state.presentationPlaybackPublishPromise || Promise.resolve(null);
   }
   state.presentationPlaybackPublishSignature = signature;
@@ -3218,6 +3650,7 @@ function publishPresentationPlaybackState(session = state.hostPlaybackSession) {
     .then(() => {
       if (
         state.presentationSession.generation !== generation
+        || state.presentationPlaybackPublishSignature !== signature
         || (
           session
             ? !isCurrentHostPlaybackSession(session, capturedVideo, capturedAudio)
@@ -3255,12 +3688,13 @@ function publishPresentationPlaybackState(session = state.hostPlaybackSession) {
 }
 
 function tauriEventListen(capability = "desktop") {
-  if (capability === "presentation" && window.BilikaraAndroidPresentation) return window.BilikaraAndroidPresentation.listen;
+  if (capability === "presentation" && (window.BilikaraNativePresentation || window.BilikaraAndroidPresentation)) return (window.BilikaraNativePresentation || window.BilikaraAndroidPresentation).listen;
   if (typeof document !== "undefined" && document.documentElement?.dataset?.nativeHost === "true" && document.documentElement?.dataset?.hostPlatform !== "desktop") return null;
   return window.__TAURI__?.event?.listen || null;
 }
 
 function teardownLocalPresentationListeners() {
+  stopPresentationOutputHeartbeat();
   state.presentationUnlisteners.splice(0).forEach((unlisten) => {
     try {
       unlisten();
@@ -3326,7 +3760,7 @@ async function initializeLocalPresentation() {
     // A newly loaded audience page asks for the current output through the shell.
     const unlistenOutputRequest = await listen("bilikara-presentation-output-request", (event) => {
       if (Number(event?.payload?.generation) === state.presentationSession.generation) {
-        publishPresentationOutputState();
+        publishPresentationOutputState(undefined, { force: true });
       }
     });
     state.presentationUnlisteners.push(
@@ -3335,7 +3769,7 @@ async function initializeLocalPresentation() {
       unlistenCommand,
       unlistenOutputRequest,
     );
-    if (window.BilikaraAndroidPresentation) {
+    if ((window.BilikaraNativePresentation || window.BilikaraAndroidPresentation)) {
       state.presentationUnlisteners.push(await listen("displays-changed", event => {
         applyPresentationDisplayInfo(event.payload);
       }));
@@ -3390,7 +3824,7 @@ function renderPlayerFullscreenButton() {
   const enabled = canTogglePlayerFullscreen();
   const label = active ? t("player.fullscreenExit") : t("player.fullscreen");
   const title = enabled
-    ? (active ? t("player.fullscreenRemoteExit") : t("player.fullscreenEnterLabel"))
+    ? (active ? t("player.fullscreenExit") : t("player.fullscreenEnterLabel"))
     : supportsPlayerFullscreen()
       ? t("player.fullscreenDisabled")
       : t("player.fullscreenUnsupported");
@@ -3406,7 +3840,7 @@ function renderPlayerFullscreenButton() {
   }
   setTextContent(elements.playerFullscreenLabel, label);
   setElementAttribute(button, "aria-pressed", String(active));
-  setElementAttribute(button, "aria-label", active ? t("player.fullscreenRemoteExit") : title);
+  setElementAttribute(button, "aria-label", active ? t("player.fullscreenExit") : title);
   setElementTitle(button, active ? "" : title);
   syncPlayerFullscreenExpandedWidth();
   if (!active) {
@@ -3420,22 +3854,6 @@ function setPlayerFullscreenRemotePinned(pinned) {
   elements.playerFullscreenControl?.classList.toggle(
     "is-qr-pinned",
     state.playerFullscreenRemotePinned,
-  );
-  elements.playerFullscreenButton?.setAttribute(
-    "aria-expanded",
-    String(state.playerFullscreenRemotePinned),
-  );
-}
-
-function playerFullscreenActivationUsesTouch(event) {
-  const pointerType = state.playerFullscreenLastPointerType;
-  state.playerFullscreenLastPointerType = "";
-  if (pointerType) {
-    return pointerType === "touch";
-  }
-  return Boolean(
-    event?.detail
-    && window.matchMedia?.("(hover: none), (pointer: coarse)")?.matches,
   );
 }
 
@@ -3474,10 +3892,12 @@ async function togglePlayerFullscreen() {
   hideMountedPlayerControls();
   state.playerFullscreenTransitioning = true;
   state.playerFullscreenRevision += 1;
+  const revision = state.playerFullscreenRevision;
   renderPlayerFullscreenButton();
   try {
     let changed;
-    if (typeof tauriInvoke() === "function") {
+    const iosPlatform = iosPlayerFullscreenPlatform();
+    if (iosPlatform || typeof tauriInvoke() === "function") {
       // Desktop has one native fullscreen owner, just like dual-screen output.
       // DOM fullscreen also drives the WebView2 window and must not race it.
       // Hide windowed chrome before the OS expands the window. Keep fullscreen
@@ -3485,9 +3905,13 @@ async function togglePlayerFullscreen() {
       if (entering) {
         document.body?.classList.add("is-tauri-fullscreen-active");
       }
-      changed = await setTauriWindowFullscreen(entering);
+      changed = iosPlatform
+        ? await iosPlatform.setPlayerFullscreen(entering).catch(() => false)
+        : await setTauriWindowFullscreen(entering);
+      if (revision !== state.playerFullscreenRevision) return;
       if (changed || entering) {
         const active = changed ? entering : !entering;
+        elements.playerPanel?.classList.remove("is-native-transport-revealed");
         elements.playerPanel?.classList.toggle("is-tauri-fullscreen", active);
         document.body?.classList.toggle("is-tauri-fullscreen-active", active);
       }
@@ -3501,7 +3925,10 @@ async function togglePlayerFullscreen() {
       changed = await requestElementFullscreen(elements.playerPanel);
     }
     if (!changed) setAppMessage(t("player.fullscreenFailed"), true);
-    if (changed) handleFullscreenChange();
+    if (changed) {
+      handleFullscreenChange();
+      state.performanceRecording?.geometryChanged();
+    }
   } catch {
     setAppMessage(t("player.fullscreenFailed"), true);
   } finally {
@@ -3519,7 +3946,7 @@ async function syncNativePlayerFullscreen(appWindow) {
   try {
     const active = await appWindow.isFullscreen();
     if (!active && !state.playerFullscreenTransitioning && revision === state.playerFullscreenRevision) {
-      elements.playerPanel.classList.remove("is-tauri-fullscreen");
+      elements.playerPanel.classList.remove("is-tauri-fullscreen", "is-native-transport-revealed");
       document.body?.classList.remove("is-tauri-fullscreen-active");
       handleFullscreenChange();
     }
@@ -3564,6 +3991,7 @@ function hidePlayerControls(video) {
   }
   video.controls = false;
   video.removeAttribute("controls");
+  video.bilikaraInlineControls?.hide();
 }
 
 function hideMountedPlayerControls() {
@@ -3574,13 +4002,13 @@ function hideMountedPlayerControls() {
 function scheduleMountedPlayerControlsHide() {
   clearLocalPlayerControlsHideTimer();
   const video = mountedLocalVideoElement();
-  if (!video || !video.controls) {
+  if (!video || (!video.controls && (!video.bilikaraInlineControls || video.bilikaraInlineControls.element.hidden))) {
     return;
   }
-  // Android's UA-shadow controls consume thumb events before the page sees
+  // Mobile UA-shadow controls consume thumb events before the page sees
   // them. Let the WebView fade its own controls instead of removing the entire
   // controls attribute on a timer and aborting an in-progress native drag.
-  if (isAndroidNativePlaybackRuntime()) return;
+  if (isAndroidNativePlaybackRuntime() || globalThis.document?.documentElement?.dataset?.hostPlatform === "ios") return;
   const hideGeneration = state.localPlayerControlsHideGeneration;
   const hideTimer = window.setTimeout(() => {
     if (
@@ -3591,7 +4019,8 @@ function scheduleMountedPlayerControlsHide() {
       return;
     }
     state.localPlayerControlsHideTimer = null;
-    if (state.playerFullscreenInteraction?.holdingPointer()) {
+    if (state.playerFullscreenInteraction?.holdingPointer()
+      || video.bilikaraInlineControls?.element.contains(document.activeElement)) {
       scheduleMountedPlayerControlsHide();
       return;
     }
@@ -3607,14 +4036,21 @@ function revealMountedPlayerControlsForUserInteraction(event) {
   }
   // Incidental focus/hover is not permission to show controls, but must not
   // dismiss controls already revealed by the preceding pointerdown either.
-  if (isPlayerPanelFullscreen() && !state.playerFullscreenInteraction?.allowsReveal(event)) return;
+  const inline = globalThis.document?.documentElement?.dataset?.hostPlatform === "ios";
+  if (inline && ["pointerenter", "pointermove", "pointerdown", "touchstart"].includes(event?.type)) return;
+  if (isPlayerPanelFullscreen() && !(inline && event?.type === "click")
+    && !state.playerFullscreenInteraction?.allowsReveal(event)) return;
   const video = mountedLocalVideoElement();
   if (!video) {
     return;
   }
+  // After the first tap, WebKit owns the visibility of its system overlay.
+  // Reapplying the controls attribute on every bubbled tap reveals it again
+  // just as the UA tries to hide it. Native seek/play gestures keep ownership.
+  if (inline && video.controls) return;
   const { video: splitVideo, audio } = activeLocalPlayerElements();
   if (
-    audio
+    !inline && audio
     && splitVideo === video
     && (
       state.localPlaybackStartState === "pending"
@@ -3672,9 +4108,11 @@ function toggleMountedLocalPlayback() {
 }
 
 async function handlePresentationHostControl(action, button) {
+  const network = networkOutputOwnsPlayback();
   if (
-    !presentationCompositionActive()
+    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos", "windows"].includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
+    || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
     || !button
   ) {
     return;
@@ -3685,6 +4123,17 @@ async function handlePresentationHostControl(action, button) {
   button.setAttribute("aria-busy", "true");
   renderPresentationHostSurface(session);
   try {
+    if (network) {
+      const item = state.data?.current_item;
+      const command = {toggle:"toggle-play",seek:"seek-absolute","seek-relative":"seek-relative",next:"next-track"}[action];
+      if (!item || !command) return;
+      const body = {action:command,item_id:item.id,playback_generation:state.data.playback_generation};
+      if (action === "seek") body.target_seconds = Number(elements.presentationHostProgress?.value || 0);
+      if (action === "seek-relative") body.delta_seconds = Number(button.dataset.delta || 0);
+      const outcome = await apiPostExactStateCommand("/api/player/control",body);
+      if (outcome.snapshotAccepted) render();
+      return;
+    }
     if (action === "toggle") {
       toggleMountedLocalPlayback();
     } else if (action === "seek" || action === "seek-relative") {
@@ -3897,13 +4346,14 @@ function activeRequestScrollOwner() {
   const subview = normalizeRequestSubview(state.requestSubview);
   if (subview === "search") {
     return normalizeSearchMode(state.searchMode) === "shared"
-      ? elements.larkSearchResults
+      ? elements.sharedSearchResults
       : elements.searchResults;
   }
   if (subview === "discover") {
     if (state.catalogAdvancedTool) {
       return elements.catalogAdvancedView;
     }
+    if (elements.requestWorkspace?.dataset.resultScrollOwner === "panel") return elements.requestWorkspace;
     const mode = normalizeDiscoverMode(state.discoverMode);
     if (mode === "categories") {
       return state.categoryBrowseLevel === "detail"
@@ -3996,7 +4446,9 @@ function restoreRequestScrollPosition() {
     state.requestScrollRestoring = true;
     owner.scrollTop = expectedScrollTop;
     window.requestAnimationFrame(() => {
-      if (state.requestScrollRestoreToken !== restoreToken || activeRequestScrollOwner() !== owner) {
+      if (state.requestScrollRestoreToken !== restoreToken) return;
+      if (activeRequestScrollOwner() !== owner) {
+        state.requestScrollRestoring = false;
         return;
       }
       owner.scrollTop = expectedScrollTop;
@@ -4080,7 +4532,7 @@ function syncHostSearchCounts() {
     const total = known ? data.matched_count : search.items.length;
     const label = known ? "pagination.countTotal" : "pagination.countReturned";
     summary.textContent = t(label, {count: total});
-    const container = mode === "shared" ? elements.larkSearchResults : elements.searchResults;
+    const container = mode === "shared" ? elements.sharedSearchResults : elements.searchResults;
     const record = androidBrowsePages.get(container);
     if (record && !record.frame.hidden) record.pager.update(androidBrowseOptions(container, search.items, t("search.empty")));
   }
@@ -4101,7 +4553,7 @@ function syncSearchModeSelection() {
     setRequestPanelVisibility(panel, panel.dataset.searchPanel === activeMode);
   });
   window.BilikaraBrowseSearch?.primary(elements.searchForm, {translate:t});
-  window.BilikaraBrowseSearch?.primary(elements.larkSearchForm, {translate:t});
+  window.BilikaraBrowseSearch?.primary(elements.sharedSearchForm, {translate:t});
   syncRequestSessionUserNoticePlacement();
 }
 
@@ -4123,6 +4575,9 @@ function syncDiscoverModeSelection() {
     );
   });
   setRequestPanelVisibility(elements.catalogAdvancedView, advancedOpen);
+  elements.catalogAdvancedView?.classList.toggle("has-catalog-tool", advancedOpen);
+  elements.requestWorkspace?.classList.toggle("has-catalog-tool", advancedOpen);
+  elements.hostWorkspaceRegion?.classList.toggle("has-catalog-tool", advancedOpen);
   if (!advancedOpen) {
     if (activeMode === "categories") {
       renderCategoryBrowseView();
@@ -4208,12 +4663,12 @@ function closeRequestDetailForNavigation() {
   return true;
 }
 
-function activateRequestSubview(subview, { focusTab = false } = {}) {
+function activateRequestSubview(subview, { focusTab = false, rememberScroll = true } = {}) {
   const nextSubview = normalizeRequestSubview(subview, "");
   if (!nextSubview) {
     return false;
   }
-  rememberRequestScrollPosition();
+  if (rememberScroll) rememberRequestScrollPosition();
   const changed = state.requestSubview !== nextSubview;
   if (changed) leaveSourceEditors();
   if (changed) {
@@ -4231,6 +4686,7 @@ function activateRequestSubview(subview, { focusTab = false } = {}) {
       .find((button) => button.dataset.requestView === nextSubview)
       ?.focus({ preventScroll: true });
   }
+  globalThis.BilikaraHostLayout?.rememberSubTabs?.();
   return changed;
 }
 
@@ -4253,6 +4709,7 @@ function activateSearchMode(mode, { focusTab = false } = {}) {
       .find((button) => button.dataset.searchMode === nextMode)
       ?.focus({ preventScroll: true });
   }
+  globalThis.BilikaraHostLayout?.rememberSubTabs?.();
   return changed;
 }
 
@@ -4279,6 +4736,7 @@ function activateDiscoverMode(mode, { focusTab = false } = {}) {
       .find((button) => button.dataset.discoverMode === nextMode)
       ?.focus({ preventScroll: true });
   }
+  globalThis.BilikaraHostLayout?.rememberSubTabs?.();
   return changed;
 }
 
@@ -4303,6 +4761,7 @@ function activateSourcesMode(mode, { focusTab = false } = {}) {
       .find((button) => button.dataset.sourcesMode === nextMode)
       ?.focus({ preventScroll: true });
   }
+  globalThis.BilikaraHostLayout?.rememberSubTabs?.();
   return changed;
 }
 
@@ -4350,12 +4809,17 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
     && hostRequestWorkspaceUsesOverlay();
   const narrowToolSheet = hostNarrowToolSheetUsesOverlay();
   if (narrowToolSheet && !state.hostNarrowToolSheetActive) {
-    // Resizing while editing must not hide/inert the active form. Keep the
-    // shared tool drawer open for that focus owner; idle layouts still fold.
-    state.hostWorkspaceOverlayOpen = typeof document !== "undefined"
-      && Boolean(elements.hostWorkspaceRegion?.contains?.(document.activeElement)
-        || state.sessionUserEditor?.editor?.node.contains(document.activeElement));
+    // A temporary two-column layout must not erase an explicitly opened drawer.
+    // Fresh idle layouts still fold; an active focus owner also keeps it open.
+    state.hostWorkspaceOverlayOpen = state.hostWorkspaceOverlayRestoreOpen
+      || typeof document !== "undefined"
+        && Boolean(elements.hostWorkspaceRegion?.contains?.(document.activeElement)
+          || state.sessionUserEditor?.editor?.node.contains(document.activeElement));
+    state.hostWorkspaceOverlayRestoreOpen = false;
   } else if (!narrowToolSheet) {
+    if (state.hostNarrowToolSheetActive) {
+      state.hostWorkspaceOverlayRestoreOpen = state.hostWorkspaceOverlayOpen;
+    }
     state.hostWorkspaceOverlayOpen = false;
   }
   state.hostNarrowToolSheetActive = narrowToolSheet;
@@ -4430,6 +4894,7 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
     scheduleQueueScrollOwnershipSync();
   }
   globalThis.BilikaraHostLayout?.syncVisibility();
+  globalThis.syncContributorSettings?.(activeWorkspace === "settings" && !narrowToolSheetClosed);
   if (
     previousNarrowToolLayout
     && previousNarrowToolLayout !== nextNarrowToolLayout
@@ -4613,7 +5078,7 @@ function openExpandedRequestWorkspace() {
     const tabsAnchor = document.createComment("compact request tabs position");
     tabs.before(tabsAnchor);
     state.requestWorkspaceExpansion.tabs = { node: tabs, anchor: tabsAnchor };
-    panel.querySelector(".request-workspace-head").insertBefore(tabs, elements.requestWorkspaceExpand.parentElement);
+    panel.querySelector(".request-workspace-navigation").insertBefore(tabs, elements.requestWorkspaceExpand.parentElement);
   }
   // Move the existing forms, never clone them or touch the media tree.
   elements.requestWorkspaceModalCard.append(panel);
@@ -4661,9 +5126,46 @@ function trapDeveloperDialogFocus(event, dialog) {
   }
 }
 
+function hostTwoColumnsFit(bounds, { includeDesktopChrome = false } = {}) {
+  if (!bounds || typeof window.getComputedStyle !== "function") return false;
+  const style = window.getComputedStyle(elements.appShell);
+  const rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+  const length = name => parseFloat(style.getPropertyValue(name)) || 0;
+  const gap = length("--host-shell-gap") || 12;
+  // Android measures the desktop shell's available space even while the phone
+  // dock is visible. The phone layout must not change its own admission input.
+  const inlineChrome = includeDesktopChrome
+    ? 2 * length("--host-shell-padding-inline") + length("--host-rail-width") + gap : 0;
+  const blockChrome = includeDesktopChrome
+    ? length("--host-shell-header-height") + length("--host-shell-header-gap") + length("--host-shell-padding-bottom") : 0;
+  return bounds.width - inlineChrome >= (length("--host-stage-min-rem") + length("--host-workspace-min-rem")) * rem + gap
+    && bounds.height - blockChrome >= length("--host-two-column-min-block-rem") * rem;
+}
+
+function syncHostColumnAdmission() {
+  const root = document.documentElement;
+  if (state.stageLayoutFrozen) return root.dataset.hostColumns || "compact";
+  const recording = state.performanceRecording;
+  if (recording) recording.counts.columns++;
+  if (globalThis.BilikaraHostLayout?.isPortrait()) {
+    if (recording && root.dataset.hostColumns !== "phone") recording.counts.columns_changes++;
+    root.dataset.hostColumns = "phone";
+    return "phone";
+  }
+  const bounds = elements.hostContentRegion?.getBoundingClientRect?.();
+  if (!bounds || typeof window.getComputedStyle !== "function") return "compact";
+  // Android admits the landscape shell only when it has room for two columns.
+  const androidLandscape = root.dataset.hostPlatform === "android" && globalThis.BilikaraHostLayout;
+  const layout = androidLandscape || hostTwoColumnsFit(bounds) ? "two" : "compact";
+  if (root.dataset.hostColumns !== layout) {
+    root.dataset.hostColumns = layout;
+    if (recording) recording.counts.columns_changes++;
+  }
+  return layout;
+}
+
 function narrowHostViewport() {
-  return typeof window !== "undefined"
-    && Boolean(window.matchMedia?.("(max-width: 1179px)")?.matches);
+  return syncHostColumnAdmission() === "compact";
 }
 
 function syncNarrowToolLayout() {
@@ -4698,11 +5200,12 @@ function syncNarrowToolLayout() {
   const variantHeight = elements.audioVariantAnchor && !elements.audioVariantAnchor.hidden
     ? elements.audioVariantAnchor.getBoundingClientRect?.().height || 0
     : 0;
-  const presentationActive = typeof presentationCompositionActive === "function"
+  const presentationActive = ["purek","native"].includes(state.data?.media_output?.target) || (typeof presentationCompositionActive === "function"
     ? presentationCompositionActive()
-    : false;
-  const presentationControlsHeight = presentationActive
-    && elements.presentationHostControls
+    : false);
+  // The transport row also shows for native local engines; a hidden or
+  // undisplayed row measures zero.
+  const presentationControlsHeight = elements.presentationHostControls
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect?.().height || 0
     : 0;
@@ -4884,6 +5387,7 @@ function activateHostWorkspace(workspace, { inputOrigin = "pointer" } = {}) {
       console.warn("加载历史场次失败:", error);
     });
   }
+  if (nextWorkspace === "settings") void refreshAndroidDiagnosticsSupport();
   restoreHostWorkspaceScrollPosition(nextWorkspace);
   globalThis.BilikaraHostLayout?.workspaceActivated(nextWorkspace, inputOrigin);
 
@@ -5053,7 +5557,7 @@ function closeOrdinaryPopoverForEscape() {
 }
 
 function stageControlsAreInline() {
-  return elements.appShell?.dataset.stageControlsLayout === "inline";
+  return elements.appShell?.dataset.stageControlsLayout?.startsWith("inline") === true;
 }
 
 function measureStageControlTrayNaturalSize(width, { layout = "", density = "" } = {}) {
@@ -5075,6 +5579,7 @@ function measureStageControlTrayNaturalSize(width, { layout = "", density = "" }
   tray.hidden = false;
   tray.style.width = `${Math.max(280, Math.round(width))}px`;
   tray.style.maxHeight = "none";
+  if (state.performanceRecording) state.performanceRecording.counts.tray_write_read_passes++;
   const visibleChildren = (container) => [...(container?.children || [])]
     .filter((child) => !child.hidden && (child.offsetWidth || child.offsetHeight));
   const controlsStayOnOneRow = [
@@ -5101,9 +5606,11 @@ function measureStageControlTrayNaturalSize(width, { layout = "", density = "" }
     .every((panel) => {
       const copy = panel.querySelector(".av-sync-copy")?.getBoundingClientRect?.();
       const controls = panel.querySelector(".av-sync-controls")?.getBoundingClientRect?.();
-      return copy && controls
-        && controls.left >= copy.right - 1
-        && Math.min(copy.bottom, controls.bottom) - Math.max(copy.top, controls.top) > 0;
+      return copy && controls && (
+        (controls.left >= copy.right - 1
+          && Math.min(copy.bottom, controls.bottom) - Math.max(copy.top, controls.top) > 0)
+        || (controls.top >= copy.bottom - 1 && controls.left >= panel.getBoundingClientRect().left - 1)
+      );
     });
   const labelledButtonsFit = [...tray.querySelectorAll("button")]
     .filter((button) => !button.hidden && (button.offsetWidth || button.offsetHeight))
@@ -5138,6 +5645,7 @@ function measureStageControlTrayNaturalSize(width, { layout = "", density = "" }
 }
 
 function findStageControlFit(width, { layout = "" } = {}) {
+  if (state.performanceRecording) state.performanceRecording.counts.control_fit++;
   const availableWidth = Math.max(0, Number(width || 0));
   const densities = ["full", "compact", "plain"];
   let fallback = { density: "plain", size: { width: 0, height: 0, contentFits: false } };
@@ -5290,6 +5798,7 @@ function setStageControlTrayOpen(open, { restoreFocus = false, moveFocus = true 
 // Shared by desktop and Android: wrap only complete titles, otherwise use
 // the existing short-overflow motion or continuous long-title loop.
 function measureCurrentTitle({allowTwoLines, titleHeightSlack}) {
+  if (state.performanceRecording) state.performanceRecording.counts.title++;
   const titleNode = elements.currentTitle;
   const titleTextNode = elements.currentTitleText || titleNode;
   const titleStyle = titleNode ? window.getComputedStyle(titleNode) : null;
@@ -5304,6 +5813,7 @@ function measureCurrentTitle({allowTwoLines, titleHeightSlack}) {
   let titleNaturalWrappedHeight = titleLineHeight;
   if (allowTwoLines && titleOverflowsSingleLine && titleNode && titleTextNode) {
     titleNode.classList.add("is-measuring-two-line");
+    if (state.performanceRecording) state.performanceRecording.counts.title_write_read_passes++;
     titleNaturalWrappedHeight = titleTextNode.scrollHeight - titlePaintPadding;
     titleNode.classList.remove("is-measuring-two-line");
   }
@@ -5335,9 +5845,19 @@ function measureCurrentTitle({allowTwoLines, titleHeightSlack}) {
 
 function measurePersistentStage() {
   state.stageMeasureFrame = null;
+  const recording = state.performanceRecording;
+  if (state.stageLayoutFrozen) {
+    if (recording) recording.counts.frozen_skips++;
+    return elements.appShell?.dataset.stageMode;
+  }
+  return recording ? recording.measure(fitPersistentStage) : fitPersistentStage();
+}
+
+function fitPersistentStage() {
   if (!elements.appShell || !elements.leftColumn || !elements.playerPanel) {
     return "compact";
   }
+  const columns = syncHostColumnAdmission();
   const titleNode = elements.currentTitle;
   titleNode?.classList.remove("is-two-line", "is-scrolling");
   titleNode?.style.removeProperty("--host-current-title-marquee-offset");
@@ -5354,15 +5874,30 @@ function measurePersistentStage() {
     elements.appShell.dataset.stageControlDensity = "compact";
     elements.playerPanel.style.removeProperty("--stage-frame-inline-size");
     elements.playerPanel.style.removeProperty("--stage-frame-block-size");
+    if (state.performanceRecording) state.performanceRecording.counts.frame_writes++;
     if (changed || !state.stageControlTrayOpen) {
       clearStageControlTrayPosition();
       setStageControlTrayOpen(true, {moveFocus: false});
     }
     syncAudioVariantOverflow();
+    const groups = Array.from(elements.stageExtendedControls?.children || [])
+      .filter(group => !group.hidden && group.offsetHeight);
+    const lastGroup = groups[groups.length - 1];
+    if (lastGroup && elements.stageControlTray) {
+      const end = lastGroup.getBoundingClientRect();
+      const controls = elements.stageExtendedControls.getBoundingClientRect();
+      const trayStyle = getComputedStyle(elements.stageControlTray);
+      const scrollInsets = (parseFloat(trayStyle.paddingTop)||0) + (parseFloat(trayStyle.paddingBottom)||0);
+      const minimum = `${Math.ceil(end.height + Math.max(0, controls.bottom - end.bottom) + scrollInsets)}px`;
+      if (elements.stageControlTray.style.getPropertyValue("--stage-controls-min-block-size") !== minimum) {
+        elements.stageControlTray.style.setProperty("--stage-controls-min-block-size", minimum);
+      }
+    }
     return "portrait";
   }
-  const narrowShell = Boolean(window.matchMedia?.("(max-width: 1179px)")?.matches);
-  const presentationActive = presentationCompositionActive();
+  elements.stageControlTray?.style.removeProperty("--stage-controls-min-block-size");
+  const narrowShell = columns !== "two";
+  const presentationActive = presentationCompositionActive() || networkOutputOwnsPlayback();
   const presentationContextChanged = state.stageMeasuredPresentationActive !== presentationActive;
   state.stageMeasuredPresentationActive = presentationActive;
   const panelStyle = window.getComputedStyle(elements.playerPanel);
@@ -5377,8 +5912,9 @@ function measurePersistentStage() {
   const variantHeight = elements.audioVariantAnchor && !elements.audioVariantAnchor.hidden
     ? elements.audioVariantAnchor.getBoundingClientRect().height
     : 0;
-  const presentationControlsHeight = presentationActive
-    && elements.presentationHostControls
+  // Native local engines show the same transport row below the stage; its
+  // height is reserved whenever it is displayed, not only for dual-screen.
+  const presentationControlsHeight = elements.presentationHostControls
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect().height
     : 0;
@@ -5419,7 +5955,13 @@ function measurePersistentStage() {
     && inlineHeightSlack >= -1;
   const previousLayout = elements.appShell.dataset.stageControlsLayout;
   const fitHysteresis = 16;
-  const inlineControls = narrowShell
+  const minimumControlHeight = Math.min(trayHeight, 112 * (parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16) / 16);
+  const availableInlineHeight = innerHeight - headerHeight - variantHeight
+    - presentationControlsHeight - desiredInlineFrameHeight - (panelGap * persistentRowGapCount);
+  const scrollableControlsFit = !narrowShell && inlineWidthSlack >= -1
+    && inlineTraySize.contentFits && trayHeight > 0
+    && availableInlineHeight >= minimumControlHeight;
+  const inlineControls = scrollableControlsFit || (narrowShell
     ? fullFrameWithInlineControlsFits
     : presentationContextChanged
       ? fullFrameWithInlineControlsFits
@@ -5427,8 +5969,9 @@ function measurePersistentStage() {
         ? fullFrameWithInlineControlsFits || inlineFitSlack >= -fitHysteresis
         : previousLayout === "popup"
           ? fullFrameWithInlineControlsFits && inlineFitSlack >= fitHysteresis
-          : fullFrameWithInlineControlsFits;
-  const controlLayout = inlineControls ? "inline" : "popup";
+          : fullFrameWithInlineControlsFits);
+  const controlLayout = !inlineControls ? "popup" : narrowShell ? "inline"
+    : fullFrameWithInlineControlsFits ? "inline-natural" : "inline-scrollable";
   const popupHeightSlack = innerHeight - (
     headerHeight
       + variantHeight
@@ -5437,7 +5980,9 @@ function measurePersistentStage() {
       + toggleHeight
       + (panelGap * persistentRowGapCount)
   );
-  const titleHeightSlack = inlineControls ? inlineHeightSlack : popupHeightSlack;
+  const titleHeightSlack = scrollableControlsFit
+    ? availableInlineHeight - minimumControlHeight
+    : inlineControls ? inlineHeightSlack : popupHeightSlack;
   const titleCanUseTwoLines = measureCurrentTitle({allowTwoLines: !narrowShell, titleHeightSlack});
   if (titleCanUseTwoLines) {
     headerHeight = elements.playerPanel.querySelector(".panel-head")?.getBoundingClientRect().height || headerHeight;
@@ -5446,9 +5991,13 @@ function measurePersistentStage() {
     ? inlineFit
     : findStageControlFit(Math.min(860, Math.max(280, window.innerWidth - 24)), { layout: "popup" });
   const controlDensity = popupFit.density;
+  const controlRegionHeight = controlLayout === "inline-scrollable"
+    ? Math.max(minimumControlHeight, innerHeight - headerHeight - variantHeight
+      - presentationControlsHeight - desiredInlineFrameHeight - (panelGap * persistentRowGapCount))
+    : trayHeight;
   const reservedControlsHeight = inlineControls
     ? headerHeight + variantHeight + presentationControlsHeight
-      + trayHeight + (panelGap * persistentRowGapCount)
+      + controlRegionHeight + (panelGap * persistentRowGapCount)
     : headerHeight + variantHeight + presentationControlsHeight
       + toggleHeight + (panelGap * persistentRowGapCount);
   const frameHeight = Math.max(0, Math.min(fullFrameHeight, innerHeight - reservedControlsHeight));
@@ -5464,6 +6013,8 @@ function measurePersistentStage() {
   elements.appShell.dataset.stageControlDensity = controlDensity;
   elements.playerPanel.style.setProperty("--stage-frame-inline-size", `${Math.floor(frameWidth)}px`);
   elements.playerPanel.style.setProperty("--stage-frame-block-size", `${Math.floor(frameHeight)}px`);
+  elements.playerPanel.style.setProperty("--stage-control-region-block-size", `${Math.floor(controlRegionHeight)}px`);
+  if (state.performanceRecording) state.performanceRecording.counts.frame_writes++;
   if (previousLayout !== controlLayout) {
     if (inlineControls) {
       state.stageControlInlineCollapsed = false;
@@ -5483,25 +6034,45 @@ function measurePersistentStage() {
 }
 
 function schedulePersistentStageMeasurement() {
-  if (state.stageMeasureFrame !== null) {
+  if (state.stageLayoutFrozen) {
+    if (state.performanceRecording) state.performanceRecording.counts.frozen_skips++;
     return;
   }
+  if (state.stageMeasureFrame !== null) return;
   state.stageMeasureFrame = window.requestAnimationFrame(measurePersistentStage);
 }
 
 function initializePersistentStageFitting() {
   if (typeof ResizeObserver === "function") {
     state.stageResizeObserver?.disconnect?.();
-    state.stageResizeObserver = new ResizeObserver(schedulePersistentStageMeasurement);
+    state.stageResizeObserver = new ResizeObserver(function onStageResize() {
+      if (state.performanceRecording) state.performanceRecording.counts.stage_resize++;
+      schedulePersistentStageMeasurement();
+    });
     state.stageResizeObserver.observe(elements.leftColumn);
     state.stageResizeObserver.observe(elements.playerPanel);
     if (elements.audioVariantAnchor) {
       state.stageResizeObserver.observe(elements.audioVariantAnchor);
     }
+    Array.from(elements.stageExtendedControls?.children || []).forEach(group => state.stageResizeObserver.observe(group));
     state.queueScrollResizeObserver?.disconnect?.();
-    state.queueScrollResizeObserver = new ResizeObserver(scheduleQueueScrollOwnershipSync);
+    queueRowHeights.clear();
+    queueCapacityDirty = true;
+    state.queueScrollResizeObserver = new ResizeObserver(function onQueueResize(entries) {
+      if (state.performanceRecording) state.performanceRecording.counts.queue_resize++;
+      for (const entry of entries) {
+        if (!entry.target.classList.contains("song-item") || entry.target.parentElement !== elements.playlist) continue;
+        const box = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
+        const height = box?.blockSize || entry.target.offsetHeight;
+        if (height > 0) queueRowHeights.set(entry.target, height);
+      }
+      queueCapacityDirty = true;
+      scheduleQueueScrollOwnershipSync();
+    });
     state.queueScrollResizeObserver.observe(elements.listStage);
     state.queueScrollResizeObserver.observe(elements.playlist);
+    state.queueScrollResizeObserver.observe(elements.queueCurrent);
+    elements.playlist.querySelectorAll(".song-item").forEach(node => state.queueScrollResizeObserver.observe(node));
   }
   schedulePersistentStageMeasurement();
   scheduleQueueScrollOwnershipSync();
@@ -5593,6 +6164,14 @@ function initializeWindowChrome() {
   if (!appWindow) {
     return;
   }
+  if (platform === "macos") {
+    // The native titlebar owns primary dragging, including inactive windows.
+    // Spare non-interactive header content remains draggable as well; menus
+    // and controls retain their own pointer interactions.
+    elements.topbar?.setAttribute("data-tauri-drag-region", "deep");
+    elements.topbar?.querySelectorAll('[role="dialog"], [role="menu"], [role="tooltip"], .cache-panel')
+      .forEach(panel => panel.setAttribute("data-tauri-drag-region", "false"));
+  }
   let frameStateRequest = 0;
   const syncWindowFrameState = () => {
     if (platform !== "windows" || typeof appWindow.isMaximized !== "function") {
@@ -5637,11 +6216,24 @@ function initializeWindowChrome() {
     elements.windowClose?.addEventListener("click", () => appWindow.close().catch(() => {}));
     syncWindowFrameState();
   }
+  let nativeDragDoubleClick = false;
+  elements.topbar?.addEventListener("mousedown", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    // Tauri handles the second press, before dblclick. Maximizing can move
+    // the drag region away from the pointer, retargeting release/dblclick to
+    // the header. Keep the press's owner instead of toggling a second time.
+    // Every new press clears this even when the OS consumed the old release.
+    nativeDragDoubleClick = event.button === 0 && event.detail === 2
+      && Boolean(target?.closest("[data-tauri-drag-region]"));
+  }, true);
   elements.topbar?.addEventListener("dblclick", (event) => {
+    const nativeOwned = nativeDragDoubleClick;
+    nativeDragDoubleClick = false;
     const target = event.target instanceof Element ? event.target : null;
     if (
       event.button !== 0
       || platform !== "windows"
+      || nativeOwned
       || target?.closest("[data-tauri-drag-region]")
       || target?.closest("button, a, input, select, textarea, [role='button']")
     ) {
@@ -5684,7 +6276,9 @@ function rememberedMuted() {
 }
 
 function syncLocalPlayerSettingsFromSnapshot(playerSettings) {
-  if (Date.now() < state.playerSettingsEchoSuppressUntil) {
+  const item = state.data?.current_item?.item_incarnation_id || "";
+  if (state.playerSettingsWriteActive?.item === item
+    || state.playerSettingsWrites?.some(write => write.item === item)) {
     return;
   }
   const volumePercent = Math.max(0, Math.min(500, Number(playerSettings?.volume_percent ?? 100)));
@@ -5699,9 +6293,56 @@ function syncLocalPlayerSettingsFromSnapshot(playerSettings) {
 }
 
 function markLocalVolumeWrite() {
-  state.playerSettingsEchoSuppressUntil = Date.now() + playerSettingsEchoSuppressMs;
+  state.playerSettingsEchoSuppressUntil = 0;
   state.volumeSaveSeq += 1;
   return state.volumeSaveSeq;
+}
+
+function queueLocalPlayerSettingsWrite(path, body, options) {
+  const item = state.data?.current_item?.item_incarnation_id || "";
+  const receiverConnection = path === "/api/player/volume"
+    ? globalThis.BilikaraVolumeControl?.receiverConnection(state.data?.media_output) ?? null
+    : null;
+  if (!state.playerSettingsWrites) state.playerSettingsWrites = [];
+  return new Promise((resolve, reject) => {
+    const tail = state.playerSettingsWrites.at(-1);
+    if (["/api/player/volume", "/api/player/key-shift"].includes(path) && tail?.path === path
+      && tail.receiverConnection === receiverConnection && (receiverConnection !== null || tail.item === item)) {
+      // Keep the final slider value, including any earlier explicit volume
+      // intent when the last operation only changes mute.
+      Object.assign(tail.body, body);
+      tail.waiters.push({resolve, reject});
+    } else {
+      state.playerSettingsWrites.push({path, body: {...body}, options, item, receiverConnection, waiters: [{resolve, reject}]});
+    }
+    if (!state.playerSettingsWriteActive) void drainLocalPlayerSettingsWrites();
+  });
+}
+
+async function drainLocalPlayerSettingsWrites() {
+  while (state.playerSettingsWrites.length) {
+    const write = state.playerSettingsWrites.shift();
+    state.playerSettingsWriteActive = write;
+    try {
+      const isCurrent = () => {
+        const connection = globalThis.BilikaraVolumeControl?.receiverConnection(state.data?.media_output) ?? null;
+        if (write.receiverConnection !== null) return write.receiverConnection === connection;
+        return write.item === (state.data?.current_item?.item_incarnation_id || "")
+          && (write.path !== "/api/player/volume" || connection === null);
+      };
+      const expected = write.receiverConnection === null
+        ? {expected_item_incarnation_id: write.item}
+        : {expected_receiver_connection: write.receiverConnection};
+      const result = isCurrent()
+        ? await apiPost(write.path, {...write.body, ...expected}, write.options)
+        : null;
+      write.waiters.forEach(waiter => waiter.resolve(isCurrent() ? result : null));
+    } catch (error) {
+      write.waiters.forEach(waiter => waiter.reject(error));
+    } finally {
+      state.playerSettingsWriteActive = null;
+    }
+  }
 }
 
 function clientHeaders(extraHeaders = {}) {
@@ -5739,8 +6380,10 @@ function localizedApiMessage(message) {
   if (!raw) {
     return "";
   }
-  if (raw === "队列已更新，请重新拖动") return t("remote.queueChanged");
+  if (["队列已更新，请重新拖动", "队列已更新，请刷新后重试"].includes(raw)) return t("remote.queueChanged");
   if (raw === "歌曲已离开等待队列，请刷新后重试") return t("remote.queueItemMissing");
+  if (raw === "共享曲库暂时不可用") return t("gatcha.catalogUnavailable");
+  if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
   const bbdownMessage = localizedBBDownLoginMessage(raw);
@@ -5778,7 +6421,7 @@ async function parseApiResponse(response, requestUrl = "") {
     .test(responseUrl);
 
   if (!jsonContentType) {
-    const error = new Error("Backend returned a non-JSON response");
+    const error = new Error(t("error.nonJson"));
     error.kind = "non_json_response";
     error.status = status;
     error.contentType = contentType;
@@ -5790,7 +6433,7 @@ async function parseApiResponse(response, requestUrl = "") {
   try {
     return await response.json();
   } catch (cause) {
-    const error = new Error("Backend returned invalid JSON");
+    const error = new Error(t("error.invalidJson"));
     error.kind = "invalid_json_response";
     error.status = status;
     error.contentType = contentType;
@@ -5807,7 +6450,43 @@ function shouldReportStateFetchError(error) {
   return ["non_json_response", "invalid_json_response"].includes(error?.kind);
 }
 
+// Native iOS owns this JSON transport, independently of WK's media/network
+// process. Android/Desktop/Remote and non-JSON resources keep ordinary fetch.
+// Both paths execute the same Rust Host HTTP adapter exactly once.
+async function fetchHostApi(url, options = {}) {
+  const native=globalThis.BilikaraIosPlatform?.requestJson;
+  if(typeof native!=='function')return fetch(url,options);
+  let target;
+  try{target=new URL(url,location.href);}catch{return fetch(url,options);}
+  const method=String(options.method||'GET').toUpperCase(),headers=new Headers(options.headers);
+  if(target.origin!==location.origin||!target.pathname.startsWith('/api/')||!['GET','POST'].includes(method)
+    ||headers.has('Range')||[...headers.keys()].some(key=>!['content-type','accept','x-bilikara-client'].includes(key))
+    ||/^\/api\/(?:playlist\/export|diagnostics\/file|media\/|purek\/stream)/.test(target.pathname))return fetch(url,options);
+  let body;
+  if(method==='POST'){
+    try{body=JSON.parse(options.body);if(!body||typeof body!=='object'||Array.isArray(body))return fetch(url,options);}
+    catch{return fetch(url,options);}
+    if(new TextEncoder().encode(options.body).length>512*1024)return fetch(url,options);
+  }
+  const facts=state.hostHttpTransport||(state.hostHttpTransport={kind:'native',completed:0,failed:0,last_error:''});
+  try{
+    const reply=await native({method,path:target.pathname+target.search,client_id:headers.get('X-Bilikara-Client')||state.clientId||'',body},options.signal);
+    facts.completed++;facts.last_error='';
+    return new Response(JSON.stringify(reply.body),{status:reply.status,headers:{'Content-Type':'application/json'}});
+  }catch(error){
+    if(error.name==='AbortError')throw error;
+    facts.failed++;facts.last_error=/^(?:native_api_[a-z_]+|ios_platform_[a-z_]+)$/.test(error.nativeTransportCode||error.message)?error.nativeTransportCode||error.message:'native_api_transport';
+    const reported=new Error(t(facts.last_error.includes('timeout')?'error.requestTimeout':'error.requestFailed'));
+    reported.hostTransportCode=facts.last_error;throw reported;
+  }
+}
+
 async function apiPost(url, payload = {}, options = {}) {
+  if (["/api/playlist/remove", "/api/playlist/move-next", "/api/playlist/play-now",
+    "/api/playlist/resort", "/api/playlist/clear", "/api/player/next"].includes(url)
+    && payload.expected_queue_version === undefined && state.data?.queue_mutation_version >= 1 && state.data?.queue_version) {
+    payload = { ...payload, expected_queue_version: state.data.queue_version };
+  }
   const timeoutMs = Math.max(0, Number(options.timeoutMs || 0));
   const returnEnvelope = options.returnEnvelope === true;
   const controller = timeoutMs > 0 && typeof AbortController === "function"
@@ -5817,7 +6496,7 @@ async function apiPost(url, payload = {}, options = {}) {
     ? window.setTimeout(() => controller.abort(), timeoutMs)
     : null;
   try {
-    const response = await fetch(url, {
+    const response = await fetchHostApi(url, {
       method: "POST",
       headers: clientHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
@@ -5825,6 +6504,7 @@ async function apiPost(url, payload = {}, options = {}) {
     });
     const data = await parseApiResponse(response, url);
     if (!response.ok || !data.ok) {
+      if (data.code === "queue_changed" && data.data && acceptHostStateSnapshot(data.data)) render();
       const error = new Error(localizedApiMessage(data.error) || t("error.requestFailed"));
       error.status = response.status;
       error.code = data.code || "";
@@ -5872,7 +6552,7 @@ function submitSongRating(item, score, trigger = null) {
     button.setAttribute("aria-busy", "true");
   }
   renderCurrentRatingButton(state.data?.current_item);
-  fetch("/api/rating/submit", {
+  fetchHostApi("/api/rating/submit", {
     method: "POST",
     headers: clientHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
@@ -5934,7 +6614,7 @@ function renderOwnerBadgeLabel(element, ownerName) {
   }
   const badge = document.createElement("span");
   badge.className = "owner-badge";
-  badge.textContent = "UP";
+  badge.textContent = t("owner.badge");
   badge.setAttribute("aria-hidden", "true");
   const name = document.createElement("span");
   name.className = "owner-badge-name";
@@ -6151,7 +6831,7 @@ function renderRatingPromptContent() {
   const bvid = String(activeItem.bvid || "").trim();
   const ownerName = String(activeItem.owner_name || "").trim() || t("rating.unknownOwner");
   const coverUrl = safeHttpUrl(activeItem.cover_url);
-  const url = safeHttpUrl(ratingItemUrl(activeItem) || (bvid ? `https://www.bilibili.com/video/${bvid}` : ""));
+  const url = window.BilikaraSongDetail.canonicalBilibiliUrl(activeItem);
   const media = document.createElement("div");
   media.className = "song-detail-hero";
   const cover = document.createElement("div");
@@ -6178,7 +6858,7 @@ function renderRatingPromptContent() {
   title.textContent = t("rating.title");
   const owner = document.createElement("p");
   owner.className = "rating-owner";
-  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners);
+  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
   copy.append(owner);
   if (url) {
     const link = document.createElement("a");
@@ -6471,15 +7151,17 @@ async function reportMediaCapabilities() {
   state.mediaCapabilitiesSignature = signature;
 }
 
-async function fetchState() {
+async function fetchState({signal = null} = {}) {
   const previousOffsetMs = currentAvOffsetMs();
   const previousData = state.data;
   const sequence = ++state.remoteAccessRequestSequence;
   const controller = new AbortController();
+  const abort=()=>controller.abort();
+  signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   let response, payload;
   try {
-    response = await fetch("/api/state", {
+    response = await fetchHostApi("/api/state", {
       headers: clientHeaders(), signal: controller.signal,
     });
     payload = await parseApiResponse(response, "/api/state");
@@ -6490,10 +7172,11 @@ async function fetchState() {
     const kind = response && !response.ok ? "http"
       : response ? "invalid"
       : ["TimeoutError", "AbortError"].includes(error.name) ? "timeout" : "network";
-    updateRemoteAccessFailure({ kind, status: response?.status }, sequence);
+    if(!signal?.aborted)updateRemoteAccessFailure({ kind, status: response?.status }, sequence);
     throw error;
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener('abort',abort);
   }
   updateRemoteAccessFailure(null, sequence);
   if (!acceptHostStateSnapshot(payload.data)) {
@@ -6506,26 +7189,16 @@ async function fetchState() {
 
   syncLocalPlayerSettingsFromSnapshot(state.data?.player_settings);
   if (!state.localPreferencesHydrated) {
-    const rememberedVolume = rememberedVolumePercent();
-    const rememberedMute = rememberedMuted();
-    const serverVolume = Number(state.data?.player_settings?.volume_percent ?? 100);
-    const serverMuted = Boolean(state.data?.player_settings?.is_muted);
+    // The Rust checkpoint is authoritative after startup. Browser preferences
+    // are a defensive display cache and must never overwrite a restored room.
     state.localPreferencesHydrated = true;
-    if (rememberedVolume !== serverVolume || rememberedMute !== serverMuted) {
-      await apiPostStateSnapshot("/api/player/volume", {
-        volume_percent: rememberedVolume,
-        is_muted: rememberedMute,
-      });
-      syncLocalPlayerSettingsFromSnapshot(state.data?.player_settings);
-    }
   }
   scheduleFavlistBrowseReloadFromState(previousData, state.data);
   const renderSignature = renderSignatureForData(state.data);
   if (renderSignature !== state.lastPollRenderSignature) {
     state.lastPollRenderSignature = renderSignature;
-    render();
-  } else if (hasDownloadingItems(state.data)) {
-    refreshRetryButtons();
+    if (signal && state.performanceRecording) state.performanceRecording.render(render);
+    else render();
   }
   resyncMountedLocalPlayerIfOffsetChanged(previousOffsetMs);
   return true;
@@ -6560,7 +7233,7 @@ function hasDownloadingItems(data) {
 
 async function searchGatchaCache(query, {offset = 0, limit = 80} = {}) {
   const normalizedQuery = String(query || "").trim();
-  const response = await fetch(`/api/gatcha/search?q=${encodeURIComponent(normalizedQuery)}&offset=${offset}&limit=${limit}`, {
+  const response = await fetchHostApi(`/api/gatcha/search?q=${encodeURIComponent(normalizedQuery)}&offset=${offset}&limit=${limit}`, {
     headers: clientHeaders(),
   });
   const payload = await response.json();
@@ -6576,13 +7249,13 @@ async function searchCatalog(query, {offset = 0, limit = 80} = {}) {
   params.set("q", normalizedQuery);
   params.set("limit", String(limit));
   params.set("offset", String(offset));
-  const response = await fetch(`/api/catalog/search?${params.toString()}`, {
+  const response = await fetchHostApi(`/api/catalog/search?${params.toString()}`, {
     cache: "no-store",
     headers: clientHeaders(),
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.larkSearchFailed"));
+    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
   }
   return {...payload.data, items: Array.isArray(payload.data?.items) ? payload.data.items : []};
 }
@@ -6609,21 +7282,22 @@ async function fetchD1Browse({ kind = "name", letter = "", query = "", tag = "",
   if (normalizedLocale) {
     params.set("locale", normalizedLocale);
   }
-  const response = await fetch(`/api/d1/browse?${params.toString()}`, {
+  const response = await fetchHostApi(`/api/d1/browse?${params.toString()}`, {
     cache: "no-store",
     headers: clientHeaders(),
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.larkSearchFailed"));
+    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
   }
   return payload.data || { kind, letter: normalizedLetter, query: normalizedQuery, tag: normalizedTag, tags: [], items: [] };
 }
 
-async function fetchPendingReviewItems() {
+async function fetchPendingReviewItems(keys) {
   return apiPost("/api/admin-review/pending", {
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
     limit: 20,
+    ...(keys ? {keys} : {}),
   });
 }
 
@@ -6631,6 +7305,7 @@ async function approvePendingReviewItems(bvids) {
   return apiPost("/api/admin-review/approve", {
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
     bvids: Array.isArray(bvids) ? bvids : [],
+    refresh:false,
     limit: 20,
   });
 }
@@ -6677,13 +7352,13 @@ async function fetchD1CategoryBrowse({ tags = [], query = "", offset = 0, limit 
   if (normalizedQuery) {
     params.set("q", normalizedQuery);
   }
-  const response = await fetch(`/api/d1/category-browse?${params.toString()}`, {
+  const response = await fetchHostApi(`/api/d1/category-browse?${params.toString()}`, {
     cache: "no-store",
     headers: clientHeaders(),
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.larkSearchFailed"));
+    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
   }
   return payload.data || {
     tags: normalizedTags,
@@ -6708,7 +7383,7 @@ async function fetchGatchaBrowse(uid = "", query = "", page = null) {
   }
   if (page) { params.set("offset", String(page.offset)); params.set("limit", String(page.limit)); }
   const queryString = params.toString();
-  const response = await fetch(`/api/gatcha/browse${queryString ? `?${queryString}` : ""}`, {
+  const response = await fetchHostApi(`/api/gatcha/browse${queryString ? `?${queryString}` : ""}`, {
     cache: "no-store",
     headers: clientHeaders(),
   });
@@ -6731,7 +7406,7 @@ async function fetchGatchaFavlistBrowse(folderId = "", query = "", page = null) 
   }
   if (page) { params.set("offset", String(page.offset)); params.set("limit", String(page.limit)); }
   const queryString = params.toString();
-  const response = await fetch(`/api/gatcha/favlist/browse${queryString ? `?${queryString}` : ""}`, {
+  const response = await fetchHostApi(`/api/gatcha/favlist/browse${queryString ? `?${queryString}` : ""}`, {
     cache: "no-store",
     headers: clientHeaders(),
   });
@@ -6743,7 +7418,7 @@ async function fetchGatchaFavlistBrowse(folderId = "", query = "", page = null) 
 }
 
 async function fetchPoolConfig(requester = selectedRequesterName()) {
-  const response = await fetch(`/api/gatcha/pool-config?${new URLSearchParams({ requester_name: requester })}`, {
+  const response = await fetchHostApi(`/api/gatcha/pool-config?${new URLSearchParams({ requester_name: requester })}`, {
     cache: "no-store",
     headers: clientHeaders(),
   });
@@ -6794,15 +7469,14 @@ function gatchaUidResultMessage(result, fallbackUid = "") {
   const cache = result?.cache || {};
   const addedCount = Number(cache.added_count || 0);
   const totalCount = Number(cache.total_count || 0);
-  const modeLabel = cache.mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+  const resultKey = cache.mode === "incremental" ? "gatcha.uidResultLatest" : "gatcha.uidResultAll";
   const ownerLabel = result?.name
     ? t("owner.upOwner", { name: result.name })
     : t("owner.uid", { uid: result?.uid || fallbackUid });
   const listAction = result?.added ? t("gatcha.addedToFollow") : t("gatcha.alreadyFollowed");
-  return t("gatcha.uidResult", {
+  return t(resultKey, {
     owner: ownerLabel,
     action: listAction,
-    mode: modeLabel,
     added: addedCount,
     total: totalCount,
   });
@@ -6844,8 +7518,14 @@ function setDeveloperMode(enabled) {
     state.pendingReviewTotal = 0;
     state.pendingReviewExportCount = 0;
     state.pendingReviewLoaded = false;
+    state.pendingReviewApproving = false;
     state.pendingReviewLoading = false;
+    state.pendingReviewAttempted = false;
+    state.pendingReviewPages = [];
+    state.pendingReviewPage = 0;
+    state.pendingReviewPageTarget = null;
     state.pendingReviewSeq += 1;
+    state.pendingReviewApproval = null;
     state.pendingReviewMessage = "";
     state.pendingReviewError = "";
     state.blacklistItems = [];
@@ -6923,7 +7603,7 @@ async function verifyBilikaraSecret() {
   const bilikaraSecret = String(elements.bilikaraSecretInput?.value || "").trim();
   if (!bilikaraSecret) {
     if (elements.bilikaraSecretMessage) {
-      elements.bilikaraSecretMessage.textContent = "请输入 BILIKARA_ADMIN_SECRET。";
+      elements.bilikaraSecretMessage.textContent = t("secret.prompt");
       elements.bilikaraSecretMessage.classList.add("is-error");
     }
     return;
@@ -6933,7 +7613,7 @@ async function verifyBilikaraSecret() {
     elements.bilikaraSecretConfirm.disabled = true;
   }
   if (elements.bilikaraSecretMessage) {
-    elements.bilikaraSecretMessage.textContent = "验证中...";
+    elements.bilikaraSecretMessage.textContent = t("secret.busy");
     elements.bilikaraSecretMessage.classList.remove("is-error");
   }
   try {
@@ -6944,7 +7624,7 @@ async function verifyBilikaraSecret() {
     closeBilikaraSecretModal();
   } catch {
     if (elements.bilikaraSecretMessage) {
-      elements.bilikaraSecretMessage.textContent = "验证失败。";
+      elements.bilikaraSecretMessage.textContent = t("secret.failed");
       elements.bilikaraSecretMessage.classList.add("is-error");
     }
   } finally {
@@ -6985,7 +7665,7 @@ function renderDeveloperActionFields(fields) {
     name.textContent = key;
     const value = document.createElement("span");
     value.className = "developer-tag-reset-field-value";
-    value.textContent = String(rawValue ?? "") || "空";
+    value.textContent = String(rawValue ?? "") || t("developer.empty");
     row.append(name, value);
     elements.developerTagResetFields.appendChild(row);
   });
@@ -7015,52 +7695,52 @@ function renderDeveloperTagResetModal() {
   const isBlacklistRestore = action === "blacklist-release-restore";
   if (elements.developerTagResetTitle) {
     elements.developerTagResetTitle.textContent = isRejectPage ? t("search.reviewRejectPage") : isReject
-      ? "拒绝并加入黑名单"
+      ? t("developer.reject")
       : isBlacklistRestore
         ? t("search.blacklistReleaseRestore")
         : isBlacklistRelease
           ? t("search.blacklistRelease")
           : isDelete
-            ? "拉黑并删除 D1 条目"
-            : "重置标签字段";
+            ? t("developer.delete")
+            : t("developer.reset");
   }
   if (elements.developerTagResetText) {
-    const title = snapshot.title ? `《${snapshot.title}》` : "当前条目";
+    const title = snapshot.title ? t("developer.entryTitle", { title: snapshot.title }) : t("developer.item");
     elements.developerTagResetText.textContent = isRejectPage
       ? t("search.reviewRejectPageConfirm", { count: snapshot.items.length }) : isReject
-      ? `确认拒绝 ${title} (${snapshot.bvid})，并阻止收藏夹再次写入 D1？`
+      ? t("developer.rejectPrompt", { title, bvid: snapshot.bvid })
       : isBlacklistRestore
-        ? `确认解除 ${title} (${snapshot.bvid}) 的黑名单并恢复删除前记录？`
+        ? t("developer.restorePrompt", { title, bvid: snapshot.bvid })
         : isBlacklistRelease
-          ? `确认解除 ${title} (${snapshot.bvid}) 的黑名单？此操作不会立即恢复视频。`
+          ? t("developer.releasePrompt", { title, bvid: snapshot.bvid })
           : isDelete
-            ? `确认将 ${title} (${snapshot.bvid}) 加入黑名单并从 D1 删除？`
-            : `确认重置 ${title} (${snapshot.bvid}) 的标签字段？`;
+            ? t("developer.deletePrompt", { title, bvid: snapshot.bvid })
+            : t("developer.resetPrompt", { title, bvid: snapshot.bvid });
   }
   renderDeveloperActionFields(isRejectPage
     ? Object.fromEntries(snapshot.items.map(item => [item.bvid, item.title])) : snapshot.fields);
   if (elements.developerTagResetNote) {
     elements.developerTagResetNote.textContent = isRejectPage ? t("search.reviewRejectPageNote") : isReject
-      ? "视频快照会保存在黑名单中；点歌和本地播放不受影响。"
+      ? t("developer.rejectNote")
       : isBlacklistRestore
-        ? "将从黑名单快照恢复 D1 记录，并重新建立名称/歌手浏览索引。"
+        ? t("developer.restoreNote")
         : isBlacklistRelease
-          ? "只解除写入拦截；后续收藏夹刷新可以再次收录该视频。"
+          ? t("developer.releaseNote")
           : isDelete
-            ? "只拉黑当前 BV；后续收藏夹不会重新写入，可在黑名单页解除或恢复。"
-            : "确认后目标变更：清空 tag_1-5、preserved_2-5，并将 tag_status 改为 0。";
+            ? t("developer.deleteNote")
+            : t("developer.resetNote");
   }
   if (elements.developerTagResetConfirm) {
     elements.developerTagResetConfirm.disabled = false;
     elements.developerTagResetConfirm.textContent = isRejectPage ? t("search.reviewRejectConfirm") : isReject
-      ? "确认拒绝"
+      ? t("developer.confirmReject")
       : isBlacklistRestore
         ? t("search.blacklistReleaseRestore")
         : isBlacklistRelease
           ? t("search.blacklistRelease")
           : isDelete
-            ? "确认拉黑并删除"
-            : "确认重置";
+            ? t("developer.confirmDelete")
+            : t("developer.confirmReset");
     elements.developerTagResetConfirm.classList.toggle("danger-button", isDelete || isReject || isRejectPage);
   }
   if (elements.developerTagResetDeleteMid) {
@@ -7068,8 +7748,8 @@ function renderDeveloperTagResetModal() {
     elements.developerTagResetDeleteMid.classList.toggle("hidden", !isDelete || !mid);
     elements.developerTagResetDeleteMid.disabled = false;
     elements.developerTagResetDeleteMid.textContent = mid
-      ? `拉黑 MID ${mid} 的现有稿件`
-      : "按 MID 拉黑现有稿件";
+      ? t("developer.blockMid", { mid })
+      : t("developer.blockByMid");
   }
 }
 
@@ -7092,6 +7772,12 @@ function handleDeveloperTagResetButtonClick(event) {
   }
   event.preventDefault();
   event.stopPropagation();
+  const review = button.closest("[data-pending-review-view]");
+  if (button.disabled || (review && state.pendingReviewApproval)) return;
+  if (button.dataset.devAction === "approve-entry") {
+    if (review) void approvePendingReviewEntry(button, event.detail === 0 && button === document.activeElement);
+    return;
+  }
   const snapshot = parseDeveloperActionButton(button);
   if (snapshot) {
     let action = String(button.dataset.devAction || "reset-tags");
@@ -7111,30 +7797,26 @@ async function deleteDeveloperD1Entry(snapshot) {
     bvid: snapshot.bvid,
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
   });
-  const reviewCacheExhausted = removePendingReviewItem(snapshot.bvid);
-  if (reviewCacheExhausted) {
-    await loadPendingReviewItems({ force: true });
-  }
-  setAppMessage(`已将 ${snapshot.bvid} 加入黑名单并从 D1 删除。`);
+  removePendingReviewItem(snapshot.bvid);
+  setAppMessage(t("developer.deleted", { bvid: snapshot.bvid }));
 }
 
-async function rejectPendingReviewEntry(snapshot, { refresh = true } = {}) {
-  await apiPost("/api/admin-review/reject", {
+async function rejectPendingReviewEntry(snapshot, { notify = true } = {}) {
+  const result = await apiPost("/api/admin-review/reject", {
     bvid: snapshot.bvid,
     record: snapshot.fields,
     rejected_by: selectedRequesterName() || developerModeRequesterName,
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
   });
-  const reviewCacheExhausted = removePendingReviewItem(snapshot.bvid);
-  if (reviewCacheExhausted && refresh) {
-    await loadPendingReviewItems({ force: true });
-  }
-  if (refresh) setAppMessage(`已拒绝 ${snapshot.bvid} 并加入黑名单。`);
+  removePendingReviewItem(snapshot.bvid);
+  const skipped = result?.found === false || result?.deleted === false;
+  if (notify) setAppMessage(t(skipped ? "search.reviewAlreadyHandled" : "developer.rejected", { bvid: snapshot.bvid }));
+  return skipped;
 }
 
 function openPendingReviewRejectModal() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
-    || state.pendingReviewApproving || state.developerTagResetSaving) return;
+    || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) return;
   const items = [...new Map(state.pendingReviewItems.map(item => {
     const snapshot = developerDeleteSnapshot(item);
     return [snapshot.bvid, snapshot];
@@ -7143,15 +7825,15 @@ function openPendingReviewRejectModal() {
 }
 
 async function rejectPendingReviewPage(snapshot) {
+  let skipped = 0;
   const count = snapshot.items.length;
   // The confirmed snapshot is the whole scope. Never append the next page.
   while (snapshot.items.length) {
     if (!state.developerMode || !state.bilikaraSecret) throw new Error(t("search.reviewNeedDeveloper"));
-    await rejectPendingReviewEntry(snapshot.items[0], { refresh: false });
+    if (await rejectPendingReviewEntry(snapshot.items[0], { notify:false })) skipped++;
     snapshot.items.shift();
   }
-  await loadPendingReviewItems({ force: true });
-  setAppMessage(t("search.reviewRejected", { count }));
+  setAppMessage(t("search.reviewRejected", { count:count - skipped, skipped }));
 }
 
 async function restoreDeveloperBlacklistEntry(snapshot, restoreVideo) {
@@ -7169,7 +7851,7 @@ async function restoreDeveloperBlacklistEntry(snapshot, restoreVideo) {
 async function deleteDeveloperD1EntriesByMid(snapshot) {
   const mid = String(snapshot.fields?.mid || "").trim();
   if (!mid) {
-    throw new Error("缺少 MID，无法拉黑现有稿件。");
+    throw new Error(t("developer.missingMid"));
   }
   const result = await apiPost("/api/admin-video/delete-mid", {
     mid,
@@ -7180,16 +7862,18 @@ async function deleteDeveloperD1EntriesByMid(snapshot) {
     state.pendingReviewItems = state.pendingReviewItems.filter((item) => String(item?.mid || "").trim() !== mid);
     const removedCount = previousCount - state.pendingReviewItems.length;
     state.pendingReviewTotal = Math.max(0, Number(state.pendingReviewTotal || 0) - removedCount);
-    if (removedCount && state.pendingReviewItems.length === 0) {
-      state.pendingReviewLoaded = false;
-      await loadPendingReviewItems({ force: true });
+    for (const [index, page] of (state.pendingReviewPages || []).entries()) {
+      if (index === state.pendingReviewPage || !page.items) continue;
+      const kept = page.items.filter(item => String(item.mid || "").trim() !== mid);
+      state.pendingReviewTotal -= page.items.length - kept.length;
+      page.items = kept;
     }
     if (elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]")) {
       renderPendingReviewView();
     }
   }
   const deleted = Number(result?.deleted_count ?? result?.changed ?? 0);
-  setAppMessage(`已将 D1 中 MID ${mid} 的 ${deleted} 条现有稿件加入黑名单并删除。`);
+  setAppMessage(t("developer.deletedByMid", { mid, deleted }));
 }
 
 async function resetDeveloperTagFields(snapshot) {
@@ -7197,7 +7881,7 @@ async function resetDeveloperTagFields(snapshot) {
     bvid: snapshot.bvid,
     BILIKARA_ADMIN_SECRET: state.bilikaraSecret,
   });
-  setAppMessage(`已重置 ${snapshot.bvid} 的标签字段。`);
+  setAppMessage(t("developer.didReset", { bvid: snapshot.bvid }));
 }
 
 async function confirmDeveloperAction() {
@@ -7239,12 +7923,12 @@ async function confirmDeveloperAction() {
     closeDeveloperTagResetModal();
   } catch (error) {
     const fallbackMessage = action === "delete-entry"
-      ? "删除失败。"
+      ? t("developer.deleteFailed")
       : action === "reject-entry" || action === "reject-page"
-        ? "加入黑名单失败。"
+        ? t("developer.blockFailed")
         : action === "blacklist-release" || action === "blacklist-release-restore"
-          ? "解除黑名单失败。"
-          : "重置失败。";
+          ? t("developer.releaseFailed")
+          : t("developer.resetFailed");
     setAppMessage(error?.message || fallbackMessage, true);
     elements.developerTagResetError.textContent = error?.message || fallbackMessage;
     elements.developerTagResetError.hidden = false;
@@ -7269,13 +7953,13 @@ function hideSearchResults() {
   elements.searchResults.classList.add("hidden");
 }
 
-function hideLarkSearchResults() {
-  hideAndroidBrowsePages(elements.larkSearchResults);
-  if (!elements.larkSearchResults) {
+function hideSharedSearchResults() {
+  hideAndroidBrowsePages(elements.sharedSearchResults);
+  if (!elements.sharedSearchResults) {
     return;
   }
-  elements.larkSearchResults.innerHTML = "";
-  elements.larkSearchResults.classList.add("hidden");
+  elements.sharedSearchResults.innerHTML = "";
+  elements.sharedSearchResults.classList.add("hidden");
 }
 
 function searchResultOwnerName(item) {
@@ -7335,7 +8019,7 @@ async function confirmDeveloperDeleteMid() {
     state.developerTagResetSaving = false;
     closeDeveloperTagResetModal();
   } catch (error) {
-    setAppMessage(error?.message || "按 MID 拉黑现有稿件失败。", true);
+    setAppMessage(error?.message || t("developer.midFailed"), true);
   } finally {
     state.developerTagResetSaving = false;
     if (elements.developerTagResetConfirm) {
@@ -7396,8 +8080,8 @@ function createDeveloperTagResetButton(item) {
   button.className = "toolbar-button developer-reset-tag-button";
   button.dataset.devAction = "reset-tags";
   button.dataset.item = JSON.stringify(snapshot);
-  button.textContent = "重置";
-  button.title = "重置标签字段";
+  button.textContent = t("common.reset");
+  button.title = t("developer.reset");
   return button;
 }
 
@@ -7411,8 +8095,8 @@ function createDeveloperDeleteButton(item) {
   button.className = "toolbar-button developer-delete-entry-button";
   button.dataset.devAction = "delete-entry";
   button.dataset.item = JSON.stringify(snapshot);
-  button.textContent = "删除";
-  button.title = "拉黑并删除 D1 条目";
+  button.textContent = t("common.delete");
+  button.title = t("developer.delete");
   return button;
 }
 
@@ -7552,8 +8236,8 @@ function requestDetailOriginForContainer(container, source = "") {
   if (!container) {
     return null;
   }
-  if (container === elements.larkSearchResults || container.closest?.("#request-search-shared")) {
-    return { key: "shared", subview: "search", mode: "shared", source: source || "lark" };
+  if (container === elements.sharedSearchResults || container.closest?.("#request-search-shared")) {
+    return { key: "shared", subview: "search", mode: "shared", source: source || "shared" };
   }
   if (container === elements.searchResults || container.closest?.("#request-search-local")) {
     return { key: "local", subview: "search", mode: "local", source: source || "search" };
@@ -7595,7 +8279,7 @@ function applyRequestResultSelection(row, item, origin) {
 
 function requestResultContainerForOrigin(originKey) {
   const containers = {
-    shared: elements.larkSearchResults,
+    shared: elements.sharedSearchResults,
     local: elements.searchResults,
     categories: elements.discoverCategoriesPanel?.querySelector?.("[data-category-browse-results]"),
     name: elements.discoverNamePanel?.querySelector?.("[data-d1-browse-results]"),
@@ -7667,7 +8351,7 @@ function createSearchResultItem(item, options = {}) {
   } else {
     const fallback = document.createElement("span");
     fallback.className = "search-result-cover-fallback";
-    fallback.textContent = "Bili";
+    fallback.textContent = t("search.thumbnailFallback");
     cover.appendChild(fallback);
     cover.classList.add("is-empty");
   }
@@ -7706,14 +8390,31 @@ function createSearchResultItem(item, options = {}) {
     cover.appendChild(status);
   }
   if (options.showDeveloperActions !== false) {
+    let tools = cover;
+    if (options.review && state.developerMode && state.bilikaraSecret && bvid) {
+      tools = document.createElement("div");
+      tools.className = "review-cover-actions";
+      cover.appendChild(tools);
+      const approve = document.createElement("button");
+      approve.type = "button";
+      approve.className = "toolbar-button developer-approve-entry-button";
+      approve.dataset.devAction = "approve-entry";
+      approve.dataset.bvid = bvid;
+      approve.title = t("search.reviewApproveOneTitle");
+      const pending = state.pendingReviewApproval?.bvid === bvid;
+      approve.textContent = t(pending ? "search.reviewApproving" : "search.reviewApproveOne");
+      if (pending) approve.setAttribute("aria-busy", "true");
+      approve.disabled = Boolean(state.pendingReviewApproval || state.pendingReviewLoading || state.pendingReviewApproving || state.developerTagResetSaving);
+      tools.appendChild(approve);
+    }
     const developerDeleteButton = createDeveloperDeleteButton(item);
     if (developerDeleteButton) {
-      cover.appendChild(developerDeleteButton);
+      tools.appendChild(developerDeleteButton);
       cover.classList.add("has-developer-actions");
     }
     const developerResetButton = createDeveloperTagResetButton(item);
     if (developerResetButton) {
-      cover.appendChild(developerResetButton);
+      tools.appendChild(developerResetButton);
       cover.classList.add("has-developer-actions");
     }
   }
@@ -7742,11 +8443,11 @@ function createSearchResultItem(item, options = {}) {
   return row;
 }
 
-// Android browse results reuse Remote's page model, gestures, footer and cache.
-// Desktop keeps its existing scrolling/append workflow.
+// Mobile browse results reuse Remote's page model, gestures, footer and cache.
+// Keep the Android-named compatibility hooks; desktop retains its own workflow.
 const androidBrowsePages = new WeakMap();
 function androidBrowseEnabled() {
-  return document.documentElement.dataset.hostPlatform === "android" && Boolean(window.BilikaraResultPager);
+  return ["android", "ios"].includes(document.documentElement.dataset.hostPlatform) && Boolean(window.BilikaraResultPager);
 }
 function androidBrowseFrame(container, renderPage) {
   let record = androidBrowsePages.get(container);
@@ -7755,8 +8456,16 @@ function androidBrowseFrame(container, renderPage) {
     frame.className = "android-result-frame";
     container.before(frame); frame.append(container);
     record = {frame, renderPage};
+    const toolFooter = container.closest(".catalog-tool-frame")?.querySelector(".catalog-tool-footer");
     record.pager = window.BilikaraResultPager.create(container, {
-      footer: frame, translate: t, reportError: message => setAppMessage(message, true),
+      footer: toolFooter || frame, fit:true, minimumFrame: toolFooter ? frame : null,
+      minimumRows:() => document.documentElement.dataset.hostLayout === "portrait" && container.classList.contains("search-results") ? 3 : 1,
+      translate: t, reportError: message => setAppMessage(message, true),
+      retainPages:true,
+      onCommit:(items, target) => {
+        const origin = requestDetailOriginForContainer(container);
+        target.querySelectorAll(".search-result-item").forEach((row, index) => applyRequestResultSelection(row, items[index], origin));
+      },
       renderItems: (items, message, target = container) => record.renderPage(items, message, target),
     });
     androidBrowsePages.set(container, record);
@@ -7771,11 +8480,13 @@ function hideAndroidBrowsePages(container) {
 }
 function androidBrowseOptions(container, items, emptyText) {
   const owner = requestDetailOriginForContainer(container)?.key;
-  let data = {}, key = owner, loading = false, load = null;
-  if (owner === "shared" || owner === "local") {
+  let data = {}, key = owner, loading = false, load = null, positionKey;
+  if (container.hasAttribute("data-pending-review-results")) {
+    key = positionKey = `review-${state.pendingReviewSeq}-${state.pendingReviewPage || 0}`;
+  } else if (owner === "shared" || owner === "local") {
     const mode = state.searchModeState[owner];
     data = mode.pageData || {}; loading = mode.loading;
-    key = JSON.stringify([owner, mode.submitted, mode.seq, owner === "shared" ? state.larkSearchSeq : 0]);
+    key = JSON.stringify([owner, mode.submitted, mode.seq, owner === "shared" ? state.sharedSearchSeq : 0]);
     const query = mode.submitted;
     if (typeof data.has_more === "boolean") load = page => (owner === "shared" ? searchCatalog : searchGatchaCache)(query, page);
   } else if (owner === "name" || owner === "artist") {
@@ -7797,19 +8508,21 @@ function androidBrowseOptions(container, items, emptyText) {
     const selected = favorites ? state.favlistBrowseSelectedFolderId : state.followBrowseSelectedUid;
     const query = String(data.query || ""); loading = favorites ? state.favlistBrowseLoading : state.followBrowseLoading;
     key = JSON.stringify([owner, selected, query, favorites ? state.favlistBrowseSeq : state.followBrowseSeq]);
+    positionKey = JSON.stringify([owner, selected, query]);
     if (typeof data.has_more === "boolean") load = page => (favorites ? fetchGatchaFavlistBrowse : fetchGatchaBrowse)(selected, query, page);
   }
   const limited = !load;
   const total = !limited && Number.isSafeInteger(data.matched_count) && data.matched_count >= 0
     ? data.matched_count : limited || data.has_more === false ? items.length : null;
-  return {key, items, emptyText, total, hasMore:Boolean(data.has_more), limited, load, loading, language:state.language,
-    readSize:["shared","local"].includes(owner) ? 72 : undefined};
+  return {key, positionKey, items, emptyText, total, hasMore:Boolean(data.has_more), limited, load, loading, language:state.language,
+    readSize:["shared","local"].includes(owner) ? 72 : undefined,
+    readAhead:load ? 2 : 0, prefetch:Boolean(load)};
 }
 function androidGridPages(container, items, key, renderPage, {loading = false, emptyText = ""} = {}) {
   const record = androidBrowseFrame(container, renderPage);
   const signature = JSON.stringify([key, items]);
   if (record.signature !== signature) { record.signature = signature; record.items = items; }
-  record.pager.update({key, items:record.items, total:items.length, pageSize:12,
+  record.pager.update({key, items:record.items, total:items.length,
     limited:true, loading, emptyText, language:state.language});
 }
 
@@ -7826,22 +8539,39 @@ function renderSearchResultPage(container, items, emptyText, originContainer = c
   if (!container) {
     return;
   }
-  container.innerHTML = "";
   container.classList.remove("hidden");
 
   if (!items.length) {
     const empty = document.createElement("div");
     empty.className = "search-empty";
     empty.textContent = emptyText;
-    container.appendChild(empty);
+    container.replaceChildren(empty);
     return;
   }
 
   const requestOrigin = requestDetailOriginForContainer(originContainer);
-  items.forEach((item) => {
-    const row = createSearchResultItem(item, { requestOrigin });
-    container.appendChild(row);
-  });
+  const review = originContainer.hasAttribute("data-pending-review-results");
+  container.replaceChildren(...items.map(item => createSearchResultItem(item, {requestOrigin, review})));
+}
+
+const renderedDiscoverResults = new WeakMap();
+function renderDiscoverResultItems(container, items, emptyText) {
+  if (androidBrowseEnabled() || !items.length) {
+    renderedDiscoverResults.delete(container);
+    renderSearchResultItems(container, items, emptyText);
+    return;
+  }
+  const previous = renderedDiscoverResults.get(container);
+  if (previous && previous.language === state.language && previous.items.length === container.childElementCount) {
+    if (previous.items === items) return;
+    if (items.length >= previous.items.length && previous.items.every((item, index) => items[index] === item)) {
+      appendSearchResultItems(container, items.slice(previous.items.length));
+      previous.items = items;
+      return;
+    }
+  }
+  renderSearchResultItems(container, items, emptyText);
+  renderedDiscoverResults.set(container, {items, language:state.language});
 }
 
 function appendSearchResultItems(container, items) {
@@ -7883,111 +8613,6 @@ const D1_BROWSE_ITEM_LIMIT = 450;
 const D1_BROWSE_TAG_LIMIT = 450;
 const D1_BROWSE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#".split("");
 const CATEGORY_BROWSE_PAGE_SIZE = 100;
-const CATEGORY_BROWSE_DEFINITIONS = [
-  { key: "hotBlood", tags: ["热血", "战斗"] },
-  { key: "fantasy", tags: ["奇幻", "冒险", "魔法", "科幻"] },
-  { key: "yuri", tags: ["百合"] },
-  { key: "vtuberSeries", tags: ["vtuber系列", "Hololive", "Vtuber"] },
-  { key: "idol", tags: ["偶像", "bangdream", "Lovelive系列", "偶像大师系列","SHOW BY ROCK!!","ガールズバンドクライ","22/7","Togenashi Togeari"] },
-  { key: "school", tags: ["校园", "学园","社团"] },
-  { key: "healing", tags: ["治愈", "催泪", "致郁"] },
-  { key: "vocaloid", tags: ["V家", "VOCALOID","DECO*27","Giga"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "detective", tags: ["推理","名探偵コナン","智斗"] },
-  { key: "mecha", tags: ["机战", "高达系列"] },
-  { key: "sliceOfLife", tags: ["日常"] },
-  { key: "moe", tags: ["萌系"] },
-  { key: "sports", tags: ["运动"] },
-  { key: "original", tags: ["原创"] },
-  { key: "mangaAdapted", tags: ["漫画改", "漫改", "动漫改"] },
-  { key: "gameAdapted", tags: ["游戏改", "Galgame", "GALGAME","鳴潮","ウマ娘","Key社","MAGES","Leaf","柚子社","August","游戏","ヘブンバーンズレッド","原神"] },
-  { key: "novelAdapted", tags: ["小说改", "轻改","轻小说改"] },
-  { key: "pjsk", tags: ["pjsk","プロジェクトセカイ"] },
-  { key: "symphogear", tags: ["战姬绝唱","戦姫絶唱シンフォギア"] },
-  { key: "pokemonSeries", tags: ["宝可梦系列"] },
-  { key: "childhood", tags: ["童年", "宝可梦系列"] },
-  { key: "bangDream", tags: ["bangdream","BanG Dream!","バンドリ！"] },
-  { key: "loveLive", tags: ["Lovelive系列","ラブライブ!"] },
-  { key: "idolmaster", tags: ["偶像大师系列","アイドルマスター"] },
-  { key: "isekai", tags: ["异世界", "穿越"] },
-  { key: "kamitsubaki", tags: ["神椿", "KAMITSUBAKI", "神椿工作室", "KAMITSUBAKI STUDIO","V.W.P","ヰ世界情緒","Albemuth","花譜"] },
-  { key: "youth", tags: ["青春","WHITE ALBUM2","HoneyWorks","励志"] },
-  { key: "otome", tags: ["乙女", "逆后宫"] },
-  { key: "kids", tags: ["子供向"] },
-  { key: "comedy", tags: ["搞笑", "喜剧"] },
-  { key: "tokusatsu", tags: ["特摄"] },
-  { key: "dark", tags: ["黑暗", "悬疑", "战争", "心理", "恐怖", "犯罪","扭曲"] },
-  { key: "godsDemons", tags: ["神魔"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "gourmet", tags: ["美食"] },
-  { key: "history", tags: ["历史","架空"] },
-  { key: "touhouProject", tags: ["东方project"] },
-  { key: "macross", tags: ["マクロス", "超时空要塞"] },
-  { key: "gundam", tags: ["高达系列"] },
-  { key: "longRunning", tags: ["名探偵コナン","NARUTO","ナルト","BLEACH","ONE PIECE","火影忍者","海贼王","銀魂","银魂","家庭教師ヒットマンREBORN!","家庭教师","鬼滅の刃","鬼灭之刃","呪術廻戦","咒术回战","ジョジョの奇妙な冒険","ドラゴンボール","聖闘士星矢","幽☆遊☆白書","THE FIRST SLAM DUNK","FAIRY TAIL"] },
-];
-const CATEGORY_BROWSE_FULL_FIELD_TAGS = new Set([
-  "Hololive",
-  "Vtuber",
-  "SHOW BY ROCK!!",
-  "ガールズバンドクライ",
-  "22/7",
-  "Togenashi Togeari",
-  "VOCALOID",
-  "DECO*27",
-  "Giga",
-  "名探偵コナン",
-  "Galgame",
-  "GALGAME",
-  "鳴潮",
-  "ウマ娘",
-  "Key社",
-  "MAGES",
-  "Leaf",
-  "柚子社",
-  "August",
-  "游戏",
-  "ヘブンバーンズレッド",
-  "原神",
-  "プロジェクトセカイ",
-  "戦姫絶唱シンフォギア",
-  "BanG Dream!",
-  "バンドリ！",
-  "ラブライブ!",
-  "アイドルマスター",
-  "KAMITSUBAKI",
-  "神椿工作室",
-  "KAMITSUBAKI STUDIO",
-  "V.W.P",
-  "ヰ世界情緒",
-  "Albemuth",
-  "花譜",
-  "WHITE ALBUM2",
-  "HoneyWorks",
-  "超时空要塞",
-  "东方project",
-  "マクロス",
-  "NARUTO",
-  "ナルト",
-  "BLEACH",
-  "ONE PIECE",
-  "火影忍者",
-  "海贼王",
-  "銀魂",
-  "银魂",
-  "家庭教師ヒットマンREBORN!",
-  "家庭教师",
-  "鬼滅の刃",
-  "鬼灭之刃",
-  "呪術廻戦",
-  "咒术回战",
-  "ジョジョの奇妙な冒険",
-  "ドラゴンボール",
-  "聖闘士星矢",
-  "幽☆遊☆白書",
-  "THE FIRST SLAM DUNK",
-  "FAIRY TAIL",
-].map(categoryBrowseTagKey));
 const CATEGORY_BROWSE_IMAGE_URLS = [
   "/pic/cat_1.jpg",
   "/pic/cat_2.jpg",
@@ -8031,12 +8656,8 @@ const CATEGORY_BROWSE_IMAGE_URLS = [
   "/pic/cat_40.jpg",
 ];
 
-function categoryBrowseTagKey(value) {
-  return String(value || "").normalize("NFKC").trim().toLowerCase();
-}
-
 function categoryBrowseUsesFullFieldSearch(tag) {
-  return CATEGORY_BROWSE_FULL_FIELD_TAGS.has(categoryBrowseTagKey(tag));
+  return window.BilikaraCatalogCategories?.usesFullField(tag) || false;
 }
 
 function d1BrowseItemKey(item) {
@@ -8096,7 +8717,7 @@ function categoryBrowseIdForName(name) {
 function categoryBrowseDefinitions() {
   const groups = [];
   const byKey = new Map();
-  CATEGORY_BROWSE_DEFINITIONS.forEach((definition) => {
+  (window.BilikaraCatalogCategories?.categories || []).forEach((definition) => {
     const key = String(definition?.key || "").trim();
     const tags = (Array.isArray(definition?.tags) ? definition.tags : []).map((value) => String(value || "").trim()).filter(Boolean);
     if (!key || !tags.length) {
@@ -8202,7 +8823,7 @@ function renderD1BrowseView() {
     queryInput.placeholder = d1BrowseSearchPlaceholder(kind);
   }
   if (alphabet) {
-    const collapsed = globalThis.document?.documentElement?.dataset?.hostPlatform === "android" && level !== "alphabet";
+    const collapsed = ["android", "ios"].includes(globalThis.document?.documentElement?.dataset?.hostPlatform) && level !== "alphabet";
     alphabet.classList.toggle("hidden", collapsed);
     view.classList.toggle("is-browsing-tags", collapsed);
     alphabet.innerHTML = "";
@@ -8294,7 +8915,7 @@ function renderD1BrowseView() {
   }
   if (results) {
     if (level === "items") {
-      renderSearchResultItems(results, items, state.d1BrowseLoading ? t("search.browseLoading") : t("search.larkNoResults"));
+      renderDiscoverResultItems(results, items, state.d1BrowseLoading ? t("search.browseLoading") : t("search.sharedNoResults"));
     } else {
       hideAndroidBrowsePages(results);
       results.innerHTML = "";
@@ -8392,12 +9013,36 @@ async function loadD1Browse({ kind = state.d1BrowseKind || "name", letter = stat
           state.d1BrowseError = isolatedMode.error;
         }
         renderD1BrowseView();
-        if (typeof restoreRequestScrollPosition === "function") {
-          restoreRequestScrollPosition();
-        }
       }
     }
   }
+}
+
+// All advanced tools share the same bounded body/footer ownership. Keep the
+// resident Back node (and its handlers) when a tool rebuilds its own content.
+function clearCatalogToolContent() {
+  const back = elements.catalogAdvancedBack;
+  const restoreBackFocus = Boolean(back && document.activeElement === back);
+  if (back) elements.catalogAdvancedView.prepend(back);
+  elements.catalogAdvancedContent.textContent = "";
+  return restoreBackFocus;
+}
+
+function mountCatalogToolFrame(view, restoreBackFocus = false) {
+  view.classList.add("catalog-tool-frame");
+  const body = document.createElement("div");
+  body.className = "catalog-tool-scroll";
+  const footer = document.createElement("div");
+  footer.className = "catalog-tool-footer";
+  for (const child of Array.from(view.children)) {
+    const destination = child.matches(".pending-review-message, .pending-review-actions") ? footer : body;
+    destination.append(child);
+  }
+  if (elements.catalogAdvancedBack) body.prepend(elements.catalogAdvancedBack);
+  view.append(body);
+  if (footer.childElementCount) view.append(footer);
+  elements.catalogAdvancedContent.appendChild(view);
+  if (restoreBackFocus) elements.catalogAdvancedBack.focus({preventScroll: true});
 }
 
 function ensurePendingReviewView() {
@@ -8408,7 +9053,7 @@ function ensurePendingReviewView() {
   if (view) {
     return view;
   }
-  elements.catalogAdvancedContent.textContent = "";
+  const restoreBackFocus = clearCatalogToolContent();
   view = document.createElement("div");
   view.className = "pending-review-browser";
   view.dataset.pendingReviewView = "1";
@@ -8416,23 +9061,36 @@ function ensurePendingReviewView() {
     <div class="pending-review-head">
       <div class="pending-review-title-block">
         <p class="section-tag" data-pending-review-eyebrow data-i18n="search.reviewTag"></p>
-        <h2 data-pending-review-title data-i18n="search.reviewPending"></h2>
+        <h2 tabindex="-1" data-pending-review-title data-i18n="search.reviewPending"></h2>
       </div>
       <button type="button" class="toolbar-button" data-pending-review-refresh></button>
     </div>
     <div class="search-results pending-review-results hidden" data-pending-review-results></div>
     <p class="gatcha-message pending-review-message" data-pending-review-message role="status"></p>
+    <div class="pending-review-actions blacklist-pagination" data-review-batches hidden>
+      <button type="button" class="toolbar-button" data-review-step="-1"></button>
+      <span data-review-batch-number></span>
+      <button type="button" class="toolbar-button" data-review-step="1"></button>
+    </div>
     <div class="pending-review-actions">
       <button type="button" class="toolbar-button danger-button" data-pending-review-reject></button>
       <button type="button" class="next-button" data-pending-review-approve></button>
     </div>
   `;
-  elements.catalogAdvancedContent.appendChild(view);
+  view.querySelector("[data-pending-review-refresh]").addEventListener("click", () => loadPendingReviewItems({force:true}));
+  view.querySelector("[data-review-batches]").addEventListener("click", event => {
+    const button = event.target.closest("[data-review-step]");
+    if (button && !button.disabled) void changePendingReviewPage(Number(button.dataset.reviewStep));
+  });
+  mountCatalogToolFrame(view, restoreBackFocus);
   return view;
 }
 
-function renderPendingReviewView() {
-  const view = ensurePendingReviewView();
+function renderPendingReviewView(controlsOnly = false) {
+  if (state.catalogAdvancedTool !== "review") return;
+  const view = controlsOnly
+    ? elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]")
+    : ensurePendingReviewView();
   if (!view) {
     return;
   }
@@ -8444,7 +9102,7 @@ function renderPendingReviewView() {
   const approveButton = view.querySelector("[data-pending-review-approve]");
   const rejectButton = view.querySelector("[data-pending-review-reject]");
   const items = Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [];
-  const busy = state.pendingReviewLoading || state.pendingReviewApproving || state.developerTagResetSaving;
+  const busy = Boolean(state.pendingReviewLoading || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving);
 
   if (eyebrow) {
     eyebrow.textContent = t("search.reviewTag");
@@ -8452,18 +9110,29 @@ function renderPendingReviewView() {
   if (title) {
     title.textContent = t("search.reviewPending");
   }
-  if (refreshButton) {
-    refreshButton.textContent = t("search.reviewRefresh");
-    refreshButton.disabled = busy;
-    if (state.pendingReviewLoading) refreshButton.setAttribute("aria-busy", "true");
-    else refreshButton.removeAttribute("aria-busy");
+  const batches = view.querySelector("[data-review-batches]");
+  if (batches) {
+    const count = state.pendingReviewPages?.length || 0;
+    batches.classList.toggle("hidden", count < 2);
+    batches.hidden = count < 2;
+    const page = state.pendingReviewPage || 0;
+    batches.querySelector("[data-review-batch-number]").textContent = t("search.reviewBatch", {page:page + 1, count});
+    for (const control of batches.querySelectorAll("[data-review-step]")) {
+      const step = Number(control.dataset.reviewStep);
+      const target = page + step;
+      const loading = state.pendingReviewPageTarget === target;
+      control.disabled = busy || target < 0 || target >= count;
+      if (loading) control.setAttribute("aria-busy","true");
+      else control.removeAttribute("aria-busy");
+      control.textContent = t(loading ? "search.reviewLoading" : step < 0 ? "search.reviewPreviousBatch" : "search.reviewNextBatchButton");
+    }
   }
-  if (results) {
-    renderSearchResultItems(
-      results,
-      items,
-      state.pendingReviewLoading ? t("search.reviewLoading") : t("search.reviewEmpty"),
-    );
+  if (refreshButton) {
+    const refreshing = state.pendingReviewLoading && state.pendingReviewPageTarget == null;
+    refreshButton.textContent = t(refreshing ? "search.reviewLoading" : "search.reviewRefresh");
+    refreshButton.disabled = busy;
+    if (refreshing) refreshButton.setAttribute("aria-busy", "true");
+    else refreshButton.removeAttribute("aria-busy");
   }
   if (message) {
     let text = state.pendingReviewMessage || "";
@@ -8491,6 +9160,60 @@ function renderPendingReviewView() {
     rejectButton.textContent = t("search.reviewRejectPage");
     rejectButton.disabled = busy || !items.length || !state.developerMode;
   }
+  if (results && !controlsOnly) {
+    const morePending = state.pendingReviewPages?.length > 1 && state.pendingReviewTotal > 0;
+    const emptyText = morePending ? t("search.reviewNextBatch") : t("search.reviewEmpty");
+    renderSearchResultItems(results, items, state.pendingReviewLoading ? t("search.reviewLoading") : emptyText);
+  }
+  if (controlsOnly) {
+    for (const control of results?.querySelectorAll(".review-cover-actions button") || []) {
+      control.disabled = busy;
+      if (control.dataset.devAction === "approve-entry") {
+        const pending = state.pendingReviewApproval?.bvid === control.dataset.bvid;
+        if (pending) control.setAttribute("aria-busy", "true");
+        else control.removeAttribute("aria-busy");
+        control.textContent = t(pending ? "search.reviewApproving" : "search.reviewApproveOne");
+      }
+    }
+  }
+}
+
+async function approvePendingReviewEntry(button, keyboardActivated = false) {
+  const bvid = button.dataset.bvid;
+  if (button.disabled || !state.developerMode || !state.bilikaraSecret || state.pendingReviewApproval ||
+      state.pendingReviewLoading || state.pendingReviewApproving || state.developerTagResetSaving ||
+      !state.pendingReviewItems.some(item => searchResultBvid(item) === bvid)) return;
+  const view = keyboardActivated && button.closest("[data-pending-review-view]");
+  const selector = '[data-pending-review-results] button[data-dev-action="approve-entry"]';
+  const index = view ? Array.from(view.querySelectorAll(selector)).indexOf(button) : -1;
+  const approval = {bvid};
+  state.pendingReviewApproval = approval;
+  state.pendingReviewMessage = "";
+  state.pendingReviewError = "";
+  renderPendingReviewView(true);
+  try {
+    const result = await approvePendingReviewItems([bvid]);
+    if (state.pendingReviewApproval !== approval) return;
+    // An empty confirmed set means the Worker already removed this record.
+    if (!Array.isArray(result?.approved_bvids)) throw new Error(t("error.requestFailed"));
+    if (!result.approved_bvids.length || result.updated === 0) state.pendingReviewMessage = t("search.reviewAlreadyHandled", {bvid});
+    removePendingReviewItem(bvid, {keepPosition:true});
+  } catch (error) {
+    if (state.pendingReviewApproval === approval) state.pendingReviewError = error?.message || t("error.requestFailed");
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.textContent = t("search.reviewApproveOne");
+    if (state.pendingReviewApproval === approval) {
+      state.pendingReviewApproval = null;
+      renderPendingReviewView(true);
+      if (index >= 0 && view.isConnected && (document.activeElement === document.body || document.activeElement === button)) {
+        const buttons = view.querySelectorAll(selector);
+        const target = buttons[Math.min(index, buttons.length - 1)] || view.querySelector("[data-pending-review-title]");
+        target?.focus({preventScroll:true});
+      }
+    }
+  }
 }
 
 async function loadPendingReviewItems({ force = false } = {}) {
@@ -8502,10 +9225,12 @@ async function loadPendingReviewItems({ force = false } = {}) {
     renderPendingReviewView();
     return;
   }
-  if (state.pendingReviewLoading || !force && state.pendingReviewLoaded) {
+  if (state.pendingReviewApproval || state.pendingReviewApproving || state.developerTagResetSaving || state.pendingReviewLoading ||
+      (!force && state.pendingReviewAttempted)) {
     renderPendingReviewView();
     return;
   }
+  state.pendingReviewAttempted = true;
   const reviewSeq = state.pendingReviewSeq + 1;
   state.pendingReviewSeq = reviewSeq;
   state.pendingReviewLoading = true;
@@ -8517,14 +9242,18 @@ async function loadPendingReviewItems({ force = false } = {}) {
     if (state.pendingReviewSeq !== reviewSeq) {
       return;
     }
-    state.pendingReviewItems = Array.isArray(payload?.items) ? payload.items : [];
+    if (!Array.isArray(payload?.items) || !Array.isArray(payload.remaining_keys)) throw new Error(t("error.requestFailed"));
+    state.pendingReviewItems = payload.items;
+    state.pendingReviewPage = 0;
+    state.pendingReviewPages = [{items:payload.items}];
+    for (let offset = 0; offset < payload.remaining_keys.length; offset += 20) {
+      state.pendingReviewPages.push({keys:payload.remaining_keys.slice(offset, offset + 20)});
+    }
     state.pendingReviewTotal = Number(payload?.total_pending || 0);
     state.pendingReviewExportCount = Number(payload?.export_count || 0);
     state.pendingReviewLoaded = true;
   } catch (error) {
     if (state.pendingReviewSeq === reviewSeq) {
-      state.pendingReviewItems = [];
-      state.pendingReviewLoaded = false;
       state.pendingReviewError = error?.message || t("error.requestFailed");
     }
   } finally {
@@ -8535,7 +9264,42 @@ async function loadPendingReviewItems({ force = false } = {}) {
   }
 }
 
-function removePendingReviewItem(bvid) {
+async function changePendingReviewPage(step) {
+  const pages = state.pendingReviewPages;
+  const target = state.pendingReviewPage + step;
+  const page = pages?.[target];
+  if (!page || !state.pendingReviewLoaded || !state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading ||
+      state.pendingReviewApproval || state.pendingReviewApproving || state.developerTagResetSaving) return;
+  pages[state.pendingReviewPage].items = state.pendingReviewItems;
+  state.pendingReviewPageTarget = target;
+  state.pendingReviewLoading = true;
+  state.pendingReviewMessage = "";
+  state.pendingReviewError = "";
+  renderPendingReviewView(true);
+  try {
+    if (!page.items) {
+      const result = await fetchPendingReviewItems(page.keys);
+      if (pages !== state.pendingReviewPages) return;
+      if (!Array.isArray(result?.items)) throw new Error(t("error.requestFailed"));
+      page.items = result.items;
+      const skipped = page.keys.length - page.items.length;
+      state.pendingReviewTotal -= skipped;
+      if (skipped) state.pendingReviewMessage = t("search.reviewSkipped", {skipped});
+    }
+    state.pendingReviewPage = target;
+    state.pendingReviewItems = page.items;
+  } catch (error) {
+    if (pages === state.pendingReviewPages) state.pendingReviewError = error?.message || t("error.requestFailed");
+  } finally {
+    if (pages === state.pendingReviewPages) {
+      state.pendingReviewLoading = false;
+      state.pendingReviewPageTarget = null;
+      renderPendingReviewView();
+    }
+  }
+}
+
+function removePendingReviewItem(bvid, {keepPosition = false} = {}) {
   const normalizedBvid = String(bvid || "").trim();
   if (!normalizedBvid || !Array.isArray(state.pendingReviewItems)) {
     return false;
@@ -8547,18 +9311,28 @@ function removePendingReviewItem(bvid) {
   state.pendingReviewItems = nextItems;
   state.pendingReviewTotal = Math.max(0, Number(state.pendingReviewTotal || 0) - 1);
   const exhausted = nextItems.length === 0;
-  if (exhausted) {
-    state.pendingReviewLoaded = false;
-  }
-  if (elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]")) {
-    renderPendingReviewView();
+
+  const view = elements.catalogAdvancedContent?.querySelector("[data-pending-review-view]");
+  if (view) {
+    const scroll = keepPosition && (view.querySelector(".result-page-viewport") || view.querySelector(".catalog-tool-scroll"));
+    const top = scroll?.scrollTop;
+    const results = view.querySelector("[data-pending-review-results]");
+    const row = keepPosition && !exhausted && !androidBrowseEnabled()
+      && Array.from(results.children).find(node => node.dataset.bvid === normalizedBvid);
+    if (row) {
+      row.remove();
+      renderPendingReviewView(true);
+    } else {
+      renderPendingReviewView();
+    }
+    if (scroll) scroll.scrollTop = top;
   }
   return exhausted;
 }
 
 async function approvePendingReviewVisibleItems() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
-    || state.pendingReviewApproving || state.developerTagResetSaving) {
+    || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) {
     return;
   }
   const bvids = (Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [])
@@ -8567,34 +9341,28 @@ async function approvePendingReviewVisibleItems() {
   if (!bvids.length) {
     return;
   }
+  const reviewSeq = state.pendingReviewSeq;
   state.pendingReviewApproving = true;
   state.pendingReviewMessage = "";
   state.pendingReviewError = "";
   renderPendingReviewView();
   try {
     const payload = await approvePendingReviewItems(bvids);
-    state.pendingReviewMessage = t("search.reviewApproved", {
-      count: Number(payload?.approved || 0),
-      skipped: Number(payload?.skipped_missing || 0),
-    });
-    if (payload?.refresh_error) {
-      const approved = new Set(payload.approved_bvids || []);
-      const before = state.pendingReviewItems.length;
-      state.pendingReviewItems = state.pendingReviewItems.filter(item => !approved.has(searchResultBvid(item)));
-      state.pendingReviewTotal = Math.max(0, state.pendingReviewTotal - before + state.pendingReviewItems.length);
-      state.pendingReviewLoaded = false;
-      state.pendingReviewError = `${state.pendingReviewMessage} ${t("search.reviewRefreshFailed")}`;
-    } else {
-      state.pendingReviewItems = Array.isArray(payload?.items) ? payload.items : [];
-      state.pendingReviewTotal = Number(payload?.total_pending || 0);
-      state.pendingReviewExportCount = Number(payload?.export_count || 0);
-      state.pendingReviewLoaded = true;
-    }
+    if (reviewSeq !== state.pendingReviewSeq) return;
+    if (!Array.isArray(payload?.approved_bvids)) throw new Error(t("error.requestFailed"));
+    const count = payload.updated ?? payload.approved_bvids.length;
+    state.pendingReviewMessage = t("search.reviewApproved", {count, skipped:bvids.length - count});
+    const handled = new Set(bvids);
+    const remaining = state.pendingReviewItems.filter(item => !handled.has(searchResultBvid(item)));
+    state.pendingReviewTotal -= state.pendingReviewItems.length - remaining.length;
+    state.pendingReviewItems = remaining;
   } catch (error) {
-    state.pendingReviewError = error?.message || t("error.requestFailed");
+    if (reviewSeq === state.pendingReviewSeq) state.pendingReviewError = error?.message || t("error.requestFailed");
   } finally {
-    state.pendingReviewApproving = false;
-    renderPendingReviewView();
+    if (reviewSeq === state.pendingReviewSeq) {
+      state.pendingReviewApproving = false;
+      renderPendingReviewView();
+    }
   }
 }
 
@@ -8663,7 +9431,7 @@ function ensureBlacklistView() {
   if (view) {
     return view;
   }
-  elements.catalogAdvancedContent.textContent = "";
+  const restoreBackFocus = clearCatalogToolContent();
   view = document.createElement("div");
   view.className = "pending-review-browser blacklist-browser";
   view.dataset.blacklistView = "1";
@@ -8686,7 +9454,7 @@ function ensureBlacklistView() {
       <button type="button" class="toolbar-button ghost" data-blacklist-next></button>
     </div>
   `;
-  elements.catalogAdvancedContent.appendChild(view);
+  mountCatalogToolFrame(view, restoreBackFocus);
   return view;
 }
 
@@ -8810,8 +9578,9 @@ function renderMaintenanceView() {
   const focusedJob = elements.catalogAdvancedContent.contains(document.activeElement)
     ? String(document.activeElement?.dataset?.maintenanceJob || "")
     : "";
-  const scrollTop = Math.max(0, Number(elements.catalogAdvancedView?.scrollTop || 0));
-  elements.catalogAdvancedContent.textContent = "";
+  const scrollOwner = elements.catalogAdvancedContent.querySelector(".maintenance-browser .catalog-tool-scroll") || elements.catalogAdvancedView;
+  const scrollTop = Math.max(0, Number(scrollOwner?.scrollTop || 0));
+  const restoreBackFocus = clearCatalogToolContent();
 
   const view = document.createElement("section");
   view.className = "maintenance-browser";
@@ -8860,10 +9629,8 @@ function renderMaintenanceView() {
   message.textContent = state.maintenanceJobError || state.maintenanceJobMessage;
   message.classList.toggle("is-error", Boolean(state.maintenanceJobError));
   view.append(heading, jobs, message);
-  elements.catalogAdvancedContent.appendChild(view);
-  if (elements.catalogAdvancedView) {
-    elements.catalogAdvancedView.scrollTop = scrollTop;
-  }
+  mountCatalogToolFrame(view, restoreBackFocus);
+  view.querySelector(".catalog-tool-scroll").scrollTop = scrollTop;
   if (focusedJob) {
     view.querySelector(`[data-maintenance-job="${focusedJob}"]`)?.focus({ preventScroll: true });
   }
@@ -8973,7 +9740,7 @@ function createCategoryBrowseBackCard() {
   return button;
 }
 
-function renderCategoryBrowseView() {
+function renderCategoryBrowseView(appending = false) {
   const view = ensureCategoryBrowseView();
   if (!view) {
     return;
@@ -9010,7 +9777,10 @@ function renderCategoryBrowseView() {
   if (queryInput) {
     queryInput.placeholder = t("search.browseItemPlaceholder");
   }
-  if (tabs) {
+  if (tabs && appending) {
+    const active = tabs.querySelector(".active");
+    if (active) active.disabled = state.categoryBrowseLoading;
+  } else if (tabs) {
     tabs.innerHTML = "";
     const backButton = createCategoryBrowseBackCard();
     backButton.disabled = false;
@@ -9023,7 +9793,7 @@ function renderCategoryBrowseView() {
     });
   }
   if (results) {
-    renderSearchResultItems(results, state.categoryBrowseItems, state.categoryBrowseLoading ? t("search.browseLoading") : t("search.larkNoResults"));
+    renderDiscoverResultItems(results, state.categoryBrowseItems, state.categoryBrowseLoading ? t("search.browseLoading") : t("search.sharedNoResults"));
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
@@ -9053,12 +9823,13 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
     state.categoryBrowseItems = [];
     state.categoryBrowseOffset = 0;
     state.categoryBrowseHasMore = true;
+    state.categoryBrowseMatchedCount = null;
     state.categoryBrowseLoaded = false;
     state.categoryBrowseScrollPositions.detail = 0;
   }
   state.categoryBrowseLoading = true;
-  renderCategoryBrowseView();
-  restoreRequestScrollPosition();
+  renderCategoryBrowseView(append);
+  if (!append) restoreRequestScrollPosition();
   try {
     const data = await fetchD1CategoryBrowse({
       tags: category.tags,
@@ -9070,7 +9841,9 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
       return;
     }
     const nextItems = Array.isArray(data.items) ? data.items : [];
-    state.categoryBrowseItems = append ? mergeCategoryBrowseItems(state.categoryBrowseItems, nextItems) : mergeCategoryBrowseItems([], nextItems);
+    state.categoryBrowseMatchedCount = Number.isSafeInteger(data.matched_count) && data.matched_count >= 0 ? data.matched_count : null;
+    const previous = append ? state.categoryBrowseItems : [];
+    state.categoryBrowseItems = mergeCategoryBrowseItems(previous, nextItems);
     state.categoryBrowseHasMore = Boolean(data.has_more);
     state.categoryBrowseOffset = Number(data.next_offset ?? (append ? state.categoryBrowseOffset + nextItems.length : nextItems.length)) || state.categoryBrowseItems.length;
     state.categoryBrowseLoaded = true;
@@ -9083,8 +9856,7 @@ async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId,
     if (state.categoryBrowseSeq === searchSeq) {
       state.categoryBrowseLoading = false;
       state.categoryBrowseLoaded = true;
-      renderCategoryBrowseView();
-      restoreRequestScrollPosition();
+      renderCategoryBrowseView(append);
     }
   }
 }
@@ -9213,7 +9985,8 @@ function renderHostSourceCardPage(container, rows, emptyText, source, editor) {
       avatar.src = entry.avatar_url; button.append(avatar);
     }
     window.BilikaraSourceStatus?.syncCard(button, state.data?.gatcha, t);
-    button.dataset.contentSignature = JSON.stringify([entry, state.language,
+    button.dataset.contentSignature = JSON.stringify([entry.id, entry.title, entry.placeholder,
+      entry.avatar_url, count.textContent, state.language,
       window.BilikaraSourceStatus.sourceState(state.data?.gatcha, favorites ? {folderId:entry.id} : {uid:entry.id})]);
     nodes.push(editor?.card(button, entry) || button);
   }
@@ -9251,6 +10024,7 @@ function renderFollowBrowse() {
   const owners = Array.isArray(state.followBrowseData?.owners) ? state.followBrowseData.owners : [];
   const items = Array.isArray(state.followBrowseData?.items) ? state.followBrowseData.items : [];
   const hasSelectedUid = Boolean(state.followBrowseSelectedUid);
+  elements.modalFollowUidForm?.closest(".source-action-row")?.classList.toggle("hidden", hasSelectedUid);
   const placeholders = window.BilikaraSourceStatus?.queuedSources?.(state.data?.gatcha, "uids",
     owners.map((owner) => owner?.uid)) || [];
   elements.sourcesFollowedScroll?.classList.toggle("is-detail-view", hasSelectedUid);
@@ -9366,6 +10140,7 @@ function renderFavlistBrowse() {
   const folders = Array.isArray(state.favlistBrowseData?.folders) ? state.favlistBrowseData.folders : [];
   const items = Array.isArray(state.favlistBrowseData?.items) ? state.favlistBrowseData.items : [];
   elements.sourcesFavoritesScroll?.classList.toggle("is-detail-view", Boolean(state.favlistBrowseSelectedFolderId));
+  elements.modalFavlistPullForm?.closest(".source-action-row")?.classList.toggle("hidden", Boolean(state.favlistBrowseSelectedFolderId));
   const placeholders = window.BilikaraSourceStatus?.queuedSources?.(state.data?.gatcha, "favorites",
     folders.map((folder) => folder?.folder_id || folder?.id)) || [];
   const signature = JSON.stringify({
@@ -9513,14 +10288,14 @@ async function previewGatchaUidAddFromInput(input, {
   try {
     const preview = await previewGatchaUid(uid);
     const ownerName = preview?.name || `UID ${preview?.uid || uid}`;
-    const modeLabel = preview?.cache_mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+    const confirmKey = preview?.cache_mode === "incremental" ? "gatcha.confirmPullLatest" : "gatcha.confirmPullAll";
     const followedPrefix = preview?.already_followed ? t("gatcha.alreadyFollowedPrefix") : "";
     const point = anchorPointForEvent(event || {}, anchor || input);
     openConfirm({
       type: "gatcha-uid-add",
       uid: preview?.uid || uid,
       name: ownerName,
-      message: t("gatcha.confirmPullOwner", { owner: ownerName, mode: modeLabel }),
+      message: t(confirmKey, { owner: ownerName }),
       messageTarget,
       clearInputId: input?.id || "",
       ...point,
@@ -9711,7 +10486,7 @@ async function handleGatchaDraw(event = null) {
   setGatchaMessage(t("gatcha.drawing"));
   renderGatchaWorkspace();
   try {
-    const response = await fetch(`/api/gatcha/candidate?${new URLSearchParams({ requester_name: selectedRequesterName() })}`, { headers: clientHeaders() });
+    const response = await fetchHostApi(`/api/gatcha/candidate?${new URLSearchParams({ requester_name: selectedRequesterName() })}`, { headers: clientHeaders() });
     const payload = await response.json();
     if (state.gatchaDrawSequence !== drawSequence) {
       return false;
@@ -9723,7 +10498,8 @@ async function handleGatchaDraw(event = null) {
     state.gatchaCandidate = payload.data;
     state.gatchaView = "candidate";
     state.gatchaDrawError = "";
-    setGatchaMessage("");
+    setGatchaMessage(window.BilikaraCatalogCategories?.shrinkMessage?.(payload.data, t)
+      ?? (payload.data.catalog_stale ? t("gatcha.catalogStale") : ""));
     return true;
   } catch (error) {
     if (state.gatchaDrawSequence === drawSequence) {
@@ -9769,16 +10545,16 @@ function setFavlistBrowseMessage(message, isError = false) {
   if (!elements.favlistBrowseMessage) {
     return;
   }
-  elements.favlistBrowseMessage.textContent = message || "";
+  elements.favlistBrowseMessage.textContent = message || elements.favlistBrowseMessage.dataset.sharingResult || "";
   elements.favlistBrowseMessage.classList.toggle("is-error", Boolean(isError));
 }
 
-function setLarkSearchMessage(message, isError = false) {
-  if (!elements.larkSearchMessage) {
+function setSharedSearchMessage(message, isError = false) {
+  if (!elements.sharedSearchMessage) {
     return;
   }
-  elements.larkSearchMessage.textContent = message || "";
-  elements.larkSearchMessage.classList.toggle("is-error", Boolean(isError));
+  elements.sharedSearchMessage.textContent = message || "";
+  elements.sharedSearchMessage.classList.toggle("is-error", Boolean(isError));
 }
 
 function localizedCacheMessage(message, cacheStatus = "") {
@@ -9967,7 +10743,9 @@ function syncGatchaTaskTerminalMessage() {
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
     const detail = task.last_error ? `${message} ${task.last_error}` : message;
-    setGatchaUidMessage(detail, status !== "success");
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
+      setGatchaUidMessage(detail, status !== "success");
+    }
   }
   // Each committed source becomes visible while the rest of the batch runs.
   if ((completed || changedSources.includes("uids")) && (state.followBrowseData || state.followBrowseLoading)) window.BilikaraSourceStatus?.queueReload("uids", () => sourceBrowseReady("uid"), () => {
@@ -10063,7 +10841,7 @@ function disconnectClient() {
     navigator.sendBeacon("/api/client/disconnect", blob);
     return;
   }
-  fetch("/api/client/disconnect", {
+  fetchHostApi("/api/client/disconnect", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body,
@@ -10073,6 +10851,7 @@ function disconnectClient() {
 
 function render() {
   if (state.desktopClosing) return;
+  window.BilikaraUserSync?.sync();
   window.BilikaraAnnouncements?.sync();
   const sessionChoicePending = window.BilikaraNativeSession?.syncSessionChoice();
   const data = state.data;
@@ -10082,7 +10861,13 @@ function render() {
   // Runtime preferences and LAN invitations do not depend on the restored
   // session. Keep them visible while Rust waits for the Host's choice, without
   // mounting its player or rendering the unresolved queue/roster.
+  const networkTools = document.getElementById("host-network-tools");
+  if (networkTools) networkTools.hidden = !Number.isSafeInteger(data.network?.generation) || state.networkRefreshUnsupported;
+  window.BilikaraPureK?.sync(data.purek);
+  syncMediaOutputComponents();
   renderCacheSettings(data.bbdown, data.ffmpeg, data.cache_policy);
+  window.BilikaraDefaultAudioTrack?.sync(data.player_settings);
+  renderEarMonitorHostSetting();
   renderRemoteAccess(data.remote_access);
   if (sessionChoicePending) return;
   if (window.BilikaraPresentationFeedback) renderPresentationFeedback();
@@ -10107,6 +10892,7 @@ function render() {
   renderAvSyncControls(playbackMode, data.player_settings);
   renderVolumeControls(playbackMode);
   renderKeyShiftControls(playbackMode);
+  renderMediaEngineSettings();
   applyStoredVolumeToMountedPlayer();
   renderPlayer(currentItem, playbackMode);
   renderCurrentPresentationScene();
@@ -10248,7 +11034,7 @@ function setRemoteQrPinned(pinned, { dismissTransient = false } = {}) {
     document.dispatchEvent(new CustomEvent("bilikara:remote-access-menu", {
       detail: { expanded: state.remoteQrPinned },
     }));
-    if (window.BilikaraAndroidPresentation) publishPresentationOutputState();
+    if ((window.BilikaraNativePresentation || window.BilikaraAndroidPresentation)) publishPresentationOutputState();
     // Flush the replacement layout while transitions are disabled. Future
     // hover entries can animate, but this menu close must stay instantaneous.
     if (popup) void popup.offsetWidth;
@@ -10950,8 +11736,8 @@ function renderCacheSettings(bbdown, ffmpeg, cachePolicy) {
   renderCachePolicyControls(cachePolicy);
   renderUpdatePreviewControl();
   if (elements.cachePanelVersion) {
-    const version = state.data?.app?.version || "";
-    const versionText = version ? `bilikara ${version}` : "bilikara";
+    const { version, source_commit_short: commit } = state.data?.app || {};
+    const versionText = [version ? `bilikara ${version}` : "bilikara", commit].filter(Boolean).join(" · ");
     if (elements.cachePanelVersion.textContent !== versionText) {
       elements.cachePanelVersion.textContent = versionText;
     }
@@ -11100,12 +11886,12 @@ function maybeReportLastInstall(update) {
   const log = String(last.log || "");
   if (last.relaunch_failed === true) {
     const key = last.result === "installed" ? "service.updateLastInstalledRestartFailed" : "service.updateLastFailedRestartFailed";
-    setAppMessage(t(key, { log, version: String(update.current_version || "") }), true);
+    setAppMessage(t(key, { log, version: String(update.current_version || "") }), true, key);
   } else if (last.result === "installed") {
     setAppMessage(t("service.updateLastInstalled", { version: String(update.current_version || "") }));
   } else {
     const key = last.result === "owners_running" ? "service.updateLastOwnersRunning" : "service.updateLastFailed";
-    setAppMessage(t(key, { log }), true);
+    setAppMessage(t(key, { log }), true, key);
   }
 }
 
@@ -11170,7 +11956,7 @@ function renderUpdatePreviewControl() {
       // The action already communicates checking; channel changes are not errors.
       statusText = "";
     } else {
-      statusText = globalThis.document?.documentElement?.dataset?.hostPlatform === "android" && !update?.error
+      statusText = ["android", "ios"].includes(globalThis.document?.documentElement?.dataset?.hostPlatform) && !update?.error
         ? update?.state === "up_to_date" ? t("service.noUpdateAvailable")
           : update?.supported === false ? t("service.featureUnavailable") : String(update?.message || "")
         : String(update?.error || update?.message || "");
@@ -11253,7 +12039,7 @@ function renderBBDownLogin(login, { startIfNeeded = true } = {}) {
 }
 
 function syncAndroidLoginLabel() {
-  if (document.documentElement.dataset.hostPlatform !== "android") return;
+  if (!["android", "ios"].includes(document.documentElement.dataset.hostPlatform)) return;
   const button = elements.bbdownLoginButton;
   const loggedIn = Boolean(state.data?.bbdown?.login?.logged_in || state.data?.bbdown?.logged_in);
   if (!loggedIn) delete button.dataset.logoutArmed;
@@ -11261,6 +12047,23 @@ function syncAndroidLoginLabel() {
     ? button.dataset.logoutArmed === "true" ? "service.logout" : "service.loggedIn"
     : "service.notLoggedIn"));
 }
+
+function resetMobileLogoutConfirmation() {
+  if (!["android", "ios"].includes(document.documentElement.dataset.hostPlatform)) return;
+  if (!elements.bbdownLoginButton?.hasAttribute("data-logout-armed")) return;
+  delete elements.bbdownLoginButton.dataset.logoutArmed;
+  syncAndroidLoginLabel();
+}
+for (const eventName of ["pointerdown", "click", "focusin"]) {
+  document.addEventListener(eventName, event => {
+    if (!elements.bbdownLoginButton?.contains(event.target)) resetMobileLogoutConfirmation();
+  }, true);
+}
+window.addEventListener("bilikara:ios-dock-select", resetMobileLogoutConfirmation);
+document.addEventListener("keydown", event => { if (event.key === "Escape") resetMobileLogoutConfirmation(); });
+window.addEventListener("popstate", resetMobileLogoutConfirmation);
+window.addEventListener("pagehide", resetMobileLogoutConfirmation);
+window.addEventListener("blur", resetMobileLogoutConfirmation);
 
 function maybeStartBBDownLogin(login, options = {}) {
   // The settings view can render before the restored session is resolved.
@@ -11281,9 +12084,9 @@ function maybeStartBBDownLogin(login, options = {}) {
     return;
   }
   const force = Boolean(options.force);
-  // Android's compact account page requires an explicit login action. Window
+  // The mobile compact account page requires an explicit login action. Window
   // width alone must not disable the desktop Settings login workflow.
-  if (!force && document.documentElement.dataset.hostPlatform === "android"
+  if (!force && ["android", "ios"].includes(document.documentElement.dataset.hostPlatform)
     && globalThis.BilikaraHostLayout?.isPortrait?.()) return;
   if (!force && (loginState === "starting" || loginState === "waiting")) {
     return;
@@ -11500,7 +12303,7 @@ function renderCachePolicyControls(cachePolicy) {
     : [
       { value: "native", label: "Rust Native" },
       { value: "bbdown", label: "BBDown" },
-      { value: "downkyi", label: "Downkyi (aria2c)" },
+      { value: "downkyi", label: "DownKyi (aria2c)" },
     ];
   const sourceOrder = new Map([["native", 0], ["bbdown", 1], ["downkyi", 2]]);
   sourceChoices.sort((left, right) => (
@@ -11555,6 +12358,8 @@ function renderCachePolicyControls(cachePolicy) {
     elements.cacheDownloadSourceSelect.value = currentDownloadSource;
     elements.cacheDownloadSourceSelect.disabled = state.cachePolicySaving || state.downloadSourcePreparing;
   }
+
+  for (const select of [elements.cacheQualitySelect,elements.cacheDownloadSourceSelect]) window.BilikaraRuntimeSelect?.sync(select);
 
   if (elements.cacheHiresCheckbox) {
     elements.cacheHiresCheckbox.checked = audioHires;
@@ -11691,6 +12496,7 @@ function validatedHostSnapshotIdentity(snapshot) {
 }
 
 const hostReadinessSnapshotFields = Object.freeze([
+  "app",
   "remote_access",
   "bbdown",
   "ffmpeg",
@@ -11768,7 +12574,27 @@ function acceptHostStateSnapshot(snapshot) {
     return !previous || previous.cache_status !== "failed" || previous.cache_message !== item.cache_message;
   });
   if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
+  globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
+  globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
+  const network = snapshot.network;
+  if (Number.isSafeInteger(network?.generation)) {
+    globalThis.BilikaraInternetRemoteHost?.syncNetworkGeneration(network.generation);
+    const port = network.port;
+    if (port?.status === "fallback" && Number.isInteger(port.previous) && Number.isInteger(port.value)) {
+      const pair = `${port.previous}/${port.value}`;
+      if (state.networkPortFallbackSeen !== pair) {
+        state.networkPortFallbackSeen = pair;
+        setAppMessage(t("network.portFallback", {previous: port.previous, port: port.value}));
+      }
+    }
+  }
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  if (!volumeControl?.receiverMode(snapshot.media_output) ||
+      volumeControl.receiverConnection(snapshot.media_output) !== state.receiverVolumeDraft?.connection) {
+    state.receiverVolumeDraft = null;
+  }
+  state.performanceRecording?.controlsChanged();
   if (snapshot.startup_warning && state.startupWarningSeen !== snapshot.startup_warning) {
     state.startupWarningSeen = snapshot.startup_warning;
     setAppMessage(snapshot.startup_warning, true);
@@ -11776,8 +12602,11 @@ function acceptHostStateSnapshot(snapshot) {
   if (previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id) {
     state.playerSettingsEchoSuppressUntil = 0;
     state.volumeSaveSeq += 1;
+    state.pendingPlayerKeyShift = null;
     syncLocalPlayerSettingsFromSnapshot(snapshot.player_settings);
-    globalThis.BilikaraVolumeControl?.resetForSong(elements.volumeSlider, snapshot.player_settings.volume_percent);
+    if (globalThis.BilikaraVolumeControl?.receiverConnection(snapshot.media_output) == null) {
+      globalThis.BilikaraVolumeControl?.resetForSong(elements.volumeSlider, snapshot.player_settings.volume_percent);
+    }
   }
   if (readinessOnly) {
     return true;
@@ -11877,7 +12706,11 @@ function syncCachePanelVisibility(options = {}) {
   if (elements.cacheSettingsToggle.getAttribute("aria-expanded") !== expanded) {
     elements.cacheSettingsToggle.setAttribute("aria-expanded", expanded);
   }
-  setClassToggle(elements.cachePanel, "hidden", !state.cacheSettingsOpen);
+  // In a phone page this is resident content, not the desktop popover. Its
+  // ancestor owns visibility, including while Settings reveals My on return.
+  const phoneEmbedded = globalThis.BilikaraHostLayout?.isPortrait?.()
+    && elements.cachePanel.closest("#android-settings-slot");
+  setClassToggle(elements.cachePanel, "hidden", !state.cacheSettingsOpen && !phoneEmbedded);
   maybeStartBBDownLogin(state.data?.bbdown?.login, {
     force: Boolean(options.forceLoginRefresh),
     reopen: Boolean(options.reopen),
@@ -12130,7 +12963,7 @@ function partOptionsForItem(item) {
     return [];
   }
 
-  const cachedVariants = audioVariantsForItem(item);
+  const cachedVariants = [...audioVariantsForItem(item), ...(window.BilikaraPartSelector?.supplementVariants(state.data, item) || [])];
   const cachedVariantsById = new Map(
     cachedVariants.map((variant) => [String(variant.id || "").trim(), variant]),
   );
@@ -12139,6 +12972,7 @@ function partOptionsForItem(item) {
     const cachedVariant = cachedVariantForPartEntry(entry, cachedVariantsById, cachedVariants);
     return {
       ...entry,
+      bound: entry.bound || Boolean(cachedVariant),
       id: String(cachedVariant?.id || entry.id || "").trim(),
       audio_url: String(cachedVariant?.audio_url || ""),
       // LEGACY: cachedVariant.media_url used to point to a muxed MP4 variant.
@@ -12299,16 +13133,18 @@ function clampMediaTime(media, nextTime) {
   return Math.min(target, Number(media.duration));
 }
 
-function setMediaCurrentTime(media, nextTime, toleranceSeconds = localPlayerForceSyncEpsilonSeconds) {
+function setMediaCurrentTime(media, nextTime, toleranceSeconds = localPlayerForceSyncEpsilonSeconds, resumeWanted = undefined) {
   if (!media) {
     return false;
   }
   const target = clampMediaTime(media, nextTime);
-  const currentTime = Number(media.currentTime || 0);
-  if (Number.isFinite(currentTime) && Math.abs(currentTime - target) <= toleranceSeconds) {
+  const currentTime = Number(media.bilikaraAudioClock?.time() ?? media.currentTime ?? 0);
+  if (Number.isFinite(currentTime) && Math.abs(currentTime - target) <= toleranceSeconds
+    && !media.bilikaraAudioClock?.needsReposition) {
     return false;
   }
   try {
+    if (media.bilikaraAudioClock) return media.bilikaraAudioClock.seek(target, resumeWanted);
     media.currentTime = target;
     return true;
   } catch {
@@ -12328,7 +13164,7 @@ function clearLocalPlayerSyncTimer(session = state.hostPlaybackSession) {
   if (!session) {
     return;
   }
-  clearAndroidAudioClockRecovery(session);
+  clearSplitAudioClockRecovery(session);
   if (session.syncTimer) {
     window.clearInterval(session.syncTimer);
     session.syncTimer = null;
@@ -12403,7 +13239,7 @@ function takeLocalPlayerSeekCompletion(session) {
 }
 
 function clearLocalPlayerSeekState(session = state.hostPlaybackSession) {
-  clearAndroidAudioClockRecovery(session);
+  clearSplitAudioClockRecovery(session);
   const completion = takeLocalPlayerSeekCompletion(session);
   if (typeof completion === "function") {
     try {
@@ -12738,6 +13574,18 @@ function maybeShowSongTransitionOverlay(previousData, nextData, { force = false,
   if (!nextId || (!force && previousId === nextId)) {
     return;
   }
+  // Until the shell reports whether this launch returns from Remote, arm no
+  // countdown that could start a song the return keeps paused. The startup
+  // reader arms it once afterwards; a launch that cannot learn this stays put.
+  if (!force && globalThis.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup) {
+    if (!state.remoteModeDeferredTransition) state.remoteModeDeferredTransition = {previousData: previousData ?? null};
+    return;
+  }
+  // Returning from Remote continues the paused song. Its first snapshot is not
+  // a new song: arming the advance countdown would start it automatically.
+  if (!force && nextId === state.remoteModePausedItem) {
+    return;
+  }
   // A delayed command response must not reclaim a completed or superseded hold.
   // Snapshot acceptance already registers transitions for newly observed songs.
   if (
@@ -12894,11 +13742,11 @@ function activeLocalPlayerElements() {
 }
 
 function activePrimaryVideoElement() {
-  return mountedLocalVideoElement();
+  return state.nativeOutputPreview?.video() || mountedLocalVideoElement();
 }
 
 function isActiveSplitPlayer(video, audio) {
-  return isCurrentHostPlaybackSession(state.hostPlaybackSession, video, audio);
+  return !networkOutputOwnsPlayback() && isCurrentHostPlaybackSession(state.hostPlaybackSession, video, audio);
 }
 
 function isSplitPlayerSeekSettling(video, audio) {
@@ -12912,15 +13760,8 @@ function isSplitPlayerSeekSettling(video, audio) {
 function captureLocalPlayerPreferences() {
   const { video, audio } = activeLocalPlayerElements();
   const primaryVideo = video || activePrimaryVideoElement();
-  const mediaWithVolume = audio || primaryVideo;
-  if (mediaWithVolume) {
-    const volume = Number(mediaWithVolume.bilikaraVolume ?? mediaWithVolume.volume);
-    if (Number.isFinite(volume)) {
-      state.localPlayerVolume = Math.max(0, Math.min(5, volume));
-    }
-    state.localPlayerMuted = Boolean(mediaWithVolume.muted);
-    persistLocalVolumePreferences();
-  }
+  // Renderer observations never replace Rust/user volume intent. In particular,
+  // WebKit can change element volume asynchronously after accepting a write.
   if (
     primaryVideo
     && !state.hostPlaybackSession?.seekSettling
@@ -12934,9 +13775,16 @@ function applyStoredVolumeToSplitPlayer(video, audio) {
   if (!video || !audio) {
     return;
   }
+  if (video.bilikaraNative) {
+    syncNativePlaybackSettings();
+    return;
+  }
   // The video carries the native controls; only the selected audio is amplified.
   video.bilikaraVolume = state.localPlayerVolume;
   video.volume = Math.min(1, state.localPlayerVolume);
+  // Record the value actually exposed by the engine. iOS may ignore the write
+  // and continue reporting 1 even though the audio gain correctly applies .4.
+  video.bilikaraAppliedNativeVolume = Number(video.volume);
   video.muted = state.localPlayerMuted;
   applyMediaVolume(audio);
 }
@@ -12945,25 +13793,26 @@ function syncSplitPlayerVolumeFromVideo(video, audio) {
   if (!video || !audio) {
     return;
   }
-  const appliedVolume = Math.min(1, Number(video.bilikaraVolume ?? state.localPlayerVolume));
-  const nextVolume = Math.abs(video.volume - appliedVolume) <= 0.001
-    ? state.localPlayerVolume
-    : Number.isFinite(video.volume)
-    ? Math.max(0, Math.min(1, Number(video.volume)))
-    : state.localPlayerVolume;
-  const nextMuted = Boolean(video.muted);
-  const changed = Math.abs(nextVolume - state.localPlayerVolume) > 0.001
-    || nextMuted !== state.localPlayerMuted;
+  // Observation only. Tick, mount and native events must not create commands.
+  // Explicit native-control intent is admitted separately with session checks.
+  recordPlaybackTrace("volume-observed", "native-observed");
 
-  if (changed) {
-    state.localPlayerVolume = nextVolume;
-    state.localPlayerMuted = nextMuted;
-    persistLocalVolumePreferences();
-    renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
-  }
+}
 
-  video.bilikaraVolume = state.localPlayerVolume;
-  applyMediaVolume(audio);
+function handleNativePlayerVolumeChange(session, video, audio) {
+    if (!isCurrentHostPlaybackSession(session, video, audio)) return;
+    syncSplitPlayerVolumeFromVideo(video, audio);
+    // iOS provides no reliable element-volume intent source for this split
+    // renderer. System output volume remains separate; its events are observed.
+    if (document.documentElement.dataset.hostPlatform === "ios" || !video.controls) return;
+    const nextVolume = Number(video.volume);
+    const volumeChanged = Number.isFinite(nextVolume)
+      && Math.abs(nextVolume - Number(video.bilikaraAppliedNativeVolume)) > .001;
+    const mutedChanged = Boolean(video.muted) !== state.localPlayerMuted;
+    if (!volumeChanged && !mutedChanged) return;
+    video.bilikaraAppliedNativeVolume = nextVolume;
+    void setLocalPlayerVolumeAndMuted(volumeChanged ? nextVolume : state.localPlayerVolume,
+      Boolean(video.muted), {volumeIntent: volumeChanged, origin: "native-observed"}).catch(() => {});
 }
 
 function syncSplitSeekAudioTarget(video, audio) {
@@ -12973,6 +13822,13 @@ function syncSplitSeekAudioTarget(video, audio) {
   const targetAudioTime = clampMediaTime(audio, Number(video.currentTime || 0) - currentAvOffsetSeconds());
   setMediaCurrentTime(audio, targetAudioTime);
   return targetAudioTime;
+}
+
+function positionSplitPlayerForSeek(video, audio, targetTime) {
+  if (Number.isFinite(targetTime)) {
+    seekVideoForNavigation(video, targetTime);
+  }
+  syncSplitSeekAudioTarget(video, audio);
 }
 
 function scheduleSplitPlayerSeekSettle(video, audio) {
@@ -13011,7 +13867,15 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
   ) {
     return false;
   }
+  if (video.bilikaraNative) {
+    return beginNativePlayerSeek(session, options);
+  }
 
+  // Trace the seek and its re-alignment like an AV-delay change, so copied
+  // diagnostics show the WebKit output and video clocks around it.
+  state.avDelayTraceUntil = Date.now() + 8000;
+  recordPlaybackTrace("seek");
+  session.avOffsetAlignment = false;
   audio.bilikaraPitch?.reset();
   clearLocalPlayerSeekState(session);
 
@@ -13039,7 +13903,8 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
   session.seekSettleStartedAt = Date.now();
   session.seekResumePending = resumeAfterSeek;
   session.seekUpdatesLogicalIntent = options.updateIntent !== false;
-  session.presentationFeedbackSeekTarget = session.seekUpdatesLogicalIntent && Number.isFinite(options.targetTime)
+  session.presentationFeedbackSeekTarget = session.seekUpdatesLogicalIntent
+    && options.presentationFeedback !== false && Number.isFinite(options.targetTime)
     ? options.targetTime : null;
   if (session.seekUpdatesLogicalIntent) {
     session.logicalPlayIntent = resumeAfterSeek;
@@ -13053,14 +13918,11 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
     audio.pause();
   }
   if (!video.paused) {
+    video.bilikaraOwnedPause = true;
     video.dataset.bilikaraInternalPause = "true";
     video.pause();
   }
-  if (Number.isFinite(options.targetTime)) {
-    seekVideoForNavigation(video, options.targetTime);
-  }
-
-  syncSplitSeekAudioTarget(video, audio);
+  positionSplitPlayerForSeek(video, audio, options.targetTime);
   reportSplitSyncDiagnostic(
     video.dataset.playerItemId || "",
     video,
@@ -13079,6 +13941,7 @@ function targetAudioTimeFromVideo(video, audio) {
 }
 
 function settleSplitPlayerSeek(video, audio, force = false) {
+  if (video?.bilikaraNative) return false;
   const session = state.hostPlaybackSession;
   if (
     !isActiveSplitPlayer(video, audio)
@@ -13177,11 +14040,15 @@ function splitSyncSnapshot(video, audio, offsetSeconds, action) {
   const audioTime = Number(audio?.currentTime || 0);
   const videoTime = Number(video?.currentTime || 0);
   const targetVideoTime = clampMediaTime(video, audioTime - (audio?.bilikaraPitch?.delay() || 0) + offsetSeconds);
+  const renderedAudioTime = audio?.bilikaraAudioClock?.outputTime?.() ?? audio?.bilikaraAudioClock?.time() ?? audioTime;
   return {
     audio_current_time: audioTime,
     video_current_time: videoTime,
     target_video_time: targetVideoTime,
     drift_seconds: videoTime - targetVideoTime,
+    audio_clock_source: audio?.bilikaraAudioClock ? "web-audio-segment" : "media-element",
+    rendered_audio_time: renderedAudioTime,
+    rendered_audio_drift_seconds: videoTime - (renderedAudioTime - (audio?.bilikaraPitch?.delay() || 0) + offsetSeconds),
     effective_av_delay_seconds: offsetSeconds,
     pitch: audio?.bilikaraPitch?.snapshot() || null,
     audio_playback_rate: Number(audio?.playbackRate || 1),
@@ -13223,6 +14090,58 @@ function splitSyncSnapshot(video, audio, offsetSeconds, action) {
   };
 }
 
+// Opt-in, memory-only and bounded. Deliberately project numeric/enum facts:
+// no media URLs, identifiers, exception text or filesystem paths enter this trace.
+function recordPlaybackTrace(event, origin = "renderer") {
+  const now = Date.now();
+  if ((globalThis.BILIKARA_PLAYBACK_TRACE !== true && !(state.avDelayTraceUntil > now))
+    || !/^[a-z0-9:-]{1,64}$/.test(event)) return;
+  if (event === "av-delay-recovery") {
+    if (now - (state.avDelayTraceLastSample || 0) < 250) return;
+    state.avDelayTraceLastSample = now;
+  }
+  const session = state.hostPlaybackSession;
+  const audio = session?.audio, video = session?.video;
+  const finite = value => value != null && Number.isFinite(Number(value)) ? Number(value) : null;
+  const pitch = audio?.bilikaraPitch?.snapshot?.();
+  const frames = video?.getVideoPlaybackQuality?.();
+  const entry = {
+    event, origin: ["ui", "remote", "auto", "native-observed", "renderer"].includes(origin) ? origin : "renderer",
+    at: Date.now(), command_seq: Number(state.volumeSaveSeq || 0),
+    playback_generation: Number(session?.playbackGeneration || 0),
+    attempt: Number(state.localPlaybackStartGeneration || 0),
+    requested_volume: finite(state.localPlayerVolume), committed_volume: finite(state.data?.player_settings?.volume_percent),
+    element_volume: finite(video?.volume), muted: Boolean(state.localPlayerMuted),
+    gain_target: finite(audio?.bilikaraVolumeGain?.bilikaraTarget), gain_actual: finite(audio?.bilikaraVolumeGain?.gain.value),
+    holding: Boolean(audio?.bilikaraAudioClock?.holding),
+    offset_ms: finite(state.data?.player_settings?.av_offset_ms),
+    video_time: finite(video?.currentTime), audio_time: finite(audio?.currentTime),
+    output_time: finite(audio?.bilikaraAudioClock?.outputTime?.() ?? audio?.bilikaraAudioClock?.time()), context_time: finite(state.audioContext?.currentTime),
+    context_running: state.audioContext?.state === "running", ready: Boolean(session?.readyCommitted),
+    video_paused: Boolean(video?.paused), audio_paused: Boolean(audio?.paused),
+    logical_play_intent: session?.logicalPlayIntent === true,
+    should_play: state.localShouldBePlaying === true,
+    audio_pending: Boolean(audio?.bilikaraAudioClock?.pending),
+    audio_resume_wanted: Boolean(audio?.bilikaraAudioClock?.resumeWanted),
+    audio_needs_reposition: Boolean(audio?.bilikaraAudioClock?.needsReposition),
+    audio_ready_state: finite(audio?.readyState), video_ready_state: finite(video?.readyState),
+    audio_seeking: Boolean(audio?.seeking), video_seeking: Boolean(video?.seeking),
+    audio_ended: Boolean(audio?.ended), video_ended: Boolean(video?.ended),
+    context_state: ["running","suspended","interrupted","closed"].includes(state.audioContext?.state) ? state.audioContext.state : "none",
+    pitch_phase: ["bypass","active","priming","starting","unavailable","idle","failed"].includes(pitch?.state) ? pitch.state : "other",
+    key_shift: finite(pitch?.applied),
+    av_delay_sequence: finite(state.avDelayTraceSequence), previous_offset_ms: finite(state.avDelayTracePreviousOffset),
+    av_delay_aligning: Boolean(session?.avOffsetAlignment), requested_rate: finite(state.localPlayerRequestedRate),
+    output_alignment_delay_seconds: finite(audio?.bilikaraOutputDelay?.seconds()),
+    input_rebases: finite(audio?.bilikaraAudioClock?.inputRebases),
+    input_rebase_seconds: finite(audio?.bilikaraAudioClock?.inputRebaseSeconds),
+    decoded_frames: finite(frames?.totalVideoFrames), dropped_frames: finite(frames?.droppedVideoFrames),
+  };
+  if (!state.playbackTrace) state.playbackTrace = [];
+  state.playbackTrace.push(entry);
+  if (state.playbackTrace.length > 256) state.playbackTrace.splice(0, state.playbackTrace.length - 256);
+}
+
 function reportMediaDiagnostic(
   itemId,
   mediaKind,
@@ -13244,6 +14163,7 @@ function reportMediaDiagnostic(
     return false;
   }
   const mediaError = media.error;
+  recordPlaybackTrace(eventName);
   const payload = {
     event: eventName,
     item_id: String(itemId || ""),
@@ -13282,6 +14202,7 @@ function reportSplitSyncDiagnostic(itemId, video, audio, action, force = false, 
     return false;
   }
   const now = Date.now();
+  if (state.avDelayTraceUntil > now) recordPlaybackTrace("av-delay-recovery");
   if (
     !force
     && now - state.localPlayerSyncLastDiagnosticAt < localPlayerSyncDiagnosticThrottleMs
@@ -13314,7 +14235,7 @@ async function handleSplitVideoEnded(currentItem, video, audio, reportStatus) {
     return false;
   }
   reportStatus();
-  if (!audio.ended) {
+  if (!splitAudioOutputEnded(audio)) {
     state.localVideoDeferredRecovery = true;
     reportSplitSyncDiagnostic(currentItem.id, video, audio, "defer-video-recovery", true);
     return false;
@@ -13322,9 +14243,15 @@ async function handleSplitVideoEnded(currentItem, video, audio, reportStatus) {
   return handleSplitAudioEnded(currentItem, video, audio, reportStatus);
 }
 
+function splitAudioOutputEnded(audio) {
+  return Boolean(audio.ended || audio.bilikaraAudioClock?.isOutputComplete?.());
+}
+
 async function handleSplitAudioEnded(currentItem, video, audio, reportStatus) {
   if (
     state.localPlaybackEndHandled
+    || !state.localShouldBePlaying
+    || state.hostPlaybackSession?.logicalPlayIntent === false
     || !isActiveSplitPlayer(video, audio)
     || !state.hostPlaybackSession?.readyCommitted
   ) {
@@ -13333,17 +14260,28 @@ async function handleSplitAudioEnded(currentItem, video, audio, reportStatus) {
   const endingSession = state.hostPlaybackSession;
   if (endingSession.pitchDraining) return;
   endingSession.pitchDraining = true;
+  if (audio.bilikaraAudioClock && !await audio.bilikaraAudioClock.drain()) {
+    endingSession.pitchDraining = false;
+    return;
+  }
   if (audio.bilikaraPitch && !await audio.bilikaraPitch.drain()) {
     endingSession.pitchDraining = false;
     return;
   }
+  if (audio.bilikaraOutputDelay && !await audio.bilikaraOutputDelay.drain()) {
+    endingSession.pitchDraining = false;
+    return;
+  }
   endingSession.pitchDraining = false;
-  if (!isActiveSplitPlayer(video, audio) || state.localPlaybackEndHandled || !audio.ended
+  if (!isActiveSplitPlayer(video, audio) || state.localPlaybackEndHandled || !splitAudioOutputEnded(audio)
+    || !state.localShouldBePlaying || endingSession.logicalPlayIntent === false
     || shouldHoldCurrentItemForTransition(currentItem)) return;
   state.localPlaybackEndHandled = true;
+  endingSession.mediaBackend?.observe(endingSession.mediaBackend.program, { type: "eos", drained: true });
   state.localShouldBePlaying = false;
   state.hostPlaybackSession.seekResumePending = false;
   if (!video.paused) {
+    video.bilikaraOwnedPause = true;
     video.dataset.bilikaraInternalPause = "true";
     video.pause();
   }
@@ -13355,12 +14293,13 @@ async function handleSplitAudioEnded(currentItem, video, audio, reportStatus) {
 function holdVideoForAudio(video) {
   state.localVideoHeldForAudio = true;
   if (!video.paused) {
+    video.bilikaraOwnedPause = true;
     video.dataset.bilikaraInternalPause = "true";
     video.pause();
   }
 }
 
-function scheduleAndroidAudioClockRecovery(video, audio) {
+function scheduleSplitAudioClockRecovery(video, audio) {
   const session = state.hostPlaybackSession;
   if (session.audioClockRecoveryFrame != null) {
     return;
@@ -13420,7 +14359,7 @@ function applyInitialHostPlaybackIntent(session, video, audio) {
   return true;
 }
 
-function commitHostPlaybackSessionReadyPaused(session, video, audio) {
+function commitHostPlaybackSessionReadyPaused(session, video, audio, { applyIntent = true } = {}) {
   if (
     state.hostPlaybackSession !== session
     || !isActiveSplitPlayer(video, audio)
@@ -13431,20 +14370,38 @@ function commitHostPlaybackSessionReadyPaused(session, video, audio) {
   ) {
     return false;
   }
+  if (session.pausedReadinessRecovery) {
+    session.pausedReadinessRecovery = false;
+    if (session.logicalPlayIntent || state.localShouldBePlaying) {
+      // Play was requested while the gesture-free paused recovery restored its
+      // position: start only through the existing gesture path.
+      session.failureStage = "media-readiness";
+      clearLocalPlayerSyncTimer(session);
+      setHostPlaybackSessionPhase(session, "failed");
+      updateSplitPlaybackStartOverlay(video, audio);
+      return false;
+    }
+  }
   if (!audio.paused) {
     audio.pause();
   }
   if (!video.paused) {
+    video.bilikaraOwnedPause = true;
     video.dataset.bilikaraInternalPause = "true";
     video.pause();
   }
   session.readyCommitted = true;
+  session.mediaBackend?.observe(session.mediaBackend.program, { type: "ready" });
   session.readyCommitCount += 1;
   setHostPlaybackSessionPhase(session, "ready-paused");
   clearSplitPlaybackStartupWatchdog(session);
   syncTauriMediaSessionState(video, { forcePosition: true });
   publishPresentationPlaybackState(session).catch(() => {});
-  applyInitialHostPlaybackIntent(session, video, audio);
+  if (applyIntent) applyInitialHostPlaybackIntent(session, video, audio);
+  if (Number(state.data?.player_control_command?.seq) > Number(state.lastAppliedPlayerControlSeq || 0)) {
+    applyRemotePlayerControl(state.data.player_control_command, state.data.current_item,
+      frontendPlaybackMode(state.data.playback_mode));
+  }
   return true;
 }
 
@@ -13458,7 +14415,8 @@ function failHostPlaybackCandidate(session, video, audio, diagnosticAction) {
     return false;
   }
   session.failureStage = "media-readiness";
-  session.playbackRestore = null;
+  // A Remote return keeps its position for the late readiness that resumes it.
+  if (!session.heldForReturn) session.playbackRestore = null;
   clearLocalPlayerSeekState(session);
   clearLocalPlayerSyncTimer(session);
   return failSplitPlaybackStartup(video, audio, "media-readiness", {
@@ -13479,7 +14437,8 @@ function splitPlaybackPairNeedsStart(video, audio) {
     && audio
     && isActiveSplitPlayer(video, audio)
     && isRecoverableSplitPlaybackStartState()
-    && (video.paused || audio.paused),
+    && (video.paused || audio.paused
+      || (audio.bilikaraPitchSource && ["suspended", "interrupted"].includes(state.audioContext?.state))),
   );
 }
 
@@ -13490,7 +14449,9 @@ function updateSplitPlaybackStartOverlay(video, audio) {
   }
   const button = overlay.querySelector(".split-playback-start-button");
   const needsManualRecovery = state.localPlaybackStartState === "needs-user-gesture"
-    || state.localPlaybackStartState === "startup-failed";
+    || state.localPlaybackStartState === "startup-failed"
+    || (state.hostPlaybackSession?.foregroundRecovery && audio?.bilikaraPitchSource
+      && ["suspended", "interrupted"].includes(state.audioContext?.state));
   overlay.classList.toggle("hidden", !needsManualRecovery);
   overlay.setAttribute("aria-hidden", String(!needsManualRecovery));
   if (button) {
@@ -13567,9 +14528,11 @@ function setSplitPlaybackStartState(nextState, video, audio) {
   } else if (nextState === "starting") {
     setHostPlaybackSessionPhase(session, "starting");
   } else if (nextState === "established") {
+    const capturedOutputPlaying = audio.bilikaraAudioClock?.isOutputRunning?.()
+      && (audio.ended || state.localVideoHeldForAudio);
     setHostPlaybackSessionPhase(
       session,
-      video.paused || audio.paused ? "paused" : "playing",
+      (video.paused || audio.paused) && !capturedOutputPlaying ? "paused" : "playing",
     );
   } else if (nextState === "needs-user-gesture") {
     setHostPlaybackSessionPhase(session, "needs-user-gesture");
@@ -13597,7 +14560,26 @@ function requestSplitPlaybackStart(
   audio,
   { source = "", userGesture = false } = {},
 ) {
+  if(holdLocalPlaybackForNetworkOutput())return false;
+  // The native engine has no separate start transaction; callers fall back to
+  // the ordinary intent path.
+  if (video?.bilikaraNative) return false;
   if (window.BilikaraAndroidPlayback?.blockStart()) return true;
+  if (userGesture && isActiveSplitPlayer(video, audio)) {
+    if (!video.paused && !audio.paused && resumeForegroundAudioOutput(video, audio, {renew: true})) {
+      state.hostPlaybackSession.logicalPlayIntent = true;
+      state.localShouldBePlaying = true;
+      return true;
+    }
+    // Preserve the gesture's permission even while decoder readiness/seek
+    // settlement prevents the normal pair-start transaction from running yet.
+    resumeAudioContextBestEffort();
+    const session = state.hostPlaybackSession;
+    if (!session.retryReadiness?.() && session.heldForReturn
+      && session.phase === "failed" && session.failureStage === "media-readiness") {
+      return true;
+    }
+  }
   if (
     !splitPlaybackPairNeedsStart(video, audio)
     || shouldHoldCurrentItemForTransition(video.dataset.playerItemId)
@@ -13608,6 +14590,18 @@ function requestSplitPlaybackStart(
   const itemId = video.dataset.playerItemId || "";
   if (source) {
     reportSplitStartupDiagnostic(itemId, video, audio, source);
+  }
+
+  const heldSession = state.hostPlaybackSession;
+  if (!userGesture && heldSession?.heldForReturn && !heldSession.readyCommitted
+    && heldSession.phase === "failed" && heldSession.failureStage === "media-readiness") {
+    // A returning Host whose readiness failed while held paused: a Remote play
+    // records the intent, but starts only through the existing gesture path.
+    heldSession.logicalPlayIntent = true;
+    state.localShouldBePlaying = false;
+    updateSplitPlaybackStartOverlay(video, audio);
+    syncTauriMediaSessionState(video, { forcePosition: true });
+    return true;
   }
 
   if (state.localPlaybackStartState === "needs-user-gesture" && !userGesture) {
@@ -13637,6 +14631,16 @@ function requestSplitPlaybackStartFromUserGesture(video, audio, source = "user-s
   return requestSplitPlaybackStart(video, audio, { source, userGesture: true });
 }
 
+function canRetryHostPlaybackReadiness(session = state.hostPlaybackSession) {
+  const video = session?.video, audio = session?.audio;
+  return Boolean(video && audio && !session.readyCommitted
+    && session.phase === "failed" && session.failureStage === "media-readiness"
+    && session.ownershipClaimed && session.loadingStarted && !video.error && !audio.error
+    && isCurrentHostPlaybackSession(session, video, audio)
+    && !video.seeking && !audio.seeking && !session.seekSettling
+    && splitPlaybackPairCanStartAutomatically(video, audio));
+}
+
 function requireSplitPlaybackUserGesture(video, audio, action) {
   if (!video || !audio || !isActiveSplitPlayer(video, audio)) {
     return false;
@@ -13655,6 +14659,7 @@ function requireSplitPlaybackUserGesture(video, audio, action) {
     audio.pause();
   }
   if (!video.paused) {
+    video.bilikaraOwnedPause = true;
     video.dataset.bilikaraInternalPause = "true";
     video.pause();
   }
@@ -13684,20 +14689,26 @@ function setSplitPlaybackIntent(
     userGesture = false,
   } = {},
 ) {
+  if(holdLocalPlaybackForNetworkOutput())return false;
   const session = state.hostPlaybackSession;
   if (!video || !audio || !isActiveSplitPlayer(video, audio)) {
     return false;
   }
+  if (video.bilikaraNative) {
+    return setNativePlaybackIntent(session, shouldPlay, { source, userGesture });
+  }
+  if (shouldPlay && userGesture) session?.retryReadiness?.();
   if (window.BilikaraAndroidPlayback?.interceptIntent(shouldPlay, source)) return true;
 
   const itemId = video.dataset.playerItemId || "";
   const nextIntent = Boolean(shouldPlay);
   const changedIntent = session.logicalPlayIntent !== nextIntent;
   session.logicalPlayIntent = nextIntent;
+  if (nextIntent && video.paused) video.bilikaraOwnedPause = true;
   if (!nextIntent) {
     session.presentationFeedbackPlayPending = false;
     audio.bilikaraPitch?.reset();
-    clearAndroidAudioClockRecovery(session);
+    clearSplitAudioClockRecovery(session);
   }
   if (!session.readyCommitted) {
     state.localShouldBePlaying = shouldHoldCurrentItemForTransition(itemId)
@@ -13709,6 +14720,7 @@ function setSplitPlaybackIntent(
       audio.pause();
     }
     if (!video.paused) {
+      video.bilikaraOwnedPause = true;
       video.dataset.bilikaraInternalPause = "true";
       video.pause();
     }
@@ -13725,6 +14737,7 @@ function setSplitPlaybackIntent(
       audio.pause();
     }
     if (!video.paused) {
+      video.bilikaraOwnedPause = true;
       video.dataset.bilikaraInternalPause = "true";
       video.pause();
     }
@@ -13744,10 +14757,12 @@ function setSplitPlaybackIntent(
   if (!nextIntent) {
     session.seekResumeAfterSettle = false;
     session.seekResumePending = false;
+    audio.bilikaraAudioClock?.stop();
     if (!audio.paused) {
       audio.pause();
     }
     if (!video.paused) {
+      video.bilikaraOwnedPause = true;
       video.dataset.bilikaraInternalPause = "true";
       video.pause();
     }
@@ -13765,6 +14780,7 @@ function setSplitPlaybackIntent(
       audio.pause();
     }
     if (!video.paused) {
+      video.bilikaraOwnedPause = true;
       video.dataset.bilikaraInternalPause = "true";
       video.pause();
     }
@@ -13887,6 +14903,7 @@ function tauriMediaSessionActionEvent(action) {
 }
 
 function handleTauriMediaSessionAction(action, details = {}) {
+  if(networkOutputOwnsPlayback())return false;
   const mediaSession = tauriWebKitMediaSession();
   if (!mediaSession) {
     return false;
@@ -13968,11 +14985,19 @@ function ensureTauriMediaSessionHandlers() {
 }
 
 function invokeMediaPlay(media, { internalVideo = false } = {}) {
+  if(networkOutputOwnsPlayback())return Promise.resolve();
+  if (media.bilikaraAudioClock && !media.bilikaraAudioClock.preparePlay()) {
+    return Promise.reject(new Error("Captured audio output unavailable"));
+  }
   if (internalVideo) {
     media.dataset.bilikaraInternalPlay = "true";
   }
   try {
-    return Promise.resolve(media.play());
+    const result = media.bilikaraAudioClock
+      ? media.bilikaraAudioClock.playPrepared(() => media.play())
+      : media.play();
+    if (internalVideo && !media.paused) media.bilikaraOwnedPause = false;
+    return Promise.resolve(result);
   } catch (error) {
     return Promise.reject(error);
   }
@@ -13983,6 +15008,7 @@ function pauseSplitPlaybackForStartupRecovery(video, audio) {
     audio.pause();
   }
   if (!video.paused) {
+    video.bilikaraOwnedPause = true;
     video.dataset.bilikaraInternalPause = "true";
     video.pause();
   }
@@ -14088,6 +15114,11 @@ function scheduleWebKitSplitPlaybackRetry(video, audio, { userGesture, prefix })
 }
 
 function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
+  if (video?.bilikaraNative) {
+    // Native start is an ordinary play intent for the bound program.
+    return isActiveSplitPlayer(video, audio)
+      && setNativePlaybackIntent(state.hostPlaybackSession, true, { source: "native-start", userGesture });
+  }
   if (window.BilikaraAndroidPlayback?.blockStart()) return false;
   const session = state.hostPlaybackSession;
   if (
@@ -14120,6 +15151,26 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
     return false;
   }
 
+  // The readiness retry has committed this exact program. Seek before either
+  // play() in the same click stack, so neither decoder starts from zero and
+  // waiting for seeked does not spend the Host's user activation.
+  const restore = session.playbackRestore;
+  let returnSeekPending = false;
+  if (userGesture && session.heldForReturn && restore?.remoteReturn) {
+    const program = session.playbackProgram;
+    if (restore.itemId === program.item_id && restore.itemIncarnationId === program.item_incarnation_id
+      && restore.variantId === program.selected_audio_variant_id) {
+      const target = clampMediaTime(video, restore.currentTime);
+      positionSplitPlayerForSeek(video, audio, target);
+      if (Math.abs(video.currentTime - target) > localPlayerForceSyncEpsilonSeconds) {
+        failSplitPlaybackStartup(video, audio, "restore", {diagnosticAction: "restore-seek-could-not-start"});
+        return false;
+      }
+      returnSeekPending = video.seeking || audio.seeking;
+    }
+    session.playbackRestore = null;
+  }
+
   state.localShouldBePlaying = true;
   session.logicalPlayIntent = true;
   state.localAudioPlaybackBlocked = false;
@@ -14127,13 +15178,20 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
   state.localPlaybackStartGeneration = Number(state.localPlaybackStartGeneration || 0) + 1;
   const attemptGeneration = state.localPlaybackStartGeneration;
   setSplitPlaybackStartState("starting", video, audio);
-  syncSplitPlayerVolumeFromVideo(video, audio);
+  applyStoredVolumeToSplitPlayer(video, audio);
   const targetAudioTime = clampMediaTime(
     audio,
     Number(video.currentTime || 0) - currentAvOffsetSeconds(),
   );
   setMediaCurrentTime(audio, targetAudioTime);
   resumeAudioContextBestEffort();
+  session.startupProgressProbe = {
+    generation: attemptGeneration,
+    returnSeekPending,
+    videoTime: Number(video.currentTime),
+    audioTime: Number(audio.currentTime),
+    frames: Number(video.getVideoPlaybackQuality?.()?.totalVideoFrames ?? video.webkitDecodedFrameCount ?? 0),
+  };
 
   reportSplitStartupDiagnostic(
     video.dataset.playerItemId || "",
@@ -14250,6 +15308,21 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
           `${prefix}-${firstFailure.mediaKind}-aborted`,
         );
 
+        // A seek-owned video pause rejects its play() with AbortError. If
+        // captured output is already running, restarting it destroys the
+        // resumed tail. Keep the existing watchdog and require real video
+        // progress through the synchronizer instead of replaying the audio.
+        if (state.localVideoHeldForAudio && audio.bilikaraAudioClock
+          && failed.every(result => result.mediaKind === "video" && result.error?.name === "AbortError")) {
+          audio.bilikaraAudioClock.ready();
+          if (audio.bilikaraAudioClock.isOutputRunning()) {
+            reportSplitStartupDiagnostic(video.dataset.playerItemId || "", video, audio,
+              `${prefix}-owned-video-abort-await-progress`);
+            syncSplitPlayer(video, audio, currentAvOffsetSeconds(), false);
+            return;
+          }
+        }
+
         if (!state.localWebKitStartRetryDone) {
           state.localWebKitStartRetryDone = true;
           scheduleWebKitSplitPlaybackRetry(video, audio, { userGesture, prefix });
@@ -14265,7 +15338,23 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
         return;
       }
 
-      if (video.paused || audio.paused) {
+      // The synchronizer deliberately holds video while captured output
+      // starts. That owned hold must not trigger a destructive decoder retry.
+      const capturedClock = audio.bilikaraAudioClock;
+      if (capturedClock && !capturedClock.failure && state.localShouldBePlaying
+        && (capturedClock.pending || capturedClock.needsReposition
+          || (state.audioContext && state.audioContext.state !== "running"))) {
+        // Context resume may seek/pause the decoder AFTER play() resolves.
+        // That seek is owned recovery, not a failed play transaction. Keep
+        // the original watchdog and require actual output/frame progress.
+        capturedClock.sync();
+        holdVideoForAudio(video);
+        scheduleSplitAudioClockRecovery(video, audio);
+        return;
+      }
+      const capturedOutputPlaying = audio.bilikaraAudioClock?.isOutputRunning?.()
+        && (audio.ended || state.localVideoHeldForAudio);
+      if ((video.paused || audio.paused) && !capturedOutputPlaying) {
         delete video.dataset.bilikaraInternalPlay;
         reportSplitStartupDiagnostic(
           video.dataset.playerItemId || "",
@@ -14284,6 +15373,13 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
         return;
       }
 
+      audio.bilikaraAudioClock?.ready();
+      if (audio.bilikaraAudioClock && !audio.bilikaraAudioClock.isOutputRunning()) {
+        // Both play promises resolved, but output may still await context/seek.
+        // Keep the bounded startup watchdog and let reconciliation prepare it.
+        reportSplitStartupDiagnostic(video.dataset.playerItemId || "", video, audio, "startup-await-output");
+        return;
+      }
       delete video.dataset.bilikaraInternalPlay;
       setSplitPlaybackStartState("established", video, audio);
       state.localShouldBePlaying = true;
@@ -14410,33 +15506,36 @@ function playMediaBestEffort(
 ) {
   if (window.BilikaraAndroidPlayback?.blockStart()) return false;
   const guardPendingPlay = isWebKitPlaybackRuntime();
+  const generation = Number(state.localPlaybackStartGeneration || 0);
+  const pending = media && mediaPlayPromisesInFlight.get(media);
   if (
     !media
     || !media.paused
     || media.ended
-    || (guardPendingPlay && mediaPlayPromisesInFlight.has(media))
+    || (guardPendingPlay && pending && pending.generation === generation)
   ) {
     return false;
   }
-  if (guardPendingPlay) {
-    mediaPlayPromisesInFlight.add(media);
-  }
+  const attempt = {generation};
+  if (guardPendingPlay) mediaPlayPromisesInFlight.set(media, attempt);
   invokeMediaPlay(media, { internalVideo }).then(
     () => {
-      if (guardPendingPlay) {
+      if (guardPendingPlay && mediaPlayPromisesInFlight.get(media) === attempt) {
         mediaPlayPromisesInFlight.delete(media);
       }
-      if (internalVideo) {
+      if (internalVideo && state.localPlaybackStartGeneration === generation) {
         delete media.dataset.bilikaraInternalPlay;
       }
     },
     (error) => {
-      if (guardPendingPlay) {
+      if (guardPendingPlay && mediaPlayPromisesInFlight.get(media) === attempt) {
         mediaPlayPromisesInFlight.delete(media);
       }
-      if (internalVideo) {
+      if (internalVideo && state.localPlaybackStartGeneration === generation) {
         delete media.dataset.bilikaraInternalPlay;
       }
+      if (video && audio && (!isActiveSplitPlayer(video, audio)
+        || state.localPlaybackStartGeneration !== generation)) return;
       if (video && audio && isPlaybackPolicyRejection(error)) {
         requireSplitPlaybackUserGesture(video, audio, `${mediaKind}-playback-blocked`);
       } else if (video && audio) {
@@ -14461,13 +15560,57 @@ function seekVideoForNavigation(video, targetTime) {
   return changed;
 }
 
+function hasSplitPlaybackStartProgress(session, video, audio) {
+  const probe = session.startupProgressProbe;
+  return Boolean(session.readyCommitted && state.localShouldBePlaying
+    && probe?.generation === state.localPlaybackStartGeneration
+    && !video.paused && (!audio.paused || audio.bilikaraAudioClock?.hasPlayingTail?.())
+    && !video.seeking && !audio.seeking
+    && !video.error && !audio.error && video.readyState >= 2 && audio.readyState >= 2
+    && (!audio.bilikaraPitchSource || (state.audioContext?.state === "running"
+      && (!audio.bilikaraAudioClock || audio.bilikaraAudioClock.isOutputRunning())))
+    && Number(video.currentTime) > probe.videoTime + .02
+    && Number(audio.bilikaraAudioClock?.time() ?? audio.currentTime) > probe.audioTime + .02
+    && Number(video.getVideoPlaybackQuality?.()?.totalVideoFrames ?? video.webkitDecodedFrameCount ?? 0) > probe.frames + 1);
+}
+
 function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
+  // One native pipeline clock keeps audio and video aligned.
+  if (video?.bilikaraNative) return;
   if (window.BilikaraAndroidPlayback?.blockStart()) return "pause";
   if (!video || !audio || !isActiveSplitPlayer(video, audio)) {
     return "none";
   }
+  const session = state.hostPlaybackSession;
+  // Let an unowned native pause reach its queued media event. A sync tick must
+  // not race that event by manufacturing an internal resume first.
+  if (session.readyCommitted && session.phase === "playing" && state.localShouldBePlaying
+    && video.paused && !video.bilikaraOwnedPause && !video.ended && !video.seeking
+    && (!audio.paused || audio.bilikaraAudioClock?.isOutputRunning?.())
+    && !session.seekSettling && !session.seekResumePending && !globalThis.document?.hidden) {
+    return "await-native-pause-intent";
+  }
+  if (audio.bilikaraAudioClock?.isOutputComplete?.()) return "none";
   if (audio.ended) {
-    clearAndroidAudioClockRecovery();
+    // The captured input may end before its queued output. Release a video
+    // held during the last seek/resume so that the final output stays visible.
+    if (audio.bilikaraAudioClock?.running && !audio.bilikaraAudioClock.holding
+      && state.localShouldBePlaying && !video.ended && !video.seeking
+      && !shouldHoldCurrentItemForTransition(video.dataset.playerItemId)) {
+      state.localVideoHeldForAudio = state.localVideoDeferredRecovery = false;
+      playMediaBestEffort(video, { internalVideo: true, video, audio, mediaKind: "video" });
+      // Native input EOF can precede captured output EOF. Qualify recovery
+      // from advancing output and decoded frames even on this early path.
+      if (state.localPlaybackStartState === "starting" && isWebKitPlaybackRuntime()
+        && hasSplitPlaybackStartProgress(state.hostPlaybackSession, video, audio)) {
+        state.localPlaybackStartPromisesSettled = true;
+        state.localAudioPlaybackBlocked = state.localVideoPlaybackBlocked = false;
+        setSplitPlaybackStartState("established", video, audio);
+        reportSplitSyncDiagnostic(video.dataset.playerItemId || "", video, audio,
+          "startup-output-tail-progress", true);
+      }
+    }
+    clearSplitAudioClockRecovery();
     return "none";
   }
 
@@ -14476,9 +15619,8 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   if (Math.abs(audio.playbackRate - requestedRate) > 0.001) {
     audio.playbackRate = requestedRate;
   }
-  if (Math.abs(video.playbackRate - requestedRate) > 0.001) {
-    video.playbackRate = requestedRate;
-  }
+  if (!state.localShouldBePlaying) session.avOffsetAlignment = false;
+  if (Math.abs(video.playbackRate - requestedRate) > .001) video.playbackRate = requestedRate;
 
   const reportAction = (action, force = false, correction = null) => {
     reportSplitSyncDiagnostic(video.dataset.playerItemId || "", video, audio, action, force, {
@@ -14490,14 +15632,43 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   const isWebKit = isWebKitPlaybackRuntime();
 
   const isAndroid = isAndroidNativePlaybackRuntime();
+  const releaseBufferedVideoHold = () => {
+    if (!isWebKit || !session.readyCommitted || !state.localShouldBePlaying
+      || !state.localVideoHeldForAudio || !video.paused || video.readyState < 2
+      || video.seeking || audio.seeking || video.error || audio.error) return false;
+    const outputRunning = audio.bilikaraAudioClock
+      ? audio.bilikaraAudioClock.isOutputRunning()
+      : !audio.paused && audio.readyState >= 2;
+    const time = Number(video.currentTime || 0), buffered = video.buffered;
+    if (!outputRunning || !buffered || !Array.from({length: buffered.length}, (_, i) => i)
+      .some(i => buffered.start(i) <= time && buffered.end(i) > time + .1)) return false;
+    // The same per-generation Promise guard bounds recovery. Neither this
+    // attempt nor a fulfilled play() is evidence that frames have advanced.
+    return playMediaBestEffort(video, {internalVideo: true, video, audio, mediaKind: "video"});
+  };
+  let videoAdvancing = false, audioAdvancing = false;
+  if (isWebKit) {
+    const sampledAt = Date.now();
+    const clockAdvancing = (media, previous) => {
+      if (!previous || previous.seeking || media.seeking || media.paused || media.readyState < 2) return false;
+      const delta = Number(media.currentTime) - previous.time;
+      const elapsed = Math.max(0, sampledAt - previous.at) / 1000;
+      return delta > 0 && delta <= elapsed * requestedRate + localPlayerForceSyncEpsilonSeconds;
+    };
+    videoAdvancing = clockAdvancing(video, session.syncVideoClockSample);
+    audioAdvancing = clockAdvancing(audio, session.syncAudioClockSample);
+    session.syncVideoClockSample = { time: Number(video.currentTime), at: sampledAt, seeking: video.seeking };
+    session.syncAudioClockSample = { time: Number(audio.currentTime), at: sampledAt, seeking: audio.seeking };
+  }
 
   if (shouldHoldCurrentItemForTransition(video.dataset.playerItemId)) {
-    clearAndroidAudioClockRecovery();
+    clearSplitAudioClockRecovery();
     state.localShouldBePlaying = false;
     if (!audio.paused) {
       audio.pause();
     }
     if (!video.paused) {
+      video.bilikaraOwnedPause = true;
       video.dataset.bilikaraInternalPause = "true";
       video.pause();
     }
@@ -14511,6 +15682,13 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     return reportAction("pause");
   }
 
+  // play() is already queued behind both gesture-owned seeks. Pausing one
+  // decoder here would abort the pair in the middle of that start attempt.
+  const probe = session.startupProgressProbe;
+  if (probe?.returnSeekPending && probe.generation === state.localPlaybackStartGeneration) {
+    if (state.localShouldBePlaying && (video.seeking || audio.seeking)) return reportAction("startup-pending");
+    probe.returnSeekPending = false;
+  }
   if (video.seeking) {
     if (!audio.paused) {
       audio.pause();
@@ -14518,8 +15696,9 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     return reportAction("pause");
   }
   if (audio.seeking) {
-    if (isAndroid && state.localShouldBePlaying) {
+    if ((isAndroid || isWebKit) && state.localShouldBePlaying) {
       holdVideoForAudio(video);
+      if (isWebKit && session.avOffsetAlignment) scheduleSplitAudioClockRecovery(video, audio);
     }
     return reportAction("wait-for-audio");
   }
@@ -14530,6 +15709,32 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   if (state.localPlaybackStartState === "startup-failed") {
     return reportAction("startup-failed");
   }
+  if (isWebKit && state.localPlaybackStartState === "pending"
+    && session.readyCommitted && state.localShouldBePlaying
+    && video.readyState >= 2 && audio.readyState >= 2) {
+    // Settling can enqueue one final audio seek. If it made the immediate
+    // restart ineligible, retry only after this tick's seek/readiness guards.
+    startSplitPlaybackPair(video, audio);
+  }
+  // Output preparation must run while the start attempt is pending too.
+  // A resumed context/seek can be ready without another media canplay event.
+  audio.bilikaraAudioClock?.sync();
+  if (isWebKit && state.localPlaybackStartState === "starting") {
+    // Seeking audio during resume may abort/hold the initial video play while
+    // the audio play Promise stays pending. Release that owned hold before
+    // requiring video progress; otherwise both startup gates wait on each other.
+    releaseBufferedVideoHold();
+  }
+  if (isWebKit && state.localPlaybackStartState === "starting"
+    && hasSplitPlaybackStartProgress(session, video, audio)) {
+    // WebKit can keep play() pending after a seek although both decoders are
+    // advancing. Actual decoded frames and clocks qualify this attempt; an
+    // old promise's later rejection must not fail the established playback.
+    state.localPlaybackStartPromisesSettled = true;
+    state.localAudioPlaybackBlocked = state.localVideoPlaybackBlocked = false;
+    setSplitPlaybackStartState("established", video, audio);
+    reportAction("startup-progress-confirmed", true);
+  }
   if (
     state.localPlaybackStartState === "pending"
     || state.localPlaybackStartState === "starting"
@@ -14538,17 +15743,24 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   }
 
   if (!state.localShouldBePlaying) {
-    clearAndroidAudioClockRecovery();
+    clearSplitAudioClockRecovery();
     if (!audio.paused) {
       audio.pause();
     }
     return reportAction("pause");
   }
 
-  // waiting/stalled can be queued by a seek that has already been superseded.
-  // Reconcile the sticky event flag with the live media state so a missed
-  // canplay event cannot leave an otherwise-ready audio track paused forever.
-  if (!audio.seeking && audio.readyState >= 3) {
+  // waiting can outlive its seek; stalled describes network progress, not
+  // decoder starvation. Reconcile both sticky flags with live readiness: a
+  // buffered video may keep playing without another canplay/playing event,
+  // otherwise its old flag would keep the independent audio paused forever.
+  // WebKit may keep HAVE_CURRENT_DATA after recovering without another
+  // canplay/playing event. Real clock advance also retires an old waiting flag;
+  // a seek jump, paused media or a stopped clock is not recovery evidence.
+  if (!video.seeking && (video.readyState >= 3 || (isWebKit && videoAdvancing))) {
+    state.localVideoPlaybackBlocked = false;
+  }
+  if (!audio.seeking && (audio.readyState >= 3 || (isWebKit && audioAdvancing))) {
     state.localAudioPlaybackBlocked = false;
   }
 
@@ -14561,8 +15773,16 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     // before that pause so their AbortError cannot fail the new prime.
     beforePrime: () => { state.localPlaybackStartGeneration += 1; },
   })) {
-    scheduleAndroidAudioClockRecovery(video, audio);
+    scheduleSplitAudioClockRecovery(video, audio);
     return reportAction("pitch-priming");
+  }
+  audio.bilikaraAudioClock?.sync();
+  if (audio.bilikaraAudioClock?.holding) {
+    holdVideoForAudio(video);
+    if (!audio.bilikaraAudioClock.failure && state.audioContext?.state === "running") {
+      scheduleSplitAudioClockRecovery(video, audio);
+    }
+    return reportAction("wait-for-captured-audio");
   }
   const videoTime = Number(video.currentTime || 0);
   if (video.ended) {
@@ -14573,6 +15793,12 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   }
 
   if (video.readyState < 2 || state.localVideoPlaybackBlocked) {
+    // A synchronization-owned pause cannot prove recovery by clock advance.
+    // WebKit may keep HAVE_CURRENT_DATA without another canplay event. When
+    // that exact position has future buffered frames and output is running,
+    // one generation-scoped play attempt lets the decoder resume. Keep the
+    // waiting flag until readiness/actual progress independently clears it.
+    releaseBufferedVideoHold();
     state.localVideoDeferredRecovery = true;
     if (!isWebKit && !audio.paused) {
       audio.pause();
@@ -14580,7 +15806,8 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     return reportAction("wait-for-video");
   }
 
-  const rawTargetAudioTime = videoTime - offsetSeconds + (audio.bilikaraPitch?.delay(requestedRate) || 0);
+  const rawTargetAudioTime = videoTime - offsetSeconds + (audio.bilikaraPitch?.delay(requestedRate) || 0)
+    + (audio.bilikaraOutputDelay?.seconds() || 0)*requestedRate;
   if (rawTargetAudioTime < 0) {
     if (!audio.paused) {
       audio.pause();
@@ -14601,31 +15828,106 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     return reportAction("wait-for-audio");
   }
 
-  const audioTime = Number(audio.currentTime || 0);
+  const audioTime = Number(audio.bilikaraAudioClock?.time() ?? audio.currentTime ?? 0);
   const targetAudioTime = clampMediaTime(audio, rawTargetAudioTime);
   const drift = audioTime - targetAudioTime;
   const absoluteDrift = Math.abs(drift);
 
-  const session = state.hostPlaybackSession;
-  if (isAndroid) {
-    const catchUpThreshold = session.audioClockRecovering || state.localVideoHeldForAudio || forceCorrection
+  if (session.avOffsetAlignment && isWebKit && !audio.bilikaraOutputDelay) {
+    // An uncaptured element's clock is its audible position (v0.7.2). Keep
+    // the frozen video until audio actually runs past its target, then release
+    // it, instead of charging the audio seek/start latency to the delay. A
+    // stuck decoder cannot hold the picture for more than two seconds.
+    const expired = Date.now() - Number(session.avOffsetAlignmentStartedAt || 0) > 2000;
+    if (!expired && (audio.paused || drift <= 0)) {
+      holdVideoForAudio(video);
+      playMediaBestEffort(audio, {video, audio, mediaKind: "audio"});
+      scheduleSplitAudioClockRecovery(video, audio);
+      return reportAction("av-delay-aligning");
+    }
+    session.avOffsetAlignment = false;
+    state.localVideoHeldForAudio = state.localVideoDeferredRecovery = false;
+    clearSplitAudioClockRecovery(session);
+    playMediaBestEffort(video, {internalVideo: true, video, audio, mediaKind: "video"});
+    return reportAction(expired ? "av-delay-align-expired" : "av-delay-aligned", true);
+  }
+  if (session.avOffsetPreciseSync && audio.bilikaraOutputDelay) {
+    // The captured clock found its element frozen (or started late) and
+    // rebased onto the element's media time: realign video against it now.
+    if (audio.bilikaraAudioClock?.takeInputRebase?.()) {
+      session.avOffsetAlignment = true;
+      session.avOffsetDriftTicks = 0;
+      state.avDelayTraceUntil = Math.max(Number(state.avDelayTraceUntil || 0), Date.now() + 8000);
+      recordPlaybackTrace("audio-input-rebase");
+    }
+    // Once aligned, a single reading carries WebKit clock quantization (a whole
+    // render buffer on iOS). Correcting every 15 ms excursion would random-walk
+    // the real offset: an added output delay never shrinks and a hold shifts
+    // video. Only a large or persistent drift re-enters alignment.
+    if (!session.avOffsetAlignment) {
+      session.avOffsetDriftTicks = absoluteDrift > localPlayerDriftToleranceSeconds
+        ? Number(session.avOffsetDriftTicks || 0) + 1 : 0;
+      if (absoluteDrift <= localPlayerModerateSyncThresholdSeconds && session.avOffsetDriftTicks < 3) {
+        state.localVideoHeldForAudio = state.localVideoDeferredRecovery = false;
+        playMediaBestEffort(video, {internalVideo: true, video, audio, mediaKind: "video"});
+        playMediaBestEffort(audio, {video, audio, mediaKind: "audio"});
+        return reportAction("av-delay-steady");
+      }
+      session.avOffsetDriftTicks = 0;
+      session.avOffsetAlignment = true;
+    }
+    // A ready seek and fulfilled play() still do not say when the video
+    // decoder actually restarts. Close that remaining error against output,
+    // without another audio seek or inheriting the 140/500ms steady deadband.
+    if (drift < -localPlayerForceSyncEpsilonSeconds) {
+      holdVideoForAudio(video);
+    } else {
+      state.localVideoHeldForAudio = state.localVideoDeferredRecovery = false;
+      if (drift > localPlayerForceSyncEpsilonSeconds
+        && !audio.bilikaraOutputDelay.add(drift/requestedRate)) {
+        // A decoder recovered more than the short alignment buffer can hold.
+        // Rebase once against the frozen reference, rather than clamp the
+        // requested offset or accumulate an unbounded renderer buffer.
+        resyncMountedLocalPlayerForOffsetChange(currentAvOffsetMs());
+        return reportAction("av-delay-rebase", true);
+      }
+      playMediaBestEffort(video, {internalVideo: true, video, audio, mediaKind: "video"});
+      if (!video.paused && absoluteDrift <= localPlayerForceSyncEpsilonSeconds) {
+        session.avOffsetAlignment = false;
+        clearSplitAudioClockRecovery(session);
+        return reportAction("av-delay-aligned");
+      }
+    }
+    playMediaBestEffort(audio, {video, audio, mediaKind: "audio"});
+    session.avOffsetAlignment = true;
+    scheduleSplitAudioClockRecovery(video, audio);
+    return reportAction("av-delay-aligning");
+  }
+
+  if (isAndroid || isWebKit) {
+    const catchUpThreshold = isWebKit
+      ? session.audioClockRecovering || state.localVideoHeldForAudio
+        ? localPlayerDriftToleranceSeconds
+        : localPlayerModerateSyncThresholdSeconds
+      : session.audioClockRecovering || state.localVideoHeldForAudio || forceCorrection
       ? localPlayerForceSyncEpsilonSeconds
       : localPlayerDriftToleranceSeconds;
     if (drift < -catchUpThreshold) {
-      // seeked/canplay only establish decoder readiness. Android's separate
-      // audio output clock can still stall after seek/play while video runs.
-      // Seeking audio again restarts that stall. Let audio catch the held
-      // video instead, preserving both the audio timeline and the AV offset.
+      // Decoder readiness does not guarantee that the output clock resumed.
+      // WebKit can report a completed seek while Web Audio still drains old
+      // buffers. Seeking that lagging audio again restarts the interruption
+      // and lets video run further ahead. Hold video until audio catches up;
+      // explicit user seeks and AV-delay changes retain their own positioning.
       session.audioClockRecovering = true;
       holdVideoForAudio(video);
       playMediaBestEffort(audio, { video, audio, mediaKind: "audio" });
       if (absoluteDrift < localPlayerHardSyncThresholdSeconds) {
-        scheduleAndroidAudioClockRecovery(video, audio);
+        scheduleSplitAudioClockRecovery(video, audio);
       }
       return reportAction("wait-for-audio-clock");
     }
     if (session.audioClockRecovering) {
-      clearAndroidAudioClockRecovery(session);
+      clearSplitAudioClockRecovery(session);
       state.localVideoDeferredRecovery = false;
       state.localVideoHeldForAudio = false;
       playMediaBestEffort(video, { internalVideo: true, video, audio, mediaKind: "video" });
@@ -14701,23 +16003,50 @@ function syncMountedLocalPlayer(forceCorrection = false) {
   syncSplitPlayer(video, audio, currentAvOffsetSeconds(), forceCorrection);
 }
 
-function resyncMountedLocalPlayerForOffsetChange() {
+function resyncMountedLocalPlayerForOffsetChange(previousOffsetMs = null) {
   const { video, audio } = activeLocalPlayerElements();
   if (!video || !audio) {
     return;
   }
+  // A native engine applies the signed delay inside its own pipeline, pushed
+  // with volume and key shift. Its program facade is not a Legacy element:
+  // seeking, holding or capturing it would move or pause the whole program.
+  if (video.bilikaraNative || audio.bilikaraNative) {
+    syncNativePlaybackSettings();
+    return false;
+  }
+  // A delay edit never routes audio through Web Audio by itself (as in v0.7.2):
+  // an uncaptured WebKit element's own clock is its audible position, while a
+  // captured one can freeze or report input ahead of output. Only DSP (key
+  // shift, iOS attenuation, boost) captures it; that path keeps its clock.
+  audio.bilikaraOutputDelay?.reset();
   audio.bilikaraPitch?.reset();
-  const rawTargetAudioTime = Number(video.currentTime || 0) - currentAvOffsetSeconds();
-  const targetAudioTime = clampMediaTime(audio, rawTargetAudioTime);
-  const audioRepositioned = audio.readyState >= 1
-    && setMediaCurrentTime(audio, targetAudioTime);
   const shouldContinuePlaying = Boolean(
-    (state.localShouldBePlaying || !video.paused)
+    state.localShouldBePlaying && state.hostPlaybackSession?.logicalPlayIntent !== false
     && !video.ended
-    && !audio.ended
     && !state.localPlaybackEndHandled
     && !shouldHoldCurrentItemForTransition(video.dataset.playerItemId),
   );
+  // Freeze the reference BEFORE sampling it. Letting video advance during an
+  // asynchronous audio seek adds that decoder's variable seek duration to the
+  // requested offset. Ordinary drift thresholds cannot repair small changes.
+  const waitingForOpening = Number(video.currentTime || 0) < currentAvOffsetSeconds();
+  const alignWebKit = isWebKitPlaybackRuntime() && shouldContinuePlaying && !waitingForOpening;
+  // Keep this clock relationship for the session: a later WebKit decoder hold
+  // must not reintroduce a random residual just after the first aligned tick.
+  if (isWebKitPlaybackRuntime()) state.hostPlaybackSession.avOffsetPreciseSync = true;
+  state.hostPlaybackSession.avOffsetAlignment = alignWebKit;
+  state.hostPlaybackSession.avOffsetAlignmentStartedAt = Date.now();
+  if (alignWebKit) holdVideoForAudio(video);
+  const rawTargetAudioTime = Number(video.currentTime || 0) - currentAvOffsetSeconds();
+  const targetAudioTime = clampMediaTime(audio, rawTargetAudioTime);
+  state.avDelayTraceUntil = Date.now() + 8000;
+  state.avDelayTraceSequence = (state.avDelayTraceSequence || 0) + 1;
+  state.avDelayTracePreviousOffset = previousOffsetMs;
+  recordPlaybackTrace("av-delay-change", "ui");
+  const audioRepositioned = audio.readyState >= 1
+    && setMediaCurrentTime(audio, targetAudioTime, localPlayerForceSyncEpsilonSeconds,
+      shouldContinuePlaying && rawTargetAudioTime >= 0);
 
   if (!shouldContinuePlaying || rawTargetAudioTime < 0) {
     if (!audio.paused) {
@@ -14740,6 +16069,11 @@ function resyncMountedLocalPlayerForOffsetChange() {
       true,
     );
   }
+  if (alignWebKit) {
+    // Release against the ready output on frame cadence, not the 120ms steady
+    // tick. Readiness/play events below resume this work after a pending seek.
+    scheduleSplitAudioClockRecovery(video, audio);
+  }
   return audioRepositioned;
 }
 
@@ -14747,7 +16081,7 @@ function resyncMountedLocalPlayerIfOffsetChanged(previousOffsetMs) {
   if (Number(previousOffsetMs) === currentAvOffsetMs()) {
     return false;
   }
-  resyncMountedLocalPlayerForOffsetChange();
+  resyncMountedLocalPlayerForOffsetChange(previousOffsetMs);
   return true;
 }
 
@@ -14767,8 +16101,23 @@ function applyStoredVolumeToMountedPlayer() {
   applyStoredVolumeToSinglePlayer(activePrimaryVideoElement());
 }
 
-function volumePercentText() {
-  return `${Math.round(state.localPlayerVolume * 100)}%`;
+function currentHostVolumePercent() {
+  const output = state.data?.media_output;
+  const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.receiverVolumeDraft?.percent ?? level?.percent ?? null;
+  if (level) return level.percent;
+  if (control?.networkVolumeUnavailable(output)) return null;
+  return Math.round(state.localPlayerVolume * 100);
+}
+
+function currentHostMuted() {
+  const output = state.data?.media_output;
+  const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.receiverVolumeDraft?.muted ?? level?.muted ?? false;
+  if (control?.networkVolumeUnavailable(output)) return level?.muted ?? false;
+  return state.localPlayerMuted;
 }
 
 function setRangeFillPercent(input, percent) {
@@ -14788,16 +16137,23 @@ function renderVolumeControls(playbackMode) {
   }
 
   const isLocalMode = playbackMode === "local";
-  globalThis.BilikaraVolumeControl?.refreshAutomatic(elements.volumeSlider);
-  const volumePercent = Math.round(state.localPlayerVolume * 100);
-  const label = volumePercentText();
-  const muteLabel = state.localPlayerMuted ? t("player.unmute") : t("player.mute");
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  const output = state.data?.media_output;
+  const unavailable = volumeControl?.networkVolumeUnavailable(output);
+  volumeControl?.refreshAutomatic(elements.volumeSlider);
+  const volumePercent = currentHostVolumePercent();
+  const muted = currentHostMuted();
+  const muteLabel = muted ? t("player.unmute") : t("player.mute");
   const signature = JSON.stringify({
     isLocalMode,
+    unavailable,
+    receiver: volumeControl?.receiverMode(output),
+    reconnecting: volumeControl?.receiverReconnecting(output),
+    unconfirmed: output?.receiver_volume?.unconfirmed,
+    volumeError: output?.volume_error,
     volumePercent,
-    label,
     muteLabel,
-    muted: state.localPlayerMuted,
+    muted,
   });
 
   if (signature === state.volumeControlsRenderSignature) {
@@ -14806,13 +16162,42 @@ function renderVolumeControls(playbackMode) {
   state.volumeControlsRenderSignature = signature;
 
   setClassToggle(elements.volumePanel, "hidden", !isLocalMode);
-  globalThis.BilikaraVolumeControl?.render(elements.volumeSlider, elements.volumeValue, volumePercent);
+  if (volumeControl?.renderAvailability(elements.volumeSlider, unavailable, output)) {
+    setAppMessage(t("mediaOutput.volumeReceiverFailed"), true);
+  }
+  volumeControl?.render(elements.volumeSlider, elements.volumeValue, volumePercent, output, t);
   elements.volumeMuteButton.querySelectorAll("[data-volume-icon]").forEach((icon) => {
-    icon.classList.toggle("hidden", icon.dataset.volumeIcon !== (state.localPlayerMuted ? "muted" : "unmuted"));
+    icon.classList.toggle("hidden", icon.dataset.volumeIcon !== (muted ? "muted" : "unmuted"));
   });
   elements.volumeMuteButton.setAttribute("aria-label", muteLabel);
   elements.volumeMuteButton.setAttribute("title", muteLabel);
-  setClassToggle(elements.volumeMuteButton, "is-muted", state.localPlayerMuted);
+  setClassToggle(elements.volumeMuteButton, "is-muted", muted);
+}
+
+function networkDspUnavailable() {
+  const output = state.data?.media_output;
+  // L1 and the composited L2 both render pitch, delay and track live.
+  return output?.target === "purek" && !["L1", "L2"].includes(output.pipeline_level);
+}
+
+function renderNetworkDspHelp(panel, helpId) {
+  const help = document.getElementById(helpId);
+  if (!help) return;
+  const unavailable = networkDspUnavailable();
+  help.hidden = !unavailable;
+  help.parentElement.querySelector("[data-network-dsp-default]").hidden = unavailable;
+  // A refused source cannot be fixed by changing the delivery mode.
+  const reason = state.data?.media_output?.pipeline_reason;
+  setTextContent(help, t(reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable"));
+  // Keep the positioned bubble associated only with its info trigger.
+  // Disabled controls describe the reason itself, including while the bubble is closed.
+  for (const control of panel.querySelectorAll("input,button:not(.cache-advanced-info-button)")) {
+    const ids = new Set((control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+    if (unavailable) ids.add(helpId);
+    else ids.delete(helpId);
+    if (ids.size) control.setAttribute("aria-describedby", [...ids].join(" "));
+    else control.removeAttribute("aria-describedby");
+  }
 }
 
 function renderKeyShiftControls(playbackMode) {
@@ -14822,14 +16207,19 @@ function renderKeyShiftControls(playbackMode) {
 
   const isLocalMode = playbackMode === "local";
   setClassToggle(elements.keyShiftPanel, "hidden", !isLocalMode);
+  const unavailable = networkDspUnavailable();
+  for (const control of elements.keyShiftPanel.querySelectorAll("input,button:not(.cache-advanced-info-button)")) {
+    control.disabled = unavailable || control.getAttribute("aria-busy") === "true";
+  }
+  renderNetworkDspHelp(elements.keyShiftPanel, "host-key-shift-network-dsp");
 
-  const keyShift = Number(state.data?.player_settings?.key_shift ?? 0);
+  const keyShift = Number(state.pendingPlayerKeyShift?.value ?? state.data?.player_settings?.key_shift ?? 0);
   if (document.activeElement !== elements.keyShiftInput) {
     elements.keyShiftInput.value = String(keyShift);
   }
 
   if (elements.keyShiftResetButton) {
-    elements.keyShiftResetButton.disabled = keyShift === 0
+    elements.keyShiftResetButton.disabled = unavailable || keyShift === 0
       || elements.keyShiftResetButton.getAttribute("aria-busy") === "true";
   }
   const pitchStatus = document.getElementById("pitch-status");
@@ -14846,33 +16236,40 @@ function renderKeyShiftControls(playbackMode) {
 async function setLocalPlayerKeyShift(keyShift) {
   const boundedKeyShift = Math.max(-6, Math.min(6, Number(keyShift || 0)));
   const requestSeq = markLocalVolumeWrite();
+  state.pendingPlayerKeyShift = {value: boundedKeyShift, seq: requestSeq};
 
   const { audio } = activeLocalPlayerElements();
   if (audio) {
     applyKeyShiftToAudio(audio, boundedKeyShift);
   }
 
-  if (state.data && state.data.player_settings) {
-    state.data.player_settings.key_shift = boundedKeyShift;
-  }
   renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
 
   try {
-    const nextData = await apiPost("/api/player/key-shift", { key_shift: boundedKeyShift });
+    const nextData = await queueLocalPlayerSettingsWrite("/api/player/key-shift", { key_shift: boundedKeyShift });
+    if (!nextData) return;
     const accepted = acceptHostStateSnapshot(nextData);
+    if (state.pendingPlayerKeyShift?.seq === requestSeq) state.pendingPlayerKeyShift = null;
     if (requestSeq !== state.volumeSaveSeq) {
       return;
     }
     // Once this write is acknowledged, newer Remote volume/mute settings
     // must no longer be hidden by the optimistic-update suppression window.
     state.playerSettingsEchoSuppressUntil = 0;
-  if (accepted) {
+    if (accepted) {
       syncLocalPlayerSettingsFromSnapshot(state.data?.player_settings);
     }
     if (accepted) renderPresentationFeedback();
     renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
   } catch (error) {
-    // Ignore or handle errors gracefully
+    if (state.pendingPlayerKeyShift?.seq === requestSeq) {
+      state.pendingPlayerKeyShift = null;
+      if (requestSeq === state.volumeSaveSeq) state.playerSettingsEchoSuppressUntil = 0;
+      const {audio} = activeLocalPlayerElements();
+      if (audio) applyKeyShiftToAudio(audio);
+      renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
+      setAppMessage(error.message, true);
+    }
   }
 }
 
@@ -14912,11 +16309,15 @@ function disposeAudioPitchShifter(audio) {
     return;
   }
   disposeAudioPitchProcessor(audio);
+  audio.bilikaraAudioClock?.dispose();
+  audio.bilikaraAudioClock = null;
   disconnectAudioPitchSource(audio);
   // Retain the source identity: an element cannot be wrapped a second time.
   audio.bilikaraPitchRetired = true;
   audio.bilikaraVolumeGain?.disconnect();
   audio.bilikaraVolumeGain = null;
+  audio.bilikaraOutputDelay?.dispose();
+  audio.bilikaraOutputDelay = null;
 }
 
 function disposeSharedAudioContext() {
@@ -14935,7 +16336,7 @@ function disposeSharedAudioContext() {
 
 function resumeAudioContextBestEffort() {
   const audioContext = state.audioContext;
-  if (!audioContext || audioContext.state !== "suspended") {
+  if (!audioContext || !["suspended", "interrupted"].includes(audioContext.state)) {
     return;
   }
   try {
@@ -14957,6 +16358,13 @@ function ensureAudioPitchSource(audio) {
   if (!state.audioContext) {
     state.audioContext = new (window.AudioContext || window.webkitAudioContext)();
   }
+  const session = state.hostPlaybackSession;
+  const needsClock = typeof isWebKitPlaybackRuntime === "function" && isWebKitPlaybackRuntime()
+    && session?.audio === audio;
+  if (needsClock && !globalThis.BilikaraAudioClock) throw new Error("Audio clock unavailable");
+  const wasPlaying = !audio.paused;
+  const initialTime = Number(audio.currentTime || 0);
+  if (needsClock) audio.pause();
 
   addMountedPlayerListener(audio, "play", resumeAudioContextBestEffort);
   const gain = state.audioContext.createGain();
@@ -14967,24 +16375,57 @@ function ensureAudioPitchSource(audio) {
     audio.bilikaraPitchSource = state.audioContext.createMediaElementSource(audio);
   } catch (error) {
     gain.disconnect();
+    if (needsClock && wasPlaying) playMediaBestEffort(audio, { video: session.video, audio, mediaKind: "audio" });
     throw error;
   }
   audio.bilikaraVolumeGain = gain;
   // Once routed through Web Audio, gain owns the full level. This also avoids
   // relying on writable HTMLMediaElement.volume in mobile WebKit.
   audio.volume = 1;
-  audio.bilikaraPitchSource.connect(gain);
+  if (needsClock) audio.bilikaraOutputDelay = new BilikaraAudioClock.AlignmentDelay({
+    context: state.audioContext, destination: gain,
+    current: () => isCurrentHostPlaybackSession(session, session.video, audio),
+  });
+  // Once DSP captures the element, it aligns against its output clock from
+  // creation, so a seek is aligned like a delay change.
+  if (needsClock) session.avOffsetPreciseSync = true;
+  audio.bilikaraPitchSource.connect(audio.bilikaraOutputDelay?.node || gain);
   audio.bilikaraPitchRoute = "direct";
+  if (needsClock) {
+    audio.bilikaraAudioClock = new BilikaraAudioClock.CapturedClock({
+      audio, context: state.audioContext,
+      current: () => isCurrentHostPlaybackSession(session, session.video, audio),
+      shouldPlay: () => Boolean(session.logicalPlayIntent && state.localShouldBePlaying),
+      play: () => playMediaBestEffort(audio, { video: session.video, audio, mediaKind: "audio" }),
+      changed: () => applyMediaVolume(audio),
+      unavailable: kind => {
+        setAppMessage(t(kind === "context-closed" ? "player.audioOutputRecovering" : "player.audioClockUnavailable"), true);
+        if (kind === "context-closed") recoverAudioPitchOutput(audio, kind);
+      },
+    });
+    audio.bilikaraAudioClock.seek(initialTime, wasPlaying);
+  }
   return audio.bilikaraPitchSource;
 }
 
 function applyMediaVolume(media) {
   if (!media) return;
+  if (media.bilikaraNative) {
+    syncNativePlaybackSettings();
+    return;
+  }
   const volume = Math.max(0, Math.min(5, state.localPlayerVolume));
+  // iOS does not expose a writable element volume. Reuse the existing Web
+  // Audio gain route for attenuation as well as boost. Unity volume keeps the
+  // native element, whose clock is its audible position; a song mounted with
+  // a non-unity level is captured here while still paused, before playback.
+  // A later first change captures the running element (a brief gap at most).
+  const iosVolume = globalThis.document?.documentElement?.dataset?.nativeHost === "true"
+    && globalThis.document.documentElement.dataset.hostPlatform === "ios";
   media.bilikaraVolume = volume;
   media.volume = media.bilikaraVolumeGain ? 1 : Math.min(1, volume);
   media.muted = state.localPlayerMuted;
-  if (volume > 1 && !media.bilikaraPitchSource && !media.bilikaraGainErrorReported) {
+  if ((volume > 1 || (iosVolume && volume !== 1)) && !media.bilikaraPitchSource && !media.bilikaraGainErrorReported) {
     try {
       if (state.pitchContextFailure === "media-clock") throw new Error("Media source clock unavailable");
       if (!ensureAudioPitchSource(media)) throw new Error("Web Audio unavailable");
@@ -14999,9 +16440,14 @@ function applyMediaVolume(media) {
   }
   const gain = media.bilikaraVolumeGain;
   if (gain) {
-    const target = volume;
+    const target = media.bilikaraAudioClock && (media.bilikaraAudioClock.holding || state.localPlayerMuted) ? 0 : volume;
     if (gain.bilikaraTarget !== target) {
-      gain.gain.setTargetAtTime(target, state.audioContext.currentTime, 0.015);
+      if (media.bilikaraAudioClock?.holding) {
+        gain.gain.cancelScheduledValues(state.audioContext.currentTime);
+        gain.gain.value = 0;
+      } else {
+        gain.gain.setTargetAtTime(target, state.audioContext.currentTime, 0.015);
+      }
       gain.bilikaraTarget = target;
     }
   }
@@ -15038,7 +16484,11 @@ function recoverAudioPitchOutput(audio, kind) {
 
 function applyKeyShiftToAudio(audio, overrideKeyShift = null) {
   if (!audio || audio.bilikaraPitchRetired) return;
-  const rawKeyShift = Number(overrideKeyShift ?? state.data?.player_settings?.key_shift ?? 0);
+  if (audio.bilikaraNative) {
+    syncNativePlaybackSettings();
+    return;
+  }
+  const rawKeyShift = Number(overrideKeyShift ?? state.pendingPlayerKeyShift?.value ?? state.data?.player_settings?.key_shift ?? 0);
   const keyShift = Number.isFinite(rawKeyShift) ? Math.max(-6, Math.min(6, rawKeyShift)) : 0;
   if (!keyShift && !audio.bilikaraPitch) return; // native zero-shift path
   const unavailable = (kind) => {
@@ -15064,11 +16514,11 @@ function applyKeyShiftToAudio(audio, overrideKeyShift = null) {
       const session = state.hostPlaybackSession;
       audio.bilikaraPitch = new BilikaraPitch.PlayerPitch({
         audio, context: state.audioContext,
-        source: audio.bilikaraPitchSource, destination: audio.bilikaraVolumeGain,
+        source: audio.bilikaraPitchSource, destination: audio.bilikaraOutputDelay?.node || audio.bilikaraVolumeGain,
         connectInput: () => {
           const source = ensureAudioPitchSource(audio);
           if (!source) throw new Error("media-source");
-          return { source, destination: audio.bilikaraVolumeGain };
+          return { source, destination: audio.bilikaraOutputDelay?.node || audio.bilikaraVolumeGain };
         },
         current: () => isCurrentHostPlaybackSession(session, session.video, audio),
         changed: () => renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode)),
@@ -15092,8 +16542,34 @@ function persistLocalVolumePreferences() {
 async function setLocalPlayerVolumeAndMuted(
   nextVolume,
   nextMuted,
-  { reportError = true, volumeIntent = true } = {},
+  { reportError = true, volumeIntent = true, origin = "ui" } = {},
 ) {
+  const control = globalThis.BilikaraVolumeControl;
+  const output = state.data?.media_output;
+  if (control?.networkVolumeUnavailable(output)) return false;
+  if (control?.receiverMode(output)) {
+    const percent = volumeIntent ? Math.max(0, Math.min(100, Math.round(nextVolume * 100))) : currentHostVolumePercent();
+    if (percent === null) return false;
+    const draft = {percent, muted: Boolean(nextMuted), connection: control.receiverConnection(output)};
+    state.receiverVolumeDraft = draft;
+    const renderVolume = () => renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
+    renderVolume();
+    try {
+      const next = await queueLocalPlayerSettingsWrite("/api/player/volume", {
+        ...(volumeIntent ? {volume_percent: percent} : {}),
+        is_muted: draft.muted,
+      });
+      if (state.receiverVolumeDraft === draft) state.receiverVolumeDraft = null;
+      if (next && acceptHostStateSnapshot(next)) render();
+      return Boolean(next);
+    } catch (error) {
+      if (reportError) setAppMessage(error.message, true);
+      throw error;
+    } finally {
+      if (state.receiverVolumeDraft === draft) state.receiverVolumeDraft = null;
+      renderVolume();
+    }
+  }
   const normalizedVolume = Math.max(0, Math.min(5, Number(nextVolume || 0)));
   const normalizedMuted = Boolean(nextMuted);
   const previousVolume = state.localPlayerVolume;
@@ -15101,15 +16577,22 @@ async function setLocalPlayerVolumeAndMuted(
   const requestSeq = markLocalVolumeWrite();
   state.localPlayerVolume = normalizedVolume;
   state.localPlayerMuted = normalizedMuted;
+  recordPlaybackTrace("volume-command", origin);
   persistLocalVolumePreferences();
   applyStoredVolumeToMountedPlayer();
   renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
   try {
-    const nextData = await apiPost("/api/player/volume", {
+    const nextData = await queueLocalPlayerSettingsWrite("/api/player/volume", {
       ...(volumeIntent ? { volume_percent: Math.round(normalizedVolume * 100) } : {}),
       is_muted: state.localPlayerMuted,
-      expected_item_incarnation_id: state.data?.current_item?.item_incarnation_id || "",
     });
+    if (!nextData) {
+      if (requestSeq === state.volumeSaveSeq) {
+        syncLocalPlayerSettingsFromSnapshot(state.data?.player_settings);
+        renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
+      }
+      return;
+    }
     const accepted = acceptHostStateSnapshot(nextData);
     if (requestSeq !== state.volumeSaveSeq) {
       return;
@@ -15124,8 +16607,8 @@ async function setLocalPlayerVolumeAndMuted(
       return;
     }
     state.playerSettingsEchoSuppressUntil = 0;
-    state.localPlayerVolume = previousVolume;
-    state.localPlayerMuted = previousMuted;
+    state.localPlayerVolume = Number(state.data?.player_settings?.volume_percent ?? previousVolume * 100) / 100;
+    state.localPlayerMuted = state.data?.player_settings?.is_muted ?? previousMuted;
     persistLocalVolumePreferences();
     applyStoredVolumeToMountedPlayer();
     renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
@@ -15138,7 +16621,7 @@ async function setLocalPlayerVolumeAndMuted(
 
 async function setLocalPlayerVolume(nextVolume, { unmute = true } = {}) {
   const normalizedVolume = Math.max(0, Math.min(5, Number(nextVolume || 0)));
-  const nextMuted = unmute && normalizedVolume > 0 ? false : state.localPlayerMuted;
+  const nextMuted = unmute && normalizedVolume > 0 ? false : currentHostMuted();
   try {
     await setLocalPlayerVolumeAndMuted(normalizedVolume, nextMuted);
   } catch {
@@ -15148,7 +16631,7 @@ async function setLocalPlayerVolume(nextVolume, { unmute = true } = {}) {
 
 async function toggleLocalPlayerMute() {
   try {
-    await setLocalPlayerVolumeAndMuted(state.localPlayerVolume, !state.localPlayerMuted, { volumeIntent: false });
+    await setLocalPlayerVolumeAndMuted(currentHostVolumePercent() / 100, !currentHostMuted(), { volumeIntent: false });
   } catch {
     // The shared setter already restored the previous state and reported the error.
   }
@@ -15293,6 +16776,8 @@ function syncAudioVariantOverflow() {
 document.fonts?.ready?.then(syncAudioVariantOverflow);
 
 function renderAudioVariantBar(currentItem, playbackMode) {
+  const variants = currentItem && playbackMode === "local" ? partOptionsForItem(currentItem) : [];
+  window.BilikaraPartSelector?.renderCastStatus(state.data?.media_output, variants.length > 1);
   if (playbackMode !== "local" || !currentItem) {
     const signature = JSON.stringify({ hidden: true, playbackMode, itemId: currentItem?.id || "", language: state.language });
     if (signature === state.audioVariantBarRenderSignature) {
@@ -15313,7 +16798,6 @@ function renderAudioVariantBar(currentItem, playbackMode) {
     return;
   }
 
-  const variants = partOptionsForItem(currentItem);
   if (variants.length <= 1) {
     const signature = JSON.stringify({
       hidden: true,
@@ -15347,6 +16831,12 @@ function renderAudioVariantBar(currentItem, playbackMode) {
 
   const selectedVariant = selectedAudioVariantForItem(currentItem);
   const buttonsDisabled = audioVariantSwitchLocked();
+  const paintCache = () => window.BilikaraPartSelector?.paintProgress(
+    [elements.audioVariantBar, elements.audioVariantPopover], state.data, currentItem, buttonsDisabled,
+    message => setAppMessage(message, true),
+  );
+  paintCache();
+
   const signature = JSON.stringify({
     hidden: false,
     itemId: currentItem.id,
@@ -15399,6 +16889,7 @@ function renderAudioVariantBar(currentItem, playbackMode) {
 
   elements.audioVariantPopover.append(list.cloneNode(true));
   elements.audioVariantBar.append(list);
+  paintCache();
   elements.audioVariantBar.classList.toggle("is-expanded", state.audioVariantBarExpanded);
   setClassToggle(elements.audioVariantBar, "hidden", false);
   if (elements.audioVariantAnchor) {
@@ -15423,12 +16914,14 @@ function renderAvSyncControls(playbackMode, playerSettings) {
   elements.avSyncPanel.classList.toggle("hidden", !isLocalMode);
   const offsetMs = currentAvOffsetMs();
   const delayState = playerSettings?.av_delay || {};
-  elements.avOffsetInput.disabled = state.avOffsetSaving;
+  const unavailable = networkDspUnavailable();
+  renderNetworkDspHelp(elements.avSyncPanel, "host-av-sync-network-dsp");
+  elements.avOffsetInput.disabled = unavailable || state.avOffsetSaving;
   elements.avSyncPanel.querySelectorAll("button[data-step]").forEach((button) => {
-    button.disabled = state.avOffsetSaving;
+    button.disabled = unavailable || state.avOffsetSaving;
   });
   if (elements.avOffsetResetButton) {
-    elements.avOffsetResetButton.disabled = state.avOffsetSaving || !Boolean(delayState.has_local_adjustment);
+    elements.avOffsetResetButton.disabled = unavailable || state.avOffsetSaving || !Boolean(delayState.has_local_adjustment);
   }
   if (elements.avDelayLockButton) {
     const locked = Boolean(delayState.locked);
@@ -15436,13 +16929,14 @@ function renderAvSyncControls(playbackMode, playerSettings) {
     elements.avDelayLockButton.querySelectorAll("[data-av-lock-icon]").forEach((icon) => {
       icon.classList.toggle("hidden", icon.dataset.avLockIcon !== (locked ? "locked" : "unlocked"));
     });
-    elements.avDelayLockButton.disabled = state.avOffsetSaving || !Boolean(delayState.lock_button_enabled);
+    elements.avDelayLockButton.disabled = unavailable || state.avOffsetSaving || !Boolean(delayState.lock_button_enabled);
     elements.avDelayLockButton.dataset.locked = String(locked);
     elements.avDelayLockButton.dataset.hasLocal = String(hasLocal);
     elements.avDelayLockButton.setAttribute("aria-pressed", String(locked));
     const labelKey = locked
       ? hasLocal ? "player.unlockAvDelayAdjusted" : "player.unlockAvDelay"
       : hasLocal ? "player.lockAvDelayAdjusted" : "player.lockAvDelay";
+    elements.avDelayLockButton.dataset.i18nAriaLabel = labelKey;
     elements.avDelayLockButton.setAttribute("aria-label", t(labelKey));
     elements.avDelayLockButton.title = t(labelKey);
   }
@@ -15462,7 +16956,20 @@ function createSplitPlayerStartupSynchronizer(video, audio, maybeRestorePlayback
       settleSplitPlayerSeek(video, audio);
       return true;
     }
+    if (!session.readyCommitted && session.heldForReturn && session.logicalPlayIntent === false
+      && !state.localShouldBePlaying && canRetryHostPlaybackReadiness(session)) {
+      // A Remote return still holds this song paused, so its late readiness
+      // needs no gesture: bind the same claimed program again, restore its
+      // position and commit it paused, which reports that position to Rust.
+      // A play intent keeps the existing gesture path instead.
+      session.failureStage = "";
+      session.pausedReadinessRecovery = true;
+      setHostPlaybackSessionPhase(session, "binding");
+      // The watchdog failure cleared the periodic sync; resume it as the manual retry does.
+      session.startSyncTimer?.();
+    }
     if (session.readyCommitted || session.phase !== "binding") {
+      if (canRetryHostPlaybackReadiness(session)) renderPresentationHostSurface(session);
       return false;
     }
     if (!splitPlaybackPairCanStartAutomatically(video, audio)) {
@@ -15565,6 +17072,7 @@ function retireHostPlaybackSession(
   }
   const ownsCurrentSession = state.hostPlaybackSession === session;
   setHostPlaybackSessionPhase(session, "retiring");
+  session.mediaBackend?.dispose();
   clearLocalPlayerEventListeners(session);
   clearWebKitAudioStarvationTimer(session);
   clearLocalPlayerSyncTimer(session);
@@ -15593,8 +17101,25 @@ function retireHostPlaybackSession(
     }
   }
 
-  const retiredMedia = [session.video, session.audio].filter(Boolean);
+  const retiredMedia = session.native
+    ? []
+    : [session.video, session.audio].filter(Boolean);
+  let nativeRetirement = null;
+  if (session.native) {
+    const controller = session.native;
+    session.native = null;
+    session.nativeStage = null;
+    // Settles only once the backend confirms the sink is gone; every
+    // replacement (native, Legacy, network preview) waits for it.
+    nativeRetirement = controller.stop().then(() => {
+      if (state.localNativeRetirement === nativeRetirement) state.localNativeRetirement = null;
+      return true;
+    });
+    state.localNativeRetirement = nativeRetirement;
+    deactivateNativeVideoSurface();
+  }
   retiredMedia.forEach((media) => {
+    media.bilikaraInlineControls?.dispose();
     disposeAudioPitchShifter(media);
     try {
       media.pause();
@@ -15615,7 +17140,12 @@ function retireHostPlaybackSession(
   if (state.hostPlaybackSession === session) {
     state.hostPlaybackSession = null;
   }
-  if (releaseProgramOwnership) acknowledgeRetiredHostPlaybackSession(session);
+  if (releaseProgramOwnership) {
+    // AppState may hand a released program to another client, so a native
+    // sink must be confirmed retired before ownership is released.
+    if (nativeRetirement) void nativeRetirement.then(() => acknowledgeRetiredHostPlaybackSession(session));
+    else acknowledgeRetiredHostPlaybackSession(session);
+  }
   return true;
 }
 
@@ -15660,6 +17190,7 @@ function exactHostPlaybackOwnershipIdentity(session) {
 }
 
 function failHostPlaybackOwnershipClaim(session) {
+  if(networkOutputOwnsPlayback()) {session.ownershipClaimStarted=false;session.ownershipClaimRequest=null;return false;}
   if (
     !isCurrentHostPlaybackSession(session, session?.video, session?.audio)
     || session.phase !== "binding"
@@ -15699,10 +17230,11 @@ function beginHostPlaybackSessionOwnershipClaim(session) {
           return;
         }
         session.ownershipClaimed = true;
+        if(networkOutputOwnsPlayback())return;
         if (!isCurrentHostPlaybackSession(session, session.video, session.audio)) {
           return;
         }
-        if (!beginHostPlaybackSessionElementLoading(session)) {
+        if (!session.mediaBackend.load(session.mediaBackend.program)) {
           failHostPlaybackCandidate(
             session,
             session.video,
@@ -15786,6 +17318,21 @@ function claimPendingHostPlaybackRestore(session, currentItem) {
   if (!pendingRestore) {
     return null;
   }
+  if (pendingRestore.remoteReturn) {
+    // Rust continued the session and owns the current item; a restarted
+    // checkpoint names it with a new incarnation. Accept only the same queue
+    // item and audio variant in its accepted program, else drop the position.
+    state.pendingPlaybackRestore = null;
+    if (
+      pendingRestore.itemId !== currentItem.id
+      || session.playbackProgram?.item_id !== currentItem.id
+      || session.playbackProgram?.item_incarnation_id !== currentItem.item_incarnation_id
+      || pendingRestore.variantId !== session.playbackProgram?.selected_audio_variant_id
+    ) {
+      return null;
+    }
+    return {...pendingRestore, itemIncarnationId: currentItem.item_incarnation_id};
+  }
   if (
     pendingRestore.itemIncarnationId !== currentItem.item_incarnation_id
     || pendingRestore.itemIncarnationId !== session.playbackProgram?.item_incarnation_id
@@ -15804,11 +17351,20 @@ function claimPendingHostPlaybackRestore(session, currentItem) {
 }
 
 function mountHostPlaybackSessionElements(session, currentItem, mountData) {
+  if (shouldMountNativeHostPlayback(session)) {
+    return mountNativeHostPlaybackSession(session, currentItem, mountData);
+  }
   const video = document.createElement("video");
   video.dataset.playerRole = "video";
+  video.bilikaraOwnedPause = false;
   video.controls = false;
   video.removeAttribute("controls");
   video.setAttribute("controlsList", "nofullscreen");
+  if (globalThis.document?.documentElement?.dataset?.hostPlatform === "ios") {
+    globalThis.BilikaraPresentationRenderer?.keepVideoLocal?.(video, "ios", globalThis.BILIKARA_IOS_VIDEO_HANDOFF_CONTROL === true);
+    video.disablePictureInPicture = true;
+    video.setAttribute("disablepictureinpicture", "");
+  }
   // Start the split pair together once both streams expose metadata. Waiting
   // for canplay deadlocks WebKit when the video intentionally preloads metadata.
   video.autoplay = false;
@@ -15822,11 +17378,668 @@ function mountHostPlaybackSessionElements(session, currentItem, mountData) {
   session.video = video;
   session.audio = audio;
   session.mountData = mountData;
+  const program = Object.freeze({ ...session.playbackProgram, playback_generation: session.playbackGeneration });
+  session.mediaBackend = BilikaraMediaBackend.createLegacyPlaybackAdapter({
+    program,
+    current: () => isCurrentHostPlaybackSession(session, video, audio) ? program : null,
+    capabilities: { independentAudio: true, pitch: true, signedAvDelay: true, output: "existing-host" },
+    ports: {
+      load: () => beginHostPlaybackSessionElementLoading(session),
+      play: options => setSplitPlaybackIntent(video, audio, true, options),
+      pause: () => setSplitPlaybackIntent(video, audio, false),
+      seek: seconds => seekHostPlayer(video, audio, seconds),
+      setVolume: (volume, muted, options) => setLocalPlayerVolumeAndMuted(volume, muted, options),
+      setKeyShift: semitones => setLocalPlayerKeyShift(semitones),
+      setAvDelay: milliseconds => setAvOffset(milliseconds),
+      selectAudioVariant: variantId => selectHostAudioVariant(variantId),
+      snapshot: () => ({ program, phase: session.phase, ready: session.readyCommitted,
+        playing: hostPlaybackSessionObservedPlaying(session),
+        timeSeconds: video.currentTime,
+        audioTimeSeconds: audio.bilikaraAudioClock?.outputTime() ?? audio.currentTime,
+        audioTimeBasis: audio.bilikaraAudioClock ? "output-segment" : "reported-media",
+        durationSeconds: audio.duration,
+        keyShift: Number(state.pendingPlayerKeyShift?.value ?? state.data?.player_settings?.key_shift ?? 0),
+        avDelayMs: currentAvOffsetMs(), volume: state.localPlayerVolume, muted: state.localPlayerMuted }),
+      stop: () => retireHostPlaybackSession(session),
+      // Existing session retirement below owns all media/DSP/lease teardown.
+    },
+  });
   replaceHostPlayerView(video, audio);
   return { video, audio };
 }
 
+// ---- Local native execution ------------------------------------------------
+// The engine executes the exact claimed program; AppState still decides every
+// transition. A native session uses media-element shaped facades so status
+// reports, presentation publication and Remote progress stay engine neutral.
+
+function nativePlaybackModule() {
+  return globalThis.BilikaraNativePlayback || null;
+}
+
+function selectedMediaEngine() {
+  const status = state.mediaEngineStatus;
+  if (!nativePlaybackModule()?.available() || state.mediaEngineFallback || networkOutputOwnsPlayback()) return "legacy";
+  // Dual-screen output keeps the selected native engine; its picture moves to
+  // the Audience window (see nativeAudienceSurfaceActive).
+  if (status?.configured === "android" && status.android?.available) return "android";
+  if (status?.configured === "ios" && status.ios?.available) return "ios";
+  if (status?.configured === "macos" && status.macos?.available) return "macos";
+  if (status?.configured === "windows" && status.windows?.available) return "windows";
+  return status?.configured === "gstreamer" && status.gstreamer?.available ? "gstreamer" : "legacy";
+}
+
+function nativePlaybackEngineSelected() {
+  return selectedMediaEngine() !== "legacy";
+}
+
+function activeMediaEngine(session = state.hostPlaybackSession) {
+  return session?.native ? session.engine : "legacy";
+}
+
+const NATIVE_RETIREMENT_NOTICE_MS = 3000;
+
+// A pending native retirement never fails: the native bridge keeps
+// confirming it, so a delayed acknowledgement or recovered device lets the
+// waiting load continue. A long wait is explained once to the user.
+function awaitNativeRetirement(session, load) {
+  const retirement = state.localNativeRetirement || state.nativeDocumentRetirement;
+  if (!retirement) return null;
+  if (!session.nativeRetirementWaiting) {
+    session.nativeRetirementWaiting = true;
+    const notice = window.setTimeout(() => {
+      if (session.nativeRetirementWaiting && isCurrentHostPlaybackSession(session, session.video, session.audio)) {
+        setAppMessage(t("playbackEngine.retirementPending"), true);
+      }
+    }, NATIVE_RETIREMENT_NOTICE_MS);
+    retirement.then(() => {
+      window.clearTimeout(notice);
+      session.nativeRetirementWaiting = false;
+      if (!isCurrentHostPlaybackSession(session, session.video, session.audio)) return;
+      load(session);
+    });
+  }
+  return true;
+}
+
+async function hydrateMediaEngineStatus() {
+  const native = nativePlaybackModule();
+  if (!native?.available()) {
+    state.mediaEngineStatus = null;
+    renderMediaEngineSettings();
+    return null;
+  }
+  const status = await Promise.race([
+    native.status(),
+    new Promise(resolve => window.setTimeout(() => resolve(null), 3000)),
+  ]);
+  state.mediaEngineStatus = status && typeof status === "object" ? status : null;
+  renderMediaEngineSettings();
+  return state.mediaEngineStatus;
+}
+
+function nativeKeyShift() {
+  const raw = Number(state.pendingPlayerKeyShift?.value ?? state.data?.player_settings?.key_shift ?? 0);
+  return Number.isFinite(raw) ? Math.max(-6, Math.min(6, raw)) : 0;
+}
+
+function nativePlaybackSettings() {
+  const volume = Number(state.localPlayerVolume);
+  return {
+    volume: Number.isFinite(volume) ? Math.max(0, Math.min(4, volume)) : 1,
+    muted: Boolean(state.localPlayerMuted),
+    keyShift: nativeKeyShift(),
+    avDelayMs: currentAvOffsetMs(),
+  };
+}
+
+const NATIVE_SETTINGS_RETRY_MS = 1000;
+const NATIVE_SETTINGS_RETRIES = 5;
+
+// Volume, mute, key shift and signed AV delay follow the same Rust/local
+// settings that drive Legacy; changes are pushed only when they differ. A
+// rejected update keeps the request unacknowledged and is retried.
+function syncNativePlaybackSettings(session = state.hostPlaybackSession) {
+  const controller = session?.native;
+  if (!controller || controller.disposed) return false;
+  const settings = nativePlaybackSettings();
+  const key = JSON.stringify(settings);
+  if (key === session.nativeSettingsKey) return false;
+  session.nativeSettingsKey = key;
+  controller.applySettings(settings).then((applied) => {
+    if (session.native !== controller || controller.disposed) return;
+    if (applied) {
+      session.nativeSettingsRetries = 0;
+      return;
+    }
+    if (session.nativeSettingsKey === key) session.nativeSettingsKey = null;
+    recordPlaybackTrace("native-settings-rejected", controller.settingsFailure?.() || "");
+    const retries = Number(session.nativeSettingsRetries || 0);
+    if (retries >= NATIVE_SETTINGS_RETRIES) {
+      if (!session.nativeSettingsFailureReported) {
+        session.nativeSettingsFailureReported = true;
+        setAppMessage(t("player.nativeSettingsUnavailable"), true);
+      }
+      return;
+    }
+    session.nativeSettingsRetries = retries + 1;
+    window.setTimeout(() => syncNativePlaybackSettings(session), NATIVE_SETTINGS_RETRY_MS);
+  });
+  return true;
+}
+
+function activateNativeVideoSurface(stage, engine = "") {
+  deactivateNativeVideoSurface();
+  const native = nativePlaybackModule();
+  if (!native || !stage) return;
+  document.documentElement.dataset.nativeVideo = "active";
+  // Desktop and iOS engines overlay their fullscreen transport; Android keeps its own.
+  if (engine) document.documentElement.dataset.nativeVideoEngine = engine;
+  state.nativeSurfaceTracker = native.createSurfaceTracker(stage, {
+    label: "host",
+    shown: () => !nativeAudienceSurfaceActive(),
+    onMeasure: () => updateNativeVideoHoles(),
+    onError: error => {
+      const session = state.hostPlaybackSession;
+      if (session?.nativeStage === stage) failNativeHostPlayback(session, error?.code || "native-surface-unavailable");
+    },
+  });
+  updateNativeVideoHoles();
+}
+
+function deactivateNativeVideoSurface() {
+  state.nativeSurfaceTracker?.dispose();
+  state.nativeSurfaceTracker = null;
+  if (document.documentElement.dataset.nativeVideo) {
+    delete document.documentElement.dataset.nativeVideo;
+  }
+  if (document.documentElement.dataset.nativeVideoEngine) {
+    delete document.documentElement.dataset.nativeVideoEngine;
+  }
+  document.documentElement.style.removeProperty("--native-video-hole");
+  elements.playerPanel?.style.removeProperty("--native-video-panel-hole");
+  if (state.nativeHoleFrame) window.cancelAnimationFrame(state.nativeHoleFrame);
+  state.nativeHoleFrame = null;
+}
+
+function roundedRectPath(x, y, width, height, radius) {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  const f = value => Math.round(value * 100) / 100;
+  return `M${f(x + r)} ${f(y)}H${f(x + width - r)}A${f(r)} ${f(r)} 0 0 1 ${f(x + width)} ${f(y + r)}`
+    + `V${f(y + height - r)}A${f(r)} ${f(r)} 0 0 1 ${f(x + width - r)} ${f(y + height)}`
+    + `H${f(x + r)}A${f(r)} ${f(r)} 0 0 1 ${f(x)} ${f(y + height - r)}V${f(y + r)}`
+    + `A${f(r)} ${f(r)} 0 0 1 ${f(x + r)} ${f(y)}Z`;
+}
+
+// Page and panel backgrounds are painted by pseudo-elements with an even-odd
+// hole at the stage, so the native frame below shows only there while every
+// DOM overlay keeps painting above it.
+function updateNativeVideoHoles() {
+  if (state.nativeHoleFrame) return;
+  state.nativeHoleFrame = window.requestAnimationFrame(() => {
+    state.nativeHoleFrame = null;
+    const stage = state.hostPlaybackSession?.nativeStage;
+    if (document.documentElement.dataset.nativeVideo !== "active" || !stage?.isConnected) return;
+    const frame = elements.playerFrame?.getBoundingClientRect();
+    if (!frame) return;
+    const radius = Number.parseFloat(getComputedStyle(elements.playerFrame).borderTopLeftRadius) || 0;
+    const width = Math.max(document.documentElement.clientWidth, window.innerWidth);
+    const height = Math.max(document.documentElement.clientHeight, window.innerHeight);
+    const hole = roundedRectPath(frame.x, frame.y, frame.width, frame.height, radius);
+    document.documentElement.style.setProperty(
+      "--native-video-hole",
+      `path(evenodd, "M0 0H${width}V${height}H0Z ${hole}")`,
+    );
+    const panel = elements.playerPanel?.getBoundingClientRect();
+    if (panel) {
+      const local = roundedRectPath(frame.x - panel.x, frame.y - panel.y, frame.width, frame.height, radius);
+      elements.playerPanel.style.setProperty(
+        "--native-video-panel-hole",
+        `path(evenodd, "M-1 -1H${panel.width + 1}V${panel.height + 1}H-1Z ${local}")`,
+      );
+    }
+  });
+}
+
+function shouldMountNativeHostPlayback(session) {
+  return Boolean(
+    nativePlaybackEngineSelected()
+    && session?.playbackProgram?.artifact_set_id
+  );
+}
+
+function mountNativeHostPlaybackSession(session, currentItem, mountData) {
+  const native = nativePlaybackModule();
+  const program = Object.freeze({ ...session.playbackProgram, playback_generation: session.playbackGeneration });
+  const engine = selectedMediaEngine();
+  const controller = native.createController({
+    program,
+    engine,
+    clientId: state.clientId,
+    settings: nativePlaybackSettings(),
+    onObservation: observation => handleNativePlaybackObservation(session, observation),
+  });
+  const stage = document.createElement("div");
+  stage.className = "native-video-stage";
+  stage.dataset.playerRole = "native-video";
+  stage.dataset.playerItemId = currentItem.id;
+  stage.setAttribute("aria-hidden", "true");
+  session.engine = engine;
+  session.native = controller;
+  session.nativeStage = stage;
+  session.nativeSettingsKey = JSON.stringify(nativePlaybackSettings());
+  session.video = controller.video;
+  session.audio = controller.audio;
+  controller.video.dataset.playerItemId = currentItem.id;
+  controller.audio.dataset.playerItemId = currentItem.id;
+  session.mountData = mountData;
+  controller.loadPort = () => beginNativeHostPlaybackLoading(session);
+  session.mediaBackend = native.createNativePlaybackAdapter({
+    program,
+    engine,
+    controller,
+    current: () => (isCurrentHostPlaybackSession(session, controller.video, controller.audio) ? program : null),
+  });
+  replaceHostPlayerView(stage);
+  activateNativeVideoSurface(stage, engine);
+  if (["android", "ios", "macos", "windows"].includes(engine)) renderPresentationHostSurface(session);
+  // The engine status names the engine that now plays.
+  renderMediaEngineSettings();
+  return { video: controller.video, audio: controller.audio };
+}
+
+function beginNativeHostPlaybackLoading(session) {
+  const wait = awaitNativeRetirement(session, beginNativeHostPlaybackLoading);
+  if (wait) return wait;
+  if (
+    !isCurrentHostPlaybackSession(session, session?.video, session?.audio)
+    || !session.native
+    || session.phase !== "binding"
+    || session.loadingStarted
+    || !session.mountData?.videoUrl
+    || !session.mountData?.audioUrl
+  ) {
+    return false;
+  }
+  session.loadingStarted = true;
+  const restore = session.playbackRestore;
+  session.playbackRestore = null;
+  const itemId = session.video.dataset.playerItemId || "";
+  const play = Boolean(session.logicalPlayIntent) && !shouldHoldCurrentItemForTransition(itemId);
+  const startSeconds = restore && Number.isFinite(restore.currentTime) ? Math.max(0, restore.currentTime) : 0;
+  session.nativeLoadStartedAt = performance.now();
+  session.native.load({
+    videoUrl: session.mountData.videoUrl,
+    audioUrl: session.mountData.audioUrl,
+    startSeconds,
+    play,
+  }).then((accepted) => {
+    if (!accepted) failNativeHostPlayback(session, session.native?.failure() || "load-rejected");
+  }, () => failNativeHostPlayback(session, "load-failed"));
+  return true;
+}
+
+function commitNativeHostPlaybackReady(session) {
+  if (
+    state.hostPlaybackSession !== session
+    || !session.native
+    || session.readyCommitted
+    || !isCurrentHostPlaybackSession(session, session.video, session.audio)
+  ) {
+    return false;
+  }
+  session.readyCommitted = true;
+  session.initialIntentApplied = true;
+  session.readyCommitCount += 1;
+  session.mediaBackend?.observe(session.mediaBackend.program, { type: "ready" });
+  setHostPlaybackSessionPhase(session, "ready-paused");
+  const itemId = session.video.dataset.playerItemId || "";
+  if (shouldHoldCurrentItemForTransition(itemId)) {
+    state.localShouldBePlaying = false;
+    void session.native.pause();
+  } else {
+    state.localShouldBePlaying = Boolean(session.logicalPlayIntent);
+  }
+  publishPresentationPlaybackState(session, { force: true }).catch(() => {});
+  if (Number(state.data?.player_control_command?.seq) > Number(state.lastAppliedPlayerControlSeq || 0)) {
+    applyRemotePlayerControl(state.data.player_control_command, state.data.current_item,
+      frontendPlaybackMode(state.data.playback_mode));
+  }
+  return true;
+}
+
+function handleNativePlaybackObservation(session, observation) {
+  if (!isCurrentHostPlaybackSession(session, session.video, session.audio) || !session.native) {
+    return;
+  }
+  const itemId = session.video.dataset.playerItemId || "";
+  switch (observation.type) {
+    case "ready":
+      commitNativeHostPlaybackReady(session);
+      break;
+    case "playing":
+      if (!session.readyCommitted) commitNativeHostPlaybackReady(session);
+      if (session.logicalPlayIntent === false || shouldHoldCurrentItemForTransition(itemId)) {
+        void session.native.pause();
+        break;
+      }
+      setHostPlaybackSessionPhase(session, "playing");
+      if (session.nativeLoadStartedAt) {
+        recordPlaybackTrace("native-first-playing", `${Math.round(performance.now() - session.nativeLoadStartedAt)}ms`);
+        session.nativeLoadStartedAt = 0;
+      }
+      if (session.presentationFeedbackPlayPending) {
+        session.presentationFeedbackPlayPending = false;
+        showPresentationOperationFeedback({ kind: "play", value: "" });
+      }
+      break;
+    case "paused":
+      if (observation.intent === false) {
+        session.logicalPlayIntent = false;
+        state.localShouldBePlaying = false;
+        session.presentationFeedbackPlayPending = false;
+      }
+      if (session.readyCommitted && session.phase === "playing") setHostPlaybackSessionPhase(session, "paused");
+      break;
+    case "eos":
+      handleNativePlaybackEnded(session).catch(() => {});
+      break;
+    case "error":
+      if (observation.fatal) {
+        failNativeHostPlayback(session, observation.code);
+        return;
+      }
+      if (observation.code === "stalled") recoverNativePlaybackStall(session);
+      break;
+    default:
+      break;
+  }
+  if (state.hostPlaybackSession === session) {
+    reportPlayerStatus(itemId, session.video, session);
+    if (observation.type === "position") reportPlayerStatusHeartbeat(itemId, session.video, session);
+  }
+}
+
+// The engine only observes the drained end. The existing generation-checked
+// Host transition owns history and the single automatic advance.
+async function handleNativePlaybackEnded(session) {
+  if (
+    state.localPlaybackEndHandled
+    || !state.localShouldBePlaying
+    || session.logicalPlayIntent === false
+    || !isCurrentHostPlaybackSession(session, session.video, session.audio)
+    || !session.readyCommitted
+  ) {
+    return false;
+  }
+  if (shouldHoldCurrentItemForTransition(state.data?.current_item)) return false;
+  state.localPlaybackEndHandled = true;
+  session.mediaBackend?.observe(session.mediaBackend.program, { type: "eos", drained: true });
+  state.localShouldBePlaying = false;
+  session.seekResumePending = false;
+  reportPlayerStatus(session.video.dataset.playerItemId || "", session.video, session);
+  await handleLocalPlaybackEnded("media-ended", session);
+  return true;
+}
+
+function setNativePlaybackIntent(session, shouldPlay, { source = "", userGesture = false } = {}) {
+  const controller = session?.native;
+  if (!controller) return false;
+  const itemId = session.video.dataset.playerItemId || "";
+  const nextIntent = Boolean(shouldPlay);
+  const changedIntent = session.logicalPlayIntent !== nextIntent;
+  session.logicalPlayIntent = nextIntent;
+  if (source) recordPlaybackTrace("native-intent", `${source}:${nextIntent ? "play" : "pause"}`);
+  void userGesture;
+  if (!nextIntent) session.presentationFeedbackPlayPending = false;
+  if (shouldHoldCurrentItemForTransition(itemId)) {
+    state.localShouldBePlaying = false;
+    void controller.pause();
+    return true;
+  }
+  state.localShouldBePlaying = nextIntent;
+  if (!session.readyCommitted) return true;
+  if (nextIntent) {
+    if (changedIntent) session.presentationFeedbackPlayPending = true;
+    if (controller.ended()) {
+      // A replay after the drained end is an explicit seek to the start.
+      void controller.seek(0, true);
+    } else {
+      void controller.play().catch(() => {});
+    }
+  } else {
+    void controller.pause();
+    setHostPlaybackSessionPhase(session, "paused");
+    if (changedIntent) showPresentationOperationFeedback({ kind: "pause", value: "" });
+  }
+  reportPlayerStatus(itemId, session.video, session);
+  return true;
+}
+
+function beginNativePlayerSeek(session, options = {}) {
+  const controller = session?.native;
+  if (!controller) return false;
+  const itemId = session.video.dataset.playerItemId || "";
+  const resumeAfterSeek = Boolean(options.resumeAfterSeek && !shouldHoldCurrentItemForTransition(itemId));
+  const updateIntent = options.updateIntent !== false;
+  const target = Number.isFinite(options.targetTime) ? Math.max(0, options.targetTime) : controller.position();
+  const callback = typeof options.onSettled === "function" ? options.onSettled : null;
+  session.seekSettling = true;
+  session.seekUpdatesLogicalIntent = updateIntent;
+  if (updateIntent) {
+    session.logicalPlayIntent = resumeAfterSeek;
+    state.localShouldBePlaying = resumeAfterSeek;
+  }
+  const playIntent = updateIntent ? resumeAfterSeek : Boolean(session.logicalPlayIntent);
+  const sequence = (session.nativeSeekSequence = Number(session.nativeSeekSequence || 0) + 1);
+  controller.seek(target, playIntent).then((applied) => {
+    if (session.nativeSeekSequence === sequence) session.seekSettling = false;
+    if (!isCurrentHostPlaybackSession(session, session.video, session.audio)) {
+      callback?.(false);
+      return;
+    }
+    callback?.(Boolean(applied));
+    if (applied && updateIntent && options.presentationFeedback !== false && Number.isFinite(options.targetTime)) {
+      showPresentationOperationFeedback({ kind: "seek", value: target === 0 ? "0:00" : formatDurationSeconds(target) });
+    }
+    reportPlayerStatus(itemId, session.video, session);
+  }, () => {
+    if (session.nativeSeekSequence === sequence) session.seekSettling = false;
+    callback?.(false);
+  });
+  return true;
+}
+
+// A non-fatal stall (position frozen while playing) is recovered once per
+// program by an accurate seek to the current position; a second stall falls
+// back to Legacy through the bounded failure path.
+function recoverNativePlaybackStall(session) {
+  if (session.nativeStallRecovered) {
+    failNativeHostPlayback(session, "stalled");
+    return;
+  }
+  session.nativeStallRecovered = true;
+  const position = session.native.position();
+  void session.native.seek(position, Boolean(session.logicalPlayIntent));
+}
+
+// Bounded fallback: one Legacy replacement of the same claimed program at the
+// preserved position. The fallback stays in effect until the user explicitly
+// selects the native engine again.
+function failNativeHostPlayback(session, code) {
+  if (state.hostPlaybackSession !== session || !session.native) return false;
+  const reason = String(code || "native-error").slice(0, 120);
+  state.mediaEngineFallback = { reason, at: Date.now() };
+  recordPlaybackTrace("native-fallback", reason);
+  setAppMessage(t("playbackEngine.fallbackNotice"), true);
+  remountCurrentHostPlaybackSession(session, { reason: "fallback" });
+  renderMediaEngineSettings();
+  return true;
+}
+
+// Retire the current execution and remount the same claimed program, keeping
+// its logical position, intent and status sequence. Ownership is retained:
+// AppState refuses to re-admit a generation that was retired by this client.
+function remountCurrentHostPlaybackSession(session = state.hostPlaybackSession, { reason = "switch" } = {}) {
+  const currentItem = state.data?.current_item;
+  if (!session || state.hostPlaybackSession !== session || !currentItem) return false;
+  const position = Number(session.video?.currentTime || 0);
+  const restore = session.readyCommitted || Boolean(session.native);
+  state.hostPlaybackSessionCarry = {
+    generation: session.playbackGeneration,
+    statusSequence: Number(session.statusSequence || 0),
+    reason,
+  };
+  if (restore && session.playbackProgram) {
+    state.pendingPlaybackRestore = {
+      itemId: currentItem.id,
+      itemIncarnationId: session.playbackProgram.item_incarnation_id,
+      variantId: session.playbackProgram.selected_audio_variant_id,
+      currentTime: Number.isFinite(position) ? position : 0,
+      wasPlaying: session.logicalPlayIntent !== false,
+    };
+  }
+  retireHostPlaybackSession(session, { releaseProgramOwnership: false, preserveAdvanceDelayOverlay: true });
+  render();
+  return true;
+}
+
+function renderMediaEngineSettings() {
+  const row = document.getElementById("playback-engine-row");
+  const select = document.getElementById("playback-engine-select");
+  const detail = document.getElementById("playback-engine-status");
+  if (!row || !select || !detail) return;
+  const status = state.mediaEngineStatus;
+  const gstAvailable = Boolean(status?.gstreamer?.available);
+  const androidAvailable = Boolean(status?.android?.available);
+  const iosAvailable = Boolean(status?.ios?.available);
+  const macosAvailable = Boolean(status?.macos?.available);
+  const windowsAvailable = Boolean(status?.windows?.available);
+  const available = gstAvailable || androidAvailable || iosAvailable || macosAvailable || windowsAvailable;
+  const configured = status?.[status.configured]?.available ? status.configured : "legacy";
+  const androidOption = select.querySelector('option[value="android"]');
+  if (androidOption) {
+    androidOption.hidden = status?.platform !== "android";
+    androidOption.disabled = !androidAvailable;
+  }
+  const iosOption = select.querySelector('option[value="ios"]');
+  if (iosOption) {
+    iosOption.hidden = status?.platform !== "ios";
+    iosOption.disabled = !iosAvailable;
+    iosOption.textContent = t("playbackEngine.ios");
+  }
+  const macosOption = select.querySelector('option[value="macos"]');
+  if (macosOption) {
+    macosOption.hidden = status?.platform !== "macos";
+    macosOption.disabled = !macosAvailable;
+    macosOption.textContent = t("playbackEngine.macos");
+  }
+  const windowsOption = select.querySelector('option[value="windows"]');
+  if (windowsOption) {
+    windowsOption.hidden = status?.platform !== "windows";
+    windowsOption.disabled = !windowsAvailable;
+    windowsOption.textContent = t("playbackEngine.windows");
+  }
+  const gstOption = select.querySelector('option[value="gstreamer"]');
+  if (gstOption) {
+    gstOption.disabled = !gstAvailable;
+    gstOption.hidden = ["android", "ios", "macos", "windows"].includes(status?.platform);
+    gstOption.textContent = t("playbackEngine.gstreamer");
+  }
+  const legacyOption = select.querySelector('option[value="legacy"]');
+  if (legacyOption) legacyOption.textContent = t("playbackEngine.legacy");
+  if (!state.mediaEngineSwitchInFlight) select.value = configured;
+  select.disabled = !available || state.mediaEngineSwitchInFlight;
+  const active = activeMediaEngine();
+  // The platform's own native engine: GStreamer exists only on Linux.
+  const platformEngine = ["android", "ios", "macos", "windows"].includes(status?.platform) ? status.platform : "gstreamer";
+  const engineName = engine => t(`playbackEngine.${engine}`);
+  // The status confirms which engine actually plays and, when the selected
+  // native engine is not in use, why. A Legacy choice in use needs no line.
+  let text = "";
+  if (!status) {
+    text = t("playbackEngine.unavailablePlatform");
+  } else if (!available) {
+    const reason = status[platformEngine]?.reason;
+    text = platformEngine !== "gstreamer"
+      ? t("playbackEngine.unavailableNative").replace("{engine}", engineName(platformEngine)).replace("{reason}", reason || "unavailable")
+      : reason === "runtime-plugins-missing"
+        ? t("playbackEngine.unavailableRuntime")
+        : reason === "webview-renderer-unsupported"
+          ? t("playbackEngine.unavailableRenderer")
+          : t("playbackEngine.unavailablePlatform");
+  } else if (state.mediaEngineFallback) {
+    text = t("playbackEngine.fallbackStatus")
+      .replace("{engine}", engineName(configured === "legacy" ? platformEngine : configured))
+      .replace("{reason}", state.mediaEngineFallback.reason);
+  } else if (configured !== "legacy" && active !== configured) {
+    text = (networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
+      : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
+        : t("playbackEngine.selectedStatus")).replace("{engine}", engineName(configured));
+  } else if (active !== "legacy") {
+    text = t("playbackEngine.activeStatus").replace("{engine}", engineName(active));
+  }
+  if (detail.textContent !== text) detail.textContent = text;
+  if (detail.hidden !== !text) detail.hidden = !text;
+  row.dataset.activeEngine = active;
+  row.dataset.configuredEngine = configured;
+  row.dataset.fallback = state.mediaEngineFallback ? "true" : "false";
+}
+
+function bindMediaEngineSettings() {
+  const select = document.getElementById("playback-engine-select");
+  if (!select || select.dataset.bound === "true") return;
+  select.dataset.bound = "true";
+  select.addEventListener("change", (event) => {
+    void changeMediaEnginePreference(event.currentTarget.value);
+  });
+  window.addEventListener("resize", () => updateNativeVideoHoles());
+}
+
+async function changeMediaEnginePreference(engine) {
+  const native = nativePlaybackModule();
+  const select = document.getElementById("playback-engine-select");
+  if (!native?.available() || state.mediaEngineSwitchInFlight || !["android", "ios", "macos", "windows", "gstreamer", "legacy"].includes(engine)) return;
+  state.mediaEngineSwitchInFlight = true;
+  select?.setAttribute("aria-busy", "true");
+  renderMediaEngineSettings();
+  try {
+    state.mediaEngineStatus = await native.setPreference(engine);
+    // An explicit choice clears an earlier automatic fallback.
+    state.mediaEngineFallback = null;
+    const session = state.hostPlaybackSession;
+    const wanted = selectedMediaEngine();
+    if (session && activeMediaEngine(session) !== wanted && isCurrentHostPlaybackSession(session, session.video, session.audio)) {
+      // Deliberate switch: reload the current track at its logical position.
+      remountCurrentHostPlaybackSession(session, { reason: "switch" });
+    }
+  } catch (error) {
+    setAppMessage(String(error?.message || error || t("playbackEngine.switchFailed")), true);
+  } finally {
+    state.mediaEngineSwitchInFlight = false;
+    select?.removeAttribute("aria-busy");
+    renderMediaEngineSettings();
+  }
+}
+
+function setupNativeHostPlaybackSession(session, currentItem) {
+  const { video } = session;
+  ["loadedmetadata", "durationchange", "timeupdate", "play", "pause", "seeked", "ended"].forEach((eventName) => {
+    addMountedPlayerListener(video, eventName, () => {
+      publishPresentationPlaybackState(session, { force: eventName !== "timeupdate" }).catch(() => {});
+      if (eventName === "timeupdate") {
+        maybeShowRatingPromptForProgress(currentItem, video.currentTime, video.duration);
+        updateNativeVideoHoles();
+      }
+    });
+  });
+  syncNativePlaybackSettings(session);
+  beginHostPlaybackSessionOwnershipClaim(session);
+}
+
 function beginHostPlaybackSessionElementLoading(session) {
+  const wait = awaitNativeRetirement(session, beginHostPlaybackSessionElementLoading);
+  if (wait) return wait;
   if (
     !isCurrentHostPlaybackSession(session, session?.video, session?.audio)
     || session.phase !== "binding"
@@ -15932,8 +18145,10 @@ function reconcileHostPlaybackSession(currentItem) {
       && state.manualTransitionHoldItemId
     )
   );
+  // Engine handoff already retired the old renderer. Rebind its countdown
+  // to the new session before the old timer's identity guard can discard it.
   const preservedTransitionGeneration = (
-    existing
+    (existing || state.hostPlaybackSessionCarry?.generation === playbackGeneration)
     && hasLocalAdvanceDelayOverlay()
     && state.localAdvanceDelayItemId === currentItem.id
     && state.manualTransitionHoldItemId === currentItem.id
@@ -15944,12 +18159,25 @@ function reconcileHostPlaybackSession(currentItem) {
 
   const session = createHostPlaybackSession(playbackGeneration, playbackProgram);
   state.hostPlaybackSession = session;
+  // An engine switch or fallback remounts the same generation: continue its
+  // status sequence so Rust does not reject the replacement as stale.
+  const carry = state.hostPlaybackSessionCarry;
+  state.hostPlaybackSessionCarry = null;
+  if (carry?.generation === playbackGeneration) {
+    session.statusSequence = Math.max(Number(session.statusSequence || 0), Number(carry.statusSequence || 0));
+  }
   session.playbackRestore = mountData.mountable
     ? claimPendingHostPlaybackRestore(session, currentItem)
     : null;
-  session.logicalPlayIntent = session.playbackRestore
+  // A different current song ends the return hold; it must not suppress a
+  // later transition for an unrelated program.
+  if (state.remoteModePausedItem && state.remoteModePausedItem !== currentItem.id) state.remoteModePausedItem = null;
+  const pausedOnReturn = state.remoteModePausedItem === currentItem.id;
+  if (mountData.mountable) state.remoteModePausedItem = null;
+  session.heldForReturn = pausedOnReturn && mountData.mountable;
+  session.logicalPlayIntent = !pausedOnReturn && (session.playbackRestore
     ? Boolean(session.playbackRestore.wasPlaying)
-    : true;
+    : true);
   state.localShouldBePlaying = shouldHoldCurrentItemForTransition(currentItem)
     ? false
     : session.logicalPlayIntent;
@@ -15968,13 +18196,111 @@ function reconcileHostPlaybackSession(currentItem) {
   return { kind: "mounted", session, ...pair };
 }
 
+function networkOutputOwnsPlayback() {
+  return ["purek","native"].includes(state.data?.media_output?.target);
+}
+
+function syncMediaOutputComponents() {
+  window.BilikaraMediaOutput?.sync(state.data, {host:true,t,
+    request:(...args)=>window.BilikaraPureK?.requestOutput?.(...args) || apiPost(...args),
+    openManagement:()=>document.getElementById("purek-output-manage")?.click(),
+    bindHelp:bindHostContextualInfo,
+    onError:(message,key,code)=>setAppMessage(message,true,key,code),
+    onBusy:()=>renderPresentationHostSurface(),
+    accept:snapshot=>{
+      if(acceptHostStateSnapshot(snapshot))render();
+      window.BilikaraPureK?.settleOutput?.();
+    },
+    beforeNetwork:async()=>{
+      if(state.presentationSession?.mode !== "networkRenderer" && state.presentationSession?.phase !== "inactive") throw {outputKey:"mediaOutput.closeDisplay"};
+      const local = state.hostPlaybackSession;
+      if (["android", "ios", "macos", "windows"].includes(local?.engine) && local.native) {
+        await local.native.pause();
+      }
+    },
+  });
+}
+
+function holdLocalPlaybackForNetworkOutput() {
+  if (!networkOutputOwnsPlayback()) return false;
+  state.localShouldBePlaying=false;
+  const session=state.hostPlaybackSession;
+  if (!state.networkOutputHoldingLocal) {
+    state.networkOutputHoldingLocal=true;
+    state.localPlaybackStartGeneration=Number(state.localPlaybackStartGeneration||0)+1;
+    if(session) {clearSplitPlaybackStartupWatchdog(session);if(session.readyCommitted)setHostPlaybackSessionPhase(session,"paused");}
+  }
+  if (session?.native) void session.native.pause();
+  for (const media of elements.playerFrame.querySelectorAll('video:not([data-player-role="native-output"]),audio')) {
+    media.bilikaraAudioClock?.stop();
+    if(!media.paused) {media.dataset.bilikaraInternalPause="true";media.pause();}
+  }
+  return true;
+}
+
 function renderPlayer(currentItem, playbackMode) {
   handleRatingCurrentItemChange(currentItem);
+  if (!state.nativeOutputPreview && globalThis.BilikaraNativeOutput) {
+    state.nativeOutputPreview=BilikaraNativeOutput.create(elements.playerFrame,{
+      read:async()=>{const response=await fetchHostApi('/api/player/output-preview',{headers:clientHeaders()});const body=await parseApiResponse(response,'/api/player/output-preview');if(!response.ok||!body.ok)throw new Error(body.error||t('mediaOutput.error'));return body.data;},
+      feedback:body=>apiPostStateSnapshot('/api/player/output-preview',body).then(()=>render()),
+      changed:()=>{renderCurrentPresentationScene();publishPresentationOutputState(state.hostPlaybackSession,{force:true});},
+      error:()=>setAppMessage(t('mediaOutput.error'),true),
+    });
+  }
+  const network=networkOutputOwnsPlayback();
+  const local = state.hostPlaybackSession;
+  if (network && local?.native) {
+    retireHostPlaybackSession(local, { releaseProgramOwnership: false, preserveAdvanceDelayOverlay: true });
+  }
+  const retirement = state.localNativeRetirement || state.nativeDocumentRetirement;
+  if (network && retirement) {
+    // The network preview cannot start a second local sink before the native
+    // one is confirmed retired.
+    if (state.nativeNetworkPreviewFence !== retirement) {
+      state.nativeNetworkPreviewFence = retirement;
+      const notice = window.setTimeout(() => {
+        if (state.nativeNetworkPreviewFence === retirement) setAppMessage(t("playbackEngine.retirementPending"), true);
+      }, NATIVE_RETIREMENT_NOTICE_MS);
+      retirement.then(() => {
+        window.clearTimeout(notice);
+        if (state.nativeNetworkPreviewFence === retirement) state.nativeNetworkPreviewFence = null;
+        render();
+      });
+    }
+    return;
+  }
+  void state.nativeOutputPreview?.sync(state.data,presentationCompositionActive());
+  if (network) {
+    holdLocalPlaybackForNetworkOutput();
+    renderPresentationHostSurface();
+    return;
+  }
+  if(state.networkOutputHoldingLocal) {
+    state.networkOutputHoldingLocal=false;
+  }
   const reconciliation = reconcileHostPlaybackSession(currentItem);
   if (reconciliation.kind !== "mounted") {
+    const retained=reconciliation.session;
+    if (["android", "ios", "macos", "windows"].includes(retained?.engine) && selectedMediaEngine() === "legacy" && retained.native) {
+      remountCurrentHostPlaybackSession(retained, { reason: "presentation" });
+      return;
+    }
+    if (retained?.native) {
+      syncNativePlaybackSettings(retained);
+      updateNativeVideoHoles();
+    }
+    if(retained?.phase==="binding" && !retained.loadingStarted) {
+      if(retained.ownershipClaimed)retained.mediaBackend.load(retained.mediaBackend.program);
+      else beginHostPlaybackSessionOwnershipClaim(retained);
+    }
     return;
   }
   const { session, video, audio } = reconciliation;
+  if (session.native) {
+    setupNativeHostPlaybackSession(session, currentItem);
+    return;
+  }
 
   state.localPlayerRequestedRate = Number(video.playbackRate || 1) || 1;
   applyStoredVolumeToSplitPlayer(video, audio);
@@ -15983,9 +18309,9 @@ function renderPlayer(currentItem, playbackMode) {
   createSplitPlaybackStartOverlay(video, audio);
   ensureTauriMediaSessionHandlers();
   syncTauriMediaSessionState(video, { forcePosition: true });
-  ["loadedmetadata", "durationchange", "timeupdate", "play", "pause", "seeked", "volumechange"].forEach((eventName) => {
+  ["loadedmetadata", "durationchange", "timeupdate", "play", "pause", "seeking", "seeked", "volumechange"].forEach((eventName) => {
     addMountedPlayerListener(video, eventName, () => {
-      publishPresentationPlaybackState(session).catch(() => {});
+      publishPresentationPlaybackState(session, { force: eventName !== "timeupdate" }).catch(() => {});
     });
   });
 
@@ -16017,8 +18343,9 @@ function renderPlayer(currentItem, playbackMode) {
         if (!applied) {
           return;
         }
-        reportCurrentVideoStatus();
+        // Commit first: a status is observable only for a committed program.
         commitHostPlaybackSessionReadyPaused(session, video, audio);
+        reportCurrentVideoStatus();
       },
     });
     if (!started) {
@@ -16037,6 +18364,19 @@ function renderPlayer(currentItem, playbackMode) {
     audio,
     maybeRestorePlayback,
   );
+  session.retryReadiness = () => {
+    if (!canRetryHostPlaybackReadiness(session)) return false;
+    // Late metadata must be admitted by the same claimed program. Commit its
+    // readiness synchronously so the following play calls retain this gesture.
+    setHostPlaybackSessionPhase(session, "binding");
+    if (!commitHostPlaybackSessionReadyPaused(session, video, audio, {applyIntent:false})) {
+      setHostPlaybackSessionPhase(session, "failed");
+      return false;
+    }
+    session.failureStage = "";
+    session.startSyncTimer();
+    return true;
+  };
 
   addMountedPlayerListener(video, "loadedmetadata", () => {
     synchronizeStartupPlayer();
@@ -16056,11 +18396,21 @@ function renderPlayer(currentItem, playbackMode) {
   });
 
   addMountedPlayerListener(video, "play", () => {
+    if (holdLocalPlaybackForNetworkOutput()) return;
     if (window.BilikaraAndroidPlayback?.blockStart()) return;
+    // Actual resumed playback retires an earlier internal hold. A pause that
+    // produced no event must not consume the user's next system-control pause.
+    if (!video.paused) {
+      video.bilikaraOwnedPause = false;
+      delete video.dataset.bilikaraInternalPause;
+    }
     if (video.dataset.bilikaraInternalPlay === "true") {
       delete video.dataset.bilikaraInternalPlay;
       return;
     }
+    // Media events are queued. A play event can arrive after an owned pause
+    // or a user pause; its name must not resurrect a superseded intent.
+    if (video.paused) return;
     if (isLocalAdvanceHoldingItem(currentItem.id)) {
       stopMountedPlayerForAdvanceDelay(currentItem.id);
       return;
@@ -16069,33 +18419,45 @@ function renderPlayer(currentItem, playbackMode) {
       session.seekResumeAfterSettle = true;
       state.localShouldBePlaying = true;
       session.seekResumePending = true;
-      video.dataset.bilikaraInternalPause = "true";
-      video.pause();
+      if (!video.paused) {
+        video.bilikaraOwnedPause = true;
+        video.dataset.bilikaraInternalPause = "true";
+        video.pause();
+      }
       return;
     }
     setSplitPlaybackIntent(video, audio, true, {
       source: "native-video-play-intent",
+      userGesture: globalThis.document?.documentElement?.dataset?.hostPlatform === "ios",
       synchronizeStartupPlayer,
     });
     reportCurrentVideoStatus();
   });
 
   addMountedPlayerListener(video, "pause", () => {
-    if (video.dataset.bilikaraInternalPause === "true") {
-      delete video.dataset.bilikaraInternalPause;
-      return;
-    }
+    const internalPause = video.dataset.bilikaraInternalPause === "true";
+    delete video.dataset.bilikaraInternalPause;
+    // A delayed pause from the previous seek/start cannot cancel the now
+    // playing pair. Explicit controls commit their intent synchronously.
+    if (!video.paused) return;
+    // An old hold can still have a queued event when the system controls issue
+    // a new pause. Its marker is valid only while that owned hold still exists.
+    if (internalPause && (video.bilikaraOwnedPause || session.seekSettling
+      || session.seekResumePending || session.phase !== "playing"
+      || !state.localShouldBePlaying || shouldHoldCurrentItemForTransition(currentItem))) return;
     if (window.BilikaraAndroidPlayback?.blockStart()) return;
     if (session.seekResumePending) {
       return;
     }
-    // Android's native timeline pauses before dispatching `seeking`. That
-    // temporary pause is not a new user intent: the existing seek lifecycle
-    // must retain whether playback should resume when the seek settles.
-    if (isAndroidNativePlaybackRuntime() && video.seeking) {
+    // Native timelines can pause before dispatching `seeking`, including
+    // Chromium/WebView2 desktop controls. Preserve the seek's play intent;
+    // explicit Host/Remote pauses still use setSplitPlaybackIntent directly.
+    if (video.seeking) {
       return;
     }
-    if (video.ended && !audio.ended) {
+    // Native EOS pauses are observations, not a new user pause intent. The
+    // shared completion path owns advancement after the audible tail drains.
+    if (video.ended) {
       return;
     }
     if (document.hidden && state.localShouldBePlaying) {
@@ -16142,7 +18504,7 @@ function renderPlayer(currentItem, playbackMode) {
     if (!settleSplitPlayerSeek(video, audio)) {
       reportCurrentVideoStatus();
     }
-    maybeShowRatingPromptForProgress(currentItem, audio.currentTime, audio.duration);
+    maybeShowRatingPromptForProgress(currentItem, audio.bilikaraAudioClock?.time() ?? audio.currentTime, audio.duration);
   });
 
   addMountedPlayerListener(video, "canplay", () => {
@@ -16160,6 +18522,7 @@ function renderPlayer(currentItem, playbackMode) {
 
   addMountedPlayerListener(audio, "seeked", () => {
     settleSplitPlayerSeek(video, audio);
+    if (state.localVideoHeldForAudio) scheduleSplitAudioClockRecovery(video, audio);
   });
 
   addMountedPlayerListener(audio, "canplay", () => {
@@ -16170,12 +18533,17 @@ function renderPlayer(currentItem, playbackMode) {
     }
   });
 
-  addMountedPlayerListener(video, "playing", () => {
-    state.localVideoPlaybackBlocked = false;
+  const confirmPlayingPair = () => {
     if (session.readyCommitted && !video.paused && !audio.paused) {
       setHostPlaybackSessionPhase(session, "playing");
       confirmPresentationPlaybackFeedback(session);
+      if (session.heldForReturn) reportCurrentVideoStatus();
     }
+  };
+  addMountedPlayerListener(video, "playing", () => {
+    if(holdLocalPlaybackForNetworkOutput())return;
+    state.localVideoPlaybackBlocked = false;
+    confirmPlayingPair();
     if (!synchronizeStartupPlayer()) {
       syncSplitPlayer(
         video,
@@ -16214,18 +18582,7 @@ function renderPlayer(currentItem, playbackMode) {
   });
 
   addMountedPlayerListener(video, "volumechange", () => {
-    const previousVolume = state.localPlayerVolume;
-    const previousMuted = state.localPlayerMuted;
-    syncSplitPlayerVolumeFromVideo(video, audio);
-    const nextVolume = state.localPlayerVolume;
-    const nextMuted = state.localPlayerMuted;
-    const volumeChanged = Math.abs(nextVolume - previousVolume) > 0.001;
-    if (!volumeChanged && nextMuted === previousMuted) return;
-    // Only actual native-control changes reach the authoritative manual path.
-    // Programmatic applications already match bilikaraVolume/local intent.
-    state.localPlayerVolume = previousVolume;
-    state.localPlayerMuted = previousMuted;
-    void setLocalPlayerVolumeAndMuted(nextVolume, nextMuted, { volumeIntent: volumeChanged }).catch(() => {});
+    handleNativePlayerVolumeChange(session, video, audio);
   });
 
   ["pointerenter", "pointermove", "pointerdown", "touchstart", "focus"].forEach((eventName) => {
@@ -16276,12 +18633,11 @@ function renderPlayer(currentItem, playbackMode) {
   });
 
   addMountedPlayerListener(audio, "playing", () => {
+    if(holdLocalPlaybackForNetworkOutput())return;
     clearWebKitAudioStarvationTimer(session);
     state.localAudioPlaybackBlocked = false;
-    if (session.readyCommitted && !video.paused && !audio.paused) {
-      setHostPlaybackSessionPhase(session, "playing");
-      confirmPresentationPlaybackFeedback(session);
-    }
+    if (state.localVideoHeldForAudio) scheduleSplitAudioClockRecovery(video, audio);
+    confirmPlayingPair();
   });
 
   addMountedPlayerListener(audio, "ended", async () => {
@@ -16289,27 +18645,38 @@ function renderPlayer(currentItem, playbackMode) {
   });
 
   addMountedPlayerListener(audio, "timeupdate", () => {
-    maybeShowRatingPromptForProgress(currentItem, audio.currentTime, audio.duration);
+    maybeShowRatingPromptForProgress(currentItem, audio.bilikaraAudioClock?.time() ?? audio.currentTime, audio.duration);
   });
 
-  let syncTimer = null;
-  syncTimer = window.setInterval(() => {
-    if (
-      session.syncTimer !== syncTimer
-      || !isCurrentHostPlaybackSession(session, video, audio)
-    ) {
-      return;
-    }
-    if (isSplitPlayerSeekSettling(video, audio)) {
-      settleSplitPlayerSeek(video, audio);
+  session.startSyncTimer = () => {
+    if (session.syncTimer !== null || !isCurrentHostPlaybackSession(session, video, audio)) return;
+    const syncTimer = window.setInterval(() => {
+      if (
+        session.syncTimer !== syncTimer
+        || !isCurrentHostPlaybackSession(session, video, audio)
+      ) {
+        return;
+      }
+      if (isSplitPlayerSeekSettling(video, audio)) {
+        settleSplitPlayerSeek(video, audio);
+        reportCurrentVideoStatus();
+        return;
+      }
+      syncSplitPlayer(video, audio, currentAvOffsetSeconds(), false);
+      // Reuse this generation-bound end handler when a resumed WebKit tail has
+      // drained but the decoder no longer emits EOS. Its existing intent/drain/
+      // in-flight guards still own the sole automatic advance.
+      if (audio.bilikaraAudioClock?.isOutputComplete?.()) {
+        handleSplitAudioEnded(currentItem, video, audio, reportCurrentVideoStatus).catch(() => {
+          reportSplitSyncDiagnostic(currentItem.id, video, audio, "output-completion-failed", true);
+        });
+      }
       reportCurrentVideoStatus();
-      return;
-    }
-    syncSplitPlayer(video, audio, currentAvOffsetSeconds(), false);
-    reportCurrentVideoStatus();
-    maybeShowRatingPromptForProgress(currentItem, audio.currentTime, audio.duration);
-  }, localPlayerSyncIntervalMs);
-  session.syncTimer = syncTimer;
+      maybeShowRatingPromptForProgress(currentItem, audio.bilikaraAudioClock?.time() ?? audio.currentTime, audio.duration);
+    }, localPlayerSyncIntervalMs);
+    session.syncTimer = syncTimer;
+  };
+  session.startSyncTimer();
 
   let startupTimer = null;
   startupTimer = window.setTimeout(() => {
@@ -16329,6 +18696,7 @@ function renderPlayer(currentItem, playbackMode) {
 
 
 function applyRemotePlayerControl(command, currentItem, playbackMode) {
+  if(networkOutputOwnsPlayback())return;
   const seq = Number(command?.seq || 0);
   if (!Number.isSafeInteger(seq) || seq < 1) {
     return;
@@ -16350,6 +18718,12 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
     && isCurrentHostPlaybackSession(state.hostPlaybackSession)
   );
 
+  // A current-program command can arrive before asynchronous media binding.
+  // Keep it at the native FIFO head; readiness retries it on this same owner.
+  if (!exactPlaybackProgram && playbackMode === "local" && currentItem
+    && expectedPlaybackGeneration === state.data?.playback_generation
+    && (!commandItemId || commandItemId === currentItem.id)) return;
+
   if (
     exactPlaybackProgram
     && playbackMode === "local"
@@ -16357,11 +18731,16 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
     && (!commandItemId || commandItemId === currentItem.id)
   ) {
     if (action === "next-track") {
-      requestNextTrack(expectedPlaybackGeneration).catch(() => {});
+      requestNextTrack(expectedPlaybackGeneration, command.expected_queue_version ?? null).catch(() => {});
     } else {
-      const video = elements.playerFrame.querySelector("video");
-      const audio = elements.playerFrame.querySelector('audio[data-player-role="audio"]');
       const playbackSession = state.hostPlaybackSession;
+      // A native session has no media elements; its facades are the pair.
+      const nativePair = playbackSession?.native ? activeLocalPlayerElements() : null;
+      const video = nativePair ? nativePair.video : elements.playerFrame.querySelector("video");
+      const audio = nativePair
+        ? nativePair.audio
+        : elements.playerFrame.querySelector('audio[data-player-role="audio"]');
+      if (!video || !isCurrentHostPlaybackSession(playbackSession, video, audio)) return;
       if (video && isCurrentHostPlaybackSession(playbackSession, video, audio)) {
         // WebKit can keep a successful active pair in "starting" until its
         // initial play promises settle. Remote controls must treat that pair
@@ -16427,9 +18806,15 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
             (action === "seek-relative" && Number.isFinite(deltaSeconds) && deltaSeconds !== 0)
             || (action === "seek-absolute" && Number.isFinite(targetSeconds))
           ) {
-            const resumeAfterSeek = audio && isTauriWebKitRuntime()
-              ? state.localShouldBePlaying
-              : !video.paused || state.localShouldBePlaying;
+            // A handback restore names its resulting intent; apply seek and
+            // intent as one transition instead of inferring it from a hold.
+            const restoreIntent = action === "seek-absolute" && typeof command?.play_intent === "boolean"
+              ? command.play_intent : null;
+            const resumeAfterSeek = restoreIntent !== null
+              ? restoreIntent
+              : audio && isTauriWebKitRuntime()
+                ? state.localShouldBePlaying
+                : !video.paused || state.localShouldBePlaying;
             const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number.POSITIVE_INFINITY;
             const nextTime = action === "seek-absolute"
               ? Math.max(0, targetSeconds)
@@ -16441,7 +18826,8 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
               const started = beginSplitPlayerSeek(video, audio, {
                 resumeAfterSeek,
                 targetTime: clampedNextTime,
-                diagnosticAction: "manual-video-seek",
+                presentationFeedback: restoreIntent === null,
+                diagnosticAction: restoreIntent === null ? "manual-video-seek" : "handback-restore-seek",
                 onSettled: (applied) => {
                   if (applied) {
                     reportPlayerStatus(currentItem.id, video, playbackSession);
@@ -16472,7 +18858,9 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
           playbackSession.presentationFeedbackPlayPending = true;
           confirmPresentationPlaybackFeedback(playbackSession);
         }
-        playbackSession.presentationFeedbackPreviousControl = { action, seq, item_id: commandItemId,
+        // A handback restore is not a user Restart, even at position zero.
+        playbackSession.presentationFeedbackPreviousControl = typeof command?.play_intent === "boolean" ? null : {
+          action, seq, item_id: commandItemId,
           playback_generation: expectedPlaybackGeneration, target_seconds: command.target_seconds, at: Date.now() };
       }
     }
@@ -16511,7 +18899,11 @@ function observedHostPlayerStatus(itemId, session, video, audio = session?.audio
     return null;
   }
 
-  const rawCurrentTime = Number(video.currentTime || 0);
+  const statusSample = globalThis.BilikaraHostObservationClock?.capture(
+    () => Number(video.currentTime || 0),
+    { enabled: state.data?.capabilities?.ear_monitor === true, request: fetchHostApi },
+  );
+  const rawCurrentTime = statusSample ? statusSample.value : Number(video.currentTime || 0);
   const rawDuration = Number(video.duration);
   if (
     !Number.isFinite(rawCurrentTime)
@@ -16522,7 +18914,8 @@ function observedHostPlayerStatus(itemId, session, video, audio = session?.audio
     return null;
   }
   let observedPhase = "paused";
-  if (audio.ended) {
+  if ((audio.ended || audio.bilikaraAudioClock?.isOutputComplete?.())
+    && !(audio.bilikaraAudioClock && audio.bilikaraAudioClock.time() < audio.duration)) {
     observedPhase = "ended";
   } else if (hostPlaybackSessionObservedPlaying(session, video, audio)) {
     observedPhase = "playing";
@@ -16537,7 +18930,14 @@ function observedHostPlayerStatus(itemId, session, video, audio = session?.audio
   }
   return {
     observed_phase: observedPhase,
+    ...(statusSample ? { observation_timing: statusSample.timing } : {}),
     is_paused: observedPhase !== "playing",
+    // Logical intent: a transient split-player hold observes "paused" while
+    // playback is still intended (Rust cast handback captures this, not the hold).
+    play_intent: session.logicalPlayIntent === true,
+    // Observation metadata only: do not change the existing transition policy.
+    transition_hold: typeof shouldHoldCurrentItemForTransition === "function"
+      && shouldHoldCurrentItemForTransition(normalizedItemId),
     current_time: rawCurrentTime,
     duration: Number.isFinite(rawDuration) ? rawDuration : 0,
   };
@@ -16561,7 +18961,35 @@ function nextHostPlayerStatusSequence(session) {
   return nextSequence;
 }
 
+function sendHostPlayerStatus(session, payload, signature) {
+  if (session.playerStatusInFlight) {
+    // Observations describe current state, not a command FIFO. Keep one latest
+    // value while the previous HTTP request completes so network scheduling
+    // cannot deliver a lower status_sequence after a newer observation.
+    session.pendingPlayerStatus = { payload, signature };
+    return session.playerStatusRequest;
+  }
+  session.playerStatusInFlight = true;
+  session.playerStatusRequest = apiPost("/api/player/status", payload)
+    .catch(() => {
+      if (session.lastReportedStatusSignature === signature) {
+        session.lastReportedStatusSignature = "";
+      }
+    })
+    .finally(() => {
+      session.playerStatusInFlight = false;
+      const pending = session.pendingPlayerStatus;
+      session.pendingPlayerStatus = null;
+      if (pending && !networkOutputOwnsPlayback()
+        && isCurrentHostPlaybackSession(session, session.video, session.audio)) {
+        return sendHostPlayerStatus(session, pending.payload, pending.signature);
+      }
+    });
+  return session.playerStatusRequest;
+}
+
 function reportPlayerStatus(itemId, video, session) {
+  if(networkOutputOwnsPlayback())return false;
   const observed = observedHostPlayerStatus(itemId, session, video, session?.audio);
   const playbackGeneration = Number(session?.playbackGeneration);
   if (
@@ -16599,7 +19027,7 @@ function reportPlayerStatus(itemId, video, session) {
   }
   session.lastReportedStatusSignature = signature;
 
-  apiPost("/api/player/status", {
+  sendHostPlayerStatus(session, {
     playback_generation: playbackGeneration,
     status_sequence: statusSequence,
     item_id: normalizedItemId,
@@ -16610,7 +19038,7 @@ function reportPlayerStatus(itemId, video, session) {
       language: String(window.navigator?.language || ""),
       vendor: String(window.navigator?.vendor || ""),
     },
-  }).catch(() => {});
+  }, signature);
   return true;
 }
 
@@ -16646,6 +19074,9 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     const hint = document.createElement("p");
     hint.textContent = state.data?.current_item ? t("list.emptyWithCurrentHint") : t("list.emptyHint");
     emptyNode.append(title, hint);
+    for (const node of queueRowHeights.keys()) state.queueScrollResizeObserver?.unobserve(node);
+    queueRowHeights.clear();
+    queueCapacityDirty = true;
     elements.playlist.replaceChildren(emptyNode);
     scheduleQueueScrollOwnershipSync();
     return;
@@ -16665,6 +19096,8 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     if (!node) {
       node = elements.playlistTemplate.content.firstElementChild.cloneNode(true);
       applyStaticI18n(node);
+      state.queueScrollResizeObserver?.observe(node);
+      queueCapacityDirty = true;
     }
     if (node.dataset.id !== item.id) {
       node.dataset.id = item.id;
@@ -16760,6 +19193,9 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     if (node.contains(state.openRowMenuTrigger)) {
       closeOpenMenus({ restoreFocus: false });
     }
+    state.queueScrollResizeObserver?.unobserve(node);
+    queueRowHeights.delete(node);
+    queueCapacityDirty = true;
     node.remove();
   });
   scheduleQueueScrollOwnershipSync();
@@ -16787,11 +19223,52 @@ function observeHostScrollInsets(element) {
   schedule();
 }
 
+const queueRowHeights = new Map();
+let queueCapacityDirty = true;
+
 function syncQueueScrollOwnership() {
   state.queueScrollMeasureFrame = null;
   const playlist = elements.playlist;
   if (!playlist || playlist.clientHeight <= 0) {
     return false;
+  }
+  const stage = elements.listStage;
+  // ResizeObserver and row insertion/removal own capacity measurements.
+  // Ordinary progress snapshots retain the existing scroll owner.
+  if (queueCapacityDirty) {
+    queueCapacityDirty = false;
+    const currentHeight = elements.queueCurrent.offsetHeight;
+    const gap = parseFloat(getComputedStyle(stage).rowGap) || 0;
+    const style = getComputedStyle(playlist);
+    const stageStyle = getComputedStyle(stage);
+    // Portrait lists use an in-flow tail instead of end padding on WebKit.
+    // Reserve that same scroll boundary when deciding whether a full row fits.
+    const trailing = Math.max(parseFloat(style.paddingBottom) || 0, parseFloat(style.scrollPaddingBottom) || 0);
+    const padding = (parseFloat(style.paddingTop) || 0) + trailing
+      + (parseFloat(stageStyle.paddingTop) || 0) + (parseFloat(stageStyle.paddingBottom) || 0);
+    let rowHeight = 0;
+    for (const height of queueRowHeights.values()) rowHeight = Math.max(rowHeight, height);
+    const whole = Boolean(globalThis.BilikaraHostLayout?.isPortrait?.())
+      && stage.clientHeight - currentHeight - gap - padding < rowHeight;
+    const previousWhole = stage.classList.contains("is-whole-list-scrollable");
+    if (whole !== previousWhole) {
+      const offset = previousWhole ? stage.scrollTop : playlist.scrollTop;
+      stage.classList.toggle("is-whole-list-scrollable", whole);
+      if (whole) {
+        stage.tabIndex = 0;
+        stage.scrollTop = offset > 0 ? currentHeight + gap + offset : 0;
+      } else {
+        stage.removeAttribute("tabindex");
+        stage.removeAttribute("role");
+        stage.removeAttribute("aria-label");
+        playlist.scrollTop = Math.max(0, offset - currentHeight - gap);
+        stage.scrollTop = 0;
+      }
+    }
+  }
+  if (stage.classList.contains("is-whole-list-scrollable")) {
+    stage.setAttribute("role", "region");
+    stage.setAttribute("aria-label", t("list.title"));
   }
   const scrollable = playlist.scrollHeight > playlist.clientHeight + 1;
   playlist.classList.toggle("is-scrollable", scrollable);
@@ -16836,7 +19313,11 @@ function shouldShowRetryButton(item) {
     delete state.retryActivityById[itemId];
     return true;
   }
-  if (item.cache_status !== "downloading") {
+  const tracks = item.cache_download_tracks;
+  if (item.cache_status !== "downloading" || (
+    Array.isArray(tracks) && tracks.length > 0
+    && tracks.every(track => track?.phase === "validating" || track?.phase === "ready")
+  )) {
     delete state.retryActivityById[itemId];
     return false;
   }
@@ -16851,7 +19332,7 @@ function shouldShowRetryButton(item) {
     || lastActivity > Number(previous.lastActivity || 0)
     || cacheSizeBytes > Number(previous.cacheSizeBytes || 0)
     || cacheProgress > Number(previous.cacheProgress || 0)
-    || cacheMessage !== String(previous.cacheMessage || "");
+    || (!lastActivity && cacheMessage !== String(previous.cacheMessage || ""));
 
   const observedAt = hasFreshActivity
     ? now
@@ -17366,7 +19847,41 @@ function dismissBackupBanner() {
   updateBackupDismissButton();
 }
 
+let mobileExportModalLease = null;
+let mobileExportReturnFocus = null;
+function syncMobileExportModal(active) {
+  const backdrop = elements.confirmExportBackdrop;
+  elements.confirmPopover.setAttribute("aria-modal", String(active));
+  if (!active) {
+    backdrop?.classList.add("hidden");
+    backdrop?.classList.remove("closing");
+    if (mobileExportModalLease) {
+      const {shell, inert, overflow, priority} = mobileExportModalLease;
+      if (shell) shell.inert = inert;
+      if (overflow) document.body.style.setProperty("overflow", overflow, priority);
+      else document.body.style.removeProperty("overflow");
+      mobileExportModalLease = null;
+      const target = mobileExportReturnFocus;
+      mobileExportReturnFocus = null;
+      if (target?.isConnected && typeof target.focus === "function") target.focus({preventScroll:true});
+    }
+    return;
+  }
+  if (!mobileExportModalLease) {
+    const shell = document.querySelector(".app-shell");
+    mobileExportModalLease = {shell, inert: Boolean(shell?.inert),
+      overflow: document.body.style.getPropertyValue("overflow"), priority: document.body.style.getPropertyPriority("overflow")};
+    if (shell) shell.inert = true;
+    document.body.style.overflow = "hidden";
+    window.requestAnimationFrame(() => {
+      if (mobileExportModalLease && state.confirmIntent?.type === "export-history") elements.confirmClose?.focus({preventScroll:true});
+    });
+  }
+  backdrop?.classList.remove("hidden", "closing");
+}
+
 function openConfirm(intent) {
+  mobileExportReturnFocus = null;
   state.confirmIntent = {
     ...intent,
     focusElement: intent?.focusElement || document.activeElement,
@@ -17378,11 +19893,13 @@ function closeConfirm({ restoreFocus = true } = {}) {
   closeCacheAdvancedInfo();
   const focusElement = state.confirmIntent?.focusElement;
   const sourceEditor = state.confirmIntent?.sourceEditor;
+  const modal = Boolean(mobileExportModalLease);
+  if (modal) mobileExportReturnFocus = restoreFocus ? focusElement : null;
   state.confirmIntent = null;
   if (sourceEditor) sourceEditor.confirmation = null;
   state.confirmPopoverRenderSignature = "";
   renderConfirmPopover();
-  if (restoreFocus && focusElement?.isConnected && typeof focusElement.focus === "function") {
+  if (!modal && restoreFocus && focusElement?.isConnected && typeof focusElement.focus === "function") {
     focusElement.focus({ preventScroll: true });
   }
 }
@@ -17429,7 +19946,30 @@ function confirmPopoverRenderSignature(intent) {
   });
 }
 
+function exportDialogBounds() {
+  const root = document.documentElement;
+  const styles = getComputedStyle(root);
+  const inset = side => Math.max(0, parseFloat(styles.getPropertyValue(`--ios-safe-${side}`)) || 0);
+  const viewport = window.visualViewport;
+  const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
+  const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
+  const dock = document.getElementById("android-host-dock");
+  const dockTop = root.dataset.hostLayout === "portrait" && dock?.getClientRects().length
+    ? dock.getBoundingClientRect().top : window.innerHeight;
+  return {
+    left: Math.max(x, inset("left")) + 12,
+    right: Math.min(x + width, window.innerWidth - inset("right")) - 12,
+    top: Math.max(y, inset("top")) + 12,
+    bottom: Math.min(y + height, dockTop, window.innerHeight - inset("bottom")) - 12,
+  };
+}
+
 function confirmPopoverPlacement(intent, width, popoverHeight) {
+  if (intent.type === "export-history") {
+    const bounds = exportDialogBounds();
+    return {left: bounds.left + Math.max(0, (bounds.right - bounds.left - width) / 2),
+      top: bounds.top + Math.max(0, (bounds.bottom - bounds.top - popoverHeight) / 2)};
+  }
   const margin = 12;
   const anchorRect = confirmPopoverAnchorRect(intent);
   const maxLeft = Math.max(margin, window.innerWidth - width - margin);
@@ -17478,13 +20018,16 @@ function renderConfirmPopover() {
       const closing = popover.__bilikaraCloseSequence = (popover.__bilikaraCloseSequence || 0) + 1;
       popover.classList.add("closing");
       popover.inert = true;
-      Promise.allSettled((popover.getAnimations?.() || []).map(animation => animation.finished)).then(() => {
+      if (mobileExportModalLease) elements.confirmExportBackdrop?.classList.add("closing");
+      const animations = [...(popover.getAnimations?.() || []), ...(elements.confirmExportBackdrop?.getAnimations?.() || [])];
+      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
         if (state.confirmIntent || popover.__bilikaraCloseSequence !== closing) return;
         popover.classList.add("hidden");
         popover.classList.remove("closing");
         popover.inert = false;
+        syncMobileExportModal(false);
       });
-    }
+    } else if (popover.classList.contains("hidden")) syncMobileExportModal(false);
     return;
   }
 
@@ -17506,6 +20049,7 @@ function renderConfirmPopover() {
   const hasPageSizeSelect = Boolean(intent.pageSizeSelect);
   const hideMessage = Boolean(intent.hideMessage);
   const isExport = intent.type === "export-history";
+  syncMobileExportModal(isExport && ["android", "ios"].includes(document.documentElement.dataset.hostPlatform));
   const title = isExport ? t("history.exportTitle")
     : intent.type === "install-app-update" ? t("service.appUpdate")
       : intent.type === "remove-sources" ? t("sources.removeSelected") : "";
@@ -17575,6 +20119,14 @@ function renderConfirmPopover() {
     elements.confirmSecondary.classList.toggle("hidden", !hasSecondaryAction);
   }
   elements.confirmPopover.classList.toggle("confirm-popover-wide", hasSourceSelect || hasPageSizeSelect);
+  if (isExport) {
+    const bounds = exportDialogBounds();
+    elements.confirmPopover.style.maxWidth = `${Math.max(0, bounds.right - bounds.left)}px`;
+    elements.confirmPopover.style.maxHeight = `${Math.max(0, bounds.bottom - bounds.top)}px`;
+  } else {
+    elements.confirmPopover.style.removeProperty("max-width");
+    elements.confirmPopover.style.removeProperty("max-height");
+  }
   elements.confirmPopover.style.left = "0px";
   elements.confirmPopover.style.top = "0px";
   elements.confirmPopover.style.visibility = "hidden";
@@ -17871,11 +20423,11 @@ async function confirmGatchaFavlistModal() {
   closeGatchaFavlistModal();
   try {
     const result = await pullGatchaFavlist(intent.uid, folderIds, intent.folders || []);
-    setGatchaUidFlowMessage(
-      messageTarget,
-      result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued")
-        : t("favlist.pullResult", { folders: result?.matched_folder_count || 0, items: result?.item_count || 0 }),
-    );
+    const message = result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued")
+      : t("favlist.pullResult", {folders: result?.matched_folder_count || 0, items: result?.item_count || 0});
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, message, result, t)) {
+      setGatchaUidFlowMessage(messageTarget, message);
+    }
     await refreshFavlistBrowseAfterPull();
   } catch (error) {
     setGatchaUidFlowMessage(messageTarget, error.message, true);
@@ -17954,6 +20506,8 @@ function renderPoolConfigOption({ type, id, title, meta, checked }) {
 
 function renderPoolConfigModal() {
   const data = state.poolConfigDraft || {};
+  window.BilikaraCatalogCategories?.renderScope(elements.poolConfigScope, data.scope,
+    state.poolConfigSaving || !Array.isArray(data.uid_options), t);
   const excludedUids = new Set((Array.isArray(data.excluded_uids) ? data.excluded_uids : []).map(String));
   const excludedFolders = new Set((Array.isArray(data.excluded_favlist_folders) ? data.excluded_favlist_folders : []).map(String));
   const uidWeight = Math.max(0, Math.min(100, Number(data.uid_weight ?? 50)));
@@ -18123,6 +20677,7 @@ function capturePoolConfigDraftFromControls() {
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
   state.poolConfigDraft = {
     ...state.poolConfigDraft,
+    scope: elements.poolConfigScope?.value || state.poolConfigDraft.scope,
     uid_weight: uidWeight,
     favlist_weight: 100 - uidWeight,
     excluded_uids: poolConfigExcludedValues("gatcha-pool-uid"),
@@ -18142,8 +20697,13 @@ function resetPoolConfigControls() {
   if (!state.poolConfigDraft || state.poolConfigLoading || state.poolConfigSaving) {
     return;
   }
+  if (window.BilikaraCatalogCategories?.resetCatalogScope(elements.poolConfigScope)) {
+    poolConfigSetMessage("");
+    return;
+  }
   state.poolConfigDraft = {
     ...state.poolConfigDraft,
+    scope: state.poolConfigDraft.scope ? "pool" : undefined,
     uid_weight: 50,
     favlist_weight: 50,
     excluded_uids: [],
@@ -18168,6 +20728,7 @@ async function submitPoolConfigModal() {
   }
   const draft = capturePoolConfigDraftFromControls();
   const payload = {
+    ...(draft.scope ? { scope: draft.scope } : {}),
     uid_weight: draft.uid_weight,
     favlist_weight: draft.favlist_weight,
     excluded_uids: [...draft.excluded_uids],
@@ -18192,6 +20753,7 @@ async function submitPoolConfigModal() {
     state.poolConfigDraft = clonePoolConfigProjection(saved);
     if (state.data) {
       state.data.gatcha_pool_config = {
+        scope: state.poolConfigAccepted.scope,
         uid_weight: state.poolConfigAccepted.uid_weight,
         favlist_weight: state.poolConfigAccepted.favlist_weight,
         excluded_uids: state.poolConfigAccepted.excluded_uids || [],
@@ -18485,9 +21047,9 @@ async function continuePreviousSession() {
   }
 }
 
-async function clearPlaylist() {
+async function clearPlaylist(queueVersion) {
   try {
-    await apiPostStateSnapshot("/api/playlist/clear");
+    await apiPostStateSnapshot("/api/playlist/clear", queueVersion ? { expected_queue_version: queueVersion } : {});
     closeConfirm();
     setAppMessage(t("list.cleared"));
     render();
@@ -18583,7 +21145,7 @@ function updateConfirmHistoryExportPageSize() {
 async function fetchPlayedSessions() {
   if (!elements.confirmSource) return false;
   try {
-    const response = await fetch("/api/played-sessions", {
+    const response = await fetchHostApi("/api/played-sessions", {
       headers: clientHeaders(),
     });
     if (!response.ok) {
@@ -18753,6 +21315,14 @@ async function downloadHistoryExport(format, source = "played", pageSize = 200) 
     return;
   }
   if (document.documentElement?.dataset?.nativeHost === "true" && document.documentElement?.dataset?.hostPlatform !== "desktop") {
+    if (document.documentElement.dataset.hostPlatform === "ios") {
+      if (!window.BilikaraIosPlatform?.saveHistory) throw new Error(t("history.exportFailed"));
+      try { return await window.BilikaraIosPlatform.saveHistory(normalizedFormat, normalizedSource, normalizedPageSize); }
+      catch (error) {
+        if (/^ios_/.test(error?.message || "")) throw new Error(t("history.exportFailed"));
+        throw error;
+      }
+    }
     if (!window.BilikaraAndroidExport) throw new Error("Android 系统保存功能不可用，请更新系统 WebView 后重试");
     return window.BilikaraAndroidExport.saveHistory(normalizedFormat, normalizedSource, normalizedPageSize);
   }
@@ -18817,10 +21387,50 @@ function diagnosticBrowserInfo() {
     }))
     : [];
   return {
+    recent_errors: state.recentDiagnosticErrors.slice(),
     user_agent: String(navigator.userAgent || ""),
     platform: String(userAgentData?.platform || navigator.platform || ""),
     mobile: Boolean(userAgentData?.mobile),
     brands,
+    playback: diagnosticPlayerInfo(),
+    playback_performance: {
+      schema_version:1, frozen:state.stageLayoutFrozen, recording:Boolean(state.performanceRecording),
+      media_output:window.BilikaraPerformanceRecording.mediaOutput(state.data?.media_output),
+      sample:state.performanceRecording?.snapshot() || state.lastPerformanceRecording,
+    },
+    browse_layout: window.BilikaraResultPager?.diagnostics?.() || [],
+    volume_controls: window.BilikaraVolumeControl?.getDiagnostics?.() || [],
+  };
+}
+
+function diagnosticPlayerInfo() {
+  const session = state.hostPlaybackSession;
+  const video = session?.video;
+  const audio = session?.audio;
+  const toggle = document.querySelector('.volume-adjust-popover [data-auto-switch]');
+  return {
+    phase: String(session?.phase || 'none'),
+    playback_generation: Number(session?.playbackGeneration || 0),
+    trace: (state.playbackTrace || []).map(entry => ({...entry})),
+    last_applied_control_seq: Number(state.lastAppliedPlayerControlSeq || 0),
+    pending_control_seq: Number(state.data?.player_control_command?.seq || 0),
+    state_poll_in_flight: Boolean(state.statePollInFlight),
+    native_http: state.hostHttpTransport ? {...state.hostHttpTransport} : {kind:"web"},
+    native_output:state.nativeOutputPreview?.diagnostics()||null,
+    has_valid_state_response: Boolean(state.hasValidStateResponse),
+    ready_committed: Boolean(session?.readyCommitted),
+    current_pair: Boolean(session && isCurrentHostPlaybackSession(session, video, audio)),
+    should_play: Boolean(state.localShouldBePlaying),
+    seeking: Boolean(session?.seekSettling),
+    video_time: Number(video?.currentTime || 0), audio_time: Number(audio?.currentTime || 0),
+    video_rate: Number(video?.playbackRate || 1), audio_rate: Number(audio?.playbackRate || 1),
+    video_paused: !video || video.paused, audio_paused: !audio || audio.paused,
+    native_api: typeof window.__TAURI__?.core?.invoke === 'function',
+    native_window_api: typeof window.__TAURI__?.window?.getCurrentWindow === 'function',
+    chrome_platform: document.documentElement?.dataset?.tauriPlatform || 'browser',
+    page_hidden: document.hidden,
+    volume_dialog_open: Boolean(toggle?.closest('dialog')?.open),
+    automatic_disabled: Boolean(toggle?.disabled), automatic_checked: Boolean(toggle?.checked),
   };
 }
 
@@ -18847,7 +21457,7 @@ async function diagnosticResponse(path) {
   const exportDiagnostics = window.BilikaraExportDownload?.getExportDiagnosticsSnapshot
     ? window.BilikaraExportDownload.getExportDiagnosticsSnapshot()
     : [];
-  const response = await fetch(path, {
+  const response = await fetchHostApi(path, {
     method: "POST",
     credentials: "same-origin",
     headers: clientHeaders({ "Content-Type": "application/json" }),
@@ -18872,7 +21482,7 @@ async function diagnosticResponse(path) {
 }
 
 async function generateDiagnosticsMarkdown() {
-  await globalThis.BilikaraAndroidPresentation?.refreshDiagnostics().catch(() => {});
+  await (globalThis.BilikaraNativePresentation || globalThis.BilikaraAndroidPresentation)?.refreshDiagnostics().catch(() => {});
   const response = await diagnosticResponse("/api/diagnostics/markdown");
   const payload = await response.json();
   return typeof payload?.data?.markdown === "string"
@@ -18896,6 +21506,81 @@ function diagnosticsCopyController() {
     });
   }
   return state.diagnosticsCopyController;
+}
+
+async function exportAndroidDiagnostics(button, format) {
+  if (state.diagnosticsBusy || button.disabled) return;
+  const buttons = [elements.diagnosticCopyButton, elements.diagnosticTextButton, elements.diagnosticPackageButton];
+  const disabled = buttons.map(control => control.disabled);
+  const label = button.querySelector("[data-i18n]");
+  const originalKey = label.dataset.i18n;
+  state.diagnosticsBusy = true;
+  try {
+    buttons.forEach(control => { control.disabled = true; });
+    button.setAttribute("aria-busy", "true");
+    label.dataset.i18n = "service.preparingDiagnostics";
+    label.textContent = t(label.dataset.i18n);
+    const response = await diagnosticResponse("/api/diagnostics/prepare");
+    const {data} = await response.json();
+    const bridge = window.BilikaraAndroidPlatform;
+    if (format === "copy") {
+      await bridge.copyDiagnostics(data.token);
+      setAppMessage(t("service.diagnosticsCopied"));
+    } else {
+      label.dataset.i18n = "service.sharingDiagnostics";
+      label.textContent = t(label.dataset.i18n);
+      await bridge.shareDiagnostics(data.token, format);
+      setAppMessage(t("service.diagnosticsShared"));
+    }
+  } catch (error) {
+    const key = error.code === "diagnostics_clipboard_too_large"
+      ? "service.diagnosticsTooLargeForClipboard" : "service.diagnosticsExportFailed";
+    setAppMessage(t(key), true, key, error.code);
+  } finally {
+    state.diagnosticsBusy = false;
+    buttons.forEach((control, index) => { control.disabled = disabled[index]; });
+    button.removeAttribute("aria-busy");
+    label.dataset.i18n = originalKey;
+    label.textContent = t(originalKey);
+  }
+}
+
+async function setupDiagnosticsButtons() {
+  const root = document.documentElement;
+  elements.diagnosticCopyButton?.addEventListener("click", copyDiagnosticsMarkdown);
+  if (root.dataset.nativeHost !== "true" || root.dataset.hostPlatform !== "android") {
+    elements.diagnosticPackageButton?.addEventListener("click", downloadDiagnosticsPackage);
+    return;
+  }
+  await refreshAndroidDiagnosticsSupport();
+}
+
+async function refreshAndroidDiagnosticsSupport() {
+  const {dataset} = document.documentElement;
+  const bridge = window.BilikaraAndroidPlatform;
+  if (dataset.nativeHost !== "true" || dataset.hostPlatform !== "android" || dataset.diagnosticsExport === "true"
+    || !bridge?.shareDiagnostics || !bridge.copyDiagnostics || !bridge.environment) return;
+  try {
+    if ((await bridge.environment())?.diagnostics_export !== true) return;
+  } catch {
+    return; // Keep the existing copy action until a subsequent Settings visit.
+  }
+  // Startup and navigation can finish their capability probes in either order.
+  if (dataset.diagnosticsExport === "true") return;
+  elements.diagnosticCopyButton.removeEventListener("click", copyDiagnosticsMarkdown);
+  const packageButton = elements.diagnosticPackageButton;
+  const label = packageButton.querySelector("[data-i18n]");
+  label.dataset.i18n = "service.shareDiagnosticsPackage";
+  label.textContent = t(label.dataset.i18n);
+  const hint = document.getElementById("cache-advanced-diagnostics-info");
+  hint.dataset.i18n = "service.androidDiagnosticsHint";
+  hint.textContent = t(hint.dataset.i18n);
+  packageButton.classList.add("settings-tool-button");
+  elements.diagnosticTextButton.hidden = false;
+  for (const [button, format] of [[packageButton, "zip"], [elements.diagnosticTextButton, "txt"], [elements.diagnosticCopyButton, "copy"]]) {
+    button.addEventListener("click", () => exportAndroidDiagnostics(button, format));
+  }
+  dataset.diagnosticsExport = "true";
 }
 
 async function copyDiagnosticsMarkdown() {
@@ -18981,6 +21666,21 @@ async function downloadDiagnosticsPackage() {
     );
   } finally {
     setDiagnosticsBusy(false);
+  }
+}
+
+// Mobile hosts end without the desktop exit cleanup: clear on request.
+async function clearMediaCache() {
+  try {
+    await apiPostStateSnapshot("/api/cache/clear", {}, {
+      onAccepted: () => {
+        closeConfirm();
+        setAppMessage(t("service.cacheCleared"));
+        render();
+      },
+    });
+  } catch (error) {
+    setAppMessage(error.message, true);
   }
 }
 
@@ -19190,6 +21890,7 @@ async function advanceLocalPlayerNow({
   showTransition = true,
   session = null,
   expectedPlaybackGeneration: issuedPlaybackGeneration = null,
+  expectedQueueVersion = null,
 } = {}) {
   if (
     session
@@ -19256,6 +21957,9 @@ async function advanceLocalPlayerNow({
     const previousData = state.data;
     const outcome = await apiPostExactStateCommand("/api/player/next", {
       playback_generation: expectedPlaybackGeneration,
+      // EOS binds the completed program, not a user-chosen waiting order.
+      // Explicit manual/Remote Next passes its captured token through this path.
+      expected_queue_version: expectedQueueVersion,
     });
     if (!outcome.commandApplied) {
       releaseOwnedLocalAdvance();
@@ -19298,7 +22002,13 @@ async function advanceLocalPlayerNow({
   }
 }
 
-async function requestNextTrack(expectedPlaybackGeneration = null) {
+async function requestNextTrack(expectedPlaybackGeneration = null, expectedQueueVersion = null) {
+  expectedQueueVersion = expectedQueueVersion ?? state.data?.queue_version ?? null;
+  if(networkOutputOwnsPlayback()) {
+    const item=state.data?.current_item;if(!item)return false;
+    const next=await apiPost("/api/player/control",{action:"next-track",item_id:item.id,playback_generation:state.data.playback_generation,expected_queue_version:expectedQueueVersion ?? state.data.queue_version});
+    if(acceptHostStateSnapshot(next))render();return true;
+  }
   if (
     expectedPlaybackGeneration !== null
     && (
@@ -19318,6 +22028,7 @@ async function requestNextTrack(expectedPlaybackGeneration = null) {
     "manual-next",
     capturedSession,
     expectedPlaybackGeneration,
+    expectedQueueVersion,
   );
   if (advanced) showPresentationOperationFeedback({ kind: "next", value: "" });
   return advanced;
@@ -19327,6 +22038,7 @@ async function handleLocalPlaybackEnded(
   reason = "media-ended",
   session = null,
   expectedPlaybackGeneration = null,
+  expectedQueueVersion = null,
 ) {
   if (
     session
@@ -19343,12 +22055,14 @@ async function handleLocalPlaybackEnded(
       showTransition: false,
       session,
       expectedPlaybackGeneration,
+      expectedQueueVersion,
     });
   }
   return advanceLocalPlayerNow({
     showTransition: true,
     session,
     expectedPlaybackGeneration,
+    expectedQueueVersion,
   });
 }
 
@@ -19440,6 +22154,58 @@ async function setCacheLimit(maxCacheItems) {
       renderCacheSlider(state.data.cache_policy);
     }
   }
+}
+
+let earMonitorHostSaving = false;
+const earMonitorHostBoundControls = new WeakSet();
+async function setEarMonitorHostEnabled(event) {
+  const toggle = event.currentTarget;
+  const committed = state.data?.player_settings?.ear_monitor_enabled !== false;
+  if (earMonitorHostSaving || toggle.disabled) {
+    toggle.checked = committed;
+    return;
+  }
+  const originalDisabled = toggle.disabled;
+  const enabled = !committed;
+  earMonitorHostSaving = true;
+  toggle.disabled = true;
+  toggle.setAttribute("aria-busy", "true");
+  renderEarMonitorHostSetting();
+  try {
+    await apiPostStateSnapshot("/api/ear-monitor/settings", { enabled });
+  } catch (error) {
+    setAppMessage(error.message, true);
+  } finally {
+    earMonitorHostSaving = false;
+    toggle.disabled = originalDisabled;
+    toggle.removeAttribute("aria-busy");
+    renderEarMonitorHostSetting();
+  }
+}
+
+function handleEarMonitorHostKeydown(event) {
+  if (event.key !== "Enter" || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return;
+  }
+  event.preventDefault();
+  setEarMonitorHostEnabled(event);
+}
+
+function renderEarMonitorHostSetting() {
+  const group = document.getElementById("ear-monitor-host-settings");
+  const toggle = document.getElementById("ear-monitor-host-toggle");
+  if (!group || !toggle) return;
+  group.hidden = state.data?.capabilities?.native_host !== true;
+  if (!group.hidden && !earMonitorHostBoundControls.has(toggle)) {
+    toggle.addEventListener("change", setEarMonitorHostEnabled);
+    toggle.addEventListener("keydown", handleEarMonitorHostKeydown);
+    earMonitorHostBoundControls.add(toggle);
+  }
+  const enabled = state.data?.player_settings?.ear_monitor_enabled !== false;
+  toggle.checked = enabled;
+  toggle.setAttribute("aria-checked", String(enabled));
+  setTextContent(document.getElementById("ear-monitor-host-state"),
+    t(earMonitorHostSaving ? "earMonitor.hostSaving" : enabled ? "earMonitor.hostOn" : "earMonitor.hostOff"));
 }
 
 async function setAdvanceDelay(delaySeconds) {
@@ -19657,33 +22423,50 @@ async function setAvOffset(offsetMs) {
   await dispatchAvDelayAction({ type: "set_effective", effective_delay_ms: Math.round(numeric) });
 }
 
-async function dispatchAvDelayAction(action) {
-  if (state.avOffsetSaving) {
-    return;
-  }
+function dispatchAvDelayAction(action) {
+  // Adjust/reset/lock are ordered operations, not interchangeable tail values.
+  // Keep every accepted action, including an input while an earlier one awaits.
+  state.avOffsetPending = Number(state.avOffsetPending || 0) + 1;
+  state.avOffsetSaving = true;
+  const task = (state.avOffsetTask || Promise.resolve()).then(() => performAvDelayAction(action));
+  state.avOffsetTask = task.catch(() => {});
+  return task.finally(() => {
+    state.avOffsetPending -= 1;
+    state.avOffsetSaving = state.avOffsetPending > 0;
+    renderAvSyncControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
+  });
+}
+
+async function performAvDelayAction(action) {
   const previousOffsetMs = currentAvOffsetMs();
   const activeElement = document.activeElement;
   activeElement?.setAttribute?.("aria-busy", "true");
   state.avOffsetSaving = true;
   renderAvSyncControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   try {
-    const decision = await apiPost(
+    const decision = await queueLocalPlayerSettingsWrite(
       "/api/player/av-delay-action",
       action,
       { timeoutMs: avDelayRequestTimeoutMs },
     );
-    state.data.player_settings = {
-      ...state.data?.player_settings,
-      av_offset_ms: Number(decision?.effective_delay_ms || 0),
-      av_delay: decision,
-    };
+    if (!decision) return;
+    if (decision.state) {
+      // Native responses use the same revision/program acceptance as SSE;
+      // an older HTTP acknowledgement cannot overwrite a newer Remote edit.
+      acceptHostStateSnapshot(decision.state);
+    } else {
+      state.data.player_settings = {
+        ...state.data?.player_settings,
+        av_offset_ms: Number(decision?.effective_delay_ms || 0),
+        av_delay: decision,
+      };
+    }
     render();
     resyncMountedLocalPlayerIfOffsetChanged(previousOffsetMs);
   } catch (error) {
     setAppMessage(error.message, true);
     render();
   } finally {
-    state.avOffsetSaving = false;
     activeElement?.removeAttribute?.("aria-busy");
     renderAvSyncControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   }
@@ -19717,6 +22500,9 @@ async function handlePlaylistAction(button) {
   const target = actionMap[action];
   if (!target) {
     return;
+  }
+  if (action !== "retry-cache" && state.data?.queue_mutation_version >= 1) {
+    target[1].expected_queue_version = state.renderedQueue?.version || state.data.queue_version;
   }
   if (
     action === "play-now"
@@ -19930,10 +22716,11 @@ function initSearchDetailController() {
   const container = elements.requestWorkspace;
   searchDetailController = window.BilikaraSongDetail.createSongDetailController({
     container,
+    resolveContainer: () => ["android", "ios"].includes(document.documentElement.dataset.hostPlatform) ? document.body : container,
     t,
     requestButtonClass: "next-button",
     nextButtonClass: "toolbar-button",
-    onOpenExternal: openExternalUrl,
+    onOpenExternal: openBilibiliVideo,
     resolveReturnFocus: resolveRequestDetailReturnFocus,
     onClose: ({ item, reason }) => {
       const originKey = String(item?.detailOrigin?.key || state.activeRequestDetailOriginKey || "");
@@ -19985,46 +22772,45 @@ elements.searchResults.addEventListener("click", async (event) => {
   }
 });
 
-async function handleLarkSearchSubmit(event) {
+async function handleSharedSearchSubmit(event) {
   event.preventDefault();
   const modeState = state.searchModeState.shared;
-  if (state.larkSearchLoading || modeState.loading) {
+  if (state.sharedSearchLoading || modeState.loading) {
     return;
   }
-  const query = String(elements.larkSearchQuery?.value || "").trim();
-  modeState.draft = String(elements.larkSearchQuery?.value || "");
+  const query = String(elements.sharedSearchQuery?.value || "").trim();
+  modeState.draft = String(elements.sharedSearchQuery?.value || "");
   if (!query) {
-    hideLarkSearchResults();
+    hideSharedSearchResults();
     modeState.items = [];
     modeState.error = t("search.keywordRequired");
     modeState.message = "";
-    setLarkSearchMessage("");
+    setSharedSearchMessage("");
     setAppMessage(modeState.error, true);
     return;
   }
 
-  state.larkSearchLoading = true;
+  state.sharedSearchLoading = true;
   modeState.loading = true;
   modeState.submitted = query;
   modeState.error = "";
-  if (elements.larkSearchButton) {
-    elements.larkSearchButton.disabled = true;
-    elements.larkSearchButton.setAttribute("aria-busy", "true");
+  if (elements.sharedSearchButton) {
+    elements.sharedSearchButton.disabled = true;
+    elements.sharedSearchButton.setAttribute("aria-busy", "true");
   }
-  const searchSeq = state.larkSearchSeq + 1;
-  state.larkSearchSeq = searchSeq;
+  const searchSeq = state.sharedSearchSeq + 1;
+  state.sharedSearchSeq = searchSeq;
   const seenBvids = new Set();
   const collectedItems = [];
-  let partialFailure = false;
-  if (elements.larkSearchResults) {
-    elements.larkSearchResults.innerHTML = "";
-    elements.larkSearchResults.classList.remove("hidden");
+  if (elements.sharedSearchResults) {
+    elements.sharedSearchResults.innerHTML = "";
+    elements.sharedSearchResults.classList.remove("hidden");
   }
-  setLarkSearchMessage(t("search.larkSearching"));
+  setSharedSearchMessage(t("search.sharedSearching"));
   try {
     const page = await searchCatalog(query);
     const poolItems = page.items;
-    if (state.larkSearchSeq !== searchSeq) {
+    if (state.sharedSearchSeq !== searchSeq) {
       return;
     }
     const freshItems = poolItems.filter((item) => {
@@ -20037,43 +22823,34 @@ async function handleLarkSearchSubmit(event) {
     });
     if (freshItems.length) {
       collectedItems.push(...freshItems);
-      if (!androidBrowseEnabled()) appendSearchResultItems(elements.larkSearchResults, freshItems);
+      if (!androidBrowseEnabled()) appendSearchResultItems(elements.sharedSearchResults, freshItems);
     }
-    if (state.larkSearchSeq !== searchSeq) {
+    if (state.sharedSearchSeq !== searchSeq) {
       return;
     }
     if (!collectedItems.length) {
-      hideLarkSearchResults();
+      hideSharedSearchResults();
     }
     modeState.pageData = page;
     modeState.items = collectedItems;
-    if (androidBrowseEnabled() && collectedItems.length) renderSearchResultItems(elements.larkSearchResults, collectedItems);
-    modeState.message = collectedItems.length
-      ? (partialFailure ? t("search.larkFoundPartial", { count: collectedItems.length }) : "")
-      : partialFailure
-        ? t("search.larkPartialNoResults")
-        : t("search.larkNoResults");
-    if (partialFailure && collectedItems.length) {
-      setLarkSearchMessage("");
-      setAppMessage(modeState.message, false);
-    } else {
-      setLarkSearchMessage(modeState.message);
-    }
+    if (androidBrowseEnabled() && collectedItems.length) renderSearchResultItems(elements.sharedSearchResults, collectedItems);
+    modeState.message = collectedItems.length ? "" : t("search.sharedNoResults");
+    setSharedSearchMessage(modeState.message);
   } catch (error) {
-    if (state.larkSearchSeq === searchSeq) {
+    if (state.sharedSearchSeq === searchSeq) {
       modeState.items = [];
       modeState.error = error.message;
-      hideLarkSearchResults();
-      setLarkSearchMessage("");
+      hideSharedSearchResults();
+      setSharedSearchMessage("");
       setAppMessage(modeState.error, true);
     }
   } finally {
-    if (state.larkSearchSeq === searchSeq) {
-      state.larkSearchLoading = false;
+    if (state.sharedSearchSeq === searchSeq) {
+      state.sharedSearchLoading = false;
       modeState.loading = false;
-      if (elements.larkSearchButton) {
-        elements.larkSearchButton.disabled = false;
-        elements.larkSearchButton.removeAttribute("aria-busy");
+      if (elements.sharedSearchButton) {
+        elements.sharedSearchButton.disabled = false;
+        elements.sharedSearchButton.removeAttribute("aria-busy");
       }
       syncHostSearchCounts();
     }
@@ -20082,7 +22859,7 @@ async function handleLarkSearchSubmit(event) {
 
 async function loadMoreHostSearchResults() {
   if (androidBrowseEnabled()) return;
-  for (const [source, container] of [["local", elements.searchResults], ["shared", elements.larkSearchResults]]) {
+  for (const [source, container] of [["local", elements.searchResults], ["shared", elements.sharedSearchResults]]) {
     const mode = state.searchModeState[source];
     const data = mode.pageData;
     if (!container?.getClientRects().length || container.closest("[hidden], .hidden")
@@ -20090,12 +22867,12 @@ async function loadMoreHostSearchResults() {
     const bottom = container.lastElementChild?.getBoundingClientRect().bottom;
     if (!Number.isFinite(bottom) || bottom > Math.min(container.getBoundingClientRect().bottom, window.innerHeight) + 200) continue;
     const query = mode.submitted;
-    const sequence = source === "shared" ? state.larkSearchSeq : mode.seq;
+    const sequence = source === "shared" ? state.sharedSearchSeq : mode.seq;
     mode.pageLoading = true;
     try {
       const page = await (source === "shared" ? searchCatalog : searchGatchaCache)(query,
         {offset:data.next_offset, limit:80});
-      if (sequence !== (source === "shared" ? state.larkSearchSeq : mode.seq)) continue;
+      if (sequence !== (source === "shared" ? state.sharedSearchSeq : mode.seq)) continue;
       if (page.has_more && (!Number.isSafeInteger(page.next_offset) || page.next_offset <= data.next_offset)) {
         throw new Error(t("pagination.invalidResponse"));
       }
@@ -20105,23 +22882,23 @@ async function loadMoreHostSearchResults() {
       mode.items.push(...fresh);
       appendSearchResultItems(container, fresh);
     } catch (error) {
-      if (sequence === (source === "shared" ? state.larkSearchSeq : mode.seq)) setAppMessage(error.message, true);
+      if (sequence === (source === "shared" ? state.sharedSearchSeq : mode.seq)) setAppMessage(error.message, true);
     } finally { mode.pageLoading = false; syncHostSearchCounts(); }
   }
 }
 elements.requestWorkspace?.addEventListener("scroll", loadMoreHostSearchResults, true);
 window.addEventListener("scroll", loadMoreHostSearchResults, {passive:true});
 
-elements.larkSearchForm?.addEventListener("submit", handleLarkSearchSubmit);
-elements.larkSearchQuery?.addEventListener("input", () => {
-  state.searchModeState.shared.draft = elements.larkSearchQuery.value;
+elements.sharedSearchForm?.addEventListener("submit", handleSharedSearchSubmit);
+elements.sharedSearchQuery?.addEventListener("input", () => {
+  state.searchModeState.shared.draft = elements.sharedSearchQuery.value;
 });
 
-elements.larkSearchResults?.addEventListener("click", async (event) => {
-  if (openSearchResultDetail(event, elements.larkSearchResults, "lark")) {
+elements.sharedSearchResults?.addEventListener("click", async (event) => {
+  if (openSearchResultDetail(event, elements.sharedSearchResults, "shared")) {
     return;
   }
-  const target = searchResultRequestTarget(event, elements.larkSearchResults);
+  const target = searchResultRequestTarget(event, elements.sharedSearchResults);
   if (!target) {
     return;
   }
@@ -20136,7 +22913,7 @@ elements.larkSearchResults?.addEventListener("click", async (event) => {
     target.button.textContent = t("search.adding") || "添加中...";
   }
   try {
-    await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "lark");
+    await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "shared");
   } finally {
     if (target.button) {
       target.button.disabled = false;
@@ -20194,6 +22971,29 @@ async function copyRemoteAction(button, link) {
   }
 }
 
+async function refreshHostNetwork(event) {
+  const button = event.currentTarget;
+  await runRequestBusyAction(button, t("network.refreshing"), async () => {
+    button.dataset.i18n = "network.refreshing";
+    button.textContent = t(button.dataset.i18n);
+    try {
+      await apiPost("/api/network/refresh");
+    } catch (error) {
+      if (error.status === 404 || error.code === "unsupported") {
+        state.networkRefreshUnsupported = true;
+        document.getElementById("host-network-tools").hidden = true;
+      } else {
+        const key = {network_refresh_busy: "network.refreshBusy", network_unavailable: "network.monitorUnavailable"}[error.code];
+        setAppMessage(t(key || "network.refreshFailed"), true);
+      }
+    } finally {
+      button.dataset.i18n = "network.refresh";
+      button.textContent = t(button.dataset.i18n);
+    }
+  });
+}
+
+document.getElementById("host-network-refresh")?.addEventListener("click", refreshHostNetwork);
 elements.remotePopoverCopyLink?.addEventListener("click", () => {
   void copyRemoteAction(elements.remotePopoverCopyLink, elements.remotePopoverUrlLink);
 });
@@ -20265,6 +23065,75 @@ elements.dismissBackupButton.addEventListener("blur", () => {
   updateBackupDismissButton();
 });
 
+let contributorSettingsOpen = false;
+let contributorRequest = 0;
+let contributorSaving = false;
+
+function contributorStatus(label) {
+  const status = document.getElementById("pool-contributor-status");
+  status.dataset.i18n = label;
+  status.textContent = t(label);
+}
+
+async function syncContributorSettings(workspaceVisible) {
+  const group = document.getElementById("pool-contributor-settings");
+  if (!group) return;
+  group.hidden = !state.data?.capabilities?.native_host;
+  const open = !group.hidden && workspaceVisible;
+  if (contributorSettingsOpen === open) return;
+  contributorSettingsOpen = open;
+  if (!open) {
+    document.getElementById("pool-contributor-key").value = "";
+    return;
+  }
+  if (contributorSaving) return;
+  const sequence = ++contributorRequest;
+  const url = "/api/catalog/contributor-key";
+  try {
+    const response = await fetchHostApi(url, {headers: clientHeaders()});
+    const result = await parseApiResponse(response, url);
+    if (!response.ok || !result.ok) throw Error();
+    if (sequence === contributorRequest) contributorStatus(result.data.configured ? "poolContributor.set" : "poolContributor.unset");
+  } catch {
+    if (sequence === contributorRequest) contributorStatus("poolContributor.failed");
+  }
+}
+
+async function saveContributorKey(clear) {
+  if (contributorSaving) return;
+  const input = document.getElementById("pool-contributor-key");
+  const key = clear ? "" : input.value.trim();
+  if (!clear && !key) { input.focus(); return; }
+  contributorSaving = true;
+  ++contributorRequest;
+  const save = document.getElementById("pool-contributor-save");
+  const remove = document.getElementById("pool-contributor-clear");
+  const button = clear ? remove : save;
+  input.disabled = save.disabled = remove.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.textContent = t("remoteIdentity.saving");
+  try {
+    const result = await apiPost("/api/catalog/contributor-key", {key});
+    input.value = "";
+    contributorStatus(result.configured ? "poolContributor.set" : "poolContributor.unset");
+  } catch {
+    contributorStatus("poolContributor.failed");
+  } finally {
+    contributorSaving = false;
+    input.disabled = save.disabled = remove.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.textContent = t(button.dataset.i18n);
+  }
+}
+
+function bindContributorSettings() {
+  document.getElementById("pool-contributor-form")?.addEventListener("submit", event => {
+    event.preventDefault();
+    void saveContributorKey(false);
+  });
+  document.getElementById("pool-contributor-clear")?.addEventListener("click", () => void saveContributorKey(true));
+}
+
 elements.cacheSettingsToggle.addEventListener("click", () => {
   state.cacheSettingsOpen = !state.cacheSettingsOpen;
   if (state.cacheSettingsOpen) {
@@ -20277,7 +23146,9 @@ elements.cacheSettingsToggle.addEventListener("click", () => {
 
 function bindHostContextualInfo(region, { actionHelp = true } = {}) {
   const info = region.matches(".cache-advanced-info") ? region : region.querySelector(".cache-advanced-info");
-  const hoverTarget = region.closest("#remote-mini-popover") ? info : region;
+  // A settings heading also hosts actions and status; only its info control
+  // shows help on hover there, as in the phone-access menu.
+  const hoverTarget = (region.closest("#remote-mini-popover") || region.matches(".settings-section-heading")) ? info : region;
   if (actionHelp) region.addEventListener("click", (event) => {
     const button = event.target.closest(".cache-advanced-info-button");
     if (!button) {
@@ -20464,10 +23335,12 @@ elements.presentationHostDisplayList?.addEventListener("click", (event) => {
 
 function hostRestartContext(requirePresentation = true) {
   const item = state.data?.current_item, generation = state.data?.playback_generation;
+  const network = networkOutputOwnsPlayback();
   return { key: `${item?.id}:${item?.item_incarnation_id}:${generation}`,
     itemId: item?.id, generation, title: item?.display_title || item?.title,
-    enabled: Boolean(item && (!requirePresentation || presentationCompositionActive()) && !state.presentationHostControlBusy && state.hostPlaybackSession?.readyCommitted
-      && isCurrentHostPlaybackSession(state.hostPlaybackSession)) };
+    enabled: Boolean(item && (!requirePresentation || network || presentationCompositionActive() || usesIosApplicationTransport()) && !state.presentationHostControlBusy
+      && (network ? !state.data.media_output.busy && !globalThis.BilikaraMediaOutput?.busy?.()
+        : state.hostPlaybackSession?.readyCommitted && isCurrentHostPlaybackSession(state.hostPlaybackSession))) };
 }
 function setHostRestartBusy(busy) {
   state.presentationHostControlBusy = busy;
@@ -20487,7 +23360,7 @@ async function restartHostPlayback(context) {
 }
 playbackRestartMenu = globalThis.BilikaraPlaybackRestart?.create({
   extraHintControls: [{button: elements.playerFullscreenButton,
-    enabled: () => document.documentElement.dataset.hostPlatform === "android" && !isPlayerPanelFullscreen()}],
+    enabled: () => ["android", "ios"].includes(document.documentElement.dataset.hostPlatform) && !isPlayerPanelFullscreen()}],
   hoverHints: true,
   alwaysInline: true,
   firstUse: globalThis.BilikaraPlaybackRestart.firstUseStore?.("host", tauriInvoke("presentation")) || null,
@@ -20532,7 +23405,7 @@ elements.bbdownLoginButton?.addEventListener("click", async () => {
     await startBBDownLogin({ force: true });
     return;
   }
-  if (document.documentElement.dataset.hostPlatform === "android"
+  if (["android", "ios"].includes(document.documentElement.dataset.hostPlatform)
       && elements.bbdownLoginButton.dataset.logoutArmed !== "true") {
     elements.bbdownLoginButton.dataset.logoutArmed = "true";
     syncAndroidLoginLabel();
@@ -20569,6 +23442,9 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
     if (document.documentElement.dataset.hostPlatform === "android") {
       if (!window.BilikaraAndroidPlatform?.openLoginLink) throw new Error(t("service.loginLinkUnavailable"));
       await window.BilikaraAndroidPlatform.openLoginLink(url);
+    } else if (document.documentElement.dataset.hostPlatform === "ios") {
+      if (!window.BilikaraIosPlatform?.openLoginLink) throw new Error(t("service.loginLinkUnavailable"));
+      await window.BilikaraIosPlatform.openLoginLink(url);
     } else if (desktop) {
       await window.BilikaraDesktopPlatform.openBilibiliLogin();
     } else window.open(url, "_blank", "noopener,noreferrer");
@@ -20582,6 +23458,26 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
       catch (error) { setAppMessage(error.message || t("error.stateFailed"), true); }
     }
   }
+});
+
+window.addEventListener("bilikara:ios-login-return", event => {
+  if (document.documentElement.dataset.nativeHost !== "true"
+      || document.documentElement.dataset.hostPlatform !== "ios" || state.desktopClosing) return;
+  // The existing Rust login worker/poller owns completion and credentials.
+  // Returning from Safari only refreshes its latest authoritative snapshot.
+  // The same visibility event also renews WebKit's foreground read lease.
+  // Let that owner refresh once; focus/reply/BFCache returns still refresh here.
+  if (event.detail?.source === "visibilitychange" && state.hasValidStateResponse && isWebKitPlaybackRuntime()) return;
+  void pollHostState({replace:true});
+});
+
+window.addEventListener("bilikara:ios-fullscreen-reset", () => {
+  if (document.documentElement.dataset.nativeHost !== "true"
+      || document.documentElement.dataset.hostPlatform !== "ios") return;
+  state.playerFullscreenRevision += 1;
+  elements.playerPanel?.classList.remove("is-tauri-fullscreen", "is-native-transport-revealed");
+  document.body?.classList.remove("is-tauri-fullscreen-active");
+  handleFullscreenChange();
 });
 
 elements.bbdownLoginRefresh?.addEventListener("click", async () => {
@@ -20683,9 +23579,45 @@ elements.updateAutomaticCheckbox?.addEventListener("change", async (event) => {
   }
 });
 
-elements.diagnosticCopyButton?.addEventListener("click", copyDiagnosticsMarkdown);
+const performanceRecordButton = document.getElementById("performance-record-button");
+const performanceRow = document.getElementById("performance-diagnostics-row");
+if (performanceRow && typeof tauriInvoke() === "function") performanceRow.hidden = false;
+performanceRecordButton?.addEventListener("click", () => {
+  state.diagnosticsCopyController = null;
+  if (state.performanceRecording) {
+    state.lastPerformanceRecording = state.performanceRecording.stop();
+    state.performanceRecording = null;
+  } else {
+    const invoke = tauriInvoke();
+    state.performanceRecording = window.BilikaraPerformanceRecording.start({
+      frame:elements.playerFrame,
+      nativeSnapshot:invoke ? inventory => invoke("performance_environment", {inventory}) : null,
+      getFrozen:() => state.stageLayoutFrozen,
+      getMediaOutput:() => state.data?.media_output,
+      getDualScreen:() => state.presentationSession?.mode === "localDualScreen"
+        && ["active", "activating"].includes(state.presentationSession.phase),
+      getLayout:() => ({
+        columns:document.documentElement.dataset.hostColumns || null,
+        controls:elements.appShell.dataset.stageControlsLayout || null,
+        width:parseFloat(elements.playerPanel.style.getPropertyValue("--stage-frame-inline-size")) || 0,
+        height:parseFloat(elements.playerPanel.style.getPropertyValue("--stage-frame-block-size")) || 0,
+      }),
+    });
+    state.lastPerformanceRecording = null;
+  }
+  const key = state.performanceRecording ? "service.stopPerformance" : "service.startPerformance";
+  performanceRecordButton.dataset.i18n = key;
+  performanceRecordButton.setAttribute("aria-pressed", String(Boolean(state.performanceRecording)));
+  performanceRecordButton.textContent = t(key);
+});
+document.getElementById("performance-freeze")?.addEventListener("change", event => {
+  state.stageLayoutFrozen = event.currentTarget.checked;
+  state.diagnosticsCopyController = null;
+  state.performanceRecording?.controlsChanged();
+  if (!state.stageLayoutFrozen) schedulePersistentStageMeasurement();
+});
+void setupDiagnosticsButtons();
 window.addEventListener("bilikara:webview-diagnostics-error", event => setAppMessage(event.detail, true));
-elements.diagnosticPackageButton?.addEventListener("click", downloadDiagnosticsPackage);
 
 elements.avSyncPanel?.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-step], button[data-reset-av-offset], button[data-av-delay-lock]");
@@ -20725,8 +23657,9 @@ elements.avOffsetInput?.addEventListener("keydown", async (event) => {
 globalThis.BilikaraVolumeControl?.bind({
   slider: elements.volumeSlider,
   value: elements.volumeValue,
+  mute: elements.volumeMuteButton,
   t,
-  getValue: () => Math.round(state.localPlayerVolume * 100),
+  getValue: currentHostVolumePercent,
   getAutomatic: () => state.data?.automatic_volume,
   bindInfo: (region) => bindHostContextualInfo(region),
   closeInfo: () => closeCacheAdvancedInfo(),
@@ -20737,7 +23670,7 @@ globalThis.BilikaraVolumeControl?.bind({
     render();
   },
   onInput: (percent) => setLocalPlayerVolume(percent / 100),
-  onCommit: (percent) => setLocalPlayerVolumeAndMuted(percent / 100, percent > 0 ? false : state.localPlayerMuted),
+  onCommit: (percent) => setLocalPlayerVolumeAndMuted(percent / 100, percent > 0 ? false : currentHostMuted()),
 });
 
 elements.volumeMuteButton?.addEventListener("click", () => {
@@ -20771,15 +23704,14 @@ elements.keyShiftInput?.addEventListener("keydown", async (event) => {
 });
 
 document.addEventListener("click", () => {
-  if (state.audioContext && state.audioContext.state === "suspended") {
-    state.audioContext.resume().catch(() => {});
-  }
+  resumeAudioContextBestEffort();
 });
 
 elements.clearPlaylistButton.addEventListener("click", (event) => {
   const point = anchorPointForEvent(event, elements.clearPlaylistButton);
   openConfirm({
     type: "clear-playlist",
+    queueVersion: state.data?.queue_mutation_version >= 1 ? state.data.queue_version : undefined,
     message: t("list.clearConfirm"),
     x: point.x,
     y: point.y,
@@ -20795,6 +23727,9 @@ elements.clearHistoryButton?.addEventListener("click", (event) => {
     y: point.y,
   });
 });
+
+window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-workspace-history"),
+  request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }) });
 
 elements.historyExportButton?.addEventListener("click", (event) => {
   const point = anchorPointForEvent(event, elements.historyExportButton);
@@ -20826,20 +23761,35 @@ state.playerFullscreenInteraction = window.BilikaraFullscreenControls.bindPlayer
   revealControls: revealMountedPlayerControlsForUserInteraction,
 });
 
-elements.playerFullscreenButton?.addEventListener("pointerdown", (event) => {
-  state.playerFullscreenLastPointerType = String(event.pointerType || "");
+// Like the WebView video controls, a native stage's fullscreen transport is
+// absent on entry, appears after deliberate input and hides with the idle
+// cursor (CSS); keyboard focus inside it keeps it visible.
+["pointermove", "pointerdown", "keydown"].forEach((name) => {
+  elements.playerPanel?.addEventListener(name, (event) => {
+    if (!state.hostPlaybackSession?.native || !isPlayerPanelFullscreen()) return;
+    if (state.playerFullscreenInteraction?.allowsReveal(event)) {
+      elements.playerPanel.classList.add("is-native-transport-revealed");
+    }
+  }, { capture: true, passive: true });
+});
+// Keyboard focus inside that transport keeps it visible; a clicked button does
+// not pin it. Mark it here rather than with :has(:focus-visible), a relation
+// the legacy WebView adapter cannot mirror.
+function syncNativeTransportFocus() {
+  const panel = elements.playerPanel;
+  if (!panel) return;
+  const active = document.activeElement;
+  let keyboard = false;
+  if (active?.closest?.(".presentation-host-controls") && panel.contains(active)) {
+    try { keyboard = active.matches(":focus-visible"); } catch { keyboard = false; }
+  }
+  panel.classList.toggle("is-native-transport-focused", keyboard);
+}
+["focusin", "focusout", "keyup"].forEach((name) => {
+  elements.playerPanel?.addEventListener(name, syncNativeTransportFocus, { passive: true });
 });
 
-elements.playerFullscreenButton?.addEventListener("click", async (event) => {
-  if (
-    isPlayerPanelFullscreen()
-    && !isAndroidNativePlaybackRuntime()
-    && playerFullscreenActivationUsesTouch(event)
-    && !state.playerFullscreenRemotePinned
-  ) {
-    setPlayerFullscreenRemotePinned(true);
-    return;
-  }
+elements.playerFullscreenButton?.addEventListener("click", async () => {
   setPlayerFullscreenRemotePinned(false);
   await togglePlayerFullscreen();
   renderPlayerFullscreenButton();
@@ -20857,6 +23807,16 @@ elements.playerFrame?.addEventListener("click", (event) => {
   if (event.target.closest("button, input, select, textarea, a")) {
     return;
   }
+  // A native stage passes pointer input through to the frame itself; a click
+  // there toggles playback like a click on the WebView video.
+  if (
+    state.hostPlaybackSession?.native
+    && (event.target === elements.playerFrame || event.target.closest(".native-video-stage"))
+    && !isAndroidNativePlaybackRuntime()
+  ) {
+    queuePlayerFrameSingleClick();
+    return;
+  }
   if (!event.target.closest("video")) {
     return;
   }
@@ -20869,9 +23829,10 @@ elements.playerFrame?.addEventListener("click", (event) => {
     return;
   }
   const { video, audio } = activeLocalPlayerElements();
-  if (isTauriWebKitRuntime()) {
+  const ios = globalThis.document?.documentElement?.dataset?.hostPlatform === "ios";
+  if (ios || isTauriWebKitRuntime()) {
     clearPlayerFrameClickTimer();
-    if (video && audio) {
+    if (!ios && video && audio) {
       requestSplitPlaybackStartFromUserGesture(video, audio, "tauri-video-click-start-intent");
     }
     revealMountedPlayerControlsForUserInteraction(event);
@@ -20891,6 +23852,11 @@ elements.playerFrame?.addEventListener("click", (event) => {
 
 elements.playerFrame?.addEventListener("dblclick", (event) => {
   if (event.target.closest("button, input, select, textarea, a")) {
+    return;
+  }
+  if (globalThis.document?.documentElement?.dataset?.hostPlatform === "ios") {
+    event.preventDefault();
+    clearPlayerFrameClickTimer();
     return;
   }
   if (isAndroidNativePlaybackRuntime()) {
@@ -20984,6 +23950,16 @@ elements.themeSwitch?.addEventListener("click", (event) => {
   applyTheme(button.dataset.theme);
 });
 
+elements.cacheClearButton?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const point = anchorPointForEvent(event, elements.cacheClearButton);
+  openConfirm({
+    type: "clear-cache",
+    message: t("service.clearCacheConfirm"),
+    ...point,
+  });
+});
+
 elements.dataResetButton?.addEventListener("click", (event) => {
   event.stopPropagation();
   const point = anchorPointForEvent(event, elements.dataResetButton);
@@ -21062,7 +24038,7 @@ elements.applicationRestartButton?.addEventListener("click", (event) => {
 
 async function handleAudioVariantSelection(event) {
   const button = event.target.closest("button[data-variant-id]");
-  if (!button || !state.data?.current_item) {
+  if (!button || button.disabled || !state.data?.current_item) {
     return;
   }
 
@@ -21072,45 +24048,12 @@ async function handleAudioVariantSelection(event) {
   }
 
   if (button.dataset.bound !== "true") {
-    const page = Number(button.dataset.page || 0);
-    if (!page) {
-      return;
-    }
-    const requesterName = validatedRequesterNameForAdd(setAppMessage);
-    if (!requesterName) {
-      return;
-    }
-    try {
-      await submitAddRequest(currentItem.original_url || currentItem.resolved_url, "tail", {
-        requesterName,
-        selectedVideoPage: page,
-        selectedAudioPages: [page],
-      });
-      setAppMessage(t("player.partAddedToCache"));
-      render();
-    } catch (error) {
-      if (error.code === "duplicate_session_request") {
-        const point = anchorPointForEvent(event, button);
-        openConfirm({
-          type: "duplicate-add",
-          url: currentItem.original_url || currentItem.resolved_url,
-          position: "tail",
-          requesterName,
-          preserveInput: false,
-          selectedVideoPage: page,
-          selectedAudioPages: [page],
-          message: duplicateConfirmMessage(
-            error.payload?.duplicate_item,
-            error.payload?.session_entry,
-            error.payload?.active_item,
-          ),
-          x: point.x,
-          y: point.y,
-        });
-        return;
-      }
-      setAppMessage(error.message, true);
-    }
+    await window.BilikaraPartSelector.cacheAudio({
+      item: currentItem, page: Number(button.dataset.page), snapshot: state.data,
+      post: apiPostExactStateCommand,
+      refresh: () => renderAudioVariantBar(state.data?.current_item, frontendPlaybackMode(state.data?.playback_mode)),
+      reportError: message => setAppMessage(message, true),
+    });
     return;
   }
 
@@ -21119,15 +24062,23 @@ async function handleAudioVariantSelection(event) {
   }
 
   const nextVariantId = button.dataset.variantId || "";
+  return selectHostAudioVariant(nextVariantId);
+}
+
+async function selectHostAudioVariant(nextVariantId) {
+  const currentItem = state.data?.current_item;
+  if (!currentItem || audioVariantSwitchLocked()) return;
   const selectedVariant = selectedAudioVariantForItem(currentItem);
   if (!nextVariantId || nextVariantId === selectedVariant?.id) {
     return;
   }
 
+  const network = state.data?.media_output?.target === 'purek';
+  if (network && ["switching", "pending", "file_required"].includes(state.data.media_output.audio_track_switch)) return;
   const playbackSession = state.hostPlaybackSession;
   const video = playbackSession?.video;
   if (
-    !isCurrentHostPlaybackSession(
+    !network && !isCurrentHostPlaybackSession(
       playbackSession,
       video,
       playbackSession?.audio,
@@ -21138,7 +24089,7 @@ async function handleAudioVariantSelection(event) {
   state.audioVariantSwitchInFlight = true;
   state.audioVariantSwitchUnlockAt = Date.now() + audioVariantSwitchDebounceMs;
   renderAudioVariantBar(currentItem, frontendPlaybackMode(state.data?.playback_mode));
-  const pendingRestore = {
+  const pendingRestore = network ? null : {
     itemId: currentItem.id,
     itemIncarnationId: currentItem.item_incarnation_id,
     variantId: nextVariantId,
@@ -21146,7 +24097,7 @@ async function handleAudioVariantSelection(event) {
     // Buffering/clock recovery can hold video without changing play intent.
     wasPlaying: Boolean(playbackSession.logicalPlayIntent),
   };
-  state.pendingPlaybackRestore = pendingRestore;
+  if (pendingRestore) state.pendingPlaybackRestore = pendingRestore;
   try {
     const outcome = await apiPostExactStateCommand("/api/player/audio-variant", {
       item_id: currentItem.id,
@@ -21164,7 +24115,7 @@ async function handleAudioVariantSelection(event) {
     if (state.pendingPlaybackRestore === pendingRestore) {
       state.pendingPlaybackRestore = null;
     }
-    setAppMessage(error.message, true);
+    setAppMessage(network ? window.BilikaraPartSelector.selectionError(error) : error.message, true);
   } finally {
     state.audioVariantSwitchInFlight = false;
     scheduleAudioVariantSwitchUnlock();
@@ -21221,6 +24172,7 @@ elements.playlist.addEventListener("click", async (event) => {
     closeOpenMenus({ restoreFocus: false });
     openConfirm({
       type: "remove-item",
+      queueVersion: state.data?.queue_mutation_version >= 1 ? (state.renderedQueue?.version || state.data.queue_version) : undefined,
       itemId: button.dataset.id,
       message: t("list.removeConfirm"),
       x: point.x,
@@ -21289,6 +24241,20 @@ elements.confirmSource?.addEventListener("change", () => {
 
 elements.confirmPageSize?.addEventListener("change", () => {
   updateConfirmHistoryExportPageSize();
+});
+
+elements.confirmExportBackdrop?.addEventListener("pointerdown", event => {
+  if (!mobileExportModalLease) return;
+  event.stopPropagation();
+  closeConfirm();
+});
+elements.confirmPopover?.addEventListener("keydown", event => {
+  if (!mobileExportModalLease || event.key !== "Tab") return;
+  const controls = [...elements.confirmPopover.querySelectorAll('button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex="0"]')]
+    .filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== "hidden");
+  const first = controls[0], last = controls[controls.length - 1];
+  if (event.shiftKey && document.activeElement === first) {event.preventDefault();last?.focus();}
+  else if (!event.shiftKey && document.activeElement === last) {event.preventDefault();first?.focus();}
 });
 
 elements.confirmSecondary?.addEventListener("click", async () => {
@@ -21362,6 +24328,10 @@ elements.poolConfigModalBackdrop?.addEventListener("click", () => {
   closePoolConfigModal();
 });
 
+elements.poolConfigScope?.addEventListener("change", ({ currentTarget }) => {
+  capturePoolConfigDraftFromControls();
+  window.BilikaraCatalogCategories.updatePoolVisibility(currentTarget, currentTarget.value);
+});
 elements.poolConfigWeightSlider?.addEventListener("input", () => {
   capturePoolConfigDraftFromControls();
   updatePoolConfigWeightLabel();
@@ -21523,7 +24493,7 @@ elements.confirmOk.addEventListener("click", async () => {
       return;
     }
     if (intent.type === "clear-playlist") {
-      await clearPlaylist();
+      await clearPlaylist(intent.queueVersion);
       return;
     }
     if (intent.type === "clear-history") {
@@ -21536,6 +24506,10 @@ elements.confirmOk.addEventListener("click", async () => {
     }
     if (intent.type === "reset-data") {
       await resetRuntimeData();
+      return;
+    }
+    if (intent.type === "clear-cache") {
+      await clearMediaCache();
       return;
     }
     if (intent.type === "reset-player") {
@@ -21565,7 +24539,9 @@ elements.confirmOk.addEventListener("click", async () => {
       return;
     }
     if (intent.type === "remove-item" && intent.itemId) {
-      await apiPostStateSnapshot("/api/playlist/remove", { item_id: intent.itemId });
+      await apiPostStateSnapshot("/api/playlist/remove", { item_id: intent.itemId,
+        ...(intent.queueVersion ? { expected_queue_version: intent.queueVersion } : {}),
+      });
       closeConfirm();
       setAppMessage(t("list.removedSong"));
       render();
@@ -21695,10 +24671,10 @@ document.addEventListener("click", (event) => {
     const wrap = toggle.closest(".song-actions-wrap, .history-actions-wrap");
     const menu = wrap?.querySelector(".menu-content");
     if (menu) {
-      const isHidden = menu.classList.contains("hidden");
+      const isHidden = toggle.getAttribute("aria-expanded") !== "true";
       closeOpenMenus({ restoreFocus: false });
       if (isHidden) {
-        menu.classList.remove("hidden");
+        setRowMenuVisible(menu, true);
         toggle.setAttribute("aria-expanded", "true");
         state.openRowMenuTrigger = toggle;
         menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
@@ -21767,7 +24743,42 @@ document.addEventListener("keydown", (event) => {
   handleNativePlayerFullscreenEscape(event);
 });
 
+function resumeForegroundAudioOutput(video, audio, {renew = false} = {}) {
+  const session = state.hostPlaybackSession;
+  const context = state.audioContext;
+  if (!isActiveSplitPlayer(video, audio) || !audio.bilikaraPitchSource || !context
+    || !["suspended", "interrupted"].includes(context.state)) return false;
+  if (session.foregroundRecovery && !renew) return true;
+  const finish = () => {
+    if (session.foregroundRecovery !== recovery) return;
+    session.foregroundRecovery = null;
+    if (!isCurrentHostPlaybackSession(session, video, audio) || document.visibilityState !== "visible"
+      || !session.logicalPlayIntent || !state.localShouldBePlaying) return;
+    if (context.state === "running") {
+      if (!video.paused && !audio.paused && !video.seeking && !audio.seeking && !session.seekSettling) {
+        setSplitPlaybackStartState("established", video, audio);
+      }
+      updateSplitPlaybackStartOverlay(video, audio);
+      syncSplitPlayer(video, audio, currentAvOffsetSeconds(), true);
+    } else {
+      state.localAudioPlaybackBlocked = true;
+      setSplitPlaybackStartState("needs-user-gesture", video, audio);
+    }
+  };
+  let attempt;
+  try { attempt = context.resume(); } catch { attempt = Promise.resolve(); }
+  const recovery = Promise.resolve(attempt).then(finish, finish);
+  // A user gesture supersedes an indefinitely pending automatic resume. Its
+  // old callback cannot own this newer lease, intent, or mounted media pair.
+  session.foregroundRecovery = recovery;
+  updateSplitPlaybackStartOverlay(video, audio);
+  return true;
+}
+
 document.addEventListener("visibilitychange", () => {
+  if(document.visibilityState==='visible'&&state.hasValidStateResponse&&isWebKitPlaybackRuntime())void pollHostState({replace:true});
+  if (document.visibilityState !== "visible") resetMobileLogoutConfirmation();
+  if(holdLocalPlaybackForNetworkOutput())return;
   if (window.BilikaraAndroidPlayback?.visibilityChanged()) return;
   if (
     !state.localShouldBePlaying
@@ -21778,6 +24789,7 @@ document.addEventListener("visibilitychange", () => {
   const { video, audio } = activeLocalPlayerElements();
   const primaryVideo = video || activePrimaryVideoElement();
   if (video && audio) {
+    if (document.visibilityState === "visible") resumeForegroundAudioOutput(video, audio);
     syncSplitPlayer(video, audio, currentAvOffsetSeconds(), true);
   } else if (primaryVideo) {
     primaryVideo.play().catch(() => {});
@@ -21957,6 +24969,12 @@ document.addEventListener("click", async (event) => {
   if (!root || !root.contains(event.target)) {
     return;
   }
+  const bilibiliLink = event.target.closest('.rating-link');
+  if (bilibiliLink) {
+    event.preventDefault();
+    void openBilibiliVideo(bilibiliLink.href, bilibiliLink);
+    return;
+  }
   const tabButton = event.target.closest("[data-rating-tab]");
   if (tabButton) {
     setRatingPromptActiveTab(tabButton.dataset.ratingTab || "current");
@@ -22080,7 +25098,7 @@ elements.catalogToolButtons?.forEach((button) => {
         ? renderBlacklistView()
         : loadBlacklistItems({ force: true, offset: 0 });
     } else {
-      state.pendingReviewLoaded || state.pendingReviewLoading
+      state.pendingReviewAttempted || state.pendingReviewLoading
         ? renderPendingReviewView()
         : loadPendingReviewItems();
     }
@@ -22201,12 +25219,6 @@ elements.requestWorkspace?.addEventListener("click", (event) => {
     });
     return;
   }
-  const reviewRefreshButton = event.target.closest("[data-pending-review-refresh]");
-  if (reviewRefreshButton && elements.requestWorkspace.contains(reviewRefreshButton)) {
-    if (state.developerTagResetSaving || state.pendingReviewApproving) return;
-    loadPendingReviewItems({ force: true });
-    return;
-  }
   const reviewApproveButton = event.target.closest("[data-pending-review-approve]");
   if (reviewApproveButton && elements.requestWorkspace.contains(reviewApproveButton)) {
     approvePendingReviewVisibleItems();
@@ -22260,7 +25272,7 @@ elements.requestWorkspace?.addEventListener("click", (event) => {
   }
   const letterButton = event.target.closest("[data-letter]");
   if (letterButton && elements.requestWorkspace.contains(letterButton)) {
-    if (document.documentElement.dataset.hostPlatform === "android") {
+    if (["android", "ios"].includes(document.documentElement.dataset.hostPlatform)) {
       if (document.activeElement?.matches("input, textarea, [contenteditable='true']")) document.activeElement.blur();
     }
     const kind = state.d1BrowseKind || "name";
@@ -22344,24 +25356,72 @@ elements.requestWorkspace?.addEventListener("click", async (event) => {
   }
 });
 
-elements.requestWorkspace?.addEventListener("scroll", (event) => {
-  const target = event.target;
-  const owner = activeRequestScrollOwner();
-  if (state.requestScrollRestoring || target !== owner) {
-    return;
+// Layout changes and script writes also emit scroll events. Only input in the
+// active Discover scroller may update its navigation history or fetch more songs.
+function bindDiscoverScroll(workspace) {
+  if (!workspace) return;
+  let gesture = null;
+  function noteInput(event) {
+    if (state.requestSubview !== "discover" || state.catalogAdvancedTool) return;
+    const owner = activeRequestScrollOwner();
+    if (!owner?.contains(event.target)) return;
+    if (event.type === "keydown" && (event.defaultPrevented || event.target.closest("input, textarea, select, [contenteditable=true]")
+      || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))) return;
+    if (event.type === "pointerdown" || event.type === "pointermove") {
+      if (event.pointerType === "touch" || !event.buttons || (event.type === "pointerdown" && event.target !== owner)) return;
+    }
+    const continuing = event.type === "pointermove" || event.type === "touchmove";
+    if (!continuing || gesture?.owner !== owner) {
+      gesture = {owner, restoreToken:state.requestScrollRestoreToken, expansion:state.requestWorkspaceExpansion,
+        pointerId:null, touching:false, top:owner.scrollTop};
+    }
+    if (event.type === "pointerdown") gesture.pointerId = event.pointerId;
+    if (event.type === "touchstart" || event.type === "touchmove") gesture.touching = true;
+    gesture.until = performance.now() + 350;
   }
-  const mode = normalizeDiscoverMode(state.discoverMode);
-  if (mode === "categories") {
-    rememberDiscoverHierarchyScrollPosition(target, "categories");
-    if (state.categoryBrowseLevel === "detail") {
+  for (const type of ["wheel", "touchstart", "touchmove", "pointerdown", "pointermove", "keydown"]) {
+    workspace.addEventListener(type, noteInput, {passive:true});
+  }
+  // Native scrollbar thumbs can keep scrolling without sending pointermove.
+  function releasePointer(event) {
+    if (gesture?.pointerId !== event.pointerId) return;
+    // The browser may deliver the last scroll event after the release.
+    acceptScroll(gesture.owner);
+    gesture = null;
+  }
+  window.addEventListener("pointerup", releasePointer, true);
+  window.addEventListener("pointercancel", releasePointer, true);
+  window.addEventListener("pointermove", event => {
+    if (!event.buttons && gesture?.pointerId === event.pointerId) releasePointer(event);
+  }, true);
+  window.addEventListener("blur", () => { gesture = null; });
+  window.addEventListener("touchend", event => {
+    if (!gesture?.touching || event.touches.length) return;
+    gesture.touching = false;
+    gesture.until = performance.now() + 1500;
+  }, {capture:true, passive:true});
+  window.addEventListener("touchcancel", () => { if (gesture?.touching) gesture = null; }, true);
+  function acceptScroll(target) {
+    if (state.requestSubview !== "discover" || state.catalogAdvancedTool || state.requestScrollRestoring ||
+        target !== gesture?.owner || target !== activeRequestScrollOwner() ||
+        gesture.restoreToken !== state.requestScrollRestoreToken || gesture.expansion !== state.requestWorkspaceExpansion) return;
+    const now = performance.now();
+    if (gesture.pointerId === null && !gesture.touching && now > gesture.until) return;
+    if (target.scrollTop === gesture.top) return;
+    gesture.top = target.scrollTop;
+    gesture.until = Math.max(gesture.until, now + 350);
+    const mode = normalizeDiscoverMode(state.discoverMode);
+    rememberDiscoverHierarchyScrollPosition(target, mode);
+    if (mode === "categories" && state.categoryBrowseLevel === "detail" && !androidBrowseEnabled()) {
       maybeLoadMoreCategoryBrowse(target);
     }
-  } else if (mode === "name") {
-    rememberDiscoverHierarchyScrollPosition(target, "name");
-  } else if (mode === "artist") {
-    rememberDiscoverHierarchyScrollPosition(target, "artist");
   }
-}, true);
+  workspace.addEventListener("scroll", event => acceptScroll(event.target), true);
+  workspace.addEventListener("scrollend", event => {
+    if (gesture?.owner === event.target && gesture.pointerId === null && !gesture.touching) gesture = null;
+  }, true);
+}
+bindDiscoverScroll(elements.requestWorkspace);
 
 elements.followUpGrid?.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-uid]");
@@ -22674,6 +25734,59 @@ elements.modalFavlistPullForm?.addEventListener("submit", async (event) => {
 });
 
 
+// The existing restore path keeps the returning song paused at the position
+// confirmed before Remote mode. It applies only when Rust restarts the same
+// queue item and audio variant (a restarted checkpoint gives that item a new
+// incarnation, so the claim checks the newly accepted program instead);
+// otherwise the position is discarded and the song stays paused at its start.
+function remoteModeReturnRestore(returning) {
+  const resume = returning?.resume;
+  if (!returning?.returnId || !resume || !returning.pausedItem || resume.itemId !== returning.pausedItem) return null;
+  if (typeof resume.variantId !== "string" || !resume.variantId) return null;
+  const time = resume.currentTime === null ? 0 : Number(resume.currentTime);
+  if (!Number.isFinite(time) || time < 0) return null;
+  // The reopened checkpoint gives this queue item a new incarnation; the
+  // return restore therefore names the stable item and variant (see claim).
+  return {itemId: resume.itemId, variantId: resume.variantId, currentTime: time,
+    wasPlaying: false, remoteReturn: true};
+}
+
+async function readRemoteModeStartup() {
+  const mode = window.BilikaraAndroidPlatform?.remoteMode;
+  if (!mode?.awaitingStartup) return;
+  const returning = await mode.startup();
+  if (!mode.awaitingStartup) return;
+  // Only an active return (a valid returnId) holds a song paused; residue
+  // from an abandoned Remote session must not suppress an ordinary launch.
+  state.remoteModePausedItem = typeof returning?.returnId === "string" && returning.returnId
+    ? returning.pausedItem || null : null;
+  state.remoteModeReturn = returning?.returnId ? returning : null;
+  const restore = remoteModeReturnRestore(returning);
+  if (restore) state.pendingPlaybackRestore = restore;
+  mode.awaitingStartup = false;
+  // A snapshot accepted while the return was unknown deferred its advance
+  // countdown. Arm it once now unless this launch holds that song paused.
+  const deferred = state.remoteModeDeferredTransition;
+  state.remoteModeDeferredTransition = null;
+  if (deferred && state.data) maybeShowSongTransitionOverlay(deferred.previousData, state.data);
+}
+
+async function finishRemoteModeReturn() {
+  const returning = state.remoteModeReturn;
+  if (!returning || !state.hasValidStateResponse || returning.finishing) return;
+  returning.finishing = true;
+  try {
+    if (state.data.session_flags?.startup_choice_pending === true) {
+      await apiPostStateSnapshot("/api/session/startup-choice", {choice:"continue"});
+    }
+    if (state.data.session_flags?.startup_choice_pending !== false) return;
+    await window.BilikaraAndroidPlatform.remoteMode.completeReturn(returning.returnId);
+    state.remoteModeReturn = null;
+    render();
+    if (returning.rescan) document.getElementById("android-remote-switch")?.click();
+  } finally { returning.finishing = false; }
+}
+
 async function startPolling() {
   hydrateLocalPreferences();
   let preferencesFailed = false;
@@ -22682,15 +25795,34 @@ async function startPolling() {
     state.updateAutomaticEnabled = false;
     preferencesFailed = true;
   });
-  await loadTranslations();
+  const [, catalogReady] = await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetchHostApi).then(() => true, () => false)]);
+  if (catalogReady === false) setAppMessage(t("gatcha.catalogUnavailable"), true);
   await state.updatePreferencesHydration;
+  if (window.BilikaraAndroidPlatform?.remoteMode) {
+    try { await readRemoteModeStartup(); } catch (error) { setAppMessage(error.message, true); }
+  }
   if (preferencesFailed) setAppMessage(t("service.updatePreferencesFailed"), true);
   initializeHostShell();
+  bindContributorSettings();
   syncApplicationRestartAvailability();
   initSearchDetailController();
   await initializeLocalPresentation();
+  // Select the execution engine before the first program can be mounted.
+  bindMediaEngineSettings();
+  // A replaced document's native execution must be confirmed retired before
+  // this document starts any playback. Unavailable engines confirm at once.
+  const documentRetirement = nativePlaybackModule()?.confirmDocumentRetired?.();
+  if (documentRetirement) {
+    const retirement = documentRetirement.then(() => {
+      if (state.nativeDocumentRetirement === retirement) state.nativeDocumentRetirement = null;
+      return true;
+    });
+    state.nativeDocumentRetirement = retirement;
+  }
+  try { await hydrateMediaEngineStatus(); } catch { state.mediaEngineStatus = null; }
   try {
     await fetchState();
+    if (state.remoteModeReturn) await finishRemoteModeReturn();
   } catch (error) {
     if (shouldReportStateFetchError(error)) {
       setAppMessage(error.message, true);
@@ -22705,23 +25837,34 @@ async function startPolling() {
   // The native backend/origin and initial page theme are both settled now.
   // Do this once at bootstrap, not on polling or progress snapshots.
   syncNativeWindowTheme();
-  window.setInterval(async () => {
-    if (state.statePollInFlight) return;
-    state.statePollInFlight = true;
-    try {
-      await fetchState();
-      await restartHostPlaybackAfterBootstrap();
-    } catch (error) {
-      if (shouldReportStateFetchError(error)) {
-        setAppMessage(error.message, true);
-      }
-    } finally {
-      state.statePollInFlight = false;
+  window.setInterval(()=>void pollHostState(),pollIntervalMs);
+}
+
+async function pollHostState({replace=false}={}) {
+  // A stalled transfer can leave every polled revision identical.
+  if (hasDownloadingItems(state.data)) refreshRetryButtons();
+  if(state.statePollInFlight&&!replace)return;
+  if(replace)state.statePollController?.abort();
+  const controller=new AbortController(),lease=(state.statePollLease||0)+1;
+  state.statePollLease=lease;state.statePollController=controller;state.statePollInFlight=true;
+  try {
+    if (window.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup) {
+      await readRemoteModeStartup();
+      render();
     }
-  }, pollIntervalMs);
+    await fetchState({signal:controller.signal});
+    if (state.remoteModeReturn) {
+      await finishRemoteModeReturn();
+      if (!state.remoteModeReturn) await reportMediaCapabilities();
+    }
+    await restartHostPlaybackAfterBootstrap();
+  }
+  catch(error){if(lease===state.statePollLease&&error.name!=='AbortError'&&shouldReportStateFetchError(error))setAppMessage(error.message,true);}
+  finally{if(lease===state.statePollLease){state.statePollInFlight=false;state.statePollController=null;}}
 }
 
 async function restartHostPlaybackAfterBootstrap() {
+  if (state.remoteModeReturn || globalThis.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup) return false;
   if (!state.hostPlaybackBootstrapRestartPending || !state.hasValidStateResponse || state.data?.session_flags?.startup_choice_pending) {
     return false;
   }
@@ -22791,7 +25934,14 @@ async function restartHostPlaybackAfterPageRestore() {
   return accepted;
 }
 
+window.visualViewport?.addEventListener?.("resize", scheduleConfirmPopoverPositionSync);
+window.visualViewport?.addEventListener?.("scroll", scheduleConfirmPopoverPositionSync);
+document.fonts?.addEventListener?.("loadingdone", scheduleConfirmPopoverPositionSync);
+window.visualViewport?.addEventListener?.("resize", scheduleRowMenuGeometry);
+window.visualViewport?.addEventListener?.("scroll", scheduleRowMenuGeometry);
+document.fonts?.addEventListener?.("loadingdone", scheduleRowMenuGeometry);
 window.addEventListener("resize", () => {
+  scheduleRowMenuGeometry();
   scheduleConfirmPopoverPositionSync();
   renderHostWorkspaceSelection();
   schedulePersistentStageMeasurement();
@@ -22800,6 +25950,7 @@ window.addEventListener("resize", () => {
   syncAudioVariantOverflow();
 });
 window.addEventListener("scroll", () => {
+  scheduleRowMenuGeometry();
   scheduleConfirmPopoverPositionSync();
   schedulePlaybackContextualTooltipPositionSync();
 }, true);
@@ -22830,7 +25981,8 @@ window.addEventListener("bilikara-before-close", () => {
   disposeSharedAudioContext();
   disconnectClient();
 });
-window.addEventListener("pageshow", () => {
+window.addEventListener("pageshow", event => {
+  if(event?.persisted&&state.hasValidStateResponse&&isWebKitPlaybackRuntime())void pollHostState({replace:true});
   initializeLocalPresentation().catch(() => {});
   renderVolumeControls(frontendPlaybackMode(state.data?.playback_mode));
   restartHostPlaybackAfterPageRestore().catch(() => {});

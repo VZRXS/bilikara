@@ -65,11 +65,50 @@ pub enum AudioBindingMode {
     ManualRequired,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", try_from = "String")]
+pub enum DefaultAudioTrack {
+    #[default]
+    Default,
+    PreferOffVocal,
+    PreferOnVocal,
+}
+
+impl TryFrom<String> for DefaultAudioTrack {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "default" => Ok(Self::Default),
+            "prefer_off_vocal" => Ok(Self::PreferOffVocal),
+            "prefer_on_vocal" => Ok(Self::PreferOnVocal),
+            _ => Err("unknown default audio track preference"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioBindingDecision {
     pub mode: AudioBindingMode,
     pub selected_indices: Vec<usize>,
     pub automatic_video_index: Option<usize>,
+}
+
+impl AudioBindingDecision {
+    /// The automatic video override exists only for a complementary pair and
+    /// identifies its on-vocal page. None retains the caller's usual default.
+    pub fn preferred_audio_index(&self, preference: DefaultAudioTrack) -> Option<usize> {
+        let on_vocal = self.automatic_video_index?;
+        match preference {
+            DefaultAudioTrack::Default => None,
+            DefaultAudioTrack::PreferOnVocal => Some(on_vocal),
+            DefaultAudioTrack::PreferOffVocal => self
+                .selected_indices
+                .iter()
+                .copied()
+                .find(|&i| i != on_vocal),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,6 +315,52 @@ mod tests {
             decide_audio_binding(&request(vec![page(7, 4, 300, "plain")])).unwrap(),
             decision(AudioBindingMode::Single, vec![7], None)
         );
+    }
+
+    #[test]
+    fn default_audio_track_only_overrides_complementary_automatic_pairs() {
+        use DefaultAudioTrack::*;
+        for (parts, video, off) in [
+            (
+                vec![("On Vocal", 100), ("Off Vocal", 101)],
+                Some(0),
+                Some(1),
+            ),
+            (
+                vec![("Off Vocal", 100), ("On Vocal", 101)],
+                Some(1),
+                Some(0),
+            ),
+            (vec![("原唱", 100), ("伴奏", 101)], Some(0), Some(1)),
+            (vec![("伴奏", 100), ("原唱", 101)], Some(1), Some(0)),
+            (vec![("原唱", 100), ("P2", 101)], None, None),
+            (vec![("On Vocal", 100), ("原唱", 101)], None, None),
+            (vec![("On Vocal", 100)], None, None),
+            (vec![("原唱", 100), ("伴奏", 200)], None, None), // manual binding
+        ] {
+            let pages = parts
+                .iter()
+                .enumerate()
+                .map(|(i, &(label, duration))| page(i, i as i64 + 1, duration, label))
+                .collect();
+            let AudioBindingResult::Decided(binding) =
+                decide_audio_binding(&request(pages)).unwrap()
+            else {
+                panic!("expected binding");
+            };
+            for (preference, expected) in [
+                (Default, None),
+                (PreferOffVocal, off),
+                (PreferOnVocal, video),
+            ] {
+                assert_eq!(
+                    binding.preferred_audio_index(preference),
+                    expected,
+                    "{parts:?}"
+                );
+                assert_eq!(binding.automatic_video_index, video);
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,73 @@
+name: Install Ubuntu system dependencies
+description: Install packages with bounded retries and cache the downloaded archives
+inputs:
+  packages:
+    description: Space-separated list of apt packages
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Prepare apt archive cache
+      id: apt-cache-key
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        # The cache action extracts archives as the runner user.
+        sudo install -d -o "$(id -u)" -g "$(id -g)" /var/cache/apt/archives
+        package_hash=$(printf '%s\n' "$APT_PACKAGES" | sha256sum)
+        echo "key=bk-apt-${{ runner.os }}-${{ runner.arch }}-${package_hash%% *}--$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    - name: Restore apt archives
+      id: apt-cache
+      uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: ${{ steps.apt-cache-key.outputs.key }}
+
+    - name: Install apt packages with retries
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        # Keep signed Ubuntu sources and avoid the previously stalled Azure mirror.
+        for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
+          [ -f "$source" ] || continue
+          sudo sed -i 's#https\?://azure\.archive\.ubuntu\.com/ubuntu#https://archive.ubuntu.com/ubuntu#g' "$source"
+        done
+        read -r -a packages <<< "$APT_PACKAGES"
+        for attempt in 1 2 3; do
+          echo "apt attempt $attempt/3 for: $APT_PACKAGES"
+          if sudo timeout --kill-after=15s 300s bash -euc '
+            attempt=$1
+            shift
+            if (( attempt > 1 )); then
+              echo "apt attempt $attempt/3: running dpkg --configure -a"
+              dpkg --configure -a || {
+                dpkg_status=$?
+                echo "apt attempt $attempt/3: dpkg --configure -a failed (exit $dpkg_status); continuing with apt" >&2
+              }
+            fi
+            options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
+            apt-get "${options[@]}" -o APT::Update::Error-Mode=any update
+            apt-get "${options[@]}" -o APT::Keep-Downloaded-Packages=true install -y "$@"
+          ' bash "$attempt" "${packages[@]}"; then
+            exit 0
+          else
+            status=$?
+          fi
+          echo "apt attempt $attempt/3 failed (exit $status) for: $APT_PACKAGES" >&2
+          if (( attempt == 3 )); then
+            exit "$status"
+          fi
+          sleep "$((10 * 2 ** (attempt - 1)))"
+        done
+
+    - name: Save apt archives
+      if: steps.apt-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci')
+      uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: ${{ steps.apt-cache-key.outputs.key }}

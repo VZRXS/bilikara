@@ -1,0 +1,3060 @@
+//! Actual loopback SOAP and HTTP reads with T3's trusted companion.
+use super::*;
+use crate::app_state::{AppStateRequest, native_session::GLOBAL_APP_TEST_LOCK};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::Mutex,
+    time::Instant,
+};
+
+#[test]
+fn receivers_needing_scan_authorization_are_projected_without_names_or_connect_targets() {
+    let mut state = State::default();
+    state
+        .authorization_required
+        .push(crate::dlna::GatedReceiver {
+            authority: "192.168.31.183:49152".into(),
+            udn: "uuid:b73f7bba".into(),
+            server: "Portable SDK for UPnP devices/17.1.8".into(),
+            local_address: std::net::Ipv4Addr::new(192, 168, 31, 156),
+            device_key: "gated-key".into(),
+        });
+    let snapshot = state.snapshot(&crate::app_state::cast::Preferences::default());
+    assert_eq!(
+        snapshot["authorization_required"],
+        serde_json::json!([{"device_key":"gated-key","address":"192.168.31.183:49152","reason":"authorization_required"}])
+    );
+    // Not a renderer: it can neither be connected nor named from discovery.
+    assert_eq!(snapshot["renderers"], serde_json::json!([]));
+    assert!(state.discovered_pairing_location(None).is_none());
+    assert_eq!(snapshot["room_target"], serde_json::Value::Null);
+}
+
+#[test]
+fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receiver() {
+    let fixture = crate::dlna::test_support::Fixture::start(vec![]);
+    let mut receiver = fixture.renderer();
+    fixture.join();
+    let mut state = State::default();
+    state.renderers.push(receiver.clone());
+    assert_eq!(state.discovered_pairing_location(None), None);
+    receiver.description.vendor_class = crate::dlna::dlna_policy::VendorClass::Dolphinstar;
+    receiver.description.id = "uuid:first".into();
+    let key = renderer_key(&receiver);
+    let location = receiver.description.location.clone();
+    state.renderers.push(receiver.clone());
+    assert_eq!(
+        state.discovered_pairing_location(None),
+        Some(location.as_str())
+    );
+    receiver.description.id = "uuid:second".into();
+    receiver.description.location = "http://10.2.3.4:50201/description.xml".into();
+    state.renderers.push(receiver);
+    assert_eq!(state.discovered_pairing_location(None), None);
+    state.selected = Some(key);
+    assert_eq!(
+        state.discovered_pairing_location(None),
+        Some(location.as_str())
+    );
+    assert_eq!(state.discovered_pairing_location(Some("stale")), None);
+}
+
+struct ReceiverState {
+    description_resource: Option<&'static str>,
+    fault_on: Option<&'static str>,
+    volume_service: bool,
+    volume: u8,
+    volume_writes: Vec<(Instant, u8)>,
+    http_error_on: Option<&'static str>,
+    hang_on: Option<&'static str>,
+    no_pull: bool,
+    skip_pulls: usize,
+    clients: usize,
+    different_peer: bool,
+    synchronize_pulls: bool,
+    reject_files: bool,
+    reject_next_sets: usize,
+    file_uri: bool,
+    state: &'static str,
+    position: u64,
+    duration: u64,
+    offline: bool,
+    hang: bool,
+    response_delay: Duration,
+    completed: Vec<String>,
+    no_position: bool,
+    unsupported: bool,
+    actions: Vec<String>,
+    set_uris: Vec<String>,
+    uri: Option<String>,
+    releases: usize,
+    bytes: u64,
+}
+struct Receiver {
+    address: std::net::SocketAddr,
+    state: Arc<Mutex<ReceiverState>>,
+    stop: Arc<AtomicBool>,
+    release_ready: Arc<AtomicBool>,
+    release_hold: Arc<AtomicBool>,
+    query_hold: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+fn field<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    s.split_once(&format!("<{name}>"))?
+        .1
+        .split_once(&format!("</{name}>"))
+        .map(|v| v.0)
+}
+fn time(v: u64) -> String {
+    format!("{:02}:{:02}:{:02}", v / 3600, v / 60 % 60, v % 60)
+}
+impl Receiver {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(ReceiverState {
+            description_resource: None,
+            fault_on: None,
+            volume_service: false,
+            volume: 41,
+            volume_writes: Vec::new(),
+            http_error_on: None,
+            hang_on: None,
+            no_pull: false,
+            skip_pulls: 0,
+            clients: 1,
+            different_peer: false,
+            synchronize_pulls: false,
+            reject_files: false,
+            reject_next_sets: 0,
+            file_uri: false,
+            state: "PLAYING",
+            position: 12,
+            duration: 120,
+            offline: false,
+            hang: false,
+            response_delay: Duration::ZERO,
+            completed: Vec::new(),
+            no_position: false,
+            unsupported: false,
+            actions: Vec::new(),
+            set_uris: Vec::new(),
+            uri: None,
+            releases: 0,
+            bytes: 0,
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let release_ready = Arc::new(AtomicBool::new(false));
+        let release_hold = Arc::new(AtomicBool::new(false));
+        let query_hold = Arc::new(AtomicBool::new(false));
+        let holding_query = query_hold.clone();
+        let releasing = release_ready.clone();
+        let holding_release = release_hold.clone();
+        let stopping = stop.clone();
+        let shared = state.clone();
+        let worker = thread::spawn(move || {
+            let mut pulls = Vec::new();
+            let mut hung = Vec::new();
+            while !stopping.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                // Winsock can inherit the nonblocking listener mode. A partial
+                // request must wait for its body instead of returning a bogus
+                // description and resetting a concurrent revoke/transport call.
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut data = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    if let Some(end) = data.windows(4).position(|v| v == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                        let length = header
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("content-length:")?
+                                    .trim()
+                                    .parse::<usize>()
+                                    .ok()
+                            })
+                            .unwrap_or(0);
+                        if data.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let raw = String::from_utf8_lossy(&data);
+                let action = raw
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("soapaction:"))
+                    .and_then(|l| l.rsplit_once('#'))
+                    .map(|(_, a)| a.trim_matches(['"', '\r', ' ']).to_owned());
+                let mut state = shared.lock().unwrap();
+                let delay = if action.is_some() {
+                    state.response_delay
+                } else {
+                    Duration::ZERO
+                };
+                let completed_action = action.clone();
+                let (status, body) = if let Some(action) = action {
+                    state.actions.push(action.clone());
+                    let rendering = matches!(action.as_str(), "GetVolume" | "SetVolume");
+                    if rendering {
+                        assert!(state.volume_service);
+                        assert!(raw.starts_with("POST /rendering HTTP/1.1\r\n"));
+                        assert!(raw.lines().any(|line| {
+                            line.to_ascii_lowercase().starts_with("soapaction:")
+                                && line.ends_with(&format!(
+                                    "\"urn:schemas-upnp-org:service:RenderingControl:1#{action}\""
+                                ))
+                        }));
+                        assert_eq!(field(&raw, "InstanceID"), Some("0"));
+                        assert_eq!(field(&raw, "Channel"), Some("Master"));
+                    }
+                    while action == "GetProtocolInfo"
+                        && holding_query.load(Ordering::Acquire)
+                        && !stopping.load(Ordering::Acquire)
+                    {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    if action == "SetAVTransportURI" {
+                        let uri = field(&raw, "CurrentURI").map(str::to_owned);
+                        state.set_uris.push(uri.clone().unwrap());
+                        if uri != state.uri {
+                            state.file_uri = raw.contains("size=");
+                            state.uri = uri;
+                        }
+                    }
+                    let reject_set = action == "SetAVTransportURI" && state.reject_next_sets > 0;
+                    if reject_set {
+                        state.reject_next_sets -= 1;
+                    }
+                    if reject_set
+                        || state.fault_on == Some(action.as_str())
+                            && !(action == "SetDeviceAuthorization"
+                                && field(&raw, "Enable") == Some("0"))
+                        || (action == "SetAVTransportURI" && state.reject_files && state.file_uri)
+                    {
+                        let code = if action == "Seek" { 710 } else { 714 };
+                        let body = format!(
+                            "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError><errorCode>{code}</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>"
+                        );
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 500 Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        continue;
+                    }
+                    if state.http_error_on == Some(action.as_str()) {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        continue;
+                    }
+                    if state.hang || state.hang_on == Some(action.as_str()) {
+                        hung.push(stream);
+                        continue;
+                    }
+                    if state.offline {
+                        continue;
+                    }
+                    let fields = match action.as_str() {
+                        "GetVolume" => format!("<CurrentVolume>{}</CurrentVolume>", state.volume),
+                        "SetVolume" => {
+                            let volume: u8 = field(&raw, "DesiredVolume").unwrap().parse().unwrap();
+                            assert!(volume <= 100);
+                            state.volume = volume;
+                            state.volume_writes.push((Instant::now(), volume));
+                            String::new()
+                        }
+                        "GetProtocolInfo" => {
+                            "<Source></Source><Sink>http-get:*:video/MP2T:*</Sink>".to_owned()
+                        }
+                        "SetAVTransportURI" => {
+                            state.uri = field(&raw, "CurrentURI").map(|s| s.replace("&amp;", "&"));
+                            state.position = 0;
+                            String::new()
+                        }
+                        "Play" => {
+                            state.state = "PLAYING";
+                            let skip = state.skip_pulls > 0;
+                            state.skip_pulls = state.skip_pulls.saturating_sub(1);
+                            if let Some(uri) = state.uri.clone().filter(|_| !state.no_pull && !skip)
+                            {
+                                let client = reqwest::blocking::Client::builder()
+                                    .no_proxy()
+                                    .local_address(state.different_peer.then_some(
+                                        std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2)),
+                                    ))
+                                    .timeout(Duration::from_secs(30))
+                                    .build()
+                                    .unwrap();
+                                let mut release_reads = Vec::new();
+                                for _ in 0..state.clients {
+                                    let uri = uri.clone();
+                                    let client = client.clone();
+                                    let shared = shared.clone();
+                                    let synchronize = state.synchronize_pulls;
+                                    let (ready, received) = std::sync::mpsc::channel();
+                                    let (release, read) = std::sync::mpsc::channel();
+                                    pulls.push(thread::spawn(move || {
+                                        let response = client.get(uri).send();
+                                        if synchronize {
+                                            // A successful response header is the endpoint's
+                                            // acknowledgement of this GET, not merely an attempt.
+                                            let _ = ready.send(
+                                                response
+                                                    .as_ref()
+                                                    .map(|r| r.status())
+                                                    .map_err(ToString::to_string),
+                                            );
+                                            if read.recv_timeout(Duration::from_secs(30)).is_err() {
+                                                return;
+                                            }
+                                        }
+                                        if let Ok(mut response) = response {
+                                            if !response.status().is_success() {
+                                                return;
+                                            } // superseded URI
+                                            let mut data = [0u8; 8192];
+                                            while let Ok(n) = response.read(&mut data) {
+                                                if n == 0 {
+                                                    break;
+                                                }
+                                                shared.lock().unwrap().bytes += n as u64;
+                                            }
+                                        }
+                                    }));
+                                    if synchronize {
+                                        let status = received
+                                            .recv_timeout(Duration::from_secs(30))
+                                            .expect("endpoint must acknowledge each GET")
+                                            .expect("loopback GET must reach the endpoint");
+                                        assert!(status.is_success(), "loopback GET: {status}");
+                                        // Keep earlier readers open until the Nth GET is admitted.
+                                        // In particular the fifth GET must evict an active reader.
+                                        release_reads.push(release);
+                                    }
+                                }
+                                for release in release_reads {
+                                    let _ = release.send(());
+                                }
+                            }
+                            String::new()
+                        }
+                        "Pause" => {
+                            state.state = "PAUSED_PLAYBACK";
+                            String::new()
+                        }
+                        "Stop" => {
+                            state.state = "STOPPED";
+                            String::new()
+                        }
+                        "Seek" => {
+                            let target = field(&raw, "Target").unwrap();
+                            state.position = target
+                                .split(':')
+                                .fold(0.0, |v, p| v * 60.0 + p.parse::<f64>().unwrap())
+                                as u64;
+                            String::new()
+                        }
+                        "GetTransportInfo" => format!(
+                            "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
+                            state.state
+                        ),
+                        "GetPositionInfo" => format!(
+                            "<Track>1</Track><TrackDuration>{}</TrackDuration><RelTime>{}</RelTime>",
+                            if state.no_position {
+                                "NOT_IMPLEMENTED".into()
+                            } else {
+                                time(state.duration)
+                            },
+                            if state.no_position {
+                                "NOT_IMPLEMENTED".into()
+                            } else {
+                                time(state.position)
+                            }
+                        ),
+                        "SetDeviceAuthorization" => {
+                            if field(&raw, "Enable") == Some("0") {
+                                state.releases += 1;
+                                releasing.store(true, Ordering::Release);
+                                while holding_release.load(Ordering::Acquire)
+                                    && !stopping.load(Ordering::Acquire)
+                                {
+                                    thread::sleep(Duration::from_millis(1));
+                                }
+                                thread::sleep(Duration::from_millis(200));
+                            }
+                            "<Uuid>uuid:cast-fixture</Uuid>".into()
+                        }
+                        _ => String::new(),
+                    };
+                    if state.unsupported
+                        && matches!(
+                            action.as_str(),
+                            "GetTransportInfo" | "GetPositionInfo" | "GetVolume"
+                        )
+                    {
+                        (500,"<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>401</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>".to_owned())
+                    } else {
+                        let service = if rendering {
+                            "RenderingControl"
+                        } else if action == "SetDeviceAuthorization" {
+                            "ConnectionManager"
+                        } else {
+                            "AVTransport"
+                        };
+                        (
+                            200,
+                            format!(
+                                "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:{action}Response xmlns:u=\"urn:schemas-upnp-org:service:{service}:1\">{fields}</u:{action}Response></s:Body></s:Envelope>"
+                            ),
+                        )
+                    }
+                } else if state
+                    .description_resource
+                    .is_some_and(|path| raw.split_ascii_whitespace().nth(1) != Some(path))
+                {
+                    (404, String::new())
+                } else {
+                    let rendering = if state.volume_service {
+                        "<service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/rendering</controlURL></service>"
+                    } else {
+                        ""
+                    };
+                    (
+                        200,
+                        format!(
+                            "<root><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>Fixture TV</friendlyName><UDN>uuid:cast-fixture</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service><service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/cm</controlURL></service>{rendering}</serviceList></device></root>"
+                        ),
+                    )
+                };
+                drop(state);
+                let response = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nContent-Type: text/xml\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let shared = shared.clone();
+                let respond = move || {
+                    if !delay.is_zero() {
+                        thread::sleep(delay);
+                    }
+                    if stream.write_all(response.as_bytes()).is_ok()
+                        && let Some(action) = completed_action
+                    {
+                        shared.lock().unwrap().completed.push(action);
+                    }
+                };
+                if delay.is_zero() {
+                    respond();
+                } else {
+                    pulls.push(thread::spawn(respond));
+                }
+            }
+            for pull in pulls {
+                pull.join().unwrap();
+            }
+        });
+        Self {
+            address,
+            state,
+            stop,
+            release_ready,
+            release_hold,
+            query_hold,
+            worker: Some(worker),
+        }
+    }
+    fn renderer(&self) -> Renderer {
+        let location = format!("http://{}/description", self.address);
+        let description = reqwest::blocking::get(&location).unwrap().text().unwrap();
+        crate::dlna::session_fixture::renderer(&location, &description)
+    }
+    fn qr(&self) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let mut inner = url::Url::parse("https://conn.dolphinstar.cn/Remote").unwrap();
+        inner
+            .query_pairs_mut()
+            .append_pair("url", &format!("http://{}/room", self.address))
+            .append_pair("token", "test-secret-token")
+            .append_pair("name", "Test Room")
+            .append_pair("appid", "test-app");
+        let mut outer = url::Url::parse("https://wx.chunk.cn/projection/login").unwrap();
+        outer
+            .query_pairs_mut()
+            .append_pair("place_code", "test-place")
+            .append_pair("bill_id", "test-bill")
+            .append_pair("projection_url", &URL_SAFE_NO_PAD.encode(inner.as_str()));
+        outer.into()
+    }
+}
+
+#[path = "tests/android_output.rs"]
+mod android_output;
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.address);
+        let result = self.worker.take().unwrap().join();
+        if !thread::panicking() {
+            result.unwrap();
+        }
+    }
+}
+
+struct Host {
+    context: Arc<HostContext>,
+    identity: Identity,
+}
+impl Host {
+    fn new() -> Self {
+        Self::with_duration(120)
+    }
+    fn with_duration(duration: u64) -> Self {
+        Self::with_initial_storage(duration, None, false)
+    }
+    fn with_storage(duration: u64, corrupt: bool) -> Self {
+        Self::with_initial_storage(duration, Some(corrupt), false)
+    }
+    fn with_initial_storage(duration: u64, storage: Option<bool>, alternate: bool) -> Self {
+        crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(".tmp")
+            .join(format!("cast-session-{}", token().unwrap()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let seed=serde_json::from_value(json!({"session_users":["Alice"],"session_started_at":1,"session_played_file":"session.json","updated_at":1})).unwrap();
+        let initialized = if let Some(corrupt) = storage {
+            if corrupt {
+                std::fs::write(directory.join("cast-devices.json"), b"{broken").unwrap();
+            }
+            crate::app_state::initialize_native_host(&directory, seed)
+        } else {
+            crate::execute_app_state(AppStateRequest::Initialize {
+                schema_version: 1,
+                state: Box::new(seed),
+            })
+        };
+        assert!(initialized.error().is_none());
+        let context = Arc::new(HostContext {
+            directory: directory.clone(),
+            cache_root: directory.join("media"),
+            assets: Arc::new(|_| None),
+            sample_root: Some(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/cast-samples"),
+            ),
+            stop: Arc::new(AtomicBool::new(false)),
+            api_slots: Arc::new(Semaphore::new(1)),
+            ear_slots: Arc::new(Semaphore::new(16)),
+            export_slots: Arc::new(Semaphore::new(1)),
+            stats: Default::default(),
+            export_renderer: Default::default(),
+            prepared_diagnostic: Default::default(),
+            port: 0,
+            desktop: false,
+            bind_address: std::net::Ipv4Addr::LOCALHOST,
+            network: Default::default(),
+            allowed_hosts: Default::default(),
+            bbdown: None,
+            aria2: Mutex::new(None),
+            aria2_prepare: Mutex::new(()),
+            shutdown_token: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            local_media: std::sync::Mutex::default(),
+            desktop_installation: None,
+            workers: Mutex::new(Vec::new()),
+        });
+        crate::app_state::with_cache_application(|app| {
+            app.open_artifact_lifetime(&context.cache_root)
+        })
+        .unwrap()
+        .unwrap();
+        with_app(|app| {
+            app.native().host_token = "fixture-host".into();
+            Ok(())
+        })
+        .unwrap();
+        let host = Self {
+            context,
+            identity: Identity {
+                token: "fixture-host".into(),
+                loopback: true,
+                client: "fixture".into(),
+            },
+        };
+        for id in ["song-one", "song-two", "song-three"] {
+            host.song_with_audio(id, duration, alternate);
+        }
+        host
+    }
+    fn song(&self, id: &str, duration: u64) {
+        self.song_with_audio(id, duration, false);
+    }
+    fn song_with_audio(&self, id: &str, duration: u64, alternate: bool) {
+        self.queue_song(id, duration);
+        self.cache_song(id, alternate);
+    }
+    fn queue_song(&self, id: &str, duration: u64) {
+        let item=serde_json::from_value(json!({"id":id,"original_url":"https://example.test/video","resolved_url":"https://example.test/video","bvid":id,"aid":1,"cid":2,"page":1,"title":id,"part_title":"P1","display_title":id,"cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[2],"selected_durations":[duration],"selected_parts":["P1"],"available_pages":[1],"available_cids":[2],"available_durations":[duration],"available_parts":["P1"]})).unwrap();
+        assert!(
+            crate::execute_app_state(AppStateRequest::AddItem {
+                schema_version: 1,
+                item,
+                position: "tail".into(),
+                requester_name: "Alice".into(),
+                requester_user_id: None,
+                reset_av_delay: false,
+                allow_repeat: true,
+                now: 2.0
+            })
+            .error()
+            .is_none()
+        );
+    }
+    fn cache_song(&self, id: &str, alternate: bool) {
+        let snap = with_app(|app| app.native_core_snapshot()).unwrap();
+        let item = snap
+            .current_item
+            .iter()
+            .chain(&snap.playlist)
+            .find(|i| i.id == id)
+            .unwrap();
+        let r = crate::app_state::begin_cache_attempt_for_runtime(id, &item.item_incarnation_id)
+            .unwrap();
+        let dir = self.context.cache_root.join(&r.artifact_relative_directory);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("tests/fixtures/bbdown");
+        for file in ["video.mp4", "audio.m4a"] {
+            std::fs::copy(
+                fixtures.join(if file == "video.mp4" {
+                    "video-reordered-start.mp4"
+                } else {
+                    file
+                }),
+                dir.join(file),
+            )
+            .unwrap();
+        }
+        let relative = &r.artifact_relative_directory;
+        let mut variants = vec![
+            json!({"id":"p1","page":1,"label":"P1","audio_url":format!("/media/{relative}/audio.m4a")}),
+        ];
+        if alternate {
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/bbdown/audio.m4a"),
+                dir.join("alternate.m4a"),
+            )
+            .unwrap();
+            variants.push(json!({"id":"alternate","page":2,"label":"Alternate","audio_url":format!("/media/{relative}/alternate.m4a")}));
+        }
+        let event=serde_json::from_value(json!({"kind":"ready","message":"ready","video_relative_path":format!("{relative}/video.mp4"),"video_media_url":format!("/media/{relative}/video.mp4"),"audio_variants":variants,"selected_audio_variant_id":"p1","item_incarnation_id":r.item_incarnation_id,"artifact_set_id":r.artifact_set_id,"artifact_relative_directory":relative})).unwrap();
+        assert!(
+            crate::execute_app_state(AppStateRequest::ApplyCacheEvent {
+                schema_version: 1,
+                item_id: id.into(),
+                cache_attempt_token: r.cache_attempt_token,
+                event,
+                now: 3.0
+            })
+            .error()
+            .is_none()
+        );
+    }
+    fn post(&self, path: &str, body: Value) -> Result<Value, ApiError> {
+        api::dispatch(
+            &self.context,
+            &self.identity,
+            true,
+            &Method::POST,
+            path,
+            "",
+            body,
+        )
+    }
+    fn snapshot(&self) -> Value {
+        with_app(|app| app.native_snapshot(true)).unwrap()
+    }
+    fn use_long_media(&self) {
+        // The short upstream fixture ends around 1s. A live pause under CPU
+        // load can legitimately resume later; use actual 30s media, not a
+        // fictitious duration or a longer assertion deadline.
+        self.use_video("keyframes-30s.mp4");
+    }
+    fn use_video(&self, name: &str) {
+        let snapshot = with_app(|app| app.native_core_snapshot()).unwrap();
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/native_host/cast_session/fixtures");
+        for item in snapshot.current_item.iter().chain(&snapshot.playlist) {
+            let video = self
+                .context
+                .cache_root
+                .join(item.video_media_url.strip_prefix("/media/").unwrap());
+            std::fs::copy(fixtures.join(name), &video).unwrap();
+            std::fs::copy(
+                fixtures.join("audio-30s.m4a"),
+                video.with_file_name("audio.m4a"),
+            )
+            .unwrap();
+        }
+    }
+    fn wait(&self, predicate: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let snap = self.snapshot();
+            if predicate(&snap) {
+                return snap;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cast={} current={} generation={}",
+                snap["cast"],
+                snap["current_item"]["id"],
+                snap["playback_generation"]
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn connect(&self, renderer: Renderer) {
+        let key = renderer_key(&renderer);
+        with_app(|app| {
+            app.native().cast.renderers = vec![renderer];
+            Ok(())
+        })
+        .unwrap();
+        self.post("/api/cast/connect", json!({"device_key":key}))
+            .unwrap();
+        self.wait(|s| s["cast"]["phase"] == "active");
+    }
+    fn command(&self, action: &str) -> Value {
+        let generation = self.snapshot()["playback_generation"].clone();
+        self.post(
+            "/api/cast/command",
+            json!({"action":action,"playback_generation":generation}),
+        )
+        .unwrap();
+        self.wait(|s| s["cast"]["busy"] == false)
+    }
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.context.stop.store(true, Ordering::Release);
+        let workers = std::mem::take(&mut *self.context.workers.lock().unwrap());
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+        std::fs::remove_dir_all(&self.context.directory).unwrap();
+    }
+}
+
+#[test]
+fn cast_volume_rendering_control_coalesces_and_fences_writes() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().volume_service = true;
+    let renderer = receiver.renderer();
+    let client = Arc::new(crate::dlna::session_fixture::control(renderer.clone()).unwrap());
+    let host = Host::new();
+    let initial_host_volume =
+        with_app(|app| Ok(app.native_core_snapshot()?.player_settings.volume_percent)).unwrap();
+    with_app(|app| {
+        let program = app.native_cast_input()?.playback_generation;
+        let cast = &mut app.native().cast;
+        cast.operation = 1;
+        cast.generation = 1;
+        cast.playback_generation = program;
+        cast.owns_playback = true;
+        cast.output_enabled = true;
+        cast.connected = true;
+        cast.phase = Phase::Active;
+        cast.mode = Mode::File;
+        cast.l1 = true;
+        cast.admit_volume_delivery(Mode::File);
+        cast.receiver_volume.connect(renderer_key(&renderer), true);
+        Ok(())
+    })
+    .unwrap();
+
+    async fn await_cast_volume(mut predicate: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while !predicate() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("volume state did not arrive");
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let cancel = CancellationToken::new();
+            let task = tokio::spawn(receiver_volume::run(1, client, cancel.clone()));
+            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
+                .await;
+            assert_eq!(
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"],
+                41
+            );
+            assert_eq!(
+                host.snapshot()["player_settings"]["volume_percent"],
+                initial_host_volume
+            );
+            let lan = with_app(|app| app.native_snapshot(false)).unwrap();
+            assert_eq!(
+                lan["media_output"]["receiver_volume"]["level"]["percent"],
+                41
+            );
+            assert_eq!(
+                lan["player_settings"]["volume_percent"],
+                initial_host_volume
+            );
+            assert_eq!(host.snapshot()["media_output"]["pipeline_level"], "L1");
+            assert_eq!(
+                host.post(
+                    "/api/player/volume",
+                    json!({"volume_percent":50,"expected_item_incarnation_id":"old"})
+                )
+                .unwrap_err()
+                .code,
+                "stale_item"
+            );
+            let stale = with_app(|app| {
+                Ok(app
+                    .native_execute(AppStateRequest::SetVolume {
+                        schema_version: 1,
+                        volume_percent: 50,
+                        expected_item_incarnation_id: Some("old".into()),
+                        now: 2.0,
+                    })
+                    .unwrap_err()
+                    .code)
+            })
+            .unwrap();
+            assert_eq!(stale, "item_incarnation_mismatch");
+            assert_eq!(
+                host.post(
+                    "/api/player/volume",
+                    json!({"volume_percent":50,"expected_receiver_connection":2})
+                )
+                .unwrap_err()
+                .code,
+                "stale_receiver"
+            );
+
+            let write = |level: u8| {
+                host.post("/api/player/volume", json!({"volume_percent": level}))
+                    .unwrap()
+            };
+            write(135);
+            await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 1).await;
+            for level in 36..=48 {
+                let next = write(level);
+                assert_eq!(
+                    next["media_output"]["receiver_volume"]["requested_level"]["percent"],
+                    level
+                );
+            }
+            await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 2).await;
+            {
+                let state = receiver.state.lock().unwrap();
+                let writes = &state.volume_writes;
+                assert_eq!([writes[0].1, writes[1].1], [100, 48]);
+                assert!(writes[1].0.duration_since(writes[0].0) >= Duration::from_millis(150));
+            }
+            host.post("/api/player/volume", json!({"is_muted":true}))
+                .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 0).await;
+            host.post("/api/player/volume", json!({"is_muted":false}))
+                .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 48).await;
+            await_cast_volume(|| {
+                with_app(|app| {
+                    Ok(app.native().cast.receiver_volume.level()
+                        == Some(receiver_volume::Level {
+                            percent: 48,
+                            muted: false,
+                        }))
+                })
+                .unwrap()
+            })
+            .await;
+
+            // The pending receiver volume belongs to the same connection during redelivery.
+            with_app(|app| {
+                app.native().cast.phase = Phase::Connecting;
+                Ok(())
+            })
+            .unwrap();
+            host.post(
+                "/api/player/volume",
+                json!({"volume_percent":75,"expected_receiver_connection":1}),
+            )
+            .unwrap();
+            assert_eq!(
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"],
+                48
+            );
+            receiver.state.lock().unwrap().response_delay = Duration::from_millis(200);
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                cast.generation += 1;
+                cast.phase = Phase::Active;
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume_writes.len() == 5).await;
+            assert_eq!(receiver.state.lock().unwrap().volume, 75);
+            assert_eq!(
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"],
+                48
+            );
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                cast.generation += 1;
+                cast.phase = Phase::Connecting;
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"] == 75
+            })
+            .await;
+            receiver.state.lock().unwrap().response_delay = Duration::ZERO;
+            with_app(|app| {
+                app.native().cast.phase = Phase::Active;
+                Ok(())
+            })
+            .unwrap();
+
+            host.post("/api/player/volume", json!({"is_muted":true}))
+                .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["muted"] == true
+            })
+            .await;
+            host.post("/api/cast/output", json!({"enabled":false}))
+                .unwrap();
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 75).await;
+            assert!(host.snapshot()["media_output"]["receiver_volume"].is_null());
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                cast.output_enabled = true;
+                cast.control_busy = false;
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"] == 75
+            })
+            .await;
+
+            receiver.state.lock().unwrap().fault_on = Some("SetVolume");
+            write(66);
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["volume_error"] == "cast_receiver_volume_failed"
+            })
+            .await;
+            let failed = host.snapshot();
+            assert_eq!(failed["media_output"]["volume_control"], "unavailable");
+            assert_eq!(failed["cast"]["phase"], "active");
+            assert_eq!(
+                host.post("/api/player/volume", json!({"volume_percent":67}))
+                    .unwrap_err()
+                    .code,
+                "cast_volume_unavailable"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                receiver
+                    .state
+                    .lock()
+                    .unwrap()
+                    .actions
+                    .iter()
+                    .filter(|name| *name == "SetVolume")
+                    .count(),
+                8
+            );
+            assert_eq!(
+                with_app(|app| Ok(app.native_core_snapshot()?.player_settings.volume_percent))
+                    .unwrap(),
+                initial_host_volume
+            );
+
+            {
+                let mut state = receiver.state.lock().unwrap();
+                state.fault_on = None;
+                state.hang_on = Some("SetVolume");
+            }
+            with_app(|app| {
+                app.native().cast.receiver_volume.recovered();
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
+                .await;
+            write(67);
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["volume_error"] == "cast_receiver_volume_failed"
+            })
+            .await;
+            assert_eq!(
+                host.snapshot()["media_output"]["volume_control"],
+                "unavailable"
+            );
+            assert_eq!(
+                receiver
+                    .state
+                    .lock()
+                    .unwrap()
+                    .actions
+                    .iter()
+                    .filter(|name| *name == "SetVolume")
+                    .count(),
+                9
+            );
+            {
+                let mut state = receiver.state.lock().unwrap();
+                state.hang_on = None;
+                state.unsupported = true;
+            }
+            with_app(|app| {
+                app.native().cast.receiver_volume.recovered();
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| host.snapshot()["media_output"]["volume_control"] == "receiver")
+                .await;
+            let output = host.snapshot()["media_output"].clone();
+            assert!(output["volume_error"].is_null());
+            assert!(output["receiver_volume"]["level"].is_null());
+            assert!(output["receiver_volume"]["requested_level"].is_null());
+            assert_eq!(output["receiver_volume"]["unconfirmed"], true);
+            assert_eq!(
+                host.post("/api/player/volume", json!({"is_muted":true}))
+                    .unwrap_err()
+                    .code,
+                "cast_volume_unavailable"
+            );
+            assert_eq!(receiver.state.lock().unwrap().volume, 75);
+            let next = write(53);
+            assert_eq!(
+                next["media_output"]["receiver_volume"]["requested_level"]["percent"],
+                53
+            );
+            await_cast_volume(|| receiver.state.lock().unwrap().volume == 53).await;
+            let write_only = &host.snapshot()["media_output"]["receiver_volume"];
+            assert!(write_only["level"].is_null());
+            assert_eq!(write_only["requested_level"]["percent"], 53);
+            assert_eq!(write_only["unconfirmed"], true);
+
+            receiver.state.lock().unwrap().unsupported = false;
+            with_app(|app| {
+                let volume = &mut app.native().cast.receiver_volume;
+                volume.reset_connection(false);
+                volume.connect(renderer_key(&renderer), true);
+                Ok(())
+            })
+            .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["percent"] == 53
+            })
+            .await;
+            host.post("/api/player/volume", json!({"is_muted":true}))
+                .unwrap();
+            await_cast_volume(|| {
+                host.snapshot()["media_output"]["receiver_volume"]["level"]["muted"] == true
+            })
+            .await;
+            cancel.cancel();
+            task.await.unwrap();
+            assert_eq!(receiver.state.lock().unwrap().volume, 53);
+        });
+}
+
+#[test]
+fn cast_volume_without_rendering_control_rejects_writes() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    assert!(renderer.description.rendering_control.is_none());
+    let host = Host::new();
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.owns_playback = true;
+        cast.output_enabled = true;
+        cast.connected = true;
+        cast.phase = Phase::Active;
+        cast.receiver_volume.connect(renderer_key(&renderer), false);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        host.snapshot()["media_output"]["volume_control"],
+        "unavailable"
+    );
+    assert_eq!(
+        host.post("/api/player/volume", json!({"volume_percent":35}))
+            .unwrap_err()
+            .code,
+        "cast_volume_unavailable"
+    );
+    assert!(receiver.state.lock().unwrap().actions.is_empty());
+}
+
+#[test]
+fn failed_room_connection_survives_repeated_discovery_in_the_export() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    let failed = host.wait(|s| s["cast"]["busy"] == false && s["cast"]["error_code"].is_string());
+    let code = failed["cast"]["error_code"].as_str().unwrap();
+
+    // Exercise the discovery worker with a local receiver. Production's route
+    // validation intentionally excludes the loopback fixture address.
+    for _ in 0..4 {
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.replace(
+                Request::Discover(Some(format!("http://{}/description", receiver.address))),
+                Phase::Discovering,
+            );
+            ensure_worker(app, &host.context)
+        })
+        .unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    }
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let request = serde_json::from_value(json!({"app_home":host.context.directory, "log_dir":host.context.directory.join("logs"),
+        "system":{}, "tools_and_tasks":{}, "cache_policy":{}, "runtime_state":{}, "connectivity_override":{}})).unwrap();
+    let artifact = trace.report().artifact(&request).unwrap();
+    let bytes = STANDARD
+        .decode(&artifact.files["diagnostics.cast.json"])
+        .unwrap();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    let cast = &report["diagnostics"]["cast"];
+    assert!(
+        cast["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["stage"] == "description")
+    );
+    let ends = cast["previous_sessions"].as_array().unwrap();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["reason"], code);
+    assert_eq!(ends[0]["stage"], "purek_register");
+    let dlna = artifact.markdown.split_once("## DLNA").unwrap().1;
+    assert!(dlna.contains(code) && dlna.contains("purek_register"));
+}
+
+#[test]
+fn cancelling_discovery_does_not_issue_a_local_resume() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.post(
+        "/api/cast/discover",
+        json!({"description_url":"http://192.168.254.254/description"}),
+    )
+    .unwrap();
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    let snap = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert_eq!(snap["cast"]["owns_playback"], false);
+    assert!(snap["cast"]["resume"].is_null());
+}
+
+#[test]
+fn platform_callback_fences_old_output() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.operation = 1;
+        cast.platform_output_id = Some(12);
+        cast.owns_playback = true;
+        cast.phase = Phase::Active;
+        Ok(())
+    })
+    .unwrap();
+    platform_stopped(11, 1);
+    platform_stopped(12, 99);
+    assert_eq!(host.snapshot()["cast"]["phase"], "active");
+    let previous_cancel = with_app(|app| Ok(app.native().cast.cancel.clone())).unwrap();
+    platform_stopped(12, 1);
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        assert!(previous_cancel.is_cancelled());
+        assert!(!cast.cancel.is_cancelled());
+        assert!(matches!(cast.pending, Some(Request::Disconnect)));
+        cast.pending = None;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(2, None);
+    assert_eq!(host.snapshot()["cast"]["owns_playback"], false);
+    assert_eq!(host.snapshot()["cast"]["local_media"], "host");
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.platform_output_id = Some(14);
+        Ok(())
+    })
+    .unwrap();
+    platform_stopped(14, 3);
+    worker::restore(2, None); // Superseded connection finishes before disconnect.
+    with_app(|app| {
+        assert_eq!(
+            app.native().cast.platform_stop_error,
+            Some("cast_platform_unavailable")
+        );
+        app.native().cast.pending = None;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(3, None);
+    assert_eq!(
+        host.snapshot()["cast"]["error_code"],
+        "cast_platform_unavailable"
+    );
+}
+
+#[test]
+fn rediscovery_matches_udn_after_address_change_and_rejects_a_reused_address() {
+    let fixture = Receiver::new();
+    let old = fixture.renderer();
+    let expected = preference_key(&old).unwrap();
+    let mut wrong = old.clone();
+    wrong.description.id = "uuid:other-room".into();
+    let mut moved = old.clone();
+    moved.description.location = "http://192.168.4.52:8000/description".into();
+    assert!(rediscovered_receiver(vec![wrong.clone()], &expected).is_none());
+    let matched = rediscovered_receiver(vec![wrong, moved.clone()], &expected).unwrap();
+    let mut state = State::default();
+    state.admit_renderer(&old);
+    state.admit_renderer(&matched);
+    assert_eq!(state.renderers.len(), 1);
+    assert_eq!(
+        state.renderers[0].description.location,
+        moved.description.location
+    );
+}
+
+#[test]
+fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+    let casting = || {
+        with_app(|app| {
+            let state = &mut app.native().cast;
+            state.operation = 12;
+            state.playback_generation = generation;
+            state.owns_playback = true;
+            state.output_enabled = true;
+            state.connected = true;
+            state.selected = Some("receiver".into());
+            state.position = 21.0;
+            state.paused = false;
+            Ok(())
+        })
+        .unwrap()
+    };
+    casting();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    let paused = host.snapshot();
+    assert_eq!(paused["cast"]["auto_reconnect"]["attempt"], 1);
+    assert_eq!(paused["cast"]["resume"]["is_paused"], true);
+    assert_eq!(paused["player_control_command"]["play_intent"], false);
+    assert_eq!(paused["player_control_command"]["target_seconds"], 21.0);
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.pending.take();
+        state.reconnect.as_mut().unwrap().deadline = Instant::now();
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("timeout".into()));
+    let exhausted = host.snapshot();
+    assert_eq!(exhausted["cast"]["phase"], "waiting_network");
+    assert_eq!(
+        exhausted["cast"]["waiting_network"]["cause"],
+        "cast_receiver_unreachable"
+    );
+    assert_eq!(exhausted["cast"]["waiting_network"]["limit_ms"], 600000);
+    assert_eq!(exhausted["cast"]["waiting_network"]["attempts"], 0);
+    assert_eq!(
+        exhausted["media_output"]["pipeline_reason"],
+        "waiting_network"
+    );
+    assert_eq!(exhausted["media_output"]["target"], "local");
+    assert_eq!(exhausted["cast"]["busy"], false);
+    assert_eq!(exhausted["media_output"]["busy"], false);
+    assert_eq!(exhausted["purek"]["busy"], false);
+    assert!(exhausted["cast"]["auto_reconnect"].is_null());
+    assert_eq!(exhausted["cast"]["resume"], paused["cast"]["resume"]);
+    // This test drives the worker clock itself. Observe the real route's wake
+    // permit before advancing the deadline without starting a second worker.
+    let (wake, room_generation) = with_app(|app| {
+        let state = &mut app.native().cast;
+        state.worker_started = true;
+        Ok((
+            state
+                .reconnect
+                .as_ref()
+                .unwrap()
+                .wait
+                .as_ref()
+                .unwrap()
+                .wake
+                .clone(),
+            state.room_generation,
+        ))
+    })
+    .unwrap();
+    let accepted = host.post("/api/cast/retry-now", json!({})).unwrap();
+    assert_eq!(accepted, json!({"accepted":true,"operation_id":12}));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_millis(100), wake.notified())
+            .await
+            .unwrap()
+    });
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.worker_started = false;
+        assert_eq!(state.room_generation, room_generation);
+        assert_eq!(
+            state.platform_output_id,
+            Some(state.held_output.as_ref().unwrap().id())
+        );
+        state.pending.take();
+        state.reconnect.as_mut().unwrap().deadline = Instant::now();
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("timeout".into()));
+    let expired = host.snapshot();
+    assert_eq!(expired["cast"]["phase"], "recovering");
+    assert_eq!(expired["cast"]["error_code"], "cast_network_wait_expired");
+    assert!(expired["cast"]["waiting_network"].is_null());
+    assert!(with_app(|app| Ok(app.native().cast.held_output.is_none())).unwrap());
+    assert_eq!(
+        host.post("/api/cast/retry-now", json!({}))
+            .unwrap_err()
+            .code,
+        "cast_not_waiting"
+    );
+    assert_eq!(
+        host.post("/api/cast/retry-now", json!({"device_key":"unexpected"}))
+            .unwrap_err()
+            .status,
+        400
+    );
+
+    casting();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert!(idle["cast"]["auto_reconnect"].is_null());
+    assert_eq!(idle["playback_generation"], generation);
+    with_app(|app| {
+        assert!(app.native().cast.pending.is_none());
+        Ok(())
+    })
+    .unwrap();
+    casting();
+    worker::restore(12, None);
+    let voluntary = host.snapshot();
+    assert!(voluntary["cast"]["auto_reconnect"].is_null());
+    assert_eq!(voluntary["cast"]["resume"]["is_paused"], false);
+}
+
+#[test]
+fn disconnect_while_waiting_for_network_releases_platform_output() {
+    use crate::cast_platform::{self, test_support};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    test_support::scoped(|| {
+        let platform = Arc::new(test_support::RecordingPlatform::default());
+        cast_platform::install(platform.clone()).unwrap();
+        let host = Host::new();
+        let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.operation = 1;
+            cast.playback_generation = generation;
+            cast.owns_playback = true;
+            cast.output_enabled = true;
+            cast.connected = true;
+            cast.selected = Some("receiver".into());
+            Ok(())
+        })
+        .unwrap();
+        worker::restore(1, Some("cast_receiver_unreachable".into()));
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.pending.take();
+            cast.reconnect.as_mut().unwrap().deadline = Instant::now();
+            Ok(())
+        })
+        .unwrap();
+        worker::restore(1, Some("timeout".into()));
+        let waiting = host.snapshot();
+        assert_eq!(waiting["cast"]["phase"], "waiting_network");
+        assert_eq!(waiting["cast"]["busy"], false);
+        let lease = with_app(|app| {
+            let cast = &app.native().cast;
+            let id = cast.held_output.as_ref().unwrap().id();
+            assert_eq!(cast.platform_output_id, Some(id));
+            Ok(id)
+        })
+        .unwrap();
+        let retained = platform.output_events.lock().unwrap().clone();
+        assert!(!retained.is_empty() && retained.iter().all(|event| *event == (lease, true)));
+
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+        assert_eq!(idle["cast"]["waiting_network"], Value::Null);
+        assert_eq!(idle["cast"]["error_code"], Value::Null);
+        with_app(|app| {
+            let cast = &app.native().cast;
+            assert!(cast.held_output.is_none());
+            assert_eq!(cast.platform_output_id, None);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            &platform.output_events.lock().unwrap()[retained.len()..],
+            &[(lease, false)]
+        );
+    });
+}
+
+#[test]
+fn local_play_intent_or_seek_cancels_backoff_without_replaying_the_handback() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for seek in [true, false] {
+        let host = Host::new();
+        let snapshot = host.snapshot();
+        let generation = snapshot["playback_generation"].as_u64().unwrap();
+        let item = &snapshot["current_item"];
+        host.post("/api/player/claim-program", json!({"playback_generation":generation,"item_incarnation_id":item["item_incarnation_id"],"artifact_set_id":item["artifact_set_id"]})).unwrap();
+        with_app(|app| {
+            let state = &mut app.native().cast;
+            state.operation = 12;
+            state.playback_generation = generation;
+            state.owns_playback = true;
+            state.output_enabled = true;
+            state.connected = true;
+            state.selected = Some("receiver".into());
+            state.position = 21.0;
+            Ok(())
+        })
+        .unwrap();
+        worker::restore(12, Some("cast_receiver_unreachable".into()));
+        assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+        let report = |sequence, playing, position| {
+            host.post("/api/player/status", json!({
+            "playback_generation":generation,"item_id":item["id"],"status_sequence":sequence,
+            "observed_phase":if playing {"playing"} else {"paused"},"is_paused":!playing,
+            "play_intent":playing,"current_time":position,"duration":120
+        })).unwrap()
+        };
+        // Before the handback seek/pause is applied the Web report can still
+        // carry the pre-cast intent. It must not cancel recovery.
+        report(1, true, 3.0);
+        for _ in 0..2 {
+            let seq = host.snapshot()["player_control_command"]["seq"].clone();
+            host.post("/api/player/control-ack", json!({"seq":seq}))
+                .unwrap();
+        }
+        report(2, false, 21.0);
+        assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+        if seek {
+            host.post("/api/player/control", json!({"action":"seek-absolute","item_id":item["id"],"playback_generation":generation,"target_seconds":31})).unwrap();
+        } else {
+            report(3, true, 26.0);
+        }
+        let local = host.snapshot();
+        assert!(local["cast"]["auto_reconnect"].is_null());
+        assert!(local["cast"]["resume"].is_null());
+        worker::restore(12, Some("cancelled".into()));
+        let local = host.snapshot();
+        if seek {
+            assert_eq!(local["player_control_command"]["target_seconds"], 31.0);
+        } else {
+            assert_eq!(local["player_status"]["current_time"], 26.0);
+            assert_eq!(local["player_status"]["is_paused"], false);
+            assert!(local["player_control_command"].is_null());
+        }
+    }
+}
+
+#[test]
+fn l0_live_rejects_part_selection_without_leaving_a_pending_command() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_initial_storage(30, None, true);
+    with_app(|app| {
+        let generation = app.native_cast_input()?.playback_generation;
+        let state = &mut app.native().cast;
+        state.operation = 1;
+        state.playback_generation = generation;
+        state.phase = Phase::Active;
+        state.connected = true;
+        state.delivered = true;
+        state.output_enabled = true;
+        state.owns_playback = true;
+        state.mode = Mode::Live;
+        Ok(())
+    })
+    .unwrap();
+    let before = host.snapshot();
+    let item = &before["current_item"];
+    let rejected = host.post("/api/player/audio-variant", json!({"item_id":item["id"],"expected_item_incarnation_id":item["item_incarnation_id"],"variant_id":"alternate"})).unwrap_err();
+    assert_eq!(rejected.status, 409);
+    assert_eq!(rejected.code, "cast_track_file_required");
+    let after = host.snapshot();
+    assert_eq!(after["current_item"], *item);
+    assert_eq!(after["playback_generation"], before["playback_generation"]);
+    assert_eq!(after["cast"]["busy"], false);
+    assert_eq!(after["cast"]["connected"], true);
+    assert_eq!(after["media_output"]["audio_track_switch"], "file_required");
+}
+
+#[test]
+fn restore_without_a_program_still_releases_the_receiver() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+    with_app(|app| {
+        assert!(app.native_cast_input().is_err());
+        let state = &mut app.native().cast;
+        state.operation = 42;
+        state.owns_playback = true;
+        state.connected = true;
+        state.output_enabled = true;
+        state.control_busy = true;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(42, Some("cast_receiver_unreachable".into()));
+    with_app(|app| {
+        let state = &app.native().cast;
+        assert!(
+            !state.connected
+                && !state.owns_playback
+                && !state.output_enabled
+                && !state.control_busy
+        );
+        assert!(state.reconnect.is_none());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real T3 mux + loopback receiver"]
+fn receiver_lifecycle_pause_seek_next_natural_end_disconnect_and_cancellation() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    assert!(host.snapshot().get("cast").is_none());
+    let capabilities = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/capabilities",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(
+        capabilities,
+        json!({"pipeline_available":true,"l0_available":true,"l1_available":true,
+            "backend_reason":null})
+    );
+    host.connect(receiver.renderer());
+    host.wait(|s| s["cast"]["duration"] == 120.0);
+    receiver.state.lock().unwrap().state = "PAUSED_PLAYBACK";
+    host.wait(|s| s["cast"]["is_paused"] == true);
+    host.command("play");
+    assert_eq!(
+        host.snapshot()["cast"]["local_media"],
+        "retain_paused_muted"
+    );
+    assert_eq!(
+        host.command("pause")["cast"]["is_paused"],
+        true,
+        "{}",
+        host.snapshot()["cast"]
+    );
+    assert_eq!(host.command("play")["cast"]["is_paused"], false);
+    let generation = host.snapshot()["playback_generation"].clone();
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-relative","delta_seconds":15,"playback_generation":generation}),
+    )
+    .unwrap();
+    host.wait(|s| s["cast"]["busy"] == false);
+    assert_eq!(receiver.state.lock().unwrap().position, 15);
+    // The app selects the next item before the worker replaces the output; the
+    // previous output stays "active" (with the same duration) until
+    // start_output bumps the output generation. Wait for the new output,
+    // otherwise its SetAVTransportURI can reset receiver state set below.
+    let established = |previous: u64| {
+        move |s: &Value| {
+            s["cast"]["generation"].as_u64().unwrap() > previous
+                && s["cast"]["phase"] == "active"
+                && s["cast"]["duration"] == 120.0
+        }
+    };
+    let first = host.snapshot()["cast"]["generation"].as_u64().unwrap();
+    assert_eq!(host.command("next")["current_item"]["id"], "song-two");
+    let second = host.wait(established(first))["cast"]["generation"]
+        .as_u64()
+        .unwrap();
+    let reads_before_outage = {
+        let mut s = receiver.state.lock().unwrap();
+        s.fault_on = Some("GetTransportInfo");
+        s.actions
+            .iter()
+            .filter(|action| *action == "GetTransportInfo")
+            .count()
+    };
+    // Keep the position service reachable while the real worker backs off a
+    // failing transport monitor. A terminal state on recovery must still
+    // advance this delivered program and leave the connection attached.
+    host.wait(|s| {
+        s["cast"]["generation"] == second
+            && receiver
+                .state
+                .lock()
+                .unwrap()
+                .actions
+                .iter()
+                .filter(|action| *action == "GetTransportInfo")
+                .count()
+                >= reads_before_outage + 3
+    });
+    {
+        let mut s = receiver.state.lock().unwrap();
+        s.fault_on = None;
+        s.position = 119;
+        s.state = "STOPPED";
+    }
+    let third = host.wait(established(second));
+    assert_eq!(third["current_item"]["id"], "song-three");
+    receiver.state.lock().unwrap().position = 37;
+    host.wait(|s| s["cast"]["position"] == 37.0);
+    let active_report = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(
+        active_report["delivery"]["generation"],
+        third["cast"]["generation"]
+    );
+    assert!(matches!(
+        active_report["delivery"]["pipeline_level"].as_str(),
+        Some("L0" | "L1")
+    ));
+    assert_eq!(active_report["delivery"]["first_get_written"], true);
+    let began = Instant::now();
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    let state = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert!(began.elapsed() < Duration::from_secs(3));
+    assert_eq!(state["cast"]["resume"]["position"], 37.0);
+    assert_eq!(state["cast"]["owns_playback"], false);
+    let (actions, uri) = {
+        let s = receiver.state.lock().unwrap();
+        assert!(s.bytes > 0);
+        (s.actions.len(), s.uri.clone().unwrap())
+    };
+    thread::sleep(Duration::from_millis(2200));
+    assert_eq!(receiver.state.lock().unwrap().actions.len(), actions);
+    assert!(reqwest::blocking::get(uri).is_err());
+    let report = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    assert!(!report.to_string().contains("127.0.0.1"));
+    assert_eq!(report["delivery"]["pipeline_level"], Value::Null);
+    assert_eq!(report["delivery"]["generation"], Value::Null);
+    assert_eq!(report["delivery"]["first_get_written"], false);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real T3 mux + loopback receiver"]
+fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().volume_service = true;
+    let host = Host::new();
+    host.use_long_media();
+    host.connect(receiver.renderer());
+    host.wait(|s| s["media_output"]["receiver_volume"]["level"]["percent"] == 41);
+    receiver.state.lock().unwrap().position = 25;
+    host.wait(|s| s["cast"]["position"] == 25.0);
+    host.command("pause");
+    host.wait(|s| s["cast"]["is_paused"] == true);
+    receiver.state.lock().unwrap().offline = true;
+    host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == true);
+    for percent in [27, 63] {
+        host.post("/api/player/volume", json!({"volume_percent":percent}))
+            .unwrap();
+    }
+    let snap = host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
+    assert_eq!(snap["cast"]["resume"]["position"], 25.0);
+    assert_eq!(snap["cast"]["resume"]["is_paused"], true);
+    assert_eq!(snap["cast"]["error_code"], "cast_receiver_unreachable");
+    let volume = &snap["media_output"]["receiver_volume"];
+    assert_eq!(snap["media_output"]["target"], "local");
+    assert_eq!(volume["reconnecting"], true);
+    assert_eq!(volume["level"]["percent"], 41);
+    assert_eq!(volume["requested_level"]["percent"], 63);
+    {
+        let mut s = receiver.state.lock().unwrap();
+        assert!(s.volume_writes.is_empty());
+        s.offline = false;
+        s.unsupported = true;
+    }
+    host.wait(|s| {
+        s["cast"]["phase"] == "active"
+            && s["cast"]["auto_reconnect"].is_null()
+            && s["cast"]["is_paused"] == true
+    });
+    // The recovered TS begins at the 24s keyframe. Seek is relative to the
+    // replacement file; the Host continues to report the song's timeline.
+    let relative = receiver.state.lock().unwrap().position;
+    assert!(
+        relative <= 1,
+        "receiver sought {relative}s into the replacement"
+    );
+    let resumed = host.wait(|s| {
+        s["cast"]["position"]
+            .as_f64()
+            .is_some_and(|p| (p - 25.0).abs() < 1.1)
+    });
+    assert_eq!(resumed["playback_generation"], snap["playback_generation"]);
+    let restored = host.wait(|s| s["media_output"]["receiver_volume"]["level"]["percent"] == 63);
+    assert_eq!(
+        restored["media_output"]["receiver_volume"]["reconnecting"],
+        false
+    );
+    let state = receiver.state.lock().unwrap();
+    assert_eq!(state.volume, 63);
+    assert_eq!(state.volume_writes.len(), 1);
+}
+
+fn start_native_controller(host: &Host) {
+    let ctx = host.context.clone();
+    host.context
+        .spawn("native-output", move || {
+            super::super::native_output::controller::maintain(ctx)
+        })
+        .unwrap();
+}
+
+fn select_native_preview() {
+    with_app(|app| {
+        app.native().local_output.controller =
+            super::super::native_output::controller::Controller::selected_preview_for_test();
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn preparing_ktv_supersedes_queued_discovery_but_preserves_other_pending_work() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let (operation, generation, cancel) = with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.replace(Request::Discover(None), Phase::Discovering);
+        Ok((cast.operation, cast.room_generation, cast.cancel.clone()))
+    })
+    .unwrap();
+    assert!(
+        host.post("/api/purek/prepare", json!({"qr_url":"invalid"}))
+            .is_err()
+    );
+    assert!(!cancel.is_cancelled());
+    host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap();
+    assert!(cancel.is_cancelled());
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        assert!(cast.pending.is_none());
+        assert_eq!(cast.operation, operation + 1);
+        assert_eq!(cast.room_generation, generation + 1);
+        assert_eq!(cast.discovery_outcome, Some("cancelled"));
+        assert_eq!(cast.phase, Phase::Idle);
+        cast.replace(Request::Disconnect, Phase::Recovering);
+        Ok(())
+    })
+    .unwrap();
+    let error = host
+        .post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap_err();
+    assert_eq!(error.code, "purek_busy");
+    assert_eq!(error.extra["diagnostic"]["reason"], "pending");
+    with_app(|app| {
+        let cast = &app.native().cast;
+        assert!(matches!(cast.pending, Some(Request::Disconnect)));
+        assert!(!cast.cancel.is_cancelled());
+        assert_eq!(cast.room_generation, generation + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert!(receiver.state.lock().unwrap().actions.is_empty());
+}
+
+#[test]
+fn denied_ktv_registration_leaves_local_playback_and_controls_running() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    let initial = host.snapshot();
+    let generation = &initial["playback_generation"];
+    let item = &initial["current_item"];
+    host.post(
+        "/api/player/claim-program",
+        json!({
+            "playback_generation":generation, "item_incarnation_id":item["item_incarnation_id"],
+            "artifact_set_id":item["artifact_set_id"]
+        }),
+    )
+    .unwrap();
+    let observe =
+        |sequence, position| {
+            host.post("/api/player/status", json!({
+            "playback_generation":generation, "item_id":item["id"], "status_sequence":sequence,
+            "observed_phase":"playing", "is_paused":false, "play_intent":true,
+            "current_time":position, "duration":120
+        })).unwrap();
+        };
+    observe(1, 12.0);
+    receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    receiver.release_hold.store(true, Ordering::Release);
+    host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap();
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let checking = host.wait(|_| receiver.release_ready.load(Ordering::Acquire));
+    let discover = host.post("/api/cast/discover", json!({}));
+    observe(2, 16.0);
+    receiver.release_hold.store(false, Ordering::Release);
+    assert_eq!(discover.unwrap_err().code, "cast_busy");
+    assert_eq!(checking["purek"]["busy"], true);
+    assert_eq!(checking["cast"]["owns_playback"], false);
+    assert_eq!(checking["media_output"]["target"], "local");
+    assert_eq!(checking["media_output"]["requested_target"], "local");
+    let denied = host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["busy"] == false);
+    assert_eq!(denied["purek"]["error_code"], "purek_authorization");
+    assert_eq!(denied["purek"]["error_stage"], "authorization");
+    assert_eq!(denied["cast"]["resume"], Value::Null);
+    assert_eq!(denied["player_control_command"], Value::Null);
+    assert_eq!(denied["player_status"]["current_time"], 16.0);
+    assert_eq!(denied["player_status"]["is_paused"], false);
+    assert_eq!(&denied["playback_generation"], generation);
+    assert_eq!(denied["current_item"]["id"], item["id"]);
+    assert_eq!(
+        receiver.state.lock().unwrap().actions,
+        ["SetDeviceAuthorization", "SetDeviceAuthorization"]
+    );
+}
+
+#[test]
+fn purek_native_handoff_times_out_without_admitting_a_receiver() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    select_native_preview();
+    host.post("/api/purek/prepare", json!({"url":receiver.qr()}))
+        .unwrap();
+    assert_eq!(
+        host.snapshot()["media_output"]["requested_target"],
+        "native"
+    );
+    // No controller worker acknowledges this stop.
+    let error = host.post("/api/cast/connect", json!({})).unwrap_err();
+    assert_eq!(error.code, "cast_native_output_active");
+    assert_eq!(
+        projection::legacy_error(&error.code),
+        "purek_native_output_active"
+    );
+    assert_eq!(error.extra["diagnostic"]["reason"], "native_output");
+    assert_eq!(host.snapshot()["media_output"]["requested_target"], "local");
+    assert!(receiver.state.lock().unwrap().actions.is_empty());
+    with_app(|app| {
+        assert!(!app.native().cast.room_busy);
+        let events = app.native_diagnostics()["events"].clone();
+        assert_eq!(
+            events.as_array().unwrap().last().unwrap()["reason"],
+            "native_output"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn purek_native_handoff_is_cancelled_when_the_prepared_room_changes() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for path in ["/api/purek/prepare", "/api/cast/disconnect"] {
+        let host = Host::new();
+        let receiver = Receiver::new();
+        let replacement = Receiver::new();
+        select_native_preview();
+        host.post("/api/purek/prepare", json!({"url":receiver.qr()}))
+            .unwrap();
+        thread::scope(|scope| {
+            let connect = scope.spawn(|| host.post("/api/cast/connect", json!({})));
+            host.wait(|s| s["media_output"]["requested_target"] == "local");
+            let body = if path == "/api/purek/prepare" {
+                json!({"url":replacement.qr()})
+            } else {
+                json!({})
+            };
+            host.post(path, body).unwrap();
+            assert_eq!(connect.join().unwrap().unwrap_err().code, "cast_cancelled");
+        });
+        let snapshot = host.snapshot();
+        assert_eq!(snapshot["purek"]["connected"], false);
+        assert!(!with_app(|app| Ok(app.native().cast.room_busy)).unwrap());
+        assert!(receiver.state.lock().unwrap().actions.is_empty());
+        assert!(replacement.state.lock().unwrap().actions.is_empty());
+    }
+}
+
+#[test]
+fn purek_native_handoff_connects_prepared_and_assisted_rooms() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for assisted in [false, true] {
+        let host = Host::new();
+        let receiver = Receiver::new();
+        assert!(
+            crate::execute_app_state(AppStateRequest::SetCurrentItem {
+                schema_version: 1,
+                expected_queue_version: None,
+                item_id: None,
+                reset_av_delay: false,
+                now: 5.0,
+            })
+            .error()
+            .is_none()
+        );
+        select_native_preview();
+
+        if assisted {
+            let (identity, connection) = with_app(|app| {
+                app.native().state_epoch = "fixture-host-epoch".into();
+                let token = app.native_join_remote("", "phone".into())?;
+                let identity = Identity {
+                    token,
+                    loopback: false,
+                    client: "phone".into(),
+                };
+                app.native_register(&identity, &json!({"name":"Alice","claim":true}), false, 2.0)?;
+                let id = super::super::purek::assistance::open_lan(app, &identity)?;
+                Ok((identity, id))
+            })
+            .unwrap();
+            let remote = |request| {
+                super::super::purek::assistance::lan_route(
+                    &host.context,
+                    &identity,
+                    &json!({"connection_id":connection,"request":request}),
+                )
+            };
+            let session = remote(json!({"operation":"ktv.scan.request"})).unwrap();
+            let id = &session["session"]["request_id"];
+            let epoch = &session["host_epoch"];
+            host.post(
+                "/api/ktv/host",
+                json!({"operation":"approve","request_id":id,"host_epoch":epoch}),
+            )
+            .unwrap();
+            remote(json!({"operation":"ktv.scan.submit","request_id":id,"host_epoch":epoch,"url":receiver.qr()})).unwrap();
+            assert_eq!(host.snapshot()["media_output"]["target"], "native");
+            let check =
+                json!({"operation":"ktv.authorization.check","request_id":id,"host_epoch":epoch});
+            let error = remote(check.clone()).unwrap_err();
+            assert_eq!(error.code, "purek_native_output_active");
+            assert_eq!(error.extra["diagnostic"]["reason"], "native_output");
+            assert!(receiver.state.lock().unwrap().actions.is_empty());
+            start_native_controller(&host);
+            remote(check).unwrap();
+        } else {
+            host.post("/api/purek/prepare", json!({"url":receiver.qr()}))
+                .unwrap();
+            assert_eq!(host.snapshot()["media_output"]["target"], "native");
+            start_native_controller(&host);
+            host.post("/api/cast/connect", json!({})).unwrap();
+        }
+        let snapshot = host.wait(|s| s["purek"]["connected"] == true);
+        assert_eq!(snapshot["cast"]["output_enabled"], true);
+        assert_eq!(snapshot["media_output"]["requested_target"], "purek");
+        assert!(!with_app(|app| Ok(app.native().local_output.controller.owns_playback)).unwrap());
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle");
+    }
+}
+
+#[test]
+fn purek_connected_home_rejects_all_connect_inputs_without_another_authorization() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    assert!(
+        crate::execute_app_state(AppStateRequest::SetCurrentItem {
+            schema_version: 1,
+            expected_queue_version: None,
+            item_id: None,
+            reset_av_delay: false,
+            now: 5.0,
+        })
+        .error()
+        .is_none()
+    );
+    let raw = format!(
+        "http://conn.dolphinstar.cn/Remote?url=http://{}&token=1234abcd-5678",
+        receiver.address
+    );
+    let mut discovered = receiver.renderer();
+    let resource = "/upnp/room.xml?instance=2";
+    receiver.state.lock().unwrap().description_resource = Some(resource);
+    discovered.description.vendor_class = crate::dlna::dlna_policy::VendorClass::Dolphinstar;
+    discovered.description.location = format!("http://{}{resource}", receiver.address);
+    with_app(|app| {
+        app.native().cast.renderers = vec![discovered];
+        Ok(())
+    })
+    .unwrap();
+    host.post(
+        "/api/purek/prepare",
+        json!({"qr_url":"https://conn.dolphinstar.cn/Remote?token=1234abcd-5678"}),
+    )
+    .unwrap();
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let active = host.wait(|s| s["purek"]["connected"] == true);
+    for body in [
+        json!({}),
+        json!({"url":raw}),
+        json!({"purek_qr":raw}),
+        json!({"device_key":"other"}),
+        json!({"device_key":"other","purek_qr":raw}),
+        json!({"description_url":format!("http://{}/description", receiver.address)}),
+    ] {
+        let err = host.post("/api/cast/connect", body).unwrap_err();
+        assert_eq!((err.status, err.code.as_str()), (409, "cast_busy"));
+    }
+    assert_eq!(
+        host.post("/api/purek/prepare", json!({"qr_url":raw}))
+            .unwrap_err()
+            .status,
+        409
+    );
+    let err = host
+        .post("/api/cast/self-test/start", json!({"generation":0}))
+        .unwrap_err();
+    assert_eq!((err.status, err.code.as_str()), (409, "cast_busy"));
+    assert_eq!(
+        host.snapshot()["cast"]["operation_id"],
+        active["cast"]["operation_id"]
+    );
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    let receiver = receiver.state.lock().unwrap();
+    assert_eq!(receiver.releases, 1);
+    assert_eq!(
+        receiver
+            .actions
+            .iter()
+            .filter(|action| *action == "SetDeviceAuthorization")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairing() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    let gated = |authority: String, udn: &str, key: &str| crate::dlna::GatedReceiver {
+        authority,
+        udn: udn.into(),
+        server: String::new(),
+        local_address: std::net::Ipv4Addr::LOCALHOST,
+        device_key: key.into(),
+    };
+    let mut discovered = receiver.renderer();
+    let resource = "/upnp/room.xml?instance=2";
+    receiver.state.lock().unwrap().description_resource = Some(resource);
+    discovered.description.vendor_class = crate::dlna::dlna_policy::VendorClass::Dolphinstar;
+    discovered.description.location = format!("http://{}{resource}", receiver.address);
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.renderers = vec![discovered];
+        // Seen before pairing without a UDN: matched by host:port.
+        cast.authorization_required = vec![
+            gated(receiver.address.to_string(), "", "gated-same"),
+            gated("192.168.1.250:49152".into(), "uuid:other", "gated-other"),
+        ];
+        Ok(())
+    })
+    .unwrap();
+    // Authoritative Rust state (the projection is covered separately).
+    let keys = |_: &Value| -> Vec<String> {
+        with_app(|app| {
+            Ok(app
+                .native()
+                .cast
+                .authorization_required
+                .iter()
+                .map(|row| row.device_key.clone())
+                .collect())
+        })
+        .unwrap()
+    };
+    let prepare = || {
+        host.post(
+            "/api/purek/prepare",
+            json!({"qr_url":"https://conn.dolphinstar.cn/Remote?token=1234abcd-5678"}),
+        )
+        .unwrap();
+    };
+    select_native_preview();
+    prepare();
+    assert_eq!(
+        keys(&host.snapshot()),
+        ["gated-same", "gated-other"],
+        "preparing sends nothing and keeps rows"
+    );
+    receiver.state.lock().unwrap().fault_on = Some("SetDeviceAuthorization");
+    start_native_controller(&host);
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let failed = host.wait(|s| {
+        s["cast"]["busy"] == false
+            && s["cast"]["phase"] != "connecting"
+            && s["purek"]["connected"] != true
+            && s["cast"]["operation_id"] != 0
+    });
+    assert_ne!(failed["purek"]["connected"], true);
+    assert_eq!(failed["media_output"]["requested_target"], "local");
+    assert_eq!(failed["media_output"]["target"], "local");
+    assert_eq!(
+        keys(&failed),
+        ["gated-same", "gated-other"],
+        "a failed pairing keeps the row"
+    );
+    receiver.state.lock().unwrap().fault_on = None;
+    if host.snapshot()["purek"]["room_name"].is_null() {
+        prepare();
+    }
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let paired = host.wait(|s| s["purek"]["connected"] == true);
+    let report = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    let previous = &report["diagnostics"]["cast"]["previous_sessions"][0];
+    assert!(failed["cast"]["error_code"].is_string());
+    assert_eq!(previous["reason"], failed["cast"]["error_code"]);
+    assert_eq!(previous["stage"], "purek_register");
+    assert!(report["text"].as_str().unwrap().contains("purek_register"));
+    assert_eq!(
+        keys(&paired),
+        ["gated-other"],
+        "the paired receiver is a normal device now"
+    );
+    assert_eq!(
+        paired["cast"]["authorization_required"],
+        json!([{"device_key":"gated-other","address":"192.168.1.250:49152","reason":"authorization_required"}])
+    );
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert_eq!(keys(&idle), ["gated-other"]);
+    let report = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    let ends = report["diagnostics"]["cast"]["previous_sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(ends.last().unwrap()["end_mechanism"], "user");
+    let receiver = receiver.state.lock().unwrap();
+    assert!(
+        receiver
+            .actions
+            .iter()
+            .filter(|a| *a == "SetDeviceAuthorization")
+            .count()
+            >= 3,
+        "failed attempt, successful pairing and release all reached the receiver: {:?}",
+        receiver.actions
+    );
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; T9 loopback room"]
+fn purek_disconnect_and_replacement_await_enable_zero() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    let qr = receiver.qr();
+    host.post("/api/cast/connect", json!({"purek_qr":qr}))
+        .unwrap();
+    host.wait(|s| s["cast"]["phase"] == "active");
+    host.post("/api/cast/connect", json!({"purek_qr":qr}))
+        .unwrap();
+    host.wait(|s| s["cast"]["phase"] == "active" && s["cast"]["operation_id"] == 2);
+    assert_eq!(receiver.state.lock().unwrap().releases, 1);
+    let releasing = Instant::now();
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    // Capture before taking the room's mutex: its delayed HTTP response holds
+    // that mutex, which must not accidentally satisfy this timing assertion.
+    let until_idle = releasing.elapsed();
+    let (releases, actions) = {
+        let s = receiver.state.lock().unwrap();
+        (s.releases, s.actions.clone())
+    };
+    assert_eq!(
+        releases,
+        2,
+        "state={} actions={actions:?} report={}",
+        host.snapshot()["cast"],
+        api::dispatch(
+            &host.context,
+            &host.identity,
+            true,
+            &Method::GET,
+            "/api/cast/report",
+            "",
+            json!({})
+        )
+        .unwrap()
+    );
+    assert!(
+        until_idle >= Duration::from_millis(200),
+        "Idle must await Enable=0 response"
+    );
+}
+
+#[test]
+fn api_device_revision_permissions_busy_and_live_seek_restart() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer);
+        Ok(())
+    })
+    .unwrap();
+    let revision = host.snapshot()["revision"].clone();
+    let request = json!({"command":"cast.set_device_mode","device_key":key,"revision":revision,"mode":"live"});
+    let remote = Identity {
+        token: "unknown".into(),
+        loopback: false,
+        client: "remote".into(),
+    };
+    assert_eq!(
+        api::dispatch(
+            &host.context,
+            &remote,
+            false,
+            &Method::POST,
+            "/api/cast/command",
+            "",
+            request.clone()
+        )
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+    let result = host.post("/api/cast/command", request.clone()).unwrap();
+    assert_eq!(result["cast"]["devices"][&key]["mode"], "live");
+    assert_eq!(
+        host.post("/api/cast/command", request).unwrap_err().code,
+        "cast_revision_conflict"
+    );
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.phase = Phase::Active;
+        state.owns_playback = true;
+        state.mode = Mode::Live;
+        state.operation = 1;
+        state.position = 30.0;
+        state.duration = 120.0;
+        Ok(())
+    })
+    .unwrap();
+    let generation = host.snapshot()["playback_generation"].clone();
+    // Live delivery accepts Seek: the worker restarts the producer at the
+    // target instead of seeking the receiver. Only one command is pending.
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-relative","delta_seconds":15,"playback_generation":generation}),
+    )
+    .unwrap();
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        assert!(matches!(state.control, Some(Control::Seek(target)) if target == 45.0));
+        assert!(state.control_busy);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        host.post(
+            "/api/cast/command",
+            json!({"action":"pause","playback_generation":generation})
+        )
+        .unwrap_err()
+        .code,
+        "cast_busy"
+    );
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.control = None;
+        state.control_busy = false;
+        Ok(())
+    })
+    .unwrap();
+    host.post(
+        "/api/cast/command",
+        json!({"action":"pause","playback_generation":generation}),
+    )
+    .unwrap();
+    assert_eq!(
+        host.post(
+            "/api/cast/command",
+            json!({"action":"play","playback_generation":generation})
+        )
+        .unwrap_err()
+        .code,
+        "cast_busy"
+    );
+    assert_eq!(
+        host.post("/api/player/key-shift", json!({"key_shift":2}))
+            .unwrap_err()
+            .code,
+        "cast_setting_unavailable"
+    );
+    assert_eq!(
+        host.post(
+            "/api/player/av-delay-action",
+            json!({"type":"adjust","delta_ms":20})
+        )
+        .unwrap_err()
+        .code,
+        "cast_setting_unavailable"
+    );
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual live producer and HTTP endpoint"]
+fn learned_live_mode_pause_resume_mode_switch_and_connect_cancellation() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    host.use_long_media();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
+    host.post("/api/cast/command",json!({"command":"cast.set_device_learning","device_key":key,"revision":host.snapshot()["revision"],"learned_mode":"live","learned_variant":"original"})).unwrap();
+    host.connect(renderer.clone());
+    assert_eq!(host.snapshot()["cast"]["effective_mode"], "live");
+    host.wait(|_| receiver.state.lock().unwrap().bytes > 0);
+    let first = host.snapshot()["cast"]["generation"].as_u64().unwrap();
+    assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+    host.command("play");
+    assert!(host.snapshot()["cast"]["generation"].as_u64().unwrap() > first);
+    host.command("pause");
+    host.post("/api/cast/command",json!({"command":"cast.set_device_mode","device_key":key,"revision":host.snapshot()["revision"],"mode":"file"})).unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["effective_mode"] == "file"
+            && s["cast"]["busy"] == false
+            && s["cast"]["is_paused"] == true
+    });
+    assert_eq!(
+        snap["cast"]["learned_mode"], "live",
+        "manual choice must not erase learned preference"
+    );
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    let began = Instant::now();
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert!(began.elapsed() < Duration::from_secs(3));
+    let count = receiver.state.lock().unwrap().actions.len();
+    thread::sleep(Duration::from_millis(2200));
+    assert_eq!(receiver.state.lock().unwrap().actions.len(), count);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual live producer and HTTP endpoint"]
+fn long_gop_live_keeps_l1_dsp_and_keyframe_seeks() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    host.use_video("long-gop-12s.mp4");
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
+    host.post("/api/cast/command",json!({"command":"cast.set_device_learning","device_key":key,"revision":host.snapshot()["revision"],"learned_mode":"live","learned_variant":"original"})).unwrap();
+    host.connect(renderer);
+    host.wait(|_| receiver.state.lock().unwrap().bytes > 0);
+    let snap = host.snapshot();
+    assert_eq!(snap["cast"]["effective_mode"], "live");
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
+    let uri = receiver.state.lock().unwrap().uri.clone();
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
+    // Playback must remain in the same generation beyond the old cutoff at
+    // four media seconds. The producer leads the receiver by at most 1.9 s.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(host.snapshot()["media_output"]["pipeline_level"], "L1");
+    assert_eq!(receiver.state.lock().unwrap().uri, uri);
+    // Live Seek restarts the producer (a new generation and URI) from the
+    // keyframe before the target, never with a receiver SOAP Seek.
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    let playback = snap["playback_generation"].clone();
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":11,"playback_generation":playback}),
+    )
+    .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["busy"] == false
+            && s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_ne!(receiver.state.lock().unwrap().uri, uri);
+    assert!(
+        !receiver
+            .state
+            .lock()
+            .unwrap()
+            .actions
+            .iter()
+            .any(|a| a == "Seek")
+    );
+    let position = snap["cast"]["position"].as_f64().unwrap();
+    assert!(
+        (10.0..=12.0).contains(&position),
+        "keyframe origin: {position}"
+    );
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
+}
+
+fn set_count(receiver: &Receiver) -> usize {
+    receiver
+        .state
+        .lock()
+        .unwrap()
+        .actions
+        .iter()
+        .filter(|a| *a == "SetAVTransportURI")
+        .count()
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    host.use_video("long-gop-12s.mp4");
+    let renderer = receiver.renderer();
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
+    host.connect(renderer);
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    assert_eq!(snap["cast"]["effective_mode"], "file");
+    // The ten-second GOP stays eligible for regeneration with DSP.
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    let sets = set_count(&receiver);
+    host.post("/api/player/key-shift", json!({"key_shift":1}))
+        .unwrap();
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_eq!(set_count(&receiver), sets + 1, "one settled regeneration");
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
+    // The growing render starts at the keyframe before the position: the
+    // receiver is not seeked into it.
+    assert!(
+        !receiver
+            .state
+            .lock()
+            .unwrap()
+            .actions
+            .iter()
+            .any(|a| a == "Seek")
+    );
+    // Paused: the edit waits for Play instead of replaying the receiver.
+    host.command("pause");
+    let paused = host.snapshot()["cast"]["generation"].as_u64().unwrap();
+    let sets = set_count(&receiver);
+    host.post("/api/player/key-shift", json!({"key_shift":0}))
+        .unwrap();
+    thread::sleep(Duration::from_millis(2500));
+    let snap = host.snapshot();
+    assert_eq!(snap["cast"]["generation"].as_u64().unwrap(), paused);
+    assert_eq!(snap["cast"]["is_paused"], true);
+    assert_eq!(set_count(&receiver), sets);
+    host.command("play");
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > paused
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_eq!(snap["cast"]["is_paused"], false);
+    assert_eq!(set_count(&receiver), sets + 1);
+}
+
+// Hold the global AppState test lock while using this fixture. The native T3
+// producer and receiver remain real; only the L1 capability result is replaced.
+struct WithoutL1;
+
+impl WithoutL1 {
+    fn new() -> Self {
+        assert!(!media::TEST_L1_UNAVAILABLE.swap(true, Ordering::AcqRel));
+        Self
+    }
+}
+
+impl Drop for WithoutL1 {
+    fn drop(&mut self) {
+        media::TEST_L1_UNAVAILABLE.store(false, Ordering::Release);
+    }
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
+fn file_mode_without_l1_keeps_t3_and_rejects_dsp_edits() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let _without_l1 = WithoutL1::new();
+    let receiver = Receiver::new();
+    let host = Host::new();
+    host.use_video("long-gop-12s.mp4");
+    let renderer = receiver.renderer();
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
+    host.connect(renderer);
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    assert_eq!(snap["cast"]["effective_mode"], "file");
+    assert_eq!(snap["media_output"]["pipeline_level"], "L0");
+    assert_eq!(snap["media_output"]["pipeline_reason"], "l1_unavailable");
+    assert_eq!(
+        host.post("/api/player/key-shift", json!({"key_shift":2}))
+            .unwrap_err()
+            .code,
+        "cast_setting_unavailable"
+    );
+}
+
+fn with_l0_file_tracks(check: impl FnOnce(&Host, &Receiver, &Value)) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let _without_l1 = WithoutL1::new();
+    let receiver = Receiver::new();
+    let host = Host::with_initial_storage(30, None, true);
+    host.use_video("long-gop-12s.mp4");
+    let renderer = receiver.renderer();
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
+    host.connect(renderer);
+    let before = host.wait(|s| s["media_output"]["audio_track_switch"] == "remux");
+    check(&host, &receiver, &before);
+}
+
+fn track_file_bytes(receiver: &Receiver) -> Vec<u8> {
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap()
+        .get(uri)
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .unwrap()
+        .to_vec()
+}
+
+fn select_file_part(host: &Host, before: &Value, variant: &str) -> Result<Value, ApiError> {
+    let item = &before["current_item"];
+    host.post("/api/player/audio-variant", json!({"item_id":item["id"],"expected_item_incarnation_id":item["item_incarnation_id"],"variant_id":variant}))
+}
+
+fn pause_before_track_switch(host: &Host) {
+    host.command("pause");
+    host.wait(|s| {
+        s["media_output"]["status"] == "paused"
+            && s["media_output"]["audio_track_switch"] == "remux"
+    });
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
+fn l0_file_track_commit_requires_receiver_delivery_and_rejected_uri_restores_old_track() {
+    with_l0_file_tracks(|host, receiver, before| {
+        let original_bytes = track_file_bytes(receiver);
+        let select = |variant| select_file_part(host, before, variant);
+        let original = receiver.state.lock().unwrap().uri.clone();
+        assert_eq!(select("missing").unwrap_err().code, "cast_track_not_cached");
+        assert_eq!(
+            host.snapshot()["playback_generation"],
+            before["playback_generation"]
+        );
+        receiver.state.lock().unwrap().reject_next_sets = 2;
+        select("alternate").unwrap();
+        let rolled_back = host.wait(|s| {
+            s["cast"]["error_code"] == "cast_track_rejected" && s["cast"]["busy"] == false
+        });
+        assert_eq!(
+            rolled_back["current_item"]["selected_audio_variant_id"],
+            "p1"
+        );
+        assert_eq!(
+            rolled_back["playback_generation"],
+            before["playback_generation"]
+        );
+        assert_eq!(
+            rolled_back["media_output"]["last_error"],
+            "cast_track_rejected"
+        );
+        assert_ne!(receiver.state.lock().unwrap().uri, original);
+        assert_eq!(track_file_bytes(receiver), original_bytes);
+        assert!(
+            receiver
+                .state
+                .lock()
+                .unwrap()
+                .actions
+                .iter()
+                .any(|a| a == "Seek")
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
+fn l0_file_track_two_missed_deliveries_restore_original_body_and_selection() {
+    with_l0_file_tracks(|host, receiver, before| {
+        let original_bytes = track_file_bytes(receiver);
+        let select = |variant| select_file_part(host, before, variant);
+        pause_before_track_switch(host);
+        let baseline = receiver.state.lock().unwrap().set_uris.len();
+        receiver.state.lock().unwrap().skip_pulls = 2;
+        select("alternate").unwrap();
+        host.wait(|s| s["media_output"]["audio_track_switch"] == "switching");
+        assert_eq!(
+            with_app(|app| app.native_snapshot(false)).unwrap()["media_output"]["audio_track_switch"],
+            "switching"
+        );
+        assert_eq!(select("alternate").unwrap_err().code, "cast_track_pending");
+        let restored = host.wait(|s| {
+            s["media_output"]["last_error"] == "cast_track_no_delivery"
+                && s["cast"]["busy"] == false
+        });
+        assert_eq!(restored["media_output"]["status"], "paused");
+        assert_eq!(restored["current_item"]["selected_audio_variant_id"], "p1");
+        assert_eq!(
+            restored["playback_generation"],
+            before["playback_generation"]
+        );
+        assert_eq!(track_file_bytes(receiver), original_bytes);
+        assert_eq!(receiver.state.lock().unwrap().state, "PAUSED_PLAYBACK");
+        let state = receiver.state.lock().unwrap();
+        let uris = &state.set_uris[baseline..];
+        assert_eq!(uris.len(), 3);
+        assert_eq!(uris[0], uris[1]);
+        assert_ne!(uris[1], uris[2]);
+    });
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
+fn l0_file_track_first_delivery_missed_retry_commits_new_body_and_selection() {
+    with_l0_file_tracks(|host, receiver, before| {
+        let original_bytes = track_file_bytes(receiver);
+        let select = |variant| select_file_part(host, before, variant);
+        pause_before_track_switch(host);
+        let baseline = receiver.state.lock().unwrap().set_uris.len();
+        let retry_start = {
+            let mut state = receiver.state.lock().unwrap();
+            state.skip_pulls = 1;
+            state.actions.len()
+        };
+        select("alternate").unwrap();
+        let after = host.wait(|s| {
+            s["current_item"]["selected_audio_variant_id"] == "alternate"
+                && s["cast"]["busy"] == false
+        });
+        assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
+        assert_eq!(
+            after["playback_generation"].as_u64().unwrap(),
+            before["playback_generation"].as_u64().unwrap() + 1
+        );
+        assert_eq!(after["media_output"]["pipeline_level"], "L0");
+        assert_eq!(after["media_output"]["status"], "paused");
+        assert_eq!(receiver.state.lock().unwrap().state, "PAUSED_PLAYBACK");
+        assert_ne!(track_file_bytes(receiver), original_bytes);
+        {
+            let state = receiver.state.lock().unwrap();
+            let uris = &state.set_uris[baseline..];
+            assert_eq!(uris.len(), 2);
+            assert_eq!(uris[0], uris[1]);
+            assert_eq!(
+                state.actions[retry_start..]
+                    .windows(4)
+                    .filter(|a| *a == ["Stop", "GetTransportInfo", "SetAVTransportURI", "Play"])
+                    .count(),
+                2
+            );
+        }
+        assert_eq!(after["playlist"], before["playlist"]);
+        assert_eq!(after["queue_version"], before["queue_version"]);
+        // This receiver accepts the new file but rejects REL_TIME for every URI.
+        host.post("/api/cast/command", json!({"action":"seek-absolute","playback_generation":after["playback_generation"],"target_seconds":5})).unwrap();
+        host.wait(|s| s["cast"]["busy"] == false && s["cast"]["position"] == 5.0);
+        let start = {
+            let mut state = receiver.state.lock().unwrap();
+            state.fault_on = Some("Seek");
+            state.actions.len()
+        };
+        select("p1").unwrap();
+        let switched = host.wait(|s| {
+            s["current_item"]["selected_audio_variant_id"] == "p1" && s["cast"]["busy"] == false
+        });
+        assert_eq!(switched["cast"]["position"], 0.0);
+        assert_eq!(switched["media_output"]["status"], "paused");
+        assert_eq!(switched["cast"]["connected"], true);
+        let state = receiver.state.lock().unwrap();
+        assert!(
+            state.actions[start..].windows(6).any(|a| a
+                == [
+                    "Stop",
+                    "GetTransportInfo",
+                    "SetAVTransportURI",
+                    "Play",
+                    "Seek",
+                    "Pause"
+                ]),
+            "{:?}",
+            &state.actions[start..]
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real T3 and a held SOAP query"]
+fn l0_file_track_does_not_publish_after_current_is_replaced_during_capability_query() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let _without_l1 = WithoutL1::new();
+    let host = Host::with_initial_storage(30, None, true);
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
+    host.connect(renderer);
+    let before = host.wait(|s| s["media_output"]["audio_track_switch"] == "remux");
+    let sets = set_count(&receiver);
+    receiver.query_hold.store(true, Ordering::Release);
+    host.post(
+        "/api/player/audio-variant",
+        json!({
+            "item_id":before["current_item"]["id"],
+            "expected_item_incarnation_id":before["current_item"]["item_incarnation_id"],
+            "variant_id":"alternate",
+        }),
+    )
+    .unwrap();
+    let negotiating =
+        host.wait(|_| with_app(|app| Ok(app.native().cast.capability_probe_running)).unwrap());
+    assert_eq!(
+        negotiating["cast"]["generation"], before["cast"]["generation"],
+        "the original file is still published"
+    );
+    host.post(
+        "/api/playlist/remove",
+        json!({"item_id":before["current_item"]["id"]}),
+    )
+    .unwrap();
+    receiver.query_hold.store(false, Ordering::Release);
+    let next = host.wait(|s| {
+        s["current_item"]["id"] == "song-two" && s["media_output"]["audio_track_switch"] == "remux"
+    });
+    assert_eq!(set_count(&receiver), sets + 1, "only the new song was sent");
+    assert_eq!(
+        next["cast"]["generation"].as_u64().unwrap(),
+        before["cast"]["generation"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        next["playback_generation"].as_u64().unwrap(),
+        before["playback_generation"].as_u64().unwrap() + 1
+    );
+}
+
+#[path = "platform_tests.rs"]
+mod platform_tests;
+#[path = "tests_round1.rs"]
+mod round1;
+
+#[path = "self_test/scenarios.rs"]
+mod self_test_scenarios;
+
+/// The Host's paused scrub reaches Rust only through a status receipt.
+#[test]
+fn review_round2_host_page_paused_seek_during_backoff_keeps_the_new_position() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let snapshot = host.snapshot();
+    let generation = snapshot["playback_generation"].as_u64().unwrap();
+    let item = &snapshot["current_item"];
+    host.post("/api/player/claim-program", json!({"playback_generation":generation,"item_incarnation_id":item["item_incarnation_id"],"artifact_set_id":item["artifact_set_id"]})).unwrap();
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.operation = 12;
+        state.playback_generation = generation;
+        state.owns_playback = true;
+        state.output_enabled = true;
+        state.connected = true;
+        state.selected = Some("receiver".into());
+        state.position = 21.0;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    let report =
+        |sequence, position| {
+            host.post("/api/player/status", json!({
+            "playback_generation":generation,"item_id":item["id"],"status_sequence":sequence,
+            "observed_phase":"paused","is_paused":true,
+            "play_intent":false,"current_time":position,"duration":120
+        })).unwrap()
+        };
+    report(1, 0.0);
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    for _ in 0..2 {
+        let seq = host.snapshot()["player_control_command"]["seq"].clone();
+        host.post("/api/player/control-ack", json!({"seq":seq}))
+            .unwrap();
+    }
+    report(2, 21.0);
+    report(3, 20.0);
+    report(4, 22.0);
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    // The user drags the Host progress bar while paused (app.js local branch of
+    // handlePresentationHostControl / native video controls): no
+    // /api/player/control request, only the new observed position.
+    report(5, 50.0);
+    assert!(host.snapshot()["cast"]["auto_reconnect"].is_null());
+    worker::restore(12, Some("cancelled".into()));
+    let local = host.snapshot();
+    assert_eq!(local["player_status"]["current_time"], 50.0);
+    assert_eq!(local["player_status"]["is_paused"], true);
+    assert!(local["player_control_command"].is_null());
+}
+
+/// Review round 3 (A-F1 follow-up) repro: the Host posts its status and the
+/// handback ACK from the same tick on separate connections, so Rust can accept
+/// a report sampled before the handback seek (the paused-muted position kept
+/// during casting) after the ACK. Without first seeing the Host reach the
+/// handback point, that stale sample reads as a user scrub and ends recovery.
+#[test]
+fn review_round3_stale_pre_handback_report_after_ack_keeps_reconnect() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let snapshot = host.snapshot();
+    let generation = snapshot["playback_generation"].as_u64().unwrap();
+    let item = &snapshot["current_item"];
+    host.post("/api/player/claim-program", json!({"playback_generation":generation,"item_incarnation_id":item["item_incarnation_id"],"artifact_set_id":item["artifact_set_id"]})).unwrap();
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.operation = 12;
+        state.playback_generation = generation;
+        state.owns_playback = true;
+        state.output_enabled = true;
+        state.connected = true;
+        state.selected = Some("receiver".into());
+        state.position = 21.0;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    for _ in 0..2 {
+        let seq = host.snapshot()["player_control_command"]["seq"].clone();
+        host.post("/api/player/control-ack", json!({"seq":seq}))
+            .unwrap();
+    }
+    let report =
+        |sequence, position| {
+            host.post("/api/player/status", json!({
+            "playback_generation":generation,"item_id":item["id"],"status_sequence":sequence,
+            "observed_phase":"paused","is_paused":true,
+            "play_intent":false,"current_time":position,"duration":120
+        }))
+        };
+    // Sampled before the seek was applied, delivered after the ACK.
+    report(1, 3.0).unwrap();
+    assert_eq!(
+        host.snapshot()["cast"]["auto_reconnect"]["attempt"],
+        1,
+        "a pre-handback sample ended automatic recovery"
+    );
+    report(3, 21.0).unwrap();
+    assert_eq!(report(2, 3.0).unwrap_err().code, "stale_status");
+    assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+    report(4, 50.0).unwrap();
+    let local = host.snapshot();
+    assert!(local["cast"]["auto_reconnect"].is_null());
+    assert_eq!(local["player_status"]["current_time"], 50.0);
+    assert_eq!(local["player_status"]["is_paused"], true);
+}

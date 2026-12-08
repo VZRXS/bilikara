@@ -59,6 +59,10 @@ pub(crate) fn prepare_import(mut seed: AppStateSeed) -> Result<AppStateSeed, Str
 impl AppStateData {
     pub(super) fn native_checkpoint(&self) -> AppStateSeed {
         let mut seed = AppStateSeed {
+            user_sync: self.user_sync.checkpoint(),
+            last_playback_generation: self.playback_generation,
+            queue_departures: self.queue_departures.clone(),
+            stable_cycle_cursor: self.stable_cycle_cursor.clone(),
             automatic_volume: self.automatic_volume.clone(),
             playback_mode: self.playback_mode.clone(),
             player_settings: self.player_settings.clone(),
@@ -86,6 +90,55 @@ impl AppStateData {
 }
 
 impl AppState {
+    #[cfg(feature = "native-host")]
+    pub(crate) fn initialize_native_startup(
+        &mut self,
+        directory: &Path,
+        initial: AppStateSeed,
+    ) -> AppStateResponse {
+        if self.data.is_some() {
+            return self.initialize_native(directory, initial);
+        }
+        self.native_startup_pending = true;
+        let response = self.initialize_native(directory, initial);
+        if response.error().is_some() {
+            self.native_startup_pending = false;
+        }
+        response
+    }
+
+    #[cfg(feature = "native-host")]
+    pub(crate) fn commit_native_startup(&mut self) -> AppStateResponse {
+        if self.native_startup_pending {
+            let Some(data) = self.data.as_ref() else {
+                return uninitialized_response();
+            };
+            let Some(storage) = self.native_storage.as_mut() else {
+                return invalid_request_response(
+                    "native_storage_conflict",
+                    "Native startup has no persistence owner",
+                );
+            };
+            if let Err(error) = storage.save(data.native_checkpoint()) {
+                return storage_error_response(error);
+            }
+            self.native_startup_pending = false;
+            if self.cast_startup_dirty {
+                if let Some(storage) = &self.cast_storage
+                    && storage.save(&data.cast).is_err()
+                {
+                    eprintln!(
+                        "[cast-storage] startup preferences unavailable; preserving original file"
+                    );
+                }
+                self.cast_startup_dirty = false;
+            }
+        }
+        self.execute(AppStateRequest::Snapshot {
+            schema_version: SCHEMA_VERSION,
+        })
+    }
+
     pub(super) fn initialize_native(
         &mut self,
         directory: &Path,
@@ -136,11 +189,19 @@ impl AppState {
             // prompt. Reloading a WebView/re-entering initialization is not a
             // new launch; reopening the checkpoint in a new process is.
             data.native_session_choice_pending = needs_session_choice;
+            let (storage, preferences) = cast::storage::Storage::load(directory);
+            data.cast = preferences;
+            self.cast_storage = Some(storage);
         }
         response
     }
 
     pub(super) fn persist_native(&mut self, next: &AppStateData) -> Result<(), NativeStorageError> {
+        if self.native_startup_pending {
+            // Startup workers can update AppState before Ready. The final
+            // startup commit saves their latest authoritative checkpoint once.
+            return Ok(());
+        }
         if let Some(storage) = self.native_storage.as_mut() {
             storage.save(next.native_checkpoint())?;
         }
@@ -155,7 +216,7 @@ pub(super) fn storage_error_response(error: NativeStorageError) -> AppStateRespo
         error: AppStateError {
             kind: error.kind.to_owned(),
             message: error.message,
-            details: None,
+            details: Some(error.details),
         },
     })
 }
@@ -203,6 +264,122 @@ mod tests {
 
     fn played() -> SessionPlayedEntry {
         serde_json::from_value(json!({"key":"song:1", "item_id":"song", "display_title":"Song", "title":"Song", "part_title":"P1", "original_url":"https://example.test/video", "resolved_url":"https://example.test/video?p=1", "bvid":"BV1z84y1p7oS", "aid":1, "cid":2, "page":1, "played_at":10})).unwrap()
+    }
+
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn failed_native_startup_keeps_the_checkpoint_and_generation_until_commit() {
+        let directory = TestDirectory::new();
+        let mut first = AppState::default();
+        let mut initial = seed();
+        initial.last_playback_generation = 13;
+        assert_eq!(
+            snapshot(first.initialize_native(&directory.0, initial)).playback_generation,
+            14
+        );
+        drop(first);
+        let before = directory.bytes();
+
+        let mut app = AppState::default();
+        let pending = snapshot(app.initialize_native_startup(&directory.0, seed()));
+        assert_eq!(pending.playback_generation, 15);
+        assert_eq!(directory.bytes(), before);
+        assert_eq!(
+            snapshot(app.initialize_native_startup(&directory.0, seed())),
+            pending
+        );
+        snapshot(app.execute(AppStateRequest::SetVolume {
+            schema_version: 1,
+            volume_percent: 35,
+            expected_item_incarnation_id: None,
+            now: 20.0,
+        }));
+        assert_eq!(directory.bytes(), before);
+        app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+        assert!(app.native_storage.is_none());
+        assert!(!app.native_startup_pending);
+        assert_eq!(directory.bytes(), before);
+
+        let restored = snapshot(app.initialize_native_startup(&directory.0, seed()));
+        assert_eq!(restored.playback_generation, 15);
+        assert_eq!(restored.player_settings.volume_percent, 100);
+        assert_eq!(directory.bytes(), before);
+        snapshot(app.commit_native_startup());
+        assert_eq!(saved(&directory).last_playback_generation, 15);
+        assert!(!app.native_startup_pending);
+        snapshot(app.execute(AppStateRequest::SetVolume {
+            schema_version: 1,
+            volume_percent: 45,
+            expected_item_incarnation_id: None,
+            now: 21.0,
+        }));
+        assert_eq!(saved(&directory).player_settings.volume_percent, 45);
+    }
+
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn fresh_native_startup_writes_its_first_checkpoint_only_on_commit() {
+        let directory = TestDirectory::new();
+        let mut app = AppState::default();
+        let pending = snapshot(app.initialize_native_startup(&directory.0, seed()));
+        assert_eq!(pending.playback_generation, 1);
+        assert!(!directory.0.join("host-state.json").exists());
+        assert_eq!(snapshot(app.commit_native_startup()), pending);
+        let committed = directory.bytes();
+        assert_eq!(saved(&directory).last_playback_generation, 1);
+        assert_eq!(snapshot(app.commit_native_startup()), pending);
+        assert_eq!(directory.bytes(), committed);
+    }
+
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn cast_preferences_wait_for_ready_and_failed_startup_discards_pending_changes() {
+        use super::cast::{Device, Mode};
+        let directory = TestDirectory::new();
+        let path = directory.0.join("cast-devices.json");
+        let key = "0123456789abcdef0123456789abcdef";
+        let mut app = AppState::default();
+        let revision = snapshot(app.initialize_native_startup(&directory.0, seed())).revision;
+        app.cast_set_device(
+            key,
+            revision,
+            Device {
+                mode: Mode::Live,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert!(!directory.0.join("cast-devices.pending").exists());
+        app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+        let revision = snapshot(app.initialize_native_startup(&directory.0, seed())).revision;
+        assert!(app.cast_preferences().unwrap().devices.is_empty());
+        app.cast_set_device(
+            key,
+            revision,
+            Device {
+                mode: Mode::File,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!path.exists());
+        snapshot(app.commit_native_startup());
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["devices"][key]["mode"], "file");
+        assert!(!String::from_utf8_lossy(&directory.bytes()).contains("\"cast\""));
+        app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+        std::fs::write(&path, b"{broken").unwrap();
+        let revision = snapshot(app.initialize_native_startup(&directory.0, seed())).revision;
+        assert_eq!(
+            app.cast_set_device(key, revision, Device::default())
+                .unwrap_err()
+                .code,
+            "persistence_error"
+        );
+        snapshot(app.commit_native_startup());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
     }
 
     #[cfg(feature = "native-host")]
@@ -283,6 +460,80 @@ mod tests {
         assert_eq!(
             app.native_pool_config("user:Bob", &json!({"uid_weight":0}))["uid_weight"],
             50
+        );
+    }
+
+    #[test]
+    fn default_audio_track_checkpoint_and_queue_restore() {
+        let directory = TestDirectory::new();
+        let mut initial = serde_json::to_value(seed()).unwrap();
+        initial["player_settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default_audio_track");
+        initial["backup"] = json!({"current_item":item("backup"),"updated_at":10});
+        let mut backup_with_host_setting = initial["backup"].clone();
+        backup_with_host_setting["default_audio_track"] = json!("prefer_off_vocal");
+        assert!(serde_json::from_value::<BackupSeed>(backup_with_host_setting).is_err());
+        fs::write(
+            directory.0.join("host-state.json"),
+            serde_json::to_vec(&json!({"schema_version":1,"state":initial})).unwrap(),
+        )
+        .unwrap();
+        let mut app = AppState::default();
+        let before = snapshot(app.initialize_native(&directory.0, seed()));
+        assert_eq!(
+            before.player_settings.default_audio_track,
+            DefaultAudioTrack::Default
+        );
+        for invalid in [
+            json!("off"),
+            json!(null),
+            json!(false),
+            json!(1),
+            json!({"prefer_off_vocal":null}),
+        ] {
+            assert!(serde_json::from_value::<AppStateRequest>(json!({
+                "command":"set_default_audio_track","schema_version":1,"now":20,"default_audio_track":invalid
+            })).is_err());
+            assert!(
+                serde_json::from_value::<PlayerSettingsSeed>(
+                    json!({"default_audio_track":invalid})
+                )
+                .is_err()
+            );
+        }
+        let changed = snapshot(app.execute(AppStateRequest::SetDefaultAudioTrack {
+            schema_version: 1,
+            default_audio_track: DefaultAudioTrack::PreferOffVocal,
+            now: 20.0,
+        }));
+        assert_eq!(before.playback_generation, changed.playback_generation);
+        assert_eq!(changed.history, before.history);
+        assert_eq!(changed.playlist, before.playlist);
+        assert!(changed.backup.available);
+        let restored = snapshot(app.execute(AppStateRequest::RestoreBackup {
+            schema_version: 1,
+            reset_av_delay: false,
+            now: 21.0,
+        }));
+        assert_eq!(restored.current_item.unwrap().id, "backup");
+        assert_eq!(
+            restored.player_settings.default_audio_track,
+            DefaultAudioTrack::PreferOffVocal
+        );
+        assert_eq!(
+            saved(&directory).player_settings.default_audio_track,
+            DefaultAudioTrack::PreferOffVocal
+        );
+        drop(app);
+        let mut app = AppState::default();
+        snapshot(app.initialize_native(&directory.0, seed()));
+        assert_eq!(
+            resolve_session(&mut app, true)
+                .player_settings
+                .default_audio_track,
+            DefaultAudioTrack::PreferOffVocal
         );
     }
 
@@ -629,6 +880,7 @@ mod tests {
         initial.current_item = Some(queued.clone());
         initial.playlist = vec![queued.clone()];
         initial.backup = Some(BackupSeed {
+            stable_cycle_cursor: None,
             current_item: Some(queued.clone()),
             playlist: vec![queued],
             played_session: None,
@@ -666,6 +918,7 @@ mod tests {
         let mut state = AppState::default();
         let mut initial = seed();
         initial.backup = Some(BackupSeed {
+            stable_cycle_cursor: None,
             current_item: Some(item("backup")),
             playlist: vec![],
             played_session: None,
@@ -736,6 +989,7 @@ mod tests {
             items: initial.session_played.clone(),
         });
         initial.backup = Some(BackupSeed {
+            stable_cycle_cursor: None,
             current_item: initial.current_item.clone(),
             playlist: initial.playlist.clone(),
             played_session: initial.previous_session.clone(),
@@ -1086,6 +1340,56 @@ mod tests {
     }
 
     #[test]
+    fn eos_finalization_during_cast_transition_persists_before_promotion_and_is_idempotent() {
+        let directory = TestDirectory::new();
+        let mut state = AppState::default();
+        let mut initial = seed();
+        initial.current_item = Some(item("first"));
+        initial.playlist = vec![item("second")];
+        let current = snapshot(state.initialize_native(&directory.0, initial));
+        snapshot(state.execute(AppStateRequest::MarkCurrentItemStarted {
+            schema_version: 1,
+            item_id: "first".into(),
+            now: 40.0,
+        }));
+        let eos = |now| AppStateRequest::FinalizeCurrentPlayback {
+            schema_version: 1,
+            expected_playback_generation: current.playback_generation,
+            now,
+        };
+        // This timestamp exposed a one-ULP change with serde_json's default
+        // float parser when a checkpoint was read back and committed again.
+        let eos_at = 1_796_261_913.564_424_3;
+        let ended = snapshot(state.execute(eos(eos_at)));
+        assert_eq!(ended.current_item.as_ref().unwrap().id, "first");
+        assert_eq!(ended.playback_generation, current.playback_generation);
+        let committed = saved(&directory);
+        assert_eq!(committed.session_played.len(), 1);
+        assert_eq!(committed.session_played[0].ended_at, Some(eos_at));
+        let bytes = directory.bytes();
+        snapshot(state.execute(eos(eos_at + 1.0)));
+        assert_eq!(directory.bytes(), bytes);
+
+        drop(state);
+        let mut reopened = AppState::default();
+        let restored = snapshot(reopened.initialize_native(&directory.0, seed()));
+        assert_eq!(restored.session_played, committed.session_played);
+        assert_eq!(
+            reopened.execute(eos(eos_at + 10.0)).error().unwrap().kind,
+            "playback_generation_mismatch"
+        );
+        let promoted = snapshot(reopened.execute(AppStateRequest::AdvanceToNext {
+            schema_version: 1,
+            expected_playback_generation: restored.playback_generation,
+            expected_queue_version: None,
+            reset_av_delay: false,
+            now: eos_at + 11.0,
+        }));
+        assert_eq!(promoted.current_item.unwrap().id, "second");
+        assert_eq!(saved(&directory).session_played, committed.session_played);
+    }
+
+    #[test]
     fn runtime_only_changes_do_not_rewrite_checkpoint_and_reset_cannot_revive_backup() {
         let directory = TestDirectory::new();
         let mut state = AppState::default();
@@ -1096,6 +1400,7 @@ mod tests {
         entry.item_id = "playing".into();
         initial.session_played = vec![entry];
         initial.backup = Some(BackupSeed {
+            stable_cycle_cursor: None,
             current_item: Some(item("backup")),
             playlist: vec![],
             played_session: None,
@@ -1152,5 +1457,78 @@ mod tests {
         assert!(after.playlist.is_empty());
         assert!(after.session_users.is_empty());
         assert!(reopened.data.as_ref().unwrap().backup.is_none());
+    }
+    #[test]
+    fn r7_priority_restart_preserves_cursor_order_and_private_departure_ring() {
+        let directory = TestDirectory::new();
+        let mut state = AppState::default();
+        let mut initial = seed();
+        initial.session_users = vec!["Alice".into(), "Bob".into(), "Carol".into()];
+        let mut a = item("a");
+        a.requester_name = "Alice".into();
+        let mut b = item("b");
+        b.requester_name = "Bob".into();
+        let mut c = item("c");
+        c.requester_name = "Carol".into();
+        initial.current_item = Some(a);
+        initial.playlist = vec![b, c];
+        snapshot(state.initialize_native(&directory.0, initial));
+        for request in [
+            json!({"schema_version":1,"command":"move_to_next","item_id":"c","now":20}),
+            json!({"schema_version":1,"command":"advance_to_next","expected_playback_generation":1,"now":21}),
+        ] {
+            snapshot(state.execute(serde_json::from_value(request).unwrap()));
+        }
+        let before = saved(&directory);
+        let old_incarnation = before
+            .current_item
+            .as_ref()
+            .unwrap()
+            .item_incarnation_id
+            .clone();
+        let old_cursor = before.stable_cycle_cursor.clone();
+        let events = before.queue_departures.clone();
+        assert_eq!(before.current_item.as_ref().unwrap().id, "c");
+        assert_eq!(
+            before
+                .playlist
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+        drop(state);
+        let mut reopened = AppState::default();
+        let after = snapshot(reopened.initialize_native(&directory.0, seed()));
+        let restored = saved(&directory);
+        assert_eq!(restored.stable_cycle_cursor, old_cursor);
+        assert_eq!(restored.queue_departures, events);
+        assert!(after.playback_generation > before.last_playback_generation);
+        let rejected = reopened.execute(
+            serde_json::from_value(json!({"schema_version":1,"command":"advance_to_next",
+            "expected_playback_generation":before.last_playback_generation,"now":30}))
+            .unwrap(),
+        );
+        assert_eq!(
+            rejected.error().unwrap().kind,
+            "playback_generation_mismatch"
+        );
+        assert_eq!(after.current_item.as_ref().unwrap().id, "c");
+        assert_ne!(
+            after.current_item.as_ref().unwrap().item_incarnation_id,
+            old_incarnation
+        );
+        assert_eq!(
+            after
+                .playlist
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+        assert_eq!(
+            after.current_item.as_ref().unwrap().queue_slot_type,
+            "priority"
+        );
     }
 }

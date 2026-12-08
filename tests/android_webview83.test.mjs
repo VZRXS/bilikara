@@ -9,7 +9,7 @@ import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
 const executable=process.env.BILIKARA_TEST_CHROMIUM83;
 test('WebView 83 generated syntax/layout assets are reproducible; pinned vendor DSP is unchanged', async()=>{
-  for(const [name,output] of await artifacts()) assert.equal(readFileSync(new URL('../static/'+name,import.meta.url),'utf8'),output,name);
+  for(const [name,output] of await artifacts()) assert.equal(readFileSync(new URL('../static/'+name,import.meta.url),'utf8').replace(/\r\n|\r/g,'\n'),output,name);
 });
 test('WebView 83 generation has an explicit portable LF/CRLF text boundary', async t => {
   const directory=mkdtempSync(path.join(tmpdir(),'bilikara-webview83-crlf-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));

@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { before, test } from 'node:test';
+import { chromium } from 'playwright';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { root } from './desktop_construction_support.mjs';
+import { HttpClient, RunningHost, isolatedEnvironment, waitFor } from './native_host_support.mjs';
+import { localServer } from './video_service_fixture.mjs';
+import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
+
+let desktop, android;
+before(async () => {
+  desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
+  android = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+}, {timeout: 300000});
+const evidence=process.env.BILIKARA_USER_SYNC_SCREENSHOTS;
+test('desktop and Android share private sync settings, singer selection and management', {
+  timeout:120000
+},async t=>{
+  const browser=await chromium.launch({headless:true,executablePath:process.env.BILIKARA_BROWSER_EXECUTABLE,
+    args:['--disable-background-networking']});
+  t.after(()=>browser.close());
+  const singer={singer_id:'10000000-0000-4000-8000-000000000001',display_name:'小梅',last_used_at:2,name_updated_at:1};
+  const singers = [singer];
+  for (let i = 2; i <= 30; i++) {
+    singers.push({...singer, last_used_at:1, singer_id: '10000000-0000-4000-8000-'+String(i).padStart(12,'0'), display_name: '歌手 '+i});
+  }
+  const cloud={singers,songs:[],sources:[],favlists:[]};
+  const calls=[];
+  const worker=await localServer(req=>{calls.push(req.method);return {data:cloud};});
+  t.after(()=>worker.close());
+  for(const phone of [false,true]){
+    const home=await mkdtemp(path.join(tmpdir(),'user-sync-ui-')),data=path.join(home,'data');
+    t.after(()=>rm(home,{recursive:true,force:true}));await mkdir(data);
+    if(!phone)await writeFile(path.join(data,'.bilikara-desktop-rust-preview'),'desktop-rust-preview-v1\n');
+    const cookie='DedeUserID=42; SESSDATA=fixture; bili_jct=fixture';
+    await writeFile(path.join(data,phone?'bilibili-login.json':'BBDown.data'),phone?JSON.stringify({schema_version:1,cookie}):cookie);
+    await writeFile(path.join(data,'native-library-defaults.json'),'{"schema_version":1}');
+    const env={...isolatedEnvironment(home),BILIKARA_USER_SYNC_URL:worker.base};
+    const host=await RunningHost.start(phone?android:desktop,home,phone?[data,path.join(root,'static')]:
+      ['--headless','--port','0','--data-dir',data,'--static-dir',path.join(root,'static')],env,phone);
+    const ctx=await browser.newContext({viewport:phone?{width:390,height:844}:{width:1440,height:900},hasTouch:phone,isMobile:phone,locale:'zh-CN'});
+    try{
+      await waitFor(async()=>(await host.api('/api/user-sync')).status==='ready','restore');
+      const remote=new HttpClient(host.base);await remote.request('/remote');
+      assert.equal((await remote.request('/api/user-sync')).status,403);
+      assert.equal('user_sync' in await remote.api('/api/state'),false);
+      await ctx.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
+      await ctx.addInitScript(phone=>{
+        localStorage.setItem('bilikara.update.automatic','false');
+        if(phone)window.BilikaraHostWindow={postMessage(raw){
+          if(raw==='enter'||raw==='exit')return;const {id}=JSON.parse(raw);
+          queueMicrotask(()=>this.onmessage({data:JSON.stringify({id,ok:true,data:{layout:'auto',orientation:'system'}})}));
+        }};
+      },phone);
+      const page=await ctx.newPage();page.setDefaultTimeout(10000);
+      await page.goto(host.bootstrapUrl);
+      await page.waitForFunction(()=>window.BilikaraUserSync && typeof state!=='undefined' && state.data && state.data.user_sync && state.data.user_sync.status==='ready');
+      async function go(name){
+        if(phone){
+          await page.locator('[data-android-page="'+(name==='settings'?'my':name)+'"]').click();
+          if(name==='settings')await page.locator('#android-open-settings').click();
+        }else{await page.locator('#work-rail-'+name).click();}
+      }
+      await go('settings');
+      await page.locator('#user-sync-manage').scrollIntoViewIfNeeded();
+      for(const [language,label] of [['en','Sync is on'],['ja','同期はオンです'],['zh','同步已开启']]){
+        await page.evaluate(l=>setLanguage(l),language);
+        assert.equal(await page.locator('#user-sync-status').innerText(),label);
+        const box=await page.locator('#user-sync-manage').boundingBox();
+        assert.ok(box && box.height>=44 && box.x>=0 && box.x+box.width<=page.viewportSize().width);
+        const pill = await page.locator('#user-sync-manage .settings-tool-button').evaluate(el => ({
+          height:el.getBoundingClientRect().height, fill:getComputedStyle(el).backgroundColor
+        }));
+        assert.equal(pill.height, 30);
+        assert.notEqual(pill.fill, 'rgba(0, 0, 0, 0)');
+      }
+      if(evidence && !phone)await page.screenshot({path:path.join(evidence,'desktop-user-sync.png')});
+      await page.locator('#user-sync-manage').click();
+      const dialog=page.locator('#user-sync-dialog');
+      await dialog.waitFor({state:'visible'});
+      const surface = await dialog.evaluate(el => ({
+        backdrop:getComputedStyle(el,'::backdrop').backgroundColor,
+        blur:getComputedStyle(el).backdropFilter,
+        closeWidth:el.querySelector('.banner-close').getBoundingClientRect().width
+      }));
+      assert.equal(surface.backdrop === 'rgba(0, 0, 0, 0)', !phone);
+      assert.match(surface.blur, /blur\(/);
+      assert.equal(surface.closeWidth, 32);
+      assert.equal(await dialog.locator('button svg.close-icon').count(), 1);
+      await dialog.locator('.user-sync-row').filter({hasText:'小梅'}).getByText('改名',{exact:true}).click();
+      await dialog.locator('input').fill('新名字');
+      await dialog.getByText('确认',{exact:true}).click();
+      await dialog.getByText('新名字',{exact:true}).waitFor();
+      const area=await dialog.boundingBox();
+      assert.ok(area.x>=0 && area.y>=0 && area.x+area.width<=page.viewportSize().width);
+      if(evidence && phone)await page.screenshot({path:path.join(evidence,'android-user-sync.png')});
+      await page.locator('#user-sync-close').click();
+      if(phone)await page.locator('#android-settings-back').click();
+      await go('users');
+      await page.locator('#user-sync-roster-capacity').waitFor({state:'visible'});
+      assert.match(await page.locator('#user-sync-roster-capacity').innerText(), /30.*关联/);
+      assert.equal(await page.locator('#user-sync-pick-capacity').evaluate(el => el.hidden),false);
+      await page.locator('#user-sync-roster').click();
+      await dialog.locator('.user-sync-row').filter({hasText:'新名字'}).getByText('使用这个名称',{exact:true}).click();
+      await page.waitForFunction(()=>document.querySelector('#requester-select').value==='新名字');
+      assert.equal((await host.api('/api/state')).session_user_entries.length,1);
+      await page.locator('#session-user-input').fill('本场成员');
+      await page.locator('#session-user-form button').click();
+      await page.waitForFunction(()=>state.data.session_users.includes('本场成员'));
+      await page.locator('#user-sync-roster').click();
+      await dialog.locator('#user-sync-member').selectOption({label:'本场成员'});
+      await dialog.locator('.user-sync-row').filter({hasText:'新名字'}).getByText('使用这个名称').click();
+      await page.waitForFunction(()=>document.querySelector('#requester-select').value==='本场成员');
+      const account = await host.api('/api/user-sync');
+      const member = (await host.api('/api/state')).session_user_entries.find(entry => entry.name==='本场成员');
+      assert.equal(account.bindings[member.id], singer.singer_id);
+      assert.equal(Object.keys(account.bindings).length, 2);
+      await go('settings');
+      await page.locator('#user-sync-toggle').click();
+      await page.waitForFunction(()=>document.querySelector('#user-sync-status').textContent==='同步已关闭');
+    }finally{await ctx.close();await host.close();}
+  }
+  assert.deepEqual(calls,['GET','GET']);
+});

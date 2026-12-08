@@ -1,0 +1,10 @@
+<resources>
+    <string name="ear_playback">Ear monitor</string>
+    <string name="ear_stop">Stop listening</string>
+    <string name="remote_mode_expired">This Internet room QR code has expired. Ask the Host for a new code.</string>
+    <string name="remote_mode_host">Return to Host</string>
+    <string name="remote_mode_error">Cannot connect to this Host.</string>
+    <string name="remote_mode_scan">Scan again</string>
+    <string name="remote_mode_retry">Retry connection</string>
+    <string name="remote_mode_leave_question">Return to the Host on this device?</string>
+</resources>

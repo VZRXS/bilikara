@@ -119,6 +119,8 @@ pub(crate) struct RebuildPaths {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogCompletion {
+    #[serde(default)]
+    pub authorization: crate::cloudflare_service::AppendAuthorization,
     pub base_url: String,
     pub user_agent: String,
     pub timeout_ms: u64,
@@ -214,6 +216,14 @@ pub(crate) fn interpret(
                 "uid_results": rows, "errors": errors, "favlist_error": favlist_error,
                 "favlist_errors": summary["favlist_errors"].as_array().cloned().unwrap_or_default(),
             });
+            if let Some(skipped) = cache
+                .get("skipped_unqualified")
+                .or_else(|| summary.get("skipped_unqualified"))
+                .and_then(Value::as_u64)
+                .filter(|count| *count > 0)
+            {
+                result["skipped_unqualified"] = json!(skipped);
+            }
             if rebuilt {
                 result["rebuild"] = cache["rebuild"].clone();
             }
@@ -314,6 +324,7 @@ pub(crate) fn complete_catalog(
                 user_agent: catalog.user_agent.clone(),
                 timeout_ms: catalog.timeout_ms,
                 operation: CloudflareOperation::EnqueueAppend {
+                    authorization: catalog.authorization.clone(),
                     entries: outcome.entries.clone(),
                 },
             });
@@ -343,6 +354,26 @@ mod tests {
         assert!(
             added_entries(&reused).is_empty(),
             "shared completion must not fall back to cache rows"
+        );
+    }
+
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn manual_source_status_exports_only_the_worker_skip_count() {
+        let result = native_task(Some(
+            &json!({"favlist_succeeded":1, "skipped_unqualified":3,
+            "unqualified_bvids":["private-id"],"authorization":"private-key"}),
+        ))
+        .result
+        .unwrap();
+        assert_eq!(result["skipped_unqualified"], 3);
+        assert!(!result.to_string().contains("private"));
+        assert!(
+            native_task(Some(&json!({"skipped_unqualified":0})))
+                .result
+                .unwrap()
+                .get("skipped_unqualified")
+                .is_none()
         );
     }
 

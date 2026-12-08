@@ -1,0 +1,24 @@
+// WebKit can report a caught state poll cancelled by navigation as a pageerror.
+export function watchStateReload(page, engineName, hostBase, reportError) {
+  const url = new URL('/api/state', hostBase);
+  const name = 'Fetch API cannot load ' + url.protocol.slice(0, -1);
+  const message = '//' + url.host + url.pathname + ' due to access control checks.';
+  const expected = name + ':' + message;
+  let reloading = false;
+  page.on('pageerror', error => {
+    // WebKit splits at the protocol colon. Playwright versions can leave
+    // either one or both URL slashes at the start of the reported message.
+    const split = error.name === name && (error.message === message || error.message === message.slice(1));
+    if (reloading && engineName === 'webkit' && (error.message === expected || split)) return;
+    reportError(error);
+  });
+  return async function reloadWithState() {
+    reloading = true;
+    try {
+      await page.reload({waitUntil: 'commit'});
+      await page.waitForFunction(() => typeof state !== 'undefined' && Boolean(state.data));
+    } finally {
+      reloading = false;
+    }
+  };
+}

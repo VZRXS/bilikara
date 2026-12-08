@@ -95,14 +95,22 @@ def export_cloudflare_pool_records(secret: str, *, limit: int = 5000, timeout: f
     return _items(_request("export", secret=secret, limit=limit, timeout=timeout), "records")
 
 
-def pending_cloudflare_review_items(secret: str, *, limit: int = 20, export_limit: int = 5000) -> dict:
-    result = _request("pending_review", secret=secret, limit=limit, export_limit=export_limit, timeout=120)
+def pending_cloudflare_review_items(secret: str, *, limit: int = 20, export_limit: int = 5000, keys: list[str] | None = None) -> dict:
+    if keys is None:
+        result = _request("pending_review", secret=secret, limit=limit, export_limit=export_limit, timeout=120)
+    else:
+        result = _request("review_records", secret=secret, keys=keys, timeout=120)
     _items(result)
     return result
 
 
-def approve_cloudflare_review_items(bvids: list[str], secret: str, *, limit: int = 20, export_limit: int = 5000) -> dict:
-    result = _request("approve_review", bvids=bvids, secret=secret, limit=limit, export_limit=export_limit, timeout=120)
+def approve_cloudflare_review_items(bvids: list[str], secret: str, *, limit: int = 20, export_limit: int = 5000, refresh: bool = True) -> dict:
+    result = _request("approve_review", bvids=bvids, secret=secret, limit=limit, export_limit=export_limit, refresh=refresh, timeout=120)
+    if not refresh:
+        approved = result.get("approved_bvids")
+        if not isinstance(approved, list) or any(bvid not in bvids for bvid in approved):
+            raise CatalogError("Invalid Rust review result", code="invalid_response")
+        return result
     if "refresh_error" in result:
         # Rust has confirmed the write but could not refresh the next page.
         # Validate and forward that distinct result; never retry its mutation.

@@ -29,11 +29,12 @@ assert(html.indexOf('/display-identifier.js') < html.indexOf('/display-identifie
   listeners.get('storage')({key: 'bilikara.ui.theme', newValue: 'blue'});
   listeners.get('storage')({key: 'bilikara.ui.language', newValue: 'en'});
   assert.equal(element.dataset.theme, 'blue');assert.equal(element.lang, 'en');
-  assert.equal(nodes.get('display-identifier-role').textContent, 'Audience display');
+  assert.equal(nodes.get('display-identifier-role').textContent, undefined, 'Do not guess the role label before the catalog loads');
   // A late catalog must use the current language, not the opening language.
-  resolveCatalog({ok: true, json: async () => ({languages: {en: {'display.identifierAudience': 'Translated audience'}, ja: {'display.identifierAudience': '古い言語'}}})});
+  resolveCatalog({ok: true, json: async () => ({languages: {en: {'display.identifierAudience': 'Translated audience', 'document.display': 'bilikara Display'}, ja: {'display.identifierAudience': '古い言語'}}})});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(nodes.get('display-identifier-role').textContent, 'Translated audience');
+  assert.equal(document.title, 'bilikara Display');
   assert.equal(channels[0].name, 'bilikara-host-appearance');
   channels[0].receive({data: {theme: 'blue', language: 'ja'}});
   assert.equal(element.dataset.theme, 'blue');assert.equal(element.lang, 'ja');

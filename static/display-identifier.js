@@ -17,11 +17,6 @@
     audience: "display.identifierAudience",
     unavailable: "display.identifierUnavailable",
   };
-  const fallbackLabels = {
-    zh: { host: "当前 Host", audience: "可选观众屏", unavailable: "不可选择" },
-    en: { host: "Current Host", audience: "Audience display", unavailable: "Unavailable" },
-    ja: { host: "現在の Host", audience: "観客用画面", unavailable: "選択不可" },
-  };
 
   let catalog = null;
   const applyTheme = (theme) => {
@@ -32,7 +27,11 @@
     const number = document.getElementById("display-identifier-number");
     const roleLabel = document.getElementById("display-identifier-role");
     if (number) number.textContent = String(displayNumber);
-    if (roleLabel) roleLabel.textContent = catalog?.languages?.[language]?.[roleKeys[role]] || fallbackLabels[language][role];
+    const labels = catalog?.languages?.[language];
+    if (labels) {
+      document.title = labels["document.display"];
+      if (roleLabel) roleLabel.textContent = labels[roleKeys[role]];
+    }
   };
   // External, blocking head script: the native Host's CSP rejects inline
   // scripts. Set the theme before loading CSS, then localize once DOM is ready.

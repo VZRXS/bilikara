@@ -1,15 +1,19 @@
 //! Independent desktop construction and prerequisite tool;
 //! neither links the application Runtime nor executes project Python.
+mod android_apk;
+mod android_libav;
 mod bbdown;
 mod compliance;
 mod config;
 mod files;
+mod ios_libav;
 mod libav;
 mod libav_cache;
 mod libav_prepare;
 #[cfg(test)]
 mod libav_prerequisite_tests;
 mod macos;
+mod mobile_libav;
 mod native_package;
 mod release;
 #[cfg(test)]
@@ -23,7 +27,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("Desktop task failed: {error}");
+        let task = if env::args().nth(1).as_deref() == Some("android-libav") {
+            "Android libav"
+        } else {
+            "Desktop"
+        };
+        eprintln!("{task} task failed: {error}");
         std::process::exit(1);
     }
 }
@@ -50,6 +59,15 @@ fn run() -> Result<()> {
     }
     if action == "prepare-bbdown" {
         return bbdown::run(args.collect());
+    }
+    if action == "verify-android-apk" {
+        return android_apk::run(args.collect());
+    }
+    if action == "ios-libav" {
+        return ios_libav::run(args.collect());
+    }
+    if action == "android-libav" {
+        return android_libav::run(args.collect());
     }
     if action.starts_with("libav-") {
         return libav_prepare::run(action, args.collect());

@@ -1,0 +1,1309 @@
+//! One joined worker owns network resources; all observable state lives in AppState.
+use super::*;
+use crate::app_state::cast::{LearnedMode, Mode, Picture, Variant};
+use crate::app_state::native_session::text;
+use crate::dlna::{
+    CancellationToken, Renderer,
+    diagnostics::{self, SessionTrace},
+};
+use std::sync::Arc;
+
+mod l1;
+mod media;
+pub(crate) mod overlay;
+pub(super) mod pipeline;
+mod projection;
+mod receiver_volume;
+pub(crate) use receiver_volume::Level as ReceiverLevel;
+pub(super) mod self_test;
+mod show;
+mod splice;
+mod wifi_search;
+mod worker;
+pub(crate) use projection::output_command;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Phase {
+    #[default]
+    Idle,
+    Discovering,
+    Connecting,
+    Active,
+    Recovering,
+    WaitingNetwork,
+}
+
+#[derive(Clone)]
+pub(crate) struct Assisted {
+    pub remote: String,
+    pub request: String,
+    pub epoch: String,
+    pub generation: u64,
+}
+
+pub(crate) enum PairingRoom {
+    Raw(String),
+    Prepared(Box<crate::dlna::purek::Room>),
+}
+
+pub(crate) enum Request {
+    Discover(Option<String>),
+    Reconnect,
+    WaitNetwork,
+    Connect {
+        output: crate::cast_platform::OutputLease,
+        renderer: Option<Box<Renderer>>,
+        qr: Option<PairingRoom>,
+        confirmed: bool,
+        location: Option<String>,
+        assisted: Option<Assisted>,
+    },
+    Disconnect,
+}
+
+#[derive(Clone)]
+pub(crate) struct Reconnect {
+    cause: String,
+    generation: u64,
+    room_generation: u64,
+    device: String,
+    position: f64,
+    handback_position_observed: bool,
+    was_paused: bool,
+    attempt: usize,
+    deadline: std::time::Instant,
+    wait: Option<WaitNetwork>,
+}
+
+const WAIT_NETWORK_LIMIT: Duration = Duration::from_secs(600);
+#[derive(Clone)]
+struct WaitNetwork {
+    wake: Arc<tokio::sync::Notify>,
+    attempts: u32,
+    last_attempt: std::time::Instant,
+    network_generation: u64,
+}
+const RECONNECT_BACKOFF: [u64; 3] = [1, 2, 4];
+#[derive(Clone, Debug)]
+pub(crate) enum Control {
+    Pause,
+    Play,
+    Next,
+    Seek(f64),
+    Restart,
+    ProgramChanged,
+    FileTrack {
+        playback_generation: u64,
+        variant: String,
+    },
+    Probe,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub self_test: self_test::State,
+    pub self_test_handoff_active: bool,
+    pub delivered: bool,
+    pub protocol_state: Option<crate::dlna::diagnostics::ProtocolState>,
+    pub protocol_error: Option<String>,
+    pub capability_probe_running: bool,
+    pub sink_protocols: Vec<String>,
+    pub auto_discovery: bool,
+    pub room_generation: u64,
+    pub room_busy: bool,
+    pub room: Option<super::purek::Room>,
+    pub room_error: Option<String>,
+    // Sanitized next-compatible code/stage derived from the failed transport operation.
+    pub room_failure: Option<(String, &'static str)>,
+    // Local output failures do not revoke the receiver connection or room lease.
+    pub output_failure: Option<(String, &'static str)>,
+    /// Nonterminal track-switch result for the current output.
+    pub track_error: Option<&'static str>,
+    pub(super) switching_track: bool,
+    pub connection_id: Option<String>,
+    pub reconnect: Option<Reconnect>,
+    #[cfg(test)]
+    pub(super) fixture_network_wait: Option<Duration>,
+    pub(super) held_output: Option<crate::cast_platform::OutputLease>,
+    pub(super) discovery_outcome: Option<&'static str>,
+    pub(super) discovery_hint: Option<&'static str>,
+    pub(super) address_confirmed: bool,
+    pub connection_cancel: Option<CancellationToken>,
+    pub offset_mode: bilikara_rust::output_audio::OffsetMode,
+    pub observation_sequence: u64,
+    pub published_resume: Option<Value>,
+    /// The published handback is still the local intent: the Host has not yet
+    /// reported a status consistent with it after its commands drained.
+    pub resume_status_pending: bool,
+    /// Latest Host-reported logical play intent: (playback generation, item, playing).
+    pub local_play_intent: Option<(u64, String, bool)>,
+    pub network_facts: crate::cast_platform::NetworkFacts,
+    pub platform_output_id: Option<u64>,
+    pub platform_stop_error: Option<&'static str>,
+    pub phase: Phase,
+    pub owns_playback: bool,
+    /// Admitted gain path, retained while the same connection redelivers media.
+    pub(super) volume_host_gain: bool,
+    pub(super) receiver_volume: receiver_volume::ReceiverVolume,
+    /// Actual admitted live L1 pipeline; never inferred from receiver metadata.
+    pub l1: bool,
+    /// Why the admitted output cannot apply L1 audio processing.
+    pub l1_refusal: Option<&'static str>,
+    /// Encoder of the admitted composited (L2) video; None when not composited.
+    pub composited: Option<&'static str>,
+    /// Admission fallback that kept L2 with a different encoder.
+    pub composite_fallback: Option<&'static str>,
+    /// Why a composited picture fell back (`composite_unavailable`,
+    /// `composite_source_size`, `l1_unavailable`).
+    pub composite_refusal: Option<&'static str>,
+    // A suspended output retains its worker, renderer and Pure K registration.
+    // Existing clients continue to use owns_playback/local_media for playback.
+    pub connected: bool,
+    // Desired output; owns_playback changes only after awaited output cleanup.
+    pub output_enabled: bool,
+    pub pipeline_running: bool,
+    pub pipeline_result: Option<Value>,
+    pub operation: u64,
+    pub generation: u64,
+    pub playback_generation: u64,
+    pub renderers: Vec<Renderer>,
+    /// Receivers that refused their description to this unpaired Host. Host-
+    /// only; they open the scan flow and never pair or connect from here.
+    pub authorization_required: Vec<crate::dlna::GatedReceiver>,
+    pub selected: Option<String>,
+    pub session_devices: std::collections::BTreeMap<String, crate::app_state::cast::Device>,
+    pub receiver_state: Option<&'static str>,
+    pub position: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub error_code: Option<String>,
+    pub resume: Option<Value>,
+    pub mode: Mode,
+    /// The delivery the device uses when its picture is pure media; the
+    /// fallback when a composited cast is refused.
+    pub pure_mode: Mode,
+    /// The device's self-test result: live streams play (or not).
+    pub learned_live: Option<bool>,
+    /// Picture of the connected device's output (`composited` implies live).
+    pub picture: Picture,
+    /// Overlay view-model the Host publishes for composited output.
+    pub overlay: Arc<overlay::Hub>,
+    pub pending: Option<Request>,
+    pub control: Option<Control>,
+    pub control_busy: bool,
+    pub cancel: CancellationToken,
+    pub(super) late_get_cancel: CancellationToken,
+    pub mux_stop: Arc<AtomicBool>,
+    pub trace: Option<Arc<SessionTrace>>,
+    pub worker_started: bool,
+    pub worker_mutation: bool,
+}
+impl State {
+    fn admit_renderer(&mut self, renderer: &Renderer) {
+        let key = renderer_key(renderer);
+        self.authorization_required
+            .retain(|row| !row.same_device(renderer));
+        if let Some(existing) = self.renderers.iter_mut().find(|r| renderer_key(r) == key) {
+            *existing = renderer.clone();
+        } else {
+            self.renderers.push(renderer.clone());
+        }
+        self.selected = Some(key);
+        self.discovery_outcome = None;
+        self.discovery_hint = None;
+        self.connected = true;
+    }
+    pub(super) fn discovered_pairing_location(&self, key: Option<&str>) -> Option<&str> {
+        let key = key.or(self.selected.as_deref());
+        let mut matches = self.renderers.iter().filter(|renderer| {
+            renderer.description.vendor_class == crate::dlna::dlna_policy::VendorClass::Dolphinstar
+                && key.is_none_or(|key| renderer_key(renderer) == key)
+        });
+        let receiver = matches.next()?;
+        matches
+            .next()
+            .is_none()
+            .then_some(receiver.description.location.as_str())
+    }
+
+    pub fn visible(&self) -> bool {
+        // The R1 link check also runs from next's pipeline test on a Host that
+        // has never cast; its progress/result must still reach the Host UI.
+        self.operation != 0
+            || !self.session_devices.is_empty()
+            || self.pipeline_running
+            || self.pipeline_result.is_some()
+    }
+    pub fn snapshot(&self, preferences: &crate::app_state::cast::Preferences) -> Value {
+        let preference = self
+            .selected
+            .as_ref()
+            .and_then(|k| {
+                preferences
+                    .devices
+                    .get(k)
+                    .or_else(|| self.session_devices.get(k))
+            })
+            .cloned()
+            .unwrap_or_default();
+        json!({"self_test":self.self_test.snapshot(),"phase":self.projected_phase(),"owns_playback":self.owns_playback,
+            "auto_reconnect":self.auto_reconnect_snapshot(),"waiting_network":self.wait_snapshot(),
+            "discovery_outcome":self.discovery_outcome,"discovery_hint":self.discovery_hint,
+            "network_hint":self.network_facts.network_hint(),"network_facts":self.network_facts,
+            "connected":self.connected,"output_enabled":self.output_enabled,
+            "pipeline_running":self.pipeline_running,"pipeline_result":self.pipeline_result,
+            "operation_id":self.operation,"generation":self.generation,
+            "renderers":self.renderers.iter().map(|r| json!({"device_key":renderer_key(r),"preferences_persisted":preference_key(r).is_some(),"label":r.description.name.chars().take(100).collect::<String>()})).collect::<Vec<_>>(),
+            "authorization_required":self.authorization_required.iter().map(|r| json!({"device_key":r.device_key,"address":r.authority,"reason":"authorization_required"})).collect::<Vec<_>>(),
+            // Host-only: the scanned code's receiver, compared in the Host page
+            // with a listed receiver that asked for scan authorization.
+            "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
+            "devices":preferences.devices.iter().chain(self.session_devices.iter()).map(|(key,d)|(key.clone(),json!({"mode":d.mode,"learned_mode":d.learned_mode,"picture":d.picture}))).collect::<serde_json::Map<_,_>>(),
+            "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
+            "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
+            "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
+            "picture":preference.picture,"compositing":crate::cast_compositor::capability(),
+            "busy":self.busy(),"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
+    }
+    pub(super) fn busy(&self) -> bool {
+        self.phase != Phase::WaitingNetwork
+            && (self.reconnect.is_some()
+                || self.control_busy
+                || self.pending.is_some()
+                || self.pipeline_running)
+    }
+    fn projected_phase(&self) -> Phase {
+        if self.phase != Phase::WaitingNetwork && self.reconnect.is_some() {
+            Phase::Recovering
+        } else {
+            self.phase
+        }
+    }
+    fn auto_reconnect_snapshot(&self) -> Option<Value> {
+        self.reconnect
+            .as_ref()
+            .filter(|r| r.wait.is_none())
+            .map(|r| json!({"attempt":r.attempt,"limit":RECONNECT_BACKOFF.len()}))
+    }
+    fn network_wait_limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.fixture_network_wait {
+            return limit;
+        }
+        WAIT_NETWORK_LIMIT
+    }
+    fn wait_snapshot(&self) -> Option<Value> {
+        let retry = self.reconnect.as_ref()?;
+        let wait = retry.wait.as_ref()?;
+        Some(
+            json!({"remaining_ms":retry.deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64,
+            "limit_ms":self.network_wait_limit().as_millis() as u64,"attempts":wait.attempts,"cause":retry.cause}),
+        )
+    }
+    pub(super) fn update_discovery_hint(&mut self, count: Option<u16>) {
+        self.discovery_hint = matches!(self.discovery_outcome, Some("empty" | "failed")).then_some(
+            if count.is_some_and(|n| n >= 2) {
+                "same_ssid_multi_ap"
+            } else {
+                "generic"
+            },
+        );
+    }
+
+    pub(crate) fn prepare_blocked_by_request(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|request| !matches!(request, Request::Discover(_)))
+    }
+
+    pub(crate) fn cancel_discovery(&mut self) {
+        if self.phase != Phase::Discovering || self.prepare_blocked_by_request() {
+            return;
+        }
+        // Fence results from queued and running discovery alike. A running
+        // worker still drains and releases its discovery resources in order.
+        self.cancel.cancel();
+        self.pending = None;
+        self.operation += 1;
+        self.phase = Phase::Idle;
+        self.discovery_outcome = Some("cancelled");
+        self.discovery_hint = None;
+    }
+
+    fn replace(&mut self, request: Request, phase: Phase) {
+        if matches!(request, Request::Discover(_)) {
+            self.discovery_outcome = None;
+            self.discovery_hint = None;
+            self.renderers.clear();
+            self.authorization_required.clear();
+        } else if self.phase == Phase::Discovering {
+            self.discovery_outcome = Some("cancelled");
+            self.discovery_hint = None;
+        }
+        self.held_output = None;
+        self.reconnect = None;
+        if matches!(&request, Request::Connect { .. }) {
+            self.duration = 0.0;
+            self.receiver_state = None;
+        }
+        if let Some(trace) = &self.trace
+            && self.platform_stop_error.is_none()
+        {
+            trace.end_mechanism(if matches!(request, Request::Disconnect) {
+                diagnostics::EndMechanism::User
+            } else {
+                diagnostics::EndMechanism::Superseded
+            });
+        }
+        self.late_get_cancel.cancel();
+        self.self_test.cancel.cancel();
+        self.cancel.cancel();
+        self.cancel = CancellationToken::new();
+        self.mux_stop.store(true, Ordering::Release);
+        self.operation += 1;
+        self.volume_host_gain = false;
+        self.receiver_volume.reset_connection(false);
+        self.pending = Some(request);
+        self.phase = phase;
+        self.control = None;
+        self.control_busy = false;
+        self.error_code = None;
+        self.room_error = None;
+        self.room_failure = None;
+        self.output_failure = None;
+        self.track_error = None;
+        self.switching_track = false;
+        self.capability_probe_running = false;
+        self.protocol_state = None;
+        self.protocol_error = None;
+        self.sink_protocols.clear();
+        self.resume = None;
+        self.published_resume = None;
+        self.delivered = false;
+        self.l1 = false;
+    }
+
+    pub(crate) fn observe_paused_handback(&mut self, generation: u64, position: f64) -> bool {
+        let Some(retry) = self
+            .reconnect
+            .as_mut()
+            .filter(|r| r.generation == generation)
+        else {
+            return false;
+        };
+        // ACK and status travel separately. Once the Host reports the seek
+        // target, status_sequence validation fences off all earlier samples.
+        if (position - retry.position).abs() <= 1.0 {
+            retry.handback_position_observed = true;
+            return false;
+        }
+        retry.handback_position_observed
+    }
+
+    pub(crate) fn prefer_local_playback(&mut self) {
+        if self.reconnect.is_some() {
+            // Fence a sleeping retry and a connection already awaiting SOAP.
+            // Keep the user's local command and position when the worker drains.
+            self.replace(Request::Disconnect, Phase::Recovering);
+            self.resume_status_pending = false;
+        }
+    }
+
+    pub(crate) fn volume_control(&self) -> Option<&'static str> {
+        self.owns_playback.then(|| {
+            if self.volume_host_gain {
+                "host_gain"
+            } else if self.output_enabled && self.receiver_volume.can_write() {
+                "receiver"
+            } else {
+                "unavailable"
+            }
+        })
+    }
+
+    pub(crate) fn admit_volume_delivery(&mut self, mode: Mode) {
+        let host_gain = self.composited.is_some() || (self.l1 && mode == Mode::Live);
+        if host_gain && !self.volume_host_gain {
+            self.receiver_volume.suspend_output();
+        }
+        self.volume_host_gain = host_gain;
+    }
+
+    pub(crate) fn receiver_volume_connection(&self) -> Option<u64> {
+        (self.owns_playback
+            && self.output_enabled
+            && !self.volume_host_gain
+            && self.receiver_volume.declared())
+        .then_some(self.operation)
+    }
+
+    pub(crate) fn requested_receiver_volume(&self) -> Option<receiver_volume::Level> {
+        (self.volume_control() == Some("receiver"))
+            .then(|| self.receiver_volume.requested_level())
+            .flatten()
+    }
+
+    pub(crate) fn enqueue_receiver_volume(&mut self, level: receiver_volume::Level) -> bool {
+        self.receiver_volume.enqueue(level)
+    }
+}
+
+/// Persistence identity is independent of T2 URL fallbacks and T9 trace salts.
+fn preference_key(renderer: &Renderer) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let udn = crate::dlna::dlna_policy::canonical_usn(&renderer.description.id);
+    if !udn.starts_with("uuid:")
+        || udn.len() <= 5
+        || udn == renderer.description.location.to_ascii_lowercase()
+        || udn.starts_with("http:")
+        || udn.starts_with("https:")
+    {
+        return None;
+    }
+    Some(
+        Sha256::digest(udn.as_bytes())[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+fn renderer_key(renderer: &Renderer) -> String {
+    preference_key(renderer).unwrap_or_else(|| renderer.context.device_key.clone())
+}
+fn rediscovered_receiver(devices: Vec<Renderer>, expected: &str) -> Option<Renderer> {
+    devices
+        .into_iter()
+        .find(|r| preference_key(r).as_deref() == Some(expected))
+}
+
+/// Disconnect's room policy. Only a Host-prepared, authorized Pure K room may
+/// survive a `retain_room` request (device self-test). A room still staged by
+/// a Remote assistance candidate is released with that candidate first: its
+/// credential was never checked by the Host and must not outlive the
+/// candidate that owns it, nor be adopted by a later self-test or connect.
+pub(crate) fn disconnect_room(
+    state: &mut crate::app_state::native_session::NativeSession,
+    retain_room: bool,
+) {
+    let staged = crate::native_host::purek::assistance::release_staged_room(state);
+    state.cast.room_generation += 1;
+    if !retain_room
+        || staged
+        || state
+            .cast
+            .room
+            .as_ref()
+            .is_none_or(|room| room.authorization.is_none())
+    {
+        state.cast.room = None;
+    }
+}
+
+/// Local paused state captured before the session takes playback. Until the
+/// Host reports a status consistent with this session's own handback, a report
+/// can still describe the session's hold or an unapplied handback seek
+/// (stabilization item 2); the published handback is the intent then.
+fn pending_local_resume<'a>(state: &'a State, snapshot: &Value) -> Option<&'a Value> {
+    state.published_resume.as_ref().filter(|resume| {
+        state.resume_status_pending
+            && resume["playback_generation"] == snapshot["playback_generation"]
+            && resume["item_id"] == snapshot["current_item"]["id"]
+    })
+}
+
+fn local_position(state: &State, snapshot: &Value) -> f64 {
+    pending_local_resume(state, snapshot)
+        .and_then(|resume| resume["position"].as_f64())
+        .or_else(|| snapshot["player_status"]["current_time"].as_f64())
+        .unwrap_or(0.0)
+}
+
+pub(crate) fn local_paused(state: &State, snapshot: &Value) -> bool {
+    let observed = snapshot["player_status"]["is_paused"]
+        .as_bool()
+        .unwrap_or(false);
+    match pending_local_resume(state, snapshot) {
+        Some(resume) => resume["is_paused"].as_bool().unwrap_or(observed),
+        // The observed phase is "paused" during transient split-player holds
+        // (for example WebKit waiting for its audio clock); intent is not.
+        _ => match &state.local_play_intent {
+            Some((generation, item, playing))
+                if snapshot["playback_generation"].as_u64() == Some(*generation)
+                    && snapshot["current_item"]["id"].as_str() == Some(item.as_str()) =>
+            {
+                !playing
+            }
+            _ => observed,
+        },
+    }
+}
+
+pub(super) fn route(
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    method: &Method,
+    path: &str,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    if path.starts_with("/api/cast/self-test/") {
+        return self_test::route(context, identity, method, path, body);
+    }
+    // The Host page publishes the Audience view-model for composited output.
+    // Accepted in any phase; producers read the latest at frame time.
+    if path == "/api/cast/overlay" && method == Method::POST {
+        return with_app(|app| {
+            app.native_authorize(identity, true)?;
+            let model = overlay::Model::parse(body, overlay::now_ms())?;
+            app.native().cast.overlay.set(model);
+            Ok(json!({"accepted":true}))
+        });
+    }
+    if path == "/api/cast/capabilities" && method == Method::GET {
+        with_app(|app| app.native_authorize(identity, true))?;
+        return Ok(media::capabilities());
+    }
+    if path == "/api/cast/report" && method == Method::GET {
+        with_app(|app| app.native_authorize(identity, true))?;
+        let current_network = crate::cast_platform::network_facts();
+        return with_app(|app| {
+            let cast = &app.native().cast;
+            cast.trace.as_ref().map(|t| {
+                    let report = t.report();
+                    json!({"diagnostics":report.diagnostics(),"text":report.text(),
+                        "lifecycle": {"platform":current_network,"host_http_available":true,
+                            "phase":cast.phase,"connection_retained":cast.connected,
+                            "owns_playback":cast.owns_playback,"receiver_state":cast.receiver_state},
+                        "delivery": {"pipeline_level":cast.pipeline_level(),
+                            "pipeline_reason":cast.pipeline_reason(),
+                            "composite_encoder":cast.composited,
+                            "generation":cast.owns_playback.then_some(cast.generation),
+                            "first_get_written":cast.owns_playback && cast.delivered}})
+                })
+                .ok_or_else(|| {
+                    ApiError::new(404, "cast_report_unavailable", "No cast report yet")
+                })
+        });
+    }
+    if path == "/api/cast/connect" {
+        return connect(context, identity, method, body);
+    }
+    with_app(|app| {
+        app.native_authorize(identity, path != "/api/cast/command")?;
+        if path == "/api/cast/retry-now" && !body.as_object().is_some_and(serde_json::Map::is_empty)
+        {
+            return Err(ApiError::new(
+                400,
+                "invalid",
+                "Expected an empty retry request",
+            ));
+        }
+        validate_cast_request(app, context, method, body)?;
+        if path == "/api/cast/command"
+            && matches!(
+                body["command"].as_str(),
+                Some(
+                    "cast.set_device_mode" | "cast.set_device_learning" | "cast.set_device_picture"
+                )
+            )
+        {
+            app.native_authorize(identity, true)?;
+            let key = text(body, "device_key")?;
+            if !crate::app_state::cast::valid_key(&key) {
+                return Err(ApiError::invalid("Invalid device key"));
+            }
+            let persistent = app.cast_preferences()?.devices.contains_key(&key)
+                || app
+                    .native()
+                    .cast
+                    .renderers
+                    .iter()
+                    .any(|r| preference_key(r).as_deref() == Some(&key));
+            if !persistent
+                && !app
+                    .native()
+                    .cast
+                    .renderers
+                    .iter()
+                    .any(|r| renderer_key(r) == key)
+            {
+                return Err(ApiError::new(
+                    409,
+                    "cast_device_preferences_unavailable",
+                    "Discover the receiver first",
+                ));
+            }
+            let revision = body["revision"]
+                .as_u64()
+                .ok_or_else(|| ApiError::invalid("Missing revision"))?;
+            let mut device = app
+                .cast_preferences()?
+                .devices
+                .get(&key)
+                .cloned()
+                .or_else(|| app.native().cast.session_devices.get(&key).cloned())
+                .unwrap_or_default();
+            if body["command"] == "cast.set_device_mode" {
+                device.mode = serde_json::from_value(body["mode"].clone())
+                    .map_err(|_| ApiError::invalid("Invalid mode"))?;
+            } else if body["command"] == "cast.set_device_picture" {
+                device.picture = serde_json::from_value(body["picture"].clone())
+                    .map_err(|_| ApiError::invalid("Invalid picture"))?;
+            } else {
+                device.learned_mode =
+                    serde_json::from_value::<Option<LearnedMode>>(body["learned_mode"].clone())
+                        .map_err(|_| ApiError::invalid("Invalid learned mode"))?;
+                device.learned_variant =
+                    serde_json::from_value::<Option<Variant>>(body["learned_variant"].clone())
+                        .map_err(|_| ApiError::invalid("Invalid learned variant"))?;
+                let learned = device.learned_mode.is_some() || device.learned_variant.is_some();
+                device.learned_at = learned.then(|| chrono::Utc::now().to_rfc3339());
+                device.self_test_report_version = learned.then_some(1);
+            }
+            device.last_used = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let effective = device.effective_mode();
+            let pure_mode = device.pure_mode();
+            let picture = device.picture;
+            if app.native().cast.owns_playback
+                && app.native().cast.selected.as_deref() == Some(&key)
+                && app.native().cast.control_busy
+            {
+                return Err(ApiError::new(
+                    409,
+                    "cast_busy",
+                    "Wait for the current cast operation",
+                ));
+            }
+            if persistent {
+                app.cast_set_device(&key, revision, device)?;
+            } else {
+                app.cast_set_session_device(&key, revision, device)?;
+            }
+            let state = &mut app.native().cast;
+            if (state.connected || state.owns_playback)
+                && state.selected.as_deref() == Some(&key)
+                && (state.mode != effective || state.picture != picture)
+            {
+                // A new picture choice retries composited output.
+                if state.picture != picture {
+                    state.composite_refusal = None;
+                }
+                state.mode = effective;
+                state.pure_mode = pure_mode;
+                state.picture = picture;
+                if state.owns_playback {
+                    state.control = Some(Control::Restart);
+                    state.control_busy = true;
+                }
+            }
+            return app.native_snapshot(true);
+        }
+        if path == "/api/cast/retry-now" && app.native().cast.phase != Phase::WaitingNetwork {
+            return Err(ApiError::new(
+                409,
+                "cast_not_waiting",
+                "Cast is not waiting for a network",
+            ));
+        }
+        if (app.native().cast.pipeline_running || app.native().cast.self_test.running)
+            && path != "/api/cast/disconnect"
+        {
+            return Err(ApiError::new(409, "cast_busy", "Pipeline test is running"));
+        }
+        match path {
+            "/api/cast/retry-now" => {
+                let state = &app.native().cast;
+                let wait = state
+                    .reconnect
+                    .as_ref()
+                    .and_then(|r| r.wait.as_ref())
+                    .ok_or_else(|| {
+                        ApiError::new(409, "cast_not_waiting", "Cast is not waiting for a network")
+                    })?;
+                wait.wake.notify_one();
+            }
+            "/api/cast/output" => {
+                let enabled = body["enabled"]
+                    .as_bool()
+                    .ok_or_else(|| ApiError::invalid("Missing output selection"))?;
+                let s = &mut app.native().cast;
+                if !s.connected || s.phase != Phase::Active || s.control_busy {
+                    return Err(ApiError::new(
+                        409,
+                        "cast_renderer_unavailable",
+                        "No connected receiver",
+                    ));
+                }
+                if s.output_enabled != enabled {
+                    if enabled && s.output_failure.take().is_some() {
+                        s.error_code = None;
+                    }
+                    s.output_enabled = enabled;
+                    if !enabled {
+                        s.receiver_volume.suspend_output();
+                    }
+                    s.control_busy = true;
+                }
+            }
+            "/api/cast/preferences" => {
+                if body.as_object().is_none_or(|o| o.len() != 1) {
+                    return Err(ApiError::invalid("auto_discovery must be the only field"));
+                }
+                let enabled = body["auto_discovery"]
+                    .as_bool()
+                    .ok_or_else(|| ApiError::invalid("auto_discovery must be a boolean"))?;
+                let session = app.native();
+                super::preferences::save(
+                    &context.directory,
+                    &session.cache_policy,
+                    session.ui_language,
+                    enabled,
+                    session.network_diagnostics,
+                    &session.user_sync_base_url,
+                )?;
+                session.cast.auto_discovery = enabled;
+            }
+            "/api/cast/probe" => {
+                if body.as_object().is_none_or(|o| !o.is_empty()) {
+                    return Err(ApiError::invalid("probe requires an empty object"));
+                }
+                let state = &mut app.native().cast;
+                if !state.connected || state.phase != Phase::Active || state.control_busy {
+                    return Err(ApiError::new(
+                        409,
+                        "cast_busy",
+                        "Connect and wait for current operation",
+                    ));
+                }
+                state.control = Some(Control::Probe);
+                state.control_busy = true;
+            }
+            "/api/cast/discover" => {
+                if app.native().cast.connected
+                    || app.native().cast.owns_playback
+                    || app.native().cast.room_busy
+                    || app.native().cast.reconnect.is_some()
+                {
+                    return Err(ApiError::new(
+                        409,
+                        "cast_busy",
+                        "Disconnect before discovery",
+                    ));
+                }
+                let location = body
+                    .get("description_url")
+                    .map(|_| text(body, "description_url"))
+                    .transpose()?;
+                if let Some(location) = &location {
+                    crate::dlna::dlna_policy::lan_url(
+                        location,
+                        crate::dlna::dlna_policy::NetworkPolicy::Lan,
+                    )
+                    .map_err(|_| ApiError::invalid("Discovery requires a LAN IPv4 URL"))?;
+                }
+                app.native()
+                    .cast
+                    .replace(Request::Discover(location), Phase::Discovering);
+                app.native().cast.network_facts = crate::cast_platform::network_facts();
+            }
+            "/api/cast/disconnect" => {
+                if let Some(operation) = body.get("discovery_operation_id") {
+                    let operation = operation
+                        .as_u64()
+                        .filter(|_| body.as_object().is_some_and(|fields| fields.len() == 1))
+                        .ok_or_else(|| ApiError::invalid("Invalid discovery operation ID"))?;
+                    let session = app.native();
+                    let current = session.cast.operation == operation
+                        && session.cast.phase == Phase::Discovering;
+                    if current {
+                        session.cast.cancel_discovery();
+                        session.revision += 1;
+                    }
+                    return Ok(
+                        json!({"accepted":true,"operation_id":session.cast.operation,"superseded":!current}),
+                    );
+                }
+                // The compatibility test disconnects the ordinary session first
+                // (its registration is still revoked by replace below) but needs
+                // the prepared Pure K credential afterwards (R1 T8 S2/S3).
+                let retain_room = match body.get("retain_room") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(retain)) => *retain,
+                    Some(_) => return Err(ApiError::invalid("Invalid retain_room")),
+                };
+                disconnect_room(app.native(), retain_room);
+                app.native().cast.room_busy = false;
+                app.native().cast.protocol_state = None;
+                app.native().cast.protocol_error = None;
+                app.native().cast.sink_protocols.clear();
+                app.native()
+                    .cast
+                    .replace(Request::Disconnect, Phase::Recovering);
+            }
+            "/api/cast/command" => {
+                enqueue(app, body)?;
+            }
+            _ => return Err(ApiError::new(404, "not_found", "Unknown cast route")),
+        }
+        app.native().revision += 1;
+        ensure_worker(app, context)?;
+        Ok(json!({"accepted":true,"operation_id":app.native().cast.operation}))
+    })
+}
+
+fn validate_cast_request(
+    app: &mut crate::app_state::AppState,
+    context: &HostContext,
+    method: &Method,
+    body: &Value,
+) -> Result<(), ApiError> {
+    if method != Method::POST || !body.is_object() {
+        return Err(ApiError::invalid("Cast requires POST JSON"));
+    }
+    if app.native_session_choice_pending() {
+        return Err(ApiError::new(
+            409,
+            "session_choice_pending",
+            "Choose a session first",
+        ));
+    }
+    if context.stop.load(Ordering::Acquire) {
+        return Err(ApiError::new(503, "stopped", "Host stopped"));
+    }
+    Ok(())
+}
+
+pub(super) struct NativeHandoff {
+    deadline: std::time::Instant,
+    room_generation: Option<u64>,
+}
+
+impl NativeHandoff {
+    pub(super) fn ready(&mut self, app: &mut crate::app_state::AppState) -> Result<bool, ApiError> {
+        let session = app.native();
+        if !session.local_output.controller.owns_playback {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= self.deadline {
+            return Err(ApiError::new(
+                409,
+                "cast_native_output_active",
+                "本机原生输出正在停止，请稍后重新连接。",
+            )
+            .with_reason(app, "native_output"));
+        }
+        self.room_generation = Some(session.cast.room_generation);
+        super::native_output::controller::release_for_connect(app);
+        Ok(false)
+    }
+}
+
+/// Revalidate admission and claim the receiver under the same lock. The
+/// native controller needs that lock to publish its completed local handback.
+pub(super) fn with_connect_handoff(
+    mut attempt: impl FnMut(
+        &mut crate::app_state::AppState,
+        &mut NativeHandoff,
+    ) -> Result<Option<Value>, ApiError>,
+) -> Result<Value, ApiError> {
+    let mut handoff = NativeHandoff {
+        deadline: std::time::Instant::now() + Duration::from_secs(3),
+        room_generation: None,
+    };
+    loop {
+        if let Some(value) = with_app(|app| {
+            if handoff
+                .room_generation
+                .is_some_and(|generation| generation != app.native().cast.room_generation)
+            {
+                return Err(ApiError::new(
+                    409,
+                    "cast_cancelled",
+                    "Receiver changed during output handoff",
+                ));
+            }
+            attempt(app, &mut handoff)
+        })? {
+            return Ok(value);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn connect(
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    method: &Method,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    with_connect_handoff(|app, handoff| {
+        app.native_authorize(identity, true)?;
+        validate_cast_request(app, context, method, body)?;
+        let cast = &app.native().cast;
+        if cast.pipeline_running || cast.self_test.running {
+            let reason = if cast.self_test.running {
+                "self_test"
+            } else {
+                "pipeline"
+            };
+            return Err(ApiError::new(409, "cast_busy", "Pipeline test is running")
+                .with_reason(app, reason));
+        }
+        let session = app.native();
+        if session.cast.room_busy
+            || (session.cast.connected
+                && session.cast.room.as_ref().and_then(|room| room.room_kind()) == Some("home"))
+        {
+            let reason = if session.cast.room_busy {
+                "room_busy"
+            } else {
+                "receiver_connected"
+            };
+            return Err(
+                ApiError::new(409, "cast_busy", "Stop the current output operation first")
+                    .with_reason(app, reason),
+            );
+        }
+        if body.get("device_key").is_none() && body.get("purek_qr").is_none() {
+            let room = if let Some(url) = body["url"].as_str().or(body["description_url"].as_str())
+            {
+                super::purek::Room::from_input_at(
+                    url,
+                    app.native().cast.discovered_pairing_location(None),
+                )?
+            } else {
+                if super::purek::assistance::staged_room(app.native()) {
+                    return Err(ApiError::new(
+                        409,
+                        "ktv_scan_required",
+                        "Use the current Remote assistance grant to check this room",
+                    ));
+                }
+                app.native()
+                    .cast
+                    .room
+                    .clone()
+                    .ok_or_else(|| ApiError::invalid("Prepare or discover a receiver first"))?
+            };
+            if !handoff.ready(app)? {
+                return Ok(None);
+            }
+            let output = crate::cast_platform::OutputLease::acquire_retained()
+                .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
+            app.native().cast.room_generation += 1;
+            admit_prepared(
+                app,
+                context,
+                room,
+                output,
+                body["address_confirmed"] == true,
+                None,
+            )?;
+            return Ok(Some(
+                json!({"accepted":true,"operation_id":app.native().cast.operation}),
+            ));
+        }
+        let qr = body
+            .get("purek_qr")
+            .map(|_| text(body, "purek_qr"))
+            .transpose()?;
+        let discovered = app
+            .native()
+            .cast
+            .discovered_pairing_location(body["device_key"].as_str());
+        let qr = match (qr, discovered) {
+            (Some(raw), Some(location)) => super::purek::Room::parse_at(&raw, Some(location))?
+                .authorization
+                .map(|room| PairingRoom::Prepared(Box::new(room))),
+            (Some(raw), None) => Some(
+                super::purek::Room::parse_at(&raw, None)
+                    .ok()
+                    .and_then(|room| room.authorization)
+                    .map_or(PairingRoom::Raw(raw), |room| {
+                        PairingRoom::Prepared(Box::new(room))
+                    }),
+            ),
+            (None, _) => None,
+        };
+        let ktv = matches!(&qr, Some(PairingRoom::Prepared(room))
+            if room.kind() == crate::dlna::purek::RoomKind::Ktv);
+        let renderer = if qr.is_some() {
+            None
+        } else {
+            let key = text(body, "device_key")?;
+            Some(Box::new(
+                app.native()
+                    .cast
+                    .renderers
+                    .iter()
+                    .find(|r| renderer_key(r) == key)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            409,
+                            "cast_renderer_unavailable",
+                            "Discover the receiver again",
+                        )
+                    })?,
+            ))
+        };
+        if !handoff.ready(app)? {
+            return Ok(None);
+        }
+        let snapshot = app.native_snapshot(true)?;
+        let output = crate::cast_platform::OutputLease::acquire_retained()
+            .map_err(|error| ApiError::new(409, error.code(), error.code()))?;
+        app.native().cast.platform_output_id = Some(output.id());
+        app.native().cast.platform_stop_error = None;
+        app.native().cast.network_facts = crate::cast_platform::network_facts();
+        if !app.native().cast.owns_playback
+            || Some(app.native().cast.playback_generation)
+                != snapshot["playback_generation"].as_u64()
+        {
+            app.native().cast.position = local_position(&app.native().cast, &snapshot);
+            app.native().cast.paused = local_paused(&app.native().cast, &snapshot);
+        }
+        app.native().cast.playback_generation =
+            snapshot["playback_generation"].as_u64().unwrap_or(0);
+        app.native().cast.replace(
+            Request::Connect {
+                output,
+                renderer,
+                qr,
+                confirmed: body["address_confirmed"] == true,
+                location: None,
+                assisted: None,
+            },
+            Phase::Connecting,
+        );
+        app.native().cast.room = None;
+        app.native().cast.room_generation += 1;
+        app.native().cast.room_busy = true;
+        app.native().cast.room_error = None;
+        let cast = &mut app.native().cast;
+        let defer_output = ktv && !cast.owns_playback;
+        cast.owns_playback = snapshot["current_item"].is_object() && !defer_output;
+        cast.output_enabled = !defer_output;
+        app.native().revision += 1;
+        ensure_worker(app, context)?;
+        Ok(Some(
+            json!({"accepted":true,"operation_id":app.native().cast.operation}),
+        ))
+    })
+}
+
+/// Fixed native callback. Never trust a stale service/notification to stop a
+/// newer output. Both paths retain the existing awaited Pure K cleanup.
+pub fn platform_stopped(lease_id: u64, reason: i32) {
+    use crate::cast_platform::stop_reason;
+    if !stop_reason::is_known(reason) {
+        return;
+    }
+    let _ = with_app(|app| {
+        let cast = &mut app.native().cast;
+        if cast.platform_output_id != Some(lease_id) {
+            return Ok(());
+        }
+        cast.platform_output_id = None;
+        cast.platform_stop_error = match reason {
+            stop_reason::SERVICE_FAILURE => Some("cast_platform_unavailable"),
+            stop_reason::THERMAL_CRITICAL => Some("purek_output_thermal"),
+            _ => None,
+        };
+        cast.replace(Request::Disconnect, Phase::Recovering);
+        app.native().revision += 1;
+        Ok(())
+    });
+}
+
+pub(crate) fn enqueue(app: &mut crate::app_state::AppState, body: &Value) -> Result<(), ApiError> {
+    let snapshot = app.native_core_snapshot()?;
+    if body
+        .get("expected_queue_version")
+        .is_some_and(|v| !v.is_null() && !v.is_string())
+    {
+        return Err(ApiError::invalid("Invalid queue version"));
+    }
+    if body
+        .get("item_id")
+        .is_some_and(|v| v.as_str() != snapshot.current_item.as_ref().map(|i| i.id.as_str()))
+        || body["playback_generation"].as_u64() != Some(snapshot.playback_generation)
+    {
+        return Err(ApiError::new(409, "stale_player", "Playback changed"));
+    }
+    if matches!(body["action"].as_str(), Some("next" | "next-track"))
+        && body
+            .get("expected_queue_version")
+            .and_then(Value::as_str)
+            .is_some_and(|v| v != snapshot.queue_version)
+    {
+        return Err(ApiError::new(
+            409,
+            "queue_version_conflict",
+            "Queue changed",
+        ));
+    }
+    let state = &mut app.native().cast;
+    if !state.owns_playback || state.phase != Phase::Active {
+        return Err(ApiError::new(409, "cast_not_active", "Cast is not active"));
+    }
+    if state.control_busy {
+        return Err(ApiError::new(409, "cast_busy", "Cast command is pending"));
+    }
+    let action = body["action"]
+        .as_str()
+        .ok_or_else(|| ApiError::invalid("Missing action"))?;
+    state.control = Some(match action {
+        "pause" => Control::Pause,
+        "play" | "resume" => Control::Play,
+        "toggle-pause" | "toggle-play" => {
+            if state.paused {
+                Control::Play
+            } else {
+                Control::Pause
+            }
+        }
+        "next" | "next-track" => Control::Next,
+        // File delivery seeks the receiver over SOAP on the same URI; live
+        // delivery restarts its producer at the target (worker.rs).
+        "seek-absolute" | "seek-relative" => {
+            let v = if action == "seek-relative" {
+                body["delta_seconds"].as_f64().map(|d| state.position + d)
+            } else {
+                body["target_seconds"].as_f64()
+            };
+            Control::Seek(
+                v.filter(|v| v.is_finite() && v.abs() <= 86400.0)
+                    .ok_or_else(|| ApiError::invalid("Invalid seek"))?
+                    .max(0.0)
+                    .min(state.duration.max(0.0)),
+            )
+        }
+        _ => {
+            return Err(ApiError::new(
+                400,
+                "cast_command_unsupported",
+                "Unsupported cast command",
+            ));
+        }
+    });
+    state.control_busy = true;
+    app.native().revision += 1;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
+
+fn ensure_worker(
+    app: &mut crate::app_state::AppState,
+    context: &Arc<HostContext>,
+) -> Result<(), ApiError> {
+    if !app.native().cast.worker_started {
+        let ctx = context.clone();
+        if context
+            .spawn("dlna-session", move || worker::run(ctx))
+            .is_err()
+        {
+            let input = app.native_cast_input()?;
+            let state = &mut app.native().cast;
+            state.pending = None;
+            state.room_busy = false;
+            state.connection_cancel = None;
+            state.phase = Phase::Idle;
+            state.owns_playback = false;
+            state.platform_output_id = None;
+            state.connected = false;
+            state.output_enabled = false;
+            state.pipeline_running = false;
+            state.error_code = Some("cast_worker_unavailable".into());
+            state.resume = Some(
+                json!({"item_id":input.current_item.as_ref().map(|i|&i.id),"playback_generation":input.playback_generation,"position":state.position,"is_paused":state.paused,"operation_id":state.operation}),
+            );
+            return Err(ApiError::new(
+                503,
+                "cast_worker_unavailable",
+                "Cannot start cast worker",
+            ));
+        }
+        app.native().cast.worker_started = true;
+    }
+    Ok(())
+}
+
+pub(crate) fn admit_prepared(
+    app: &mut crate::app_state::AppState,
+    context: &Arc<HostContext>,
+    room: super::purek::Room,
+    output: crate::cast_platform::OutputLease,
+    confirmed: bool,
+    assisted: Option<Assisted>,
+) -> Result<(), ApiError> {
+    if context.stop.load(Ordering::Acquire) {
+        return Err(ApiError::new(503, "stopped", "Host stopped"));
+    }
+    if app.native().cast.self_test.running {
+        return Err(ApiError::new(
+            409,
+            "cast_busy",
+            "Compatibility test is running",
+        ));
+    }
+    let snapshot = app.native_snapshot(true)?;
+    let has_media = app.native_cast_input()?.current_item.is_some();
+    let ktv = room.room_kind() == Some("ktv");
+    let state = &mut app.native().cast;
+    state.platform_output_id = Some(output.id());
+    state.position = local_position(state, &snapshot);
+    state.paused = local_paused(state, &snapshot);
+    state.playback_generation = snapshot["playback_generation"].as_u64().unwrap_or(0);
+    let qr = room
+        .authorization
+        .clone()
+        .map(|room| PairingRoom::Prepared(Box::new(room)));
+    let location = qr.is_none().then(|| room.description.to_string());
+    state.platform_stop_error = None;
+    state.room = Some(room);
+    state.replace(
+        Request::Connect {
+            output,
+            renderer: None,
+            qr,
+            confirmed,
+            location,
+            assisted,
+        },
+        Phase::Connecting,
+    );
+    state.room_busy = true;
+    state.room_error = None;
+    state.connection_cancel = Some(state.cancel.clone());
+    // A KTV authorization check can fail before the room ever sees a SOAP
+    // request. Keep local playback until the worker confirms this receiver.
+    let defer_output = ktv && !state.owns_playback;
+    state.output_enabled = !defer_output;
+    state.owns_playback = has_media && !defer_output;
+    app.native().revision += 1;
+    ensure_worker(app, context)
+}
+
+/// Preserve next's opt-in discovery without creating another network worker.
+pub(super) fn auto_discover(context: &Arc<HostContext>) -> Result<(), ApiError> {
+    with_app(|app| {
+        if !app.native().cast.auto_discovery || app.native_session_choice_pending() {
+            return Ok(());
+        }
+        let state = &mut app.native().cast;
+        if state.connected
+            || state.room_busy
+            || state.room.is_some()
+            || state.pending.is_some()
+            || state.phase != Phase::Idle
+        {
+            return Ok(());
+        }
+        state.replace(Request::Discover(None), Phase::Discovering);
+        app.native().revision += 1;
+        ensure_worker(app, context)
+    })
+}

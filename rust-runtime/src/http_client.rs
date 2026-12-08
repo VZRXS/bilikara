@@ -2,8 +2,17 @@
 //! uses Mozilla's compiled root certificates, so networking does not depend on
 //! a JVM/class-loader initialization hook. Chain, hostname and expiry validation
 //! remain enabled; updating the app also updates this locked trust-store package.
+#[cfg(test)]
+pub(crate) static TEST_ROOT: std::sync::OnceLock<reqwest::Certificate> = std::sync::OnceLock::new();
+
 pub(crate) fn builder() -> reqwest::blocking::ClientBuilder {
     let builder = reqwest::blocking::Client::builder();
+    #[cfg(test)]
+    let builder = if let Some(cert) = TEST_ROOT.get() {
+        builder.tls_certs_only([cert.clone()])
+    } else {
+        builder
+    };
     #[cfg(target_os = "android")]
     let builder =
         builder.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|der| {

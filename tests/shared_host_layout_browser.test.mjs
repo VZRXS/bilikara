@@ -1,3 +1,4 @@
+import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { chromium, webkit } from 'playwright';
 import { root } from './desktop_construction_support.mjs';
 import { ownedDirectory } from './libav_prerequisite_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
-import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
+import { HttpClient, RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
 let alpha;
 before(async () => {
@@ -24,7 +25,7 @@ test('actual shared Android layout releases desktop popup coordinates and keeps 
   t.after(() => host.close());
   const browser = await webkit.launch({ headless: true });
   t.after(() => browser.close());
-  const context = await browser.newContext({ viewport: { width: 800, height: 900 }, hasTouch: true });
+  const context = await browser.newContext({ viewport: { width: 1024, height: 900 }, hasTouch: true });
   await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
   await context.addInitScript(() => {
     localStorage.setItem('bilikara.update.automatic', 'false');
@@ -41,7 +42,7 @@ test('actual shared Android layout releases desktop popup coordinates and keeps 
   await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse && window.BilikaraHostLayout);
   await page.evaluate(() => { window.layoutNodes = ['cache-panel', 'cache-settings', 'cache-download-source-select'].map(id => document.getElementById(id)); });
   for (const width of [412, 390, 412]) {
-    await page.setViewportSize({ width: 800, height: 900 });
+    await page.setViewportSize({ width: 1024, height: 900 });
     await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
     await page.locator('#cache-settings-toggle').click();
     await page.waitForFunction(() => document.getElementById('cache-panel').style.position === 'fixed');
@@ -79,7 +80,7 @@ test('actual shared Android layout releases desktop popup coordinates and keeps 
   assert.deepEqual(errors, []);
 });
 
-test('Android headings precede tabs and tools keep their compact roles across page and layout switches', {
+test('Android semantic headings retain no visual track and tools keep their roles across page and layout switches', {
   skip: process.platform !== 'linux' && 'Browser layout fixture; actual Android evidence is recorded separately',
   timeout: 90000,
 }, async t => {
@@ -90,7 +91,7 @@ test('Android headings precede tabs and tools keep their compact roles across pa
   t.after(() => host.close());
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
-  const context = await browser.newContext({ viewport: { width: 800, height: 900 }, hasTouch: true });
+  const context = await browser.newContext({ viewport: { width: 1024, height: 900 }, hasTouch: true });
   await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
   await context.addInitScript(() => {
     localStorage.setItem('bilikara.update.automatic', 'false');
@@ -121,18 +122,19 @@ test('Android headings precede tabs and tools keep their compact roles across pa
     await page.setViewportSize({ width, height: 850 });
     for (const [route, tab] of [['queue', 'android-queue-tabs'], ['request', 'android-request-tabs']]) {
       await page.locator('[data-android-page="' + route + '"]').click();
-      assert.equal(await page.locator('#android-page-heading h2').isVisible(), true);
+      assert.ok(await page.locator('#android-page-heading h2').textContent());
+      assert.ok((await page.locator('#android-page-heading > .host-peer-heading').boundingBox()).height>=24);
       const heading = await page.locator('#android-page-heading').boundingBox();
       const tabs = await page.locator('#' + tab).boundingBox();
-      assert.ok(heading.y + heading.height <= tabs.y + 1, 'Shared title must precede segmented navigation');
+      assert.ok(heading.y + heading.height <= tabs.y + 1, 'Only page actions reserve space before segmented navigation');
       if (route === 'request') {
         assert.equal(await page.locator('.request-workspace-head').isVisible(), false,
           'Moving the heading and tabs must not leave an empty title row or separator');
         const footer = await page.locator('.native-alpha-notice').boundingBox();
         const panel = await page.locator('#request-quick-panel').boundingBox();
         const form = await page.locator('#add-form').boundingBox();
-        assert.ok(Math.abs(panel.x + panel.width - footer.x - footer.width - 14) < 1 &&
-          Math.abs(panel.y + panel.height - footer.y - footer.height - 14) < 1 &&
+        assert.ok(Math.abs(panel.x + panel.width - footer.x - footer.width) < 1 &&
+          Math.abs(panel.y + panel.height - footer.y - footer.height) < 1 &&
           footer.y >= form.y + form.height, 'Preview badge stays at the bottom right, clear of the form');
         assert.deepEqual(await page.evaluate(() => {
           const label = document.querySelector('.native-alpha-notice > [data-i18n]');
@@ -148,14 +150,14 @@ test('Android headings precede tabs and tools keep their compact roles across pa
     }
     await page.locator('[data-android-page="queue"]').click();
     await page.locator('[data-android-workspace="history"]').click();
-    assert.equal(await page.locator('#android-page-heading #workspace-history-heading').isVisible(), true);
+    assert.ok(await page.locator('#android-page-heading #workspace-history-heading').textContent());
     assert.equal(await page.locator('#android-page-heading #history-export-button').isVisible(), true);
     const headerAlignment = await page.evaluate(() => {
       const head = document.getElementById('android-page-heading');
       const actions = head.querySelector('.queue-toolbar').getBoundingClientRect(), row = head.getBoundingClientRect();
-      return {right: row.right - actions.right, top: Math.abs(row.y - actions.y)};
+      return {right: row.right - actions.right, top: Math.abs(row.y+row.height/2-actions.y-actions.height/2)};
     });
-    assert.ok(headerAlignment.right < 1 && headerAlignment.top < 1, 'History actions align with the whole bilingual heading at its top-right edge');
+    assert.ok(headerAlignment.right < 1 && headerAlignment.top < 1, 'History actions align with the whole bilingual heading at its right edge and vertical center');
     await page.locator('[data-android-page="users"]').click();
     assert.equal(await page.locator('.session-user-prerequisite').textContent(), await page.evaluate(() => t('session.empty')));
     assert.equal(await page.locator('.session-user-guidance').textContent(), await page.evaluate(() => t('session.help')));
@@ -196,12 +198,16 @@ test('Android headings precede tabs and tools keep their compact roles across pa
         await Promise.allSettled(node.getAnimations({ subtree: true }).map(animation => animation.finished));
       });
       const colors = await page.evaluate(() => {
-        const current = getComputedStyle(document.querySelector('#android-host-dock [aria-current]'), '::before');
+        const button = document.querySelector('#android-host-dock [aria-current]');
+        const current = getComputedStyle(button);
         const sample = document.createElement('span'); sample.style.backgroundColor = 'var(--accent)'; document.body.append(sample);
         const accent = getComputedStyle(sample).backgroundColor; sample.remove();
-        return { background: current.backgroundColor, accent };
+        return { color: current.color, background: getComputedStyle(button, '::before').backgroundColor,
+          weight:current.fontWeight, height:button.getBoundingClientRect().height, accent };
       });
-      assert.equal(colors.background, colors.accent, theme + ' selected navigation uses theme accent');
+      assert.equal(colors.color, colors.accent, theme + ' selected icon/text uses theme accent');
+      assert.equal(colors.background, 'rgba(0, 0, 0, 0)', 'selection has no filled tile');
+      assert.equal(colors.weight, '700'); assert.ok(colors.height >= 44);
     }
     await page.locator('#android-open-settings').click();
     for (const id of ['diagnostic-copy-button']) {
@@ -217,7 +223,7 @@ test('Android headings precede tabs and tools keep their compact roles across pa
     const displayMenu = await page.locator('#presentation-settings-panel').boundingBox();
     assert.ok(displayMenu.x >= 0 && displayMenu.x + displayMenu.width <= width + 1);
     await page.keyboard.press('Escape');
-    await page.setViewportSize({ width: 800, height: 900 });
+    await page.setViewportSize({ width: 1024, height: 900 });
     await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
     assert.equal(await page.locator('#history-export-button').evaluate(n => Boolean(n.closest('.queue-card-head'))), true, 'Return the same actions to the desktop header');
     assert.equal(await page.evaluate(() => originalHeadings.every(({ title, heading, parent }) =>
@@ -310,7 +316,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     await context.addCookies([...host.cookies].map(([cookie, value]) => ({ name: cookie, value, url: host.base })));
     await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
-    const page = await context.newPage();
+    const page = await context.newPage(), errors = [];
+    const reloadWithState = watchStateReload(page, engine.name(), host.base, error => errors.push(error.message));
     await page.goto(host.base);
     await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse);
     await page.locator('#work-rail-users').click();
@@ -328,13 +335,28 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.match(rename.blur, /blur\(/);
     await page.keyboard.press('Escape');
     await page.locator('#cache-settings-toggle').click();
-    for (const selector of ['#cache-quality-select', '#cache-download-source-select']) {
+    for (const selector of ['#cache-quality-select', '#cache-download-source-select', '#default-audio-track']) {
       assert.deepEqual(await page.locator(selector).evaluate(select => {
         const style = getComputedStyle(select);
         return { height: select.getBoundingClientRect().height, font: style.fontSize,
           weight: style.fontWeight, radius: style.borderRadius, appearance: style.appearance };
       }), { height: 34, font: '13px', weight: '700', radius: '999px', appearance: 'auto' });
     }
+    const track = page.locator('#default-audio-track');
+    assert.equal(await track.inputValue(), 'default');
+    await track.selectOption('prefer_off_vocal');
+    await page.waitForFunction(() => state.data.player_settings.default_audio_track === 'prefer_off_vocal'
+      && !document.querySelector('#default-audio-track').disabled);
+    assert.equal((await host.api('/api/state')).player_settings.default_audio_track, 'prefer_off_vocal');
+    const remote = new HttpClient(host.base);
+    await remote.request('/remote');
+    await remote.api('/api/remote-identity/register', { name: 'VZRXS', claim: true });
+    const route = '/api/player/default-audio-track';
+    assert.equal((await remote.request(route, { default_audio_track: 'prefer_on_vocal' })).status, 403);
+    assert.equal((await host.request(route, { default_audio_track: 'off' })).status, 400);
+    await reloadWithState();
+    await page.waitForFunction(() => document.querySelector('#default-audio-track')?.value === 'prefer_off_vocal');
+    assert.deepEqual(errors, []);
   });
 
   test(`actual ${name} user editor preserves motion, focus and layers through rapid reopening and navigation`, {
@@ -351,7 +373,13 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     t.after(() => browser.close());
     const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
     await context.addCookies([...host.cookies].map(([cookie, value]) => ({ name: cookie, value, url: host.base })));
-    await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+    await context.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== host.base) return route.abort();
+      if (url.pathname !== '/') return route.continue();
+      const response = await route.fetch();
+      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
+    });
     const page = await context.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(host.base);

@@ -1,8 +1,8 @@
 (function initializePresentationOutput() {
   "use strict";
 
-  const androidDisplay = window.BilikaraAndroidPresentation;
-  if (androidDisplay) document.documentElement.dataset.outputPlatform = "android";
+  const androidDisplay = window.BilikaraNativePresentation || window.BilikaraAndroidPresentation;
+  if (androidDisplay) document.documentElement.dataset.outputPlatform = androidDisplay.platform || "android";
   const invoke = androidDisplay?.invoke || window.__TAURI__?.core?.invoke || null;
   const listen = androidDisplay?.listen || window.__TAURI__?.event?.listen || null;
   const sceneApi = window.BilikaraPresentationScene;
@@ -20,7 +20,16 @@
     lastMasterAt: 0,
     lastDiagnosticsAt: 0,
     scene: null,
+    sceneKey: "",
+    remoteAccessKey: "",
+    localQrSource: null,
+    hostRemoteMenuVisible: false,
+    internetRemoteKey: "",
+    requestNoticeKey: "",
+    actionFeedbackKey: "",
     clock: null,
+    lastClockSeekAt: null,
+    forceClockSeek: false,
     video: null,
     channel: null,
     sequence: 0,
@@ -87,6 +96,11 @@
     return "zh";
   }
 
+  function updateDocumentTitle(title) {
+    const stage = state.translations["document.stage"] || document.querySelector("title").dataset.fallback;
+    document.title = title ? `${title} · ${stage}` : stage;
+  }
+
   function applyLanguage(language) {
     const nextLanguage = ["zh", "en", "ja"].includes(language) ? language : "zh";
     state.language = nextLanguage;
@@ -106,6 +120,7 @@
       const translated = state.translations[element.dataset.i18nAlt];
       if (translated) element.setAttribute("alt", translated);
     });
+    updateDocumentTitle(state.scene?.title);
     syncExitExpandedWidth();
   }
 
@@ -173,7 +188,7 @@
       elements.remoteUrlHint.textContent = candidate?.unavailable_message || t("remote.accessWaiting");
       elements.remoteQrImage.onload = null;
       elements.remoteQrImage.onerror = null;
-      delete elements.remoteQrImage.dataset.qrUrl;
+      state.localQrSource = null;
       elements.remoteQrImage.removeAttribute("src");
       elements.remoteQrImage.classList.add("hidden");
       elements.remoteQrPlaceholder.textContent = elements.remoteUrlHint.textContent;
@@ -184,12 +199,23 @@
     if (elements.remoteUrlLink.href !== url) elements.remoteUrlLink.href = url;
     elements.remoteUrlLink.textContent = (new URL(url).origin + new URL(url).pathname);
     elements.remoteUrlHint.textContent = t("internetRemote.localSameNetwork");
-    const nativeQr = String(candidate?.qr_image || "");
-    const qrUrl = nativeQr.startsWith("data:image/svg+xml;base64,")
-      ? nativeQr : androidDisplay ? ""
-      : `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=0&data=${encodeURIComponent(url)}`;
-    if (elements.remoteQrImage.dataset.qrUrl === qrUrl) return;
-    elements.remoteQrImage.dataset.qrUrl = qrUrl;
+    const candidateQr = String(candidate?.qr_image || "");
+    const hostQr = candidateQr.startsWith("data:image/svg+xml;base64,") ? candidateQr : "";
+    if (state.localQrSource?.url === url && state.localQrSource.hostQr === hostQr) return;
+    const source = { url, hostQr };
+    state.localQrSource = source;
+    let qrUrl = hostQr;
+    if (!qrUrl) {
+      try {
+        const code = window.qrcode(0, "M");
+        // URL.href already encodes Unicode. The card owns the white frame.
+        code.addData(url, "Byte");
+        code.make();
+        qrUrl = "data:image/svg+xml," + encodeURIComponent(code.createSvgTag(1, 0));
+      } catch {
+        // Keep the clickable address available if it cannot fit in a QR code.
+      }
+    }
     elements.remoteQrImage.classList.add("hidden");
     elements.remoteQrPlaceholder.textContent = t("remote.qrLoading");
     elements.remoteQrPlaceholder.classList.remove("hidden");
@@ -199,12 +225,12 @@
       return;
     }
     elements.remoteQrImage.onload = () => {
-      if (elements.remoteQrImage.dataset.qrUrl !== qrUrl) return;
+      if (state.localQrSource !== source) return;
       elements.remoteQrImage.classList.remove("hidden");
       elements.remoteQrPlaceholder.classList.add("hidden");
     };
     elements.remoteQrImage.onerror = () => {
-      if (elements.remoteQrImage.dataset.qrUrl !== qrUrl) return;
+      if (state.localQrSource !== source) return;
       elements.remoteQrImage.classList.add("hidden");
       elements.remoteQrPlaceholder.textContent = t("remote.qrImageFailed");
       elements.remoteQrPlaceholder.classList.remove("hidden");
@@ -456,11 +482,17 @@
   }
 
   function retireVideo() {
+    state.nativeTracker?.dispose();
+    state.nativeTracker = null;
+    if (document.documentElement.dataset.nativeVideo) delete document.documentElement.dataset.nativeVideo;
+    state.video?.bilikaraNativeOutputRelease?.();
     state.stopGeometryObservation?.();
     state.stopGeometryObservation = null;
     if (state.geometryFrame !== null) window.cancelAnimationFrame(state.geometryFrame);
     state.geometryFrame = null;
     state.geometryKey = "";
+    elements.frame.classList.remove("has-video-aspect");
+    elements.frame.style.removeProperty("--presentation-video-aspect");
     if (!state.video) return;
     state.video.pause();
     state.video.removeAttribute("src");
@@ -480,20 +512,36 @@
 
   function safeSeek(targetTime) {
     const video = state.video;
-    if (!video || video.readyState < 1) return;
+    if (!video || video.readyState < 1 || video.seeking) return false;
     const duration = Number.isFinite(video.duration) ? video.duration : Number.POSITIVE_INFINITY;
     try {
-      video.currentTime = Math.max(0, Math.min(Number(targetTime || 0), duration));
+      const target = Math.max(0, Math.min(Number(targetTime || 0), duration));
+      if (Math.abs(video.currentTime - target) <= sync.softSyncThresholdSeconds) return false;
+      video.currentTime = target;
+      state.lastClockSeekAt = Date.now();
+      state.forceClockSeek = false;
+      return true;
     } catch {
       // Metadata readiness events retry the latest clock.
+      return false;
     }
+  }
+
+  function finishClockSeek(video) {
+    if (state.video !== video) return;
+    // A slow decoder needs the correction interval after its seek completes,
+    // rather than spending that interval seeking and immediately seeking again.
+    state.lastClockSeekAt = Date.now();
+    applyClock();
   }
 
   function applyClock() {
     const video = state.video;
-    const stale = Boolean(androidDisplay && Date.now() - state.lastMasterAt > 2000);
-    if (state.failedClosed || (androidDisplay && (
-      !androidDisplay.isForeground() || stale || state.session?.phase !== "active"
+    const now = Date.now();
+    const stale = now - state.lastMasterAt > sync.maxClockAgeMs
+      || (state.clock?.sampledAt > 0 && now - state.clock.sampledAt > sync.maxClockAgeMs);
+    if (state.failedClosed || stale || (androidDisplay && (
+      !androidDisplay.isForeground() || state.session?.phase !== "active"
     ))) {
       video?.pause();
       reportOutputDiagnostics(stale);
@@ -506,21 +554,37 @@
     ) {
       return;
     }
+    if(state.scene?.nativeOutput) {
+      video.playbackRate=1;
+      if(state.clock.paused){video.bilikaraNativeOutputRelease?.pause();video.pause();}else video.bilikaraNativeOutputRelease?.resume();
+      return;
+    }
     const correction = sync.planClockCorrection(state.clock, {
       currentTime: video.currentTime,
       paused: video.paused,
-    }, Date.now());
+      seeking: video.seeking,
+      lastSeekAt: state.lastClockSeekAt,
+      forceSeek: state.forceClockSeek,
+    }, now);
     reportOutputDiagnostics(false, correction.driftSeconds);
     if (correction.action === "seek") safeSeek(correction.targetTime);
-    if (Math.abs(Number(video.playbackRate || 1) - correction.playbackRate) > 0.001) {
+    // Some decoders implement a rate change as another pipeline seek. Finish
+    // the position correction before applying the latest requested rate.
+    if (correction.action !== "seek" && correction.action !== "wait"
+      && Math.abs(Number(video.playbackRate || 1) - correction.playbackRate) > 0.001) {
       video.playbackRate = correction.playbackRate;
     }
     if (!correction.shouldPlay) {
       if (!video.paused) video.pause();
       return;
     }
-    if (video.paused && !video.ended && video.readyState >= 1) {
-      video.play().catch(() => {
+    if (correction.action !== "wait" && video.paused && !video.ended && video.readyState >= 1) {
+      video.play().catch((error) => {
+        // pause(), a new scene and a stale Host clock can retire an unfinished
+        // WebKit play promise. Its rejection is not an autoplay policy failure.
+        if (error?.name === "AbortError" || state.video !== video || state.failedClosed
+          || !video.paused || state.clock?.paused
+          || Date.now() - state.lastMasterAt > sync.maxClockAgeMs) return;
         setError(t("controller.autoplayBlocked"), "controller.autoplayBlocked");
       });
     }
@@ -587,10 +651,88 @@
     schedule();
   }
 
-  function mountScene(scene) {
+  // Size the element to the contained picture once its dimensions are known,
+  // so letterbox bars are page background rather than part of the video
+  // surface that WebView2 may composite above the exit/QR control.
+  function syncVideoAspect(video) {
+    if (state.video !== video) return;
+    const ratio = video.videoWidth / video.videoHeight;
+    const known = Number.isFinite(ratio) && ratio > 0;
+    elements.frame.classList.toggle("has-video-aspect", known);
+    if (known) elements.frame.style.setProperty("--presentation-video-aspect", String(ratio));
+    else elements.frame.style.removeProperty("--presentation-video-aspect");
+  }
+
+  // Reports only this window's stage rectangle; the Audience never receives
+  // engine commands (its capability admits set_media_engine_surface alone).
+  function trackNativeStage(stage) {
+    if (typeof invoke !== "function") return null;
+    let frame = null, lastKey = "", disposed = false;
+    const send = (surface) => {
+      const key = JSON.stringify(surface);
+      if (key === lastKey) return;
+      lastKey = key;
+      invoke("set_media_engine_surface", { surface }).catch(() => { lastKey = ""; });
+    };
+    const measure = () => {
+      frame = null;
+      if (disposed) return;
+      const rect = stage.getBoundingClientRect();
+      send({ visible: stage.isConnected && rect.width >= 2 && rect.height >= 2,
+        x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+    };
+    const schedule = () => {
+      if (!disposed && frame === null) frame = window.requestAnimationFrame(measure);
+    };
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    observer?.observe(stage);
+    window.addEventListener("resize", schedule);
+    schedule();
+    return {
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        observer?.disconnect();
+        window.removeEventListener("resize", schedule);
+        if (frame !== null) window.cancelAnimationFrame(frame);
+        lastKey = "";
+        send({ visible: false, x: 0, y: 0, width: 0, height: 0 });
+      },
+    };
+  }
+
+  // The Host's native engine decodes once; this window only exposes a
+  // transparent stage whose rectangle the shell composites into.
+  function mountNativeSurface(scene) {
     retireVideo();
     document.documentElement.dataset.theme = scene.theme;
-    document.title = scene.title ? `${scene.title} · bilikara Stage` : "bilikara Stage";
+    updateDocumentTitle(scene.title);
+    const stage = document.createElement("div");
+    stage.className = "native-video-stage";
+    stage.dataset.presentationOutputVideo = "native";
+    preserveOverlayAndReplace(stage);
+    document.documentElement.dataset.nativeVideo = "active";
+    state.nativeTracker = trackNativeStage(stage);
+    renderOverlay();
+  }
+
+  function mountScene(scene) {
+    if (scene.nativeSurface) {
+      mountNativeSurface(scene);
+      return;
+    }
+    const retained=state.video;
+    if(scene.nativeOutput&&retained?.bilikaraNativeOutputRelease){
+      retained.bilikaraNativeOutputRelease.source(scene.videoUrl,{period:scene.nativeOutputPeriod,error:()=>setError(t('controller.outputVideoFailed'),'controller.outputVideoFailed')});
+      document.documentElement.dataset.theme=scene.theme;
+      updateDocumentTitle(scene.title);
+      renderOverlay();applyClock();return;
+    }
+    retireVideo();
+    state.lastClockSeekAt = null;
+    state.forceClockSeek = true;
+    document.documentElement.dataset.theme = scene.theme;
+    updateDocumentTitle(scene.title);
     if (!scene.videoUrl) {
       showEmpty("controller.noSong");
       renderOverlay();
@@ -602,12 +744,19 @@
     video.preload = "auto";
     video.autoplay = false;
     video.controls = false;
-    video.muted = true;
-    video.defaultMuted = true;
-    video.setAttribute("muted", "");
-    video.src = scene.videoUrl;
+    video.muted = !scene.nativeOutput;
+    video.defaultMuted = !scene.nativeOutput;
+    if(!scene.nativeOutput)video.setAttribute("muted", "");
+    if(androidDisplay?.platform === "ios") renderer?.keepVideoLocal?.(video, "ios", globalThis.BILIKARA_IOS_VIDEO_HANDOFF_CONTROL === true);
+    if(scene.nativeOutput) {
+      BilikaraNativeOutput.attach(video,scene.videoUrl,{period:scene.nativeOutputPeriod,error:()=>setError(t('controller.outputVideoFailed'),'controller.outputVideoFailed')})
+        .then(release=>{if(state.video===video)video.bilikaraNativeOutputRelease=release;else release();});
+    } else video.src=scene.videoUrl;
+    video.addEventListener("loadedmetadata", () => syncVideoAspect(video));
+    video.addEventListener("resize", () => syncVideoAspect(video));
     video.addEventListener("loadedmetadata", applyClock);
     video.addEventListener("canplay", applyClock);
+    video.addEventListener("seeked", () => finishClockSeek(video));
     video.addEventListener("error", () => setError(t("controller.outputVideoFailed"), "controller.outputVideoFailed"));
     state.video = video;
     preserveOverlayAndReplace(video);
@@ -626,26 +775,65 @@
     if (state.failedClosed || candidate.payload?.scene?.generation !== state.session?.generation) return;
     state.lastMasterEnvelope = candidate;
     state.lastMasterAt = Date.now();
-    applyLanguage(candidate.payload?.language);
-    renderRemoteAccess(candidate.payload?.remoteAccess);
-    renderInternetRemote(candidate.payload?.internetRemote);
     const nextScene = sceneApi?.normalizePresentationScene(candidate.payload?.scene);
     const nextClock = sync.normalizeClock(candidate.payload?.clock);
     if (!nextScene || nextScene.generation !== state.session?.generation) return;
-    if (androidDisplay) setRemoteQrPinned(candidate.payload?.remoteMenuVisible === true);
+    const language = ["zh", "en", "ja"].includes(candidate.payload?.language) ? candidate.payload.language : "zh";
+    const languageChanged = language !== state.language;
+    if (languageChanged) applyLanguage(candidate.payload?.language);
+    const remoteAccessKey = JSON.stringify([language, candidate.payload?.remoteAccess]);
+    if (remoteAccessKey !== state.remoteAccessKey) {
+      state.remoteAccessKey = remoteAccessKey;
+      renderRemoteAccess(candidate.payload?.remoteAccess);
+    }
+    const internetRemoteKey = JSON.stringify([language, candidate.payload?.internetRemote]);
+    if (internetRemoteKey !== state.internetRemoteKey) {
+      state.internetRemoteKey = internetRemoteKey;
+      renderInternetRemote(candidate.payload?.internetRemote);
+    }
+    const hostRemoteMenuVisible = candidate.payload?.remoteMenuVisible === true;
+    if (androidDisplay && state.hostRemoteMenuVisible !== hostRemoteMenuVisible) {
+      // Follow explicit Host toggles. A replay or an address refresh must not
+      // reopen a panel that was dismissed on this Audience.
+      state.hostRemoteMenuVisible = hostRemoteMenuVisible;
+      setRemoteQrPinned(hostRemoteMenuVisible);
+    }
     const shouldMount = !state.scene
-      || nextScene.revision !== state.scene.revision
       || nextScene.currentItemIdentity !== state.scene.currentItemIdentity
-      || nextScene.videoUrl !== state.scene.videoUrl;
+      || nextScene.videoUrl !== state.scene.videoUrl
+      || Boolean(nextScene.nativeSurface) !== Boolean(state.scene.nativeSurface)
+      || nextScene.nativeOutputPeriod !== state.scene.nativeOutputPeriod;
+    const sceneKey = JSON.stringify(nextScene);
+    const sceneChanged = sceneKey !== state.sceneKey;
+    // Drift caused by a stalled master is not a fresh user seek. Only a new
+    // seek/pause target may bypass the decoder's correction cooldown.
+    if (!state.clock || state.clock.itemIdentity !== nextClock.itemIdentity
+      || (nextClock.seeking && !state.clock.seeking)
+      || ((nextClock.paused || nextClock.seeking)
+        && Math.abs(sync.predictedMediaTime(state.clock, nextClock.sampledAt) - nextClock.mediaTime)
+          > sync.hardSyncThresholdSeconds)) state.forceClockSeek = true;
     state.scene = nextScene;
+    state.sceneKey = sceneKey;
     state.clock = nextClock;
-    requestNotice.show(candidate.payload?.incomingRequest);
-    actionFeedback.show(candidate.payload?.actionFeedback);
-    setError("");
+    const requestNoticeKey = JSON.stringify([language, candidate.payload?.incomingRequest]);
+    if (requestNoticeKey !== state.requestNoticeKey) {
+      state.requestNoticeKey = requestNoticeKey;
+      requestNotice.show(candidate.payload?.incomingRequest);
+    }
+    const actionFeedbackKey = JSON.stringify([language, candidate.payload?.actionFeedback]);
+    if (actionFeedbackKey !== state.actionFeedbackKey) {
+      state.actionFeedbackKey = actionFeedbackKey;
+      actionFeedback.show(candidate.payload?.actionFeedback);
+    }
+    if (elements.error.textContent || !elements.error.classList.contains("hidden")) setError("");
     if (shouldMount) {
       mountScene(nextScene);
     } else {
-      renderOverlay();
+      if (sceneChanged) {
+        document.documentElement.dataset.theme = nextScene.theme;
+        updateDocumentTitle(nextScene.title);
+        renderOverlay();
+      }
       applyClock();
     }
   }
@@ -712,7 +900,7 @@
     requestOutputStateUntilReceived();
     window.setInterval(() => {
       applyClock();
-      renderOverlay();
+      if (state.scene?.overlay?.visible) renderOverlay();
     }, 100);
   }
 

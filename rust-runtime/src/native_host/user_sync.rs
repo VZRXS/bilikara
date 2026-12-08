@@ -1,0 +1,523 @@
+use super::*;
+use crate::app_state::{
+    AppState,
+    user_sync::{Favlist, Rows, Source, Store, decimal, uuid4},
+};
+use reqwest::blocking::Client;
+use std::io::Read;
+
+#[cfg(test)]
+mod tests;
+
+// Serialize outbox delivery and destructive management. AppState is unlocked during HTTP.
+static DELIVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn ms() -> u64 {
+    (now() * 1000.0) as u64
+}
+fn unavailable() -> ApiError {
+    ApiError::new(503, "user_sync_unavailable", "账号同步暂不可用")
+}
+fn stale() -> ApiError {
+    ApiError::new(409, "user_sync_changed", "账号状态已变更")
+}
+pub(super) fn root(config: &str, desktop: bool) -> String {
+    let override_url = (desktop || cfg!(debug_assertions))
+        .then(|| std::env::var("BILIKARA_USER_SYNC_URL").ok())
+        .flatten();
+    valid_root(override_url.as_deref().unwrap_or(config)).unwrap_or_default()
+}
+fn valid_root(s: &str) -> Option<String> {
+    let u = url::Url::parse(s.trim()).ok()?;
+    let dev = cfg!(debug_assertions)
+        && matches!(u.host_str(), Some("127.0.0.1" | "[::1]"))
+        && u.scheme() == "http";
+    if (!dev && u.scheme() != "https")
+        || u.host().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.path() != "/"
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return None;
+    }
+    Some(u.origin().ascii_serialization())
+}
+pub(super) fn mid(nav: &Value) -> Option<String> {
+    let v = &nav["data"]["mid"];
+    v.as_u64()
+        .map(|n| n.to_string())
+        .or_else(|| v.as_str().map(str::to_owned))
+}
+fn extract(cookie: &str, nav: Option<&str>) -> Result<Option<String>, ()> {
+    let mut uid = None;
+    for s in cookie
+        .split(';')
+        .filter_map(|p| p.trim().strip_prefix("DedeUserID="))
+        .chain(nav)
+    {
+        if !decimal(s) || uid.as_deref().is_some_and(|id| id != s) {
+            return Err(());
+        }
+        uid = Some(s.to_owned());
+    }
+    Ok(uid)
+}
+pub(super) fn login(
+    context: &HostContext,
+    app: &mut AppState,
+    nav: Option<String>,
+) -> Result<(), ApiError> {
+    if app.sync_store().is_err() {
+        return Ok(());
+    }
+    let cookie = app.native().cookie.clone();
+    let user = extract(&cookie, nav.as_deref());
+    // Credentials have already committed. Fence the previous account even if saving the new outbox fails.
+    let runtime = app.sync_runtime()?;
+    runtime.active = None;
+    runtime.status = "conflict".into();
+    let (generation, resolve, run) = app.sync_change(|s| {
+        let resolve = !cookie.is_empty() && user == Ok(None) && !s.root.is_empty();
+        let status = if user.is_err() {
+            "conflict"
+        } else if cookie.is_empty() {
+            "signedOut"
+        } else {
+            "pending"
+        };
+        s.login(user.ok().flatten(), status);
+        let enabled = s.enabled();
+        if enabled {
+            let account = s.account_mut().unwrap();
+            account.needs_pull = true;
+            if account.retry_at > ms() {
+                s.status = "retry".into();
+            }
+        }
+        Ok((s.generation, resolve, enabled))
+    })?;
+    if run || resolve {
+        let stop = context.stop.clone();
+        context
+            .spawn("user-sync-login", move || {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                if resolve {
+                    let value = crate::bilibili_service::BilibiliHttpClient::for_video(
+                        &cookie,
+                        crate::native_video::USER_AGENT,
+                        "https://www.bilibili.com/",
+                        5000,
+                    )
+                    .and_then(|client| {
+                        client.get_api_json("https://api.bilibili.com/x/web-interface/nav", "login")
+                    });
+                    let uid = value
+                        .ok()
+                        .filter(|v| v["data"]["isLogin"] == true)
+                        .and_then(|v| mid(&v))
+                        .filter(|s| decimal(s));
+                    if with_app(|app| {
+                        app.sync_change(|s| {
+                            if s.generation != generation {
+                                return Err(stale());
+                            }
+                            let status = if uid.is_some() { "pending" } else { "conflict" };
+                            s.resolve_identity(uid, status);
+                            if s.enabled() {
+                                let account = s.account_mut().unwrap();
+                                account.needs_pull = true;
+                            }
+                            Ok(s.enabled())
+                        })
+                    })
+                    .ok()
+                        != Some(true)
+                    {
+                        return;
+                    }
+                }
+                let _ = deliver(generation, true);
+            })
+            .map_err(|_| unavailable())?;
+    }
+    Ok(())
+}
+pub(super) fn archived(context: &HostContext, generation: u64) -> Result<(), ApiError> {
+    context
+        .spawn("user-sync-archive", move || {
+            let _ = deliver(generation, false);
+        })
+        .map_err(|_| unavailable())
+}
+fn check(s: &Store, g: u64) -> Result<(), ApiError> {
+    if s.generation == g && s.enabled() {
+        Ok(())
+    } else {
+        Err(stale())
+    }
+}
+fn client() -> Result<Client, ApiError> {
+    crate::http_client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|_| unavailable())
+}
+fn endpoint(g: u64) -> Result<String, ApiError> {
+    with_app(|app| {
+        let s = app.sync_store()?;
+        check(s, g)?;
+        if s.accounts
+            .get(s.active.as_ref().unwrap())
+            .is_some_and(|a| a.retry_at > ms())
+        {
+            return Err(ApiError::new(429, "backoff", "请稍后重试"));
+        }
+        Ok(format!(
+            "{}/v1/users/{}",
+            s.root,
+            s.active.as_ref().unwrap()
+        ))
+    })
+}
+fn change<T>(g: u64, f: impl FnOnce(&mut Store) -> Result<T, ApiError>) -> Result<T, ApiError> {
+    with_app(|app| {
+        app.sync_change(|s| {
+            check(s, g)?;
+            f(s)
+        })
+    })
+}
+fn retry_delay(value: &str, now: u64) -> Option<u64> {
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.saturating_mul(1000));
+    }
+    chrono::DateTime::parse_from_rfc2822(value)
+        .ok()
+        .and_then(|d| u64::try_from(d.timestamp_millis()).ok())
+        .map(|t| t.saturating_sub(now))
+}
+fn http(g: u64, request: reqwest::blocking::RequestBuilder) -> Result<Value, ApiError> {
+    let response = request.send();
+    let reconcile = response
+        .as_ref()
+        .is_ok_and(|r| r.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    let after = response
+        .as_ref()
+        .ok()
+        .and_then(|r| r.headers().get("retry-after"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| retry_delay(v, ms()))
+        .unwrap_or(0);
+    let value = response
+        .ok()
+        .filter(|r| r.status().is_success())
+        .and_then(|r| {
+            let mut b = Vec::new();
+            r.take(2_000_001).read_to_end(&mut b).ok()?;
+            (b.len() <= 2_000_000)
+                .then(|| serde_json::from_slice(&b).ok())
+                .flatten()
+        });
+    value.ok_or_else(|| {
+        let _ = change(g, |s| {
+            let account = s.account_mut().unwrap();
+            account.failed(ms(), after);
+            account.needs_pull |= reconcile;
+            s.status = "retry".into();
+            Ok(())
+        });
+        unavailable()
+    })
+}
+fn pull(g: u64, c: &Client) -> Result<Rows, ApiError> {
+    let value = http(g, c.get(endpoint(g)?))?;
+    if !["singers", "songs", "sources", "favlists"]
+        .iter()
+        .all(|k| value[k].is_array())
+    {
+        return Err(unavailable());
+    }
+    serde_json::from_value::<Rows>(value)
+        .ok()
+        .filter(Rows::valid)
+        .ok_or_else(unavailable)
+}
+fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
+    let _lock = DELIVERY.lock().map_err(|_| unavailable())?;
+    endpoint(g)?;
+    let c = client()?;
+    let reconcile = with_app(|app| {
+        let s = app.sync_store()?;
+        check(s, g)?;
+        Ok(s.accounts[s.active.as_ref().unwrap()]
+            .pending_delete
+            .is_some()
+            || s.accounts[s.active.as_ref().unwrap()].needs_pull)
+    })?;
+    if pull_first || reconcile {
+        let cloud = pull(g, &c)?;
+        change(g, |s| {
+            s.account_mut().unwrap().restore(cloud);
+            let a = s.account_mut().unwrap();
+            if a.sealed.is_empty() {
+                a.failures = 0;
+            }
+            s.status = "ready".into();
+            Ok(())
+        })?;
+    }
+    loop {
+        let next = with_app(|app| {
+            let s = app.sync_store()?;
+            check(s, g)?;
+            Ok(s.accounts[s.active.as_ref().unwrap()]
+                .sealed
+                .front()
+                .cloned())
+        })?;
+        let Some(batch) = next else { break };
+        let value = http(
+            g,
+            c.post(format!("{}/merge", endpoint(g)?))
+                .json(&batch.merge_body()),
+        )?;
+        if value["ok"] != true {
+            return Err(unavailable());
+        }
+        change(g, |s| {
+            let a = s.account_mut().unwrap();
+            if a.sealed.front() != Some(&batch) {
+                return Err(stale());
+            }
+            a.acknowledge(&batch);
+            s.status = "ready".into();
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+fn summary(s: &Store) -> Value {
+    let account = s.active.as_ref().and_then(|u| s.accounts.get(u));
+    json!({"generation":s.generation,"status":s.label(),
+      "enabled":s.enabled(),"uid":s.active,"view":account.filter(|_|s.enabled()).map(|a|&a.view),"bindings":account.filter(|_|s.enabled()).map(|a|&a.bindings)})
+}
+pub(super) fn route(
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    method: &Method,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let current = || {
+        with_app(|app| {
+            app.native_authorize(identity, true)?;
+            Ok(summary(app.sync_store()?))
+        })
+    };
+    if *method == Method::GET {
+        return current();
+    }
+    if *method != Method::POST {
+        return Err(ApiError::new(405, "method", "GET/POST"));
+    }
+    let g = body["generation"].as_u64().ok_or_else(stale)?;
+    let action = body["action"].as_str().unwrap_or("");
+    let id = body["singer_id"].as_str().unwrap_or("");
+    with_app(|app| {
+        app.native_authorize(identity, true)?;
+        let s = app.sync_store()?;
+        if s.generation != g || s.root.is_empty() || s.active.is_none() {
+            return Err(stale());
+        }
+        Ok(())
+    })?;
+    if action == "restore" {
+        deliver(g, true)?;
+        return current();
+    }
+    let _lock = DELIVERY.lock().map_err(|_| unavailable())?;
+    match action {
+        "toggle" => {
+            let enabled = body["enabled"].as_bool().ok_or_else(stale)?;
+            let next = with_app(|app| {
+                app.sync_change(|s| {
+                    if s.generation != g {
+                        return Err(stale());
+                    }
+                    if s.enabled() == enabled {
+                        return Ok(None);
+                    }
+                    s.generation += 1;
+                    if enabled {
+                        s.account_mut().unwrap().disabled = false;
+                    } else {
+                        s.account_mut().unwrap().disable();
+                        s.cancel_items(None);
+                    }
+                    Ok(enabled.then_some(s.generation))
+                })
+            })?;
+            if let Some(g) = next {
+                context
+                    .spawn("user-sync-enable", move || {
+                        let _ = deliver(g, true);
+                    })
+                    .map_err(|_| unavailable())?;
+            }
+        }
+        "rename" => change(g, |s| {
+            if s.account_mut()
+                .unwrap()
+                .rename(id, body["name"].as_str().unwrap_or(""), ms())
+            {
+                Ok(())
+            } else {
+                Err(ApiError::invalid("Invalid name"))
+            }
+        })?,
+        "bind" => with_app(|app| {
+            check(app.sync_store()?, g)?;
+            app.sync_bind(
+                id,
+                body["version"].as_str().unwrap_or(""),
+                body["member"].as_str(),
+                ms(),
+            )
+        })?,
+        "reimport" | "readd" => {
+            let key = body["id"].as_str().unwrap_or("");
+            let cookie = with_app(|app| {
+                let s = app.sync_store()?;
+                check(s, g)?;
+                let view = &s.accounts[s.active.as_ref().unwrap()].view;
+                if !(if action == "reimport" {
+                    view.favlists.iter().any(|f| f.media_id == key)
+                } else {
+                    view.sources.iter().any(|v| v.source_uid == key)
+                }) {
+                    return Err(stale());
+                }
+                Ok(app.native().cookie.clone())
+            })?;
+            let (path, body) = if action == "readd" {
+                ("/api/gatcha/uids/add", json!({"uid":key,"queue":true}))
+            } else {
+                let client = crate::bilibili_service::BilibiliHttpClient::for_video(
+                    &cookie,
+                    crate::native_video::USER_AGENT,
+                    "https://www.bilibili.com/",
+                    5000,
+                )
+                .map_err(|_| unavailable())?;
+                let info = client
+                    .get_api_json(
+                        &format!("https://api.bilibili.com/x/v3/fav/folder/info?media_id={key}"),
+                        "收藏夹信息不可用",
+                    )
+                    .map_err(|_| unavailable())?;
+                let uid = info["data"]["upper"]["mid"]
+                    .as_u64()
+                    .filter(|v| *v > 0)
+                    .ok_or_else(unavailable)?;
+                (
+                    "/api/gatcha/favlist",
+                    json!({"uid":uid.to_string(),"folder_ids":[key],"queue":true}),
+                )
+            };
+            super::library::enqueue_restored(identity, path, &body, g)?;
+        }
+        "delete" | "clear" => {
+            let url = endpoint(g)?;
+            if action == "delete" && !uuid4(id) {
+                return Err(ApiError::invalid("Invalid singer"));
+            }
+            let c = client()?;
+            let url = if action == "clear" {
+                url
+            } else {
+                format!("{url}/singers/{id}")
+            };
+            let pending = with_app(|app| {
+                let s = app.sync_store()?;
+                check(s, g)?;
+                Ok(s.accounts[s.active.as_ref().unwrap()]
+                    .pending_delete
+                    .is_some())
+            })?;
+            if pending {
+                let cloud = pull(g, &c)?;
+                let already_removed = change(g, |s| {
+                    let account = s.account_mut().unwrap();
+                    account.restore(cloud);
+                    Ok(if action == "clear" {
+                        account.view.count() == 0
+                    } else {
+                        !account.view.singers.iter().any(|s| s.singer_id == id)
+                    })
+                })?;
+                if already_removed {
+                    return current();
+                }
+            }
+            change(g, |s| {
+                s.cancel_items((action == "delete").then_some(id));
+                s.account_mut()
+                    .unwrap()
+                    .prepare_delete(if action == "clear" { "" } else { id });
+                Ok(())
+            })?;
+            let r = http(g, c.delete(url))?;
+            if r["ok"] != true {
+                return Err(unavailable());
+            }
+            change(g, |s| {
+                s.cancel_items((action == "delete").then_some(id));
+                let a = s.account_mut().unwrap();
+                if action == "clear" {
+                    *a = Default::default()
+                } else {
+                    a.remove(id);
+                    a.pending_delete = None;
+                }
+                Ok(())
+            })?;
+        }
+        _ => return Err(ApiError::invalid("Unknown action")),
+    }
+    current()
+}
+pub(super) fn imported(app: &mut AppState, value: &Value, folders: bool) -> Result<(), ApiError> {
+    if !app.sync_store()?.enabled() {
+        return Ok(());
+    }
+    let now = ms();
+    let mut rows = Rows::default();
+    if folders {
+        rows.favlists = value["imported_media_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| decimal(id))
+            .map(|id| Favlist {
+                media_id: id.into(),
+                imported_at: now,
+            })
+            .collect();
+    } else if let Some(uid) = value["uid"].as_str().filter(|s| decimal(s)) {
+        rows.sources.push(Source {
+            source_uid: uid.into(),
+            added_at: now,
+        });
+    }
+    if rows.count() > 0 {
+        app.sync_change(|s| {
+            s.account_mut().unwrap().record(rows);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

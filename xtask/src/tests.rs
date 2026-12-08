@@ -133,8 +133,47 @@ fn version_provenance_never_uses_crate_or_package_numeric_version() {
     let branch = format!("work/v0.8.0-g{}", &commit[..12]);
     git(root, &["tag", "v0.8.0-preview.2"]);
     assert_eq!(c.version().unwrap(), branch);
+    let declared = "0123456789abcdef0123456789abcdef01234567";
+    let pinned = "fedcba9876543210fedcba9876543210fedcba98";
+    assert_ne!(&commit[..12], &declared[..12]);
+    assert_eq!(
+        config(root, &[("BILIKARA_BUILD_CHECKOUT_COMMIT", pinned)])
+            .version()
+            .unwrap(),
+        "work/v0.8.0-gfedcba987654"
+    );
+    assert_eq!(
+        config(
+            root,
+            &[
+                ("BILIKARA_SOURCE_COMMIT", declared),
+                ("BILIKARA_BUILD_CHECKOUT_COMMIT", pinned),
+            ],
+        )
+        .version()
+        .unwrap(),
+        "work/v0.8.0-g0123456789ab"
+    );
+    assert!(
+        config(root, &[("BILIKARA_SOURCE_COMMIT", "")])
+            .version()
+            .is_err()
+    );
     git(root, &["checkout", "-q", "--detach", "HEAD"]);
     assert_eq!(c.version().unwrap(), "v0.8.0-preview.2");
+    assert_eq!(
+        config(
+            root,
+            &[
+                ("GITHUB_REF_TYPE", "tag"),
+                ("GITHUB_REF_NAME", "v0.8.0-preview.2"),
+                ("BILIKARA_SOURCE_COMMIT", declared),
+            ],
+        )
+        .version()
+        .unwrap(),
+        "v0.8.0-preview.2"
+    );
     assert_eq!(
         config(
             root,
@@ -573,9 +612,10 @@ fn release_compliance_enforces_configured_source_digest_and_license() {
             ),
         ],
     );
+    // DEPRECATED (v0.9): the BBDown license is no longer a packaging input.
     assert_eq!(
         compliance::input_files(&c).unwrap(),
-        [license.clone(), loudness_license, archive.clone()]
+        [loudness_license, archive.clone()]
     );
     c.env.0.insert(
         "BILIKARA_FFMPEG_SOURCE_SHA256".into(),
@@ -601,12 +641,14 @@ fn release_compliance_enforces_configured_source_digest_and_license() {
         .0
         .remove(std::ffi::OsStr::new("BILIKARA_FFMPEG_SOURCE_ARCHIVE"));
     fs::remove_file(license).unwrap();
-    assert!(
-        compliance::input_files(&c)
-            .unwrap_err()
-            .to_string()
-            .contains("BBDown license file not found")
-    );
+    // DEPRECATED (v0.9): a missing BBDown license no longer blocks packaging.
+    // assert!(
+    //     compliance::input_files(&c)
+    //         .unwrap_err()
+    //         .to_string()
+    //         .contains("BBDown license file not found")
+    // );
+    assert!(compliance::input_files(&c).is_ok());
 }
 
 #[test]

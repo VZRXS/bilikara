@@ -120,6 +120,7 @@ pub(super) fn start(context: Arc<HostContext>) -> Result<(), ApiError> {
                     break;
                 };
                 let Ok(owner) = execute_video(&VideoServiceRequest {
+                    default_audio_track: Default::default(),
                     operation: VideoOperation::Owner,
                     url: url.clone(),
                     selected_video_page: None,

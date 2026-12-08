@@ -9,6 +9,11 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
         .native_execute(AppStateRequest::InternetRemoteState { schema_version: 1 })?["remote_state"]
         .clone();
     let snapshot = app.native_snapshot(false)?;
+    state["media_output"] = snapshot["media_output"].clone();
+    state["ktv_room"] = snapshot["ktv_room"].clone();
+    state["capabilities"]["stats"] = snapshot["capabilities"]["stats"].clone();
+    state["capabilities"]["ktv_assistance"] = json!(true);
+    state["capabilities"]["ktv_page_presence"] = json!(true);
     state["song_ratings"] = snapshot["song_ratings"].clone();
     // Rating navigation needs only the current/previous plays. Explicitly
     // project public fields; catalog projection wraps arrays and omits eligibility.
@@ -91,7 +96,11 @@ pub(super) fn route(
             }
             let request = serde_json::from_value(command)
                 .map_err(|_| ApiError::invalid("Remote 连接参数无效"))?;
-            with_app(|app| app.native_execute(request))
+            with_app(|app| {
+                let reply = app.native_execute(request)?;
+                purek::assistance::refresh(app);
+                Ok(reply)
+            })
         }
         "/api/internet-remote/dispatch" => {
             let peer = text(body, "peer_id")?;
@@ -117,6 +126,48 @@ pub(super) fn route(
                         reset_av_delay,
                         now: now(),
                     })?;
+                if reply["_host_effect"]["kind"] == "ktv_assistance" {
+                    let id = purek::assistance::bind_internet(app, &peer)?;
+                    if let bilikara_rust::KtvRequestV1::Presence {
+                        page_key,
+                        connection_id,
+                        seq,
+                        leaving,
+                    } = serde_json::from_value(reply["_host_effect"]["request"].clone())
+                        .map_err(|_| ApiError::invalid("Invalid KTV request"))?
+                    {
+                        reply.as_object_mut().unwrap().remove("_host_effect");
+                        match purek::assistance::internet_presence(
+                            app,
+                            &peer,
+                            &id,
+                            connection_id.as_deref(),
+                            &page_key,
+                            seq,
+                            leaving,
+                        ) {
+                            Ok(view) => reply["data"] = view,
+                            // A page reconnects with its last known binding even if
+                            // the Host retired it while the channel was down. The
+                            // dispatch succeeded; send that decision to this peer.
+                            Err(err)
+                                if matches!(
+                                    err.code.as_str(),
+                                    "ktv_offline" | "ktv_host_cancelled" | "ktv_away_expired"
+                                ) =>
+                            {
+                                reply = json!({
+                                    "request_id": reply["request_id"], "sequence": reply["sequence"],
+                                    "accepted": false, "stale": false,
+                                    "code": err.code, "error": err.message,
+                                });
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    } else {
+                        reply["_host_effect"]["connection_id"] = json!(id);
+                    }
+                }
                 // Reserve while typed peer identity, session and play validation
                 // still hold the same lock. Never re-admit a peer as a Host name.
                 let rating = if reply["_host_effect"]["kind"] == "submit_rating" {
@@ -210,7 +261,24 @@ fn effect(
         ("requester_name", "requester_name"),
     ];
     let result = match kind {
+        "ktv_assistance" => {
+            let request = serde_json::from_value(effect["request"].clone())
+                .map_err(|_| ApiError::invalid("Invalid KTV request"))?;
+            let connection = effect["connection_id"]
+                .as_str()
+                .ok_or_else(|| ApiError::invalid("Invalid KTV connection"))?;
+            reply["data"] = purek::assistance::internet(context, peer, connection, request)?;
+            return Ok(reply);
+        }
         "sync_cache" => return Ok(reply), // Native pump observes committed AppState.
+        "output_mode" => {
+            cast_session::output_command(
+                context,
+                identity,
+                &json!({"offset_mode":effect["offset_mode"]}),
+            )?;
+            return Ok(reply);
+        }
         "player_control" => {
             with_app(|app| app.native_control(identity, &effect, now()))?;
             return Ok(reply);
@@ -221,12 +289,38 @@ fn effect(
                 identity,
                 true,
                 &Method::POST,
-                "/api/cache/retry",
+                if effect["audio_page"].is_u64() {
+                    "/api/cache/audio"
+                } else {
+                    "/api/cache/retry"
+                },
                 "",
-                json!({
+                json!({"page":effect["audio_page"],
                     "item_id":effect["item_id"], "expected_item_incarnation_id":effect["item_incarnation_id"], "force":effect["force"]
                 }),
             )?;
+            if effect["audio_page"].is_u64() {
+                reply["data"] = with_app(|app| {
+                    Ok(json!(crate::internet_remote::project_remote_state(
+                        &app.native_core_snapshot()?
+                    )))
+                })?;
+            }
+            return Ok(reply);
+        }
+        "stats_summary" => {
+            let mut summary = stats::read(context, &query(&effect, &[("range", "range")]))?;
+            for song in summary["top_songs"].as_array_mut().into_iter().flatten() {
+                song["cover_url"] = json!(asset_url(&song["cover_url"]));
+            }
+            for king in summary["karaoke_king"].as_array_mut().into_iter().flatten() {
+                let song = &mut king["favorite_song"];
+                song["cover_url"] = json!(asset_url(&song["cover_url"]));
+            }
+            if let Some(song) = summary["night_owl"].get_mut("song") {
+                song["cover_url"] = json!(asset_url(&song["cover_url"]));
+            }
+            reply["data"] = summary;
             return Ok(reply);
         }
         "catalog_search" => catalog::read(
@@ -398,13 +492,23 @@ fn add(
         let (bvid, page) = catalog_parts(id)?;
         format!("https://www.bilibili.com/video/{bvid}?p={page}")
     };
-    let cookie = with_app(|app| {
+    let (cookie, default_audio_track) = with_app(|app| {
+        let snapshot = app.native_core_snapshot()?;
         if !context.desktop {
-            api::queue_space(app.native_core_snapshot()?.playlist.len())?;
+            api::queue_space(snapshot.playlist.len())?;
         }
-        Ok(app.native().cookie.clone())
+        Ok((
+            app.native().cookie.clone(),
+            snapshot.player_settings.default_audio_track,
+        ))
     })?;
-    let request: NativeVideoRequest = serde_json::from_value(json!({"url":url,"selected_video_page":effect.get("selected_video_page"),"selected_audio_pages":effect.get("selected_audio_pages")})).map_err(|_| ApiError::invalid("分 P 参数无效"))?;
+    let mut request: NativeVideoRequest = serde_json::from_value(json!({
+        "url": url,
+        "selected_video_page": effect.get("selected_video_page"),
+        "selected_audio_pages": effect.get("selected_audio_pages"),
+    }))
+    .map_err(|_| ApiError::invalid("分 P 参数无效"))?;
+    request.default_audio_track = default_audio_track;
     let item = fetch_native_video(&request, &cookie).map_err(|error| {
         if let Some(bvid) = &error.missing_bvid {
             catalog::delete_invalid(bvid);
@@ -435,7 +539,7 @@ fn add(
         Ok((result, accepted_item))
     })?;
     if let Some(item) = accepted_item {
-        catalog_append::enqueue(&item);
+        catalog_append::enqueue(&context.directory, &item);
     }
     Ok(result)
 }
@@ -499,6 +603,9 @@ fn public_source_status(value: &Value) -> Value {
             result["last_result"]["source_order_version"] = json!(version);
         }
     }
+    if let Some(count) = value["last_result"]["skipped_unqualified"].as_u64() {
+        result["last_result"]["skipped_unqualified"] = json!(count);
+    }
     if value["source_queue"].is_object() {
         result["source_queue"] = value["source_queue"].clone();
     }
@@ -559,6 +666,7 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
         "locale",
         "query",
         "tag",
+        "scope",
         "selected_uid",
         "selected_folder_id",
         "uid",
@@ -626,6 +734,9 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
     }
     for key in [
         "busy",
+        "catalog_stale",
+        "catalog_source",
+        "catalog_reason",
         "background_busy",
         "blocking",
         "has_more",
@@ -741,17 +852,108 @@ fn project_public_data(value: &Value, depth: u8) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::cast::Mode;
+
+    #[test]
+    fn cast_volume_control_follows_active_pipeline_in_all_snapshots() {
+        let (mut app, _) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let composited_encoder = Some("mpeg2_software");
+        let unavailable = Some("unavailable");
+        let host_gain = Some("host_gain");
+        for (owns_playback, mode, l1, composited, level, expected) in [
+            (false, Mode::Live, true, composited_encoder, None, None),
+            (true, Mode::File, false, None, Some("L0"), unavailable),
+            (true, Mode::Live, false, None, Some("L0"), unavailable),
+            (true, Mode::File, true, None, Some("L1"), unavailable),
+            (true, Mode::Live, true, None, Some("L1"), host_gain),
+            (
+                true,
+                Mode::File,
+                true,
+                composited_encoder,
+                Some("L2"),
+                host_gain,
+            ),
+        ] {
+            let cast = &mut app.native().cast;
+            cast.owns_playback = owns_playback;
+            cast.mode = mode;
+            cast.l1 = l1;
+            cast.composited = composited;
+            cast.admit_volume_delivery(mode);
+
+            let host = app.native_snapshot(true).unwrap();
+            let lan = app.native_snapshot(false).unwrap();
+            let public = public_state(&mut app).unwrap();
+            for snapshot in [&host, &lan, &public] {
+                assert_eq!(snapshot["media_output"]["pipeline_level"], json!(level));
+                assert_eq!(
+                    snapshot["media_output"]["volume_control"],
+                    json!(expected),
+                    "{mode:?} with pipeline {level:?}"
+                );
+            }
+            assert!(lan.get("cast").is_none());
+            assert!(public.get("cast").is_none());
+
+            if expected == host_gain {
+                // A new Play/Seek/Next delivery clears the reported pipeline
+                // before the same connection has admitted its replacement.
+                let cast = &mut app.native().cast;
+                cast.phase = crate::native_host::cast_session::Phase::Connecting;
+                cast.generation += 1;
+                cast.l1 = false;
+                cast.composited = None;
+                let host = app.native_snapshot(true).unwrap();
+                let lan = app.native_snapshot(false).unwrap();
+                let public = public_state(&mut app).unwrap();
+                for snapshot in [&host, &lan, &public] {
+                    assert_eq!(snapshot["media_output"]["pipeline_level"], "L0");
+                    assert_eq!(snapshot["media_output"]["volume_control"], "host_gain");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn public_state_never_projects_ear_monitor_capability_or_anchor() {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let generation = app.native_core_snapshot().unwrap().playback_generation;
+        app.native_player_status(
+            &host,
+            &json!({"item_id":"first","playback_generation":generation,
+            "status_sequence":1,"current_time":25.0,"duration":120.0,"observed_phase":"playing",
+            "is_paused":false,"play_intent":true}),
+            4.0,
+        )
+        .unwrap();
+        let lan = app.native_snapshot(false).unwrap();
+        assert!(lan["player_status"]["anchor"].is_object());
+        assert_eq!(lan["capabilities"]["ear_monitor"], true);
+        let public = public_state(&mut app).unwrap();
+        assert_eq!(
+            public["player_status"],
+            json!({"playing":true,"position_seconds":25.0,"duration_seconds":120.0})
+        );
+        for forbidden in ["anchor", "ear_monitor", "host_mono_ms", "av_delay_ms"] {
+            assert!(
+                !public.to_string().contains(&format!("\"{forbidden}\"")),
+                "{forbidden}"
+            );
+        }
+    }
     #[test]
     fn public_source_refresh_keeps_progress_and_commit_counters_only() {
         let projected = public_source_status(&json!({
             "busy": true, "background_busy": true, "last_status": "running",
             "source_edit_revisions": {"uids":3,"favorites":2,"cookie":"secret"},
-            "last_result": {"path": "private", "rebuild": {
+            "last_result": {"path": "private", "skipped_unqualified":2,"unqualified_bvids":["private"], "rebuild": {
                 "phase": "uid", "current_uid": "42", "cookie": "secret",
                 "sources": {"generation": 9, "uids": 2, "favorites": 1, "path": "private"}
             }}
         }));
         assert_eq!(projected["background_busy"], true);
+        assert_eq!(projected["last_result"]["skipped_unqualified"], 2);
         assert_eq!(
             projected["source_edit_revisions"],
             json!({"uids":3,"favorites":2})

@@ -1,3 +1,4 @@
+import {desktopWorkflow, desktopChecks} from './ci_workflow_support.mjs';
 // Native command fixtures qualify construction contracts, not product startup.
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -13,6 +14,20 @@ function preparation(name, check) { test(`prepare: ${name}`, t => check(fixtures
 function release(name, check) { test(`release: ${name}`, t => check(fixtures.scenario(t, true))); }
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const opposite = target => target.startsWith('x86_64') ? target.replace('x86_64', 'aarch64') : target.replace('aarch64', 'x86_64');
+
+test('shell delegates port selection to the native Host and restricts location settings to the main window', () => {
+  const read = file => readFileSync(path.join(root, 'src-tauri', file), 'utf8');
+  const backend = read('src/backend_process.rs');
+  assert.ok(backend.includes('"--no-browser".to_string()') && backend.includes('"--headless".to_string()'));
+  assert.doesNotMatch(backend, /"--port"/);
+  const platform = read('src/platform.rs');
+  const command = platform.slice(platform.indexOf('fn open_location_settings('), platform.indexOf('fn windows_open('));
+  assert.ok(command.includes('authorize_window(&window, &backend, &["main"])'));
+  assert.ok(command.includes('windows_open("ms-settings:privacy-location")'));
+  assert.ok(read('build.rs').includes('"open_location_settings"'));
+  assert.ok(read('src/desktop.rs').includes('platform::open_location_settings'));
+  assert.ok(json(path.join(root, 'src-tauri/capabilities/main.json')).permissions.includes('allow-open-location-settings'));
+});
 
 test('POSIX inventory retains native symlink permissions and exact relative targets', {
   skip: process.platform === 'win32' ? 'POSIX package links; Windows directory layout has no such links' : false,
@@ -57,22 +72,29 @@ preparation('repeated staging preserves user data and replaces stale static reso
   const stale = path.join(output, '_internal/static/stale-generated-file'); writeFileSync(stale, 'remove');
   for (const name of [`bilikara-updater${suffix}`, 'static/desktop-startup.html']) assert.ok(existsSync(path.join(output, '_internal', name)));
   assert.equal(existsSync(path.join(output, '_internal/static/vendor')), false);
+  assert.equal(existsSync(path.join(output, '_internal/static/cast-samples')), false);
+  assert.deepEqual(readFileSync(path.join(output, '_internal/cast-samples/sample-b.ts')), readFileSync(path.join(root, 'resources/cast-samples/sample-b.ts')));
+  assert.equal(existsSync(path.join(output, '_internal/cast-samples/sample-b.mp4')), false);
   const retained = new Map([...inventory(output)].filter(([name]) => name === 'runtime' || name.startsWith('runtime/')));
   await c.checkPreparation({}, [], undefined, retained);
   assert.equal(existsSync(stale), false); assert.equal(readFileSync(path.join(data, 'sentinel'), 'utf8'), 'never remove');
 });
 
-preparation('prepared inputs work for debug and explicit release, with strict BBDown pin', async c => {
+// DEPRECATED (v0.9): BBDown is no longer packaged, so a BBDown on PATH is
+// ignored (never staged or version-checked) instead of being pinned.
+preparation('prepared inputs work for debug and explicit release; BBDown on PATH is not packaged', async c => {
   const prefix = c.prefix(); c.toolFixture();
   for (const debug of ['true', 'false', '0']) {
     const { output, commands } = await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: debug, BILIKARA_BBDOWN_VERSION: '1.6.3' });
     assert.equal(commands[0].includes('--release'), debug !== 'true');
     assert.equal(json(path.join(output, '_internal/native-desktop.json')).development, debug === 'true');
     assert.ok(existsSync(path.join(output, 'license/THIRD_PARTY_SOURCES/xtask/Cargo.toml')));
+    assert.equal(existsSync(path.join(output, `_internal/vendor/BBDown${suffix}`)), false);
   }
-  await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: 'false', BILIKARA_BBDOWN_VERSION: 'incorrect' }, [], 'does not match pinned');
-  await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: 'false', BILIKARA_BBDOWN_VERSION: '1.6.3',
-    XTASK_FIXTURE_TOOL_VERSION: 'BBDown 9.9.9' }, [], 'does not match pinned');
+  // await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: 'false', BILIKARA_BBDOWN_VERSION: 'incorrect' }, [], 'does not match pinned');
+  // await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: 'false', BILIKARA_BBDOWN_VERSION: '1.6.3',
+  //   XTASK_FIXTURE_TOOL_VERSION: 'BBDown 9.9.9' }, [], 'does not match pinned');
+  await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: 'false', BILIKARA_BBDOWN_VERSION: 'incorrect' });
 });
 
 preparation('explicit and environment targets retain precedence; mobile hooks do nothing', async c => {
@@ -105,7 +127,9 @@ preparation('bad prefix, tools, dependencies, provenance and manifest fail close
   await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: 'relative' }, [], 'absolute same-build prefix');
   await c.checkPreparation({ TAURI_ENV_DEBUG: 'false' }, [], 'BILIKARA_LIBAV_PREFIX is required');
   const prefix = c.prefix(); const env = { BILIKARA_LIBAV_PREFIX: prefix };
-  await c.checkPreparation({ ...env, TAURI_ENV_DEBUG: 'false' }, [], 'Prepare the pinned BBDown vendor');
+  // DEPRECATED (v0.9): a release preparation no longer requires BBDown.
+  // await c.checkPreparation({ ...env, TAURI_ENV_DEBUG: 'false' }, [], 'Prepare the pinned BBDown vendor');
+  await c.checkPreparation({ ...env, TAURI_ENV_DEBUG: 'false' });
   const manifestFile = path.join(prefix, 'bin/ffmpeg-runtime.json'); const manifest = json(manifestFile);
   for (const [changes, error] of [
     [{ version: '8.1.2' }, 'Invalid packaged FFmpeg manifest'],
@@ -195,16 +219,19 @@ release('target precedence and repeated shared output paths preserve the contrac
   await c.checkRelease(env); await c.checkRelease(env); await c.checkRelease({ CARGO_BUILD_TARGET: 'foreign' }, [], 'matching target');
 });
 
-release('BBDown compliance preserves universal newline conversion', async c => {
-  await c.checkRelease({ XTASK_FIXTURE_TOOL_VERSION: 'BBDown 1.6.3\r\nbanner\rline' });
-});
+// DEPRECATED (v0.9): BBDown version records are no longer packaged.
+// release('BBDown compliance preserves universal newline conversion', async c => {
+//   await c.checkRelease({ XTASK_FIXTURE_TOOL_VERSION: 'BBDown 1.6.3\r\nbanner\rline' });
+// });
 
 release('required tool and complete prefix cannot fall back to development or system', async c => {
   await c.checkRelease({ BILIKARA_LIBAV_PREFIX: '', TAURI_ENV_DEBUG: 'true' }, [], 'BILIKARA_LIBAV_PREFIX is required');
   await c.checkRelease({ BILIKARA_LIBAV_PREFIX: 'relative' }, [], 'absolute same-build prefix');
   await c.checkRelease({ BILIKARA_LIBAV_PREFIX: path.join(c.directory, 'absent prefix') }, [], 'incomplete; no system fallback');
-  await c.checkRelease({ BILIKARA_BBDOWN_VERSION: 'incorrect' }, [], 'does not match pinned');
-  rmSync(path.join(c.bin, `BBDown${suffix}`)); await c.checkRelease({}, [], 'Prepare the pinned BBDown vendor');
+  // DEPRECATED (v0.9): BBDown is neither pinned nor required.
+  // await c.checkRelease({ BILIKARA_BBDOWN_VERSION: 'incorrect' }, [], 'does not match pinned');
+  // rmSync(path.join(c.bin, `BBDown${suffix}`)); await c.checkRelease({}, [], 'Prepare the pinned BBDown vendor');
+  rmSync(path.join(c.bin, `BBDown${suffix}`)); await c.checkRelease({});
 });
 
 release('invalid libraries, provenance, source digest, license and JSON are rejected', async c => {
@@ -224,7 +251,8 @@ release('invalid libraries, provenance, source digest, license and JSON are reje
   }
   await c.checkRelease({ BILIKARA_FFMPEG_SOURCE_SHA256: '0'.repeat(64) }, [], 'SHA-256 mismatch');
   await c.checkRelease({ BILIKARA_FFMPEG_SOURCE_ARCHIVE: path.join(c.directory, 'missing.tar.xz') }, [], 'source archive not found');
-  await c.checkRelease({ BILIKARA_BBDOWN_LICENSE_FILE: path.join(c.directory, 'missing-license.txt') }, [], 'BBDown license file not found');
+  // DEPRECATED (v0.9): the BBDown license is no longer a packaging input.
+  // await c.checkRelease({ BILIKARA_BBDOWN_LICENSE_FILE: path.join(c.directory, 'missing-license.txt') }, [], 'BBDown license file not found');
   writeFileSync(file, '{invalid'); await c.releasePath({}, [], 'key must be a string');
 });
 
@@ -252,9 +280,11 @@ release('assembly refuses debug/incompatible/version metadata and a missing upda
     ? 'bilikara-updater (No such file or directory)' : 'os error 2');
 });
 
-release('cleanup refuses overlapping supplied tool/archive/license without changing bytes', async c => {
+release('cleanup refuses an overlapping supplied archive without changing bytes', async c => {
   const { env } = await c.checkRelease({}, [], undefined, false);
-  for (const kind of ['tool', 'archive', 'license']) {
+  // DEPRECATED (v0.9): the BBDown tool and license are no longer inputs.
+  // for (const kind of ['tool', 'archive', 'license']) {
+  for (const kind of ['archive']) {
     const supplied = path.join(c.product, kind === 'tool' ? `BBDown${suffix}` : 'prepared input');
     copyFileSync(path.join(c.bin, `BBDown${suffix}`), supplied); const guarded = { ...env };
     if (kind === 'tool') guarded.PATH = `${c.product}${path.delimiter}${env.PATH}`;
@@ -283,13 +313,13 @@ test('driver timeout terminates the actual xtask and its blocked native Cargo de
 test('one local/CI command executes these construction contracts after native bootstrap', () => {
   const pkg = json(path.join(root, 'package.json'));
   assert.equal(pkg.scripts['test:desktop-build'], 'node --test tests/desktop_prepare_entry.test.mjs tests/bbdown_prepare_entry.test.mjs tests/msvc_bash_env.test.mjs tests/native_package_entry.test.mjs tests/desktop_construction_contract.test.mjs');
-  const workflow = readFileSync(path.join(root, '.github/workflows/desktop.yml'), 'utf8');
-  const job = workflow.slice(workflow.indexOf('\n  test:'), workflow.indexOf('\n  bundle:'));
-  const command = job.indexOf('npm run test:desktop-build'); assert.ok(command >= 0);
-  for (const prerequisite of ['actions/setup-node@v6', 'node-version: 24', 'uses: ./.github/actions/rust-toolchain', 'cargo build --manifest-path xtask/Cargo.toml --locked --target host-tuple']) {
+  const workflow = desktopWorkflow;
+  const job = desktopChecks;
+  const command = job.indexOf('node scripts/ci_tests.mjs tooling'); assert.ok(command >= 0);
+  for (const prerequisite of ['actions/setup-node@v6', 'node-version: 24', 'uses: ./.github/actions/rust-toolchain', 'cargo test --manifest-path xtask/Cargo.toml --locked --target host-tuple']) {
     assert.ok(job.indexOf(prerequisite) >= 0 && job.indexOf(prerequisite) < command, prerequisite);
   }
-  assert.equal(job.split('npm run test:desktop-build').length, 2, 'execute the suite once');
+  assert.equal(job.split('node scripts/ci_tests.mjs tooling').length, 2, 'execute the suite once');
   assert.doesNotMatch(job, /node --test[^\n]*desktop_construction_contract|python[^\n]*(?:test_desktop_prepare_contract|test_desktop_release_contract)/);
   for (const file of ['tests/test_desktop_prepare_contract.py', 'tests/test_desktop_release_contract.py', 'tests/desktop_build_expectations.py']) {
     assert.equal(existsSync(path.join(root, file)), false, file);

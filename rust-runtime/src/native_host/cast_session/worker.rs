@@ -1,0 +1,4549 @@
+use super::*;
+use crate::app_state::{AppStateRequest, PlaylistItem};
+use crate::dlna::{
+    ErrorCode, Operation,
+    cast_http::{CastEndpoint, HttpStageResult, ServerIdentity, TsMime},
+    control::{
+        CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
+        StartRequest, TransportMonitor,
+    },
+    diagnostics::{
+        self, EndCheck, EndDurationSource, EndGrace, EndMechanism, OutputConfig, TraceReplacement,
+        TransportPoll,
+    },
+    discovery,
+    dlna_policy::{FileMetadata, PolicyError, TransportState},
+    purek,
+};
+use crate::experimental_libav::cast_mux::CastSession;
+use crate::native_host::network_diagnostics;
+use std::time::Instant;
+
+// Allow slow receivers (including two 2.5s replies in one poll). Commands can
+// interrupt either RPC; responsiveness must not depend on a short RPC timeout.
+const MONITOR_TIMEOUT: Duration = Duration::from_secs(4);
+const POSITION_RETRY: Duration = Duration::from_secs(8);
+const RECEIVER_SILENCE: Duration = Duration::from_secs(8);
+const RECOVERY_WINDOW: Duration = Duration::from_secs(4);
+
+fn observed_poll(
+    output: u64,
+    sample: &MonitorSample,
+    seen_playing: bool,
+    intentional_stop: bool,
+) -> TransportPoll {
+    let timeout =
+        sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure;
+    let mut poll = transport_read(
+        output,
+        sample.state,
+        sample.operation.as_ref(),
+        timeout,
+        seen_playing,
+        intentional_stop,
+    );
+    poll.decision = match sample.decision {
+        MonitorDecision::Observed => "observed",
+        MonitorDecision::ProtocolFailure => "protocol_failure",
+        MonitorDecision::TransientFailure => "transient_failure",
+        MonitorDecision::Disabled => "disabled",
+        MonitorDecision::Disconnected => "disconnected",
+        MonitorDecision::Cancelled => "cancelled",
+    };
+    poll
+}
+
+fn transport_read(
+    output: u64,
+    state: Option<TransportState>,
+    op: Option<&Operation<TransportState>>,
+    timed_out: bool,
+    seen_playing: bool,
+    intentional_stop: bool,
+) -> TransportPoll {
+    TransportPoll {
+        output,
+        decision: "direct_read",
+        receiver_duration_s: None,
+        host_duration_s: None,
+        end_duration_source: None,
+        receiver_position_s: None,
+        state: state.map(transport_label),
+        transport_error: op
+            .and_then(|op| op.result.as_ref().err().map(|e| e.code.as_str()))
+            .or_else(|| timed_out.then_some("timeout")),
+        position_error: None,
+        position_advanced: None,
+        position_duration_ratio: None,
+        seen_playing: seen_playing || state == Some(TransportState::Playing),
+        intentional_stop,
+        elapsed_ms: 0,
+    }
+}
+
+fn transport_label(state: TransportState) -> &'static str {
+    match state {
+        TransportState::Playing => "playing",
+        TransportState::Paused => "paused",
+        TransportState::Stopped => "stopped",
+        TransportState::NoMedia => "no_media",
+        TransportState::Transitioning => "transitioning",
+        TransportState::Unknown => "unknown",
+    }
+}
+
+fn receiver_silent(last_response: Instant, failures: u8, now: Instant) -> bool {
+    failures > 0 && now.saturating_duration_since(last_response) >= RECEIVER_SILENCE
+}
+
+fn clock_after_observation(running: bool, state: TransportState) -> bool {
+    match state {
+        TransportState::Playing => true,
+        TransportState::Unknown => running, // Disabled monitor: retain the last known state.
+        TransportState::Paused
+        | TransportState::Stopped
+        | TransportState::NoMedia
+        | TransportState::Transitioning => false,
+    }
+}
+
+fn update<T>(operation: u64, action: impl FnOnce(&mut State) -> T) -> Option<T> {
+    with_app(|app| {
+        if app.native().cast.operation != operation {
+            return Ok(None);
+        }
+        let result = action(&mut app.native().cast);
+        app.native().cast.observation_sequence =
+            app.native().cast.observation_sequence.saturating_add(1);
+        app.native().revision += 1;
+        Ok(Some(result))
+    })
+    .ok()
+    .flatten()
+}
+pub(super) fn platform() -> diagnostics::Platform {
+    if cfg!(windows) {
+        diagnostics::Platform::Windows
+    } else if cfg!(target_os = "macos") {
+        diagnostics::Platform::Macos
+    } else if cfg!(target_os = "android") {
+        diagnostics::Platform::Android
+    } else {
+        diagnostics::Platform::Linux
+    }
+}
+fn error(code: &str) -> ApiError {
+    ApiError::new(409, code, code)
+}
+fn record<T>(
+    trace: &SessionTrace,
+    connection: u64,
+    output: Option<u64>,
+    operation: Operation<T>,
+) -> Result<T, ApiError> {
+    trace.record_operation(Some(connection), output, &operation);
+    operation.result.map_err(|e| error(e.code.as_str()))
+}
+
+pub(super) fn run(context: Arc<HostContext>) {
+    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+    else {
+        let operation = with_app(|app| {
+            app.native().cast.worker_started = false;
+            app.native().cast.pending = None;
+            app.native().revision += 1;
+            Ok(app.native().cast.operation)
+        });
+        if let Ok(operation) = operation {
+            restore(operation, Some("cast_worker_unavailable".into()));
+        }
+        return;
+    };
+    runtime.block_on(async {
+        while !context.stop.load(Ordering::Acquire) {
+            let pending = with_app(|app| {
+                let s = &mut app.native().cast;
+                if s.self_test_handoff_active || s.self_test.running {
+                    return Ok(None);
+                }
+                Ok(s.pending.take().map(|r| {
+                    s.mux_stop = Arc::new(AtomicBool::new(false));
+                    let cancel = if s.reconnect.is_some() { s.cancel.child_token() } else { s.cancel.clone() };
+                    (s.operation, r, cancel, s.mux_stop.clone(), s.reconnect.clone())
+                }))
+            })
+            .ok()
+            .flatten();
+            let Some((id, request, cancel, stop, retry)) = pending else {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                continue;
+            };
+            let watching = context.clone();
+            let watch_cancel = cancel.clone();
+            let watch_stop = stop.clone();
+            let mut retry_deadline = retry.as_ref().map(|r| r.deadline);
+            let watch = tokio::spawn(async move {
+                let mut check_program = Instant::now();
+                while !watch_cancel.is_cancelled() && !watching.stop.load(Ordering::Acquire) {
+                    let now = Instant::now();
+                    if let Some(deadline) = retry_deadline && (now >= check_program || now >= deadline) {
+                        let current = with_app(|app| {
+                            Ok(app.native().cast.reconnect.clone().map(|r| reconnect_current(app, &r)))
+                        });
+                        match current {
+                            Ok(None) => retry_deadline = None, // Output has taken over.
+                            Ok(Some(true)) if now < deadline => {},
+                            _ => break,
+                        }
+                        check_program = now + Duration::from_millis(250);
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                watch_cancel.cancel();
+                watch_stop.store(true, Ordering::Release);
+            });
+            match request {
+                Request::Reconnect => {
+                    if let Some(retry) = retry {
+                        let result = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => Err(error("cancelled")),
+                            _ = tokio::time::sleep(Duration::from_secs(RECONNECT_BACKOFF[retry.attempt - 1])) =>
+                                prepare_reconnect(id, &retry, None),
+                        };
+                        if let Err(e) = result {
+                            restore(id, Some(e.code));
+                        }
+                    }
+                }
+                Request::WaitNetwork => {
+                    if let Some(retry) = retry && let Err(e) = wait_network(&context, id, &retry, &cancel).await {
+                        restore(id, Some(e.code));
+                    }
+                }
+                Request::Disconnect => {
+                    let _ = with_app(|app| {
+                        let cast = &app.native().cast;
+                        if cast.operation == id && let Some(trace) = &cast.trace {
+                            trace.archive_cancelled();
+                        }
+                        Ok(())
+                    });
+                    restore(id, None);
+                }
+                Request::Discover(location) => discover(&context, id, location, &cancel).await,
+                Request::Connect {
+                    output,
+                    renderer,
+                    qr,
+                    confirmed,
+                    location,
+                    assisted,
+                } => {
+                    let connection = connect(
+                        ConnectContext {
+                            context: &context,
+                            id,
+                            assisted: assisted.as_ref(),
+                            cancel: &cancel,
+                            stop: &stop,
+                        },
+                        renderer.map(|r| *r),
+                        qr,
+                        confirmed,
+                        location,
+                    );
+                    tokio::pin!(connection);
+                    let mut resource_tick = tokio::time::interval(Duration::from_millis(250));
+                    resource_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    let mut retained = true;
+                    let mut resource_failure = None;
+                    let result = loop {
+                        tokio::select! {
+                            result = &mut connection => break result,
+                            _ = resource_tick.tick(), if resource_failure.is_none() => {
+                                let next = with_app(|app| {
+                                    let cast = &app.native().cast;
+                                    Ok((cast.operation == id && cast.platform_output_id == Some(output.id()))
+                                        .then_some(!(cast.owns_playback && cast.output_enabled && !cast.paused)))
+                                }).ok().flatten();
+                                if let Some(next) = next.filter(|next| *next != retained) {
+                                    if let Err(error) = output.set_paused(next) {
+                                        resource_failure = Some(ApiError::new(409, error.code(), error.code()));
+                                        cancel.cancel();
+                                    }
+                                    retained = next;
+                                }
+                            }
+                        }
+                    };
+                    let result = resource_failure.map_or(result, Err);
+                    if let Some(grant) = &assisted {
+                        let _ = with_app(|app| {
+                            if super::super::purek::assistance::check_current(
+                                app,
+                                &grant.remote,
+                                (&grant.request, &grant.epoch),
+                            )
+                            .is_ok()
+                            {
+                                super::super::purek::assistance::checked(
+                                    app,
+                                    &grant.remote,
+                                    false,
+                                    result.as_ref().err().map(|e| {
+                                        if e.code == purek::PureKErrorCode::AuthorizationRequired.as_str() {
+                                            projection::legacy_error(&e.code).into()
+                                        } else {
+                                            e.code.clone()
+                                        }
+                                    }),
+                                );
+                            }
+                            super::super::purek::assistance::release_io(
+                                app,
+                                grant.generation,
+                                &grant.epoch,
+                            );
+                            Ok(())
+                        });
+                    }
+                    restore_with_output(id, result.err().map(|e| e.code), Some(output));
+                }
+            }
+            cancel.cancel();
+            stop.store(true, Ordering::Release);
+            let _ = watch.await;
+        }
+        // Host shutdown can win before the worker takes an admitted request.
+        // Drop its foreground lease even though AppState outlives NativeHost.
+        if let Ok(id) = with_app(|app| {
+            let state = &mut app.native().cast;
+            state.late_get_cancel.cancel();
+            state.pending = None;
+            state.reconnect = None;
+            state.held_output = None;
+            state.worker_started = false;
+            Ok(state.operation)
+        }) {
+            restore(id, None);
+        }
+    });
+}
+
+async fn discover(
+    context: &HostContext,
+    id: u64,
+    location: Option<String>,
+    cancel: &CancellationToken,
+) {
+    if let Ok(trace) = SessionTrace::new(
+        platform(),
+        diagnostics::TargetKind::Generic,
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+    ) {
+        let trace = Arc::new(trace);
+        let connection = trace.begin_connection();
+        install_trace(id, &trace, TraceReplacement::Discovery);
+        let result = if let Some(location) = location {
+            record(
+                &trace,
+                connection,
+                None,
+                load_renderer(&location, cancel).await,
+            )
+            .map(|r| vec![r])
+        } else {
+            let result = discovery::discover(cancel, |event| {
+                trace.discovery(connection, &event);
+                match event {
+                    discovery::DiscoveryUpdate::Renderers(renderers) => {
+                        update(id, |s| s.renderers = renderers);
+                    }
+                    discovery::DiscoveryUpdate::AuthorizationRequired(gated) => {
+                        update(id, |s| s.authorization_required = gated);
+                    }
+                    _ => {}
+                }
+            })
+            .await;
+            result.result.map_err(|e| error(e.code.as_str()))
+        };
+        let facts = crate::cast_platform::network_facts();
+        let empty = result.as_ref().is_ok_and(|r| r.is_empty());
+        let outcome = update(id, |s| {
+            s.network_facts = facts;
+            let outcome = wifi_search::outcome(
+                cancel.is_cancelled(),
+                result.is_ok(),
+                !empty,
+                !s.authorization_required.is_empty(),
+            );
+            if let Ok(r) = result {
+                s.renderers = r;
+            } else if let Err(e) = result {
+                s.error_code = Some(e.code);
+            }
+            s.discovery_outcome = Some(outcome);
+            s.update_discovery_hint(None);
+            outcome
+        });
+        if outcome == Some("empty") && !cancel.is_cancelled() {
+            wifi_search::on_empty(context, id, cancel, &trace, connection).await;
+        }
+        let _ = with_app(|app| {
+            let session = app.native();
+            if session.cast.operation == id {
+                session.cast.phase = Phase::Idle;
+                session
+                    .cast
+                    .update_discovery_hint(session.network.wifi.ap_count());
+                session.revision += 1;
+            }
+            Ok(())
+        });
+        trace.finish(cancel.is_cancelled());
+    } else {
+        update(id, |s| {
+            s.phase = Phase::Idle;
+            s.discovery_outcome = Some("failed");
+            s.update_discovery_hint(None);
+        });
+    }
+}
+
+fn reconnect_current(app: &mut crate::app_state::AppState, r: &Reconnect) -> bool {
+    app.native_cast_program_matches(r.generation)
+        && app.native().cast.room_generation == r.room_generation
+        && !app.native().local_output.controller.owns_playback
+        && !app.native().cast.self_test.running
+}
+
+// A late GET for the same URI proves delivery, even across a retransmission.
+// A receiver that can report transport must also leave STOPPED before we
+// retire the recovery budget. An unsupported monitor keeps its normal fallback.
+async fn confirm_reconnected_transport(
+    id: u64,
+    client: &ControlClient,
+    trace: &SessionTrace,
+    connection: u64,
+    output: u64,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    if !with_app(|app| {
+        Ok(app.native().cast.operation == id && app.native().cast.reconnect.is_some())
+    })? {
+        return Ok(());
+    }
+    let mut saw_transport = false;
+    let mut pending = None;
+    let observe = async {
+        loop {
+            let started = Instant::now();
+            pending = Some(started);
+            let op = client.get_transport_info(cancel).await;
+            pending = None;
+            let mut poll = transport_read(
+                output,
+                op.result.as_ref().ok().copied(),
+                Some(&op),
+                false,
+                false,
+                false,
+            );
+            poll.elapsed_ms = started.elapsed().as_millis() as u64;
+            trace.transport_poll(poll);
+            trace.record_operation(Some(connection), Some(output), &op);
+            match op.result {
+                Ok(
+                    TransportState::Stopped
+                    | TransportState::NoMedia
+                    | TransportState::Transitioning,
+                ) => saw_transport = true,
+                Err(e) if e.is_network() => return Err(error("cast_receiver_unreachable")),
+                Err(e) if e.is_cancelled() => return Err(error("cancelled")),
+                _ => return Ok(()),
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+    let observed = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(error("cancelled")),
+        result = tokio::time::timeout(RECOVERY_WINDOW, observe) => result,
+    };
+    observed.unwrap_or_else(|_| {
+        if let Some(started) = pending {
+            let mut poll = transport_read(output, None, None, true, false, false);
+            poll.elapsed_ms = started.elapsed().as_millis() as u64;
+            trace.transport_poll(poll);
+        }
+        trace.end_mechanism(if saw_transport {
+            EndMechanism::TransportStopped
+        } else {
+            EndMechanism::ReceiverSilent
+        });
+        Err(error(if saw_transport {
+            "cast_transport_stopped"
+        } else {
+            "cast_receiver_unreachable"
+        }))
+    })
+}
+
+fn confirm_takeover(
+    app: &mut crate::app_state::AppState,
+    id: u64,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    if app.native().cast.operation != id || cancel.is_cancelled() {
+        return Err(error("cancelled"));
+    }
+    if let Some(retry) = app.native().cast.reconnect.clone() {
+        if !reconnect_current(app, &retry) {
+            return Err(error("cast_reconnect_superseded"));
+        }
+        app.native_clear_output_controls();
+    }
+    Ok(())
+}
+
+async fn wait_for_retry(
+    wait: &WaitNetwork,
+    deadline: Instant,
+    mut changes: tokio::sync::watch::Receiver<network::NetworkChange>,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    let mut next_poll = wait.last_attempt + Duration::from_secs(30);
+    loop {
+        let change = *changes.borrow_and_update();
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(error("cast_network_wait_expired"));
+        }
+        if change.generation != wait.network_generation
+            && (wait.attempts == 0
+                || change.last_reason == network::RefreshReason::Manual
+                || now >= wait.last_attempt + Duration::from_secs(10))
+        {
+            break;
+        }
+        if now >= next_poll {
+            if change.lan_available {
+                break;
+            }
+            next_poll = now + Duration::from_secs(30);
+        }
+        let mut wake_at = deadline.min(next_poll);
+        if change.generation != wait.network_generation {
+            wake_at = wake_at.min(wait.last_attempt + Duration::from_secs(10));
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(error("cancelled")),
+            _ = wait.wake.notified() => break,
+            event = changes.changed() => if event.is_err() { return Err(error("stopped")); },
+            _ = tokio::time::sleep_until(wake_at.into()) => {}
+        }
+    }
+    Ok(())
+}
+
+async fn wait_network(
+    context: &HostContext,
+    id: u64,
+    retry: &Reconnect,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    let wait = retry
+        .wait
+        .as_ref()
+        .ok_or_else(|| error("cast_not_waiting"))?;
+    wait_for_retry(wait, retry.deadline, context.subscribe_network(), cancel).await?;
+    let generic = with_app(|app| {
+        let generation = app.native().network.generation();
+        let state = &mut app.native().cast;
+        if state.operation != id || cancel.is_cancelled() {
+            return Err(error("cancelled"));
+        }
+        let wait = state
+            .reconnect
+            .as_mut()
+            .and_then(|r| r.wait.as_mut())
+            .ok_or_else(|| error("cast_not_waiting"))?;
+        wait.attempts += 1;
+        wait.last_attempt = Instant::now();
+        wait.network_generation = generation;
+        state.phase = Phase::Recovering;
+        let generic = state
+            .room
+            .as_ref()
+            .is_some_and(|r| r.authorization.is_none());
+        app.native().revision += 1;
+        Ok(generic)
+    })?;
+    // The hash used by preference_key is a stable canonical UDN. A gated Pure K
+    // room must go through its original credential and address revalidation.
+    let renderer = if generic {
+        discovery::discover_for(Duration::from_secs(10), cancel, |_| {})
+            .await
+            .result
+            .ok()
+            .and_then(|devices| rediscovered_receiver(devices, &retry.device))
+    } else {
+        None
+    };
+    if cancel.is_cancelled() {
+        return Err(error("cancelled"));
+    }
+    prepare_reconnect(id, retry, renderer)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn waiting_wakes_on_network_manual_or_online_poll_and_keeps_the_original_deadline() {
+    use network::{NetworkChange, RefreshReason};
+    let now = Instant::now();
+    let (tx, rx) = tokio::sync::watch::channel(NetworkChange::default());
+    let mut wait = WaitNetwork {
+        wake: Arc::default(),
+        attempts: 1,
+        last_attempt: now - Duration::from_secs(31),
+        network_generation: 0,
+    };
+    let stop = CancellationToken::new();
+    let deadline = now + WAIT_NETWORK_LIMIT;
+    let tick = Duration::from_millis(10);
+    assert!(
+        tokio::time::timeout(tick, wait_for_retry(&wait, deadline, rx.clone(), &stop))
+            .await
+            .is_err()
+    );
+    tx.send_modify(|s| s.lan_available = true);
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    wait.last_attempt = now;
+    tx.send_modify(|s| {
+        s.generation += 1;
+        s.last_reason = RefreshReason::WindowsNotify;
+    });
+    assert!(
+        tokio::time::timeout(tick, wait_for_retry(&wait, deadline, rx.clone(), &stop))
+            .await
+            .is_err()
+    );
+    wait.wake.notify_one();
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    wait.attempts = 0;
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    wait.attempts = 1;
+    tx.send_modify(|s| s.last_reason = RefreshReason::Manual);
+    wait_for_retry(&wait, deadline, rx.clone(), &stop)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_retry(&wait, now, rx, &stop)
+            .await
+            .unwrap_err()
+            .code,
+        "cast_network_wait_expired"
+    );
+}
+
+fn prepare_reconnect(
+    id: u64,
+    retry: &Reconnect,
+    renderer: Option<Renderer>,
+) -> Result<(), ApiError> {
+    with_app(|app| {
+        let current = reconnect_current(app, retry);
+        let s = &mut app.native().cast;
+        if s.operation != id || s.cancel.is_cancelled() || !current {
+            return Err(error("cast_reconnect_superseded"));
+        }
+        let room = s
+            .room
+            .as_ref()
+            .ok_or_else(|| error("cast_reconnect_superseded"))?;
+        let qr = room
+            .authorization
+            .clone()
+            .map(|room| PairingRoom::Prepared(Box::new(room)));
+        let location = (qr.is_none() && renderer.is_none()).then(|| room.description.to_string());
+        let output = match s.held_output.take() {
+            Some(lease) => lease,
+            None => crate::cast_platform::OutputLease::acquire_retained()
+                .map_err(|e| error(e.code()))?,
+        };
+        s.platform_output_id = Some(output.id());
+        s.output_enabled = true;
+        s.position = retry.position;
+        s.delivered = false;
+        s.room_failure = None;
+        s.room_error = None;
+        s.room_busy = true;
+        s.pending = Some(Request::Connect {
+            output,
+            renderer: renderer.map(Box::new),
+            qr,
+            location,
+            confirmed: s.address_confirmed,
+            assisted: None,
+        });
+        app.native().revision += 1;
+        Ok(())
+    })
+}
+
+fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), ApiError> {
+    let snap = app.native_cast_input()?;
+    let state = &mut app.native().cast;
+    if state.playback_generation != snap.playback_generation {
+        state.position = 0.0;
+        state.paused = false;
+    }
+    state.resume = Some(
+        json!({"playback_generation":snap.playback_generation,"item_id":snap.current_item.as_ref().map(|i|&i.id),"position":state.position,"is_paused":state.paused,"operation_id":id}),
+    );
+    projection::resume_local(app)
+}
+
+pub(super) fn restore(id: u64, failure: Option<String>) {
+    restore_with_output(id, failure, None);
+}
+fn restore_with_output(
+    id: u64,
+    failure: Option<String>,
+    output: Option<crate::cast_platform::OutputLease>,
+) {
+    let _ = with_app(|app| {
+        let generation = app
+            .native_cast_input()
+            .ok()
+            .map(|input| input.playback_generation);
+        let local_output_active = app.native().local_output.controller.owns_playback;
+        let network_generation = app.native().network.generation();
+        let state = &mut app.native().cast;
+        let mut hand_back = state.owns_playback || state.resume.is_some();
+        let mut failure = failure;
+        if state.operation == id
+            && output.is_some()
+            && let (Some(trace), Some(code)) = (&state.trace, &failure)
+        {
+            trace.end_failure(code);
+        }
+        if state.operation == id && !state.cancel.is_cancelled() {
+            let loss = failure.as_deref().filter(|code| {
+                matches!(
+                    *code,
+                    "cast_receiver_unreachable"
+                        | "cast_receiver_stalled"
+                        | "cast_transport_stopped"
+                ) && state.platform_stop_error.is_none()
+                    && state.connected
+                    && state.owns_playback
+                    && state.output_enabled
+            });
+            let mut retry = state.reconnect.take();
+            if let Some(cause) = loss
+                && retry.is_none()
+                && let Some(generation) = generation
+                && state.playback_generation == generation
+                && let Some(device) = state.selected.clone()
+            {
+                retry = Some(Reconnect {
+                    cause: cause.to_owned(),
+                    generation,
+                    device,
+                    room_generation: state.room_generation,
+                    position: state.position,
+                    handback_position_observed: false,
+                    was_paused: state.paused,
+                    attempt: 0,
+                    wait: None,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                });
+            }
+            if let Some(mut r) = retry {
+                if generation == Some(r.generation)
+                    && state.room_generation == r.room_generation
+                    && !local_output_active
+                {
+                    state.position = r.position;
+                    state.paused = true;
+                    hand_back = true;
+                    // A new authorization decision or local resource failure needs
+                    // user action. Only transport failures are safe to retry.
+                    let transient = matches!(
+                        failure.as_deref(),
+                        Some(
+                            "cast_receiver_unreachable"
+                                | "cast_receiver_stalled"
+                                | "cast_transport_stopped"
+                                | "connect"
+                                | "io"
+                                | "timeout"
+                                | "route_unavailable"
+                                | "http_status"
+                                | "cast_purek_resolve"
+                                | "cast_purek_route"
+                                | "cast_purek_description"
+                                | "cast_purek_http"
+                        )
+                    );
+                    let now = Instant::now();
+                    let timeout = now >= r.deadline;
+                    let transient =
+                        transient || (failure.as_deref() == Some("cancelled") && timeout);
+                    if r.wait.is_some() && timeout {
+                        failure = Some("cast_network_wait_expired".into());
+                        hand_back = false;
+                    } else if transient
+                        && r.wait.is_none()
+                        && r.attempt < RECONNECT_BACKOFF.len()
+                        && Instant::now() < r.deadline
+                    {
+                        r.attempt += 1;
+                        failure = Some(r.cause.clone());
+                        state.reconnect = Some(r);
+                        state.pending = Some(Request::Reconnect);
+                        state.cancel = CancellationToken::new();
+                    } else if transient {
+                        let lease = output
+                            .or_else(|| state.held_output.take())
+                            .map(Ok)
+                            .unwrap_or_else(crate::cast_platform::OutputLease::acquire_retained);
+                        match lease.and_then(|lease| {
+                            lease.set_paused(true)?;
+                            Ok(lease)
+                        }) {
+                            Ok(lease) => {
+                                if r.wait.is_none() {
+                                    r.deadline = now + state.network_wait_limit();
+                                    r.wait = Some(WaitNetwork {
+                                        wake: Arc::default(),
+                                        attempts: 0,
+                                        last_attempt: now,
+                                        network_generation,
+                                    });
+                                }
+                                state.held_output = Some(lease);
+                                failure = Some(r.cause.clone());
+                                state.reconnect = Some(r);
+                                state.pending = Some(Request::WaitNetwork);
+                                state.cancel = CancellationToken::new();
+                                hand_back = false;
+                            }
+                            Err(e) => failure = Some(e.code().into()),
+                        }
+                    }
+                } else {
+                    // The local program or prepared room changed during backoff.
+                    // Its own playback intent now wins over the saved position.
+                    hand_back = false;
+                    state.resume = None;
+                    failure = None;
+                }
+            } else if loss.is_some() {
+                state.paused = true;
+                hand_back = generation == Some(state.playback_generation) && !local_output_active;
+            }
+        }
+        if state.operation == id || matches!(state.pending, Some(Request::Disconnect)) {
+            state.owns_playback = false;
+            state.l1 = false;
+            state.volume_host_gain = false;
+            state
+                .receiver_volume
+                .reset_connection(state.reconnect.is_some());
+            if state.reconnect.is_none() {
+                state.held_output = None;
+            }
+            state.platform_output_id = state.held_output.as_ref().map(|lease| lease.id());
+            state.connected = false;
+            state.connection_id = None;
+            state.room_busy = false;
+            state.output_enabled = false;
+            state.pipeline_running = false;
+            state.error_code = state.platform_stop_error.map(str::to_owned).or(failure);
+            state.phase = if state.held_output.is_some() {
+                Phase::WaitingNetwork
+            } else if matches!(
+                state.error_code.as_deref(),
+                Some(
+                    "cast_receiver_unreachable"
+                        | "cast_reconnect_exhausted"
+                        | "cast_network_wait_expired"
+                        | "cast_receiver_stalled"
+                        | "cast_transport_stopped"
+                )
+            ) {
+                Phase::Recovering
+            } else {
+                Phase::Idle
+            };
+            state.room_error = state.error_code.clone();
+            state.output_failure = None;
+            // A superseded worker drains before the queued disconnect. Keep
+            // its platform failure until that final operation publishes it.
+            if state.operation == id {
+                state.platform_stop_error = None;
+            }
+            state.control_busy = false;
+            state.capability_probe_running = false;
+            state.receiver_state = None;
+        }
+        if hand_back && generation.is_some() {
+            hand_back_local(app, id)?;
+        }
+        app.native().revision += 1;
+        Ok(())
+    });
+}
+
+struct ConnectContext<'a> {
+    context: &'a Arc<HostContext>,
+    id: u64,
+    assisted: Option<&'a Assisted>,
+    cancel: &'a CancellationToken,
+    stop: &'a Arc<AtomicBool>,
+}
+
+fn is_local_pipeline_failure(error: &ApiError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "cast_backend_unavailable" | "cast_prepare_failed" | "cast_publish_failed"
+    )
+}
+
+fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Result<(), ApiError> {
+    with_app(|app| {
+        let s = &mut app.native().cast;
+        if s.operation != id || s.cancel.is_cancelled() {
+            return Err(error("cancelled"));
+        }
+        if s.reconnect.is_some() {
+            return Err(failure);
+        }
+        s.output_failure = Some((failure.code.clone(), stage));
+        s.error_code = Some(failure.code);
+        s.output_enabled = false;
+        s.owns_playback = false;
+        s.l1 = false;
+        s.volume_host_gain = false;
+        s.receiver_volume.suspend_output();
+        s.composited = None;
+        s.composite_fallback = None;
+        s.phase = Phase::Active;
+        s.control = None;
+        s.control_busy = false;
+        s.delivered = false;
+        s.receiver_state = None;
+        hand_back_local(app, id)?;
+        app.native().revision += 1;
+        Ok(())
+    })
+}
+fn install_trace(id: u64, trace: &Arc<SessionTrace>, replacement: TraceReplacement) {
+    update(id, |state| {
+        if let Some(previous) = &state.trace {
+            trace.inherit_history(previous, replacement);
+        }
+        state.trace = Some(trace.clone());
+    });
+}
+async fn connect(
+    admitted: ConnectContext<'_>,
+    renderer: Option<Renderer>,
+    qr: Option<PairingRoom>,
+    confirmed: bool,
+    location: Option<String>,
+) -> Result<(), ApiError> {
+    let ConnectContext {
+        context,
+        id,
+        assisted,
+        cancel,
+        stop,
+    } = admitted;
+    let trace = Arc::new(
+        SessionTrace::new(
+            platform(),
+            if qr.is_some() {
+                diagnostics::TargetKind::Purek
+            } else {
+                diagnostics::TargetKind::Generic
+            },
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+        )
+        .map_err(|_| error("cast_diagnostics_unavailable"))?,
+    );
+    let connection = trace.begin_receiver_connection();
+    install_trace(id, &trace, TraceReplacement::Connection);
+    let qr = match qr {
+        Some(PairingRoom::Raw(raw)) => {
+            super::super::purek::Room::parse_at(&raw, None)?.authorization
+        }
+        Some(PairingRoom::Prepared(parsed)) => Some(*parsed),
+        None => None,
+    };
+    let ktv = qr
+        .as_ref()
+        .is_some_and(|room| room.kind() == purek::RoomKind::Ktv);
+    let mut room = None;
+    let renderer = if let Some(parsed) = qr.clone() {
+        let approval = if confirmed {
+            purek::AddressApproval::ConfirmHostname
+        } else {
+            purek::AddressApproval::LanLiteralOnly
+        };
+        let operation = pairing_client(Some(&parsed))
+            .connect_parsed(Ok(parsed), approval, cancel, Instant::now())
+            .await;
+        trace.record_purek_operation(connection, &operation);
+        if operation.result.is_err() {
+            record_room_failure(id, &operation);
+        }
+        let session = operation.result.map_err(|e| error(e.code.as_str()))?;
+        let renderer = session.renderer();
+        room = Some(session);
+        renderer.map_err(|e| error(e.code.as_str()))
+    } else if let Some(location) = location {
+        let operation = load_renderer(&location, cancel).await;
+        if let Err(failure) = &operation.result {
+            let stage = if operation
+                .stages
+                .iter()
+                .rev()
+                .find(|s| s.result.is_err())
+                .is_some_and(|s| s.stage == crate::dlna::Stage::Route)
+            {
+                "route"
+            } else {
+                "description"
+            };
+            update(id, |s| {
+                s.room_failure = Some((
+                    projection::legacy_error(failure.code.as_str()).into(),
+                    stage,
+                ))
+            });
+        }
+        record(&trace, connection, None, operation)
+    } else {
+        renderer.ok_or_else(|| error("cast_renderer_unavailable"))
+    };
+    // Never use `?` after acquiring the room without passing this cleanup.
+    let result = match renderer {
+        Ok(renderer) => {
+            if let Ok(client) = make_control(renderer.clone()) {
+                query_capabilities(&client, id, &trace, connection, None, cancel).await;
+            }
+            let admitted = with_app(|app| {
+                if app.native().cast.operation != id || cancel.is_cancelled() {
+                    return Err(error("cancelled"));
+                }
+                if let Some(grant) = assisted {
+                    super::super::purek::assistance::check_current(
+                        app,
+                        &grant.remote,
+                        (&grant.request, &grant.epoch),
+                    )?;
+                }
+                if let Some(r) = app.native().cast.reconnect.clone()
+                    && (!reconnect_current(app, &r) || r.device != renderer_key(&renderer))
+                {
+                    return Err(error("cast_reconnect_superseded"));
+                }
+                let connection_id = token()?;
+                let state = &app.native().cast;
+                if ktv && !state.output_enabled && state.reconnect.is_none() {
+                    // Local playback can advance during authorization. Sample
+                    // the current program and intent when the check commits.
+                    let snapshot = app.native_snapshot(true)?;
+                    let state = &mut app.native().cast;
+                    state.position = super::local_position(state, &snapshot);
+                    state.paused = super::local_paused(state, &snapshot);
+                    state.playback_generation =
+                        snapshot["playback_generation"].as_u64().unwrap_or(0);
+                    state.output_enabled = true;
+                    state.owns_playback = snapshot["current_item"].is_object();
+                }
+                let state = &mut app.native().cast;
+                state.address_confirmed = confirmed;
+                state.admit_renderer(&renderer);
+                state.room_busy = false;
+                state.connection_cancel = None;
+                state.connection_id = Some(connection_id);
+                if let Some(parsed) = qr {
+                    state.room = Some(super::super::purek::Room::from_authorization(parsed));
+                }
+                if let Some(room) = state.room.as_mut().filter(|r| r.authorization.is_none()) {
+                    room.name = renderer.description.name.chars().take(100).collect();
+                    if let Ok(location) = url::Url::parse(&renderer.description.location) {
+                        room.description = location;
+                    }
+                }
+                if state.room.is_none() {
+                    state.room = Some(super::super::purek::Room {
+                        name: renderer.description.name.clone(),
+                        description: url::Url::parse(&renderer.description.location)
+                            .map_err(|_| error("cast_renderer_unavailable"))?,
+                        authorization: None,
+                    });
+                }
+                if let Some(grant) = assisted {
+                    app.native().ktv.connecting = None;
+                    super::super::purek::assistance::checked(app, &grant.remote, true, None);
+                }
+                app.native().revision += 1;
+                Ok(())
+            });
+            if let Err(error) = admitted {
+                if let Some(room) = &mut room {
+                    let release = room.release().await;
+                    trace.record_purek_operation(connection, &release);
+                }
+                return Err(error);
+            }
+            play_session(
+                context,
+                id,
+                renderer,
+                (&trace, connection),
+                cancel,
+                stop,
+                &mut room,
+            )
+            .await
+        }
+        Err(e) => Err(e),
+    };
+    stop.store(true, Ordering::Release);
+    if let Some(room) = &mut room {
+        let release = room.release().await;
+        trace.record_purek_operation(connection, &release);
+    }
+    trace.finish(cancel.is_cancelled());
+    result
+}
+
+struct Output {
+    id: u64,
+    generation: u64,
+    item: PlaylistItem,
+    playback_generation: u64,
+    live: Option<media::Live>,
+    complete_file: Option<Arc<crate::experimental_libav::cast_mux::CastFile>>,
+    l1: bool,
+    /// File delivery: the settings rendered into the published file, and a
+    /// differing Host setting with the time it was first seen (debounce).
+    baked: Option<media::Baked>,
+    regenerate: Option<(media::Baked, Instant)>,
+    began: Instant,
+    start: f64,
+    receiver_origin: f64,
+    duration: f64,
+    paused: bool,
+    seen_playing: bool,
+    seek_settles: Instant,
+    last_position: Option<f64>,
+    // Last nonzero RelTime mapped to the source timeline, retained across a reset.
+    // Never update from a Seek target, elapsed sender time or HTTP byte watermark.
+    receiver_position: Option<f64>,
+    end_progress: EndProgress,
+    last_poll_start: Option<Instant>,
+    receiver_duration: Option<f64>,
+    position_advanced: Instant,
+    position_usable: bool,
+    clock_running: bool,
+    intentional_stop: bool,
+}
+
+/// Transfer the already admitted receiver/registration from the self-test into
+/// the ordinary T5 playback loop. The room never returns to a QR/string form.
+pub(super) async fn handoff(
+    context: &Arc<HostContext>,
+    previous: u64,
+    renderer: Renderer,
+    mut room: Option<purek::Session>,
+    cancel: &CancellationToken,
+) {
+    let id = with_app(|app| {
+        let state = &mut app.native().cast;
+        if state.operation != previous
+            || cancel.is_cancelled()
+            || context.stop.load(Ordering::Acquire)
+        {
+            return Err(error("cancelled"));
+        }
+        state.operation += 1;
+        state.phase = Phase::Connecting;
+        state.cancel = cancel.clone();
+        state.mux_stop = Arc::new(AtomicBool::new(false));
+        state.owns_playback = true;
+        state.admit_renderer(&renderer);
+        // Self-tests use ordinary LAN admission. A previous receiver's
+        // explicit address confirmation does not carry over to this one.
+        state.address_confirmed = false;
+        state.room_busy = false;
+        state.connection_id = Some(token()?);
+        // P10 review N4: the ordinary session now belongs to the device the
+        // self-test handed over. Keep a prepared room only when it is that
+        // device (its credential was used); never leave an unrelated room.
+        let location = url::Url::parse(&renderer.description.location)
+            .map_err(|_| error("cast_renderer_unavailable"))?;
+        if state
+            .room
+            .as_ref()
+            .is_none_or(|room| room.description != location)
+        {
+            state.room = Some(super::super::purek::Room {
+                name: renderer.description.name.clone(),
+                description: location,
+                authorization: None,
+            });
+        }
+        state.output_enabled = true;
+        state.self_test_handoff_active = true;
+        state.self_test.running = false;
+        let admitted = (state.operation, state.mux_stop.clone());
+        app.native().revision += 1;
+        Ok(admitted)
+    });
+    let Ok((id, stop)) = id else {
+        if let Some(room) = &mut room {
+            let _ = room.release().await;
+        }
+        restore(previous, None);
+        return;
+    };
+    let trace = SessionTrace::new(
+        platform(),
+        if room.is_some() {
+            diagnostics::TargetKind::Purek
+        } else {
+            diagnostics::TargetKind::Generic
+        },
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+    )
+    .map(Arc::new);
+    let result = if let Ok(trace) = &trace {
+        let connection = trace.begin_receiver_connection();
+        install_trace(id, trace, TraceReplacement::Connection);
+        if cancel.is_cancelled() {
+            Err(error("cancelled"))
+        } else {
+            play_session(
+                context,
+                id,
+                renderer,
+                (trace, connection),
+                cancel,
+                &stop,
+                &mut room,
+            )
+            .await
+        }
+    } else {
+        Err(error("cast_diagnostics_unavailable"))
+    };
+    stop.store(true, Ordering::Release);
+    if let Some(room) = &mut room {
+        let _ = room.release().await;
+    }
+    if let Ok(trace) = trace {
+        if let Err(failure) = &result {
+            trace.end_failure(&failure.code);
+        }
+        trace.finish(cancel.is_cancelled());
+    }
+    restore(id, result.err().map(|error| error.code));
+    let _ = with_app(|app| {
+        app.native().cast.self_test_handoff_active = false;
+        if app.native().cast.reconnect.is_some() {
+            ensure_worker(app, context)?;
+        }
+        Ok(())
+    });
+}
+/// Settings must stay unchanged this long before a file is regenerated, so
+/// repeated pitch or delay steps cost one render and one receiver restart.
+const REGENERATE_SETTLE: Duration = Duration::from_secs(1);
+
+type Prefetch = (
+    String,
+    Arc<AtomicBool>,
+    tokio::task::JoinHandle<Result<media::Prepared, ApiError>>,
+);
+
+async fn play_session(
+    context: &Arc<HostContext>,
+    id: u64,
+    renderer: Renderer,
+    diagnostic: (&SessionTrace, u64),
+    cancel: &CancellationToken,
+    stop: &Arc<AtomicBool>,
+    room: &mut Option<purek::Session>,
+) -> Result<(), ApiError> {
+    let (trace, connection) = diagnostic;
+    let session_generation = with_app(|app| Ok(app.native_cast_input()?.session_generation))?;
+    trace.renderer(&renderer);
+    let mode = with_app(|app| {
+        if app.native().cast.operation != id {
+            return Err(error("cancelled"));
+        }
+        let key = preference_key(&renderer);
+        let mut device = key
+            .as_ref()
+            .and_then(|key| app.cast_preferences().ok()?.devices.get(key))
+            .cloned()
+            .or_else(|| {
+                app.native()
+                    .cast
+                    .session_devices
+                    .get(&renderer_key(&renderer))
+                    .cloned()
+            })
+            .unwrap_or_default();
+        device.vendor_class = match renderer.description.vendor_class {
+            crate::dlna::dlna_policy::VendorClass::Generic => {
+                crate::app_state::cast::Vendor::Generic
+            }
+            crate::dlna::dlna_policy::VendorClass::Lebo => crate::app_state::cast::Vendor::Lebo,
+            crate::dlna::dlna_policy::VendorClass::Dolphinstar => {
+                crate::app_state::cast::Vendor::Dolphinstar
+            }
+        };
+        let mode = device.effective_mode();
+        let pure_mode = device.pure_mode();
+        let learned_live = device
+            .learned_mode
+            .map(|m| m == crate::app_state::cast::LearnedMode::Live);
+        let picture = device.picture;
+        if let Some(key) = &key {
+            device.last_used = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let revision = app.native_core_snapshot()?.revision;
+            if app.cast_set_device(key, revision, device).is_err() {
+                // Preference I/O is not a transport failure. Safe diagnostic log
+                // is included by the Host diagnostic package, without raw keys.
+                eprintln!("[cast] cast_preferences_write_failed; continuing connection");
+                app.native_diagnostic(
+                    &json!({"event":"cast_preferences_write_failed", "reason":"persistence_error"}),
+                    now(),
+                );
+            }
+        }
+        let state = &mut app.native().cast;
+        if state.operation != id {
+            return Err(error("cancelled"));
+        }
+        state.mode = mode;
+        state.pure_mode = pure_mode;
+        state.learned_live = learned_live;
+        state.picture = picture;
+        state.composite_refusal = None;
+        if state.reconnect.is_none() {
+            state.resume = None;
+        }
+        Ok(mode)
+    })?;
+    let since = Instant::now();
+    let client = Arc::new(make_control(renderer.clone()).map_err(|e| {
+        if e.description.is_some() {
+            trace.record_control_failure(connection, since, &renderer.context, &e);
+        }
+        error(e.code.as_str())
+    })?);
+    let address = url::Url::parse(&renderer.description.location)
+        .ok()
+        .and_then(|u| u.host_str()?.parse().ok())
+        .ok_or_else(|| error("cast_renderer_unavailable"))?;
+    #[cfg(test)]
+    let test_endpoint = if renderer.local_address.is_loopback() {
+        Some(crate::dlna::cast_http::diagnostic_fixture::bind(renderer.context.clone()).await)
+    } else {
+        None
+    };
+    #[cfg(not(test))]
+    let test_endpoint: Option<CastEndpoint> = None;
+    let endpoint = match test_endpoint {
+        Some(e) => e,
+        None => CastEndpoint::bind(
+            address,
+            renderer.context.clone(),
+            ServerIdentity::new(std::env::consts::OS, env!("CARGO_PKG_VERSION"))
+                .map_err(|_| error("cast_endpoint"))?,
+        )
+        .await
+        .map_err(|_| error("cast_endpoint"))?,
+    };
+    let files = match CastSession::new(&context.cache_root, media::MAX_BYTES) {
+        Ok(files) => Arc::new(files),
+        Err(_) => {
+            endpoint.shutdown().await;
+            return Err(error("cast_prepare_failed"));
+        }
+    };
+    trace.observe_endpoint(&endpoint);
+    let mut events = endpoint.subscribe();
+    let mut output: Option<Output> = None;
+    let mut output_ids = std::collections::BTreeMap::new();
+    let mut prefetched: Option<Prefetch> = None;
+    let mut attempted_output = false;
+    let cancel_volume = cancel.child_token();
+    let declares_volume = renderer.description.rendering_control.is_some();
+    update(id, |state| {
+        state
+            .receiver_volume
+            .connect(renderer_key(&renderer), declares_volume)
+    });
+    let volume_worker = declares_volume.then(|| {
+        tokio::spawn(receiver_volume::run(
+            id,
+            client.clone(),
+            cancel_volume.clone(),
+        ))
+    });
+    let result = loop {
+        let mut failure_stage = "media_preparation";
+        // The continuous composited cast runs its own loop; it returns here
+        // when the picture is pure again or composited output was refused.
+        if wants_show(id) {
+            match play_show(
+                context,
+                id,
+                &client,
+                &endpoint,
+                trace,
+                connection,
+                cancel,
+                room,
+                &mut events,
+                &mut output_ids,
+                &mut attempted_output,
+            )
+            .await
+            {
+                Ok(_) => continue,
+                Err(e) if !cancel.is_cancelled() && is_local_pipeline_failure(&e) => {
+                    attempted_output = false;
+                    if let Err(error) = suspend_failed_output(id, e, "media_pipeline") {
+                        break Err(error);
+                    }
+                    continue;
+                }
+                Err(e) => break Err(e),
+            }
+        }
+        let mut switch = false;
+        let result = async {
+        let position = with_app(|app| { let s = &app.native().cast; Ok((s.playback_generation, s.position)) })?;
+        if with_app(|app|Ok(app.native().cast.output_enabled && app.native_cast_input()?.current_item.is_some()))? {
+        attempted_output = true;
+        output = start_output(
+                OutputContext {
+                    context,
+                    id,
+                    client: &client,
+                    endpoint: &endpoint,
+                    files: files.clone(),
+                    trace,
+                    connection,
+                    cancel,
+                    stop,
+                },
+                mode,
+                session_generation,
+                position,
+                None,
+            )
+            .await?;
+        attempted_output = output.is_some();
+        }
+        let mut monitor = TransportMonitor::default();
+        let mut position_faults = 0u8;
+        let mut position_retry_at = None;
+        let mut poll_failures = 0u8;
+        let mut last_response = Instant::now();
+        let mut next_poll = Instant::now();
+        let mut recovery: Option<Instant> = None;
+        let mut stopped = 0u8;
+        let mut last_health_probe = None;
+        loop {
+            if cancel.is_cancelled() {
+                break;
+            }
+            room_health(room, &endpoint, trace, connection, id, cancel, &mut last_health_probe).await?;
+            // The device switched to the composited picture: retire this
+            // output and hand the receiver to the continuous cast.
+            if wants_show(id) {
+                if let Some(mut previous) = output.take() {
+                    if let Some(live) = previous.live.take() {
+                        live.stop().await;
+                    }
+                    endpoint.clear_generation();
+                    trace.complete_output(previous.id, Default::default());
+                }
+                if let Some((_, stopping, _)) = &prefetched {
+                    stopping.store(true, Ordering::Release);
+                }
+                let _ = take_prefetch(&mut prefetched, cancel).await;
+                switch = true;
+                return Ok(());
+            }
+            let probe=with_app(|app|{
+                let s=&mut app.native().cast;
+                if matches!(s.control,Some(Control::Probe)){s.control=None;Ok(true)}else{Ok(false)}
+            })?;
+            if probe {
+                query_capabilities(&client,id,trace,connection,output.as_ref().map(|o|o.id),cancel).await;
+                update(id,|s|s.control_busy=false);
+            }
+            let enabled = with_app(|app| Ok(app.native().cast.output_enabled))?;
+            if !enabled {
+                if let Some(mut previous) = output.take() {
+                    // Stop is best effort: a receiver fault must not revoke the room.
+                    let _ = record(trace, connection, Some(previous.id), soap(client.stop(cancel)).await);
+                    if let Some(live) = previous.live.take() { live.stop().await; }
+                    endpoint.clear_generation();
+                    trace.complete_output(previous.id, Default::default());
+                    if let Some((_, stopping, _)) = &prefetched { stopping.store(true, Ordering::Release); }
+                    let _ = take_prefetch(&mut prefetched, cancel).await;
+                    with_app(|app| {
+                        let s = &mut app.native().cast;
+                        s.owns_playback = false;
+                        s.l1 = false;
+                        s.composited = None;
+                        s.composite_fallback = None;
+                        s.control = None;
+                        s.control_busy = false;
+                        hand_back_local(app, id)?;
+                        app.native().revision += 1;
+                        Ok(())
+                    })?;
+                }
+                update(id, |s| {
+                    s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None; s.control_busy = false;
+                    s.volume_host_gain = false;
+                });
+                // Keep the connection/room lease, but do not monitor the receiver
+                // while output is off. Restart detects a receiver that went away.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                continue;
+            }
+            if output.is_none() {
+                drain_http(trace, &mut events, &output_ids, None);
+                let start = with_app(|app| {
+                    let input = app.native_cast_input()?;
+                    check_session(&input, session_generation)?;
+                    let ready = input.current_item.is_some_and(|item| item.cache_status == "ready");
+                    let s = &mut app.native().cast;
+                    if s.operation != id || cancel.is_cancelled() { return Err(error("cancelled")); }
+                    if !ready {
+                        if s.phase != Phase::Active || s.owns_playback || s.control_busy || s.playback_generation != input.playback_generation {
+                            reserve_program(s, input.playback_generation, false);
+                            app.native().revision += 1;
+                        }
+                        return Ok(None);
+                    }
+                    let snap = app.native_snapshot(true)?;
+                    let s = &mut app.native().cast;
+                    let take_local_position = !s.owns_playback;
+                    s.owns_playback = true; s.control_busy = true; s.resume = None;
+                    s.paused = take_local_position && super::local_paused(s, &snap);
+                    s.position = if take_local_position { snap["player_status"]["current_time"].as_f64().unwrap_or(0.0) } else { 0.0 };
+                    let start = ((input.playback_generation, s.position), s.mode, s.paused);
+                    app.native().revision += 1;
+                    Ok(Some(start))
+                })?;
+                let Some((position, mode, paused)) = start else {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    continue;
+                };
+                attempted_output = true;
+                failure_stage = "media_preparation";
+                let cached = take_prefetch(&mut prefetched, cancel).await;
+                output = start_output(OutputContext { context, id, client: &client,
+                    endpoint: &endpoint, files: files.clone(), trace, connection, cancel, stop },
+                    mode, session_generation, position, cached).await?;
+                let Some(started) = &output else {
+                    attempted_output = false;
+                    continue;
+                };
+                update(id, |s| {
+                    s.control = s.control.take().or((paused && started.playback_generation == position.0).then_some(Control::Pause));
+                    s.control_busy = s.control.is_some();
+                });
+                monitor = TransportMonitor::default(); poll_failures = 0;
+                position_faults = 0;
+                position_retry_at = None;
+                next_poll = Instant::now();
+                last_response = Instant::now(); stopped = 0; recovery = None;
+            }
+            if receiver_silent(last_response, poll_failures, Instant::now()) {
+                let since = recovery.get_or_insert(last_response + RECEIVER_SILENCE);
+                update(id, |s| { s.phase = Phase::Recovering; s.error_code = Some("cast_receiver_unreachable".into()); });
+                if since.elapsed() >= RECOVERY_WINDOW { trace.end_mechanism(EndMechanism::ReceiverSilent); return Err(error("cast_receiver_unreachable")); }
+            }
+            let out = output.as_mut().unwrap();
+            if let Some(live) = &mut out.live {
+                failure_stage = "media_pipeline";
+                live.check().await?;
+            }
+            output_ids.insert(out.generation, out.id);
+            drain_http(trace, &mut events, &output_ids, Some((id, out)));
+            let (snap, mut control, mode, audio_generation) = with_app(|app| {
+                Ok((
+                    app.native_cast_input()?,
+                    app.native().cast.control.take(),
+                    app.native().cast.mode,
+                    app.native().cast.playback_generation,
+                ))
+            })?;
+            // An L1 track switch keeps the program. The producer adopts it when
+            // it renders the track (or nothing is streaming: Play rebuilds);
+            // any other cached variant restarts the stream at the position.
+            let mut track_restart = false;
+            if out.l1
+                && snap.playback_generation == audio_generation
+                && let Some(item) = snap.current_item.as_ref().filter(|i|
+                    i.item_incarnation_id == out.item.item_incarnation_id
+                    && i.artifact_set_id == out.item.artifact_set_id) {
+                if out.live.as_ref().is_none_or(|live| live.tracks.contains(&item.selected_audio_variant_id)) {
+                    if out.playback_generation != snap.playback_generation {
+                        out.end_progress = EndProgress::default();
+                        out.last_poll_start = None;
+                    }
+                    out.item.selected_audio_variant_id = item.selected_audio_variant_id.clone();
+                    out.playback_generation = snap.playback_generation;
+                } else {
+                    track_restart = true;
+                }
+            }
+            if track_restart {
+                control = Some(Control::Restart);
+                update(id, |s| s.control_busy = true);
+            } else if snap.current_item.as_ref().is_none_or(|i| {
+                i.item_incarnation_id != out.item.item_incarnation_id
+                    || i.artifact_set_id != out.item.artifact_set_id
+                    || i.selected_audio_variant_id != out.item.selected_audio_variant_id
+            }) || snap.playback_generation != out.playback_generation
+            {
+                check_session(&snap, session_generation)?;
+                control = Some(Control::ProgramChanged);
+                update(id, |s| s.control_busy = true);
+            }
+            // File delivery renders pitch, delay and track into the file. A
+            // differing Host setting regenerates it at the current position
+            // once it has settled; a paused output regenerates on Play.
+            let mut dsp_stale = false;
+            if mode == Mode::File
+                && out.l1
+                && let Some(baked) = out.baked.clone()
+            {
+                match with_app(|app| Ok(media::Baked::current(app, &out.item)))?
+                    .filter(|wanted| *wanted != baked)
+                {
+                    None => out.regenerate = None,
+                    Some(wanted) => {
+                        dsp_stale = true;
+                        let settled = out.regenerate.as_ref().is_some_and(|(seen, since)| {
+                            *seen == wanted && since.elapsed() >= REGENERATE_SETTLE
+                        });
+                        if out.regenerate.as_ref().is_none_or(|(seen, _)| *seen != wanted) {
+                            out.regenerate = Some((wanted, Instant::now()));
+                        } else if settled && control.is_none() && !out.paused {
+                            control = Some(Control::Restart);
+                            update(id, |s| s.control_busy = true);
+                        }
+                    }
+                }
+            }
+            if let Some(control) = control {
+                match control {
+                    Control::FileTrack { playback_generation, variant } => {
+                        failure_stage = "control";
+                        update(id, |s| s.switching_track = true);
+                        let result = replace_file_track(
+                            &OutputContext { context, id, client: &client, endpoint: &endpoint,
+                                files: files.clone(), trace, connection, cancel, stop },
+                            out, playback_generation, &variant,
+                        ).await;
+                        update(id, |s| s.switching_track = false);
+                        result?;
+                        last_response = Instant::now();
+                    }
+                    Control::Probe => { query_capabilities(&client,id,trace,connection,Some(out.id),cancel).await; }
+                    Control::Pause if out.paused => {}
+                    Control::Play if !out.paused => {}
+                    Control::Pause if out.live.is_some() => {
+                        let _ = record(trace, connection, Some(out.id), soap(client.stop(cancel)).await);
+                        if let Some(live) = out.live.take() {
+                            live.stop().await;
+                        }
+                        endpoint.clear_generation();
+                        out.paused = true;
+                        out.clock_running = false;
+                        out.intentional_stop = true;
+                        update(id, |s| {
+                            s.paused = true;
+                            s.receiver_state = Some("paused");
+                        });
+                    }
+                    // Play with stale file settings rebuilds (the arm below).
+                    Control::Pause | Control::Play
+                        if mode == Mode::File
+                            && !(dsp_stale && matches!(control, Control::Play)) =>
+                    {
+                        let pause = matches!(control, Control::Pause);
+                        let action = if pause {
+                            soap(client.pause(cancel)).await
+                        } else {
+                            soap(client.play(cancel)).await
+                        };
+                        match record(trace, connection, Some(out.id), action) {
+                            Ok(()) => {
+                                last_response = Instant::now();
+                                poll_failures = 0;
+                                out.paused = pause;
+                                out.end_progress = EndProgress::default();
+                                out.clock_running = !pause;
+                                out.start = with_app(|app| Ok(app.native().cast.position))?;
+                                out.began = Instant::now();
+                                update(id, |s| {
+                                    s.paused = pause;
+                                    s.receiver_state =
+                                        Some(if pause { "paused" } else { "playing" });
+                                });
+                            }
+                            Err(e) => {
+                                update(id, |s| s.error_code = Some(e.code));
+                            }
+                        }
+                    }
+                    // A paused live output has no stream (Pause stopped it):
+                    // keep the target for the rebuild that Play performs.
+                    Control::Seek(position) if mode == Mode::Live && out.paused => {
+                        out.start = position;
+                        update(id, |s| s.position = position);
+                    }
+                    // A growing L1 file starts at its keyframe origin: seek the
+                    // receiver within it; an earlier target rebuilds (below).
+                    Control::Seek(position) if mode == Mode::File && position >= out.receiver_origin => {
+                        match record(
+                            trace,
+                            connection,
+                            Some(out.id),
+                            soap(client.seek(Duration::from_secs_f64(position - out.receiver_origin), cancel)).await,
+                        ) {
+                            Ok(()) => {
+                                last_response = Instant::now();
+                                poll_failures = 0;
+                                out.seek_settles = Instant::now() + Duration::from_secs(4);
+                                out.last_position = None;
+                                out.receiver_position = None;
+                                out.end_progress = EndProgress::default();
+                                out.position_advanced = Instant::now();
+                                out.start = position;
+                                out.began = Instant::now();
+                                update(id, |s| s.position = position);
+                            }
+                            Err(_) => {
+                                update(id, |s| s.error_code = Some("cast_seek_unsupported".into()));
+                            }
+                        }
+                    }
+                    // A playing live seek restarts the producer at the target;
+                    // the new stream reports its actual keyframe origin.
+                    Control::Next | Control::ProgramChanged | Control::Restart | Control::Play | Control::Pause | Control::Seek(_) => {
+                        let next = matches!(control, Control::Next | Control::ProgramChanged);
+                        let retain_pause = matches!(control, Control::Restart | Control::Seek(_)) && out.paused;
+                        let position = if let Control::Seek(target) = control {
+                            target
+                        } else if next {
+                            if matches!(control, Control::Next) { advance(id, out.playback_generation)?; }
+                            0.0
+                        } else {
+                            with_app(|app| Ok(app.native().cast.position))?
+                        };
+                        if let Some(live) = out.live.take() {
+                            live.stop().await;
+                        }
+                        trace.complete_output(out.id, Default::default());
+                        endpoint.clear_generation();
+                        output = None;
+                        if let Some((key, stopping, _)) = &prefetched
+                            && (!next || !with_app(|app| Ok(app.native_cast_input()?.current_item
+                                .is_some_and(|item| item.cache_status == "ready" && media_key(&item) == *key)))?) {
+                            stopping.store(true, Ordering::Release);
+                        }
+                        let cached = take_prefetch(&mut prefetched, cancel).await;
+                        failure_stage = "media_preparation";
+                        output = start_output(
+                                OutputContext {
+                                    context,
+                                    id,
+                                    client: &client,
+                                    endpoint: &endpoint,
+                                    files: files.clone(),
+                                    trace,
+                                    connection,
+                                    cancel,
+                                    stop,
+                                },
+                                mode,
+                                session_generation,
+                                (snap.playback_generation, position),
+                                if next { cached } else { None },
+                            )
+                            .await?;
+                        if output.is_none() {
+                            // A receiver may have buffered the entire old file. Clearing its
+                            // URI locally cannot stop that song while the new one is pending.
+                            let _ = record(trace, connection, None, soap(client.stop(cancel)).await);
+                            attempted_output = false;
+                            continue;
+                        }
+                        if retain_pause {
+                            update(id, |s| {
+                                s.control = Some(Control::Pause);
+                                s.control_busy = true;
+                            });
+                        }
+                        monitor = TransportMonitor::default();
+                        position_faults = 0;
+                        position_retry_at = None;
+                        poll_failures = 0;
+                        last_response = Instant::now();
+                        stopped = 0;
+                        recovery = None;
+                    }
+                }
+                update(id, |s| s.control_busy = s.control.is_some());
+                continue;
+            }
+            if prefetched.is_none()
+                && mode == Mode::File
+                && let Some(item) = snap
+                    .next_item
+                    .as_ref()
+                    .filter(|i| i.cache_status == "ready")
+            {
+                let pre_stop = Arc::new(AtomicBool::new(false));
+                prefetched = Some((
+                    media_key(item),
+                    pre_stop.clone(),
+                    // Next songs usually start with neutral settings; a
+                    // mismatch is rendered on demand when the song starts.
+                    media::file(context.clone(), files.clone(), item.clone(), media::Baked::neutral(item), 0.0, false, pre_stop),
+                ));
+            }
+            if Instant::now() >= next_poll {
+                next_poll = Instant::now() + Duration::from_secs(2);
+                // T2 retains its 5s per-request bound. The session gives a
+                // monitor RPC and a command 4s. Check pending commands every
+                // 20ms; dropping a poll future aborts its HTTP request.
+                let poll_started = Instant::now();
+                let sample = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = command_pending(id) => { next_poll = Instant::now(); continue; },
+                    result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(&client, cancel)) =>
+                        result.unwrap_or_else(|_| monitor.timed_out()),
+                };
+                network_diagnostics::observe(id,
+                    sample.operation.as_ref().and_then(|op| op.stages.first()),
+                    sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure);
+                if let Some(op) = &sample.operation {
+                    trace.record_operation(Some(connection), Some(out.id), op);
+                }
+                let transport_failed = matches!(sample.decision, MonitorDecision::TransientFailure | MonitorDecision::Disconnected);
+                if !transport_failed && sample.operation.is_some() {
+                    last_response = Instant::now();
+                }
+                let old_position = with_app(|app| Ok(app.native().cast.position))?;
+                // Freeze on the observation, before reading position or applying
+                // the fallback clock. Keep the last credible position when a TV
+                // resets RelTime on STOPPED; never add recovery time to resume.
+                if let Some(state) = sample.state {
+                    let running = clock_after_observation(out.clock_running, state);
+                    if running != out.clock_running {
+                        out.start = old_position;
+                        out.began = Instant::now();
+                    }
+                    out.clock_running = running;
+                }
+                let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);
+                let transport_observed_at = Instant::now();
+                let poll_interval = out.last_poll_start.replace(poll_started)
+                    .map_or(Duration::from_secs(2), |previous| poll_started.duration_since(previous));
+                let mut measured_progress = None;
+                let mut position_failed = false;
+                let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
+                let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
+                let mut measured_now = None;
+                let mut terminal_reset = true;
+                if !transport_failed && !out.intentional_stop
+                    && position_retry_at.is_none_or(|at| Instant::now() >= at)
+                {
+                    if position_retry_at.is_some() {
+                        position_retry_at = Some(Instant::now() + POSITION_RETRY);
+                    }
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        _ = command_pending(id) => { next_poll = Instant::now(); continue; },
+                        result = tokio::time::timeout(MONITOR_TIMEOUT, client.get_position_info(cancel)) => result,
+                    };
+                    if sample.decision == MonitorDecision::Disabled && sample.operation.is_none() {
+                        // Some receivers only implement the position read.
+                        network_diagnostics::observe(id, result.as_ref().ok().and_then(|op| op.stages.first()), result.is_err());
+                    }
+                    match result {
+                        Ok(op) => {
+                            if !op.result.as_ref().is_err_and(|e| e.is_network() || e.is_cancelled()) {
+                                last_response = Instant::now();
+                            }
+                            trace.record_operation(Some(connection), Some(out.id), &op);
+                            poll.position_error = op.result.as_ref().err().map(|e| e.code.as_str());
+                            match op.result {
+                                Ok(info) => {
+                                    position_faults = 0;
+                                    position_retry_at = None;
+                                    if let Some(d) = info.duration.filter(|d| !d.is_zero()) {
+                                        let duration = d.as_secs_f64() + out.receiver_origin;
+                                        out.receiver_duration = Some(duration);
+                                        end_duration = EndDuration::select(out.duration, out.receiver_duration);
+                                        update(id, |s| s.duration = duration);
+                                    }
+                                    let position = info.position.map(|p| p.as_secs_f64());
+                                    // Preserve a terminal RelTime reset in diagnostics, independently
+                                    // of the retained source position used by end detection.
+                                    poll.receiver_position_s = position.map(|p| if terminal && p == 0.0 { 0.0 } else { out.receiver_origin + p });
+                                    let measured = measured_position(position, out.receiver_origin, end_duration.position_limit, terminal, out.receiver_position);
+                                    // A zero RelTime can mean an unavailable clock, even when its
+                                    // output origin is positive. Keep the last nonzero observation.
+                                    if let Some(measured) = measured
+                                        && position.is_some_and(|relative| relative > 0.0)
+                                    {
+                                        out.receiver_position = Some(measured);
+                                    }
+                                    if terminal {
+                                        terminal_reset = position.is_none_or(|p| p == 0.0);
+                                        // For ending a song, use the terminal sample itself.
+                                        // The monotonic display can keep a higher prior position.
+                                        measured_now = position.filter(|p| *p > 0.0)
+                                            .and_then(|p| measured_position(Some(p), out.receiver_origin, end_duration.position_limit, false, None));
+                                    } else {
+                                        measured_now = measured;
+                                    }
+                                    let advanced = position.zip(out.last_position).map(|(p, old)| p > old);
+                                    measured_progress = measured.and(advanced);
+                                    poll.position_advanced = advanced;
+                                    let duration = out.receiver_duration.unwrap_or(out.duration);
+                                    poll.position_duration_ratio = measured.filter(|_| duration > 0.0).map(|p| p / duration);
+                                    let advances = position.is_some_and(|p| out.last_position.is_none_or(|old| p > old));
+                                    if advances { out.position_advanced = Instant::now(); }
+                                    let usable = if terminal && position.is_none_or(|p| p == 0.0) {
+                                        // A STOPPED reset cannot make a stagnant reading reliable again.
+                                        out.position_usable && measured.is_some()
+                                    } else {
+                                        measured.is_some() && position.is_some_and(|p| p > 0.0 || info.duration.is_some_and(|d| !d.is_zero()))
+                                            && (out.paused || out.position_advanced.elapsed() < Duration::from_secs(4))
+                                    };
+                                    out.last_position = position;
+                                    out.position_usable = usable;
+                                    if let Some(p) = measured && (usable || terminal && p >= old_position) {
+                                        update(id, |s| s.position = bounded_position(p, s.duration));
+                                        if advances { out.start = p; out.began = Instant::now(); }
+                                    }
+                                }
+                                Err(e) if e.is_network() => { position_failed = true; position_faults = 0; }
+                                Err(e) if !e.is_cancelled() => {
+                                    // Malformed timestamps can recover at any point in a song.
+                                    // Repeated action/protocol faults back off position reads.
+                                    position_faults = match (e.upnp_code, e.code) {
+                                        (Some(401), _) => 3,
+                                        (_, ErrorCode::Policy(PolicyError::InvalidTime)) => 0,
+                                        _ => position_faults.saturating_add(1),
+                                    };
+                                    if position_faults >= 3 {
+                                        position_retry_at = Some(Instant::now() + POSITION_RETRY);
+                                    }
+                                    out.position_usable = false;
+                                },
+                                _ => {},
+                            }
+                        }
+                        Err(_) => { poll.position_error = Some("timeout"); position_failed = true; position_faults = 0; }
+                    }
+                }
+                if let Some(room) = room.as_mut() {
+                    room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
+                }
+                if terminal {
+                    end_duration.source = end_duration.source_for(out.receiver_position);
+                    poll.end_duration_source = Some(end_duration.source);
+                } else if out.paused || out.intentional_stop {
+                    out.end_progress = EndProgress::default();
+                } else {
+                    out.end_progress.observe(sample.state, measured_now, Instant::now());
+                }
+                poll.receiver_duration_s = out.receiver_duration;
+                poll.host_duration_s = (out.duration > 0.0).then_some(out.duration);
+                poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
+                trace.transport_poll(poll);
+                // A healthy transport with missing/constant position is not an
+                // unreachable receiver. Use the actual keyframe clock for live.
+                if !transport_failed && out.clock_running && !out.paused && !out.position_usable {
+                    update(id, |s| s.position = bounded_position(out.start + out.began.elapsed().as_secs_f64(), s.duration));
+                }
+                if transport_failed || (sample.decision == MonitorDecision::Disabled && position_failed) {
+                    poll_failures = poll_failures.saturating_add(1);
+                } else {
+                    poll_failures = 0;
+                }
+                if let Some(state) = sample.state {
+                    // Hardware controls are observations too: the receiver, not
+                    // the last submitted API command, owns the pause state.
+                    if matches!(state, TransportState::Playing | TransportState::Paused)
+                        && out.paused != (state == TransportState::Paused)
+                    {
+                        out.paused = state == TransportState::Paused;
+                        if out.paused { out.end_progress = EndProgress::default(); }
+                        out.start = with_app(|app| Ok(app.native().cast.position))?;
+                        out.began = Instant::now();
+                        update(id, |s| s.paused = out.paused);
+                    }
+                    trace.transport(
+                        out.id,
+                        state,
+                        Some(with_app(|app| Ok(app.native().cast.position))? > old_position),
+                    );
+                    update(id, |s| {
+                        s.receiver_state = Some(transport_label(state))
+                    });
+                    if state == TransportState::Playing {
+                        out.seen_playing = true;
+                        stopped = 0;
+                    }
+                    if matches!(state, TransportState::Stopped | TransportState::NoMedia) {
+                        let observed = sample.operation.as_ref().is_some_and(|op| op.result.as_ref().is_ok_and(|observed| *observed == state));
+                        let check = if !observed { Err(EndCheck::NotObserved) }
+                            else if position_failed { Err(EndCheck::PositionFailed) }
+                            else if out.paused || out.intentional_stop { Err(EndCheck::Paused) }
+                            else if !out.seen_playing { Err(EndCheck::NotSeenPlaying) }
+                            else if Instant::now() < out.seek_settles { Err(EndCheck::SeekSettling) }
+                            else {
+                                let delivery = endpoint.diagnostics();
+                                if delivery.generation != Some(out.generation) || delivery.bytes_written == 0 {
+                                    Err(EndCheck::DeliveryIncomplete)
+                                } else {
+                                    let progress = terminal_reset.then(|| out.end_progress.fresh(transport_observed_at)).flatten();
+                                    EndPosition {
+                                        receiver: measured_now.or(progress.map(|sample| sample.position)),
+                                        playing: progress.filter(|sample| sample.continuous_playing)
+                                            .map(|sample| (sample.position, sample.at)),
+                                        duration: end_duration,
+                                        host_fallback: (terminal_reset && out.receiver_position.is_none()
+                                            && out.end_progress.playing_recently(transport_observed_at)).then_some(old_position),
+                                    }.at_end(transport_observed_at, poll_interval, delivery.delivery_complete)
+                                }
+                            };
+                        out.end_progress.stopped();
+                        match check {
+                            Err(check) => trace.song_end_check(out.playback_generation, Err(check)),
+                            Ok(grace) => {
+                                let advanced = finish_song(id, out.playback_generation);
+                                if !matches!(advanced, Ok(true)) {
+                                    trace.song_end_check(out.playback_generation, Err(EndCheck::FinishRejected));
+                                }
+                                if advanced? {
+                                    trace.song_end_check(out.playback_generation, Ok(grace));
+                                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::NaturalEnd);
+                                    if let Some(live) = out.live.take() { live.stop().await; }
+                                    endpoint.clear_generation();
+                                    output = None;
+                                    attempted_output = false;
+                                    if let Some((key, stopping, _)) = &prefetched
+                                        && !with_app(|app| Ok(app.native_cast_input()?.current_item
+                                            .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
+                                    {
+                                        stopping.store(true, Ordering::Release);
+                                        let _ = take_prefetch(&mut prefetched, cancel).await;
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        if !out.intentional_stop { stopped = stopped.saturating_add(1); }
+                    }
+                }
+                let silent = receiver_silent(last_response, poll_failures, Instant::now());
+                let failed = silent || stopped >= 3;
+                if failed {
+                    let code = if silent { "cast_receiver_unreachable" } else { "cast_transport_stopped" };
+                    let since = recovery.get_or_insert(if silent { last_response + RECEIVER_SILENCE } else { Instant::now() });
+                    update(id, |s| {
+                        s.phase = Phase::Recovering;
+                        s.error_code = Some(code.into());
+                    });
+                    if since.elapsed() >= RECOVERY_WINDOW {
+                        trace.end_mechanism(if silent { EndMechanism::ReceiverSilent } else { EndMechanism::TransportStopped });
+                        return Err(error(code));
+                    }
+                } else if poll_failures == 0 && stopped == 0
+                {
+                    let reconnected = recovery.take().is_some();
+                    update(id, |s| {
+                        s.phase = Phase::Active;
+                        s.error_code = None;
+                        if reconnected {
+                            s.receiver_volume.recovered();
+                        }
+                    });
+                }
+                if let Err(error) = with_app(|app| app.native_cast_observation(id, out.playback_generation))
+                    && error.code != "stale_player" {
+                    return Err(error);
+                }
+                if endpoint.diagnostics().bytes_written == 0
+                    && out.began.elapsed() > Duration::from_secs(10)
+                {
+                    update(id, |s| {
+                        s.error_code = Some(
+                            if mode == Mode::File {
+                                "cast_retry_live"
+                            } else {
+                                "cast_not_requested"
+                            }
+                            .into(),
+                        )
+                    });
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        Ok(())
+    }
+    .await;
+        if switch && result.is_ok() {
+            continue;
+        }
+        // Decision 7 / A5: a local mux/companion failure stops only output. Retire
+        // its producer, prefetch and HTTP generation, then keep this same worker
+        // maintaining the room lease and accepting probe/output/disconnect actions.
+        // Receiver, authorization and cancellation errors still leave the session.
+        if !cancel.is_cancelled() && result.as_ref().is_err_and(is_local_pipeline_failure) {
+            if let Some((_, stopping, _)) = &prefetched {
+                stopping.store(true, Ordering::Release);
+            }
+            let _ = take_prefetch(&mut prefetched, cancel).await;
+            if let Some(mut previous) = output.take() {
+                let _ = record(
+                    trace,
+                    connection,
+                    Some(previous.id),
+                    soap(client.stop(cancel)).await,
+                );
+                if let Some(live) = previous.live.take() {
+                    live.stop().await;
+                }
+                output_ids.insert(previous.generation, previous.id);
+                trace.complete_output(previous.id, Default::default());
+            }
+            endpoint.clear_generation();
+            drain_http(trace, &mut events, &output_ids, None);
+            attempted_output = false;
+            if let Err(error) = suspend_failed_output(id, result.unwrap_err(), failure_stage) {
+                break Err(error);
+            }
+            continue;
+        }
+        break result;
+    };
+    cancel_volume.cancel();
+    if let Some(worker) = volume_worker {
+        let _ = worker.await;
+    }
+    stop.store(true, Ordering::Release);
+    if let Some((_, stop, _)) = &prefetched {
+        stop.store(true, Ordering::Release);
+    }
+    let cleanup_resources = async {
+        let _ = take_prefetch(&mut prefetched, cancel).await;
+        if let Some(out) = &mut output {
+            if let Some(live) = out.live.take() {
+                live.stop().await;
+            }
+            match result.as_ref().err().map(|e| e.code.as_str()) {
+                Some("cast_receiver_unreachable") => {
+                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::Unreachable)
+                }
+                Some("cast_transport_stopped") => {
+                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::EarlyStop)
+                }
+                Some("cast_receiver_stalled") => {
+                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::Stalled)
+                }
+                _ => trace.complete_output(out.id, Default::default()),
+            }
+        }
+        endpoint.clear_generation();
+        // A cancelled operation cannot leave a long SOAP Stop behind. Release has
+        // its own bounded protocol timeout and runs concurrently below.
+        // next can register a room before any song exists. That connection has
+        // no media ownership and must not stop unrelated receiver playback.
+        if attempted_output {
+            let cleanup = CancellationToken::new();
+            let timeout = cleanup.clone();
+            let timer = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                timeout.cancel();
+            });
+            let _ = record(trace, connection, None, client.stop(&cleanup).await);
+            timer.abort();
+            let _ = timer.await;
+        }
+        let observer = if result
+            .as_ref()
+            .is_err_and(|e| e.code == "cast_receiver_stalled")
+        {
+            with_app(|app| {
+                let cast = &mut app.native().cast;
+                if cast.operation != id || cancel.is_cancelled() {
+                    return Ok(None);
+                }
+                cast.late_get_cancel.cancel();
+                cast.late_get_cancel = CancellationToken::new();
+                Ok(Some((
+                    cast.playback_generation,
+                    cast.late_get_cancel.clone(),
+                )))
+            })
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        if let Some((program, stop)) = observer {
+            if let Some(observation) = endpoint.retire().await {
+                tokio::spawn(observation.observe(async move {
+                    tokio::select! { _ = stop.cancelled() => (), _ = program_superseded(program) => () }
+                }));
+            }
+        } else {
+            endpoint.shutdown().await;
+        }
+    };
+    // Revoke immediately, concurrently with HTTP/producer cleanup. Do not stack
+    // our Stop timeout in front of T9's independent three-second release budget.
+    let release_room = async {
+        if let Some(room) = room.as_mut() {
+            let released = room.release().await;
+            trace.record_purek_operation(connection, &released);
+        }
+    };
+    tokio::join!(cleanup_resources, release_room);
+    if let Some(out) = &output {
+        output_ids.insert(out.generation, out.id);
+    }
+    drain_http(trace, &mut events, &output_ids, None);
+    result
+}
+
+/// How the continuous composited loop handed the session back.
+enum ShowExit {
+    /// The device's picture is pure media again.
+    Pure,
+    /// Composited output cannot run here: fall back to pure media, reason.
+    Refused(&'static str),
+}
+
+/// Keeps a Pure K room's lease and health; shared by both playback loops.
+async fn room_health(
+    room: &mut Option<purek::Session>,
+    endpoint: &CastEndpoint,
+    trace: &SessionTrace,
+    connection: u64,
+    id: u64,
+    cancel: &CancellationToken,
+    last_health_probe: &mut Option<Instant>,
+) -> Result<(), ApiError> {
+    let Some(room) = room.as_mut() else {
+        return Ok(());
+    };
+    room.record_output_delivery(
+        endpoint.active_generation(),
+        endpoint.diagnostics().bytes_written,
+    );
+    if last_health_probe.is_some_and(|last| Instant::now() < room.next_health_probe(last)) {
+        return Ok(());
+    }
+    if let Some(stage) = room.renew_announcement(cancel).await {
+        trace.purek(connection, &stage);
+    }
+    let health = room
+        .poll_health_with_delivery_time(cancel, || endpoint.last_delivery())
+        .await;
+    if network_diagnostics::enabled()
+        && let Some(read) = health
+            .stages
+            .iter()
+            .find(|stage| stage.phase == purek::Phase::Health)
+    {
+        network_diagnostics::observe(id, Some(&read.stage), false);
+    }
+    trace.record_purek_operation(connection, &health);
+    *last_health_probe = Some(Instant::now());
+    if !matches!(
+        health.result,
+        Ok(purek::HealthState::Online | purek::HealthState::Suspect)
+    ) {
+        record_room_failure(id, &health);
+        update(id, |s| {
+            let code = if matches!(health.result, Ok(purek::HealthState::IdentityChanged)) {
+                "purek_identity_changed".into()
+            } else {
+                s.room_failure
+                    .take()
+                    .map(|f| f.0)
+                    .unwrap_or_else(|| "purek_unavailable".into())
+            };
+            s.room_failure = Some((code, "health_check"));
+        });
+        return Err(error(
+            if matches!(health.result, Ok(purek::HealthState::Offline)) {
+                "cast_receiver_unreachable"
+            } else {
+                "cast_purek_unavailable"
+            },
+        ));
+    }
+    Ok(())
+}
+
+fn wants_show(id: u64) -> bool {
+    with_app(|app| {
+        let s = &app.native().cast;
+        Ok(s.operation == id
+            && s.picture == crate::app_state::cast::Picture::Composited
+            && s.composite_refusal.is_none())
+    })
+    .unwrap_or(false)
+}
+
+/// Seconds of the current song the receiver shows from the show's clock.
+fn item_duration(item: &PlaylistItem) -> f64 {
+    item.selected_durations.first().copied().unwrap_or(0).max(0) as f64
+}
+
+/// The continuous composited cast: the receiver plays one live URI for the
+/// whole connection; songs, pauses and cards are the generator's business.
+#[allow(clippy::too_many_arguments)]
+async fn play_show(
+    context: &Arc<HostContext>,
+    id: u64,
+    client: &ControlClient,
+    endpoint: &CastEndpoint,
+    trace: &SessionTrace,
+    connection: u64,
+    cancel: &CancellationToken,
+    room: &mut Option<purek::Session>,
+    events: &mut tokio::sync::broadcast::Receiver<HttpStageResult>,
+    output_ids: &mut std::collections::BTreeMap<u64, u64>,
+    attempted_output: &mut bool,
+) -> Result<ShowExit, ApiError> {
+    struct Running {
+        show: show::Show,
+        output: u64,
+        generation: u64,
+        uri: String,
+        began: Instant,
+        seen_playing: bool,
+        restarted: bool,
+        /// Endpoint bytes before this show's URI went out.
+        bytes_before: u64,
+    }
+    let mut running: Option<Running> = None;
+    let mut monitor = TransportMonitor::default();
+    let mut poll_failures = 0u8;
+    let mut last_response = Instant::now();
+    let mut next_poll = Instant::now();
+    let mut next_observation = Instant::now();
+    let mut recovery: Option<Instant> = None;
+    let mut stopped = 0u8;
+    let mut last_health_probe = None;
+    let teardown = |running: Option<Running>| async move {
+        if let Some(r) = running {
+            r.show.stop().await;
+            trace.complete_output(r.output, Default::default());
+        }
+    };
+    let result = async {
+        loop {
+            if cancel.is_cancelled() {
+                return Err(error("cancelled"));
+            }
+            room_health(
+                room,
+                endpoint,
+                trace,
+                connection,
+                id,
+                cancel,
+                &mut last_health_probe,
+            )
+            .await?;
+            let (enabled, picture, refused) = with_app(|app| {
+                let s = &app.native().cast;
+                Ok((s.output_enabled, s.picture, s.composite_refusal))
+            })?;
+            if picture != crate::app_state::cast::Picture::Composited || refused.is_some() {
+                return Ok(ShowExit::Pure);
+            }
+            if !enabled {
+                if let Some(r) = running.take() {
+                    let _ = record(
+                        trace,
+                        connection,
+                        Some(r.output),
+                        soap(client.stop(cancel)).await,
+                    );
+                    endpoint.clear_generation();
+                    teardown(Some(r)).await;
+                    with_app(|app| {
+                        let s = &mut app.native().cast;
+                        s.owns_playback = false;
+                        s.l1 = false;
+                        s.composited = None;
+                        s.composite_fallback = None;
+                        s.control = None;
+                        s.control_busy = false;
+                        hand_back_local(app, id)?;
+                        app.native().revision += 1;
+                        Ok(())
+                    })?;
+                }
+                update(id, |s| {
+                    s.phase = Phase::Active;
+                    s.owns_playback = false;
+                    s.l1 = false;
+                    s.volume_host_gain = false;
+                    s.composited = None;
+                    s.composite_fallback = None;
+                    s.control_busy = false;
+                });
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                continue;
+            }
+            if running.is_none() {
+                // Take over from the Host's player where it stands.
+                let generation = with_app(|app| {
+                    let snap = app.native_snapshot(true)?;
+                    let input = app.native_cast_input()?;
+                    let s = &mut app.native().cast;
+                    s.owns_playback = true;
+                    s.paused = s
+                        .reconnect
+                        .as_ref()
+                        .map(|r| r.was_paused)
+                        .unwrap_or_else(|| super::local_paused(s, &snap));
+                    if s.reconnect.is_none() {
+                        if snap["current_item"].is_object() {
+                            s.position = super::local_position(s, &snap);
+                        }
+                        s.resume = None;
+                        s.published_resume = None;
+                    }
+                    s.generation += 1;
+                    s.l1 = false;
+                    s.composited = None;
+                    s.composite_fallback = None;
+                    s.delivered = false;
+                    s.playback_generation = input.playback_generation;
+                    s.phase = Phase::Connecting;
+                    app.native().revision += 1;
+                    Ok(app.native().cast.generation)
+                })?;
+                *attempted_output = true;
+                let output = trace.begin_output(
+                    &client.renderer().context,
+                    OutputConfig {
+                        cell: None,
+                        mode: diagnostics::Mode::Live,
+                        mime: diagnostics::Mime::Ts,
+                        preflight: Default::default(),
+                    },
+                );
+                output_ids.insert(generation, output);
+                let sinks =
+                    query_capabilities(client, id, trace, connection, Some(output), cancel).await;
+                let (hub, permits_mpeg2) = with_app(|app| {
+                    let cast = &app.native().cast;
+                    Ok((
+                        cast.overlay.clone(),
+                        cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
+                    ))
+                })?;
+                let show = match show::start(
+                    context.clone(),
+                    (id, generation),
+                    hub,
+                    permits_mpeg2,
+                    cancel,
+                )
+                .await
+                {
+                    Ok(show) => show,
+                    Err(e) if cancel.is_cancelled() => return Err(e),
+                    Err(e) => {
+                        trace.complete_output(output, Default::default());
+                        // The companion cannot composite here (no encoder or
+                        // no L1): pure media still works.
+                        let reason = match e.message.as_str() {
+                            "composite_unavailable" => "composite_unavailable",
+                            "l1_unavailable" => "l1_unavailable",
+                            _ => return Err(e),
+                        };
+                        return Ok(ShowExit::Refused(reason));
+                    }
+                };
+                let published =
+                    match endpoint.publish_live(generation, show.stream.clone(), TsMime::Mp2t) {
+                        Ok(p) => p,
+                        Err(_) => {
+                            show.stop().await;
+                            trace.complete_output(output, Default::default());
+                            return Err(error("cast_publish_failed"));
+                        }
+                    };
+                let bytes_before = endpoint.diagnostics().bytes_written;
+                let started = record(
+                    trace,
+                    connection,
+                    Some(output),
+                    client
+                        .start_with_delivery(
+                            StartRequest {
+                                uri: &published.uri,
+                                title: "bilikara",
+                                file: None,
+                                capabilities: CapabilityQuery::Known(sinks),
+                            },
+                            cancel,
+                            Some((endpoint, generation, DeliveryPolicy::RetryOnce)),
+                        )
+                        .await,
+                );
+                let encoder = show.encoder;
+                let fallback = show.fallback;
+                running = Some(Running {
+                    show,
+                    output,
+                    generation,
+                    uri: published.uri,
+                    began: Instant::now(),
+                    seen_playing: false,
+                    restarted: false,
+                    bytes_before,
+                });
+                if let Err(e) = started {
+                    endpoint.clear_generation();
+                    teardown(running.take()).await;
+                    if cancel.is_cancelled() || e.code == "cast_receiver_stalled" {
+                        if e.code == "cast_receiver_stalled" {
+                            trace.receiver_end(output, diagnostics::ReceiverEnd::Stalled);
+                        }
+                        return Err(e);
+                    }
+                    // The receiver refused a live MPEG-TS URI: pure media
+                    // (file delivery) may still work.
+                    return Ok(ShowExit::Refused("receiver_rejected"));
+                }
+                confirm_reconnected_transport(id, client, trace, connection, output, cancel)
+                    .await?;
+                with_app(|app| {
+                    confirm_takeover(app, id, cancel)?;
+                    let s = &mut app.native().cast;
+                    s.phase = Phase::Active;
+                    s.owns_playback = true;
+                    s.l1 = true;
+                    s.reconnect = None;
+                    s.resume = None;
+                    s.published_resume = None;
+                    s.l1_refusal = None;
+                    s.composited = Some(encoder);
+                    s.admit_volume_delivery(Mode::Live);
+                    s.composite_fallback = fallback;
+                    s.connected = true;
+                    s.receiver_state = Some("playing");
+                    s.error_code = None;
+                    app.native().revision += 1;
+                    Ok(())
+                })?;
+                monitor = TransportMonitor::default();
+                poll_failures = 0;
+                last_response = Instant::now();
+                stopped = 0;
+                recovery = None;
+            }
+            let r = running.as_mut().expect("running show");
+            r.show.check().await?;
+            drain_http(trace, events, output_ids, None);
+            let delivered = endpoint.diagnostics().bytes_written > r.bytes_before;
+            // Host controls retarget the generator; the receiver keeps playing.
+            let control = with_app(|app| Ok(app.native().cast.control.take()))?;
+            if let Some(control) = control {
+                match control {
+                    Control::Probe => {
+                        query_capabilities(client, id, trace, connection, Some(r.output), cancel)
+                            .await;
+                    }
+                    Control::Pause => {
+                        update(id, |s| s.paused = true);
+                        r.show.shared.retarget();
+                    }
+                    Control::Play => {
+                        update(id, |s| s.paused = false);
+                        r.show.shared.retarget();
+                    }
+                    Control::Seek(position) => {
+                        update(id, |s| s.position = position);
+                        r.show.shared.seek(position);
+                    }
+                    Control::Next => {
+                        let generation =
+                            with_app(|app| Ok(app.native_cast_input()?.playback_generation))?;
+                        let _ = advance(id, generation);
+                    }
+                    Control::Restart => r.show.shared.retarget(),
+                    Control::ProgramChanged => {}
+                    Control::FileTrack { .. } => {
+                        update(id, |s| s.error_code = Some("cast_track_pending".into()));
+                    }
+                }
+                update(id, |s| s.control_busy = s.control.is_some());
+            }
+            // The Host's position follows what the receiver shows.
+            if Instant::now() >= next_observation {
+                next_observation = Instant::now() + Duration::from_millis(500);
+                let snap = with_app(|app| app.native_cast_input())?;
+                update(id, |s| s.delivered |= delivered);
+                if let Some(item) = &snap.current_item {
+                    let shown = r.show.shared.on_air(&item.id);
+                    let duration = r.show.shared.duration(&item.id);
+                    update(id, |s| {
+                        s.duration = duration.unwrap_or_else(|| item_duration(item));
+                        s.playback_generation = snap.playback_generation;
+                        if let Some(position) = shown {
+                            s.position = bounded_position(position, s.duration);
+                        }
+                        if let Some(encoder) = r.show.shared.encoder() {
+                            s.composited = Some(match encoder.as_str() {
+                                "media_foundation_hardware" => "media_foundation_hardware",
+                                "media_foundation_software" => "media_foundation_software",
+                                "videotoolbox" => "videotoolbox",
+                                "mpeg2_software" => "mpeg2_software",
+                                _ => r.show.encoder,
+                            });
+                        }
+                    });
+                    if shown.is_some()
+                        && let Err(error) = with_app(|app| {
+                            app.native_cast_observation(id, snap.playback_generation)
+                        })
+                        && !matches!(error.code.as_str(), "stale_player" | "cast_no_media")
+                    {
+                        return Err(error);
+                    }
+                }
+            }
+            if Instant::now() >= next_poll {
+                next_poll = Instant::now() + Duration::from_secs(2);
+                let poll_started = Instant::now();
+                let sample = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(error("cancelled")),
+                    _ = command_pending(id) => { next_poll = Instant::now(); continue; },
+                    result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(client, cancel)) =>
+                        result.unwrap_or_else(|_| monitor.timed_out()),
+                };
+                network_diagnostics::observe(
+                    id,
+                    sample.operation.as_ref().and_then(|op| op.stages.first()),
+                    sample.operation.is_none()
+                        && sample.decision == MonitorDecision::TransientFailure,
+                );
+                let mut poll = observed_poll(r.output, &sample, r.seen_playing, false);
+                poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
+                trace.transport_poll(poll);
+                if let Some(op) = &sample.operation {
+                    trace.record_operation(Some(connection), Some(r.output), op);
+                }
+                let transport_failed = matches!(
+                    sample.decision,
+                    MonitorDecision::TransientFailure | MonitorDecision::Disconnected
+                );
+                if transport_failed {
+                    poll_failures = poll_failures.saturating_add(1);
+                } else {
+                    poll_failures = 0;
+                    if sample.operation.is_some() {
+                        last_response = Instant::now();
+                    }
+                }
+                if let Some(state) = sample.state {
+                    trace.transport(r.output, state, None);
+                    update(id, |s| s.receiver_state = Some(transport_label(state)));
+                    match state {
+                        TransportState::Playing => {
+                            r.seen_playing = true;
+                            stopped = 0;
+                        }
+                        // A pause on the TV remote pauses the Host; the TV
+                        // keeps reading the stream, which now holds the frame.
+                        TransportState::Paused => {
+                            update(id, |s| s.paused = true);
+                            r.show.shared.retarget();
+                            let _ = record(
+                                trace,
+                                connection,
+                                Some(r.output),
+                                soap(client.play(cancel)).await,
+                            );
+                        }
+                        TransportState::Stopped | TransportState::NoMedia => {
+                            stopped = stopped.saturating_add(1);
+                        }
+                        _ => {}
+                    }
+                }
+                // The receiver never played the live stream: pure media.
+                if !r.seen_playing && r.began.elapsed() > Duration::from_secs(20) && !delivered {
+                    return Ok(ShowExit::Refused("receiver_live_unsupported"));
+                }
+                if stopped >= 3 {
+                    if !r.seen_playing {
+                        return Ok(ShowExit::Refused("receiver_live_unsupported"));
+                    }
+                    // A receiver that dropped the stream once gets it again.
+                    if !r.restarted {
+                        r.restarted = true;
+                        stopped = 0;
+                        let started = record(
+                            trace,
+                            connection,
+                            Some(r.output),
+                            client
+                                .start_with_delivery(
+                                    StartRequest {
+                                        uri: &r.uri,
+                                        title: "bilikara",
+                                        file: None,
+                                        capabilities: CapabilityQuery::Skip,
+                                    },
+                                    cancel,
+                                    Some((endpoint, r.generation, DeliveryPolicy::RetryOnce)),
+                                )
+                                .await,
+                        );
+                        if started.is_ok() {
+                            continue;
+                        }
+                        if let Err(e) = started
+                            && e.code == "cast_receiver_stalled"
+                        {
+                            trace.receiver_end(r.output, diagnostics::ReceiverEnd::Stalled);
+                            return Err(e);
+                        }
+                    }
+                    trace.end_mechanism(EndMechanism::TransportStopped);
+                    return Err(error("cast_receiver_unreachable"));
+                }
+            }
+            if receiver_silent(last_response, poll_failures, Instant::now()) {
+                let since = recovery.get_or_insert(last_response + RECEIVER_SILENCE);
+                update(id, |s| {
+                    s.phase = Phase::Recovering;
+                    s.error_code = Some("cast_receiver_unreachable".into());
+                });
+                if since.elapsed() >= RECOVERY_WINDOW {
+                    trace.end_mechanism(EndMechanism::ReceiverSilent);
+                    return Err(error("cast_receiver_unreachable"));
+                }
+            } else if recovery.take().is_some() {
+                update(id, |s| {
+                    s.phase = Phase::Active;
+                    s.error_code = None;
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+    .await;
+    // Leaving the show (switch, refusal or failure) retires its stream.
+    if let Some(r) = running.take() {
+        if matches!(result, Ok(ShowExit::Refused(_)) | Ok(ShowExit::Pure)) {
+            let _ = record(
+                trace,
+                connection,
+                Some(r.output),
+                soap(client.stop(cancel)).await,
+            );
+        }
+        endpoint.clear_generation();
+        teardown(Some(r)).await;
+    }
+    drain_http(trace, events, output_ids, None);
+    if let Ok(ShowExit::Refused(reason)) = &result {
+        eprintln!("[cast] composited cast refused: {reason}; using pure media");
+        let reason = *reason;
+        update(id, |s| {
+            s.composite_refusal = Some(reason);
+            s.composited = None;
+            s.composite_fallback = None;
+            s.mode = s.pure_mode;
+        });
+    }
+    if matches!(result, Ok(ShowExit::Pure)) {
+        update(id, |s| {
+            s.composited = None;
+            s.composite_fallback = None;
+        });
+    }
+    result
+}
+
+async fn take_prefetch(
+    prefetch: &mut Option<Prefetch>,
+    cancel: &CancellationToken,
+) -> Option<(String, media::Prepared)> {
+    let (key, stop, mut task) = prefetch.take()?;
+    let result = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            stop.store(true, Ordering::Release);
+            task.await
+        },
+        result = &mut task => result,
+    };
+    result.ok()?.ok().map(|file| (key, file))
+}
+pub(super) fn advance(id: u64, generation: u64) -> Result<(), ApiError> {
+    with_app(|app| {
+        if app.native().cast.operation != id {
+            return Err(error("cancelled"));
+        }
+        advance_locked(app, generation)
+    })
+}
+
+fn advance_locked(app: &mut crate::app_state::AppState, generation: u64) -> Result<(), ApiError> {
+    app.native().cast.worker_mutation = true;
+    let result = app.native_execute(AppStateRequest::AdvanceToNext {
+        schema_version: 1,
+        expected_queue_version: None,
+        expected_playback_generation: generation,
+        reset_av_delay: false,
+        now: now(),
+    });
+    app.native().cast.worker_mutation = false;
+    result.map(|_| ())
+}
+
+const END_SAMPLE_MAX_AGE: Duration = Duration::from_secs(6);
+const END_POSITION_MARGIN: f64 = 3.0;
+const END_GRACE_MAX: f64 = 6.0;
+
+#[derive(Clone, Copy)]
+struct EndSample {
+    position: f64,
+    at: Instant,
+    continuous_playing: bool,
+}
+
+#[derive(Default)]
+struct EndProgress {
+    previous: Option<EndSample>,
+    advancing: Option<EndSample>,
+    last_playing: Option<Instant>,
+    sender_clock_gap: bool,
+}
+
+impl EndProgress {
+    fn observe(&mut self, state: Option<TransportState>, position: Option<f64>, at: Instant) {
+        let playing = state == Some(TransportState::Playing);
+        self.sender_clock_gap |= matches!(
+            state,
+            None | Some(TransportState::Unknown | TransportState::Transitioning)
+        );
+        self.last_playing = playing.then_some(at);
+        let next = position
+            .filter(|_| {
+                matches!(
+                    state,
+                    None | Some(TransportState::Playing | TransportState::Unknown)
+                )
+            })
+            .map(|position| EndSample {
+                position,
+                at,
+                continuous_playing: playing,
+            });
+        let previous = std::mem::replace(&mut self.previous, next);
+        self.advancing = next.zip(previous).and_then(|(mut sample, previous)| {
+            let duration = at.checked_duration_since(previous.at)?;
+            let delta = sample.position - previous.position;
+            // RelTime is quantized to whole seconds on many receivers.
+            if duration > END_SAMPLE_MAX_AGE || delta <= 0.0 || delta > duration.as_secs_f64() + 2.0
+            {
+                return None;
+            }
+            sample.continuous_playing &= previous.continuous_playing;
+            Some(sample)
+        });
+    }
+
+    fn fresh(&self, at: Instant) -> Option<EndSample> {
+        self.advancing
+            .filter(|sample| recent_end_sample(at, sample.at))
+    }
+
+    fn playing_recently(&self, at: Instant) -> bool {
+        !self.sender_clock_gap
+            && self
+                .last_playing
+                .is_some_and(|sample| recent_end_sample(at, sample))
+    }
+
+    fn stopped(&mut self) {
+        self.last_playing = None;
+        self.sender_clock_gap = true;
+        self.previous = None;
+        if let Some(sample) = self.advancing.as_mut() {
+            sample.continuous_playing = false;
+        }
+    }
+}
+
+fn recent_end_sample(at: Instant, sample: Instant) -> bool {
+    at.checked_duration_since(sample)
+        .is_some_and(|age| age <= END_SAMPLE_MAX_AGE)
+}
+
+struct EndDuration {
+    seconds: f64,
+    // Position reporting is independent of the duration used to infer EOF.
+    // A real sample can belong to either timeline when their lengths disagree.
+    position_limit: f64,
+    source: EndDurationSource,
+}
+
+impl EndDuration {
+    fn receiver_is_longer(&self) -> bool {
+        matches!(
+            self.source,
+            EndDurationSource::HostOnMismatch | EndDurationSource::ReceiverStrictBeyondHost
+        ) && self.position_limit > self.seconds
+    }
+
+    fn host_overshoot(&self) -> f64 {
+        (0.03 * self.seconds).min(END_POSITION_MARGIN)
+    }
+
+    fn source_for(&self, measured: Option<f64>) -> EndDurationSource {
+        if self.source == EndDurationSource::HostOnMismatch
+            && self.receiver_is_longer()
+            && measured.is_some_and(|p| p > self.seconds + self.host_overshoot())
+        {
+            EndDurationSource::ReceiverStrictBeyondHost
+        } else {
+            self.source
+        }
+    }
+
+    fn select(host: f64, receiver: Option<f64>) -> Self {
+        use EndDurationSource::*;
+        let valid = |d: &f64| d.is_finite() && *d > 0.0;
+        let (seconds, position_limit, source) =
+            match (Some(host).filter(valid), receiver.filter(valid)) {
+                (Some(h), Some(r)) if (h - r).abs() > 5.0 => (h, h.max(r), HostOnMismatch),
+                (Some(h), Some(r)) => (h.min(r), h.max(r), MinimumWithinTolerance),
+                (Some(h), None) => (h, h, HostOnly),
+                (None, Some(r)) => (r, r, ReceiverOnly),
+                (None, None) => (0.0, 0.0, Unavailable),
+            };
+        Self {
+            seconds,
+            position_limit,
+            source,
+        }
+    }
+}
+
+struct EndPosition {
+    receiver: Option<f64>,
+    playing: Option<(f64, Instant)>,
+    duration: EndDuration,
+    host_fallback: Option<f64>,
+}
+
+impl EndPosition {
+    fn at_end(
+        &self,
+        now: Instant,
+        interval: Duration,
+        delivered: bool,
+    ) -> Result<Vec<EndGrace>, EndCheck> {
+        let duration = self.duration.seconds;
+        let longer_duration = self.duration.position_limit;
+        // If the receiver reports a much longer timeline, either endpoint can
+        // explain an observed stop. Require the same measured-position and
+        // delivery evidence on both sides of the Host endpoint.
+        if self.duration.receiver_is_longer() {
+            let at_end = match self.duration.source_for(self.receiver) {
+                EndDurationSource::ReceiverStrictBeyondHost => {
+                    receiver_at_end(self.receiver, longer_duration)
+                }
+                _ => {
+                    receiver_at_end(self.receiver, duration)
+                        && self
+                            .receiver
+                            .is_some_and(|p| p <= duration + self.duration.host_overshoot())
+                }
+            };
+            return if !at_end {
+                Err(EndCheck::NotAtEnd)
+            } else if !delivered {
+                Err(EndCheck::DeliveryIncomplete)
+            } else {
+                Ok(vec![])
+            };
+        }
+        let chose_minimum = self.duration.source == EndDurationSource::MinimumWithinTolerance
+            && duration < longer_duration;
+        let fallback_at_end = receiver_at_end(self.host_fallback, duration);
+        let measured_at_later_end =
+            chose_minimum && receiver_at_end(self.receiver, longer_duration);
+        if delivered
+            && (receiver_at_end(self.receiver, duration)
+                || measured_at_later_end
+                || fallback_at_end)
+        {
+            let used_min = chose_minimum
+                && !measured_at_later_end
+                && !receiver_at_end(self.host_fallback, longer_duration);
+            return Ok(if used_min {
+                vec![EndGrace::MinDuration]
+            } else {
+                vec![]
+            });
+        }
+        let extrapolated = self
+            .playing
+            .filter(|(_, at)| recent_end_sample(now, *at))
+            .map(|(position, at)| position + now.duration_since(at).as_secs_f64());
+        // A suspended Host or a long gap between commands is not a slow SOAP
+        // round. One polling round contains at most two bounded RPCs.
+        let tolerance = (interval.as_secs_f64() + 1.0).clamp(END_POSITION_MARGIN, END_GRACE_MAX);
+        let near = |position: f64, length: f64, margin: f64| {
+            let remaining = length - position;
+            length > 0.0
+                && position > 0.0
+                && remaining >= -END_POSITION_MARGIN
+                && remaining <= margin.max((0.03 * length).min(END_GRACE_MAX))
+        };
+        // Prefer a measured position when it is sufficient on its own.
+        for (position, projected) in [(self.receiver, false), (extrapolated, true)] {
+            let Some(p) = position else {
+                continue;
+            };
+            let longer_endpoint = chose_minimum && near(p, longer_duration, tolerance);
+            let length = if longer_endpoint {
+                longer_duration
+            } else if near(p, duration, tolerance) {
+                duration
+            } else {
+                continue;
+            };
+            let mut grace = Vec::new();
+            if projected {
+                grace.push(EndGrace::Extrapolated);
+            }
+            if chose_minimum && !longer_endpoint {
+                grace.push(EndGrace::MinDuration);
+            }
+            if p < length - tolerance {
+                grace.push(EndGrace::Ratio);
+            } else if !near(p, length, END_POSITION_MARGIN) {
+                grace.push(EndGrace::PollInterval);
+            }
+            if !delivered {
+                grace.push(EndGrace::DeliveryWaived);
+            }
+            return Ok(grace);
+        }
+        if !delivered && fallback_at_end {
+            Err(EndCheck::DeliveryIncomplete)
+        } else {
+            Err(EndCheck::NotAtEnd)
+        }
+    }
+}
+
+fn receiver_at_end(position: Option<f64>, duration: f64) -> bool {
+    duration > 0.0
+        && position.is_some_and(|p| p > 0.0 && (duration - p).abs() <= END_POSITION_MARGIN)
+}
+
+fn measured_position(
+    relative: Option<f64>,
+    origin: f64,
+    duration: f64,
+    stopped: bool,
+    previous: Option<f64>,
+) -> Option<f64> {
+    let relative = relative?;
+    if stopped && relative == 0.0 {
+        return previous;
+    }
+    let measured = origin + relative;
+    if duration > 0.0 && measured > duration + END_POSITION_MARGIN {
+        return None;
+    }
+    Some(if stopped {
+        measured.max(previous.unwrap_or(0.0))
+    } else {
+        measured
+    })
+}
+
+pub(super) fn finish_song(id: u64, generation: u64) -> Result<bool, ApiError> {
+    with_app(|app| {
+        let s = &app.native().cast;
+        if s.operation != id
+            || s.cancel.is_cancelled()
+            || !s.connected
+            || !s.output_enabled
+            || !s.owns_playback
+            || s.playback_generation != generation
+            || s.control.is_some()
+            || !app.native_cast_program_matches(generation)
+        {
+            return Ok(false);
+        }
+        advance_locked(app, generation)?;
+        let next = app.native_cast_input()?;
+        // Reserve a ready successor before releasing the lock. An empty or
+        // uncached head uses the same waiting state as an idle connection.
+        let ready = next
+            .current_item
+            .is_some_and(|item| item.cache_status == "ready");
+        let state = &mut app.native().cast;
+        reserve_program(state, next.playback_generation, ready);
+        state.receiver_state = Some("stopped");
+        Ok(true)
+    })
+}
+
+fn reserve_program(s: &mut State, generation: u64, ready: bool) {
+    s.phase = Phase::Active;
+    s.playback_generation = generation;
+    s.owns_playback = ready;
+    s.control_busy = ready;
+    s.control = None;
+    s.error_code = None;
+    s.position = 0.0;
+    s.duration = 0.0;
+    s.l1 = false;
+    s.delivered = false;
+}
+
+// Resetting or replacing the Host session still retires its receiver.
+fn check_session(
+    input: &crate::app_state::native_session::NativeCastInput,
+    expected: u64,
+) -> Result<(), ApiError> {
+    if input.session_generation != expected {
+        return Err(error(if input.current_item.is_some() {
+            "cast_media_unavailable"
+        } else {
+            "cast_queue_finished"
+        }));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct OutputContext<'a> {
+    context: &'a Arc<HostContext>,
+    id: u64,
+    client: &'a ControlClient,
+    endpoint: &'a CastEndpoint,
+    files: Arc<CastSession>,
+    trace: &'a SessionTrace,
+    connection: u64,
+    cancel: &'a CancellationToken,
+    stop: &'a Arc<AtomicBool>,
+}
+async fn start_output(
+    resources: OutputContext<'_>,
+    mode: Mode,
+    session_generation: u64,
+    anchor: (u64, f64),
+    mut cached: Option<(String, media::Prepared)>,
+) -> Result<Option<Output>, ApiError> {
+    loop {
+        let input = with_app(|app| {
+            let input = app.native_cast_input()?;
+            check_session(&input, session_generation)?;
+            let state = &mut app.native().cast;
+            if state.operation != resources.id || resources.cancel.is_cancelled() {
+                return Err(error("cancelled"));
+            }
+            if input
+                .current_item
+                .as_ref()
+                .is_none_or(|item| item.cache_status != "ready")
+            {
+                reserve_program(state, input.playback_generation, false);
+                state.receiver_state = Some("stopped");
+                app.native().revision += 1;
+                return Ok(None);
+            }
+            Ok(Some(input))
+        })?;
+        let Some(input) = input else { return Ok(None) };
+        let generation = input.playback_generation;
+        let position = if generation == anchor.0 {
+            anchor.1
+        } else {
+            0.0
+        };
+        let cancel = resources.cancel.child_token();
+        let attempt = start_output_once(
+            OutputContext {
+                cancel: &cancel,
+                ..resources.clone()
+            },
+            input,
+            mode,
+            position,
+            cached.take(),
+        );
+        tokio::pin!(attempt);
+        let result = tokio::select! {
+            biased;
+            _ = program_superseded(generation) => {
+                cancel.cancel();
+                attempt.await
+            }
+            result = &mut attempt => result,
+        };
+        let after = with_app(|app| app.native_cast_input())?;
+        if resources.cancel.is_cancelled() || generation == after.playback_generation {
+            return result.map(Some);
+        }
+        // A playlist edit can win while mux/Set/Play is in flight. Retire that
+        // output and prepare the latest AppState program, retaining ownership.
+        if let Ok(mut out) = result {
+            if let Some(live) = out.live.take() {
+                live.stop().await;
+            }
+            resources.trace.complete_output(out.id, Default::default());
+        }
+        resources.endpoint.clear_generation();
+        if with_app(|app| Ok(app.native().cast.reconnect.is_some()))? {
+            return Err(error("cast_reconnect_superseded"));
+        }
+    }
+}
+
+async fn start_output_once(
+    resources: OutputContext<'_>,
+    snap: crate::app_state::native_session::NativeCastInput,
+    mode: Mode,
+    position: f64,
+    cached: Option<(String, media::Prepared)>,
+) -> Result<Output, ApiError> {
+    let OutputContext {
+        context,
+        id,
+        client,
+        endpoint,
+        files,
+        trace,
+        connection,
+        cancel,
+        stop,
+    } = resources;
+    if cancel.is_cancelled() {
+        return Err(error("cancelled"));
+    }
+    let item = snap
+        .current_item
+        .ok_or_else(|| error("cast_queue_finished"))?;
+    if item.cache_status != "ready" {
+        return Err(error("cast_media_unavailable"));
+    }
+    let generation = update(id, |s| {
+        s.generation += 1;
+        s.l1 = false;
+        s.composited = None;
+        s.composite_fallback = None;
+        s.delivered = false;
+        s.track_error = None;
+        if s.reconnect.is_none() {
+            s.published_resume = None;
+        }
+        s.playback_generation = snap.playback_generation;
+        s.phase = Phase::Connecting;
+        // Keep the local handback point until preparation and receiver Play
+        // succeed. A failed preparation never acquired a receiver position.
+        s.position = position;
+        s.duration = 0.0;
+        s.receiver_state = None;
+        s.generation
+    })
+    .ok_or_else(|| error("cancelled"))?;
+    let output_id = trace.begin_output(
+        &client.renderer().context,
+        OutputConfig {
+            cell: None,
+            mode: if mode == Mode::Live {
+                diagnostics::Mode::Live
+            } else {
+                diagnostics::Mode::File
+            },
+            mime: diagnostics::Mime::Ts,
+            preflight: Default::default(),
+        },
+    );
+    for event in endpoint
+        .diagnostics()
+        .stages
+        .iter()
+        .filter(|e| e.stage == crate::dlna::cast_http::HttpStage::Listener)
+    {
+        trace.http_at(output_id, trace.elapsed(), event);
+    }
+    let mut live = None;
+    // File delivery: what the published file renders, and why later DSP
+    // edits cannot be rendered for this source.
+    let mut file_profile: Option<(media::Baked, Option<&'static str>)> = None;
+    // Source seconds at the first keyframe in the published file. Receiver
+    // clocks and Seek targets are relative to this point.
+    let mut file_origin = 0.0;
+    let mut growing_file = false;
+    let mut complete_file = None;
+    let duration;
+    let origin;
+    let published = if mode == Mode::Live {
+        let producer = media::live(
+            context.clone(),
+            item.clone(),
+            position,
+            (id, generation),
+            cancel,
+        )
+        .await?;
+        origin = producer.stream.snapshot().start.unwrap().source_start_us as f64 / 1_000_000.0;
+        let publication = endpoint.publish_live(generation, producer.stream.clone(), TsMime::Mp2t);
+        match publication {
+            Ok(p) => {
+                live = Some(producer);
+                duration = item.selected_durations.first().copied().unwrap_or(0) as f64;
+                p
+            }
+            Err(_) => {
+                producer.stop().await;
+                return Err(error("cast_publish_failed"));
+            }
+        }
+    } else {
+        // The Host settings this file must carry, read once at preparation;
+        // later edits regenerate it (the run loop's debounce).
+        let wanted = with_app(|app| Ok(media::Baked::current(app, &item)))?
+            .unwrap_or_else(|| media::Baked::neutral(&item));
+        let prepared = match cached.filter(|(key, prepared)| {
+            *key == media_key(&item) && position == 0.0 && prepared.baked == wanted
+        }) {
+            Some((_, prepared)) => prepared,
+            None => media::file(
+                context.clone(),
+                files,
+                item.clone(),
+                wanted,
+                position,
+                with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
+                stop.clone(),
+            )
+            .await
+            .map_err(|_| error("cast_prepare_failed"))??,
+        };
+        duration = prepared.file.summary.duration_us as f64 / 1_000_000.0
+            + prepared.file.summary.source_start_us as f64 / 1_000_000.0;
+        file_profile = Some((prepared.baked, prepared.refusal));
+        file_origin = prepared.origin;
+        // SetURI starts the file here. A successful Seek SOAP response alone
+        // does not mean the receiver applied it; RelTime corrects the clock.
+        origin = file_origin;
+        match prepared.growth {
+            Some(growth) => {
+                growing_file = true;
+                endpoint.publish_growing_file(generation, prepared.file, growth, TsMime::Mp2t)
+            }
+            None => {
+                let file = Arc::new(prepared.file);
+                let published =
+                    endpoint.publish_shared_file(generation, file.clone(), TsMime::Mp2t);
+                complete_file = Some(file);
+                published
+            }
+        }
+        .map_err(|_| error("cast_publish_failed"))?
+    };
+    let sinks = query_capabilities(client, id, trace, connection, Some(output_id), cancel).await;
+    let mut started = record(
+        trace,
+        connection,
+        Some(output_id),
+        client
+            .start_with_delivery(
+                StartRequest {
+                    uri: &published.uri,
+                    title: &item.display_title,
+                    file: published.length.map(|size| FileMetadata {
+                        size,
+                        duration: Duration::from_secs_f64((duration - file_origin).max(0.0)),
+                    }),
+                    capabilities: CapabilityQuery::Known(sinks),
+                },
+                cancel,
+                Some((endpoint, generation, DeliveryPolicy::RetryOnce)),
+            )
+            .await,
+    );
+    if started.is_ok()
+        && mode == Mode::File
+        && !growing_file
+        && position > file_origin
+        && let Err(e) = record(
+            trace,
+            connection,
+            Some(output_id),
+            soap(client.seek(Duration::from_secs_f64(position - file_origin), cancel)).await,
+        )
+    {
+        started = Err(e);
+    }
+    if started.is_ok()
+        && let Err(e) =
+            confirm_reconnected_transport(id, client, trace, connection, output_id, cancel).await
+    {
+        if let Some(producer) = live {
+            producer.stop().await;
+        }
+        endpoint.clear_generation();
+        return Err(e);
+    }
+    if let Err(e) = started {
+        if let Some(producer) = live {
+            producer.stop().await;
+        }
+        endpoint.clear_generation();
+        return Err(if e.code == "cast_receiver_stalled" {
+            trace.receiver_end(output_id, diagnostics::ReceiverEnd::Stalled);
+            e
+        } else if !cancel.is_cancelled() && matches!(e.code.as_str(), "connect" | "io" | "timeout")
+        {
+            trace.receiver_end(output_id, diagnostics::ReceiverEnd::Unreachable);
+            error("cast_receiver_unreachable")
+        } else if mode == Mode::File && !cancel.is_cancelled() {
+            error("cast_retry_live")
+        } else {
+            e
+        });
+    }
+    if cancel.is_cancelled() {
+        if let Some(producer) = live {
+            producer.stop().await;
+        }
+        return Err(error("cancelled"));
+    }
+    let committed = with_app(|app| {
+        if !app.native_cast_program_matches(snap.playback_generation) {
+            return Err(error("stale_player"));
+        }
+        confirm_takeover(app, id, cancel)?;
+        app.native_execute(AppStateRequest::MarkCurrentItemStarted {
+            schema_version: 1,
+            item_id: item.id.clone(),
+            now: now(),
+        })?;
+        let s = &mut app.native().cast;
+        s.phase = Phase::Active;
+        s.owns_playback = true;
+        // L1 means the Host's DSP edits reach the receiver: applied live, or
+        // rendered into a regenerated file.
+        s.l1 = live.as_ref().is_some_and(|live| live.l1)
+            || file_profile
+                .as_ref()
+                .is_some_and(|(_, refusal)| refusal.is_none());
+        s.l1_refusal = live
+            .as_ref()
+            .and_then(|live| live.refusal)
+            .or_else(|| file_profile.as_ref().and_then(|(_, refusal)| *refusal));
+        s.composited = None;
+        s.composite_fallback = None;
+        s.connected = true;
+        s.admit_volume_delivery(mode);
+        s.paused = false;
+        if let Some(retry) = s.reconnect.take() {
+            s.resume = None;
+            s.published_resume = None;
+            if retry.was_paused {
+                s.control = Some(Control::Pause);
+                s.control_busy = true;
+            }
+        }
+        s.duration = duration;
+        s.position = origin;
+        s.receiver_state = Some("playing");
+        s.error_code = None;
+        s.observation_sequence = s.observation_sequence.saturating_add(1);
+        app.native().revision += 1;
+        Ok(())
+    });
+    if let Err(e) = committed {
+        if let Some(producer) = live {
+            producer.stop().await;
+        }
+        endpoint.clear_generation();
+        return Err(e);
+    }
+    Ok(Output {
+        id: output_id,
+        generation,
+        item,
+        playback_generation: snap.playback_generation,
+        l1: live.as_ref().is_some_and(|live| live.l1)
+            || file_profile
+                .as_ref()
+                .is_some_and(|(_, refusal)| refusal.is_none()),
+        live,
+        complete_file,
+        baked: file_profile.map(|(baked, _)| baked),
+        regenerate: None,
+        began: Instant::now(),
+        start: origin,
+        // Receiver-relative times map to source time from here: the live
+        // stream's or growing file's start, 0 for a T3 file copy.
+        receiver_origin: if mode == Mode::Live {
+            origin
+        } else {
+            file_origin
+        },
+        duration,
+        paused: false,
+        seen_playing: false,
+        seek_settles: Instant::now(),
+        last_position: None,
+        receiver_position: None,
+        end_progress: EndProgress::default(),
+        last_poll_start: None,
+        receiver_duration: None,
+        position_advanced: Instant::now(),
+        position_usable: false,
+        clock_running: true,
+        intentional_stop: false,
+    })
+}
+
+/// Replacing a completed T3 file leaves Rust's selected track alone until the
+/// receiver accepts the new URI, reads it and restores position/play intent.
+async fn replace_file_track(
+    resources: &OutputContext<'_>,
+    out: &mut Output,
+    playback_generation: u64,
+    variant: &str,
+) -> Result<(), ApiError> {
+    let id = resources.id;
+    let Some(previous) = out.complete_file.clone() else {
+        update(id, |state| {
+            state.track_error = Some("cast_track_file_required")
+        });
+        return Ok(());
+    };
+    if out.l1 || out.playback_generation != playback_generation {
+        update(id, |state| state.track_error = Some("stale_player"));
+        return Ok(());
+    }
+    let candidate = || {
+        with_app(|app| {
+            let state = &app.native().cast;
+            if state.operation != id || state.cancel.is_cancelled() {
+                return Err(error("cancelled"));
+            }
+            app.native_cast_file_candidate(
+                &out.item.id,
+                &out.item.item_incarnation_id,
+                variant,
+                playback_generation,
+            )
+        })
+    };
+    let Ok(item) = candidate() else {
+        return Ok(());
+    };
+    let baked = media::Baked::neutral(&item);
+    let prepared = media::file(
+        resources.context.clone(),
+        resources.files.clone(),
+        item.clone(),
+        baked,
+        0.0,
+        false,
+        resources.stop.clone(),
+    )
+    .await;
+    let Ok(Ok(prepared)) = prepared else {
+        update(id, |state| {
+            state.track_error = Some("cast_track_prepare_failed")
+        });
+        return Ok(());
+    };
+    match candidate() {
+        Ok(current) if current.artifact_set_id == item.artifact_set_id => {}
+        Err(error) if error.code == "cancelled" => return Ok(()),
+        _ => {
+            update(id, |state| {
+                state.track_error = Some("cast_track_prepare_failed")
+            });
+            return Ok(());
+        }
+    }
+    let position = bounded_position(
+        out.start
+            + if out.clock_running {
+                out.began.elapsed().as_secs_f64()
+            } else {
+                0.0
+            },
+        out.duration,
+    );
+    let file = Arc::new(prepared.file);
+    let previous_origin = out.receiver_origin;
+    let changed = play_replacement_file(
+        resources,
+        out,
+        file.clone(),
+        0.0,
+        position,
+        playback_generation,
+        DeliveryPolicy::CandidateTrack,
+    )
+    .await;
+    let committed = match changed {
+        Ok(()) => with_app(|app| {
+            let current = app.native_cast_file_candidate(
+                &item.id,
+                &item.item_incarnation_id,
+                variant,
+                playback_generation,
+            )?;
+            let state = &mut app.native().cast;
+            if state.operation != id
+                || state.cancel.is_cancelled()
+                || current.artifact_set_id != item.artifact_set_id
+            {
+                return Err(error("stale_player"));
+            }
+            state.worker_mutation = true;
+            let result = app.native_execute(AppStateRequest::SetAudioVariant {
+                schema_version: 1,
+                item_id: out.item.id.clone(),
+                expected_item_incarnation_id: out.item.item_incarnation_id.clone(),
+                variant_id: variant.to_owned(),
+                now: now(),
+            });
+            app.native().cast.worker_mutation = false;
+            if result?["found"] != true {
+                return Err(error("cast_track_not_cached"));
+            }
+            Ok(app.native_cast_input()?.playback_generation)
+        }),
+        Err(error) => Err(error),
+    };
+    match committed {
+        Ok(generation) => {
+            out.playback_generation = generation;
+            out.item = item;
+            out.complete_file = Some(file);
+            out.baked = Some(prepared.baked);
+            update(id, |state| {
+                state.playback_generation = generation;
+                state.track_error = None;
+            });
+        }
+        Err(_) if resources.cancel.is_cancelled() => return Err(error("cancelled")),
+        Err(failure) => {
+            let generation = with_app(|app| Ok(app.native_cast_input()?.playback_generation))?;
+            if generation != playback_generation {
+                // A different program now owns the receiver. The main loop will
+                // publish it; never restart an obsolete song during rollback.
+                resources.endpoint.clear_generation();
+                return Ok(());
+            }
+            match play_replacement_file(
+                resources,
+                out,
+                previous,
+                previous_origin,
+                position,
+                playback_generation,
+                DeliveryPolicy::RestoreTrack,
+            )
+            .await
+            {
+                Ok(()) => {
+                    let code = if failure.code == "cast_receiver_stalled" {
+                        "cast_track_no_delivery"
+                    } else {
+                        "cast_track_rejected"
+                    };
+                    update(id, |state| state.track_error = Some(code));
+                }
+                Err(e) if e.code == "stale_player" => resources.endpoint.clear_generation(),
+                Err(e) if matches!(e.code.as_str(), "cancelled" | "cast_receiver_stalled") => {
+                    return Err(e);
+                }
+                Err(_) => return Err(error("cast_track_restore_failed")),
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn play_replacement_file(
+    resources: &OutputContext<'_>,
+    out: &mut Output,
+    file: Arc<crate::experimental_libav::cast_mux::CastFile>,
+    file_origin: f64,
+    position: f64,
+    playback_generation: u64,
+    policy: DeliveryPolicy,
+) -> Result<(), ApiError> {
+    let known = query_capabilities(
+        resources.client,
+        resources.id,
+        resources.trace,
+        resources.connection,
+        Some(out.id),
+        resources.cancel,
+    )
+    .await;
+    let (generation, media) = with_app(|app| {
+        // Capability negotiation awaits the receiver. The original program
+        // must still own this operation when its replacement URI is published.
+        let current = app.native_cast_program_matches(playback_generation);
+        let state = &mut app.native().cast;
+        if state.operation != resources.id || state.cancel.is_cancelled() {
+            return Err(error("cancelled"));
+        }
+        if !current {
+            return Err(error("stale_player"));
+        }
+        let generation = state.generation + 1;
+        let media = resources
+            .endpoint
+            .publish_shared_file(generation, file, TsMime::Mp2t)
+            .map_err(|_| error("cast_publish_failed"))?;
+        state.generation = generation;
+        state.delivered = false;
+        app.native().revision += 1;
+        Ok((generation, media))
+    })?;
+    let position = tokio::select! {
+        biased;
+        _ = resources.cancel.cancelled() => return Err(error("cancelled")),
+        _ = program_superseded(playback_generation) => return Err(error("stale_player")),
+        result = async {
+            record(resources.trace, resources.connection, Some(out.id), resources.client.start_with_delivery(StartRequest {
+                uri: &media.uri,
+                title: &out.item.display_title,
+                file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64((out.duration-file_origin).max(0.0)) }),
+                capabilities: CapabilityQuery::Known(known),
+            }, resources.cancel, Some((resources.endpoint, generation, policy))).await)?;
+            let mut resumed = position;
+            if position > file_origin {
+                let mut seek = soap(resources.client.seek(Duration::from_secs_f64(position-file_origin), resources.cancel)).await;
+                if seek.result.as_ref().is_err_and(|e| matches!(e.upnp_code, Some(401 | 710 | 711))) {
+                    // The new URI is already playing. A receiver without REL_TIME
+                    // starts at its file origin; rollback would repeat the same Seek.
+                    for stage in &mut seek.stages {
+                        stage.disposition = crate::dlna::Disposition::Ignored;
+                    }
+                    resources.trace.record_operation(Some(resources.connection), Some(out.id), &seek);
+                    resumed = file_origin;
+                } else {
+                    record(resources.trace, resources.connection, Some(out.id), seek)?;
+                }
+            }
+            if out.paused {
+                record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
+            }
+            Ok::<f64, ApiError>(resumed)
+        } => result?,
+    };
+    out.generation = generation;
+    out.start = position;
+    out.began = Instant::now();
+    out.last_position = None;
+    out.receiver_position = None;
+    out.end_progress = EndProgress::default();
+    out.last_poll_start = None;
+    out.receiver_duration = None;
+    out.seen_playing = false;
+    out.position_usable = false;
+    out.position_advanced = out.began;
+    out.seek_settles = out.began + Duration::from_secs(4);
+    out.receiver_origin = file_origin;
+    update(resources.id, |state| {
+        state.position = position;
+        state.delivered = true;
+    });
+    Ok(())
+}
+
+async fn program_superseded(playback_generation: u64) {
+    while with_app(|app| Ok(app.native_cast_program_matches(playback_generation))).unwrap_or(false)
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn bounded_position(position: f64, duration: f64) -> f64 {
+    if duration > 0.0 {
+        position.clamp(0.0, duration)
+    } else {
+        position.max(0.0)
+    }
+}
+
+fn make_control(renderer: Renderer) -> Result<ControlClient, crate::dlna::DlnaError> {
+    #[cfg(test)]
+    if renderer.local_address.is_loopback() {
+        return crate::dlna::session_fixture::control(renderer);
+    }
+    ControlClient::new(renderer)
+}
+
+async fn query_capabilities(
+    client: &ControlClient,
+    id: u64,
+    trace: &SessionTrace,
+    connection: u64,
+    output: Option<u64>,
+    cancel: &CancellationToken,
+) -> Vec<String> {
+    update(id, |s| s.capability_probe_running = true);
+    // An explicit capability check can measure an idle DLNA receiver too.
+    let reply = soap(client.get_protocol_info(cancel)).await;
+    network_diagnostics::observe(
+        id,
+        reply.stages.first(),
+        reply
+            .result
+            .as_ref()
+            .is_err_and(|e| e.code == ErrorCode::Timeout),
+    );
+    let query = record(trace, connection, output, reply);
+    let (state, error, sinks) = match query {
+        Ok(sinks) => (
+            if sinks.is_empty() {
+                diagnostics::ProtocolState::Empty
+            } else {
+                diagnostics::ProtocolState::Reported
+            },
+            None,
+            sinks,
+        ),
+        Err(error) => (
+            diagnostics::ProtocolState::Unavailable,
+            Some(error.code),
+            Vec::new(),
+        ),
+    };
+    if let Some(output) = output {
+        trace.capabilities(
+            output,
+            state,
+            &sinks,
+            true,
+            client.renderer().description.rendering_control.is_some(),
+        );
+    }
+    update(id, |s| {
+        s.capability_probe_running = false;
+        s.protocol_state = Some(state);
+        s.protocol_error = error;
+        s.sink_protocols = sinks.clone();
+    });
+    sinks
+}
+
+fn record_room_failure<T>(id: u64, operation: &purek::PureKOperation<T>) {
+    let failed = operation.stages.iter().rev().find(|s| {
+        s.stage.result.is_err()
+            && !matches!(s.phase, purek::Phase::Revoke | purek::Phase::Announcement)
+    });
+    // Health checks return a terminal HealthState, with the cause in their
+    // stage list. Ignore later revoke errors when presenting that cause.
+    let staged_error = failed.and_then(|s| {
+        Some(purek::PureKError {
+            code: s.error_code?,
+            cause: s.stage.result.as_ref().err()?.clone(),
+        })
+    });
+    let Some(error) = operation.result.as_ref().err().or(staged_error.as_ref()) else {
+        return;
+    };
+    let stage = failed
+        .map(|s| match s.phase {
+            purek::Phase::Parse | purek::Phase::Resolve | purek::Phase::Route => "route",
+            purek::Phase::DescriptionBefore => "description",
+            purek::Phase::Register | purek::Phase::Revoke | purek::Phase::Announcement => {
+                "authorization"
+            }
+            purek::Phase::Confirm => "revalidation",
+            purek::Phase::Health => "health_check",
+        })
+        .unwrap_or("route");
+    let code = super::super::purek::authorization_error(error).code;
+    update(id, |s| {
+        s.room_failure = Some((projection::legacy_error(&code).into(), stage))
+    });
+}
+
+async fn load_renderer(location: &str, cancel: &CancellationToken) -> Operation<Renderer> {
+    #[cfg(test)]
+    if url::Url::parse(location).is_ok_and(|u| u.host_str() == Some("127.0.0.1")) {
+        return discovery::diagnostic_fixture::load(location, cancel).await;
+    }
+    discovery::load_renderer(location, cancel).await
+}
+
+pub(super) fn pairing_client(_room: Option<&purek::Room>) -> purek::PureKClient {
+    #[cfg(test)]
+    if _room.is_some_and(|room| matches!(room.description_url().host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())) {
+        return purek::diagnostic_fixture::client();
+    }
+    purek::PureKClient::new()
+}
+
+fn media_key(item: &PlaylistItem) -> String {
+    format!(
+        "{}:{}:{}",
+        item.item_incarnation_id, item.artifact_set_id, item.selected_audio_variant_id
+    )
+}
+
+async fn command_pending(id: u64) {
+    loop {
+        if with_app(|app| {
+            let cast = &app.native().cast;
+            Ok(cast.operation != id
+                || cast.control.is_some()
+                || cast.output_enabled != cast.owns_playback)
+        })
+        .unwrap_or(true)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+async fn soap<T>(future: impl std::future::Future<Output = Operation<T>>) -> Operation<T> {
+    // Controls must tolerate the same slow replies as monitoring. A timeout
+    // drops this request future before the worker accepts the next command.
+    tokio::time::timeout(MONITOR_TIMEOUT, future)
+        .await
+        .unwrap_or_else(|_| Operation {
+            result: Err(crate::dlna::DlnaError::new(crate::dlna::ErrorCode::Timeout)),
+            stages: Vec::new(),
+            dropped_stages: 0,
+        })
+}
+fn drain_http(
+    trace: &SessionTrace,
+    events: &mut tokio::sync::broadcast::Receiver<HttpStageResult>,
+    outputs: &std::collections::BTreeMap<u64, u64>,
+    current: Option<(u64, &Output)>,
+) {
+    loop {
+        match events.try_recv() {
+            Ok(event) => {
+                if let Some(output) = event.generation.and_then(|g| outputs.get(&g)) {
+                    trace.http_at(*output, trace.elapsed(), &event);
+                    if let Some((id, out)) = current
+                        && out.generation == event.generation.unwrap_or(0)
+                        && event.bytes_written > 0
+                    {
+                        update(id, |s| s.delivered = true);
+                    }
+                    if let Some((id, out)) = current
+                        && out.generation == event.generation.unwrap_or(0)
+                        && !out.position_usable
+                        && !out.paused
+                        && out.clock_running
+                        && out.live.is_some()
+                        && let (Some(start), Some(dts)) = (event.live_start, event.media_time_us)
+                    {
+                        let position = out.receiver_origin
+                            + presentation_elapsed(start, dts)
+                                .min(out.began.elapsed().as_secs_f64());
+                        update(id, |s| {
+                            s.position = bounded_position(position, out.duration)
+                        });
+                    }
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => trace.lagged(n),
+            Err(_) => break,
+        }
+    }
+}
+
+fn presentation_elapsed(start: crate::experimental_libav::cast_mux::CastStart, dts: i64) -> f64 {
+    // T4 reports DTS, relative to timestamp_origin_us. Use T3's actual initial
+    // PTS/DTS separation rather than assuming two B frames at 30 fps (66.7ms).
+    // This is a delivery watermark, NOT the receiver clock; cap it by wall
+    // time and use actual source_start_us for receiver RelTime and resume.
+    let reorder = if start.has_b_frames {
+        start
+            .source_start_us
+            .saturating_sub(start.timestamp_origin_us)
+            .max(0)
+    } else {
+        0
+    };
+    start
+        .timestamp_origin_us
+        .saturating_add(dts)
+        .saturating_add(reorder)
+        .saturating_sub(start.source_start_us)
+        .max(0) as f64
+        / 1_000_000.0
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stopped_position_retains_only_this_receivers_observation() {
+        let duration = 193.0;
+        // A whole file always has origin zero, even on resuming at 92s.
+        let first = measured_position(Some(1.0), 0.0, duration, false, None);
+        assert_eq!(first, Some(1.0));
+        assert!(!receiver_at_end(first, duration));
+        assert_eq!(
+            measured_position(Some(224.0), 0.0, duration, false, first),
+            None
+        );
+        let early = measured_position(Some(0.0), 0.0, duration, true, Some(189.0));
+        assert_eq!(early, Some(189.0));
+        assert!(!receiver_at_end(early, duration));
+        let end = measured_position(Some(0.0), 92.0, duration, true, Some(191.0));
+        assert_eq!(end, Some(191.0));
+        assert!(receiver_at_end(end, duration));
+        assert!(!receiver_at_end(None, duration));
+        assert!(!receiver_at_end(end, 0.0));
+    }
+    #[test]
+    fn stopped_near_end_handles_reset_padded_duration_and_incomplete_delivery() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut end = EndPosition {
+            receiver: measured_position(Some(0.0), 0.0, 120.0, true, Some(115.0)),
+            playing: Some((115.0, now - interval)),
+            duration: EndDuration::select(120.0, Some(120.0)),
+            host_fallback: None,
+        };
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::Extrapolated, EndGrace::DeliveryWaived])
+        ); // F1: terminal RelTime reset.
+        end.playing = None;
+        end.receiver = Some(117.0);
+        end.duration = EndDuration::select(120.0, Some(122.5));
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::MinDuration, EndGrace::DeliveryWaived])
+        ); // F2: padded transport stream.
+        end.receiver = Some(119.0);
+        end.duration = EndDuration::select(120.0, Some(120.0));
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::DeliveryWaived])
+        ); // F4: final GET still open.
+
+        end.duration = EndDuration::select(1000.0, Some(1000.0));
+        end.receiver = Some(971.0);
+        assert_eq!(end.at_end(now, interval, true), Err(EndCheck::NotAtEnd));
+        end.receiver = Some(994.0);
+        assert_eq!(end.at_end(now, interval, true), Ok(vec![EndGrace::Ratio]));
+        end.duration = EndDuration::select(120.0, Some(120.0));
+        end.receiver = Some(114.0);
+        assert_eq!(
+            end.at_end(now, Duration::from_secs(5), true),
+            Ok(vec![EndGrace::PollInterval])
+        );
+        end.receiver = Some(60.0);
+        end.playing = Some((60.0, now - Duration::from_secs(90)));
+        assert_eq!(
+            end.at_end(now, Duration::from_secs(90), true),
+            Err(EndCheck::NotAtEnd)
+        );
+        end.host_fallback = Some(119.0);
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Err(EndCheck::DeliveryIncomplete)
+        );
+        assert!(end.at_end(now, interval, true).is_ok());
+        end.duration = EndDuration::select(120.0, Some(125.0));
+        assert_eq!(
+            end.at_end(now, interval, true),
+            Ok(vec![EndGrace::MinDuration])
+        );
+    }
+
+    #[test]
+    fn receiver_positions_remain_observable_beyond_a_short_host_duration() {
+        let duration = EndDuration::select(1.0, Some(120.0));
+        assert_eq!(duration.source, EndDurationSource::HostOnMismatch);
+        assert_eq!(duration.seconds, 1.0);
+        let mut previous = None;
+        for position in [7.0, 37.0, 40.0, 119.0] {
+            previous = measured_position(
+                Some(position),
+                0.0,
+                duration.position_limit,
+                false,
+                previous,
+            );
+            assert_eq!(previous, Some(position));
+        }
+        assert_eq!(
+            measured_position(Some(0.0), 0.0, duration.position_limit, true, previous),
+            Some(119.0)
+        );
+        assert_eq!(
+            measured_position(Some(150.0), 0.0, duration.position_limit, false, previous),
+            None
+        );
+    }
+
+    #[test]
+    fn position_past_a_short_host_timeline_cannot_use_near_end_grace() {
+        let now = Instant::now();
+        let end = EndPosition {
+            duration: EndDuration::select(1.0, Some(120.0)),
+            receiver: Some(40.0),
+            playing: Some((40.0, now - Duration::from_secs(2))),
+            host_fallback: Some(1.0),
+        };
+        for delivered in [false, true] {
+            assert_eq!(
+                end.at_end(now, Duration::from_secs(2), delivered),
+                Err(EndCheck::NotAtEnd)
+            );
+        }
+    }
+
+    #[test]
+    fn contradictory_receiver_clock_needs_measured_end_and_complete_delivery() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut end = EndPosition {
+            duration: EndDuration::select(1.001, Some(120.0)),
+            receiver: None,
+            playing: Some((116.0, now - Duration::from_secs(6))),
+            host_fallback: Some(120.0),
+        };
+        for position in [1.1, 40.0, 116.9, 123.1] {
+            end.receiver = Some(position);
+            assert_eq!(end.at_end(now, interval, true), Err(EndCheck::NotAtEnd));
+        }
+        for position in [117.0, 119.0, 120.0, 123.0] {
+            end.receiver = Some(position);
+            assert_eq!(
+                end.at_end(now, interval, false),
+                Err(EndCheck::DeliveryIncomplete)
+            );
+            assert_eq!(end.at_end(now, interval, true), Ok(vec![]));
+        }
+        let source = end.duration.source_for(end.receiver);
+        assert_eq!(
+            serde_json::to_value(source).unwrap(),
+            "receiver_strict_beyond_host"
+        );
+        assert_eq!(
+            end.duration.source_for(Some(1.0)),
+            EndDurationSource::HostOnMismatch
+        );
+        assert_eq!(
+            EndDuration::select(120.0, Some(60.0)).source_for(Some(60.0)),
+            EndDurationSource::HostOnMismatch
+        );
+    }
+
+    #[test]
+    fn short_receiver_duration_cannot_finish_a_song_midway() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut end = EndPosition {
+            duration: EndDuration::select(120.0, Some(60.0)),
+            receiver: Some(60.0),
+            playing: Some((60.0, now - interval)),
+            host_fallback: Some(60.0),
+        };
+        assert_eq!(end.duration.source, EndDurationSource::HostOnMismatch);
+        for delivered in [false, true] {
+            assert_eq!(
+                end.at_end(now, interval, delivered),
+                Err(EndCheck::NotAtEnd)
+            );
+        }
+        end.receiver = measured_position(
+            Some(119.0),
+            0.0,
+            end.duration.position_limit,
+            true,
+            end.receiver,
+        );
+        assert_eq!(
+            end.at_end(now, interval, false),
+            Ok(vec![EndGrace::DeliveryWaived])
+        );
+
+        // Duration disagreement is bounded independently of song length.
+        for (host, receiver) in [(120.0, 115.0), (1000.0, 995.0), (120.0, 122.5)] {
+            let chosen = EndDuration::select(host, Some(receiver));
+            assert_eq!(chosen.source, EndDurationSource::MinimumWithinTolerance);
+            assert_eq!(chosen.seconds, host.min(receiver));
+        }
+        for receiver in [994.9, 1005.1, 970.0, 1030.0] {
+            assert_eq!(
+                EndDuration::select(1000.0, Some(receiver)).source,
+                EndDurationSource::HostOnMismatch
+            );
+        }
+    }
+
+    #[test]
+    fn conflicting_long_receiver_has_a_bounded_host_endpoint_and_common_delivery_requirement() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut end = EndPosition {
+            receiver: None,
+            playing: None,
+            duration: EndDuration::select(120.0, Some(180.0)),
+            host_fallback: Some(120.0),
+        };
+        for position in [119.0, 120.0, 121.0, 123.0, 177.0, 180.0] {
+            end.receiver = Some(position);
+            assert_eq!(end.at_end(now, interval, true), Ok(vec![]), "{position}");
+            assert_eq!(
+                end.at_end(now, interval, false),
+                Err(EndCheck::DeliveryIncomplete),
+                "{position}"
+            );
+        }
+        for position in [112.0, 123.1, 150.0, 176.9, 183.1] {
+            end.receiver = Some(position);
+            assert_eq!(
+                end.at_end(now, interval, true),
+                Err(EndCheck::NotAtEnd),
+                "{position}"
+            );
+        }
+        // Evidence of playback on the receiver's longer timeline stays in
+        // force if its eventual terminal response reports a lower position.
+        end.duration.source = end.duration.source_for(Some(150.0));
+        end.receiver = Some(120.0);
+        assert_eq!(end.at_end(now, interval, true), Err(EndCheck::NotAtEnd));
+    }
+
+    #[test]
+    fn compatible_padding_accepts_a_measured_stop_at_either_timeline_end() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(2);
+        for (host, receiver) in [(120.0, 125.0), (125.0, 120.0)] {
+            let duration = EndDuration::select(host, Some(receiver));
+            let end = EndPosition {
+                receiver: measured_position(Some(125.0), 0.0, duration.position_limit, true, None),
+                playing: None,
+                duration,
+                host_fallback: None,
+            };
+            assert_eq!(end.receiver, Some(125.0));
+            assert_eq!(end.at_end(now, interval, true), Ok(vec![]));
+            assert_eq!(
+                end.at_end(now, interval, false),
+                Ok(vec![EndGrace::DeliveryWaived])
+            );
+        }
+    }
+
+    #[test]
+    fn extrapolation_needs_real_recent_progress_across_two_playing_observations() {
+        let now = Instant::now();
+        let step = Duration::from_secs(2);
+        let playing = Some(TransportState::Playing);
+        let mut progress = EndProgress::default();
+        progress.observe(playing, Some(113.0), now - step);
+        assert!(progress.fresh(now).is_none());
+        progress.observe(playing, Some(115.0), now);
+        let sample = progress.fresh(now + step).unwrap();
+        assert!(sample.continuous_playing);
+        let end = EndPosition {
+            receiver: Some(sample.position),
+            playing: Some((sample.position, sample.at)),
+            duration: EndDuration::select(120.0, None),
+            host_fallback: None,
+        };
+        assert_eq!(
+            end.at_end(now + step, step, true),
+            Ok(vec![EndGrace::Extrapolated])
+        );
+        let stale = now + END_SAMPLE_MAX_AGE + step;
+        assert!(progress.fresh(stale).is_none());
+        assert_eq!(end.at_end(stale, step, true), Err(EndCheck::NotAtEnd));
+
+        progress.observe(playing, Some(115.0), now + step);
+        assert!(progress.fresh(now + step).is_none(), "stationary sample");
+        progress.observe(playing, Some(119.5), now + step * 2);
+        assert!(progress.fresh(now + step * 2).is_none(), "seek-sized jump");
+        progress.observe(Some(TransportState::Paused), Some(115.0), now + step * 3);
+        progress.observe(playing, Some(116.0), now + step * 4);
+        assert!(progress.fresh(now + step * 4).is_none(), "resume");
+        progress.observe(None, Some(117.0), now + step * 5);
+        assert!(
+            !progress.fresh(now + step * 5).unwrap().continuous_playing,
+            "transport gap"
+        );
+        progress.observe(playing, Some(118.0), now + step * 6);
+        assert!(!progress.fresh(now + step * 6).unwrap().continuous_playing);
+        progress.observe(playing, Some(119.0), now + step * 7);
+        assert!(progress.fresh(now + step * 7).unwrap().continuous_playing);
+        progress.stopped();
+        assert!(
+            !progress.fresh(now + step * 7).unwrap().continuous_playing,
+            "repeated terminal read"
+        );
+    }
+
+    #[test]
+    fn last_eight_transport_samples_survive_reconnect_and_include_timeout() {
+        let make =
+            || SessionTrace::new(platform(), diagnostics::TargetKind::Purek, "1", "1").unwrap();
+        let trace = make();
+        trace.begin_receiver_connection();
+        let disabled = MonitorSample {
+            decision: MonitorDecision::Disabled,
+            state: Some(TransportState::Unknown),
+            operation: None,
+        };
+        trace.transport_poll(observed_poll(0, &disabled, true, false));
+        for generation in 0..10 {
+            trace.song_end_check(generation, Err(EndCheck::SeekSettling));
+            trace.song_end_check(generation, Err(EndCheck::NotAtEnd));
+        }
+        trace.song_end_check(9, Ok(vec![EndGrace::DeliveryWaived]));
+        for i in 0..10 {
+            let last = i == 9;
+            let state = (!last).then_some(TransportState::Playing);
+            let mut poll = transport_read(i, state, None, last, true, last);
+            poll.receiver_duration_s = Some(if i == 7 { 60.0 } else { 122.5 });
+            poll.host_duration_s = Some(120.0);
+            poll.end_duration_source =
+                Some(EndDuration::select(120.0, poll.receiver_duration_s).source);
+            poll.receiver_position_s = (!last).then_some(115.0);
+            poll.elapsed_ms = if last { 4000 } else { 3 };
+            trace.transport_poll(poll);
+        }
+        trace.end_mechanism(EndMechanism::ReceiverSilent);
+        trace.end_failure("cast_receiver_unreachable");
+        let next = make();
+        next.inherit_history(&trace, TraceReplacement::Connection);
+        let report = next.report();
+        let end = &report.diagnostics()["cast"]["previous_sessions"][0];
+        assert_eq!(end["end_mechanism"], "receiver_silent");
+        let polls = end["evidence"]["transport_polls"].as_array().unwrap();
+        assert_eq!(polls.len(), 8);
+        assert_eq!(polls[0]["output"], 2);
+        assert_eq!(polls[0]["state"], "playing");
+        assert!(polls[7]["state"].is_null());
+        assert_eq!(polls[7]["transport_error"], "timeout");
+        assert_eq!(polls[7]["elapsed_ms"], 4000);
+        assert_eq!(polls[7]["seen_playing"], true);
+        assert_eq!(polls[7]["intentional_stop"], true);
+        assert_eq!(polls[6]["receiver_position_s"], 115.0);
+        assert_eq!(polls[6]["receiver_duration_s"], 122.5);
+        assert_eq!(polls[6]["host_duration_s"], 120.0);
+        assert_eq!(polls[5]["end_duration_source"], "host_on_mismatch");
+        assert_eq!(polls[6]["end_duration_source"], "minimum_within_tolerance");
+        assert_eq!(polls[6]["decision"], "direct_read");
+        let pinned = &end["evidence"]["monitor_disabled"];
+        assert_eq!(pinned["cause"], "unknown_state");
+        assert!(pinned["at_ms"].is_u64());
+        let ends = end["evidence"]["song_ends"].as_array().unwrap();
+        assert_eq!(ends.len(), 8);
+        assert_eq!(ends[0]["playback_generation"], 2);
+        assert_eq!(ends[7]["end_check"], "seek_settling");
+        assert_eq!(ends[7]["grace"], serde_json::json!(["delivery_waived"]));
+        assert!(report.text().contains("delivery_waived"));
+        assert!(report.text().contains("unknown_state"));
+        assert!(report.text().contains("receiver_silent"));
+    }
+
+    #[test]
+    fn receiver_liveness_uses_success_clock_not_failure_count() {
+        let start = Instant::now();
+        // Many immediate failures cannot accelerate the silence allowance.
+        assert!(!receiver_silent(start, 20, start + Duration::from_secs(7)));
+        assert!(receiver_silent(start, 2, start + Duration::from_secs(8)));
+        // A successful response, even on a slow receiver, starts a new window.
+        let success = start + Duration::from_millis(7500);
+        assert!(!receiver_silent(
+            success,
+            1,
+            start + Duration::from_secs(12)
+        ));
+        assert!(receiver_silent(success, 1, success + RECEIVER_SILENCE));
+        // Unsupported monitors are disabled, not treated as network failures.
+        assert!(!receiver_silent(start, 0, start + Duration::from_secs(60)));
+        for state in [
+            TransportState::Paused,
+            TransportState::Stopped,
+            TransportState::NoMedia,
+            TransportState::Transitioning,
+        ] {
+            assert!(!clock_after_observation(true, state));
+        }
+        assert!(clock_after_observation(false, TransportState::Playing));
+        for running in [false, true] {
+            assert_eq!(
+                clock_after_observation(running, TransportState::Unknown),
+                running
+            );
+        }
+    }
+    #[test]
+    fn lagged_and_terminal_http_events_reach_cast_diagnostic_package() {
+        use crate::dlna::cast_http::{HttpStage, Reason};
+        use base64::Engine;
+        use std::io::Read;
+        let renderer = crate::dlna::session_fixture::renderer(
+            "http://127.0.0.1:12345/description",
+            "<root><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><UDN>uuid:cast-fixture</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service></serviceList></device></root>",
+        );
+        let trace = SessionTrace::new(platform(), diagnostics::TargetKind::Generic, "test", "test")
+            .unwrap();
+        let output = trace.begin_output(
+            &renderer.context,
+            OutputConfig {
+                cell: None,
+                mode: diagnostics::Mode::File,
+                mime: diagnostics::Mime::Ts,
+                preflight: Default::default(),
+            },
+        );
+        let (tx, mut rx) = tokio::sync::broadcast::channel(2);
+        let mut event = HttpStageResult {
+            stage: HttpStage::Get,
+            context: renderer.context,
+            generation: Some(1),
+            connection_id: 1,
+            elapsed: Duration::ZERO,
+            http_status: Some(200),
+            result: Ok(()),
+            bytes_written: 188,
+            disconnect_reason: None,
+            media_time_us: None,
+            live_start: None,
+        };
+        for _ in 0..3 {
+            tx.send(event.clone()).unwrap();
+        }
+        event.stage = HttpStage::Disconnect;
+        event.disconnect_reason = Some(Reason::Completed);
+        tx.send(event).unwrap();
+        drop(tx);
+        drain_http(&trace, &mut rx, &[(1, output)].into(), None);
+        trace.finish(false);
+        let report = trace.report();
+        assert_eq!(report.diagnostics()["cast"]["delivery_lagged_stages"], 2);
+        assert!(report.json().contains("http.disconnect"));
+        assert!(report.json().contains("completed"));
+        let request: crate::DiagnosticRequest = serde_json::from_value(json!({"app_home":".tmp/no-data", "log_dir":".tmp/no-logs", "system":{}, "tools_and_tasks":{}, "cache_policy":{}, "runtime_state":{}, "connectivity_override":{}})).unwrap();
+        let artifact = crate::native_host::diagnostics::assemble(&request, Some(&report)).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(artifact.zip_base64)
+            .unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut content = String::new();
+        zip.by_name("diagnostics.cast.json")
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&content).unwrap()["diagnostics"]["cast"]["delivery_lagged_stages"],
+            2
+        );
+        assert!(!content.contains("127.0.0.1"));
+        assert!(zip.by_name("diagnostics.cast.txt").is_ok());
+        let plain = crate::native_host::diagnostics::assemble(&request, None).unwrap();
+        assert!(!plain.files.contains_key("diagnostics.cast.json"));
+    }
+    #[test]
+    fn actual_keyframe_origin_and_variable_dts_offset_preserve_resume_position() {
+        for offset in [33_333, 66_667, 80_000] {
+            let mut start = crate::experimental_libav::cast_mux::CastStart {
+                source_start_us: 20_000_000,
+                timestamp_origin_us: 20_000_000 - offset,
+                profile: 100,
+                level: 40,
+                width: 1920,
+                height: 1080,
+                has_b_frames: true,
+                audio_transcoded: false,
+            };
+            let actual_origin = start.source_start_us as f64 / 1_000_000.0;
+            assert_eq!(actual_origin + presentation_elapsed(start, 5_000_000), 25.0);
+            assert_eq!(actual_origin + 5.0, 25.0); // receiver RelTime; requested seek was 21s
+            start.has_b_frames = false;
+            assert!(
+                (presentation_elapsed(start, 5_000_000) - (5.0 - offset as f64 / 1_000_000.0))
+                    .abs()
+                    < 0.000_001
+            );
+        }
+        assert_eq!(bounded_position(125.0, 120.0), 120.0);
+        assert_eq!(bounded_position(125.0, 0.0), 125.0);
+    }
+}

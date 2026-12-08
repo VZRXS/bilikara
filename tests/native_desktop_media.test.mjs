@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test, { before } from 'node:test';
 import { chromium } from 'playwright';
-import { root } from './desktop_construction_support.mjs';
+import { workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { TransportFixture } from './native_transport_support.mjs';
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
 import { runDesktopBrowser } from './run_desktop_rust_host.mjs';
-import './shared_workspace_icon.test.mjs';
-import './shared_host_layout_browser.test.mjs';
 
 let nativeHost;
 before(async () => {
@@ -74,12 +72,14 @@ test('actual Host serves a working Signalsmith AudioWorklet under pinned Chromiu
 for (const [name, options, marker] of [
   ['actual native Host, login, media clocks, LAN/Internet controls, exports and restart', [], 'Desktop Rust entry/browser core loop passed'],
   ['actual native cache policy, immutable publications, cancellation and persisted settings', ['--cache-policy'], 'Actual desktop import, exports, native mutations and no-reimport restart passed'],
-  ['actual native BBDown executor with a compiled tool, failures and process cancellation', ['--bbdown'], 'Actual desktop import, exports, native mutations and no-reimport restart passed'],
+  // DEPRECATED (v0.9): the native Host no longer discovers or executes BBDown;
+  // native_host_recheck.test.mjs verifies that boundary on the actual Host.
+  // ['actual native BBDown executor with a compiled tool, failures and process cancellation', ['--bbdown'], 'Actual desktop import, exports, native mutations and no-reimport restart passed'],
 ]) test(name, {
   skip: process.platform !== 'linux' && 'Linux scoped TLS/WebKit media gate; native Windows/macOS gates remain separate',
   timeout: 360000,
 }, async t => {
-  const evidence = mkdtempSync(path.join(root, '.tmp/native desktop media 中文 $() & '));
+  const evidence = workspaceTempDirectory('native desktop media 中文 $() & ');
   t.after(() => rmSync(evidence, { recursive: true, force: true }));
   const result = await runDesktopBrowser(evidence, options);
   assert.ok(result.stdout.includes(marker), result.stdout);

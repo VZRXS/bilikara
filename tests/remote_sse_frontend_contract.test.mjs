@@ -5,6 +5,12 @@ import { test } from 'node:test';
 import path from 'node:path';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
+// These transport-only fixtures extract functions without the resident UI block.
+// Keep the ear-monitor boundary inert here; rendered coverage belongs to R2/W1.
+const earMonitorUiStubs = `
+function syncRemoteEarMonitor() {}
+function setRemoteEarMonitorConnected() {}
+`;
 import { contains, hasContent, sourceIndex, iterableValues, concatenate } from './frontend_contract_support.mjs';
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const RemoteSseFrontendTest = {
@@ -33,10 +39,10 @@ start = sourceIndex(source, "function applyStateSnapshot");
 end = sourceIndex(source, "function clearEventStreamReconnectTimer", start);
 epoch_start = sourceIndex(source, "function stateEpochTransition");
 epoch_end = sourceIndex(source, "const CACHE_VOLATILE_ITEM_KEYS", epoch_start);
-this.apply_snapshot_source = concatenate(source.slice(epoch_start, epoch_end), source.slice(start, end));
+this.apply_snapshot_source = earMonitorUiStubs + concatenate(source.slice(epoch_start, epoch_end), source.slice(start, end));
 start = sourceIndex(source, "async function fetchState");
 end = sourceIndex(source, "async function searchGatchaCache", start);
-this.state_transport_source = source.slice(start, end);
+this.state_transport_source = earMonitorUiStubs + source.slice(start, end);
 start = sourceIndex(source, "function renderCurrentItem");
 end = sourceIndex(source, "function renderCurrentRatingButton", start);
 this.current_item_render_source = source.slice(start, end);
@@ -273,6 +279,7 @@ globalThis.clearTimeout = window.clearTimeout;
 
 const state = {
   clientId: "remote-test",
+  remoteIdentity: {registered:true},
   data: null,
   dataRenderSignature: "",
   renderDebounceTimer: null,
@@ -386,7 +393,9 @@ function snapshot(revision, cacheStatus, progress = 0, queueSize = 0) {
 }
 ` + String(body) + `
 `);
-completed = (await runNative(this.node, ["-e", script], process.env, 10 * 1000, root));
+// Feed the unchanged fixture via stdin as the resident Remote UI grows beyond
+// Windows' command-line limit. No source, scenario or assertion is omitted.
+completed = (await runNative(this.node, ["-"], process.env, 10 * 1000, root, 'utf8', script));
 assert.deepEqual(completed.status, 0, completed.stderr);
 return JSON.parse(completed.stdout);
 },
@@ -479,6 +488,36 @@ assert.ok(hasContent(result["healthy"]));
 assert.deepEqual(result["closed"], 1);
 assert.ok(contains("invalid_state", result["diagnostics"]));
 assert.ok(contains("stale", result["diagnostics"]));
+},
+async test_native_diagnostics_wait_for_registration_and_keep_authenticated_events() {
+const normalized = this.source.slice(sourceIndex(this.source, "function normalizedRemoteIdentity"), sourceIndex(this.source, "function renderRemoteIdentity"));
+const apply = this.source.slice(sourceIndex(this.source, "function applyRemoteIdentity"), sourceIndex(this.source, "async function fetchRemoteIdentity"));
+const result = await this.run_node(normalized + apply + `
+const state={remoteIdentity:{registered:false},data:{capabilities:{event_heartbeat:true}},eventStreamHealthy:false};
+const document={visibilityState:'visible'};
+const events=[],counts=[];
+const window={};
+function currentStateRevision(){return 1;}
+function clientHeaders(){return {};}
+function renderRemoteIdentity(){}
+function fetch(url,options){events.push(JSON.parse(options.body).event);return Promise.resolve({ok:true});}
+// SSE can arrive before registration; an idle stream cannot be reported as connected.
+reportNativeRemoteConnection('connected');counts.push(events.length);
+applyRemoteIdentity({registered:true,name:'Tester'});counts.push(events.length);
+state.eventStreamHealthy=true;
+reportNativeRemoteConnection('connected');counts.push(events.length);
+applyRemoteIdentity({registered:true,name:'Renamed'});counts.push(events.length);
+// Session expiry suppresses telemetry until a new registration, then reports
+// an already healthy connection once without reconnecting the transport.
+applyRemoteIdentity({registered:false});
+reportNativeRemoteConnection('stale');counts.push(events.length);
+applyRemoteIdentity({registered:true,name:'Tester'});counts.push(events.length);
+reportNativeRemoteConnection('invalid_state');counts.push(events.length);
+state.data.capabilities.event_heartbeat=false;
+reportNativeRemoteConnection('stale');counts.push(events.length);
+console.log(JSON.stringify({counts,events}));
+`);
+assert.deepEqual(result,{counts:[0,0,1,1,1,2,3,3],events:['connected','connected','invalid_state']});
 },
 async test_event_source_unsupported_uses_one_bounded_fallback_timer() {
 let result;
@@ -1539,6 +1578,7 @@ test("RemoteSseFrontendTest.test_scheduler_jitters_each_attempt_but_doubles_only
 test("RemoteSseFrontendTest.test_cache_polling_uses_the_revision_guard", async () => { const instance = Object.create(RemoteSseFrontendTest); await instance.setUpClass(); await instance.test_cache_polling_uses_the_revision_guard(); });
 test("RemoteSseFrontendTest.test_healthy_sse_is_the_only_continuous_cache_state_feed", async () => { const instance = Object.create(RemoteSseFrontendTest); await instance.setUpClass(); await instance.test_healthy_sse_is_the_only_continuous_cache_state_feed(); });
 test("RemoteSseFrontendTest.test_native_heartbeat_detects_silent_loss_without_polling_healthy_stream", async () => { const instance = Object.create(RemoteSseFrontendTest); await instance.setUpClass(); await instance.test_native_heartbeat_detects_silent_loss_without_polling_healthy_stream(); });
+test("RemoteSseFrontendTest.test_native_diagnostics_wait_for_registration_and_keep_authenticated_events", async () => { const instance = Object.create(RemoteSseFrontendTest); await instance.setUpClass(); await instance.test_native_diagnostics_wait_for_registration_and_keep_authenticated_events(); });
 test("RemoteSseFrontendTest.test_event_source_unsupported_uses_one_bounded_fallback_timer", async () => { const instance = Object.create(RemoteSseFrontendTest); await instance.setUpClass(); await instance.test_event_source_unsupported_uses_one_bounded_fallback_timer(); });
 test("RemoteSseFrontendTest.test_event_source_without_valid_state_uses_then_cancels_fallback", async () => { const instance = Object.create(RemoteSseFrontendTest); await instance.setUpClass(); await instance.test_event_source_without_valid_state_uses_then_cancels_fallback(); });
 test("RemoteSseFrontendTest.test_remote_connection_phase_tracks_sse_and_bounded_fallback_recovery", async () => { const instance = Object.create(RemoteSseFrontendTest); await instance.setUpClass(); await instance.test_remote_connection_phase_tracks_sse_and_bounded_fallback_recovery(); });
