@@ -123,9 +123,10 @@ const stored = new Map();
 const storageKeys = {
   playerVolume: "volume", playerMuted: "muted",
   updateAutomatic: "automatic", updatePreview: "preview", theme: "theme",
+  playbackAmbience: "ambience",
 };
 const state = {
-  localPlayerVolume: 1, localPlayerMuted: false, theme: "light",
+  localPlayerVolume: 1, localPlayerMuted: false, theme: "light", playbackAmbience: false,
   updateAutomaticEnabled: true, updatePreviewEnabled: false,
   updateAutomaticAttemptedChannels: new Set(), startupUpdateCheckScheduled: false,
   updateCheckRequestInFlight: false, manualUpdateCheck: null,
@@ -140,6 +141,7 @@ function readLocalBoolean(key, fallback) { return stored.has(key) ? stored.get(k
 function readLocalString(key, fallback) { return stored.has(key) ? stored.get(key) : fallback; }
 function normalizeTheme(value) { return value === "dark" ? "dark" : "light"; }
 function applyTheme(value) { state.theme = value; }
+function applyPlaybackAmbience(value, options) { state.playbackAmbience = value; state.playbackAmbiencePersisted = options?.persist !== false; }
 function appUpdateStatus() { return state.data.app_update; }
 function isAppUpdateBusy(update = appUpdateStatus()) { return ["checking", "downloading", "installing", "restarting"].includes(update.state); }
 function isEligibleCurrentChannelUpdate() { return false; }
@@ -158,7 +160,7 @@ async function apiPost(path, payload) { posts.push({ path, payload }); return { 
 
 (async () => {
   hydrateLocalPreferences();
-  const defaults = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled };
+  const defaults = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled, ambience: state.playbackAmbience, ambienceWritten: state.playbackAmbiencePersisted };
   scheduleStartupAppUpdateCheck();
   await Promise.resolve();
   scheduleStartupAppUpdateCheck();
@@ -169,8 +171,9 @@ async function apiPost(path, payload) { posts.push({ path, payload }); return { 
   state.updatePreviewEnabled = false;
   stored.set("automatic", "false");
   stored.set("preview", "true");
+  stored.set("ambience", "true");
   hydrateLocalPreferences();
-  const persisted = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled };
+  const persisted = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled, ambience: state.playbackAmbience, ambienceWritten: state.playbackAmbiencePersisted };
   state.startupUpdateCheckScheduled = false;
   scheduleStartupAppUpdateCheck();
   await Promise.resolve();
@@ -179,8 +182,8 @@ async function apiPost(path, payload) { posts.push({ path, payload }); return { 
 })().catch((error) => { process.stderr.write(String(error)); process.exit(1); });
 `);
 result = (await this.run_node(script));
-assert.deepEqual(result["defaults"], {["automatic"]: true, ["preview"]: false});
-assert.deepEqual(result["persisted"], {["automatic"]: false, ["preview"]: true});
+assert.deepEqual(result["defaults"], {["automatic"]: true, ["preview"]: false, ["ambience"]: false, ["ambienceWritten"]: false});
+assert.deepEqual(result["persisted"], {["automatic"]: false, ["preview"]: true, ["ambience"]: true, ["ambienceWritten"]: false});
 assert.deepEqual(result["enabledPosts"], [{["path"]: "/api/app/update/check", ["payload"]: {["include_preview"]: false}}]);
 assert.deepEqual(result["disabledPostCount"], 0);
 assert.deepEqual(result["messages"], []);

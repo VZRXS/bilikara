@@ -35,7 +35,11 @@ test('Transition song cards carry only their own bounded cache state', () => {
   assert.equal(scene.displayMetadata.cacheStatus, 'failed');
   assert.equal(scene.overlay.cacheStatus, 'pending');
   assert.deepEqual(scene.overlay.rows.map(row => row.cacheStatus), ['pending', 'downloading', 'failed', 'ready', '']);
-  assert.deepEqual(Object.keys(scene.overlay.rows[0]).sort(), ['cacheStatus', 'duration', 'requester', 'title']);
+  assert.deepEqual(Object.keys(scene.overlay.rows[0]).sort(), ['cacheStatus', 'cover', 'duration', 'requester', 'title']);
+  assert.deepEqual(scene.overlay.rows.map(row => row.cover), ['', '', '', '', '']);
+  const covered = normalizePresentationScene({ overlay: { cover: 'https://i0.hdslb.com/a.jpg', rows: [{ cover: 'https://i0.hdslb.com/b.jpg' }] } }).overlay;
+  assert.equal(covered.cover, 'https://i0.hdslb.com/a.jpg');
+  assert.equal(covered.rows[0].cover, 'https://i0.hdslb.com/b.jpg');
   assert.equal(normalizePresentationScene({ overlay: { cacheStatus: 'unknown' } }).overlay.cacheStatus, '');
   assert.equal(normalizePresentationScene({ overlay: {} }).overlay.cacheStatus, '');
 });
@@ -78,7 +82,10 @@ scene.normalizePresentationScene({
   overlay: { visible: true, rows: [] },
 })
 `));
-assert.deepEqual(new Set((Symbol.iterator in Object(result) ? result : Object.keys(result))), new Set(["generation", "revision", "currentItemIdentity", "title", "videoUrl", "displayMetadata", "theme", "language", "overlay"]));
+assert.deepEqual(new Set((Symbol.iterator in Object(result) ? result : Object.keys(result))), new Set(["generation", "revision", "currentItemIdentity", "title", "videoUrl", "displayMetadata", "theme", "language", "ambience", "overlay"]));
+assert.deepEqual(result["ambience"], false);
+assert.deepEqual((await this.call(`scene.normalizePresentationScene({ ambience: true })`))["ambience"], true);
+assert.deepEqual((await this.call(`scene.normalizePresentationScene({ ambience: "on" })`))["ambience"], false);
 assert.deepEqual(result["generation"], 7);
 assert.deepEqual(result["revision"], 0);
 assert.deepEqual(result["currentItemIdentity"], "123");
@@ -112,7 +119,7 @@ assert.deepEqual(result["deadline"], 0);
 assert.deepEqual(result["durationMs"], 2500);
 assert.deepEqual(result["rows"].length, 5);
 assert.deepEqual(result["rows"][4]["title"], "Song 4");
-assert.deepEqual(new Set((Symbol.iterator in Object(result["rows"][0]) ? result["rows"][0] : Object.keys(result["rows"][0]))), new Set(["title", "requester", "duration", "cacheStatus"]));
+assert.deepEqual(new Set((Symbol.iterator in Object(result["rows"][0]) ? result["rows"][0] : Object.keys(result["rows"][0]))), new Set(["title", "requester", "duration", "cacheStatus", "cover"]));
 },
 async test_module_contains_no_playback_transport_or_follower_clock() {
 let forbidden;

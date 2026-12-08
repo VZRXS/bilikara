@@ -1,3 +1,5 @@
+// Desktop Host visual refinements: fullscreen, rating header geometry and the
+// optional playback ambience, on the actual native Host with real styles.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -91,4 +93,43 @@ test('desktop rating switch leads the dialog without meeting the close action in
     await page.keyboard.press('Escape');
     await modal.waitFor({ state: 'hidden' });
   }
+});
+
+test('playback ambience loads covers only when enabled and keeps the cache-state badge', { skip: nativeLimit, timeout: 90000 }, async t => {
+  const page = await open(t);
+  const renderUpNext = () => page.evaluate(() => {
+    for (const [index, item] of [state.data.current_item, ...state.data.playlist].entries()) {
+      item.cover_url = `https://i0.hdslb.com/bfs/archive/fixture-${index}.jpg`;
+      item.cache_status = 'ready';
+    }
+    const model = { ...presentationOverlayModel(), visible: true, deadline: Date.now() + 60000, durationMs: 60000 };
+    const overlay = presentationRendererApi().renderScene(elements.playerFrame, { overlay: model });
+    const images = [...overlay.querySelectorAll('img.player-delay-cover, img.player-delay-backdrop')];
+    const badge = overlay.querySelector('.player-delay-now-row > .player-delay-play-icon');
+    const reference = overlay.querySelector('.player-delay-list-row .player-delay-list-index');
+    const paint = node => { const style = getComputedStyle(node); return [style.backgroundColor, style.borderTopColor, style.color].join('|'); };
+    return { modelCover: model.cover, rowCovers: model.rows.map(row => row.cover),
+      sources: images.map(image => image.getAttribute('src')), lazy: images.every(image => image.loading === 'lazy'),
+      shown: images.filter(image => !image.hidden).length, badgeState: badge.dataset.cacheState,
+      badge: paint(badge), reference: reference && paint(reference) };
+  });
+  const off = await renderUpNext();
+  assert.equal(off.modelCover, '');
+  assert.ok(off.rowCovers.every(cover => cover === ''), 'models carry no cover while ambience is off');
+  assert.ok(off.sources.every(source => source === null), 'hidden cover images never receive a source');
+  assert.equal(off.shown, 0);
+  assert.equal(off.lazy, true);
+
+  await page.evaluate(() => applyPlaybackAmbience(true));
+  assert.equal(await page.evaluate(() => localStorage.getItem('bilikara.ui.playbackAmbience')), 'true');
+  const on = await renderUpNext();
+  assert.match(on.modelCover, /fixture-1\.jpg$/, 'the up-next primary is the first waiting song');
+  assert.ok(on.sources.filter(Boolean).length >= 2, 'covers load once ambience is on');
+  assert.equal(on.lazy, true);
+  assert.equal(on.badgeState, 'ready');
+  assert.equal(on.badge, on.reference, 'the up-next badge keeps the shared cache-state surface');
+
+  await page.evaluate(() => applyPlaybackAmbience(false));
+  const again = await renderUpNext();
+  assert.ok(again.sources.every(source => source === null), 'turning ambience off clears cover sources');
 });

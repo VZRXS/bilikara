@@ -353,6 +353,10 @@
   --accent-soft-hover: rgba(34, 198, 238, 0.2);
 }
 
+/* The playback-ambience setting is offered by the desktop Host only. */
+.playback-ambience-row { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .playback-ambience-row { display: flex; }
+
 /* Softer outlines where color-mix() is available; WebView 83 keeps the opaque
    token outlines above. */
 @supports (color: color-mix(in srgb, black, white)) {

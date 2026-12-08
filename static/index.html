@@ -29,6 +29,7 @@
   <link rel="stylesheet" href="/media-output.css" />
   <link rel="stylesheet" href="/network-diagnostics.css" />
   <link rel="stylesheet" href="/host-desktop.css" />
+  <link rel="stylesheet" href="/playback-ambience.css" />
   <link rel="stylesheet" href="/webview-legacy.css" />
   <script src="/webview83.js"></script>
 </head>
@@ -1000,6 +1001,17 @@
                       <span class="theme-preview-pill blue-preview"></span>
                     </button>
                   </div>
+                </div>
+                <div class="cache-panel-row settings-control-row playback-ambience-row">
+                  <div>
+                    <p class="cache-panel-label" id="playback-ambience-label" data-i18n="settings.playbackAmbience">播放氛围</p>
+                  </div>
+                  <label class="cache-preview-field" for="playback-ambience-checkbox" title="全屏“即将播放”和双屏控制台显示歌曲封面与封面色背景" data-i18n-title="settings.playbackAmbienceHint">
+                    <input id="playback-ambience-checkbox" type="checkbox" aria-labelledby="playback-ambience-label" />
+                    <span class="cache-preview-switch" aria-hidden="true">
+                      <span class="cache-preview-switch-thumb"></span>
+                    </span>
+                  </label>
                 </div>
               </div>
             </section>

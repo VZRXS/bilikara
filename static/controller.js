@@ -706,6 +706,7 @@
   function mountNativeSurface(scene) {
     retireVideo();
     document.documentElement.dataset.theme = scene.theme;
+    syncPlaybackAmbience(scene);
     updateDocumentTitle(scene.title);
     const stage = document.createElement("div");
     stage.className = "native-video-stage";
@@ -716,6 +717,11 @@
     renderOverlay();
   }
 
+  function syncPlaybackAmbience(scene) {
+    if (scene?.ambience === true) document.documentElement.dataset.playbackAmbience = "on";
+    else delete document.documentElement.dataset.playbackAmbience;
+  }
+
   function mountScene(scene) {
     if (scene.nativeSurface) {
       mountNativeSurface(scene);
@@ -724,7 +730,7 @@
     const retained=state.video;
     if(scene.nativeOutput&&retained?.bilikaraNativeOutputRelease){
       retained.bilikaraNativeOutputRelease.source(scene.videoUrl,{period:scene.nativeOutputPeriod,error:()=>setError(t('controller.outputVideoFailed'),'controller.outputVideoFailed')});
-      document.documentElement.dataset.theme=scene.theme;
+      document.documentElement.dataset.theme=scene.theme;syncPlaybackAmbience(scene);
       updateDocumentTitle(scene.title);
       renderOverlay();applyClock();return;
     }
@@ -732,6 +738,7 @@
     state.lastClockSeekAt = null;
     state.forceClockSeek = true;
     document.documentElement.dataset.theme = scene.theme;
+    syncPlaybackAmbience(scene);
     updateDocumentTitle(scene.title);
     if (!scene.videoUrl) {
       showEmpty("controller.noSong");
@@ -831,6 +838,7 @@
     } else {
       if (sceneChanged) {
         document.documentElement.dataset.theme = nextScene.theme;
+        syncPlaybackAmbience(nextScene);
         updateDocumentTitle(nextScene.title);
         renderOverlay();
       }

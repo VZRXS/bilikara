@@ -138,6 +138,7 @@ const storageKeys = {
   updateAutomatic: "bilikara.update.automatic",
   updatePreview: "bilikara.update.preview",
   theme: "bilikara.ui.theme",
+  playbackAmbience: "bilikara.ui.playbackAmbience",
 };
 
 const state = {
@@ -532,6 +533,7 @@ const state = {
   translations: {},
   translationsLoaded: false,
   theme: "light",
+  playbackAmbience: false,
   mediaEngineStatus: null,
   nativeDocumentRetirement: null,
   localNativeRetirement: null,
@@ -746,6 +748,7 @@ const elements = {
   presentationRefreshButton: document.getElementById("presentation-refresh-button"),
   languageSwitch: document.getElementById("language-switch"),
   themeSwitch: document.getElementById("theme-switch"),
+  playbackAmbienceCheckbox: document.getElementById("playback-ambience-checkbox"),
   nextButton: document.getElementById("next-button"),
   openRatingButton: document.getElementById("open-rating-button"),
   queueNextButton: document.getElementById("queue-next-button"),
@@ -1356,6 +1359,19 @@ function applyTheme(theme) {
   publishPresentationOutputState();
 }
 
+// Optional cover art and cover-tinted backdrop on the up-next screen and the
+// dual-screen console. Off by default; the audience follows via the scene.
+function applyPlaybackAmbience(enabled, {persist = true} = {}) {
+  state.playbackAmbience = enabled === true;
+  if (state.playbackAmbience) document.documentElement.dataset.playbackAmbience = "on";
+  else delete document.documentElement.dataset.playbackAmbience;
+  if (elements.playbackAmbienceCheckbox) elements.playbackAmbienceCheckbox.checked = state.playbackAmbience;
+  if (!persist) return;
+  writeLocalPreference(storageKeys.playbackAmbience, state.playbackAmbience);
+  render();
+  publishPresentationOutputState();
+}
+
 function publishHostAppearance() {
   // WebKit does not consistently deliver storage events to secondary windows.
   // This UI-only message has no backend state or network traffic.
@@ -1924,6 +1940,12 @@ function presentationCacheStatusForItem(item) {
   return String((latest || item).cache_status || "");
 }
 
+// Covers reach the up-next models only with the playback-ambience setting on,
+// so hidden cover images never request artwork while it is off.
+function presentationCoverUrl(item) {
+  return state.playbackAmbience ? safeHttpUrl(item?.cover_url) || "" : "";
+}
+
 function presentationOverlayModel() {
   const playlist = Array.isArray(state.data?.playlist) ? state.data.playlist : [];
   const primaryItem = state.localAdvanceOverlayPrimaryItem || playlist[0] || null;
@@ -1946,12 +1968,14 @@ function presentationOverlayModel() {
     requester: primaryItem?.requester_name || "—",
     duration: formatDurationSeconds(durationSecondsForItem(primaryItem)),
     cacheStatus: presentationCacheStatusForItem(primaryItem),
+    cover: presentationCoverUrl(primaryItem),
     queueHeading: t("player.followingQueue"),
     rows: visibleRows.map((item) => ({
       title: delayOverlayTitleForItem(item),
       requester: item?.requester_name || "—",
       duration: formatDurationSeconds(durationSecondsForItem(item)),
       cacheStatus: presentationCacheStatusForItem(item),
+      cover: presentationCoverUrl(item),
     })),
     emptyText: visibleRows.length ? "" : t("player.followingQueueEmpty"),
     remainingText: remainingCount > 0 ? t("player.remainingQueue", { count: remainingCount }) : "",
@@ -1973,6 +1997,7 @@ function currentPresentationScene() {
     title: currentItem?.display_title || currentItem?.title || "",
     theme: state.theme,
     language: state.language,
+    ambience: state.playbackAmbience,
   });
   if (sceneKey !== state.presentationSceneKey) {
     state.presentationSceneKey = sceneKey;
@@ -1997,6 +2022,7 @@ function currentPresentationScene() {
     },
     theme: state.theme,
     language: state.language,
+    ambience: state.playbackAmbience,
     overlay: presentationOverlayModel(),
   };
   return presentationSceneApi()?.normalizePresentationScene(candidate) || candidate;
@@ -3432,6 +3458,7 @@ function presentationHostAnnouncementSnapshot() {
     ),
     announcementItems,
     language: state.language,
+    ambience: state.playbackAmbience,
   });
   if (
     snapshotKey === state.presentationHostAnnouncementKey
@@ -3455,12 +3482,14 @@ function presentationHostAnnouncementSnapshot() {
       ? formatDurationSeconds(durationSecondsForItem(primaryItem))
       : "—",
     cacheStatus: presentationCacheStatusForItem(primaryItem),
+    cover: presentationCoverUrl(primaryItem),
     queueHeading: "",
     rows: followItems.map((item) => ({
       title: delayOverlayTitleForItem(item),
       requester: item?.requester_name || "—",
       duration: formatDurationSeconds(durationSecondsForItem(item)),
       cacheStatus: presentationCacheStatusForItem(item),
+      cover: presentationCoverUrl(item),
     })),
     emptyText: "",
     remainingText: "",
@@ -4288,6 +4317,7 @@ function hydrateLocalPreferences() {
   // Hydrate and apply theme
   state.theme = normalizeTheme(readLocalString(storageKeys.theme, state.theme));
   applyTheme(state.theme);
+  applyPlaybackAmbience(readLocalBoolean(storageKeys.playbackAmbience, state.playbackAmbience), {persist: false});
 }
 
 async function hydrateNativeUpdatePreferences() {
@@ -24208,6 +24238,10 @@ elements.languageSwitch?.addEventListener("click", async (event) => {
       setLanguage(language);
     });
   } catch { setAppMessage(t("settings.languageSaveFailed"), true); }
+});
+
+elements.playbackAmbienceCheckbox?.addEventListener("change", (event) => {
+  applyPlaybackAmbience(event.target.checked);
 });
 
 elements.themeSwitch?.addEventListener("click", (event) => {

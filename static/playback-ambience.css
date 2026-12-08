@@ -1,0 +1,138 @@
+/* Optional playback ambience (Settings > Appearance, off by default).
+   Shared by the Host window and the audience window: the up-next screen and
+   the dual-screen console show song covers, and the up-next screen takes a
+   blurred, cover-tinted backdrop. Type sizes stay with their owners. */
+.player-delay-cover,
+.player-delay-backdrop { display: none; }
+
+/* ---------------------------------------------------- full up-next screen */
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) {
+  isolation: isolate;
+  overflow: hidden;
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) > .player-delay-backdrop:not([hidden]) {
+  display: block;
+  position: absolute;
+  inset: -60px;
+  z-index: -2;
+  width: calc(100% + 120px);
+  height: calc(100% + 120px);
+  object-fit: cover;
+  filter: blur(70px) saturate(1.4);
+  opacity: 0.55;
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(var(--ambience-veil), 0.72), rgba(var(--ambience-veil-deep), 0.93) 75%);
+}
+:root[data-playback-ambience="on"] { --ambience-veil: 243, 232, 215; --ambience-veil-deep: 228, 204, 176; }
+:root[data-playback-ambience="on"][data-theme="dark"] { --ambience-veil: 28, 24, 21; --ambience-veil-deep: 19, 17, 15; }
+:root[data-playback-ambience="on"][data-theme="blue"] { --ambience-veil: 6, 17, 31; --ambience-veil-deep: 2, 6, 23; }
+
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row.has-cover {
+  grid-template-columns: clamp(180px, 16vw, 240px) minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 32px;
+  row-gap: 6px;
+  padding: 20px;
+  border: 0;
+  border-radius: 28px;
+  box-shadow: 0 24px 60px rgba(20, 10, 30, 0.22);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row > .player-delay-cover:not([hidden]) {
+  display: block;
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 18px;
+  box-shadow: 0 16px 40px rgba(20, 10, 30, 0.3);
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row.has-cover > .player-delay-play-icon {
+  position: absolute;
+  left: calc(20px + clamp(180px, 16vw, 240px) / 2 - 28px);
+  top: calc(50% - 28px);
+  --queue-order-size: 56px;
+  /* Position only: the badge keeps its shared cache-state surface (§5.10). */
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row.has-cover > .player-delay-song-title {
+  grid-column: 2 / span 2;
+  grid-row: 1;
+  align-self: end;
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row.has-cover > .player-delay-requester {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: start;
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-now-row.has-cover > .player-delay-duration {
+  grid-column: 3;
+  grid-row: 2;
+  align-self: start;
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list { gap: 4px; }
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row.has-cover {
+  grid-template-columns: clamp(34px, 3.5vw, 44px) clamp(88px, 7.5vw, 108px) minmax(0, 1fr) clamp(100px, 15vw, 180px) clamp(70px, 8vw, 90px);
+  min-height: 0;
+  padding: 8px 16px;
+  border: 0;
+  background: transparent;
+}
+:root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row + .player-delay-list-row {
+  box-shadow: 0 -1px 0 var(--line);
+}
+
+/* Covers in up-next rows, both the full screen and the dual-screen console. */
+:root[data-playback-ambience="on"] .player-delay-list-row > .player-delay-cover:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 10px;
+  box-shadow: 0 6px 16px rgba(20, 10, 30, 0.18);
+}
+
+/* ------------------------------------------------- dual-screen console list */
+:root[data-playback-ambience="on"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-now-row.has-cover {
+  grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 4), 36px) clamp(96px, calc(var(--legacy-cqw, 1cqw) * 16), 150px) minmax(0, 1fr) auto auto;
+}
+:root[data-playback-ambience="on"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-list-row.has-cover {
+  grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 4), 36px) clamp(72px, calc(var(--legacy-cqw, 1cqw) * 11), 104px) minmax(0, 1fr) auto auto;
+  background: transparent;
+  border: 0;
+}
+:root[data-playback-ambience="on"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-now-row > .player-delay-play-icon { grid-column: 1; grid-row: 1; }
+:root[data-playback-ambience="on"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-now-row > .player-delay-cover:not([hidden]) {
+  display: block;
+  grid-column: 2;
+  grid-row: 1;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 10px;
+}
+:root[data-playback-ambience="on"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-list-row + .player-delay-list-row {
+  box-shadow: 0 -1px 0 var(--line);
+  border-radius: 0;
+}
+
+/* Gentle entrance for the cover; none with reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-playback-ambience="on"] .player-delay-overlay.is-entering .player-delay-now-row > .player-delay-cover {
+    animation: playback-ambience-cover-in 300ms ease both;
+  }
+}
+@keyframes playback-ambience-cover-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: none; }
+}

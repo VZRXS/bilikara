@@ -234,6 +234,13 @@ reconnections reuse that sheet; a missing item cannot submit playback commands.
   name. Queue, now-playing and history requester labels and session-user names
   carry it; desktop Host CSS maps it to a theme palette that avoids the semantic
   red/green pair and changes colour only, never shape or type.
+- `playback-ambience.css` implements the optional Appearance setting "Playback
+  ambience" (desktop Host only, off by default). It is a local appearance
+  preference like the theme and reaches the audience window through the
+  presentation scene's `ambience` flag; the up-next model carries cover URLs.
+  When on, the up-next screen shows covers over a blurred cover-tinted backdrop
+  and the dual-screen console's following list shows covers. Cover layouts apply
+  only when a cover exists; with the setting off the screens are unchanged.
 - `session-user-editor.js` owns shared stable-ID roster editing, selection, rename,
   ordered batch dragging and deletion. `app.js` connects it to authoritative
   snapshots and HTTP actions,
