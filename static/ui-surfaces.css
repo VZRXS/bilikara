@@ -298,6 +298,10 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root {
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-display: var(--font-sans);
+  --primary-action-bg: var(--accent-deep);
+  --primary-action-color: #fff;
+  --action-focus-color: var(--accent-deep);
+  --outline-action-border: #94847a;
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
@@ -313,6 +317,11 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --rating-card-shadow: 0 18px 48px rgba(35, 26, 20, 0.24);
 }
 :root[data-theme="dark"] {
+  --primary-action-bg: var(--accent);
+  --primary-action-color: #21130f;
+  --action-focus-color: var(--accent);
+  --outline-action-border: #877a70;
+  --danger-btn-color: #f38e91;
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 30, 26, 23;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -320,11 +329,46 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --rating-card-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
 }
 :root[data-theme="blue"] {
+  --primary-action-bg: var(--accent);
+  --primary-action-color: #071c2a;
+  --action-focus-color: var(--accent);
+  --outline-action-border: #6b8196;
+  --danger-btn-color: #fb7185;
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 17, 25, 40;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
   --rating-card-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
+}
+
+:root .action-primary {
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
+}
+:root .action-outline {
+  border: 1px solid var(--outline-action-border);
+  background: transparent;
+  color: var(--ink);
+}
+:root .action-destructive {
+  border-color: transparent;
+  background: transparent;
+  color: var(--danger-btn-color, var(--red));
+}
+:root :is(.action-outline, .action-destructive):not(:disabled):active {
+  background: var(--btn-secondary-bg);
+  background: var(--host-control-pressed-bg);
+}
+:root .action-primary:not(:disabled):active { box-shadow: inset 0 0 0 2px currentColor; }
+:root :is(.action-primary, .action-outline, .action-destructive):focus-visible {
+  outline: 2px solid var(--action-focus-color);
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root:not([data-ui-client="remote"]) :is(.action-outline, .action-destructive):not(:disabled):hover {
+    background: var(--btn-secondary-bg);
+    background: var(--host-control-pressed-bg);
+  }
 }
 
 /* Every dialog title starts at the same inset, independent of action height. */

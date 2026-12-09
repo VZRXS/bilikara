@@ -7566,18 +7566,17 @@ function setDeveloperMode(enabled) {
   }
   document.body?.classList.toggle("developer-mode", state.developerMode);
   elements.appShell?.classList.toggle("developer-mode", state.developerMode);
-  elements.developerModeTrigger?.classList.toggle("active", state.developerMode);
-  elements.developerModeTrigger?.setAttribute("aria-pressed", String(state.developerMode));
+  syncDeveloperModeTrigger();
+}
+
+function syncDeveloperModeTrigger() {
+  if (!elements.developerModeTrigger) return;
+  elements.developerModeTrigger.hidden = selectedRequesterName() !== developerModeRequesterName;
+  elements.developerModeTrigger.disabled = state.developerMode;
 }
 
 function openBilikaraSecretModal() {
-  if (state.developerMode) {
-    return;
-  }
-  if (selectedRequesterName() !== developerModeRequesterName) {
-    openExternalUrl(projectUrl);
-    return;
-  }
+  if (state.developerMode || selectedRequesterName() !== developerModeRequesterName) return;
   if (elements.bilikaraSecretInput) {
     elements.bilikaraSecretInput.value = "";
   }
@@ -10933,6 +10932,7 @@ function render() {
   }
   renderListHeader(data.playlist, data.history || []);
   renderRequesterSelect(data.session_users || []);
+  syncDeveloperModeTrigger();
   renderCurrentRatingButton(currentItem);
   renderSessionUsers(data.session_users || []);
   renderPlaybackRepairControls(currentItem);
@@ -20192,6 +20192,10 @@ function renderConfirmPopover() {
     }
   }
   elements.confirmOk.textContent = isExport ? t("history.exportImage") : intent.primaryLabel || t("common.confirm");
+  const clearsData = intent.type === "reset-data";
+  elements.confirmOk.classList.toggle("next-button", !isExport && !clearsData);
+  elements.confirmOk.classList.toggle("toolbar-button", isExport || clearsData);
+  elements.confirmOk.classList.toggle("action-destructive", clearsData);
   if (elements.confirmSecondary) {
     elements.confirmSecondary.textContent = isExport ? t("history.exportCsv") : intent.secondaryLabel || "";
     elements.confirmSecondary.classList.toggle("hidden", !hasSecondaryAction);
@@ -23146,11 +23150,25 @@ elements.dismissBackupButton.addEventListener("blur", () => {
 let contributorSettingsOpen = false;
 let contributorRequest = 0;
 let contributorSaving = false;
+let contributorConfigured = false;
 
 function contributorStatus(label) {
   const status = document.getElementById("pool-contributor-status");
   status.dataset.i18n = label;
+  status.classList.toggle("is-error", label === "poolContributor.failed");
   status.textContent = t(label);
+}
+
+function syncContributorControls() {
+  const input = document.getElementById("pool-contributor-key");
+  document.getElementById("pool-contributor-save").disabled = contributorSaving || !input.value.trim();
+  document.getElementById("pool-contributor-clear").disabled = contributorSaving || !contributorConfigured;
+}
+
+function applyContributorStatus(configured) {
+  contributorConfigured = configured;
+  contributorStatus(configured ? "poolContributor.set" : "poolContributor.unset");
+  syncContributorControls();
 }
 
 async function syncContributorSettings(workspaceVisible) {
@@ -23161,7 +23179,9 @@ async function syncContributorSettings(workspaceVisible) {
   if (contributorSettingsOpen === open) return;
   contributorSettingsOpen = open;
   if (!open) {
+    ++contributorRequest;
     document.getElementById("pool-contributor-key").value = "";
+    syncContributorControls();
     return;
   }
   if (contributorSaving) return;
@@ -23171,14 +23191,14 @@ async function syncContributorSettings(workspaceVisible) {
     const response = await fetchHostApi(url, {headers: clientHeaders()});
     const result = await parseApiResponse(response, url);
     if (!response.ok || !result.ok) throw Error();
-    if (sequence === contributorRequest) contributorStatus(result.data.configured ? "poolContributor.set" : "poolContributor.unset");
+    if (sequence === contributorRequest) applyContributorStatus(result.data.configured);
   } catch {
     if (sequence === contributorRequest) contributorStatus("poolContributor.failed");
   }
 }
 
 async function saveContributorKey(clear) {
-  if (contributorSaving) return;
+  if (contributorSaving || (clear && !contributorConfigured)) return;
   const input = document.getElementById("pool-contributor-key");
   const key = clear ? "" : input.value.trim();
   if (!clear && !key) { input.focus(); return; }
@@ -23189,22 +23209,22 @@ async function saveContributorKey(clear) {
   const button = clear ? remove : save;
   input.disabled = save.disabled = remove.disabled = true;
   button.setAttribute("aria-busy", "true");
-  button.textContent = t("remoteIdentity.saving");
   try {
     const result = await apiPost("/api/catalog/contributor-key", {key});
     input.value = "";
-    contributorStatus(result.configured ? "poolContributor.set" : "poolContributor.unset");
+    applyContributorStatus(result.configured);
   } catch {
     contributorStatus("poolContributor.failed");
   } finally {
     contributorSaving = false;
-    input.disabled = save.disabled = remove.disabled = false;
+    input.disabled = false;
+    syncContributorControls();
     button.removeAttribute("aria-busy");
-    button.textContent = t(button.dataset.i18n);
   }
 }
 
 function bindContributorSettings() {
+  document.getElementById("pool-contributor-key")?.addEventListener("input", syncContributorControls);
   document.getElementById("pool-contributor-form")?.addEventListener("submit", event => {
     event.preventDefault();
     void saveContributorKey(false);
@@ -24569,17 +24589,13 @@ elements.poolConfigModalSave?.addEventListener("click", async () => {
   await submitPoolConfigModal();
 });
 
-elements.developerModeTrigger?.addEventListener("click", () => {
-  openBilikaraSecretModal();
-});
-
-elements.developerModeTrigger?.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" && event.key !== " ") {
-    return;
-  }
+document.getElementById("project-link")?.addEventListener("click", event => {
+  if (!window.__TAURI__?.core?.invoke || !globalThis.BilikaraDesktopPlatform || event.button !== 0
+    || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  openBilikaraSecretModal();
+  openExternalUrl(event.currentTarget.href);
 });
+elements.developerModeTrigger?.addEventListener("click", openBilikaraSecretModal);
 
 elements.bilikaraSecretForm?.addEventListener("submit", async (event) => {
   event.preventDefault();

@@ -2000,13 +2000,15 @@ test('Android Settings/My switches keep the page frame still; hidden rows and pi
       .filter(n=>getComputedStyle(n).display!=='none').map(n=>n.id||n.className),
     performance:getComputedStyle(document.getElementById('performance-diagnostics-row')).display,
     network:getComputedStyle(document.getElementById('network-diagnostics-row')).borderTopWidth,
-    pills:['pool-contributor-save','pool-contributor-clear','diagnostic-text-button'].map(id=>{const s=getComputedStyle(document.getElementById(id));return [s.backgroundColor,s.height,s.borderRadius];}),
+    pills:['diagnostic-text-button','diagnostic-package-button'].map(id=>{const s=getComputedStyle(document.getElementById(id));return [s.backgroundColor,s.height,s.borderRadius];}),
+    fieldTools:['pool-contributor-key','pool-contributor-save','pool-contributor-clear'].map(id=>document.getElementById(id).getBoundingClientRect().height),
     peer:(s=>[s.backgroundColor,s.height,s.borderRadius])(getComputedStyle(document.getElementById('diagnostic-copy-button'))),
   }));
   assert.deepEqual(view.leaked,[],'platform rows hidden by attribute stay hidden');
   assert.equal(view.performance,'none','the desktop-only performance row stays hidden on Android');
   assert.equal(view.network,'0px','network diagnostics continues the Diagnostics group without a group divider');
   for(const pill of view.pills)assert.deepEqual(pill,view.peer,'settings tools share the visible compact pill');
+  assert.deepEqual(view.fieldTools,[44,44,44],'the credential input and actions share ordinary touch geometry');
 });
 
 test('Android playback dock, network-output stage and native window theme', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{

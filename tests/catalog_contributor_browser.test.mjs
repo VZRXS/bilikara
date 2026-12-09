@@ -8,6 +8,15 @@ import { root } from './desktop_construction_support.mjs';
 import { RunningHost, HttpClient, isolatedEnvironment } from './native_host_support.mjs';
 import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
 
+function contrast(a, b) {
+  const luminance = color => color.match(/\d+/g).slice(0,3).map(Number)
+    .map(value => value / 255)
+    .reduce((sum, value, index) => sum + [0.2126,0.7152,0.0722][index] *
+      (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4), 0);
+  const levels = [luminance(a),luminance(b)].sort((x,y) => y-x);
+  return (levels[0]+0.05)/(levels[1]+0.05);
+}
+
 for (const phone of [false, true]) {
   test(`catalog contributor settings, ${phone ? 'phone' : 'desktop'} Host`, {timeout:120000}, async t => {
     const executable = phone
@@ -62,18 +71,90 @@ for (const phone of [false, true]) {
     assert.ok(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= page.viewportSize().width);
     const key = 'browser-contributor-fixture';
     const save = page.locator('#pool-contributor-save');
+    const clear = page.locator('#pool-contributor-clear');
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await clear.isDisabled(), true);
+    await input.fill('   ');
+    assert.equal(await save.isDisabled(), true, 'whitespace alone cannot be saved');
+    await input.fill(key);
+    for (const theme of ['light','dark','blue']) {
+      await page.evaluate(theme => applyTheme(theme), theme);
+      const visuals = await page.locator('#pool-contributor-form').evaluate(async form => {
+        await new Promise(requestAnimationFrame);
+        await Promise.allSettled(form.getAnimations({subtree:true}).map(animation => animation.finished));
+        const box = node => {
+          const {top,right,bottom,left,height}=node.getBoundingClientRect();
+          return {top,right,bottom,left,height};
+        };
+        const status=form.querySelector('[role="status"]'), field=form.querySelector('input');
+        const controls=[...form.querySelectorAll('button')], primary=getComputedStyle(controls[0]);
+        const surface=getComputedStyle(form.closest('html[data-host-layout="portrait"] .settings-section') || form);
+        const group=form.querySelector('.settings-field-actions'), supporting=getComputedStyle(status);
+        const fieldBorder=getComputedStyle(field).borderTopColor;
+        field.focus();
+        const fieldFocus=getComputedStyle(field);
+        const focus={color:fieldFocus.outlineColor, style:fieldFocus.outlineStyle, width:fieldFocus.outlineWidth};
+        field.blur();
+        return {field:box(field), controls:controls.map(box), group:box(group), status:box(status),
+          surface:surface.backgroundColor, statusColor:supporting.color, statusWeight:supporting.fontWeight,
+          foreground:primary.color, background:primary.backgroundColor, statusSize:supporting.fontSize,
+          fieldBorder, focus};
+      });
+      assert.deepEqual(visuals.controls.map(control=>control.height), [visuals.field.height,visuals.field.height]);
+      assert.ok(visuals.controls.every(control => control.left>=visuals.group.left-.5 && control.right<=visuals.group.right+.5));
+      assert.equal(visuals.status.left,visuals.field.left,'status shares the input’s content axis');
+      assert.ok(visuals.status.top>=visuals.group.bottom+7.5,'status follows the field and its actions');
+      assert.equal(visuals.statusSize,'14px');
+      assert.equal(visuals.statusWeight,'400');
+      assert.ok(contrast(visuals.foreground,visuals.background)>=4.5,`${theme} primary action contrast ${visuals.foreground} on ${visuals.background}`);
+      assert.ok(contrast(visuals.statusColor,visuals.surface)>=4.5,`${theme} status contrast ${visuals.statusColor} on ${visuals.surface}`);
+      assert.ok(contrast(visuals.fieldBorder,visuals.surface)>=3,`${theme} field boundary contrast`);
+      assert.equal(visuals.focus.style,'solid');
+      assert.equal(visuals.focus.width,'2px');
+      assert.ok(contrast(visuals.focus.color,visuals.surface)>=3,`${theme} field focus contrast`);
+    }
+    if (!phone) {
+      const project = page.getByRole('link',{name:'VZRXS/bilikara'});
+      assert.equal(await project.getAttribute('href'),'https://github.com/VZRXS/bilikara');
+      assert.equal(await page.locator('#developer-mode-trigger').isVisible(),false);
+      await project.evaluate(link => link.addEventListener('click', event => {
+        link.dataset.keyboardActivation = String(event.detail === 0);
+        event.preventDefault();
+      }, {once:true}));
+      await project.press('Enter');
+      assert.equal(await project.getAttribute('data-keyboard-activation'),'true');
+      await host.api('/api/session-users/add',{name:'VZRXS'});
+      await page.evaluate(()=>fetchState());
+      const developer=page.locator('#developer-mode-trigger');
+      await developer.click();
+      await page.locator('#bilikara-secret-modal').waitFor({state:'visible'});
+      await page.locator('#bilikara-secret-close').click();
+      assert.equal(await developer.evaluate(button=>document.activeElement===button),true);
+    }
     let release;
     const saveGate = new Promise(resolve => { release = resolve; });
     let writes = 0;
     await page.route('**/api/catalog/contributor-key', async route => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({status:500,json:{ok:false}});
+      } else await route.continue();
+    });
+    await save.click();
+    await status('poolContributor.failed');
+    assert.equal(await input.inputValue(),key,'a failed save keeps the masked draft');
+    assert.equal(await save.isEnabled(),true);
+    await page.unroute('**/api/catalog/contributor-key');
+    await page.route('**/api/catalog/contributor-key', async route => {
       if (route.request().method() === 'POST') { writes++; await saveGate; }
       await route.continue();
     });
-    await input.fill(key);
+    const idleSize = await save.boundingBox();
     await save.click();
     try {
       assert.equal(await save.isDisabled(), true);
       assert.equal(await save.getAttribute('aria-busy'), 'true');
+      const busySize = await save.boundingBox();
+      assert.deepEqual([busySize.width,busySize.height],[idleSize.width,idleSize.height],'the busy label keeps the button size');
       await page.locator('#pool-contributor-form').evaluate(form => form.requestSubmit());
     } finally { release(); }
     await status('poolContributor.set');
@@ -86,8 +167,11 @@ for (const phone of [false, true]) {
     await remote.request('/remote');
     assert.equal((await remote.request(route)).status, 403);
     assert.equal(await page.evaluate(key => [localStorage, sessionStorage].some(store => JSON.stringify(store).includes(key)), key), false);
-    await page.locator('#pool-contributor-clear').click();
+    assert.equal(await save.isDisabled(),true);
+    assert.equal(await clear.isEnabled(),true);
+    await clear.click();
     await status('poolContributor.unset');
+    assert.equal(await clear.isDisabled(),true);
     assert.deepEqual(await host.api(route), {configured:false});
     assert.equal(Buffer.concat(hostOutput).includes(Buffer.from(key)), false);
   });

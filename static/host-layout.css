@@ -158,7 +158,7 @@ html[data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar :is(.
   display: none;
 }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { display: block; min-width: 0; margin: 0; font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-html[data-host-layout="portrait"] .host-brand { display: block; align-self: center; }
+html[data-host-layout="portrait"] .host-brand { align-self: center; }
 html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: 27px; line-height: 1.2; }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { grid-row: 2; }
 html[data-host-layout="portrait"] .android-page-heading h2 { grid-row: 1; }
@@ -1324,10 +1324,16 @@ html[data-host-layout="portrait"] .settings-workspace { grid-template-rows: minm
 html[data-host-layout="portrait"] .settings-workspace-body { --settings-section-gap: 12px; }
 html[data-host-layout="portrait"] .settings-workspace-body > .settings-section {
   gap: 12px;
-  padding: 14px;
+  padding: var(--settings-card-inset);
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--settings-group-bg);
+}
+@media (pointer: coarse) {
+  html[data-host-layout="portrait"] .settings-workspace-body
+    :is(button.settings-tool-button, button.cache-retry-current-button, button.cache-update-button, button.cache-data-reset-button) {
+    --cache-control-height: 44px;
+  }
 }
 html[data-host-layout="portrait"] .settings-section > .settings-section-card {
   padding: 0;

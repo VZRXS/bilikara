@@ -48,8 +48,8 @@
 
   --btn-secondary-bg: rgba(255, 255, 255, 0.82);
   --btn-border: none;
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: var(--on-accent);
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: var(--on-accent);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
@@ -5256,8 +5256,8 @@ html.remote-modal-scroll-locked {
 
   --btn-secondary-bg: rgba(48, 41, 37, 0.82);
   --btn-border: 1px solid rgba(246, 241, 235, 0.1);
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: var(--on-accent);
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: var(--on-accent);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
@@ -5372,8 +5372,8 @@ html.remote-modal-scroll-locked {
   --input-border: 1px solid rgba(148, 202, 233, 0.18);
   --btn-secondary-bg: rgba(15, 30, 50, 0.84);
   --btn-border: 1px solid rgba(148, 202, 233, 0.14);
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: #06111f;
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: #06111f;
   --remote-secondary-button-bg: var(--btn-secondary-bg);
@@ -5501,8 +5501,8 @@ html.remote-modal-scroll-locked {
   --input-border: 1px solid rgba(255, 255, 255, 0.12);
   --btn-secondary-bg: rgba(30, 41, 59, 0.84);
   --btn-border: 1px solid rgba(255, 255, 255, 0.12);
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: #06111f;
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: #06111f;
   --remote-secondary-button-bg: var(--btn-secondary-bg);

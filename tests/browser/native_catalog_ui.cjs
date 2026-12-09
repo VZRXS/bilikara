@@ -1428,8 +1428,9 @@ const notes=path.resolve(output);
    await settled(host);
    const requestGap=await host.locator('.request-workspace-head').evaluate(e=>e.querySelector('h2').getBoundingClientRect().top-e.querySelector('.section-tag').getBoundingClientRect().bottom);
    await host.locator('#work-rail-users').click();await settled(host);
-   const project=host.locator('#developer-mode-trigger');
-   assert.equal(await project.isVisible(),true,'Desktop retains the project/admin entry');
+   const project=host.getByRole('link',{name:'VZRXS/bilikara'});
+   assert.equal(await project.isVisible(),true,'Desktop retains the project link');
+   assert.equal(await project.getAttribute('href'),'https://github.com/VZRXS/bilikara');
    await host.evaluate(()=>{
     state.data.session_users=['Alice','Bob'];state.sessionUsersRenderSignature='';
     renderSessionUsers(state.data.session_users);

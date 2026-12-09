@@ -256,14 +256,14 @@ Immediate UI actions (open/close, expand/collapse, tabs, fullscreen, mute and lo
 
 ### 5.3 Component geometry and control roles
 
-Choose a component by role, then reuse its shared definition. This table describes approved styles; it does not require every control to have one shape or every secondary action to acquire an outline.
+Choose a component by role and reuse its shared definition. See the [action, brand and settings rules](docs/v0.9-ui-design-audit.md#action-roles-and-appearance) for the choice of emphasis and surface. This table defines role geometry.
 
 | Role | Height / typography | Shape / surface |
 | :--- | :--- | :--- |
 | Ordinary Host/Remote controls and single-line form fields | 44px; 16px | 14px rounded rectangle |
 | Dialog header text actions | 32px; 14px | Pill |
 | Dialog icon close | 32px; shared SVG mark | Circle; ordinary secondary fill |
-| Compact settings tools | 30px; 12px, weight 700; 12px inline padding | Pill |
+| Compact settings tools | 30px visual on desktop, 44px maintenance targets in touch-first phone Settings; 12px, weight 700 | Pill; 12px inline padding |
 | Stacked export selects, both clients | 44px; 16px | 14px corners; visible theme-aware outline |
 | Runtime settings selects | 34px visual; 13px, weight 700 | Pill; native dropdown on every platform. iOS quality/downloader retain a 34px shell with a 44px native select hit target. |
 | Request segmented navigation, both clients | 48px track, including 4px vertical space at each edge; 16px | Shared segmented surface and active fill |
@@ -276,7 +276,7 @@ Choose a component by role, then reuse its shared definition. This table describ
 | Info bubbles | 13px, weight 400; line height 1.45; maximum width 320px | 12px corners |
 | Session-user editing tools | 44px circular icon targets; select-all uses the 30px compact tool definition | Reserve a 52px trash slot, including its 1.15 drag-over enlargement |
 
-- Action order follows the component role. Dialog footer groups place secondary/cancel actions before the primary completion action (left-to-right; preserve DOM and keyboard order). Export uses CSV on the left and image export on the right in both clients. Inline task forms retain their established workflow order (for example, request then queue-next); do not reverse every primary/secondary pair. Matching components share order across Host/local/public Remote. Secondary and cancel actions retain the shared neutral fill.
+- Action order follows the component role. Dialog footer groups place secondary/cancel actions before the primary completion action (left-to-right; preserve DOM and keyboard order). CSV and image export use equal neutral emphasis, with CSV first on both clients. Inline task forms retain their established workflow order (for example, request then queue-next); do not reverse every primary/secondary pair. Matching components share order across Host/local/public Remote.
 - Pills use a fully rounded radius (currently 999px). Circles constrain width, height and min/max-width equally so inherited button minima cannot stretch them.
 - Phone queue/history ellipsis controls use a 28px visual circle matching the adjacent 28px requester pill's end radius, with a 44px hit target. Pending/current badges share the same size, column width and title/requester inset; old width-only list rules must not enlarge phone pending badges. Queue/history menus use 8px gaps and 36px action surfaces with 44px non-overlapping hit targets. Phone row menus retain their node/anchor through 160ms entry and 120ms exit; rapid reopening cancels the old exit, closing actions are inert, and reduced motion is immediate. History cards keep equal content insets above and below their title/metadata block.
 - Compact tools include Check for updates and its Cancel action, Copy link, Identify display, Announcements and the Host current-song rating/next actions. Reuse the complete pill definition, not just its radius; a tool hidden by attribute stays hidden.
@@ -424,7 +424,7 @@ Choose a component by role, then reuse its shared definition. This table describ
 
 - Playlist export dialogs center in the usable viewport above the mobile dock, respect safe areas and keyboard bounds, and scroll internally in short windows. Mobile export uses the shared dim backdrop without page blur, locks background input/scroll and retains the visible inert dock; desktop retains its undimmed background. Keep small confirmations anchored to their actions.
 - Stacked export selects have a visible shared theme-aware outline on both clients. Use one column at narrow widths; two only when translated labels/values fit. Export footer actions stay on one row at 320px; Remote uses equal columns, an 8px gap and 6px inline button padding. If the field already identifies image pagination, use compact options such as `200 per page` / `1ページ 200 曲`.
-- Announcements sit immediately before the update action in its action group, using the 30px light/accent-text tool pill (recache palette), including narrow wrapping.
+- Announcements sit immediately before the update action in its action group, using the neutral Settings tool pill, including narrow wrapping and the touch target defined in §5.3.
 - Update confirmation uses the shared 18px title, 13px body and 12px gap. Include a translated manual-download fallback with an actual GitHub Releases link opened through the Host external-browser boundary.
 - Announcement windows separate the 18px window title from the article with an inset rule and 12px on either side. Article title is 16px; secondary type/date/version/deadline metadata is 12px, with 6px title-to-metadata and 12px before body. Do not stack body margins onto these gaps.
 - Retain supplied deadlines independently of body text. Publication dates omit seconds; deadlines include minutes/timezone. Refresh/cache status follows article content in small accent text; empty status reserves no space. Keep multi-entry separation inside content, without extra padding after the last entry.

@@ -1,5 +1,7 @@
 # Shared native Host UI
 
+The [v0.9 UI rules](v0.9-ui-design-audit.md#action-roles-and-appearance) define action emphasis, the Host wordmark and Settings form spacing. This document describes how shared Host surfaces and navigation are mounted.
+
 The desktop and Android Hosts serve the same `static/index.html`, `app.js`,
 controls, song cards, dialogs and translations. Both consume the authoritative
 Rust Host state. Remote remains a controller with its own page and permissions;

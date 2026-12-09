@@ -108,7 +108,8 @@ assert.ok(contains("overflow-y: auto", confirm_rule));
 },
 async test_narrow_request_mode_tabs_do_not_reserve_a_status_message_column() {
 let media, mode_head, mode_tabs;
-media = this.styles.slice(sourceIndex(this.styles, "@media (max-width: 699px)"), sourceIndex(this.styles, "@media (pointer: coarse)"));
+const narrow = sourceIndex(this.styles, "@media (max-width: 699px)");
+media = this.styles.slice(narrow, sourceIndex(this.styles, "@media (pointer: coarse)", narrow));
 mode_head = media.match(new RegExp("\\.request-mode-head\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("display: flex", mode_head));
 assert.ok(!contains("grid-template-columns", mode_head));
