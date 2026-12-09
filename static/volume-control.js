@@ -97,7 +97,7 @@
     inlineStepRenderers.get(slider)?.(percent);
   }
 
-  function bind({ slider, value, mute, t, getValue, onInput, onCommit, getAutomatic, onAutomatic, bindInfo, closeInfo }) {
+  function bind({ slider, value, mute, t, getValue, onInput, onCommit, onStep, getAutomatic, onAutomatic, bindInfo, closeInfo }) {
     if (!slider || !value) return;
     const control = slider.parentElement;
     const panel = mute?.closest("#volume-panel, #remote-volume-panel");
@@ -202,17 +202,20 @@
     const stepClass = isRemote ? "ghost-button remote-step-button" : "toolbar-button ghost av-sync-step-button";
     const resetClass = isRemote ? "ghost-button remote-reset-button" : "toolbar-button ghost av-sync-reset-button";
     const inputClass = isRemote ? "remote-input-wrap" : "av-sync-input-wrap";
-    // Host inline -/+ beside the slider. CSS shows them only in the Android
-    // phone layout; elsewhere they stay in the DOM but are not rendered.
-    // Each press commits through the shared setter, which updates the local
-    // value synchronously and merges queued writes, so rapid presses step
-    // from the latest value and persist only the final one. Mute follows the
-    // shared commit rule: a nonzero result unmutes, 0 keeps the mute state.
-    const inlineSteps = isRemote ? [] : [-1, 1].map((direction) => {
+    // Inline -/+ beside the slider. CSS shows them in the Android phone Host
+    // layout and on every Remote; elsewhere they stay in the DOM unrendered.
+    // Each press commits through the client's shared setter (onStep, or
+    // onCommit), which updates the local value synchronously and merges
+    // queued writes, so rapid presses step from the latest value and persist
+    // only the final one. Mute follows the shared commit rule: a nonzero
+    // result unmutes, 0 keeps the mute state.
+    const inlineSteps = [-1, 1].map((direction) => {
       const button = document.createElement("button");
       const key = direction < 0 ? "player.volumeDecrease" : "player.volumeIncrease";
       button.type = "button";
-      button.className = "toolbar-button ghost av-sync-step-button volume-inline-step";
+      button.className = isRemote
+        ? "ghost-button remote-step-button volume-inline-step"
+        : "toolbar-button ghost av-sync-step-button volume-inline-step";
       button.dataset.volumeInlineStep = String(direction);
       button.dataset.i18nAriaLabel = key;
       button.dataset.i18nTitle = key;
@@ -231,7 +234,7 @@
         if (next === bounded(current)) return;
         gesture = null;
         if (!receiver) render(slider, value, next);
-        Promise.resolve(onCommit(next)).catch(() => {
+        Promise.resolve((onStep || onCommit)(next)).catch(() => {
           // The shared setter has rolled back and reported the error.
         }).finally(() => renderInlineSteps(getValue()));
         renderInlineSteps(getValue());
