@@ -9757,28 +9757,33 @@ body[data-tauri-platform="linux"] .app-shell {
   scrollbar-gutter: stable;
 }
 
+/* Account sync may add a roster action and a capacity status before the form,
+   and phone layouts hide the heading. Whatever precedes it, only the badge
+   stage takes the remaining height; the form and its action stay together. */
 .host-workspace-region .session-users-panel {
   height: 100%;
   min-height: 0;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
+.host-workspace-region .session-users-panel > * { flex: 0 0 auto; }
+
 .host-workspace-region .session-user-stage {
+  flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
 }
+
+.host-workspace-region .session-users-panel > #user-sync-roster { margin-top: 12px; }
+.host-workspace-region .session-users-panel > #user-sync-roster:not([hidden]) ~ .session-user-form { margin-top: 10px; }
 
 /* With an on-screen keyboard, let the user section scroll as one region
    instead of squeezing its badge list beneath the fixed form. */
 @media (max-height: 480px) {
-  .host-workspace-region .session-users-panel {
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-  }
-  .host-workspace-region .session-users-panel > * { flex: 0 0 auto; }
+  .host-workspace-region .session-users-panel { overflow-y: auto; }
+  .host-workspace-region .session-users-panel > .session-user-stage { flex: 0 0 auto; }
   .host-workspace-region .session-user-list { max-height: none; overflow: visible; }
 }
 

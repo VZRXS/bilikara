@@ -30,3 +30,7 @@
 #user-sync-message:empty, #user-sync-feedback:empty { display:none; }
 #user-sync-dialog [hidden], #user-sync-settings [hidden] {display:none;}
 #user-sync-settings .user-sync-tools > button[hidden] { display:none; }
+/* Routine capacity status below a "previously used names" action. */
+:is(#user-sync-pick-capacity, #user-sync-roster-capacity) {
+  margin:6px 0 0; color:var(--muted); font-size:13px; line-height:1.45;
+}

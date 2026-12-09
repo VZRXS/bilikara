@@ -943,6 +943,44 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
   }
 });
 
+// Account sync adds a roster action (and a capacity status) above the form.
+// Only the badge stage may take the spare height: the add action follows its
+// field and the badges follow the form, with the tools resident below them.
+test('phone and landscape Users keep the form, add action and badges together with account sync',{skip:!nativePhoneAvailable,timeout:120000},async t=>{
+  const {page,host}=await open(t,chromium,{viewport:{width:360,height:740}});
+  await host.api('/api/session-users/add',{name:'Second singer'});await go(page,'users');
+  await page.locator('.session-user-badge').nth(1).waitFor();
+  for(const viewport of [{width:360,height:740},{width:393,height:844},{width:412,height:915},{width:1180,height:820}]){
+    await page.setViewportSize(viewport);await settle(page);
+    for(const sync of ['off','roster','capacity']){
+      // Toggle and measure in one task so a live snapshot cannot hide the roster in between.
+      const g=await page.evaluate(sync=>{
+        state.data.user_sync={...(state.data.user_sync||{}),enabled:sync!=='off',status:sync==='off'?'unconfigured':'ready',generation:1,singer_capacity_reached:sync==='capacity'};
+        window.BilikaraUserSync.sync();
+        const box=s=>{const n=document.querySelector(s);if(!n||!n.getClientRects().length)return null;const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
+        return {layout:document.documentElement.dataset.hostLayout,panel:box('#session-users-panel'),roster:box('#user-sync-roster'),capacity:box('#user-sync-roster-capacity'),
+          form:box('#session-user-form'),input:box('#session-user-input'),add:box('#session-user-form button'),badge:box('.session-user-badge'),tools:box('.session-user-tools')};
+      },sync);
+      const label=JSON.stringify({viewport,sync,g});
+      assert.equal(Boolean(g.roster),sync!=='off',label);assert.equal(Boolean(g.capacity),sync==='capacity',label);
+      if(viewport.width<1000){
+        assert.equal(g.layout,'portrait',label);
+        assert.ok(Math.abs((g.roster||g.form).top-g.panel.top)<=1,'the first visible control starts the unframed page: '+label);
+        assert.ok(g.add.top-g.input.bottom>=8&&g.add.top-g.input.bottom<=12,'the add action follows its field: '+label);
+      }else assert.ok(Math.abs(g.add.top-g.input.top)<1,'the wide form keeps its field and action on one row: '+label);
+      assert.ok(g.form.height<=g.add.bottom-g.input.top+1,'the form owns no spare height: '+label);
+      assert.ok(g.badge.top-g.add.bottom>=8&&g.badge.top-g.add.bottom<=24,'the badges follow the form: '+label);
+      if(g.roster){
+        const above=g.capacity||g.roster;
+        assert.ok(g.form.top-above.bottom>=8&&g.form.top-above.bottom<=12,'the form follows the sync rows: '+label);
+        if(g.capacity)assert.ok(g.capacity.top-g.roster.bottom>=4&&g.capacity.top-g.roster.bottom<=8,label);
+      }
+      assert.ok(g.tools.top>=g.badge.bottom,'tools stay below the badges: '+label);
+      assert.ok(g.panel.bottom-g.tools.bottom>=0&&g.panel.bottom-g.tools.bottom<=24,'tools stay resident at the panel bottom: '+label);
+    }
+  }
+});
+
 test('Android user tools fill the unframed page bottom and the dock highlight leaves its full touch slot intact',{timeout:60000,skip:process.platform!=='linux'},async t=>{
   const {page}=await open(t,chromium);await go(page,'users');
   const placement=await page.locator('#session-users-panel').evaluate(n=>{const r=n.getBoundingClientRect(),f=n.querySelector('.session-user-tools').getBoundingClientRect();return {bottom:r.bottom-f.bottom,right:r.right-f.right,dockGap:document.getElementById('android-host-dock').getBoundingClientRect().top-f.bottom};});
