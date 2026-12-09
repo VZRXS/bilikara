@@ -192,7 +192,7 @@ impl NativeJsonClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Write, net::TcpListener, thread};
+    use std::{io::Write, net::TcpListener, sync::mpsc, thread};
     fn request() -> NativeJsonRequest {
         NativeJsonRequest {
             method: "POST".into(),
@@ -237,11 +237,11 @@ mod tests {
         assert!(value.destination(8080).is_ok());
     }
     fn server(response: &'static str) -> (u16, thread::JoinHandle<String>) {
-        delayed_server(response, Duration::ZERO)
+        server_when_ready(response, || true)
     }
-    fn delayed_server(
+    fn server_when_ready(
         response: &'static str,
-        delay: Duration,
+        can_reply: impl FnOnce() -> bool + Send + 'static,
     ) -> (u16, thread::JoinHandle<String>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -268,9 +268,9 @@ mod tests {
                 .unwrap_or(0);
             let mut body = vec![0; size];
             stream.read_exact(&mut body).unwrap();
-            thread::sleep(delay);
-            // The short-deadline negative case deliberately closes first.
-            let _ = stream.write_all(response.as_bytes());
+            if can_reply() {
+                let _ = stream.write_all(response.as_bytes());
+            }
             format!("{headers}{}", String::from_utf8(body).unwrap())
         });
         (port, worker)
@@ -329,7 +329,18 @@ mod tests {
     fn scanner_verification_retains_its_work_budget_without_relaxing_controls() {
         let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
         for verification in [false, true] {
-            let (port, worker) = delayed_server(reply, Duration::from_millis(150));
+            let (request_in_flight, request_finished) = mpsc::channel::<()>();
+            let (port, worker) = server_when_ready(reply, move || {
+                if verification {
+                    thread::sleep(Duration::from_millis(150));
+                    true
+                } else {
+                    // Hold the connection open until the caller returns. The
+                    // deadline keeps a regression from hanging this fixture.
+                    let _ = request_finished.recv_timeout(Duration::from_secs(5));
+                    false
+                }
+            });
             let value = client(port);
             assert!(
                 value
@@ -347,6 +358,7 @@ mod tests {
                 input.body = Some(serde_json::json!({"action":"enable","enabled":true}));
             }
             let result = value.execute(input);
+            drop(request_in_flight);
             let received = worker.join().unwrap();
             assert!(received.starts_with("POST /api/player/"));
             if verification {
