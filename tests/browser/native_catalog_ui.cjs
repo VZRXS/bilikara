@@ -1553,7 +1553,8 @@ const notes=path.resolve(output);
    }
   });
   await check('ratingEligibilityAndDismissal',async()=>{
-   await require('./remote_rating_dialog.cjs')(remote,items[0],notes);
+   try { await require('./remote_rating_dialog.cjs')(remote,items[0],notes); }
+   finally { await remote.reload();await remote.waitForFunction(()=>state.data?.capabilities); }
    measurements.remoteRatingEligibility={passed:true};
    for(const [client,page] of [['host',host]]) {
     const requests=[];let fail=false,release=null,queued=false;

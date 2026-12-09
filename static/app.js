@@ -15299,6 +15299,17 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
       const failed = results.filter((result) => result.error);
       if (failed.length) {
         delete video.dataset.bilikaraInternalPlay;
+        const captureClock = session.startupProgressProbe?.captureClock;
+        if (captureClock && captureClock === audio.bilikaraAudioClock && !captureClock.failure
+          && state.localShouldBePlaying && failed.every(result => result.error.name === "AbortError")) {
+          // Reloading audio and holding video for this DSP handoff cancel the
+          // old play requests. Let the captured clock and the original
+          // watchdog qualify startup from actual output and frame progress.
+          reportSplitStartupDiagnostic(video.dataset.playerItemId || "", video, audio,
+            `${prefix}-capture-abort-await-progress`);
+          syncSplitPlayer(video, audio, currentAvOffsetSeconds(), false);
+          return;
+        }
         const policyFailure = failed.find((result) => isPlaybackPolicyRejection(result.error));
         if (policyFailure) {
           handleRejection(policyFailure.mediaKind, policyFailure.error);
@@ -16415,6 +16426,10 @@ function ensureAudioPitchSource(audio) {
       // is first connected to Web Audio. A seek alone leaves its PCM on the
       // old timeline. Reopen the same resource with the graph already attached.
       if (wasPlaying) {
+        const probe = session.startupProgressProbe;
+        if (state.localPlaybackStartState === "starting" && probe?.generation === state.localPlaybackStartGeneration) {
+          probe.captureClock = audio.bilikaraAudioClock;
+        }
         session.avOffsetAlignment = true;
         session.avOffsetDriftTicks = 0;
         holdVideoForAudio(session.video);

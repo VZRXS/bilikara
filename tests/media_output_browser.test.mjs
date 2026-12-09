@@ -201,17 +201,27 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       });
       const remote=await remoteContext.newPage();remote.on('pageerror',e=>errors.push(e.message));
       await remote.goto(host.base+'/remote');await remote.waitForFunction(()=>document.title.includes('bilikara'));assert.match(await remote.title(),/bilikara/);
-      await remote.waitForFunction(()=>typeof state!=='undefined'&&state.data&&!state.remoteIdentityChecking);
-      await remote.evaluate(async()=>{applyRemoteIdentity(await apiPost('/api/remote-identity/register',{name:'Output visitor',claim:true}));state.eventSource?.close();fetchState=async()=>{};});
+      await remote.waitForFunction(()=>typeof state!=='undefined'&&state.data&&!state.remoteIdentityChecking&&state.eventSource);
+      await remote.evaluate(async()=>{
+        applyRemoteIdentity(await apiPost('/api/remote-identity/register',{name:'Output visitor',claim:true}));
+        // The rest of the test supplies snapshots. Clear pending reconnects as well as the stream.
+        closeEventStream();clearStateFallbackTimer();fetchState=async()=>{};
+      });
+      await remote.waitForFunction(()=>!state.stateFallbackFetchInFlight);
       await remote.locator('#remote-identity-modal').waitFor({state:'hidden'});
       const projected=JSON.parse(JSON.stringify(outputTransportFixture().localState(await host.api('/api/internet-remote/state'))));
       for(const source of ['local','public']) {
-        await remote.evaluate(({source,projected})=>{
-          if(source==='public')state.data=structuredClone(projected);
-          state.data.media_output={...state.data.media_output,schema_version:1,target:'purek',status:'streaming',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
-          state.data.player_status={item_id:state.data.current_item.id,playback_generation:state.data.playback_generation,is_paused:false,current_time:4,duration:120};
+        const accepted=await remote.evaluate(({source,projected})=>{
+          const next=structuredClone(source==='public'?projected:state.data);
+          next.state_revision=Math.max(currentStateRevision(),currentStateRevision(next))+1;
+          next.media_output={...next.media_output,schema_version:1,target:'purek',status:'streaming',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
+          next.player_status={item_id:next.current_item.id,playback_generation:next.playback_generation,is_paused:false,current_time:4,duration:120};
+          const accepted=applyStateSnapshot(next);
           render();
+          return accepted;
         },{source,projected});
+        assert.equal(accepted,true,`${source} snapshot is accepted`);
+        assert.equal(await remote.locator('#remote-ear-monitor').getAttribute('hidden')!==null,source==='public',`${source} snapshot applies ear-monitor visibility before any command response`);
         await remote.evaluate(()=>{if(!openPlaybackSheet())throw Error('Playback sheet unavailable: '+JSON.stringify({modal:anotherRemoteModalIsOpen(),item:!!state.data.current_item}));});
         await remote.locator('.playback-sheet-body:not([inert])').waitFor({state:'visible'});
         const card=remote.locator('[data-media-output="remote"]');await card.scrollIntoViewIfNeeded();
@@ -279,6 +289,9 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
           assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.avSync],[false,'remote-av-sync-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
           assert.deepEqual(rules.order,ordinaryOrder,'withdrawing ear-monitor capability preserves ordinary settings order');
           assert.deepEqual(rules.ordinaryRules,['1px','1px'],'withdrawing ear-monitor capability preserves the remaining dividers');
+          await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;
+            next.capabilities={...next.capabilities,ear_monitor:true};applyStateSnapshot(next);render();});
+          assert.equal((await dividers()).ear,true,'restoring the LAN capability shows the ear-monitor section again');
         }
         await remote.waitForFunction(()=>!state.playbackMetadataLayoutFrame&&!playbackSheetGesture?.active&&JSON.parse(state.playbackMetadataLayoutSignature||'{}').viewportHeight===780);
         await remote.locator('#playback-sheet-collapse').click();

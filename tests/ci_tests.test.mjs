@@ -149,11 +149,10 @@ test('Ubuntu package steps share bounded apt retries and a pinned archive cache'
   const retry = action.slice(install, save);
   assert.match(retry, /for attempt in 1 2 3; do/);
   assert.match(retry, /timeout --kill-after=15s 300s/);
-  assert.match(retry, /attempt=\$1\n\s+shift\n\s+if \(\( attempt > 1 \)\); then\n\s+echo .*\n\s+dpkg --configure -a \|\| \{/);
-  assert.match(retry, /dpkg_status=\$\?\n\s+echo "apt attempt \$attempt\/3: dpkg --configure -a failed \(exit \$dpkg_status\); continuing with apt" >&2\n\s+\}\n\s+fi\n\s+options=/);
-  assert.match(retry, /' bash "\$attempt" "\$\{packages\[@\]\}"; then/);
+  assert.match(retry, /apt-get .* update\n\s+if \(\( attempt > 1 \)\); then\n\s+echo .*\n\s+dpkg --configure -a \|\| \{/);
+  assert.match(retry, /dpkg_status=\$\?\n\s+echo .*repairing dependencies.*\n\s+apt-get "\$\{options\[@\]\}" --fix-broken --no-remove install -y\n\s+\}\n\s+fi/);
   assert.match(retry, /Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60/);
-  assert.match(retry, /apt-get .* update\n\s+apt-get .* install -y/);
+  assert.match(retry, /apt-get .* --download-only install -y "\$@"\n\s+' bash "\$attempt" "\$\{packages\[@\]\}" &&\n\s+sudo timeout --kill-after=15s 300s apt-get .* --no-download install -y "\$\{packages\[@\]\}"; then/);
   assert.ok(retry.includes('sleep "$((10 * 2 ** (attempt - 1)))"'));
   assert.match(retry, /if \(\( attempt == 3 \)\); then\n\s+exit "\$status"/);
   assert.doesNotMatch(retry, /continue-on-error|\|\|\s*true/);

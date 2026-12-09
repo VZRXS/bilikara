@@ -30,6 +30,76 @@ console.log(JSON.stringify({phase:state.localPlaybackStartState,videoCalls:video
   assert.equal(result.intent,true);assert.ok(result.reconciled>0);assert.equal(result.watchdog,true);
 });
 
+test('WebKit DSP capture owns both play aborts while the initial pair is still starting', async () => {
+  const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
+  const captureSource = await fixture._slice("function ensureAudioPitchSource", "function applyMediaVolume");
+  const result = await fixture.run_node(`
+Object.defineProperty(globalThis, 'navigator', {value: {userAgent: 'AppleWebKit/605.1.15 Safari/605.1.15'}, configurable: true});
+window.requestAnimationFrame = () => 1; window.cancelAnimationFrame = () => {};
+effectiveOffsetSeconds = 0;
+const video = new FakeMedia(20), audio = new FakeMedia(20);
+mountedVideo = video; mountedAudio = audio;
+state.hostPlaybackSession.video = video; state.hostPlaybackSession.audio = audio;
+let frames = 10, abortVideo, abortAudio, reloads = 0;
+video.getVideoPlaybackQuality = () => ({totalVideoFrames: frames});
+video.buffered = {length: 1, start: () => 0, end: () => 90};
+for (const media of [video, audio]) {
+  media.play = function() {
+    this.paused = false;
+    if (++this.playCalls > 1) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      if (this === video) abortVideo = reject;
+      else abortAudio = reject;
+    });
+  };
+}
+video.pause = function() { this.paused = true; abortVideo(new DOMException('Owned video hold', 'AbortError')); };
+audio.load = () => {
+  reloads++;
+  audio.seeking = true;
+  abortAudio(new DOMException('Owned audio reload', 'AbortError'));
+};
+window.AudioContext = function() {};
+state.audioContext = {
+  state: 'running', destination: {},
+  createGain: () => ({gain: {value: 1}, connect() {}}),
+  createMediaElementSource: () => ({connect() {}}),
+};
+globalThis.BilikaraAudioClock = {
+  AlignmentDelay: class { seconds() { return 0; } },
+  CapturedClock: class {
+    preparePlay() { return true; }
+    playPrepared(play) { return play(); }
+    seek() { this.pending = true; }
+    ready() {}
+    sync() {}
+    time() { return audio.currentTime; }
+    isOutputRunning() { return !this.pending && !audio.paused; }
+  },
+};
+state.localPlaybackStartState = 'pending';
+startSplitPlaybackPair(video, audio, {userGesture: true});
+const watchdog = state.hostPlaybackSession.startupWatchdogTimer;
+ensureAudioPitchSource(audio);
+await new Promise(resolve => setTimeout(resolve, 0));
+const pending = {phase: state.hostPlaybackSession.phase, intent: state.localShouldBePlaying,
+  watchdogPreserved: state.hostPlaybackSession.startupWatchdogTimer === watchdog,
+  retry: startupDiagnostics.some(entry => entry.eventName.endsWith('retry-scheduled'))};
+audio.seeking = false; audio.paused = false; audio.bilikaraAudioClock.pending = false;
+syncSplitPlayer(video, audio, 0);
+const beforeFrames = state.hostPlaybackSession.phase;
+video.currentTime = audio.currentTime = 20.2; frames += 3;
+syncSplitPlayer(video, audio, 0);
+console.log(JSON.stringify({pending, reloads, beforeFrames, phase: state.hostPlaybackSession.phase,
+  videoCalls: video.playCalls, audioCalls: audio.playCalls}));
+`, fixture.sync_source, fixture.startup_source, captureSource);
+  assert.deepEqual(result.pending, {phase: 'starting', intent: true, watchdogPreserved: true, retry: false});
+  assert.equal(result.reloads, 1);
+  assert.equal(result.beforeFrames, 'starting');
+  assert.equal(result.phase, 'playing');
+  assert.deepEqual([result.videoCalls, result.audioCalls], [2, 1]);
+});
+
 test('AV-delay precision does not inherit asynchronous seek duration [AIRPLAY-AV-DELAY]', async () => {
   const instance = Object.create(SplitPlayerSyncTest);
   await instance.setUpClass();

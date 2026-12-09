@@ -215,11 +215,13 @@ saves and caches from other workflows can temporarily exceed the target.
 
 Desktop/Linux checks, the frontend job and Android checks and bundles share
 the Ubuntu package installer. It refreshes apt indexes before each of up to
-three attempts, with 10 and 20 second backoffs and a five-minute limit per
-attempt. Before refreshing indexes on attempts two and three, it runs
-`dpkg --configure -a` to resume interrupted configuration. If dpkg returns
-an error, the installer logs its exit code and still runs apt. Apt uses five
-acquisition retries and 60-second HTTP/HTTPS timeouts.
+three attempts, with 10 and 20 second backoffs. Refreshing indexes and
+downloading packages share a five-minute limit. Installing the downloaded
+packages has its own five-minute limit and requires no downloads. On attempts
+two and three, `dpkg --configure -a` resumes interrupted configuration after
+the index refresh. If dpkg returns an error, apt repairs dependencies with
+`--fix-broken --no-remove` before downloading the requested packages. Apt uses
+five acquisition retries and 60-second HTTP/HTTPS timeouts.
 The official Actions cache stores only downloaded `.deb` archives, keyed by
 runner OS, architecture, image version and package-list hash. Apt reuses valid
 archives and downloads missing versions. The final failure fails the job.

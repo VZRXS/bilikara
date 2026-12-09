@@ -121,6 +121,22 @@ fn update<T>(operation: u64, action: impl FnOnce(&mut State) -> T) -> Option<T> 
     .ok()
     .flatten()
 }
+
+fn take_room_probe(operation: u64) -> Result<bool, ApiError> {
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        if state.operation != operation
+            || state.cancel.is_cancelled()
+            || !matches!(state.control, Some(Control::Probe))
+        {
+            return Ok(false);
+        }
+        state.control = None;
+        state.capability_probe_running = true;
+        Ok(true)
+    })
+}
+
 pub(super) fn platform() -> diagnostics::Platform {
     if cfg!(windows) {
         diagnostics::Platform::Windows
@@ -1504,13 +1520,9 @@ async fn play_session(
                 switch = true;
                 return Ok(());
             }
-            let probe=with_app(|app|{
-                let s=&mut app.native().cast;
-                if matches!(s.control,Some(Control::Probe)){s.control=None;Ok(true)}else{Ok(false)}
-            })?;
-            if probe {
+            if take_room_probe(id)? {
                 query_capabilities(&client,id,trace,connection,output.as_ref().map(|o|o.id),cancel).await;
-                update(id,|s|s.control_busy=false);
+                update(id, |s| s.control_busy = s.control.is_some());
             }
             let enabled = with_app(|app| Ok(app.native().cast.output_enabled))?;
             if !enabled {
@@ -1536,7 +1548,8 @@ async fn play_session(
                     })?;
                 }
                 update(id, |s| {
-                    s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None; s.control_busy = false;
+                    s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None;
+                    s.control_busy = matches!(s.control, Some(Control::Probe));
                     s.volume_host_gain = false;
                 });
                 // Keep the connection/room lease, but do not monitor the receiver
@@ -1557,6 +1570,9 @@ async fn play_session(
                             reserve_program(s, input.playback_generation, false);
                             app.native().revision += 1;
                         }
+                        return Ok(None);
+                    }
+                    if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
                     }
                     let snap = app.native_snapshot(true)?;
@@ -2408,6 +2424,18 @@ async fn play_show(
                 &mut last_health_probe,
             )
             .await?;
+            if take_room_probe(id)? {
+                query_capabilities(
+                    client,
+                    id,
+                    trace,
+                    connection,
+                    running.as_ref().map(|r| r.output),
+                    cancel,
+                )
+                .await;
+                update(id, |s| s.control_busy = s.control.is_some());
+            }
             let (enabled, picture, refused) = with_app(|app| {
                 let s = &app.native().cast;
                 Ok((s.output_enabled, s.picture, s.composite_refusal))
@@ -2445,7 +2473,7 @@ async fn play_show(
                     s.volume_host_gain = false;
                     s.composited = None;
                     s.composite_fallback = None;
-                    s.control_busy = false;
+                    s.control_busy = matches!(s.control, Some(Control::Probe));
                 });
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 continue;
@@ -2456,6 +2484,9 @@ async fn play_show(
                     let snap = app.native_snapshot(true)?;
                     let input = app.native_cast_input()?;
                     let s = &mut app.native().cast;
+                    if matches!(s.control, Some(Control::Probe)) {
+                        return Ok(None);
+                    }
                     s.owns_playback = true;
                     s.paused = s
                         .reconnect
@@ -2477,8 +2508,12 @@ async fn play_show(
                     s.playback_generation = input.playback_generation;
                     s.phase = Phase::Connecting;
                     app.native().revision += 1;
-                    Ok(app.native().cast.generation)
+                    Ok(Some(app.native().cast.generation))
                 })?;
+                let Some(generation) = generation else {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    continue;
+                };
                 *attempted_output = true;
                 let output = trace.begin_output(
                     &client.renderer().context,
@@ -3164,8 +3199,11 @@ fn reserve_program(s: &mut State, generation: u64, ready: bool) {
     s.phase = Phase::Active;
     s.playback_generation = generation;
     s.owns_playback = ready;
-    s.control_busy = ready;
-    s.control = None;
+    // A capability check belongs to the connected room across program changes.
+    if !matches!(s.control, Some(Control::Probe)) {
+        s.control = None;
+    }
+    s.control_busy = ready || s.control.is_some();
     s.error_code = None;
     s.position = 0.0;
     s.duration = 0.0;
@@ -4053,6 +4091,30 @@ fn presentation_elapsed(start: crate::experimental_libav::cast_mux::CastStart, d
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_program_refresh_keeps_a_queued_room_probe() {
+        let mut state = State {
+            phase: Phase::Active,
+            connected: true,
+            output_enabled: true,
+            control: Some(Control::Probe),
+            control_busy: true,
+            ..State::default()
+        };
+        // The worker already checked for Probe when the API enqueued it.
+        // Refreshing the empty program must leave it for the next iteration.
+        reserve_program(&mut state, 7, false);
+        assert!(matches!(state.control, Some(Control::Probe)));
+        assert!(state.control_busy);
+        assert_eq!(state.playback_generation, 7);
+        assert!(!state.owns_playback);
+
+        state.control = Some(Control::Restart);
+        reserve_program(&mut state, 8, false);
+        assert!(state.control.is_none());
+        assert!(!state.control_busy);
+    }
+
     #[test]
     fn stopped_position_retains_only_this_receivers_observation() {
         let duration = 193.0;
