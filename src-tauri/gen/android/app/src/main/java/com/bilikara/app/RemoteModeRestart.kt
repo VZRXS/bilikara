@@ -41,6 +41,11 @@ class RemoteModeRestart : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    // While the Host drains, this window shows the App theme colour the Remote
+    // page will use. It arrives with the Intent: this :restart process may hold
+    // a stale cached copy of the default process's preferences.
+    window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
+      RemoteBuiltin.background(RemoteBuiltin.theme(intent.getStringExtra("theme")))))
     peer = intent.extras?.getBinder("host")
     val binder = peer
     if (binder == null) { finish(); return }
@@ -68,8 +73,11 @@ class RemoteModeRestart : Activity() {
   private fun launchAfterDeath() {
     if (!gate.take(peer?.isBinderAlive != false, isFinishing || isDestroyed)) return
     val next = if (intent.action == REOPEN_HOST) NativeHostActivity::class.java else RemoteModeActivity::class.java
+    // Cross-fade between the two windows; the system scales or removes the
+    // animation when the user reduces motion.
     startActivity(Intent(this, next)
-      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+      android.app.ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out).toBundle())
     finishAndRemoveTask()
   }
 
@@ -90,14 +98,17 @@ class RemoteModeRestart : Activity() {
     internal fun reopenHostAfterDeath(activity: Activity) {
       activity.startActivity(Intent(activity, RemoteModeRestart::class.java).setAction(REOPEN_HOST)
         .putExtras(Bundle().apply { putBinder("host", Binder()) })
+        .putExtra("theme", RemoteBuiltin.theme(ModeRoute.preferences(activity).getString("theme", null)))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
     internal fun enter(activity: MainActivity, target: RemoteTarget, pausedItem: String, resume: RemoteResume?,
-                       complete: (Boolean) -> Unit) {
+                       theme: String?, language: String?, complete: (Boolean) -> Unit) {
       check(stopHandler == null)
       val prefs = ModeRoute.preferences(activity)
       check(prefs.edit().putString("target", RemoteTargetStorage.encode(target)).putString("pausedItem", pausedItem)
         .apply {
+          if (theme != null) putString("theme", theme) else remove("theme")
+          if (language != null) putString("language", language) else remove("language")
           RemoteResume.keys.forEach { remove(it) }
           if (resume != null) {
             putString("pausedVariant", resume.variantId)
@@ -134,6 +145,7 @@ class RemoteModeRestart : Activity() {
       try {
         activity.startActivity(Intent(activity, RemoteModeRestart::class.java)
           .putExtras(Bundle().apply { putBinder("host", host.binder) })
+          .putExtra("theme", theme)
           .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
       } catch (e: RuntimeException) {
         handler.removeCallbacksAndMessages(null)

@@ -38,7 +38,10 @@
       // countdown while this Host is still resolving its return from Remote.
       awaitingStartup: true,
       validate: target => call("validate-remote-target", {target}),
-      enter: (target, pausedItem, resume) => call("enter-remote-mode", {target, pausedItem, ...(resume ? {resume} : {})}),
+      // The App's bundled Remote follows this phone's theme and language.
+      enter: (target, pausedItem, resume) => call("enter-remote-mode", {target, pausedItem, ...(resume ? {resume} : {}),
+        appearance: {theme: document.documentElement.getAttribute("data-theme") || "light",
+          language: String(document.documentElement.lang || "zh").slice(0, 2)}}),
       startup: () => call("remote-mode-startup"),
       completeReturn: returnId => call("complete-remote-return", {returnId}),
     },

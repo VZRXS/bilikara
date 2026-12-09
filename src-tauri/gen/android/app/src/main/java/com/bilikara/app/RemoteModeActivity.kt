@@ -1,8 +1,19 @@
 package com.bilikara.app
 
+import android.animation.ValueAnimator
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.PixelCopy
+import android.view.ViewGroup
+import android.widget.ImageView
 import android.view.Gravity
 import android.view.View
 import android.webkit.*
@@ -47,8 +58,11 @@ internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: 
       message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
     val raw = message.data ?: return@addWebMessageListener
     if (raw.length > 100) return@addWebMessageListener
-    val action = runCatching { JSONObject(raw).getString("action") }.getOrNull() ?: return@addWebMessageListener
-    if (action == "hello" || action == "exit-remote-mode" ||
+    val message = runCatching { JSONObject(raw) }.getOrNull() ?: return@addWebMessageListener
+    val action = message.opt("action") as? String ?: return@addWebMessageListener
+    // Interface path or handshake tag only: no address, room or identity.
+    if (action == "fallback-host-page") android.util.Log.i("bilikara", "Remote fallback: ${RemoteBuiltin.reason(message.opt("reason"))}")
+    if (action == "hello" || action == "exit-remote-mode" || action == "fallback-host-page" ||
         target.isPublic && action in setOf("rescan-remote-mode", "room-form", "room-left")) onAction(action)
   }
 }
@@ -63,6 +77,35 @@ internal fun watchPublicRoom(view: WebView, deadline: RemoteLoadDeadline, curren
     }
   }, ready)
 }
+
+private const val PROBE_TIMEOUT = 3000
+private const val PROBE_LIMIT = 8 * 1024 * 1024
+
+// A state larger than the bound cannot be judged here; the page decides.
+private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray? {
+  val out = java.io.ByteArrayOutputStream()
+  val buffer = ByteArray(16 * 1024)
+  while (true) {
+    val read = read(buffer)
+    if (read < 0) return out.toByteArray()
+    if (out.size() + read > limit) return null
+    out.write(buffer, 0, read)
+  }
+}
+
+// After a fallback the hosted room page asks for the room password again. The
+// bundled page kept the one the user submitted for this session only; fill and
+// submit it once, then forget it. The identity field restores itself.
+private const val ROOM_AUTOFILL = """(()=>{const key="bilikara.builtinRemote.roomPassword";let value;
+  try{value=sessionStorage.getItem(key)}catch{return}if(!value)return;
+  // Earlier hosted pages insert the form only after their first request; wait
+  // for it within the 65-second join deadline.
+  let done=false;const observer=new MutationObserver(()=>fill());
+  const fill=()=>{const input=document.getElementById("internet-join-password");if(done||!input)return;
+    done=true;observer.disconnect();try{sessionStorage.removeItem(key)}catch{}input.value=value;
+    input.dispatchEvent(new Event("input",{bubbles:true}));const form=input.form;if(form?.requestSubmit)form.requestSubmit()};
+  observer.observe(document.documentElement,{childList:true,subtree:true});
+  setTimeout(()=>{observer.disconnect();try{sessionStorage.removeItem(key)}catch{}},65000);fill()})()"""
 
 /** Both Remote transports run without a Tauri WebView or Host bridges. */
 class RemoteModeActivity : AppCompatActivity() {
@@ -87,6 +130,19 @@ class RemoteModeActivity : AppCompatActivity() {
     cameraRequest = null
   }
   private lateinit var target: RemoteTarget
+  // This Remote session starts with the App's bundled page. It falls back to the
+  // Host-provided page at most once and never switches back within the session.
+  @Volatile private var builtin = false
+  private var fellBack = false
+  private var builtinManifest: Set<String> = emptySet()
+  private var theme: String? = null
+  private var language: String? = null
+  private var overlay: View? = null
+  // Armed by a fallback, then bound to the next real document: a same-document
+  // URL change (the restored invitation) must not consume it.
+  private var autofillRoom = false
+  private var autofillDocument = false
+  private val documentGate = RemoteBuiltin.DocumentGate()
   private var relayLookup: Job? = null
   private val relayLease = TurnRelayLease { endpoints, applied ->
     if (!ModeNetworkPolicy.install(target, endpoints, applied) && endpoints.isEmpty()) applied()
@@ -175,8 +231,17 @@ class RemoteModeActivity : AppCompatActivity() {
     val prefs = ModeRoute.preferences(this)
     target = RemoteTargetStorage.read(prefs.getString("target", null)) ?: run { ModeRoute.openHost(this); return }
     check(prefs.edit().putInt("task", taskId).commit())
+    theme = RemoteBuiltin.theme(prefs.getString("theme", null))
+    language = RemoteBuiltin.language(prefs.getString("language", null))
+    builtinManifest = runCatching {
+      assets.open(RemoteBuiltin.MANIFEST).bufferedReader().use { RemoteBuiltin.parseManifest(it.readText()) }
+    }.getOrDefault(emptySet())
+    builtin = "remote.html" in builtinManifest && RemoteBuiltin.SCRIPT in builtinManifest
     enableEdgeToEdge()
-    frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    // Paint the Remote page colour of this App's theme before any document frame.
+    val background = RemoteBuiltin.background(theme)
+    window.setBackgroundDrawable(ColorDrawable(background))
+    frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(background) }
     setContentView(frame)
     HostWindowInsets.install(frame)
     fallback = MaterialButton(this).apply {
@@ -224,15 +289,92 @@ class RemoteModeActivity : AppCompatActivity() {
       marginEnd = (14 * resources.displayMetrics.density).roundToInt()
     })
     deadline.start { showError(target) }
+    // A LAN Host is probed natively while the WebView policy is applied: the
+    // probe joins through /remote (no intermediate page in the WebView) and
+    // selects the Host's own page only when the Host itself rejects the core
+    // state contract. Network failure leaves the bundled page to retry.
+    var policyReady = false
+    var probeDone = !builtin || target.isPublic
+    fun proceed() {
+      if (policyReady && probeDone && generation == attempt && !exiting && !isDestroyed && !isFinishing) load(target)
+    }
+    if (!probeDone) lifecycleScope.launch {
+      val probe = withContext(Dispatchers.IO) { probe(target) }
+      if (generation != attempt) return@launch
+      if (probe == RemoteBuiltin.Probe.HOST_PAGE && builtin) { builtin = false; fellBack = true }
+      probeDone = true
+      proceed()
+    }
     if (!ModeNetworkPolicy.install(target) {
-        runOnUiThread { if (generation == attempt && !exiting && !isDestroyed && !isFinishing) load(target) }
+        runOnUiThread { policyReady = true; proceed() }
       }) showError(target)
+  }
+
+  private fun openLan(target: RemoteTarget, path: String) =
+    // Direct, like the WebView's LAN bypass: never through a system HTTP proxy.
+    (java.net.URL(target.origin + path).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection).apply {
+      connectTimeout = PROBE_TIMEOUT
+      readTimeout = PROBE_TIMEOUT
+      instanceFollowRedirects = false
+      useCaches = false
+      CookieManager.getInstance().getCookie(target.origin)?.let { setRequestProperty("Cookie", it) }
+    }
+
+  /** The Host's LAN entry, made natively before each bundled document: it keeps
+   * or (after a data reset retired the old one) issues the device cookie, so the
+   * WebView never shows the intermediate entry page. Without any cookie and no
+   * reply, the network entry path remains. Runs off the main thread. */
+  private fun joinLan(target: RemoteTarget): RemoteBuiltin.Join {
+    val cookies = CookieManager.getInstance()
+    var answered = false
+    try {
+      val entry = openLan(target, "/remote")
+      try {
+        answered = RemoteBuiltin.entryAnswered(entry.responseCode)
+        val header = entry.headerFields.entries.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }?.value
+        RemoteBuiltin.entryCookie(header)?.let { cookies.setCookie(target.origin, it); cookies.flush() }
+      } finally { entry.disconnect() }
+    } catch (_: java.io.IOException) {
+    } catch (_: RuntimeException) {
+    }
+    return when {
+      cookies.getCookie(target.origin)?.contains("bilikara_native=") == true -> RemoteBuiltin.Join.COOKIE
+      answered -> RemoteBuiltin.Join.ANSWERED_WITHOUT_COOKIE
+      else -> RemoteBuiltin.Join.UNREACHABLE
+    }
+  }
+
+  private fun probe(target: RemoteTarget): RemoteBuiltin.Probe {
+    return try {
+      // A Host that answers its entry without a device cookie (the Python source
+      // Host or an older one) serves its own page for the whole session.
+      when (joinLan(target)) {
+        RemoteBuiltin.Join.COOKIE -> {}
+        RemoteBuiltin.Join.ANSWERED_WITHOUT_COOKIE -> return RemoteBuiltin.Probe.HOST_PAGE
+        RemoteBuiltin.Join.UNREACHABLE -> return RemoteBuiltin.Probe.UNKNOWN
+      }
+      val state = openLan(target, "/api/state")
+      try {
+        state.setRequestProperty("Accept", "application/json")
+        val status = state.responseCode
+        if (status !in 200..299) return RemoteBuiltin.classifyState(status, null)
+        val bytes = state.inputStream.use { it.readNBytesCompat(PROBE_LIMIT) } ?: return RemoteBuiltin.Probe.UNKNOWN
+        RemoteBuiltin.classifyState(status, RemoteBuiltin.stateShape(String(bytes, Charsets.UTF_8)))
+      } finally { state.disconnect() }
+    } catch (_: java.io.IOException) {
+      RemoteBuiltin.Probe.UNKNOWN
+    } catch (_: RuntimeException) {
+      RemoteBuiltin.Probe.UNKNOWN
+    }
   }
 
   private fun load(target: RemoteTarget) {
     // Keep the native exit reachable while loading. Reveal the document once
     // its own header (or the old-page fallback) has claimed its final height.
-    val view = WebView(this).apply { visibility = View.INVISIBLE }
+    val view = WebView(this).apply {
+      visibility = View.INVISIBLE
+      setBackgroundColor(RemoteBuiltin.background(theme))
+    }
     page = view
     installTurnBridge(view)
     installEarPlaybackBridge(view)
@@ -267,6 +409,7 @@ class RemoteModeActivity : AppCompatActivity() {
         "rescan-remote-mode" -> leave(true)
         "room-form" -> { roomFormReady = true; claimExit(); revealPublicRoom() }
         "room-left" -> leavingRoom?.run()
+        "fallback-host-page" -> fallBack(view)
       }
     }
     view.webViewClient = object : WebViewClient() {
@@ -278,6 +421,7 @@ class RemoteModeActivity : AppCompatActivity() {
         return true
       }
       override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
+        builtinResponse(request)?.let { return it }
         if (if (request.isForMainFrame) target.allowsDocument(request.url.toString()) else target.allows(request.url.toString())) return null
         val image = RemoteCover.fetch(request.url.toString(), request.method, request.isForMainFrame,
           request.requestHeaders.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value)
@@ -292,6 +436,9 @@ class RemoteModeActivity : AppCompatActivity() {
         cameraRequest?.deny()
         cameraRequest = null
         if (target.isPublic && !target.allowsDocument(url)) { showError(target); return }
+        // A redirect starts the document again; keep the armed fill until it finishes.
+        autofillDocument = autofillDocument || autofillRoom
+        autofillRoom = false
         roomFormReady = false
         headerReady = false
         deadline.start { showError(target) }
@@ -310,6 +457,11 @@ class RemoteModeActivity : AppCompatActivity() {
             page === v && target.allowsDocument(current) && current.substringBefore('#') == committed.substringBefore('#')
           }) { fallback.visibility = View.GONE }
           v.visibility = View.VISIBLE
+          hideOverlay()
+          if (autofillDocument && target.isPublic) {
+            autofillDocument = false
+            v.evaluateJavascript(ROOM_AUTOFILL, null)
+          }
         }
       }
       override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -352,7 +504,107 @@ class RemoteModeActivity : AppCompatActivity() {
     view.loadUrl(target.entry)
   }
 
+  /** Bundled Remote bytes for an allowlisted GET, or null for the network path.
+   * A LAN document is bundled only once the Host has issued its device cookie. */
+  private fun builtinResponse(request: WebResourceRequest): WebResourceResponse? {
+    if (!builtin) return null
+    if (request.isForMainFrame) {
+      val served = builtinAsset(request)
+      documentGate.mainFrame(served != null)
+      return served
+    }
+    // A network document keeps its own scripts and styles: no mixed page.
+    return if (documentGate.bundled) builtinAsset(request) else null
+  }
+
+  private fun builtinAsset(request: WebResourceRequest): WebResourceResponse? {
+    val name = RemoteBuiltin.assetFor(target, request.url.toString(), request.method, request.isForMainFrame,
+      builtinManifest) ?: return null
+    if (request.isForMainFrame && !target.isPublic && joinLan(target) != RemoteBuiltin.Join.COOKIE) return null
+    val bytes = runCatching { assets.open("${RemoteBuiltin.ASSET_ROOT}/$name").use { it.readBytes() } }
+      .getOrNull() ?: return null
+    val body = if (name != "remote.html") bytes else RemoteBuiltin.document(String(bytes, Charsets.UTF_8), target,
+      nativeHost = !target.isPublic, theme = theme, language = language)?.toByteArray(Charsets.UTF_8) ?: return null
+    val mime = RemoteBuiltin.mime(name)
+    val text = mime.startsWith("text/") || mime == "application/json" || mime == "image/svg+xml"
+    return WebResourceResponse(mime, if (text) "UTF-8" else null, 200, "OK", RemoteBuiltin.headers(target),
+      body.inputStream())
+  }
+
+  /** The bundled page reported that the Host rejects its core contract. Reload
+   * the same entry from the Host (or the hosted room page) once, behind a still
+   * image of the current page. */
+  private fun fallBack(view: WebView) {
+    if (!builtin || fellBack || exiting || page !== view) return
+    fellBack = true
+    showOverlay {
+      if (page !== view || exiting) return@showOverlay
+      val reload = object : Runnable {
+        override fun run() {
+          frame.removeCallbacks(this)
+          if (leavingRoom === this) leavingRoom = null
+          if (page !== view || exiting) return
+          builtin = false
+          // The hosted room page removed its invitation fragment, so loading the
+          // entry again would only change the fragment. Restore it and reload.
+          if (target.isPublic) view.evaluateJavascript(
+            "history.replaceState(null,'',${JSONObject.quote(target.entry)});location.reload()", null)
+          else view.loadUrl(target.entry)
+        }
+      }
+      if (!target.isPublic) { reload.run(); return@showOverlay }
+      // One peer per room identity: leave before the hosted page joins again.
+      autofillRoom = true
+      leavingRoom = reload
+      frame.postDelayed(reload, 3500)
+      view.evaluateJavascript("""(()=>{const t=window.BilikaraRemoteTransport;
+        if(t?.leaveAndroidRoom){t.leaveAndroidRoom();return true}
+        t?.disconnect?.();return false})()""") { queued ->
+        if (queued != "true" && leavingRoom === reload) reload.run()
+      }
+    }
+  }
+
+  private fun animationsEnabled() = if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled()
+    else Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+
+  // A still image of the current page covers the reload; a solid theme colour
+  // stands in when the window cannot be copied.
+  private fun showOverlay(then: () -> Unit) {
+    val image = ImageView(this).apply {
+      setBackgroundColor(RemoteBuiltin.background(theme))
+      scaleType = ImageView.ScaleType.FIT_XY
+      isClickable = true
+    }
+    fun attach(bitmap: Bitmap?) {
+      if (isDestroyed || isFinishing) return
+      bitmap?.let(image::setImageBitmap)
+      overlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
+      addContentView(image, ViewGroup.LayoutParams(-1, -1))
+      overlay = image
+      then()
+    }
+    if (Build.VERSION.SDK_INT < 26 || frame.width <= 0 || frame.height <= 0) { attach(null); return }
+    val bitmap = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
+    val origin = IntArray(2).also(frame::getLocationInWindow)
+    try {
+      PixelCopy.request(window, Rect(origin[0], origin[1], origin[0] + frame.width, origin[1] + frame.height), bitmap,
+        { result -> attach(if (result == PixelCopy.SUCCESS) bitmap else null) }, Handler(Looper.getMainLooper()))
+    } catch (_: IllegalArgumentException) {
+      attach(null)
+    }
+  }
+
+  private fun hideOverlay(immediately: Boolean = false) {
+    val view = overlay ?: return
+    overlay = null
+    val remove = { (view.parent as? ViewGroup)?.removeView(view); Unit }
+    if (immediately || !animationsEnabled()) remove()
+    else view.animate().alpha(0f).setDuration(200).withEndAction(remove).start()
+  }
+
   private fun discardPage(relaysCleared: (() -> Unit)? = null) {
+    hideOverlay(immediately = true)
     releaseEarPlayback()
     attempt++
     deadline.cancel()

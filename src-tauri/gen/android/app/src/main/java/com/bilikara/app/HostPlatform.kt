@@ -113,7 +113,11 @@ internal class HostPlatform(private val activity: AppCompatActivity,
               RemoteResume.validated(hint.opt("itemId"), hint.opt("variantId"),
                 hint.opt("currentTime").takeUnless { it == JSONObject.NULL })
             }?.takeIf { it.itemId == pausedItem }
-            RemoteModeRestart.enter(activity as MainActivity, target, pausedItem, resume) { started ->
+            // Appearance is a closed set; anything else keeps the Remote's own setting.
+            val appearance = input.optJSONObject("appearance")
+            val theme = RemoteBuiltin.theme(appearance?.opt("theme") as? String)
+            val language = RemoteBuiltin.language(appearance?.opt("language") as? String)
+            RemoteModeRestart.enter(activity as MainActivity, target, pausedItem, resume, theme, language) { started ->
               result.put("ok", started)
               if (!started) result.put("error", "remote_mode_handoff_timeout")
               runCatching { reply.postMessage(result.toString()) }
