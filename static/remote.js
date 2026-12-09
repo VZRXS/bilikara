@@ -7675,6 +7675,7 @@ async function openPoolConfigSheet() {
   state.poolConfigData = { ...state.data?.gatcha_pool_config };
   elements.poolConfigSheet.classList.remove("hidden");
   elements.poolConfigSheet.setAttribute("aria-hidden", "false");
+  window.BilikaraCatalogCategories?.resetScopeView(elements.poolConfigScope);
   renderPoolConfigSheet();
   poolConfigSetMessage(t("gatcha.poolLoading"));
   requestAnimationFrame(() => {

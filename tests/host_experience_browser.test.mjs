@@ -347,6 +347,13 @@ test('karaoke stats discards late replies and queued refreshes after close', {
   }
 });
 
+// The scope picker replaces the former dropdown: a view tab, then a cover or tag.
+async function chooseScope(page, value) {
+  const view = value === 'pool' ? 'pool' : value.slice(0, value.indexOf(':'));
+  await page.locator(`[data-scope-view="${view}"]`).click();
+  if (view !== 'pool') await page.locator(`[data-scope-value="${value}"]`).click();
+}
+
 for (const scale of [1, 1.25, 1.5]) {
   test(`desktop Gacha pool geometry at ${scale * 100}% display scaling`, {skip: nativeLimit, timeout: 120000}, async t => {
     const {page} = await open(t, chromium, 'host', {deviceScaleFactor: scale}, true);
@@ -365,7 +372,6 @@ for (const scale of [1, 1.25, 1.5]) {
       for (const lang of ['zh', 'en', 'ja']) {
         await page.evaluate(lang => setLanguage(lang), lang);
         await page.locator('#gatcha-pool-config-toggle').click();
-        const scope = page.locator('#gatcha-pool-scope');
         await page.waitForFunction(() => !elements.poolConfigScope.disabled && !state.poolConfigLoading);
         for (const theme of ['light', 'dark', 'blue']) {
           await page.evaluate(theme => applyTheme(theme), theme);
@@ -378,7 +384,7 @@ for (const scale of [1, 1.25, 1.5]) {
             const one = selector => box(card.querySelector(selector));
             return {
               layout: document.documentElement.dataset.hostColumns, dpr: devicePixelRatio,
-              card: box(card), header: one('.selection-modal-head'), scope: one('#gatcha-pool-scope'),
+              card: box(card), header: one('.selection-modal-head'), scope: one('[data-gatcha-scope-tabs]'),
               weight: one('#gatcha-pool-weight-label'), slider: one('#gatcha-pool-weight-slider'),
               list: one('.pool-config-source-list'), actions: one('.selection-modal-actions'),
               overflowingOption: [...card.querySelectorAll('.pool-config-option')].some(node => node.scrollWidth > node.clientWidth + 1),
@@ -391,7 +397,7 @@ for (const scale of [1, 1.25, 1.5]) {
           layouts.add(bounds.layout);
           const detail = JSON.stringify({width, lang, theme, ...bounds});
           assert.equal(bounds.dpr, scale);
-          assert.equal(bounds.scope.height, 34, detail);
+          assert.equal(bounds.scope.height, 48, detail);
           assert.equal(bounds.overflowingOption, false, detail);
           for (const {title, tools, button} of bounds.headings) {
             assert.ok(bounds.slider.bottom <= Math.min(title.top, tools.top) + 0.5, detail);
@@ -404,16 +410,20 @@ for (const scale of [1, 1.25, 1.5]) {
           }
           assert.ok(bounds.card.left >= 0 && bounds.card.right <= width && bounds.card.top >= 0
             && bounds.actions.bottom <= height && bounds.list.height > 0, detail);
-          await scope.selectOption('tag:宝可梦系列');
+          await chooseScope(page, 'tag:宝可梦系列');
           assert.equal(await page.locator('#gatcha-pool-weight-slider').boundingBox(), null);
           assert.equal(await page.locator('#gatcha-pool-source-list').boundingBox(), null);
-          const compact = await page.locator('.gatcha-pool-config-card').evaluate(node => ({
-            height: node.offsetHeight,
-            gap: node.querySelector('.selection-modal-actions').getBoundingClientRect().top
-              - node.querySelector('.gatcha-scope-row').getBoundingClientRect().bottom,
-          }));
-          assert.ok(compact.height < bounds.card.height && compact.gap >= 0 && compact.gap <= 16, JSON.stringify(compact));
-          await scope.selectOption('pool');
+          // Tags replace the personal pool in the same scroll owner; no empty
+          // band is left between the list, its summary and the actions.
+          const picked = await page.locator('.gatcha-pool-config-card').evaluate(node => {
+            const box = selector => node.querySelector(selector).getBoundingClientRect();
+            const panel = box('[data-gatcha-scope-panel]'), summary = box('[data-gatcha-scope-summary]'), actions = box('.selection-modal-actions');
+            return {card: node.getBoundingClientRect().bottom, panel: panel.height, listGap: summary.top - panel.bottom,
+              actionGap: actions.top - summary.bottom, actions: actions.bottom};
+          });
+          assert.ok(picked.panel > 0 && picked.listGap >= 0 && picked.listGap <= 16
+            && picked.actionGap >= 0 && picked.actionGap <= 16 && picked.actions <= height, JSON.stringify(picked));
+          await chooseScope(page, 'pool');
         }
         await page.locator('#gatcha-pool-config-modal-cancel').click();
       }
@@ -640,14 +650,17 @@ for (const role of ['host', 'remote']) {
     for (const [choice, title] of Object.entries(choices)) {
       await page.locator('#gatcha-pool-config-toggle').click();
       const select = page.locator('#gatcha-pool-scope');
-      await select.waitFor({state: 'visible'});
+      const tabs = page.locator('[data-gatcha-scope-tabs]');
+      await tabs.waitFor({state: 'visible'});
       assert.equal(await select.inputValue(), saved.scope);
-      const geometry = await select.evaluate(node => {
-        const r = node.getBoundingClientRect(), label = node.closest('label').getBoundingClientRect();
-        return {height: r.height, layoutHeight: node.offsetHeight, inside: r.left >= label.left && r.right <= label.right + 1};
+      const geometry = await tabs.evaluate(node => {
+        const r = node.getBoundingClientRect();
+        return {height: r.height, inside: [...node.children].every(tab => {
+          const b = tab.getBoundingClientRect();
+          return b.left >= r.left && b.right <= r.right + 1 && b.height === 48;
+        })};
       });
-      assert.equal(geometry.layoutHeight, 34);
-      assert.ok(geometry.inside && Math.abs(geometry.height - 34) < 0.5, JSON.stringify(geometry));
+      assert.ok(geometry.inside && Math.abs(geometry.height - 48) < 0.5, JSON.stringify(geometry));
       const sections = page.locator('[data-gatcha-personal-pool]');
       const visibleSections = page.locator('[data-gatcha-personal-pool]:visible');
       const weight = page.locator('#gatcha-pool-weight-slider');
@@ -663,11 +676,11 @@ for (const role of ['host', 'remote']) {
         assert.equal(await visibleSections.count(), 0);
       }
       const originalUid = await uid.elementHandle();
-      await select.selectOption(choice);
+      await chooseScope(page, choice);
       assert.ok(await sections.count() >= 2);
       assert.equal(await visibleSections.count(), 0);
       assert.ok(await sections.evaluateAll(nodes => nodes.every(node => node.getClientRects().length === 0)));
-      await select.selectOption('pool');
+      await chooseScope(page, 'pool');
       assert.equal(await visibleSections.count(), await sections.count());
       assert.equal(await sourceInput.inputValue(), '123456');
       assert.equal(await sourceInput.evaluate((node, original) => node === original, originalSourceInput), true);
@@ -675,7 +688,7 @@ for (const role of ['host', 'remote']) {
       assert.equal(await weight.inputValue(), '1');
       assert.equal(await uid.isChecked(), false);
       assert.equal(await folder.isChecked(), false);
-      await select.selectOption(choice);
+      await chooseScope(page, choice);
       await page.locator(role === 'host' ? '#gatcha-pool-config-modal-reset' : '#gatcha-pool-config-sheet-reset').click();
       assert.equal(await select.inputValue(), 'pool');
       assert.equal(await weight.inputValue(), '1');
@@ -683,10 +696,10 @@ for (const role of ['host', 'remote']) {
       assert.equal(await folder.isChecked(), false);
       assert.equal(await uid.evaluate((node, original) => node === original, originalUid), true);
       await originalUid.dispose();
-      await select.selectOption(choice);
+      await chooseScope(page, choice);
       const save = page.locator(role === 'host' ? '#gatcha-pool-config-modal-save' : '#gatcha-pool-config-sheet-save');
       await save.click();
-      await select.waitFor({state: 'hidden'});
+      await tabs.waitFor({state: 'hidden'});
       assert.equal(saved.scope, choice);
       assert.equal(saved.uid_weight, 1);
       assert.deepEqual(saved.excluded_uids, ['123']);

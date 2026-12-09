@@ -20695,6 +20695,7 @@ async function openPoolConfigModal() {
   );
   elements.poolConfigModal.classList.remove("hidden");
   poolConfigSetMessage(t("gatcha.poolLoading"));
+  window.BilikaraCatalogCategories?.resetScopeView(elements.poolConfigScope);
   renderPoolConfigModal();
   elements.poolConfigModalClose?.focus({ preventScroll: true });
   try {

@@ -322,3 +322,22 @@ test('returning to the idle view after a failed redraw clears the failure dim on
     assert.equal(await page.locator('#gatcha-dice').getAttribute('data-dice-phase'), 'idle', kind);
   }
 });
+
+test('Remote plays one complete throw, then compacts the landed die above the result', {skip, timeout: 90000}, async t => {
+  const {page, draws, draw} = await open(t, 'remote', {theme: 'blue'});
+  assert.deepEqual(await page.locator('#gatcha-dice').evaluate(stage => [
+    stage.getBoundingClientRect().height, getComputedStyle(stage).getPropertyValue('--gatcha-dice-scale').trim()]), [138, '3']);
+  await draw.click();
+  assert.equal(await draw.getAttribute('aria-busy'), 'true');
+  await idle(page);
+  const result = await log(page);
+  assert.deepEqual(result.phases, ['intro', 'settle', 'done']);
+  const busy = result.doneAt - result.clickAt;
+  assert.ok(busy >= 1100 && busy < 4000, `one full throw before the result (${busy} ms)`);
+  assert.ok(result.reveal.some(name => name.includes('is-gatcha-pixel-pop')));
+  assert.equal(draws.count, 1);
+  assert.equal(await page.locator('#gatcha-result-view').isVisible(), true);
+  assert.deepEqual(await page.locator('#gatcha-dice').evaluate(stage => [
+    stage.getBoundingClientRect().height, getComputedStyle(stage).getPropertyValue('--gatcha-dice-scale').trim()]), [76, '2']);
+  assert.ok((await spritePixels(page)).cyan > 0, 'the blue sprite is drawn on the Remote');
+});
