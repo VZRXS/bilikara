@@ -3,4 +3,9 @@
     <style name="Theme.bilikara" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <!-- Customize your theme here. -->
     </style>
+    <!-- Remote handoff windows paint the App theme colour themselves (set in
+         onCreate from the stored appearance); no light starting window. -->
+    <style name="Theme.bilikara.Handoff">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>
