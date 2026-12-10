@@ -478,10 +478,13 @@ for (const role of ['host', 'remote']) {
     assert.equal(await panel.locator('.chip-few').count(),6);
     assert.equal(await panel.locator('.scope-chip').evaluate(n=>n.tagName),'SPAN');
     assert.equal(await panel.locator('.anon').evaluate(el=>getComputedStyle(el).fontStyle),'italic');
+    assert.equal(await panel.locator('.deck-nav, .deck-count').count(),0);
     if(role==='host') {
       const stage=await page.locator('.left-column').boundingBox(), rect=await panel.boundingBox();
       assert.ok(rect.x >= stage.x+stage.width-1);
       assert.equal(await panel.evaluate(el=>el.matches(':modal')),false);
+      assert.equal(await panel.locator('.desk-scroll').evaluate(el=>getComputedStyle(el).overflowY),'auto');
+      assert.equal(await panel.locator('.deck-hint, .deck, .progress').count(),0);
       assert.ok(rect.height>240);
       assert.ok(await panel.locator('.sc--song .sc-inner').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length===2));
       const moon = await panel.locator('.night-moon').boundingBox(), clock = await panel.locator('.night-clock').boundingBox();
@@ -504,30 +507,141 @@ for (const role of ['host', 'remote']) {
       }
     } else {
       assert.equal(await panel.evaluate(el=>el.matches(':modal')),true);
-      await panel.locator('[data-act=next]').click();
-      await panel.locator('.sc--song.is-active').waitFor();
-      assert.deepEqual(await panel.locator('.progress .done').evaluateAll(nodes=>nodes.map(n=>n.dataset.go)),['0']);
+      const hint = panel.locator('.deck-hint');
+      const liveCount = panel.locator('.sr-only[aria-live=polite]');
+      const shown = async () => {
+        await panel.locator('.deck-hint.is-visible').waitFor();
+        await page.waitForFunction(()=>getComputedStyle(document.querySelector('#play-stats .deck-hint')).opacity==='1');
+      };
+      const faded = () => page.waitForFunction(()=>getComputedStyle(document.querySelector('#play-stats .deck-hint')).opacity==='0');
+      const staysHidden = async () => {
+        await hint.evaluate(n=>new Promise((resolve,reject)=>setTimeout(()=>{
+          if (n.classList.contains('is-visible')) reject(new Error('The hint appeared again'));
+          else resolve();
+        },500)));
+        assert.equal(await hint.evaluate(n=>getComputedStyle(n).opacity),'0');
+      };
+      // Open in desktop mode and reach the final poster without navigating a phone deck.
+      await panel.locator('[data-act=close]').click();
+      await page.setViewportSize({width:701,height:360});
+      await entry.click();
+      const desktopList = panel.locator('.desk-scroll');
+      await desktopList.locator('.sc--summary').waitFor({state:'attached'});
+      assert.equal(await hint.count(),0);
+      await desktopList.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+      await desktopList.locator('.sc--summary.play').waitFor();
+      await page.setViewportSize({width:360,height:760});
+      await panel.locator('.sc--summary.is-active').waitFor();
+      assert.equal(await liveCount.textContent(),'6 / 6');
+      await staysHidden();
+      await panel.locator('[data-act=close]').click();
+      await entry.click();
+
+      assert.equal(await liveCount.textContent(),'1 / 6');
+      assert.deepEqual(await liveCount.evaluate(el=>[el.offsetWidth,el.offsetHeight]),[1,1]);
+      await shown();
+      const geometry = await hint.evaluate(el=>{
+        const chip=el.getBoundingClientRect(), card=el.parentElement.querySelector('.is-active').getBoundingClientRect();
+        const x=chip.left+chip.width/2, y=chip.top+chip.height/2;
+        return {size:[chip.width,chip.height], offset:[x-card.right,y-(card.top+card.height/2)],
+          bottom:el.parentElement.getBoundingClientRect().bottom-card.bottom,
+          hit:!!document.elementFromPoint(x,y)?.closest('.deck'), pointer:getComputedStyle(el).pointerEvents,
+          motion:[...el.querySelectorAll('path')].map(path=>getComputedStyle(path).animationName),
+          fade:getComputedStyle(el).transitionDuration};
+      });
+      assert.deepEqual(geometry,{size:[32,32],offset:[0,0],bottom:20,hit:true,pointer:'none',motion:['none','none'],fade:'0.12s'});
+      assert.equal(await hint.getAttribute('aria-hidden'),'true');
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await shown();
+      await panel.locator('[data-range=all]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await shown();
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      await panel.evaluate(el=>el.getAnimations().find(animation=>animation.animationName==='stats-panel-in')?.finished);
+      const motion = await hint.evaluate(async el=>{
+        const chevron=el.querySelector('.hint-chevron'), style=getComputedStyle(chevron);
+        const hop=chevron.getAnimations()[0];
+        hop.pause();
+        await hop.ready;
+        const position = time => {
+          hop.currentTime=240+time;
+          return chevron.getBoundingClientRect().x;
+        };
+        const start=position(0);
+        const offsets=[240,440,600,700,1300].map(time=>Number((position(time)-start).toFixed(2)));
+        hop.play();
+        return {name:style.animationName, duration:style.animationDuration, ease:style.animationTimingFunction,
+          fade:getComputedStyle(el).transitionDuration, offsets};
+      });
+      assert.deepEqual(motion,{name:'stats-hint-hop',duration:'2s',ease:'cubic-bezier(0.3, 0.7, 0.4, 1)',fade:'0.24s',offsets:[6,0,3,0,0]});
       const track=panel.locator('.deck'), box=await track.boundingBox();
-      const cdp=await page.context().newCDPSession(page);
       const x=box.x+box.width*.8,y=box.y+box.height*.5;
-      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
-      for(let step=1;step<=6;step++) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-step*box.width*.10,y}]});
-      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-      await panel.locator('.sc--tag.is-active').waitFor();
-      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','poster gestures stay in the deck');
+      await page.mouse.click(x,y);
+      assert.equal(await hint.evaluate(el=>getComputedStyle(el).opacity),'1');
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x-8,y);
+      assert.equal(await hint.evaluate(el=>el.classList.contains('is-visible')),true);
+      await page.mouse.move(x-9,y);
+      assert.deepEqual(await hint.evaluate(el=>[el.classList.contains('is-visible'),getComputedStyle(el).transitionDuration]),[false,'0.16s']);
+      await faded();
+      await page.mouse.up();
+      assert.equal(await liveCount.textContent(),'1 / 6');
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await staysHidden();
+      await page.emulateMedia({reducedMotion:'reduce'});
+      await panel.locator('[data-act=close]').click();
+      await entry.click();
+      await shown();
+      const firstCard = await panel.locator('.sc--intro').elementHandle();
+      const cdp=await page.context().newCDPSession(page);
       const swipe = async (x,y,dx) => {
         await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
         for(let step=1;step<=6;step++) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*step/6,y}]});
         await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
       };
+      const chip=await hint.boundingBox();
+      await swipe(chip.x+chip.width/2,chip.y+chip.height/2,-box.width*.60);
+      await panel.locator('.sc--song.is-active').waitFor();
+      await faded();
+      await track.press('Home');
+      await panel.locator('.sc--intro.is-active').waitFor();
+      const secondProgress = panel.locator('[data-go="1"]');
+      assert.equal(await secondProgress.evaluate(el=>el.offsetHeight),44);
+      await secondProgress.click();
+      await panel.locator('.sc--song.is-active').waitFor();
+      await faded();
+      assert.equal(await liveCount.textContent(),'2 / 6');
+      assert.equal(await firstCard.evaluate(el=>el.isConnected),true);
+      assert.deepEqual(await panel.locator('.progress .done').evaluateAll(nodes=>nodes.map(n=>n.dataset.go)),['0']);
+      await swipe(x,y,-box.width*.60);
+      await panel.locator('.sc--tag.is-active').waitFor();
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','poster gestures stay in the deck');
       const header=await panel.locator('.stats-head').boundingBox();
       await swipe(header.x+header.width-32,header.y+header.height-5,-100);
       assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','the fixed header excludes range gestures');
-      const nav=await panel.locator('.deck-nav').boundingBox();
-      await swipe(nav.x+nav.width-34,nav.y+20,-100);
-      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true','unused content space switches range');
+      const bottom=await panel.locator('.deck-wrap').boundingBox();
+      await swipe(bottom.x+bottom.width-34,bottom.y+bottom.height-10,-100);
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','the bottom gutter excludes range gestures');
       await panel.locator('.sc--tag.is-active').waitFor();
-      assert.deepEqual(await panel.locator('[data-act=next]').evaluate(el=>[el.offsetWidth,el.offsetHeight]),[44,44]);
+      await track.press('End');
+      await panel.locator('.sc--summary.is-active').waitFor();
+      assert.equal(await liveCount.textContent(),'6 / 6');
+      assert.equal(await hint.evaluate(el=>getComputedStyle(el).opacity),'0');
+      await panel.locator('[data-act=replay]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await staysHidden();
+      await track.press('ArrowRight');
+      await panel.locator('.sc--song.is-active').waitFor();
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--song.is-active').waitFor();
+      assert.equal(await liveCount.textContent(),'2 / 6','switching range retains the current poster');
+      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true','the segmented control switches range');
+      await staysHidden();
+      await track.press('ArrowLeft');
+      await panel.locator('.sc--intro.is-active').waitFor();
       for(const width of [360,700]) {
         await page.setViewportSize({width,height:760});
         for(const lang of ['zh','en','ja']) {
@@ -553,6 +667,19 @@ for (const role of ['host', 'remote']) {
           assert.equal(await panel.locator('.scope-chip').textContent(),{zh:'本机',en:'This device',ja:'この端末'}[lang]);
         }
       }
+      const intro = await panel.locator('.sc--intro').elementHandle();
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.setViewportSize({width:701,height:760});
+      assert.equal(await intro.evaluate(el=>el.closest('.deck')!==null),true,'the drag retains the deck across a breakpoint');
+      await page.mouse.up();
+      await panel.locator('.desk-scroll').waitFor();
+      assert.equal(await panel.locator('.deck-hint, .deck, .progress').count(),0);
+      assert.equal(await intro.evaluate(el=>el===document.querySelector('#play-stats .sc--intro')),true);
+      await page.setViewportSize({width:700,height:760});
+      await track.waitFor();
+      assert.equal(await intro.evaluate(el=>el===document.querySelector('#play-stats .sc--intro')),true);
+      await staysHidden();
       sparse=true;
       await panel.locator('[data-range=all]').click();
       await panel.locator('[data-card=summary]').waitFor({state:'attached'});
@@ -560,13 +687,13 @@ for (const role of ['host', 'remote']) {
       plays=0;
       await panel.locator('[data-range="30d"]').click();
       await panel.locator('[data-card=empty]').waitFor();
-      assert.equal(await panel.locator('.deck-nav').isVisible(),false);
+      assert.equal(await panel.locator('.deck-nav, .deck-hint, .progress:not([hidden])').count(),0);
       assert.equal(await panel.locator('[data-act=to-all]').isVisible(),true);
 
       // Reopen from a scrolled deck while the next reply is pending, then empty.
       plays=2;
       await panel.locator('[data-act=to-all]').click();
-      await panel.locator('[data-act=next]').click();
+      await secondProgress.click();
       await panel.locator('.sc--song.is-active').waitFor();
       const oldTrack = await panel.locator('.deck').elementHandle();
       plays=0;
@@ -581,7 +708,7 @@ for (const role of ['host', 'remote']) {
       });
       release();
       await panel.locator('.sc--empty.is-active').waitFor();
-      assert.equal(await panel.locator('.deck-count').textContent(),'1 / 1');
+      assert.equal(await liveCount.textContent(),'1 / 1');
 
       await page.emulateMedia({reducedMotion:'no-preference'});
       const exit = await panel.evaluate(el=>{
@@ -602,8 +729,10 @@ for (const role of ['host', 'remote']) {
       await panel.locator('.sc--empty.is-active').waitFor();
       const emptyBox=await track.boundingBox();
       await swipe(emptyBox.x+emptyBox.width*.8,emptyBox.y+emptyBox.height-24,-110);
-      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true','a single poster has no carousel gesture to reserve');
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','a single poster also excludes range gestures');
+      await panel.locator('[data-range="30d"]').click();
       await panel.locator('.sc--empty.is-active').waitFor();
+      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true');
       await cdp.detach();
     }
     await panel.locator('[data-act=close]').click();

@@ -158,6 +158,8 @@ test('phone Host karaoke stats opens from the resident history heading at 360px'
   const panel=page.locator('#play-stats');
   await panel.locator('[data-card=empty]').waitFor();
   assert.equal(await panel.evaluate(el=>el.matches(':modal')),true);
+  assert.equal(await panel.locator('.deck-nav, .deck-hint, .progress:not([hidden])').count(),0);
+  assert.equal(await panel.locator('.sr-only[aria-live=polite]').textContent(),'1 / 1');
   await page.keyboard.press('Escape');
   assert.equal(await entry.getAttribute('aria-expanded'),'false');
 });
