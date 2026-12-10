@@ -172,10 +172,18 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     const body=remote.locator('.playback-sheet-body');
     assert.equal(await body.evaluate(node=>node.scrollHeight>node.clientHeight+1),false);
     let base=await body.boundingBox(),baseX=base.x+3,baseY=base.y+20;
+    // Cross the measured slide midpoint, which also closes the shorter morph
+    // path. A fixed 300px drag may stop on the expanded side; taking the
+    // evidence screenshot before release must not require a recent flick.
+    const panelBox=await remote.locator('#playback-sheet-panel').boundingBox();
+    const bodyCloseDistance=.65*(remote.viewportSize().height-panelBox.y);
+    assert.ok(baseY+bodyCloseDistance<remote.viewportSize().height,'the body close stays within the touch viewport');
     await touch('touchStart',baseX,baseY);
-    for(const dy of [20,80,180,300]){await touch('touchMove',baseX,baseY+dy);await delay(30);}
+    for(const fraction of [.1,.3,.6,1]){await touch('touchMove',baseX,baseY+bodyCloseDistance*fraction);await delay(30);}
     assert.equal(await remote.evaluate(()=>playbackSheetGesture.active),true);
-    await screen('body-swipe-closing');await touch('touchEnd');await idle();await sheet.waitFor({state:'hidden'});
+    await screen('body-swipe-closing');
+    assert.ok(await sheet.locator('.playback-sheet-backdrop').evaluate(node=>parseFloat(getComputedStyle(node).opacity)<.5),'body close passes the position midpoint without depending on release velocity');
+    await touch('touchEnd');await idle();await sheet.waitFor({state:'hidden'});
     await openByClick();
     // An ordinary control keeps its tap/jitter behavior. A deliberate vertical
     // drag from that same real target closes without dispatching its action.
