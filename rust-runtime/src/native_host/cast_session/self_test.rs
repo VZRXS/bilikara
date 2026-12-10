@@ -105,6 +105,7 @@ pub(super) fn route(
         if method != Method::POST || !body.is_object() {
             return Err(ApiError::invalid("Self-test requires POST JSON"));
         }
+        app.native_remote_mode_guard()?;
         if path == "/api/cast/self-test/start" {
             if context.stop.load(Ordering::Acquire) || app.native_session_choice_pending() {
                 return Err(ApiError::new(

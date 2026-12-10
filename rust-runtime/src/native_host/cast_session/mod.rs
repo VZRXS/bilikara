@@ -863,6 +863,7 @@ fn validate_cast_request(
     method: &Method,
     body: &Value,
 ) -> Result<(), ApiError> {
+    app.native_remote_mode_guard()?;
     if method != Method::POST || !body.is_object() {
         return Err(ApiError::invalid("Cast requires POST JSON"));
     }
@@ -918,6 +919,7 @@ pub(super) fn with_connect_handoff(
     };
     loop {
         if let Some(value) = with_app(|app| {
+            app.native_remote_mode_guard()?;
             if handoff
                 .room_generation
                 .is_some_and(|generation| generation != app.native().cast.room_generation)
