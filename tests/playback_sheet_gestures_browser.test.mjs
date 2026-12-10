@@ -78,7 +78,9 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
       geometry.push({name,...metrics});await remote.screenshot({path:path.join(evidence,name+'.png')});
     };
     const idle=()=>remote.waitForFunction(()=>!playbackSheetGesture?.active);
-    const openByClick=async()=>{await dock.tap();await sheet.waitFor({state:'visible'});await delay(300);};
+    // Visibility begins before the morph finishes; its body remains inert and
+    // controls can still be outside the viewport until the actual owner settles.
+    const openByClick=async()=>{await dock.tap();await sheet.waitFor({state:'visible'});await idle();};
     const closeByClick=async()=>{await collapse.tap();await sheet.waitFor({state:'hidden'});};
     const clickMotion=async(expanded)=>{
       // Read actual rendered frames around the click, without modifying UI.
@@ -187,20 +189,38 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     await openByClick();
     // An ordinary control keeps its tap/jitter behavior. A deliberate vertical
     // drag from that same real target closes without dispatching its action.
-    const play=remote.locator('[data-control-action="toggle-play"]'),controlBox=await play.boundingBox();
+    const play=remote.locator('[data-control-action="toggle-play"]');
+    const controlPoint=async(name)=>{
+      await play.tap({trial:true});
+      const point=await play.evaluate(button=>{
+        const box=button.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2;
+        return {x,y,box:{x:box.x,y:box.y,width:box.width,height:box.height},
+          active:!!playbackSheetGesture?.active,bodyInert:document.querySelector('.playback-sheet-body').inert,
+          disabled:button.disabled,hit:button.contains(document.elementFromPoint(x,y)),
+          jitterHit:button.contains(document.elementFromPoint(x+2,y+3))};
+      });
+      geometry.push({name,...point});
+      assert.equal(point.active,false,'control input waits for the real sheet motion owner');
+      assert.equal(point.bodyInert,false,'the control body is interactive');
+      assert.equal(point.disabled,false,'the real control is enabled');
+      assert.ok(point.hit&&point.jitterHit,'fresh control coordinates hit its actual touch target');
+      return point;
+    };
     const beforeTap=commands.length;
     for(let i=0;i<2;i++){
+      const {x,y}=await controlPoint(`control-tap-before-${i}`);
       const reply=remote.waitForResponse(r=>new URL(r.url()).pathname==='/api/player/control');
-      await touch('touchStart',controlBox.x+controlBox.width/2,controlBox.y+controlBox.height/2);
-      await touch('touchMove',controlBox.x+controlBox.width/2+2,controlBox.y+controlBox.height/2+3);
+      await touch('touchStart',x,y);
+      await touch('touchMove',x+2,y+3);
       await touch('touchEnd');await reply;await remote.waitForFunction(()=>!state.playerControlPendingAction);
       assert.equal(commands.length,beforeTap+i+1,'small pointer jitter retains a single ordinary activation');
       assert.equal(await remote.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
     }
     commands.splice(beforeTap);
     const beforeDrag=commands.length;
-    await touch('touchStart',controlBox.x+controlBox.width/2,controlBox.y+controlBox.height/2);
-    for(const dy of [16,60,130,220]){await touch('touchMove',controlBox.x+controlBox.width/2,controlBox.y+controlBox.height/2+dy);await delay(25);}
+    const {x:dragX,y:dragY}=await controlPoint('control-drag-before');
+    await touch('touchStart',dragX,dragY);
+    for(const dy of [16,60,130,220]){await touch('touchMove',dragX,dragY+dy);await delay(25);}
     assert.equal(await remote.evaluate(()=>playbackSheetGesture.active),true,'vertical intent can start on an ordinary button');
     await screen('button-drag-active');await touch('touchEnd');await idle();
     assert.equal(commands.length,beforeDrag,'releasing a claimed button gesture must not play/pause');
