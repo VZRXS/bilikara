@@ -675,10 +675,9 @@
                 aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
             </div>
           </div>
-          <label class="gatcha-scope-row">
-            <span data-i18n="gatcha.scope">抽取范围</span>
-            <span class="runtime-settings-select-shell"><select id="gatcha-pool-scope" class="runtime-settings-select"></select></span>
-          </label>
+          <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" hidden></div>
+          <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
+          <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
           <section class="binding-sheet-section pool-config-section" data-gatcha-personal-pool>
             <div class="pool-config-weight-head">
               <span data-i18n="gatcha.poolWeight">抽取概率</span>
@@ -707,6 +706,7 @@
             </div>
             <div id="gatcha-pool-favlist-options" class="binding-option-list pool-config-option-list"></div>
           </section>
+          <p class="gatcha-scope-summary" data-gatcha-scope-summary aria-live="polite" hidden></p>
           <div class="binding-sheet-actions">
             <button type="button" id="gatcha-pool-config-sheet-cancel" class="ghost-button" data-i18n="common.cancel">取消</button>
             <button type="button" id="gatcha-pool-config-sheet-save" class="primary-button" data-i18n="gatcha.poolSave">保存</button>

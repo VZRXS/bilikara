@@ -1214,8 +1214,17 @@
                     <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-text-button" hidden>
                       <span data-i18n="service.shareDiagnosticsText">分享为 .txt</span>
                     </button>
+                    <span id="diagnostic-format-control" hidden>
+                      <select id="diagnostic-format-select" class="cache-quality-select diagnostic-format-select" aria-label="诊断文件格式" data-i18n-aria-label="service.diagnosticsFormat">
+                        <option value="zip">ZIP</option>
+                        <option value="txt">TXT</option>
+                      </select>
+                    </span>
                     <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-package-button">
                       <span data-i18n="service.downloadDiagnostics">生成诊断包</span>
+                    </button>
+                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-share-button" hidden>
+                      <span data-i18n="service.shareDiagnostics">分享文件</span>
                     </button>
                   </div>
                 </div>
@@ -2056,10 +2065,9 @@
             data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
         </div>
       </div>
-      <label class="gatcha-scope-row">
-        <span data-i18n="gatcha.scope">抽取范围</span>
-        <span class="runtime-settings-select-shell"><select id="gatcha-pool-scope" class="runtime-settings-select"></select></span>
-      </label>
+      <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" hidden></div>
+      <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
+      <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
       <div class="pool-config-weight-row" data-gatcha-personal-pool>
         <span data-i18n="gatcha.poolWeight">抽取概率</span>
         <strong id="gatcha-pool-weight-label">UID 50% | 收藏夹 50%</strong>
@@ -2094,6 +2102,7 @@
         </section>
       </div>
       <p class="gatcha-message" id="gatcha-pool-config-message" role="status"></p>
+      <p class="gatcha-scope-summary" data-gatcha-scope-summary aria-live="polite" hidden></p>
       <div class="selection-modal-actions">
         <button type="button" id="gatcha-pool-config-modal-cancel" class="toolbar-button"
           data-i18n="common.cancel">取消</button>

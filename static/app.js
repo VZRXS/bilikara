@@ -447,6 +447,7 @@ const state = {
   updatePreferenceSaveInFlight: false,
   updatePreferencesHydration: null,
   updateCheckRequestInFlight: false,
+  updateReleaseOpenInFlight: false,
   manualUpdateCheck: null,
   reportedLastInstall: "",
   updateManualVisibleChannel: "",
@@ -640,6 +641,9 @@ const elements = {
   diagnosticCopyButton: document.getElementById("diagnostic-copy-button"),
   diagnosticTextButton: document.getElementById("diagnostic-text-button"),
   diagnosticPackageButton: document.getElementById("diagnostic-package-button"),
+  diagnosticFormatControl: document.getElementById("diagnostic-format-control"),
+  diagnosticFormatSelect: document.getElementById("diagnostic-format-select"),
+  diagnosticShareButton: document.getElementById("diagnostic-share-button"),
   currentTitle: document.getElementById("current-title"),
   currentTitleText: document.getElementById("current-title-text"),
   playerPanel: document.querySelector(".player-panel"),
@@ -11787,7 +11791,7 @@ function appUpdateStatus() {
 }
 
 function isAppUpdateBusy(update = appUpdateStatus()) {
-  return Boolean(state.updateInstallRequestInFlight) || ["checking", "downloading", "installing", "prepared", "restarting"].includes(String(update?.state || ""));
+  return Boolean(state.updateInstallRequestInFlight || state.updateReleaseOpenInFlight) || ["checking", "downloading", "installing", "prepared", "restarting"].includes(String(update?.state || ""));
 }
 
 function appUpdateMatchesSelectedChannel(update = appUpdateStatus()) {
@@ -11863,6 +11867,7 @@ function appUpdateButtonText(update = appUpdateStatus()) {
   }
   if (shouldPresentCurrentChannelUpdate(update)) {
     const version = String(update?.latest_version || "").trim();
+    if (update?.manual_download_only) return t("service.openReleasePage");
     return update?.auto_update_supported
       ? t("service.update")
       : t("service.viewVersion", { version });
@@ -11872,7 +11877,7 @@ function appUpdateButtonText(update = appUpdateStatus()) {
 
 function updateIndicatorAccessibleText(update = appUpdateStatus()) {
   const version = String(update?.latest_version || "").trim();
-  const action = update?.auto_update_supported
+  const action = update?.manual_download_only ? t("service.openReleasePage") : update?.auto_update_supported
     ? t("service.update")
     : t("service.viewVersion", { version });
   return t("service.updateAvailableAction", { version, action });
@@ -11985,7 +11990,7 @@ function renderUpdatePreviewControl() {
   if (elements.appUpdateStatus) {
     let statusText = "";
     if (eligible) {
-      statusText = "";
+      statusText = update?.manual_download_only ? t("service.iosUpdateManualHint") : "";
     } else if (!state.updateAutomaticEnabled && !state.manualUpdateCheck) {
       statusText = "";
     } else if (state.updateCheckRequestInFlight || update.state === "checking"
@@ -20695,6 +20700,7 @@ async function openPoolConfigModal() {
   );
   elements.poolConfigModal.classList.remove("hidden");
   poolConfigSetMessage(t("gatcha.poolLoading"));
+  window.BilikaraCatalogCategories?.resetScopeView(elements.poolConfigScope);
   renderPoolConfigModal();
   elements.poolConfigModalClose?.focus({ preventScroll: true });
   try {
@@ -21523,16 +21529,21 @@ function internetRemoteDiagnosticsSnapshot() {
     : [];
 }
 
-function setDiagnosticsBusy(busy) {
+function setDiagnosticsBusy(busy, active = elements.diagnosticPackageButton) {
+  const controls = [elements.diagnosticCopyButton, elements.diagnosticTextButton,
+    elements.diagnosticPackageButton, elements.diagnosticShareButton, elements.diagnosticFormatSelect].filter(Boolean);
+  if (busy) {
+    state.diagnosticsDisabledControls = controls.map(control => [control, control.disabled]);
+    state.diagnosticsActiveControl = active;
+    controls.forEach(control => { control.disabled = true; });
+    active?.setAttribute("aria-busy", "true");
+  } else {
+    for (const [control, disabled] of state.diagnosticsDisabledControls || []) control.disabled = disabled;
+    state.diagnosticsActiveControl?.removeAttribute("aria-busy");
+    state.diagnosticsDisabledControls = null;
+    state.diagnosticsActiveControl = null;
+  }
   state.diagnosticsBusy = Boolean(busy);
-  if (elements.diagnosticCopyButton) {
-    elements.diagnosticCopyButton.disabled = state.diagnosticsBusy;
-  }
-  if (elements.diagnosticPackageButton) {
-    elements.diagnosticPackageButton.disabled = state.diagnosticsBusy;
-    if (state.diagnosticsBusy) elements.diagnosticPackageButton.setAttribute("aria-busy", "true");
-    else elements.diagnosticPackageButton.removeAttribute("aria-busy");
-  }
 }
 
 async function diagnosticResponse(path) {
@@ -21630,6 +21641,19 @@ async function exportAndroidDiagnostics(button, format) {
 async function setupDiagnosticsButtons() {
   const root = document.documentElement;
   elements.diagnosticCopyButton?.addEventListener("click", copyDiagnosticsMarkdown);
+  if (root.dataset.nativeHost === "true" && root.dataset.hostPlatform === "ios") {
+    const bridge = window.BilikaraIosPlatform;
+    if (!bridge?.available?.() || !bridge.saveDiagnostics || !bridge.shareDiagnostics) return;
+    const label = elements.diagnosticPackageButton.querySelector("[data-i18n]");
+    label.dataset.i18n = "service.saveDiagnostics";
+    label.textContent = t(label.dataset.i18n);
+    elements.diagnosticPackageButton.addEventListener("click", downloadDiagnosticsPackage);
+    elements.diagnosticShareButton.addEventListener("click", () => exportIosDiagnostics(elements.diagnosticShareButton, true));
+    elements.diagnosticFormatControl.hidden = false;
+    elements.diagnosticShareButton.hidden = false;
+    root.dataset.diagnosticsExport = "true";
+    return;
+  }
   if (root.dataset.nativeHost !== "true" || root.dataset.hostPlatform !== "android") {
     elements.diagnosticPackageButton?.addEventListener("click", downloadDiagnosticsPackage);
     return;
@@ -21669,7 +21693,7 @@ async function copyDiagnosticsMarkdown() {
   if (state.diagnosticsBusy) {
     return;
   }
-  setDiagnosticsBusy(true);
+  setDiagnosticsBusy(true, elements.diagnosticCopyButton);
   try {
     const controller = diagnosticsCopyController();
     setAppMessage(controller.hasPendingMarkdown()
@@ -21694,24 +21718,40 @@ async function copyDiagnosticsMarkdown() {
   }
 }
 
+async function exportIosDiagnostics(button, share = false) {
+  if (state.diagnosticsBusy || button?.disabled) return;
+  const format = elements.diagnosticFormatSelect?.value || "zip";
+  const label = button?.querySelector("[data-i18n]"), originalKey = label?.dataset.i18n;
+  setDiagnosticsBusy(true, button);
+  if (label) { label.dataset.i18n = "service.preparingDiagnostics"; label.textContent = t(label.dataset.i18n); }
+  setAppMessage(t("service.diagnosticsGenerating"));
+  try {
+    if (!["txt", "zip"].includes(format)) throw new Error("ios_export_options");
+    const bridge = window.BilikaraIosPlatform;
+    if (typeof bridge?.[share ? "shareDiagnostics" : "saveDiagnostics"] !== "function") throw new Error("ios_export_unavailable");
+    const response = await diagnosticResponse("/api/diagnostics/prepare");
+    const {data} = await response.json();
+    const result = share ? await bridge.shareDiagnostics(data.token, format, button)
+      : await bridge.saveDiagnostics(data.token, format);
+    setAppMessage(result === "cancelled" ? "" : t(share ? "service.diagnosticsShareCompleted" : "service.diagnosticsSaved"));
+  } catch {
+    setAppMessage(t("service.diagnosticsExportFailed"), true);
+  } finally {
+    setDiagnosticsBusy(false);
+    if (label) { label.dataset.i18n = originalKey; label.textContent = t(originalKey); }
+  }
+}
+
 async function downloadDiagnosticsPackage() {
   if (state.diagnosticsBusy) {
     return;
   }
   const {dataset} = document.documentElement;
   const nativeIos = dataset.nativeHost === "true" && dataset.hostPlatform === "ios";
+  if (nativeIos) return exportIosDiagnostics(elements.diagnosticPackageButton);
   setDiagnosticsBusy(true);
   setAppMessage(t("service.diagnosticsGenerating"));
   try {
-    if (nativeIos) {
-      const bridge = window.BilikaraIosPlatform;
-      if (!bridge?.saveDiagnostics) throw new Error(t("service.diagnosticsExportFailed"));
-      const response = await diagnosticResponse("/api/diagnostics/prepare");
-      const {data} = await response.json();
-      const result = await bridge.saveDiagnostics(data.token);
-      setAppMessage(result === "saved" ? t("service.diagnosticsSaved") : "");
-      return;
-    }
     const exportDiagnostics = window.BilikaraExportDownload?.getExportDiagnosticsSnapshot
       ? window.BilikaraExportDownload.getExportDiagnosticsSnapshot()
       : [];
@@ -21925,8 +21965,21 @@ async function checkAppUpdate(event) {
     }
     const releaseUrl = safeHttpUrl(update?.release_url);
     if (releaseUrl) {
-      openExternalUrl(releaseUrl);
-      setAppMessage(t("service.openedReleases"));
+      state.updateReleaseOpenInFlight = true;
+      renderUpdatePreviewControl();
+      try {
+        if (globalThis.BilikaraHostUpdates?.openRelease) {
+          await globalThis.BilikaraHostUpdates.openRelease(releaseUrl);
+        } else {
+          openExternalUrl(releaseUrl);
+        }
+        setAppMessage(t("service.openedReleases"));
+      } catch {
+        setAppMessage(t("mobile.externalLinkUnavailable"), true);
+      } finally {
+        state.updateReleaseOpenInFlight = false;
+        renderUpdatePreviewControl();
+      }
     } else {
       setAppMessage(t("service.updateReleaseUrlInvalid"), true);
     }

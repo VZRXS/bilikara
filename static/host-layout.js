@@ -503,6 +503,61 @@
     };
   })();
 
+  // The phone toolbar leaves the wordmark only the width its fixed 44px actions
+  // do not use. Keep the 27px wordmark when it fits; with a wide font or
+  // enlarged text, scale the single line into that slot rather than letting it
+  // run under the actions. The slot excludes the wordmark, so scaling cannot
+  // feed back into the measurement.
+  const brandFit = (() => {
+    const topbar = document.querySelector(".topbar");
+    const brand = topbar?.querySelector(".host-brand");
+    const title = brand?.querySelector("h1");
+    const minimumScale = 0.75;
+    let resize = null, frame = 0, canvas = null;
+    const visible = node => node.getBoundingClientRect().width > 0;
+    const clear = () => title?.style.removeProperty("--host-brand-fit");
+    const measure = () => {
+      frame = 0;
+      if (!title) return;
+      // Other phone pages hide the brand. Keep the last fit so returning to
+      // Playback does not paint one unfitted frame.
+      if (!visible(brand)) return;
+      canvas = canvas || document.createElement("canvas").getContext?.("2d") || null;
+      if (!canvas) return;
+      const bar = getComputedStyle(topbar), lockup = getComputedStyle(brand), style = getComputedStyle(title);
+      const current = Number(title.style.getPropertyValue("--host-brand-fit")) || 1;
+      canvas.font = `${style.fontStyle} ${style.fontWeight} ${parseFloat(style.fontSize) / current}px ${style.fontFamily}`;
+      const natural = canvas.measureText(title.textContent.trim()).width;
+      const peers = [...topbar.children].filter(node => node !== brand && visible(node));
+      const parts = [...brand.children].filter(node => node !== title && visible(node));
+      const slot = topbar.clientWidth - parseFloat(bar.paddingLeft) - parseFloat(bar.paddingRight)
+        - peers.reduce((sum, node) => sum + node.getBoundingClientRect().width + (parseFloat(bar.columnGap) || 0), 0)
+        - parts.reduce((sum, node) => sum + node.getBoundingClientRect().width + (parseFloat(lockup.columnGap) || 0), 0);
+      // One pixel of slack covers canvas/layout rounding.
+      const scale = natural + 1 > slot ? Math.max(minimumScale, Math.floor(slot / (natural + 1) * 1000) / 1000) : 1;
+      if (scale === current) return;
+      if (scale === 1) clear();
+      else title.style.setProperty("--host-brand-fit", String(scale));
+    };
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure); };
+    return {
+      sync(active) {
+        resize?.disconnect(); resize = null;
+        if (frame) window.cancelAnimationFrame(frame);
+        frame = 0;
+        document.removeEventListener?.("bilikara:i18n", schedule);
+        document.fonts?.removeEventListener?.("loadingdone", schedule);
+        if (!active || !title || typeof ResizeObserver !== "function") return clear();
+        resize = new ResizeObserver(schedule);
+        resize.observe(topbar);
+        for (const node of topbar.children) if (node !== brand) resize.observe(node);
+        document.addEventListener?.("bilikara:i18n", schedule);
+        document.fonts?.addEventListener?.("loadingdone", schedule);
+        schedule();
+      },
+    };
+  })();
+
   const android = root.dataset.hostPlatform === "android";
   const inPagePlayerFullscreen = () => Boolean(document.body?.classList.contains("is-tauri-fullscreen-active")
     || (android && typeof isPlayerPanelFullscreen === "function" && isPlayerPanelFullscreen()));
@@ -596,6 +651,7 @@
     }
     renderHostWorkspaceSelection();
     syncSessionUserControls();
+    brandFit.sync(portrait);
     for (const {node, top, left} of scrolls) { node.scrollTop = top; node.scrollLeft = left; }
     if (focused?.isConnected && !focused.closest("[inert], [hidden]")) {
       focused.focus({preventScroll: true});

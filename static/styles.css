@@ -1885,6 +1885,18 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   justify-content: flex-end;
 }
 
+/* Inline format selection shares native dropdown styling, with a full target
+   in iOS maintenance tools. Its hidden wrapper reserves no layout space. */
+:root .diagnostic-panel-actions .diagnostic-format-select {
+  width: auto;
+  max-width: 100%;
+  height: 44px;
+  min-height: 44px;
+}
+html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-actions button.settings-tool-button {
+  --cache-control-height: 44px;
+}
+
 .cache-update-control {
   grid-column: 1 / -1;
   display: inline-flex;
@@ -6430,6 +6442,9 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   inset: 0;
   display: grid;
   place-items: center;
+  /* Keep readable insets/type before container units became available. */
+  padding: 8px;
+  font-size: 18px;
   /* The title scales with the card as the grid adds columns. */
   padding: clamp(8px, 7cqi, 18px);
   color: var(--ink);
@@ -7734,7 +7749,7 @@ body {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 0;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .topbar {
@@ -7934,7 +7949,7 @@ body {
   display: grid;
   grid-template-columns: var(--host-rail-width) minmax(0, 1fr);
   gap: 12px;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .work-rail {
@@ -8004,7 +8019,7 @@ body {
 .layout {
   height: 100%;
   display: block;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .host-content-region {
@@ -8014,7 +8029,7 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1.82fr) var(--host-tool-card-width);
   gap: 14px;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .left-column {
@@ -9450,28 +9465,33 @@ body[data-tauri-platform="linux"] .app-shell {
   scrollbar-gutter: stable;
 }
 
+/* Account sync may add a roster action and a capacity status before the form,
+   and phone layouts hide the heading. Whatever precedes it, only the badge
+   stage takes the remaining height; the form and its action stay together. */
 .host-workspace-region .session-users-panel {
   height: 100%;
   min-height: 0;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
+.host-workspace-region .session-users-panel > * { flex: 0 0 auto; }
+
 .host-workspace-region .session-user-stage {
+  flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
 }
+
+.host-workspace-region .session-users-panel > #user-sync-roster { margin-top: 12px; }
+.host-workspace-region .session-users-panel > #user-sync-roster:not([hidden]) ~ .session-user-form { margin-top: 10px; }
 
 /* With an on-screen keyboard, let the user section scroll as one region
    instead of squeezing its badge list beneath the fixed form. */
 @media (max-height: 480px) {
-  .host-workspace-region .session-users-panel {
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-  }
-  .host-workspace-region .session-users-panel > * { flex: 0 0 auto; }
+  .host-workspace-region .session-users-panel { overflow-y: auto; }
+  .host-workspace-region .session-users-panel > .session-user-stage { flex: 0 0 auto; }
   .host-workspace-region .session-user-list { max-height: none; overflow: visible; }
 }
 
@@ -10610,7 +10630,7 @@ body[data-tauri-platform="windows"] .app-shell {
     radial-gradient(circle at top left, var(--bg-glow), transparent 28%),
     linear-gradient(140deg, var(--bg) 0%, var(--bg-middle) 45%, var(--bg-deep) 100%);
   box-shadow: none;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 /* Windows chrome always owns a separate system-control row so native window
@@ -11854,7 +11874,7 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(
   #project-link
 ) { display: none !important; }
 
-html[data-native-host="true"][data-host-platform="ios"] #diagnostic-package-button,
+html[data-native-host="true"][data-host-platform="ios"]:not([data-diagnostics-export="true"]) #diagnostic-package-button,
 html[data-host-platform="android"]:not([data-diagnostics-export="true"]) #diagnostic-package-button {
   display: none !important;
 }

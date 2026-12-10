@@ -84,7 +84,7 @@
     const field = createField(input);
     input.setAttribute("enterkeyhint", "search");
     submit.setAttribute("aria-controls", input.id);
-    let options, key, opened = false, clearing = false, draft = input.value;
+    let options, key, opened = false, clearing = false, forwardingClear = false, draft = input.value;
 
     function render() {
       const { translate, loading, title, available = true } = options;
@@ -138,11 +138,26 @@
       cancel.focus({ preventScroll: true });
       // Reuse the existing request owner to restore unfiltered results.
       // A draft that was never submitted does not trigger a request.
-      if (clearing) form.requestSubmit(submit);
+      if (clearing) {
+        if (typeof form.requestSubmit === "function") form.requestSubmit(submit);
+        else {
+          // Safari before 16 has no requestSubmit. Native button activation
+          // retains validation, the submitter and the existing request owner.
+          // The folded form is inert, so release only this synchronous clear
+          // activation, then restore the current state (the owner may sync it).
+          forwardingClear = true;
+          form.inert = false;
+          try { submit.click(); }
+          finally {
+            forwardingClear = false;
+            form.inert = !opened;
+          }
+        }
+      }
     }
 
     form.addEventListener("click", event => {
-      if (opened || options.loading) return;
+      if (opened || options.loading || (forwardingClear && event.target === submit)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       open();

@@ -1,7 +1,7 @@
 // One Host update action contract; OS verification/consent stays in its adapter.
 (function (root) {
   "use strict";
-  function create({platform, desktop, android, request}) {
+  function create({platform, desktop, android, ios, request}) {
     if (platform === "desktop") return {
       manualRelease: true,
       preferences: desktop?.updatePreferences,
@@ -9,6 +9,20 @@
       install: includePreview => desktop.startUpdate(includePreview),
       cancel: () => desktop.cancelUpdate(),
       applyPrepared: status => desktop.applyUpdate(status),
+    };
+    if (platform === "ios") return {
+      manualRelease: true,
+      environment: async () => undefined,
+      async openRelease(url) {
+        if (typeof url !== "string" || url.length > 160
+          || !/^https:\/\/github\.com\/VZRXS\/bilikara\/releases(?:\/tag\/v[A-Za-z0-9.-]{0,79})?$/.test(url)) {
+          throw new Error("invalid_release_url");
+        }
+        if (!ios?.openReleasePage) throw new Error("ios_release_opener_unavailable");
+        const result = await ios.openReleasePage(url);
+        if (result?.opened !== true) throw new Error("ios_release_opener_failed");
+        return result;
+      },
     };
     if (platform === "android") return {
       manualRelease: false,
@@ -38,6 +52,7 @@
     root.BilikaraHostUpdates = create({
       platform: root.document.documentElement.dataset.hostPlatform,
       desktop: root.BilikaraDesktopPlatform, android: root.BilikaraAndroidPlatform,
+      ios: root.BilikaraIosPlatform,
       request: (...args) => root.apiPost(...args),
     });
   }

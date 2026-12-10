@@ -159,7 +159,8 @@ html[data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar :is(.
 }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { display: block; min-width: 0; margin: 0; font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html[data-host-layout="portrait"] .host-brand { align-self: center; }
-html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: 27px; line-height: 1.2; }
+/* host-layout.js scales the single-line wordmark only when it cannot fit beside the actions. */
+html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: calc(27px * var(--host-brand-fit, 1)); line-height: 1.2; white-space: nowrap; }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { grid-row: 2; }
 html[data-host-layout="portrait"] .android-page-heading h2 { grid-row: 1; }
 html[data-host-layout="portrait"] .critical-banner-region { grid-row: 2; padding: 0 12px; }
@@ -1066,10 +1067,11 @@ html[data-host-layout="portrait"] .gatcha-head { grid-template-rows: auto; min-h
 html[data-host-layout="portrait"] .gatcha-head > .host-peer-heading { display: grid; grid-area: 1 / 1; align-content: start; gap: 3px; }
 html[data-host-layout="portrait"] .gatcha-head > .gatcha-head-actions { grid-column: 2; grid-row: 1; align-self: start; }
 
+/* The Users heading is hidden: the first visible control starts the page. The
+   badge stage alone fills the rest, so its tools stay resident at the bottom. */
+html[data-host-layout="portrait"] #session-users-panel > #user-sync-roster,
 html[data-host-layout="portrait"] #session-users-panel > .session-user-form { margin-top: 0; }
-
-/* The hidden Users heading no longer owns a grid track. Keep tools resident. */
-html[data-host-layout="portrait"] .host-workspace-region .session-users-panel { grid-template-rows: auto minmax(0, 1fr); }
+html[data-host-layout="portrait"] #session-users-panel > #user-sync-roster:not([hidden]) ~ .session-user-form { margin-top: 10px; }
 html[data-host-layout="portrait"] .host-content-region { position: relative; }
 html[data-host-layout="portrait"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-heading { font-size: 16px; line-height: 1.5; }
 html[data-host-layout="portrait"][lang="en"] [data-android-page="users"] > span:not(.android-dock-short-label) { display: none; }

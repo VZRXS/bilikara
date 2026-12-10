@@ -24,7 +24,7 @@
       <p data-test-result></p><p data-test-platform hidden></p><pre data-test-summary data-copyable hidden></pre>
       <div data-test-handoff hidden><p data-test-text="handoffHint"></p><div class="cast-actions"><button type="button" class="toolbar-button" data-test-finish data-test-text="finish"></button><button type="button" class="next-button" data-test-continue data-test-text="continue"></button></div></div>
       <p data-test-export-status role="status" aria-live="polite"></p>
-      <footer><button type="button" class="toolbar-button" data-test-cancel data-test-text="cancel"></button><button type="button" class="toolbar-button" data-test-copy data-test-text="copy"></button><button type="button" class="next-button" data-test-start data-test-text="start"></button><button type="button" class="next-button" data-test-save data-test-text="save"></button></footer>`;
+      <footer><button type="button" class="toolbar-button" data-test-cancel data-test-text="cancel"></button><button type="button" class="toolbar-button" data-test-copy data-test-text="copy"></button><button type="button" class="toolbar-button" data-test-share data-test-text="share" hidden></button><button type="button" class="next-button" data-test-start data-test-text="start"></button><button type="button" class="next-button" data-test-save data-test-text="save"></button></footer>`;
     document.body.append(dialog);
     const el = selector => dialog.querySelector(selector);
     const buttons = new Set();
@@ -140,6 +140,10 @@
       }
       return "saved";
     }));
+    el("[data-test-share]").addEventListener("click", event => exportReport(event.currentTarget, "shareFailed", async () => {
+      const result = await adapter.shareReport(event.currentTarget);
+      return result === "cancelled" ? "" : "shared";
+    }));
     async function loadReport(generation) {
       loadingReport = true;
       try {
@@ -199,7 +203,7 @@
       el("[data-test-start]").className = test.report_available ? 'toolbar-button' : 'next-button';
       el("[data-test-start]").dataset.testText = test.report_available ? 'retest' : 'start';
       el("[data-test-start]").textContent = labelText(test.report_available ? 'retest' : 'start');
-      for (const name of ["copy", "save"]) { el(`[data-test-${name}]`).hidden = !test.report_available || test.handoff_available; el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
+      for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !test.report_available || test.handoff_available || (name === "share" && typeof adapter.shareReport !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
       for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("purek.working"); }
       if (test.report_available && !running && reportKey !== String(test.generation) && !loadingReport) void loadReport(test.generation);
       const row = report?.diagnostics?.cast_self_test?.conclusion?.decision_row;

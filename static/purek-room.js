@@ -780,6 +780,9 @@
     saveReport:()=>document.documentElement.dataset.hostPlatform==="ios"
       ? window.BilikaraIosPlatform.saveCastReport()
       : saveTauriBackendDownload("/api/cast/self-test/download"),
+    shareReport:document.documentElement.dataset.nativeHost==="true"&&document.documentElement.dataset.hostPlatform==="ios"
+      &&window.BilikaraIosPlatform?.available?.()&&typeof window.BilikaraIosPlatform.shareCastReport==="function"
+      ? anchor=>window.BilikaraIosPlatform.shareCastReport(anchor):null,
     copyReport:(value,container)=>window.BilikaraDiagnosticsCopy.copyText(value,{container,fallbackMessage:t("service.diagnosticsFailed")})});
   document.addEventListener("bilikara:i18n",paint);
   window.BilikaraPureK={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}

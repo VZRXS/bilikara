@@ -7690,6 +7690,7 @@ async function openPoolConfigSheet() {
   state.poolConfigData = { ...state.data?.gatcha_pool_config };
   elements.poolConfigSheet.classList.remove("hidden");
   elements.poolConfigSheet.setAttribute("aria-hidden", "false");
+  window.BilikaraCatalogCategories?.resetScopeView(elements.poolConfigScope);
   renderPoolConfigSheet();
   poolConfigSetMessage(t("gatcha.poolLoading"));
   requestAnimationFrame(() => {
@@ -10329,6 +10330,12 @@ globalThis.BilikaraVolumeControl?.bind({
     volumePercent: percent,
     isMuted: currentRemoteMuted(),
   }),
+  // Inline -/+: rapid presses merge into one write; a nonzero result unmutes
+  // and 0 keeps the mute state, matching the Host.
+  onStep: (percent) => setRemoteVolumeSettings({
+    volumePercent: percent,
+    isMuted: percent > 0 ? false : currentRemoteMuted(),
+  }, { debounce: true }),
 });
 
 elements.remoteVolumeMuteButton?.addEventListener("click", async () => {

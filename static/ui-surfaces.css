@@ -662,14 +662,211 @@ button:focus-visible {
   align-items: center;
   gap: 8px;
 }
-.gatcha-scope-row {
+/* Gacha scope picker: one shared definition for the Host dialog and Remote
+   sheet. Segments use the request segmented surface; categories reuse each
+   client's Discover cover card; tags reuse the initial-letter button colors. */
+:root .gatcha-scope-tabs {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex: 0 0 auto;
+  margin: 0 0 12px;
 }
-.gatcha-scope-row[hidden] { display: none; }
-.gatcha-scope-row .runtime-settings-select-shell { max-width: 65%; }
+/* The visible scope list is the dialog's shrinking scroll owner; it keeps a
+   2px paint inset for selection rings and Host hover lift. */
+:root .gatcha-scope-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+  margin: -2px;
+}
+:root .gatcha-pool-config-card > .gatcha-scope-panel { flex: 1 1 auto; }
+:root .gatcha-scope-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--request-song-grid-gap);
+}
+@media (max-width: 600px) {
+  :root .gatcha-scope-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+:root .gatcha-scope-card {
+  position: relative;
+  width: 100%;
+  font: inherit;
+}
+:root .gatcha-scope-card .category-browser-card-media img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: center;
+}
+/* Selection ring and check sit above the cover without changing geometry. */
+:root .gatcha-scope-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 3px solid transparent;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: border-color 120ms ease;
+}
+:root .gatcha-scope-card[aria-pressed="true"]::after { border-color: var(--accent); }
+:root .gatcha-scope-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  /* The primary action pairing keeps the mark legible in every theme. */
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+:root .gatcha-scope-check svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+:root .gatcha-scope-card[aria-pressed="true"] .gatcha-scope-check { opacity: 1; transform: none; }
+/* Titles sit in a bottom safe band, clear of the 28px check area at the top
+   right, in at most two lines (full text stays in the DOM). Discover's own
+   category cards are unchanged. Plain px sizes keep WebView 83 support. */
+:root .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name {
+  z-index: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-height: none;
+  font-size: 14px;
+  line-height: 18px;
+}
+@media (min-width: 601px) {
+  :root .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name { font-size: 15px; line-height: 19px; }
+}
+/* Host: plain title over a light bottom shade, as in the approved design. */
+:root:not([data-ui-client="remote"]) .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name {
+  position: absolute;
+  inset: auto 8px 6px 8px;
+  padding: 0;
+  color: #ffffff;
+  font-weight: 700;
+  text-align: start;
+  -webkit-text-stroke: 0;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+:root:not([data-ui-client="remote"]) .gatcha-scope-card .category-browser-card-media::after {
+  content: "";
+  position: absolute;
+  inset: 40% 0 0;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.62));
+  pointer-events: none;
+}
+/* Remote: its title pill stays, anchored to the bottom edge. */
+:root[data-ui-client="remote"] .gatcha-scope-card {
+  place-items: end center;
+  padding-bottom: 6px;
+}
+:root[data-ui-client="remote"] .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name {
+  max-width: calc(100% - 16px);
+  /* Vertical inset as a transparent border: overflow clips at the padding
+     edge, so padding would expose the top of a clamped third line. */
+  padding: 0 9px;
+  border: solid transparent;
+  border-width: 3px 0;
+  font-size: 13px;
+  line-height: 17px;
+}
+:root .gatcha-scope-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:root .gatcha-scope-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root .gatcha-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--btn-secondary-bg);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 400;
+  box-shadow: none;
+  cursor: pointer;
+}
+:root .gatcha-scope-tag-count { color: var(--muted); font-size: 13px; }
+:root .gatcha-scope-tag[aria-pressed="true"] {
+  color: var(--accent-deep);
+  border-color: var(--accent);
+  /* WebView 83 keeps the plain accent tint; newer engines mix it opaque. */
+  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 15%, var(--btn-secondary-bg));
+  font-weight: 700;
+}
+/* Deep accent text is only legible on the light surface (at least 4.5:1). */
+:root[data-theme="dark"] .gatcha-scope-tag[aria-pressed="true"] { color: var(--ink); }
+:root[data-theme="blue"] .gatcha-scope-tag[aria-pressed="true"] { color: var(--accent); }
+:root .gatcha-scope-tag[aria-pressed="true"] .gatcha-scope-tag-count { color: inherit; }
+:root .gatcha-scope-tag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:root .gatcha-scope-summary {
+  flex: 0 0 auto;
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+:root .gatcha-scope-summary strong { color: var(--ink); font-weight: 700; }
+:root :is(.gatcha-scope-tabs, .gatcha-scope-panel, .gatcha-scope-grid, .gatcha-scope-tags, .gatcha-scope-summary)[hidden] { display: none; }
+/* Host only: fine-pointer hover feedback. Remote keeps press/focus states. */
+:root:not([data-ui-client="remote"]) .gatcha-scope-card {
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root:not([data-ui-client="remote"]) .gatcha-scope-card:hover:not(:disabled) {
+    transform: translateY(-1px);
+    border-color: var(--sync-button-hover-border);
+  }
+}
+:root:not([data-ui-client="remote"]) .gatcha-scope-card:active:not(:disabled) { transform: none; }
+:root[data-ui-client="remote"] .gatcha-scope-tag:active:not(:disabled) { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) {
+  :root .gatcha-scope-card,
+  :root .gatcha-scope-card::after,
+  :root .gatcha-scope-check,
+  :root .gatcha-scope-tag { transition: none; }
+}
 
 /* Inline runtime choices retain the Preview 2 native dropdown treatment. */
 :root :is(.cache-quality-select, .runtime-settings-select) {
@@ -1591,14 +1788,14 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   line-height: 1;
   box-shadow: none;
 }
-:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
   #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
   .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
   .critical-banner-region .banner-action) {
   transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
 }
 @media (hover: hover) and (pointer: fine) {
-  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
     #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
     .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
     .critical-banner-region .banner-action):hover:not(:disabled) {
@@ -1610,7 +1807,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
     transform: translateY(-2px);
   }
 }
-:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
   #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
   .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
   .critical-banner-region .banner-action):active:not(:disabled) {
@@ -1619,7 +1816,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   border-color: var(--sync-focus-border);
 }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
     #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
     .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
     .critical-banner-region .banner-action) {
