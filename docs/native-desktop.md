@@ -599,12 +599,22 @@ each successful target uploads its own artifact for seven days even if another
 fails. Optional iOS Ad Hoc requires an explicit trusted manual branch build and
 valid Apple credentials. Unsigned IPA still requires independent resigning.
 
-Full CI uses one static five-platform matrix: Linux, Windows, macOS, Android
-and iOS. Docs and frontend plans skip that whole matrix before expansion. Gate
-checks the actual complete matrix definition and its required aggregate result;
-no platform-result API lookup is needed. The matrix is a JSON flow mapping
-(valid YAML) so Gate can check the exact executed target set without another
-parser dependency. Changes to that definition must update its completeness tests.
+Full CI uses one static 14-job platform/suite matrix: Linux, Windows, macOS,
+Android and iOS, plus Linux libav, companion, two cast shards, native business
+and four shared shards. Docs and frontend plans skip that whole matrix before
+expansion. Gate validates the complete matrix definition and its aggregate
+result, then reads all attempts through the paginated Jobs API with the existing
+`actions: read` permission. Each platform/suite job's latest exact-name execution
+must be completed and successful within Gate's workflow-call prefix; a newer
+failed, cancelled, skipped or incomplete execution cannot borrow an older success.
+Partial reruns may reuse successful jobs that were not rerun. Each dedicated
+Linux suite also requires a successful `Verify Linux suite execution` step.
+Missing or duplicate executions, incomplete responses and API failures fail
+closed. Lightweight plans retain their explicit expected skips without an API
+lookup. The matrix uses JSON flow mappings (valid YAML), allowing Gate to verify
+the exact target set without another parser dependency. Changes to that
+definition must update its completeness tests; [docs/ci.md](ci.md) owns the
+detailed execution contract.
 Keep `Gate` as the required CI status check: platform checks are intentionally
 absent on Docs/Frontend runs. Existing rules requiring individual platform checks
 must migrate to Gate; verify repository/ruleset settings before integration. Bundle uses one matrix containing only the
