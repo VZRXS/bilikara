@@ -255,8 +255,15 @@ QR worker remains authoritative. Safari/Universal Link routing and actual iOS
 background/return behavior still require device qualification. Sharing and
 external-display operations remain separate capabilities.
 
-`Info.ios.plist` scopes cleartext WebKit access to the loopback IP and leaves
-arbitrary loads disabled. It declares the local-network purpose without
+`Info.ios.plist` scopes cleartext WebKit access to loopback and the literal
+private/link-local/CGNAT IPv4 ranges used by the isolated LAN Remote. It leaves
+all global arbitrary-load options disabled and declares `NSAllowsLocalNetworking`.
+Apple documents that IP-address connections are allowed by default in iOS 10–16;
+iOS 17 and later accept the explicit IP/CIDR `NSExceptionDomains` entries. See
+[Apple's local networking ATS rules](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking).
+The native Remote URL policy independently rejects self addresses, loopback,
+DNS aliases, public IPv4 and noncanonical invitations. The plist declares the
+local-network purpose without
 Bonjour services or multicast entitlements. Validate the generated and final
 application plist on each supported SDK. Loopback, incoming LAN TCP, outgoing
 LAN traffic, ATS and Rust TLS are distinct checks; see Apple's
@@ -274,6 +281,7 @@ and [local-network privacy](https://developer.apple.com/documentation/technotes/
 | Player fullscreen | iOS uses the same in-app fullscreen container and media/DSP nodes, with a main-frame UIKit appearance command. Cache-ready video/audio are required for entry; exit remains available. Status-bar/home-indicator restoration, safe areas and physical device behavior still require Apple validation. |
 | Network/TLS | Existing Rust HTTP/TLS and Apple interface discovery. SDK linkage, platform trust and another device's LAN Remote are mandatory checks. |
 | Public Remote | Existing signaling/ICE/DataChannel protocol; iOS room authentication, initial identity/state and reconnection have not been qualified. |
+| In-app Remote | The native Host can scan another Host’s LAN or existing fixed-public-room invitation and present an isolated, nonpersistent WKWebView. Rust owns a suspension lease; returning restores only the still-current program and keeps it paused. Navigation, scene, camera and peer-page compatibility remain device checks; the Host bridge is never granted to Remote. |
 | QuickJS | iOS device/simulator bindgen enabled; actual C compilation and execution require the corresponding SDK. |
 | Exports | History, receiver reports and diagnostic TXT/ZIP use the system Files picker. Diagnostics and receiver reports also offer UIKit system sharing. The shared Rust service still owns redaction and one-time prepared downloads; native files remain alive through the terminal picker/share result. iPhone/iPad providers, cancellation and sharing still require Apple validation. |
 | Automatic volume | The iOS shell selects the statically linked Rust AAC-LC/FLAC scanner. First enable must actually decode the current cached audio before confirming availability; old sidecars or a saved enable preference cannot qualify a new process. Device energy, interruptions and long playback remain unqualified. |
@@ -300,6 +308,111 @@ read failure, mirroring only, or selectable targets separately. AirPlay audio or
 does not establish an app-owned external scene. No hidden view or forced scene
 activation is used to manufacture an available display. AirPlay/HDMI device
 acceptance remains outstanding.
+
+### In-app Remote and the local Host suspension contract
+
+The Settings switch reuses the shared QR reader. A LAN invitation must name a
+canonical literal private/link-local/CGNAT IPv4 address, an explicit nonzero port
+and `/remote`, `/remote/` or `/remote.html`. Native admission compares it against
+all actual local interface addresses; failure to enumerate interfaces cannot
+prove that a LAN destination is another device. Public-room admission accepts
+only the existing `https://rtc.kevinx96.icu` origin, exact room/join/expiry fields
+and a live invitation. The QR target is validated again in native code. The
+Host's own public invitation is refused before stopping its room.
+
+The current local Host and peer Remote are different roles. The original Host
+page remains at its exact native loopback origin. The peer page gets a new
+`WKWebViewConfiguration`, nonpersistent website storage and an empty user-content
+controller. It receives no Host script, message handler, Tauri capability,
+bootstrap token or native JSON client. Its main document can navigate only to
+the admitted origin's Remote paths; Host root/bootstrap routes, popups,
+subframes, custom schemes and cross-origin redirects are refused. This is a
+navigation and privilege boundary, not a new general-purpose network proxy.
+Closing the presentation disposes of that ephemeral peer session; cookies and
+login state are not copied from the Host or retained for the next entry.
+
+Before presenting Remote, the trusted Host pauses through the existing player
+control protocol and waits for the matching paused observation and an empty
+control FIFO. A currently connected/casting or managed-output session must be
+disconnected by the user first. Already released, retained receiver/room
+metadata and historical discovery errors do not count as active output;
+ongoing room work still blocks admission. Its public Host room is stopped
+through the existing room owner. Rust then atomically admits a Host-only
+suspension lease tied to client, Host document and a fresh attempt receipt. The lease stores the actual
+state epoch, playback generation, item incarnation, selected audio variant and
+finite observed position. New player commands, play-now and output-session
+mutations fail with the normal `409 host_remote_mode` contract under their
+actual AppState mutation lock; commands are neither discarded nor falsely
+acknowledged. Ordinary queue edits and cache work may continue.
+
+After admission, the Host retires its current renderer and waits for its actual
+native stop receipt before another view is presented. Cancel/Escape can stop
+this handoff wait without cancelling or resolving the native retirement
+promise. The ordinary Host load path still waits on that same fence. Once
+native presentation begins, cancellation and its admission deadline request
+closure but keep the bridge promise pending until native release and dismissal
+finish. Receiving an inactive Rust lease alone is not proof that UIKit has
+closed the peer view. Native presentation is admitted only from an active Host
+scene and sends `presented` only from UIKit's presentation completion. Real
+external dismissal or scene disconnection closes the owned session; a system
+panel that merely covers the Remote does not count as dismissal.
+
+Native Return ends the exact lease, suspends the peer's media, dismisses the
+controller and then replies to the still-current Host document. Position is
+restored only when epoch, generation, item incarnation and selected track still
+match; return stays paused until explicit playback. If a queue edit removed or
+replaced the original item, the obsolete checkpoint is discarded and the
+current item retains the pause hold. A repeated exact end receipt is read-only:
+it may return the still-valid paused checkpoint, but cannot rewind a new program
+or a subsequently accepted play command. A lost begin reply is recovered by
+reading the authoritative Host snapshot and matching document, client and
+attempt before ending it. An older attempt cannot release a new lease. Every
+newly admitted Host document first obtains a presentation-only native closed
+receipt, even if its first Rust snapshot already says `active=false`.
+Both normal bootstrap restart and BFCache restart remain fenced until that
+receipt. A BFCache-style document renewal retires the old async operation
+scope: delayed replies and cleanup from the old document cannot end a new
+lease, clear its fence or restore stale media. The new scope resets the
+confirmation status and obtains its own native-close receipt. It can then recover an abandoned lease using its exact Host-only
+receipt; later unsolicited state updates do not automatically cancel a new
+session. An interrupted wait retains the fence and the Settings switch retries
+native-close confirmation rather than beginning another handoff. A recreated
+Host may perform its ordinary bootstrap program restart; that new generation
+discards the obsolete position while retaining pause. Same-document Return
+preserves position when the complete identity still matches. If a newer
+accepted Play already cleared the authoritative return hold, a late close
+reply cannot reinstate its old position or paused hint.
+
+The native Return/Reload controls remain outside the peer page, use the system
+appearance, safe areas and at least 44-point targets, and stay available for
+load/redirect/HTTP failure. Invitation expiry prevents a stale public reload.
+Public HTTPS uses the existing live-camera path when available. LAN HTTP uses
+the existing file/capture input fallback under the browser's ordinary
+secure-context restrictions, as Android already does. The point-of-song Remote
+may scan a receiver/room QR; it is not itself the receiver. Validate public live
+camera and LAN gallery/system capture separately. This feature grants a peer
+no additional camera or native permissions.
+
+The Host/Audience WebKit compatibility profile described above is not injected
+into this separate Remote. The peer supplies its own page and scripts. In
+particular, an older LAN Host or currently deployed public Remote is not proven
+to support iOS 15.4 by the Host compatibility patch. Reusing the shared Remote
+protocol does not establish old-WebKit, background-playback or device-camera
+qualification.
+
+Reproducible checks are `tests/ios_remote_mode.test.mjs`,
+`tests/ios_platform.test.mjs`, `tests/ios_remote_mode_browser.test.mjs`, the
+`ios_remote_policy` / `ios_bridge_policy` Rust integration tests and the Runtime
+`remote_mode` tests plus the retained-room disconnect/reconnect regression.
+The Chromium/WebKit scenarios use the actual Rust native JSON/HTTP service,
+QR decoder and media renderer, including lost begin replies, stalled retirement
+cancellation, a removed current song and replacement documents with either an
+active lease or an inactive lease whose native view is still closing. Each
+scenario uses a separate Host to preserve the fixture output bound. Only UIKit
+presentation is a fixture. Unit tests exercise synthetic document renewal and
+late continuations; they do not qualify real WebKit BFCache lifecycle behavior. An Apple SDK build/link and physical iPhone/iPad tests must still
+verify initial LAN consent, actual peer resources, camera/gallery, audio
+retirement, scene changes, modal cancellation and the independent Return path.
 
 ### Independent iOS audience display
 
