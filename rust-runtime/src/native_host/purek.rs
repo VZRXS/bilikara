@@ -159,6 +159,7 @@ pub(super) fn route(
         )?
     };
     with_app(|app| {
+        app.native_remote_mode_guard()?;
         let session = app.native();
         let cast = &session.cast;
         let reason = if cast.self_test.running {

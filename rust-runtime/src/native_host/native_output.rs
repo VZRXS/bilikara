@@ -24,6 +24,10 @@ pub(crate) struct LocalOutput {
     diagnostics: trace::Log,
 }
 impl LocalOutput {
+    pub(crate) fn remote_mode_ready(&self) -> bool {
+        !self.busy && !self.controller.owns_playback
+    }
+
     #[cfg(target_os = "android")]
     pub(crate) fn interrupt_output(&mut self, code: &str) {
         if self.controller.owns_playback {
