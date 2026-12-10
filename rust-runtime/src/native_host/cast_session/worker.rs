@@ -121,6 +121,22 @@ fn update<T>(operation: u64, action: impl FnOnce(&mut State) -> T) -> Option<T> 
     .ok()
     .flatten()
 }
+
+fn take_room_probe(operation: u64) -> Result<bool, ApiError> {
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        if state.operation != operation
+            || state.cancel.is_cancelled()
+            || !matches!(state.control, Some(Control::Probe))
+        {
+            return Ok(false);
+        }
+        state.control = None;
+        state.capability_probe_running = true;
+        Ok(true)
+    })
+}
+
 pub(super) fn platform() -> diagnostics::Platform {
     if cfg!(windows) {
         diagnostics::Platform::Windows
@@ -128,6 +144,8 @@ pub(super) fn platform() -> diagnostics::Platform {
         diagnostics::Platform::Macos
     } else if cfg!(target_os = "android") {
         diagnostics::Platform::Android
+    } else if cfg!(target_os = "ios") {
+        diagnostics::Platform::Ios
     } else {
         diagnostics::Platform::Linux
     }
@@ -998,9 +1016,10 @@ async fn connect(
         Some(PairingRoom::Prepared(parsed)) => Some(*parsed),
         None => None,
     };
-    let ktv = qr
-        .as_ref()
-        .is_some_and(|room| room.kind() == purek::RoomKind::Ktv);
+    let check_receiver_first = location.is_some()
+        || qr
+            .as_ref()
+            .is_some_and(|room| room.kind() == purek::RoomKind::Ktv);
     let mut room = None;
     let renderer = if let Some(parsed) = qr.clone() {
         let approval = if confirmed {
@@ -1068,9 +1087,9 @@ async fn connect(
                 }
                 let connection_id = token()?;
                 let state = &app.native().cast;
-                if ktv && !state.output_enabled && state.reconnect.is_none() {
-                    // Local playback can advance during authorization. Sample
-                    // the current program and intent when the check commits.
+                if check_receiver_first && !state.output_enabled && state.reconnect.is_none() {
+                    // Local playback can advance while connecting. Sample the
+                    // current program and intent when admission commits.
                     let snapshot = app.native_snapshot(true)?;
                     let state = &mut app.native().cast;
                     state.position = super::local_position(state, &snapshot);
@@ -1301,7 +1320,7 @@ async fn play_session(
     let (trace, connection) = diagnostic;
     let session_generation = with_app(|app| Ok(app.native_cast_input()?.session_generation))?;
     trace.renderer(&renderer);
-    let mode = with_app(|app| {
+    with_app(|app| {
         if app.native().cast.operation != id {
             return Err(error("cancelled"));
         }
@@ -1358,7 +1377,7 @@ async fn play_session(
         if state.reconnect.is_none() {
             state.resume = None;
         }
-        Ok(mode)
+        Ok(())
     })?;
     let since = Instant::now();
     let client = Arc::new(make_control(renderer.clone()).map_err(|e| {
@@ -1403,6 +1422,7 @@ async fn play_session(
     let mut output_ids = std::collections::BTreeMap::new();
     let mut prefetched: Option<Prefetch> = None;
     let mut attempted_output = false;
+    let mut leaving_show = false;
     let cancel_volume = cancel.child_token();
     let declares_volume = renderer.description.rendering_control.is_some();
     update(id, |state| {
@@ -1437,7 +1457,10 @@ async fn play_session(
             )
             .await
             {
-                Ok(_) => continue,
+                Ok(_) => {
+                    leaving_show = true;
+                    continue;
+                }
                 Err(e) if !cancel.is_cancelled() && is_local_pipeline_failure(&e) => {
                     attempted_output = false;
                     if let Err(error) = suspend_failed_output(id, e, "media_pipeline") {
@@ -1449,8 +1472,18 @@ async fn play_session(
             }
         }
         let mut switch = false;
+        let restore_show_pause = std::mem::take(&mut leaving_show);
         let result = async {
-        let position = with_app(|app| { let s = &app.native().cast; Ok((s.playback_generation, s.position)) })?;
+        let (position, mode, paused) = with_app(|app| {
+            let s = &mut app.native().cast;
+            // Starting fresh after leaving a show already applies a pending
+            // picture change. Do not restart that new output a second time.
+            if restore_show_pause && matches!(s.control, Some(Control::Restart)) {
+                s.control = None;
+                s.control_busy = false;
+            }
+            Ok(((s.playback_generation, s.position), s.mode, s.paused))
+        })?;
         if with_app(|app|Ok(app.native().cast.output_enabled && app.native_cast_input()?.current_item.is_some()))? {
         attempted_output = true;
         output = start_output(
@@ -1472,6 +1505,12 @@ async fn play_session(
             )
             .await?;
         attempted_output = output.is_some();
+        if let Some(started) = output.as_ref().filter(|_| restore_show_pause) {
+            update(id, |s| {
+                s.control = s.control.take().or((paused && started.playback_generation == position.0).then_some(Control::Pause));
+                s.control_busy = s.control.is_some();
+            });
+        }
         }
         let mut monitor = TransportMonitor::default();
         let mut position_faults = 0u8;
@@ -1504,13 +1543,9 @@ async fn play_session(
                 switch = true;
                 return Ok(());
             }
-            let probe=with_app(|app|{
-                let s=&mut app.native().cast;
-                if matches!(s.control,Some(Control::Probe)){s.control=None;Ok(true)}else{Ok(false)}
-            })?;
-            if probe {
+            if take_room_probe(id)? {
                 query_capabilities(&client,id,trace,connection,output.as_ref().map(|o|o.id),cancel).await;
-                update(id,|s|s.control_busy=false);
+                update(id, |s| s.control_busy = s.control.is_some());
             }
             let enabled = with_app(|app| Ok(app.native().cast.output_enabled))?;
             if !enabled {
@@ -1536,7 +1571,8 @@ async fn play_session(
                     })?;
                 }
                 update(id, |s| {
-                    s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None; s.control_busy = false;
+                    s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None;
+                    s.control_busy = matches!(s.control, Some(Control::Probe));
                     s.volume_host_gain = false;
                 });
                 // Keep the connection/room lease, but do not monitor the receiver
@@ -1557,6 +1593,9 @@ async fn play_session(
                             reserve_program(s, input.playback_generation, false);
                             app.native().revision += 1;
                         }
+                        return Ok(None);
+                    }
+                    if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
                     }
                     let snap = app.native_snapshot(true)?;
@@ -2120,9 +2159,9 @@ async fn play_session(
                     && error.code != "stale_player" {
                     return Err(error);
                 }
-                if endpoint.diagnostics().bytes_written == 0
-                    && out.began.elapsed() > Duration::from_secs(10)
-                {
+                let delivery = endpoint.diagnostics();
+                if delivery.generation == Some(out.generation) && !delivery.first_get_written
+                    && out.began.elapsed() > Duration::from_secs(10) {
                     update(id, |s| {
                         s.error_code = Some(
                             if mode == Mode::File {
@@ -2143,11 +2182,14 @@ async fn play_session(
         if switch && result.is_ok() {
             continue;
         }
-        // Decision 7 / A5: a local mux/companion failure stops only output. Retire
-        // its producer, prefetch and HTTP generation, then keep this same worker
-        // maintaining the room lease and accepting probe/output/disconnect actions.
-        // Receiver, authorization and cancellation errors still leave the session.
-        if !cancel.is_cancelled() && result.as_ref().is_err_and(is_local_pipeline_failure) {
+        // Media preparation and receiver refusal of a delivery mode stop the
+        // output. Keep the room so the Host can select a different mode.
+        let rejected_delivery = result
+            .as_ref()
+            .is_err_and(|e| e.code == "cast_live_rejected");
+        if !cancel.is_cancelled()
+            && (rejected_delivery || result.as_ref().is_err_and(is_local_pipeline_failure))
+        {
             if let Some((_, stopping, _)) = &prefetched {
                 stopping.store(true, Ordering::Release);
             }
@@ -2164,11 +2206,18 @@ async fn play_session(
                 }
                 output_ids.insert(previous.generation, previous.id);
                 trace.complete_output(previous.id, Default::default());
+            } else if rejected_delivery {
+                let _ = record(trace, connection, None, soap(client.stop(cancel)).await);
             }
             endpoint.clear_generation();
             drain_http(trace, &mut events, &output_ids, None);
             attempted_output = false;
-            if let Err(error) = suspend_failed_output(id, result.unwrap_err(), failure_stage) {
+            let stage = if rejected_delivery {
+                "before_play"
+            } else {
+                failure_stage
+            };
+            if let Err(error) = suspend_failed_output(id, result.unwrap_err(), stage) {
                 break Err(error);
             }
             continue;
@@ -2408,6 +2457,18 @@ async fn play_show(
                 &mut last_health_probe,
             )
             .await?;
+            if take_room_probe(id)? {
+                query_capabilities(
+                    client,
+                    id,
+                    trace,
+                    connection,
+                    running.as_ref().map(|r| r.output),
+                    cancel,
+                )
+                .await;
+                update(id, |s| s.control_busy = s.control.is_some());
+            }
             let (enabled, picture, refused) = with_app(|app| {
                 let s = &app.native().cast;
                 Ok((s.output_enabled, s.picture, s.composite_refusal))
@@ -2445,7 +2506,7 @@ async fn play_show(
                     s.volume_host_gain = false;
                     s.composited = None;
                     s.composite_fallback = None;
-                    s.control_busy = false;
+                    s.control_busy = matches!(s.control, Some(Control::Probe));
                 });
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 continue;
@@ -2456,6 +2517,9 @@ async fn play_show(
                     let snap = app.native_snapshot(true)?;
                     let input = app.native_cast_input()?;
                     let s = &mut app.native().cast;
+                    if matches!(s.control, Some(Control::Probe)) {
+                        return Ok(None);
+                    }
                     s.owns_playback = true;
                     s.paused = s
                         .reconnect
@@ -2477,8 +2541,12 @@ async fn play_show(
                     s.playback_generation = input.playback_generation;
                     s.phase = Phase::Connecting;
                     app.native().revision += 1;
-                    Ok(app.native().cast.generation)
+                    Ok(Some(app.native().cast.generation))
                 })?;
+                let Some(generation) = generation else {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    continue;
+                };
                 *attempted_output = true;
                 let output = trace.begin_output(
                     &client.renderer().context,
@@ -2626,9 +2694,25 @@ async fn play_show(
                         r.show.shared.seek(position);
                     }
                     Control::Next => {
-                        let generation =
-                            with_app(|app| Ok(app.native_cast_input()?.playback_generation))?;
-                        let _ = advance(id, generation);
+                        let _ = with_app(|app| {
+                            let cast = &app.native().cast;
+                            if (cast.operation, cast.generation) != (id, r.generation) {
+                                return Err(error("cancelled"));
+                            }
+                            let generation = app.native_cast_input()?.playback_generation;
+                            let delay = app.native_cast_queue(0)?.advance_delay_seconds;
+                            advance_locked(app, generation)?;
+                            let promoted = app.native_cast_input()?;
+                            if delay > 0
+                                && promoted.playback_generation != generation
+                                && promoted.current_item.is_some()
+                            {
+                                r.show
+                                    .shared
+                                    .hold_promoted_song(promoted.playback_generation, delay);
+                            }
+                            Ok(())
+                        });
                     }
                     Control::Restart => r.show.shared.retarget(),
                     Control::ProgramChanged => {}
@@ -3164,8 +3248,11 @@ fn reserve_program(s: &mut State, generation: u64, ready: bool) {
     s.phase = Phase::Active;
     s.playback_generation = generation;
     s.owns_playback = ready;
-    s.control_busy = ready;
-    s.control = None;
+    // A capability check belongs to the connected room across program changes.
+    if !matches!(s.control, Some(Control::Probe)) {
+        s.control = None;
+    }
+    s.control_busy = ready || s.control.is_some();
     s.error_code = None;
     s.position = 0.0;
     s.duration = 0.0;
@@ -3475,6 +3562,11 @@ async fn start_output_once(
             error("cast_receiver_unreachable")
         } else if mode == Mode::File && !cancel.is_cancelled() {
             error("cast_retry_live")
+        } else if mode == Mode::Live
+            && !cancel.is_cancelled()
+            && matches!(e.code.as_str(), "soap_fault" | "invalid_soap")
+        {
+            error("cast_live_rejected")
         } else {
             e
         });
@@ -4053,6 +4145,30 @@ fn presentation_elapsed(start: crate::experimental_libav::cast_mux::CastStart, d
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_program_refresh_keeps_a_queued_room_probe() {
+        let mut state = State {
+            phase: Phase::Active,
+            connected: true,
+            output_enabled: true,
+            control: Some(Control::Probe),
+            control_busy: true,
+            ..State::default()
+        };
+        // The worker already checked for Probe when the API enqueued it.
+        // Refreshing the empty program must leave it for the next iteration.
+        reserve_program(&mut state, 7, false);
+        assert!(matches!(state.control, Some(Control::Probe)));
+        assert!(state.control_busy);
+        assert_eq!(state.playback_generation, 7);
+        assert!(!state.owns_playback);
+
+        state.control = Some(Control::Restart);
+        reserve_program(&mut state, 8, false);
+        assert!(state.control.is_none());
+        assert!(!state.control_busy);
+    }
+
     #[test]
     fn stopped_position_retains_only_this_receivers_observation() {
         let duration = 193.0;

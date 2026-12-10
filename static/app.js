@@ -1098,10 +1098,14 @@ function maybeShowIncomingRequestToast(previousData, nextData) {
 // expires entries itself; only content changes are posted.
 function castCompositedActive() {
   const output = state.data?.media_output;
-  return output?.picture === "composited" && output.target === "purek";
+  return output?.picture === "composited" && !output.composite_reason
+    && (output.target === "purek" || output.requested_target === "purek");
 }
 function castOverlayText(value, max) {
-  return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
+  // Rust validates Unicode scalars. Keep emoji intact at the length limit
+  // and remove control characters that would reject the entire overlay.
+  const clean = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/gu, " ");
+  return [...clean].slice(0, max).join("");
 }
 function publishCastOverlay() {
   if (!castCompositedActive()) {
@@ -4133,11 +4137,25 @@ async function handlePresentationHostControl(action, button) {
       const item = state.data?.current_item;
       const command = {toggle:"toggle-play",seek:"seek-absolute","seek-relative":"seek-relative",next:"next-track"}[action];
       if (!item || !command) return;
+      const output = state.data.media_output;
+      const connection = state.data.purek?.output?.target_room_id;
       const body = {action:command,item_id:item.id,playback_generation:state.data.playback_generation};
       if (action === "seek") body.target_seconds = Number(elements.presentationHostProgress?.value || 0);
       if (action === "seek-relative") body.delta_seconds = Number(button.dataset.delta || 0);
+      if (action === "next") body.expected_queue_version = state.data.queue_version;
       const outcome = await apiPostExactStateCommand("/api/player/control",body);
       if (outcome.snapshotAccepted) render();
+      if (outcome.commandApplied && castCompositedActive()
+        && state.data.purek?.output?.target_room_id === connection) {
+        if (action === "seek" || action === "seek-relative") {
+          const requested = body.target_seconds ?? output.position + body.delta_seconds;
+          const position = Math.max(0, Math.min(requested, output.duration));
+          if (Number.isFinite(position)) showPresentationOperationFeedback({kind:"seek",value:position === 0 ? "0:00" : formatDurationSeconds(position)});
+        } else {
+          const kind = action === "next" ? "next" : output.desired_playing ? "pause" : "play";
+          showPresentationOperationFeedback({kind,value:""});
+        }
+      }
       return;
     }
     if (action === "toggle") {
@@ -15360,6 +15378,17 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
       const failed = results.filter((result) => result.error);
       if (failed.length) {
         delete video.dataset.bilikaraInternalPlay;
+        const captureClock = session.startupProgressProbe?.captureClock;
+        if (captureClock && captureClock === audio.bilikaraAudioClock && !captureClock.failure
+          && state.localShouldBePlaying && failed.every(result => result.error.name === "AbortError")) {
+          // Reloading audio and holding video for this DSP handoff cancel the
+          // old play requests. Let the captured clock and the original
+          // watchdog qualify startup from actual output and frame progress.
+          reportSplitStartupDiagnostic(video.dataset.playerItemId || "", video, audio,
+            `${prefix}-capture-abort-await-progress`);
+          syncSplitPlayer(video, audio, currentAvOffsetSeconds(), false);
+          return;
+        }
         const policyFailure = failed.find((result) => isPlaybackPolicyRejection(result.error));
         if (policyFailure) {
           handleRejection(policyFailure.mediaKind, policyFailure.error);
@@ -16478,6 +16507,10 @@ function ensureAudioPitchSource(audio) {
       // is first connected to Web Audio. A seek alone leaves its PCM on the
       // old timeline. Reopen the same resource with the graph already attached.
       if (wasPlaying) {
+        const probe = session.startupProgressProbe;
+        if (state.localPlaybackStartState === "starting" && probe?.generation === state.localPlaybackStartGeneration) {
+          probe.captureClock = audio.bilikaraAudioClock;
+        }
         session.avOffsetAlignment = true;
         session.avOffsetDriftTicks = 0;
         holdVideoForAudio(session.video);
@@ -18293,7 +18326,7 @@ function networkOutputOwnsPlayback() {
 function syncMediaOutputComponents() {
   window.BilikaraMediaOutput?.sync(state.data, {host:true,t,
     request:(...args)=>window.BilikaraPureK?.requestOutput?.(...args) || apiPost(...args),
-    openManagement:()=>document.getElementById("purek-output-manage")?.click(),
+    openManagement:()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();window.BilikaraPureK?.show();},
     bindHelp:bindHostContextualInfo,
     onError:(message,key,code)=>setAppMessage(message,true,key,code),
     onBusy:()=>renderPresentationHostSurface(),
@@ -18341,6 +18374,12 @@ function renderPlayer(currentItem, playbackMode) {
   const network=networkOutputOwnsPlayback();
   const local = state.hostPlaybackSession;
   if (network && local?.native) {
+    // A receiver can refuse output before publishing any playback observation.
+    // On handback, a remounted native player must continue the same sequence.
+    state.hostPlaybackSessionCarry = {
+      generation: local.playbackGeneration,
+      statusSequence: local.statusSequence,
+    };
     retireHostPlaybackSession(local, { releaseProgramOwnership: false, preserveAdvanceDelayOverlay: true });
   }
   const retirement = state.localNativeRetirement || state.nativeDocumentRetirement;

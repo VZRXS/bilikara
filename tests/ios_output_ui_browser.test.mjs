@@ -289,8 +289,10 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // An already running standalone (native) pipeline can still be switched back to local.
     await page.evaluate(mobile=>{if(mobile)fetchState=async()=>{};state.data.state_revision++;
       Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();},mobile);
-    assert.equal(await toggle.isChecked(),true);assert.equal(await toggle.isEnabled(),true,'native output keeps its way back to local');
-    await onSwitch.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return from standalone output to local');
+    assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,'standalone output leaves the DLNA switch off');
+    const stop=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
+    assert.equal(await stop.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineStop')));
+    await stop.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return from standalone output to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
     assert.equal(await toggle.isDisabled(),true,'back to local without a device, the switch is disabled again');
     assert.deepEqual(await page.evaluate(()=>({same:state.hostPlaybackSession.video===pair.video&&state.hostPlaybackSession.audio===pair.audio})),{same:true});
@@ -338,8 +340,8 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineTest')));
       const g=await group.evaluate(n=>{const a=n.querySelector('.media-output-pipeline-test'),r=a.getBoundingClientRect(),b=n.getBoundingClientRect(),s=getComputedStyle(a);
         return {height:r.height,font:s.fontSize,radius:s.borderRadius,inside:r.left>=b.left-0.5&&r.right<=b.right+0.5,overflow:n.scrollWidth-n.clientWidth,textFits:a.scrollWidth<=a.clientWidth+1};});
-      assert.ok(g.height>=44,`${label}: 44px ordinary action `+JSON.stringify(g));
-      assert.deepEqual([g.font,g.radius],['16px','14px'],`${label}: ordinary control typography and corners (AGENTS §5.3) `+JSON.stringify(g));
+      assert.equal(g.height,mobile?44:30,`${label}: compact desktop / touch-safe phone action `+JSON.stringify(g));
+      assert.deepEqual([g.font,g.radius],['12px','999px'],`${label}: shared compact tool typography and corners (AGENTS §5.3) `+JSON.stringify(g));
       assert.equal(g.inside,true,`${label}: stays inside the group`);assert.ok(g.overflow<=1&&g.textFits,`${label}: no overflow `+JSON.stringify(g));
       assert.equal(await toggle.isDisabled(),true,`${label}: the switch stays disabled`);
     }
@@ -355,9 +357,9 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     assert.equal(await page.locator('#purek-modal').isVisible(),false,'the test never opens Scan/Manage');
     release();gate=null;
     await page.waitForFunction(()=>state.data.media_output.target==='native'&&!BilikaraMediaOutput.busy());
-    assert.equal(await action.isVisible(),false,'a running pipeline hides the start action');
-    assert.equal(await toggle.isChecked(),true);assert.equal(await toggle.isEnabled(),true,'the running pipeline can return to local');
-    await group.locator('.media-output-targets').click();
+    assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineStop')));
+    assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,'the running pipeline leaves the DLNA switch off');
+    await action.click();
     await page.waitForFunction(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy());
     assert.deepEqual(outputPosts,[{target:'native',experimental:true},{target:'local'}]);
     assert.equal(await toggle.isDisabled(),true,'back at local without a device the switch is disabled again');

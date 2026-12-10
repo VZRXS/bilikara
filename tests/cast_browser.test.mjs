@@ -60,6 +60,20 @@ test('native presentation snapshots keep one renderer owner and reject mismatche
   for(const patch of [{playbackAuthority:'controller'},{generation:-1},{generation:2**53},{lastAcceptedCommandSequence:1,lastAppliedCommandSequence:2}])assert.equal(normalize({...candidate,...patch}),null);
 });
 
+test('native player handback retains the observation sequence if receiver output never starts',()=>{
+  const local={native:{},playbackGeneration:3,statusSequence:24};
+  const state={hostPlaybackSession:local};
+  let retirement;
+  const render=appSection('function renderPlayer(', '  const retirement = state.localNativeRetirement || state.nativeDocumentRetirement;');
+  vm.runInNewContext(render+'\n}\nrenderPlayer();',{
+    state,handleRatingCurrentItemChange(){},networkOutputOwnsPlayback:()=>true,
+    retireHostPlaybackSession(session,options){retirement={session,options};state.hostPlaybackSession=null;},
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(state.hostPlaybackSessionCarry)),{generation:3,statusSequence:24});
+  assert.equal(retirement.session,local);
+  assert.equal(retirement.options.releaseProgramOwnership,false,'AppState retains authority over the program');
+});
+
 test('Manage rows retain identity, preference conflicts retry once, and pending actions reject duplicates',async t=>{
   const page=await openManage(t),mode=page.locator('[data-cast-device="one"] [data-cast-mode="live"]');
   await mode.click();assert.equal(await mode.isDisabled(),true);assert.equal(await mode.getAttribute('aria-busy'),'true');
@@ -79,6 +93,73 @@ test('Manage rows retain identity, preference conflicts retry once, and pending 
   assert.equal(await page.locator('[data-cast-compatibility-test]:visible').count(),0,'P10 backend capability is required');
   await page.locator('#purek-close').click();await page.locator('#purek-open').click();
   assert.equal(await page.locator('#purek-error').isVisible(),false);
+});
+
+test('a manual description authorization refusal keeps scan available and explains the next step',async t=>{
+  const page=await openManage(t,{platform:'ios'});
+  const before=await page.evaluate(()=>fixture.calls.length);
+  await page.evaluate(()=>fixture.update({
+    cast:{phase:'idle',connected:false,error_code:'authorization_required'},
+    purek:{connected:false,error_code:'purek_authorization_required',error_stage:'description'},
+  }));
+  const message=dictionary.zh['purek.error.authorization_required'];
+  assert.ok(message);
+  assert.equal(await page.locator('#cast-status').innerText(),message);
+  assert.match(await page.locator('#purek-error').innerText(),/二维码/);
+  assert.equal(await page.locator('#ktv-host-local-scan').getAttribute('hidden'),null);
+  assert.equal(await page.evaluate(()=>fixture.calls.length),before,'a refused description does not initiate another request');
+});
+
+test('iOS can reopen the camera from the scanner surface while the dialog entry is disabled',async t=>{
+  const page=await openManage(t,{platform:'ios',width:390,height:844,realScanner:true});
+  await page.locator('#purek-close').click();
+  await page.evaluate(()=>fixture.update({purek:{room_name:'Fixture room',room_kind:'home',connection_type:'purek'}}));
+  await page.locator('#purek-open').click();
+  await page.evaluate(()=>fixture.update({cast:{phase:'connecting'},purek:{busy:true}}));
+  assert.equal(await page.locator('#purek-open').isDisabled(),true);
+  const scanner=page.locator('#ktv-host-scan-view');
+  await scanner.scrollIntoViewIfNeeded();
+  const capture=scanner.locator('.ktv-scan-capture');
+  const targets=await scanner.evaluate(root=>{
+    const box=root.getBoundingClientRect(),capture=root.querySelector('.ktv-scan-capture').getBoundingClientRect();
+    const gallery=root.querySelector('.ktv-scan-gallery'),fileBox=gallery.getBoundingClientRect();
+    return {area:[capture.x-box.x,capture.y-box.y,capture.width-box.width,capture.height-box.height],
+      galleryReachable:gallery.contains(document.elementFromPoint(fileBox.x+fileBox.width/2,fileBox.y+fileBox.height/2))};
+  });
+  assert.ok(targets.area.every(value=>Math.abs(value)<1),JSON.stringify(targets));
+  assert.equal(targets.galleryReachable,true,'the full scan target must preserve the separate image picker');
+  await page.keyboard.press('Tab');await capture.focus();
+  assert.equal(await capture.evaluate(node=>node.matches(':focus-visible')),true);
+  assert.deepEqual(await capture.evaluate(node=>({width:getComputedStyle(node).outlineWidth,offset:getComputedStyle(node).outlineOffset})),
+    {width:'2px',offset:'-4px'});
+  await scanner.tap({position:{x:30,y:30}});
+  await page.locator('#ktv-host-camera-preview').waitFor({state:'visible'});
+  assert.equal(await page.evaluate(()=>fixtureCameraCalls),2,'the tap away from the icon opens a fresh camera stream');
+  await page.locator('#purek-close').click();
+  assert.equal(await page.locator('#ktv-host-camera-preview').evaluate(node=>node.srcObject),null);
+});
+
+test('disconnecting Pure K preserves the prepared room for an explicit connection check',async t=>{
+  const page=await openManage(t,{platform:'ios'});
+  const submit=page.locator('#purek-submit');
+  await page.evaluate(()=>fixture.update({cast:{phase:'active',connected:true,operation_id:1},
+    purek:{room_name:'Fixture room',room_kind:'home',connection_type:'purek',connected:true}}));
+  await submit.click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/disconnect',payload:{retain_room:true}});
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'recovering',busy:true,operation_id:2},purek:{busy:true}});
+    fixture.resolve({accepted:true,operation_id:2});
+  });
+  assert.equal(await submit.isDisabled(),true);
+  await page.evaluate(()=>fixture.update({cast:{phase:'idle',busy:false,connected:false},purek:{busy:false,connected:false}}));
+  await idle(page,'#purek-submit');
+  await submit.click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/connect',payload:{address_confirmed:false}});
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'active',connected:true,operation_id:3},purek:{connected:true}});
+    fixture.resolve({accepted:true,operation_id:3});
+  });
+  await idle(page,'#purek-submit');
 });
 
 test('receivers needing scan authorization are listed, open the scan path and send no authorization',async t=>{
@@ -377,6 +458,59 @@ for(const [platform,width]of [['desktop',700],['desktop',360],['android',360],['
   assert.equal(await trigger.evaluate(n=>n===document.activeElement),true);
 });
 
+test('Host network controls publish audience feedback for applied composited commands', async () => {
+  const notices = [], commands = [];
+  const state = {data:{current_item:{id:'song'}, playback_generation:7, queue_version:'queue',
+    purek:{output:{target_room_id:'room'}},
+    media_output:{target:'purek', picture:'composited', position:40, duration:60, desired_playing:true}}};
+  let accepted = true;
+  const control = vm.runInNewContext(
+    appSection('function castCompositedActive()', 'function publishCastOverlay()') +
+    appSection('async function handlePresentationHostControl(', 'function queuePlayerFrameSingleClick(') +
+    'handlePresentationHostControl', {
+      state, networkOutputOwnsPlayback:() => true, activeLocalPlayerElements:() => ({}),
+      renderPresentationHostSurface() {}, render() {}, elements:{}, formatDurationSeconds:seconds => `1:${seconds-60}0`,
+      showPresentationOperationFeedback: notice => notices.push({...notice}),
+      apiPostExactStateCommand:async (url, body) => {
+        commands.push([url, {...body}]);
+        return {commandApplied:accepted};
+      },
+    });
+  const button = {dataset:{delta:'30'}, setAttribute() {}, removeAttribute() {}};
+  await control('seek-relative', button);
+  await control('toggle', button);
+  await control('next', button);
+  accepted = false;
+  await control('toggle', button);
+  accepted = true;
+  state.data.media_output.composite_reason = 'receiver_rejected';
+  await control('toggle', button);
+  assert.deepEqual(notices, [{kind:'seek',value:'1:00'}, {kind:'pause',value:''}, {kind:'next',value:''}]);
+  assert.equal(commands[2][1].expected_queue_version, 'queue');
+});
+
+test('cast overlay eligibility and Unicode text respect the Runtime boundary', () => {
+  const state={data:{media_output:null}};
+  const helpers=vm.runInNewContext(
+    appSection('function castCompositedActive()', 'function publishCastOverlay()')+
+    '({active:castCompositedActive,text:castOverlayText})',{state});
+  const cases=[
+    [null,false],
+    [{picture:'composited',target:'purek'},true],
+    [{picture:'composited',target:'local',requested_target:'purek'},true],
+    [{picture:'composited',target:'purek',requested_target:'purek',composite_reason:'receiver_rejected'},false],
+    [{picture:'pure',target:'purek'},false],
+    [{picture:'composited',target:'native'},false],
+  ];
+  for(const [output,expected]of cases){
+    state.data.media_output=output;assert.equal(helpers.active(),expected,JSON.stringify(output));
+  }
+  assert.equal(helpers.text('😀'.repeat(39)+'🎵suffix',40),'😀'.repeat(39)+'🎵');
+  assert.equal(helpers.text('A\u0085B\ud800C\udc00D\nE',40),'A B C D E');
+  assert.equal(helpers.text('音🎵乐',3),'音🎵乐');
+  assert.equal(helpers.text(null,40),'');
+});
+
 test('Manage active-session text follows actual output in every language',async t=>{
   const page=await openManage(t);
   for(const language of ['zh','en','ja']){
@@ -406,6 +540,64 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
     assert.deepEqual(geometry.close,[32,32]);assert.deepEqual(geometry.title,['18px','24px']);assert.equal(geometry.inset,20);
     assert.ok(Math.abs(geometry.top-16)<=1&&Math.abs(geometry.right-16)<=1,JSON.stringify(geometry));
   }
+});
+
+test('iOS shows one Manage entry and one active receiver name in its dialog', async t => {
+  const page = await openManage(t, {width:390, height:844, platform:'ios'});
+  await page.evaluate(() => fixture.update({
+    cast: {connected:true, phase:'active', selected:'one', owns_playback:true,
+      renderers:[{device_key:'one', label:'Living room'}], devices:{one:{mode:'live', picture:'composited'}}},
+    purek:{connected:true, room_name:'Living room', room_kind:'home', output:{pipeline_level:'L2'}},
+    media_output:{target:'purek', requested_target:'purek', authorized:true, status:'streaming'},
+  }));
+  const dialog = page.locator('#purek-modal');
+  assert.equal(await dialog.getByText('Living room', {exact:true}).filter({visible:true}).count(), 1);
+  const picture = dialog.locator('[data-cast-picture="composited"]');
+  assert.equal(await picture.getAttribute('aria-pressed'), 'true');
+  for(const theme of ['light','dark','blue']){
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    const pressed=await dialog.evaluate(async root=>{
+      const picture=root.querySelector('[data-cast-picture="composited"]'),mode=root.querySelector('[data-cast-mode="live"]');
+      await Promise.all([picture,mode].flatMap(node=>node.getAnimations())
+        .filter(animation=>Number.isFinite(animation.effect.getComputedTiming().endTime))
+        .map(animation=>animation.finished.catch(()=>{})));
+      return {picture:getComputedStyle(picture).backgroundColor,mode:getComputedStyle(mode).backgroundColor};
+    });
+    assert.equal(pressed.picture,pressed.mode,theme);
+    assert.notEqual(pressed.picture,'rgba(0, 0, 0, 0)',theme+': the selected picture retains a visible surface');
+  }
+  const contentAxis=await dialog.evaluate(root=>{
+    const card=root.querySelector('.purek-card'),box=card.getBoundingClientRect(),style=getComputedStyle(card);
+    const title=root.querySelector('.selection-modal-head').getBoundingClientRect();
+    const body=root.querySelector('.purek-body'),content=root.querySelector('.purek-receivers').getBoundingClientRect();
+    const left=box.left+parseFloat(style.borderLeftWidth),right=box.right-parseFloat(style.borderRightWidth);
+    return {title:title.left-left,left:content.left-left,right:right-content.right-(body.offsetWidth-body.clientWidth)};
+  });
+  for(const [edge,inset]of Object.entries(contentAxis))assert.ok(Math.abs(inset-20)<=1,edge+': '+JSON.stringify(contentAxis));
+  await dialog.locator('#purek-close').click();
+  await page.waitForFunction(() => document.getElementById('purek-modal').classList.contains('hidden'));
+  const card = page.locator('#purek-settings');
+  assert.equal(await card.getByRole('button',{name:dictionary.zh['purek.manage'],exact:true}).count(), 1);
+  const connection=card.locator('.purek-heading #ktv-host-room-status');
+  const activity=card.locator('.purek-settings-card [data-media-output="settings"] .media-output-status');
+  assert.equal(await connection.isVisible(),true);
+  assert.equal(await connection.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await activity.isVisible(),true);
+  assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.streaming']);
+  await page.evaluate(()=>fixture.update({media_output:{status:'error',last_error:'purek_output_codec'}}));
+  assert.equal(await connection.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await activity.isVisible(),true);
+  assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.error']);
+  const error=card.locator('#purek-info .media-output-error');
+  assert.equal(await error.getAttribute('hidden'),null);
+  assert.equal(await error.textContent(),dictionary.zh['mediaOutput.codec']);
+  await page.evaluate(()=>fixture.update({
+    cast:{phase:'recovering',connected:false,busy:true,auto_reconnect:{attempt:2,limit:3}},
+    purek:{connected:false},media_output:{status:'waiting',last_error:null},
+  }));
+  assert.equal(await activity.isVisible(),true);
+  assert.equal(await activity.innerText(),dictionary.zh['cast.autoReconnect'].replace('{attempt}','2').replace('{limit}','3'));
+  assert.equal(await card.getByRole('button',{name:dictionary.zh['purek.manage'],exact:true}).count(),1);
 });
 
 test('Host cast volume explains unsupported delivery and keeps its control geometry', async t => {
@@ -887,31 +1079,35 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   await page.evaluate(()=>fixture.update({cast:{pipeline_running:true,pipeline_result:null}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.running']);
   assert.equal(await line.isVisible(),true);
+  assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
+    await page.locator('[data-media-output="settings"] .media-output-status').evaluate(node=>getComputedStyle(node).color));
   await page.evaluate(()=>fixture.update({cast:{pipeline_running:false,pipeline_result:{ok:true,first_byte:true,sample_b:'verified'}}}));
-  assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.passed']);
-  assert.equal(await line.isVisible(),true);
+  assert.equal(await line.isVisible(),false);
+  assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),text['mediaOutput.pipelineCheck.passed']);
   assert.equal(await line.getAttribute('role'),'status');
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:true,first_byte:true,sample_b:'unavailable'}}}));
-  assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.passedNoSample']);
+  assert.equal(await line.isVisible(),false);
+  assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),text['mediaOutput.pipelineCheck.passedNoSample']);
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'cast_pipeline_failed',sample_b:'verified'}}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.failed'].replace('{reason}',text['cast.error.cast_pipeline_failed']));
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'not_a_known_code'}}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.failed'].replace('{reason}',text['cast.error.unknown']));
-  const style=await line.evaluate(n=>({size:getComputedStyle(n).fontSize,margin:getComputedStyle(n).marginTop}));
-  assert.deepEqual(style,{size:'13px',margin:'0px'});
-  // P10 review R1: the result follows its action. While the pipeline test is
-  // playing (or otherwise unavailable) the button and its result are hidden.
-  await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:true,first_byte:true,sample_b:'verified'}}}));
-  assert.equal(await line.isVisible(),true);
-  for(const media_output of [{target:'native'},{target:'local',authorized:true}]){
-    await page.evaluate(value=>fixture.update({media_output:value}),media_output);
-    assert.equal(await button.isVisible(),false,JSON.stringify(media_output));
-    assert.equal(await line.isVisible(),false,JSON.stringify(media_output));
-    await page.evaluate(()=>fixture.update({media_output:{target:'local',authorized:false}}));
-    assert.equal(await line.isVisible(),true);
-  }
+  const style=await line.evaluate(n=>({size:getComputedStyle(n).fontSize,margin:getComputedStyle(n).marginTop,lineHeight:getComputedStyle(n).lineHeight}));
+  assert.deepEqual(style,{size:'13px',margin:'0px',lineHeight:'19.5px'});
+  assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
+    await page.locator('#purek-info .media-output-error').evaluate(node=>getComputedStyle(node).color),
+    'a failed pipeline check keeps the shared danger text role');
+  // A local preview retains an explicit stop action. A receiver change
+  // retires the feedback for the prior program.
+  await page.evaluate(()=>fixture.update({media_output:{target:'native'}}));
+  assert.equal(await button.isVisible(),true);
+  assert.equal(await button.textContent(),text['mediaOutput.pipelineStop']);
+  await page.evaluate(()=>fixture.update({media_output:{target:'local',authorized:true}}));
+  assert.equal(await button.isVisible(),false);
+  assert.equal(await line.isVisible(),false);
+  await page.evaluate(()=>fixture.update({media_output:{target:'local',authorized:false},cast:{pipeline_running:true,pipeline_result:null}}));
   // Stopping the pipeline test early cancels the check; it is not shown as a failure.
-  await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'cast_cancelled',sample_b:'verified'}}}));
+  await page.evaluate(()=>fixture.update({cast:{pipeline_running:false,pipeline_result:{ok:false,code:'cast_cancelled',sample_b:'verified'}}}));
   assert.equal(await button.isVisible(),true);
   assert.equal(await line.isVisible(),false);
   assert.equal(await line.textContent(),'');
@@ -1006,4 +1202,37 @@ test('a failed native web QR handoff leaves the result available for retry witho
   await page.evaluate(()=>fixtureDecode('plain example'));
   assert.equal(await page.locator('#ktv-host-qr-copy').isVisible(),true);
   assert.match(await page.locator('#ktv-host-qr-preview').innerText(),/plain example/);
+});
+
+test('pipeline feedback distinguishes prerequisites, cancellation and failures, and retires old results after a song change', async t => {
+  const page = await openManage(t, {language:'en'});
+  await page.locator('#purek-close').click();
+  await page.evaluate(()=>{
+    window.BilikaraNativeOutput={decoderKind:()=> 'mse'};
+    fixture.update({cast:{pipeline_running:true,pipeline_result:null},media_output:{target:'native',status:'streaming'}});
+  });
+  const result=page.locator('.media-output-pipeline-check');
+  assert.equal(await result.innerText(),dictionary.en['mediaOutput.pipelineCheck.running']);
+  const stop=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
+  assert.equal(await stop.innerText(),dictionary.en['mediaOutput.pipelineStop']);
+  assert.ok(await stop.evaluate(button=>button.offsetWidth<button.parentElement.clientWidth));
+  const update=(running,result)=>page.evaluate(({running,result})=>fixture.update({cast:{pipeline_running:running,pipeline_result:result}}),{running,result});
+  await update(false,{ok:false,code:'cast_no_media'});
+  assert.equal(await result.innerText(),dictionary.en['cast.error.cast_no_media']);
+  assert.equal(await result.evaluate(node=>node.classList.contains('is-error')),false);
+  await update(true,null);
+  await update(false,{ok:false,code:'cast_pipeline_failed'});
+  assert.equal(await result.evaluate(node=>node.classList.contains('is-error')),true);
+  await page.evaluate(()=>fixture.update({playback_generation:4,current_item:{id:'next'}}));
+  assert.equal(await result.isVisible(),false);
+  await update(true,null);
+  await update(false,{ok:false,code:'cast_cancelled'});
+  assert.equal(await result.isVisible(),false);
+  await update(true,null);
+  const success={ok:true,sample_b:'verified'};
+  await update(false,success);
+  await update(false,success);
+  assert.equal(await result.isVisible(),false);
+  const messages=await page.evaluate(()=>fixture.messages);
+  assert.deepEqual(messages,[dictionary.en['mediaOutput.pipelineCheck.passed']]);
 });

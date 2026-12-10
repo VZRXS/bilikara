@@ -55,9 +55,13 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  assert.equal((await remote.request('/api/player/output',{target:'native',experimental:true})).status,403);
  assert.equal((await host.request('/api/player/output',{target:'native'})).status,400);
  await page.locator('[data-android-page="my"]').click();
+ await page.locator('#android-open-settings').click();
  // B5b (R8 §14.3, 4554dce): with no device connected the DLNA switch is off and disabled and never starts a
  // pipeline. The explicit standalone test starts from the output group's own action (7a6aaa8, AGENTS §5.3).
+ // Output now lives under Settings → Tools & Devices, not in a separate My card.
  const group=page.locator('[data-media-output="settings"]'),target=group.locator('.media-output-targets'),pipeline=group.locator('.media-output-pipeline-test');
+ await group.waitFor({state:'visible'});
+ await target.scrollIntoViewIfNeeded();
  assert.equal(await target.locator('input').isDisabled(),true,'no device: the DLNA switch is disabled');
  assert.equal(await target.locator('input').isChecked(),false);
  const kind=await page.evaluate(()=>BilikaraNativeOutput.decoderKind());
@@ -72,12 +76,20 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
    assert.equal((await host.api('/api/state')).media_output.available,true,'the real companion is available; only the decoder is missing');
    assert.equal(await pipeline.isVisible(),false,'no local decoder: the pipeline test action is not offered');
    assert.ok(await page.evaluate(()=>[...document.querySelectorAll('.media-output-note')].some(n=>n.textContent===t('mediaOutput.decoderUnavailable'))),'the output group reports the decoder as unavailable');
-   await target.click({force:true});await page.waitForTimeout(500);
+   // A real pointer can hit a disabled switch's label; an actionability-forced
+   // click could instead conceal a hidden group or an overlay blocking input.
+   const point=await target.evaluate(label=>{
+     const rect=label.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+     return {x,y,hit:label.contains(document.elementFromPoint(x,y))};
+   });
+   assert.equal(point.hit,true,'the disabled switch remains visible and unobscured');
+   await page.mouse.click(point.x,point.y);
    assert.equal(await page.locator('#purek-modal').isVisible(),false,'the switch never opens Scan/Manage');
    assert.equal((await host.api('/api/state')).media_output.target,'local');
    assert.deepEqual(await page.evaluate(()=>({same:webPair.video===state.hostPlaybackSession.video&&webPair.audio===state.hostPlaybackSession.audio,playing:!webPair.video.paused&&!webPair.audio.paused})),{same:true,playing:true});
    assert.deepEqual(requests.filter(path=>path==='/api/player/output'),[]);assert.deepEqual(errors,[]);return;
  }
+ await pipeline.waitFor({state:'visible'});
  assert.equal(await pipeline.isVisible(),true,'companion and local decoder available: the pipeline test action is offered');
  assert.equal(await pipeline.isEnabled(),true);
  await pipeline.click();

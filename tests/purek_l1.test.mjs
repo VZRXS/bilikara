@@ -208,16 +208,18 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   const runs=[];
   for(let i=0;i<count;i++){const k=kind(i);if(runs.at(-1)?.kind===k)runs.at(-1).end=i;else runs.push({kind:k,start:i,end:i});}
   const seconds=run=>pts[run.end]-pts[run.start]+(pts[run.end+1]??pts[run.end]+1/30)-pts[run.end];
-  assert.deepEqual(runs.map(r=>r.kind),['video','paused','video','card','video'],JSON.stringify(runs.map(r=>[r.kind,seconds(r).toFixed(2)])));
-  const [opening,held,resumed,card,next]=runs;
+  assert.deepEqual(runs.map(r=>r.kind),['video','paused','video','card','video','card','video'],JSON.stringify(runs.map(r=>[r.kind,seconds(r).toFixed(2)])));
+  const [opening,held,resumed,card,next,manualCard]=runs;
   assert.ok(seconds(held)>1.8&&seconds(held)<3.6,`held picture ${seconds(held)}`);
   assert.ok(Math.abs(seconds(card)-3)<0.4,`3 s card ${seconds(card)}`);
+  assert.ok(Math.abs(seconds(manualCard)-3)<0.4,`3 s manual Next card ${seconds(manualCard)}`);
   assert.ok(seconds(next)>2,`next song ${seconds(next)}`);
   // The seek skipped ahead: the resumed song ends at 10 s well before 7 s of
   // playing time could have elapsed since the pause.
   assert.ok(seconds(resumed)<6,`seeked song ${seconds(resumed)}`);
   // Host notices ride on the video, also after the next song began.
   assert.ok(blue(opening.end,toast)<0.2&&blue(next.end,toast)<0.2,'request toast');
+  assert.ok(blue(opening.end,[297,85,312,96])<0.2,'right-edge operation feedback');
   assert.ok(blue(next.end,[120,120,200,170])>0.95,'video elsewhere');
   // Audio on the same clock: 440 Hz, then +2 semitones, silence while held
   // and on the card, and the next song.

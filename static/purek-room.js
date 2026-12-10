@@ -23,7 +23,12 @@
   const switching = () => ["scanning","connecting","searching","restoring"].includes(state.data?.network?.switch?.phase);
   const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnectFresh());
   // Single cast error code -> catalog key mapping shared by status text, toasts and diagnostics.
-  const castErrorKey=code=>{if(code==="cast_native_output_active")return "purek.error.native_output_active";const key=`cast.error.${code||"unknown"}`;return t(key)===key?"cast.error.unknown":key;};
+  const castErrorKey=code=>{
+    if(code==="cast_native_output_active")return "purek.error.native_output_active";
+    if(code==="authorization_required")return "purek.error.authorization_required";
+    const key=`cast.error.${code||"unknown"}`;
+    return t(key)===key?"cast.error.unknown":key;
+  };
   const castError=code=>t(castErrorKey(code));
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
   let selfTest=null,nativeTransition=null,networkRequestPending=false;
@@ -367,7 +372,7 @@
   const mobile = ["android","ios"].includes(document.documentElement.dataset.hostPlatform);
   let officialUrl="", officialOwner="", localLife=0, localAcquisition=false, localPrepare=false, qrResult=null;
   const scanner=window.BilikaraKtvScanner.surface({root:byId("ktv-host-scan-view"),prefix:"ktv-host",translate:t,
-    onCamera:()=>void openScanner(),
+    onCamera:event=>void openScanner(event.currentTarget),
     onFile:(file,input)=>void action(scanner.gallery,async()=>{localAcquisition=true;setQrResult(null);try{await scanner.file(file);}finally{localAcquisition=false;input.value="";}}),
     onDecode:raw=>pending?(localAcquisition?handleQr(raw):stopScan()):action(scanner.gallery,()=>handleQr(raw)),
     onError:showError});
@@ -432,19 +437,38 @@
   }
   const active=()=>["pending","approval_pending","accepted","authorization_pending","connecting","error"].includes(assistance.session?.status);
   const candidateKey=()=>assistance.candidate_owned===true&&assistance.authorization_link_available===true&&assistance.session?`${assistance.host_epoch}:${assistance.session.request_id}`:"";
-  // Decision 2: next's pipeline test result also reports R1's receiver-free
-  // mux -> loopback -> sample B check (cast.pipeline_result, Rust-owned).
+  // Bind feedback to the program and receiver associated with the run. The
+  // Rust result is retained in diagnostics even after its on-page context changes.
+  let pipelineContext="", pipelineResultKey="", pipelineWasRunning=false;
   function paintPipelineCheck(){
     const button=document.querySelector('[data-media-output="settings"] .media-output-pipeline-test');
     if(!button)return;
     let line=button.parentElement.querySelector(".media-output-pipeline-check");
     if(!line){line=document.createElement("p");line.className="media-output-pipeline-check";line.setAttribute("role","status");button.after(line);}
     const running=cast().pipeline_running===true,result=cast().pipeline_result;
+    const data=state.data,item=data?.current_item;
+    const context=JSON.stringify([data?.state_epoch,item?.id,item?.item_incarnation_id,
+      data?.playback_generation,cast().selected,data?.media_output?.authorized]);
+    if(running&&!pipelineWasRunning || !running&&!result){
+      pipelineContext=context;
+      pipelineResultKey="";
+    }else if(pipelineContext!==context)pipelineContext="";
+    pipelineWasRunning=running;
     let value="";
+    let failure=false;
     if(running)value=t("mediaOutput.pipelineCheck.running");
-    else if(result?.ok===true)value=t(result.sample_b==="verified"?"mediaOutput.pipelineCheck.passed":"mediaOutput.pipelineCheck.passedNoSample");
-    // Stopping the pipeline test early cancels the check; that is not a failure.
-    else if(result&&result.ok===false&&result.code!=="cast_cancelled")value=t("mediaOutput.pipelineCheck.failed",{reason:castError(result.code)});
+    else if(result&&pipelineContext===context){
+      if(result.ok===true){
+        const key=JSON.stringify(result);
+        if(key!==pipelineResultKey)setAppMessage(t(result.sample_b==="verified"?"mediaOutput.pipelineCheck.passed":"mediaOutput.pipelineCheck.passedNoSample"));
+        pipelineResultKey=key;
+      }else if(result.code==="cast_no_media")value=castError(result.code);
+      else if(result.code!=="cast_cancelled"){
+        failure=true;
+        value=t("mediaOutput.pipelineCheck.failed",{reason:castError(result.code)});
+      }
+    }
+    line.classList.toggle("is-error",failure);
     line.hidden=!value;text(line,value);
   }
   function paint(){
@@ -540,14 +564,14 @@
     paintReceivers();
   }
   const errorKey=code=>["camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
-      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
+      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","authorization_required","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // Host-only stage and stable code for support reports; never addresses or URLs.
   const messageKey=code=>{
     const hint=window.BilikaraKtvScanner.vendorHint(code);
     if(hint)return hint;
     if(code==="qr_open_failed")return "qr.openFailed";
     if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return "purek.homeAuthorizationFailed";
-    if(code.startsWith("cast_"))return castErrorKey(code);
+    if(code.startsWith("cast_")||code==="authorization_required")return castErrorKey(code);
     return errorKey(code);
   };
   const errorText=(code,key=messageKey(code))=>{
@@ -596,16 +620,20 @@
   // Remote assistance chooser on desktop. Pairing still waits for a scan.
   function scanGated(address){
     gatedTarget=address||"";paint();
-    if(mobile){void openScanner();return;}
+    if(mobile){void openScanner(scanner.capture);return;}
     const chooser=byId("ktv-host-devices");chooser.scrollIntoView?.({block:"nearest"});
     (chooser.querySelector("button:not([disabled])")||byId("ktv-host-pair"))?.focus({preventScroll:true});
   }
-  async function openScanner(){
+  async function openScanner(button){
     if(!opened||!mobile||pending)return;
     setQrResult(null);
-    await action(byId("purek-open"),()=>scanner.open());
+    await action(button,()=>scanner.open());
   }
-  byId("purek-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("purek-open"),()=>castAction("disconnect"));return;}show();if(mobile&&!snapshot?.room_name)void openScanner();if(!mobile)void action(byId("purek-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
+  // Keep a successfully prepared room in memory for an explicit reconnect.
+  // The worker still revokes its receiver registration before disconnect settles.
+  const disconnectConnected = () => castAction("disconnect",
+    snapshot?.connection_type==="purek"?{retain_room:true}:{});
+  byId("purek-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("purek-open"),disconnectConnected);return;}show();if(mobile&&!snapshot?.room_name)void openScanner(scanner.capture);if(!mobile&&!snapshot?.connected)void action(byId("purek-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
   byId("purek-output-manage").addEventListener("click",show);
   byId("purek-close").addEventListener("click",close);byId("purek-cancel").addEventListener("click",close);
   let backdrop=false;
@@ -663,7 +691,8 @@
   byId("purek-submit").addEventListener("click",()=>void action(byId("purek-submit"),async()=>{
     const s=assistance.session,epoch=assistance.host_epoch;
     if(snapshot?.connected||!active()){
-      await castAction(snapshot?.connected?"disconnect":"connect",snapshot?.connected?{}:{address_confirmed:byId("purek-address-confirmed").checked});
+      if(snapshot?.connected)await disconnectConnected();
+      else await castAction("connect",{address_confirmed:byId("purek-address-confirmed").checked});
       return;
     }
     const owner=`${epoch}:${s.request_id}`;
@@ -751,10 +780,10 @@
     selfTestAvailable:()=>Boolean(cast().self_test),error:message=>setAppMessage(message,true),
     getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
     saveReport:()=>saveTauriBackendDownload("/api/cast/self-test/download"),
-    copyReport:value=>window.BilikaraDiagnosticsCopy.copyText(value,{fallbackMessage:t("service.diagnosticsFailed")})});
+    copyReport:(value,container)=>window.BilikaraDiagnosticsCopy.copyText(value,{container,fallbackMessage:t("service.diagnosticsFailed")})});
   // host-layout.js alone places these live controls in desktop Tools or phone
   // Settings. This module owns receiver actions and their presentation only.
   document.addEventListener("bilikara:i18n",paint);
-  window.BilikaraPureK={close,show,syncPresentation,requestOutput,settleOutput,sync(value){paintPipelineCheck();if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
+  window.BilikaraPureK={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
     applyAssistance(state.data?.ktv_assistance);paint();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
 })();

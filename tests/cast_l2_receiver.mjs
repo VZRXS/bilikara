@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {fixture} from './cast_receiver_support.mjs';
+import {fixture,transfer} from './cast_receiver_support.mjs';
 import {readPlaybackCheckpoint,waitFor} from './native_host_support.mjs';
 
 const home = process.env.BILIKARA_TEST_PUREK_HOME;
@@ -89,14 +89,28 @@ try{
   ]);
   assert.ok(started.played_at > ended.ended_at);
   assert.equal(started.ended_at, null);
+  const second = s.current_item.id, third = s.playlist[0].id;
+  await f.command('next-track', {expected_queue_version:(await f.state()).queue_version});
+  await waitFor(async()=> (await f.state()).current_item?.id === third,'manual Next promotes the waiting head');
+  await waitFor(()=>savedPlayback()?.played.some(entry => entry.item_id === third),
+    'the manually promoted song starts after its card');
+  assert.ok(savedPlayback()?.played.some(entry => entry.item_id === second && entry.ended_at != null));
+  assert.equal((await f.state()).current_item.id, third, 'the card does not advance the queue twice');
+  await delay(1500);
   assert.equal(f.uri,uri);assert.equal(setActions(),sets,'one URI for the whole show');
   for(const action of ['Pause','Seek'])assert.ok(!f.actions.includes(action),`${action} never reaches the receiver`);
   // Back to pure media: the show ends (its capture completes) and the
   // per-song pipeline publishes the current song again.
   s=await f.state();
+  await f.client.api('/api/cast/command',{command:'cast.set_device_mode',device_key:device,revision:s.revision,mode:'live'});
+  s=await f.state();
+  assert.equal(f.uri,uri,'changing the pure delivery preference does not restart a composited show');
   await f.client.api('/api/cast/command',{command:'cast.set_device_picture',device_key:device,revision:s.revision,picture:'pure'});
   s=await waitFor(async()=>{const s=await f.state();return s.cast.picture==='pure'&&!s.media_output.busy&&s.media_output.pipeline_level!=='L2'&&f.uri!==uri&&s;},'pure picture again',30000);
   assert.equal(s.media_output.composite_encoder,null);assert.equal(s.cast.devices[device].picture,'pure');
+  const {headers}=await transfer(f.uri,{method:'HEAD'});
+  assert.equal(headers['accept-ranges'],'none','pure media uses the saved live delivery mode instead of the mode at connect time');
+  assert.equal(s.purek.output.target_room_id,connection);assert.equal(f.registrations,1);
   const show=await waitFor(()=>f.media.find(m=>m.uri===uri),'complete show capture',30000);
   writeFileSync(path.join(process.env.BILIKARA_TEST_PUREK_HOME,'composited.ts'),show.bytes);
   const origin=timeline[0][1];

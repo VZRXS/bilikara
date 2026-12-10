@@ -900,6 +900,21 @@ fn previous_sessions_keep_terminal_stages_after_trace_capacity_and_reconnect() {
             &stage(Stage::Route, Ok(())),
         );
     }
+    first.record_stage_at(
+        Some(connection),
+        None,
+        Duration::ZERO,
+        &stage(
+            Stage::Action(SoapAction::SetAVTransportURI),
+            Err(DlnaError {
+                http_status: Some(500),
+                upnp_code: Some(714),
+                ..DlnaError::new(ErrorCode::Policy(
+                    crate::dlna::dlna_policy::PolicyError::SoapFault(Some(714)),
+                ))
+            }),
+        ),
+    );
     let mut failure = stage(
         Stage::DeliveryConfirmation,
         Err(DlnaError::new(ErrorCode::ReceiverStalled)),
@@ -916,6 +931,9 @@ fn previous_sessions_keep_terminal_stages_after_trace_capacity_and_reconnect() {
     assert_eq!(end["stage"], "delivery_confirmation");
     let tail = end["stages"].as_array().unwrap();
     assert_eq!(tail.len(), 20);
+    assert_eq!(tail[18]["stage"], "SetAVTransportURI");
+    assert_eq!(tail[18]["http_status"], 500);
+    assert_eq!(tail[18]["upnp_code"], 714);
     assert_eq!(tail[19]["attempt"], 2);
     assert_eq!(tail[19]["transport_error"], "cast_receiver_stalled");
     assert_eq!(tail[19]["disposition"], "applied");

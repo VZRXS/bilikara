@@ -102,6 +102,47 @@ fn start_local_playback(host: &Host) {
     assert_eq!(host.snapshot()["player_status"]["is_paused"], false);
 }
 
+#[test]
+fn manual_gated_description_preserves_local_playback_and_reports_authorization() {
+    use crate::dlna::test_support::{DPSPLAYER_UNPAIRED_204, Fixture, Reply};
+
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    start_local_playback(&host);
+    let before = host.snapshot();
+    let receiver = Fixture::start(vec![Reply::verbatim(204, DPSPLAYER_UNPAIRED_204)]);
+    host.post(
+        "/api/purek/prepare",
+        json!({"url":format!("http://{}/description.xml", receiver.address)}),
+    )
+    .unwrap();
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let failed = host.wait(|state| state["cast"]["error_code"] == "authorization_required");
+    assert_eq!(failed["media_output"]["target"], "local");
+    assert_eq!(failed["cast"]["connected"], false);
+    assert_eq!(failed["cast"]["resume"], Value::Null);
+    assert_eq!(
+        failed["player_control_command"],
+        before["player_control_command"]
+    );
+    assert_eq!(failed["playback_generation"], before["playback_generation"]);
+    assert_eq!(
+        failed["purek"]["error_code"],
+        "purek_authorization_required"
+    );
+    assert_eq!(failed["purek"]["error_stage"], "description");
+    assert_eq!(
+        failed["media_output"]["failure"],
+        json!({"code":"purek_authorization_required","stage":"description"})
+    );
+    let requests = receiver.join();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].headers.starts_with("GET /description.xml "));
+    assert!(requests[0].header("soapaction").is_none());
+}
+
 fn assert_output_failed_with_connection(snapshot: &Value, code: &str, stage: &str) {
     assert_eq!(snapshot["cast"]["connected"], true, "{}", snapshot["cast"]);
     assert_eq!(snapshot["cast"]["phase"], "active");
@@ -476,6 +517,104 @@ fn discover(_host: &Host, receiver: &Receiver) -> String {
 }
 fn mode(host: &Host, key: &str, mode: &str) {
     host.post("/api/cast/command", json!({"command":"cast.set_device_mode", "device_key":key, "mode":mode, "revision":host.snapshot()["revision"]})).unwrap();
+}
+
+#[test]
+fn reconnecting_a_retained_purek_room_registers_again_after_release() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.post(
+        "/api/playlist/clear",
+        json!({"expected_queue_version":host.snapshot()["queue_version"]}),
+    )
+    .unwrap();
+    host.post(
+        "/api/playlist/remove",
+        json!({"item_id":"song-one","expected_queue_version":host.snapshot()["queue_version"]}),
+    )
+    .unwrap();
+    assert_eq!(host.snapshot()["current_item"], Value::Null);
+    let receiver = Receiver::new();
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    let first = host.wait(|s| s["cast"]["connected"] == true && s["purek"]["busy"] == false);
+    let key = first["cast"]["selected"].as_str().unwrap();
+    let first_connection = first["purek"]["output"]["target_room_id"].clone();
+    host.post("/api/cast/disconnect", json!({"retain_room":true}))
+        .unwrap();
+    let disconnected = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert_eq!(disconnected["purek"]["connection_type"], "purek");
+    assert_eq!(receiver.state.lock().unwrap().releases, 1);
+
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    let next = host.wait(|s| s["cast"]["connected"] == true && s["purek"]["busy"] == false);
+    assert_ne!(next["purek"]["output"]["target_room_id"], first_connection);
+    assert_eq!(next["purek"]["connection_type"], "purek");
+    let observed = receiver.state.lock().unwrap();
+    assert_eq!(observed.releases, 1);
+    assert_eq!(
+        observed
+            .actions
+            .iter()
+            .filter(|action| *action == "SetDeviceAuthorization")
+            .count(),
+        3,
+        "register, revoke, then register again"
+    );
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real file/live output"]
+fn live_receiver_refusal_keeps_registered_room_and_allows_file_delivery() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    start_local_playback(&host);
+    let receiver = Receiver::new();
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    let first =
+        host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
+    let key = first["cast"]["selected"].as_str().unwrap();
+    let connection = first["purek"]["output"]["target_room_id"].clone();
+    assert!(receiver.state.lock().unwrap().file_uri);
+    receiver.state.lock().unwrap().fault_on = Some("SetAVTransportURI");
+    mode(&host, key, "live");
+
+    let failed = host
+        .wait(|s| s["cast"]["error_code"] == "cast_live_rejected" && s["cast"]["busy"] == false);
+    assert_eq!(failed["cast"]["connected"], true);
+    assert_eq!(failed["cast"]["output_enabled"], false);
+    assert_eq!(failed["media_output"]["target"], "local");
+    assert_eq!(
+        failed["media_output"]["failure"],
+        json!({"code":"cast_live_rejected","stage":"before_play"})
+    );
+    assert_eq!(failed["purek"]["output"]["target_room_id"], connection);
+
+    receiver.state.lock().unwrap().fault_on = None;
+    mode(&host, key, "file");
+    host.post("/api/cast/output", json!({"enabled":true}))
+        .unwrap();
+    let recovered =
+        host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
+    assert_eq!(recovered["purek"]["output"]["target_room_id"], connection);
+    let observed = receiver.state.lock().unwrap();
+    assert!(observed.file_uri);
+    assert_eq!(observed.releases, 0);
+    assert_eq!(
+        observed
+            .actions
+            .iter()
+            .filter(|a| *a == "SetDeviceAuthorization")
+            .count(),
+        1
+    );
 }
 
 #[test]

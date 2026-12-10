@@ -7,7 +7,7 @@ import {chromium} from 'playwright';
 export const read=name=>readFileSync(new URL(`../static/${name}`,import.meta.url),'utf8');
 export const dictionary=JSON.parse(read('i18n.json')).languages;
 const html=read('index.html');
-const settings=html.slice(html.indexOf('<section class="settings-section settings-section-card purek-settings"'),html.indexOf('</section>',html.indexOf('id="purek-settings"'))+10);
+const settings=html.slice(html.indexOf('<section class="settings-section purek-settings"'),html.indexOf('</section>',html.indexOf('id="purek-settings"'))+10);
 const modal=html.slice(html.indexOf('<div class="selection-modal hidden" id="purek-modal"'),html.indexOf('<script src="/part-selector.js"'));
 export function appSection(start,end){const app=read('app.js'),a=app.indexOf(start),b=app.indexOf(end,a);assert.ok(a>=0&&b>a,start);return app.slice(a,b);}
 
@@ -66,7 +66,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     window.setAppMessage=message=>messages.push(message);
     window.render=sync;window.closeCacheAdvancedInfo=()=>{};window.syncPresentationPanelVisibility=()=>{};
     window.setRemoteQrPinned=()=>{};window.bindHostContextualInfo=()=>{};window.renderPresentationHostSurface=()=>{};
-    window.BilikaraKtvScanner={surface:({onDecode})=>(window.fixtureDecode=onDecode,{gallery:document.createElement('button'),stop(){},setDisabled(){},open:async()=>{window.fixtureScanOpens=(window.fixtureScanOpens||0)+1;},waitingForAndroidPermission:()=>false}),validOfficial:url=>/^https?:\/\/wx\.chunk\.cn(?::\d+)?\//i.test(url)};
+    window.BilikaraKtvScanner={surface:({onDecode})=>(window.fixtureDecode=onDecode,{capture:document.createElement('button'),gallery:document.createElement('button'),stop(){},setDisabled(){},open:async()=>{window.fixtureScanOpens=(window.fixtureScanOpens||0)+1;},waitingForAndroidPermission:()=>false}),validOfficial:url=>/^https?:\/\/wx\.chunk\.cn(?::\d+)?\//i.test(url)};
     window.apiPost=(path,payload)=>{
       if(path==='/api/cast/classify-qr')return Promise.resolve({code:fixture.qrCodes[payload.origin]??null});
       calls.push({path,payload});return new Promise((resolve,reject)=>waiting.push({path,resolve,reject}));

@@ -108,9 +108,9 @@
 .purek-device h4 {flex:1 1 100px;}
 .purek-device + .purek-device {padding-top:12px;border-top:1px solid var(--line);}
 #cast-empty {text-align:center;padding-block:8px;}
-.cast-modes {display:flex;min-width:0;}
-:root .cast-modes > button {min-width:0;flex:1 1 0;padding-inline:4px;}
-:root .cast-modes > button[aria-pressed="true"] {
+.cast-modes, .cast-pictures {display:flex;min-width:0;}
+:root :is(.cast-modes,.cast-pictures) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
+:root :is(.cast-modes,.cast-pictures) > button[aria-pressed="true"] {
   background-color:var(--remote-segmented-control-active-bg);
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);
@@ -152,6 +152,7 @@ dialog.cast-self-test:not([open]) {display:none;}
 
 /* Decision 2: R1 receiver-free link check under the native pipeline test (Host only). */
 .media-output-pipeline-check{margin:0;color:var(--muted);font-size:13px;line-height:1.5}
+.media-output-pipeline-check.is-error { color: var(--danger-btn-color, var(--red)); }
 .media-output-pipeline-check[hidden]{display:none}
 /* The result belongs to the visible pipeline test action; hide it with the button. */
 .media-output-pipeline-test[hidden]+.media-output-pipeline-check{display:none}

@@ -680,18 +680,24 @@ pub(super) fn route(
                 app.cast_set_session_device(&key, revision, device)?;
             }
             let state = &mut app.native().cast;
-            if (state.connected || state.owns_playback)
-                && state.selected.as_deref() == Some(&key)
-                && (state.mode != effective || state.picture != picture)
-            {
-                // A new picture choice retries composited output.
-                if state.picture != picture {
+            if (state.connected || state.owns_playback) && state.selected.as_deref() == Some(&key) {
+                let picture_changed = state.picture != picture;
+                let retry_composited = body["command"] == "cast.set_device_picture"
+                    && picture == crate::app_state::cast::Picture::Composited
+                    && state.composite_refusal.is_some();
+                if picture_changed || retry_composited {
                     state.composite_refusal = None;
                 }
-                state.mode = effective;
+                let next_mode = if state.composite_refusal.is_some() {
+                    pure_mode
+                } else {
+                    effective
+                };
+                let restart = picture_changed || retry_composited || state.mode != next_mode;
+                state.mode = next_mode;
                 state.pure_mode = pure_mode;
                 state.picture = picture;
-                if state.owns_playback {
+                if restart && state.owns_playback {
                     state.control = Some(Control::Restart);
                     state.control_busy = true;
                 }
@@ -964,7 +970,25 @@ fn connect(
                     .with_reason(app, reason),
             );
         }
-        if body.get("device_key").is_none() && body.get("purek_qr").is_none() {
+        let same_prepared_receiver = body["device_key"].as_str().is_some_and(|key| {
+            !session.cast.connected
+                && body.get("url").is_none()
+                && body.get("description_url").is_none()
+                && session.cast.selected.as_deref() == Some(key)
+                && session.cast.room.as_ref().is_some_and(|room| {
+                    room.authorization.is_some()
+                        && session.cast.renderers.iter().any(|renderer| {
+                            renderer_key(renderer) == key
+                                && url::Url::parse(&renderer.description.location)
+                                    .ok()
+                                    .as_ref()
+                                    == Some(&room.description)
+                        })
+                })
+        });
+        if body.get("purek_qr").is_none()
+            && (body.get("device_key").is_none() || same_prepared_receiver)
+        {
             let room = if let Some(url) = body["url"].as_str().or(body["description_url"].as_str())
             {
                 super::purek::Room::from_input_at(
@@ -1251,7 +1275,7 @@ pub(crate) fn admit_prepared(
     }
     let snapshot = app.native_snapshot(true)?;
     let has_media = app.native_cast_input()?.current_item.is_some();
-    let ktv = room.room_kind() == Some("ktv");
+    let check_receiver_first = room.room_kind() != Some("home");
     let state = &mut app.native().cast;
     state.platform_output_id = Some(output.id());
     state.position = local_position(state, &snapshot);
@@ -1278,9 +1302,9 @@ pub(crate) fn admit_prepared(
     state.room_busy = true;
     state.room_error = None;
     state.connection_cancel = Some(state.cancel.clone());
-    // A KTV authorization check can fail before the room ever sees a SOAP
-    // request. Keep local playback until the worker confirms this receiver.
-    let defer_output = ktv && !state.owns_playback;
+    // A manual description or KTV authorization check can fail before the
+    // receiver accepts control. Keep local playback until admission succeeds.
+    let defer_output = check_receiver_first && !state.owns_playback;
     state.output_enabled = !defer_output;
     state.owns_playback = has_media && !defer_output;
     app.native().revision += 1;

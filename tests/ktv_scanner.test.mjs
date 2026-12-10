@@ -213,7 +213,7 @@ test('GBK QR bytes reach real Host classification and prepare with the home auth
   officialOwner:'',officialUrl:'',active:()=>false,paint(){},apply(){},applyAssistance(){},
   async request(route,body){calls.push({route,body});return{authorization_url:raw,room_kind:'home'};},
   async readState(){return{purek:{room_kind:'home'},ktv_assistance:{}};}};
- vm.runInNewContext(hostSource.slice(hostSource.indexOf('  async function handleQr('),hostSource.indexOf('  function position(')),host);
+ vm.runInNewContext(hostSource.slice(hostSource.indexOf('  async function handleQr('),hostSource.indexOf('  function stale(')),host);
  await host.handleQr(raw);
  assert.equal(calls.length,1);assert.equal(calls[0].route,'/api/purek/prepare');assert.equal(calls[0].body.url,raw);
  assert.equal(host.officialUrl,raw,'Home prepare must retain the official link instead of stalling after scan');

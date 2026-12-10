@@ -21,6 +21,7 @@ native_host::cast_session::tests::receiver_lifecycle_pause_seek_next_natural_end
 native_host::cast_session::tests::round1::corrupt_preferences_do_not_block_cast_and_emit_safe_diagnostic
 native_host::cast_session::tests::round1::destructive_session_changes_exit_with_explicit_reason_and_clear_queue_retains_cast
 native_host::cast_session::tests::round1::hung_poll_is_interrupted_by_command_and_recovers_within_deadline
+native_host::cast_session::tests::round1::live_receiver_refusal_keeps_registered_room_and_allows_file_delivery
 native_host::cast_session::tests::round1::live_seek_uses_actual_keyframe_for_receiver_position_and_local_resume
 native_host::cast_session::tests::round1::live_zero_missing_and_stagnant_position_advance_and_pause_is_idempotent
 native_host::cast_session::tests::round1::pipeline_failure_can_retry_on_the_same_registered_connection
