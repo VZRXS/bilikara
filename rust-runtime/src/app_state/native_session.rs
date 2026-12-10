@@ -2,6 +2,7 @@
 //! This is transient transport/player ownership, never a second playlist or a
 //! persisted bearer-token store. Only registered LAN token digests are saved.
 //! Validated cache preferences are reloaded separately from private storage.
+mod remote_mode;
 use super::*;
 use crate::native_host::ApiError;
 use crate::status_service::{BilibiliLoginFacts, RuntimeStatusService};
@@ -542,6 +543,9 @@ pub(crate) mod ear_monitor_tests {
 
 #[derive(Default)]
 pub(crate) struct NativeSession {
+    remote_mode: Option<remote_mode::Lease>,
+    remote_mode_ended: Option<remote_mode::Lease>,
+    remote_mode_return: Option<Value>,
     pub cast: crate::native_host::cast_session::State,
     pub desktop: bool,
     sse_frames: [Option<(u64, std::sync::Arc<str>)>; 2],
@@ -1479,6 +1483,15 @@ impl AppState {
         &mut self,
         mut command: AppStateRequest,
     ) -> Result<Value, ApiError> {
+        if matches!(
+            &command,
+            AppStateRequest::IssuePlayerControl { .. }
+                | AppStateRequest::RestartPlaybackProgram { .. }
+                | AppStateRequest::MoveToFront { .. }
+                | AppStateRequest::AdvanceToNext { .. }
+        ) {
+            self.native_remote_mode_guard()?;
+        }
         // Native checkpoints own the archive contents. The legacy file adapter
         // supplies its own freshly read archive; its missing/invalid result must
         // continue to revoke the offer instead of reusing a stale cached copy.
@@ -1706,6 +1719,9 @@ impl AppState {
         }
         value["app"] = json!({"version":session.installed_app_version().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),
             "releases_url":"https://github.com/VZRXS/bilikara/releases"});
+        if host {
+            value["remote_mode"] = self.native_remote_mode_snapshot();
+        }
         value["session_flags"] = json!({"auto_restored_backup":false,
             "startup_choice_pending":self.native_session_choice_pending()});
         value["cache_policy"] = session.cache_policy.snapshot_with(
@@ -1870,6 +1886,9 @@ impl AppState {
         retire: bool,
     ) -> Result<Value, ApiError> {
         self.native_authorize(identity, true)?;
+        if !retire {
+            self.native_remote_mode_guard()?;
+        }
         let generation = positive(body, "playback_generation")?;
         let incarnation = text(body, "item_incarnation_id")?;
         let artifact = text(body, "artifact_set_id")?;
@@ -2175,9 +2194,11 @@ impl AppState {
         now: f64,
     ) -> Result<(), ApiError> {
         self.native_authorize(identity, false)?;
+        self.native_remote_mode_guard()?;
         let generation = positive(body, "playback_generation")?;
         let item_id = text(body, "item_id")?;
         let action = text(body, "action")?;
+
         let delta = if action == "seek-relative" {
             number(body, "delta_seconds")?
         } else {
@@ -2191,6 +2212,7 @@ impl AppState {
         if self.native_session.cast.owns_playback {
             return crate::native_host::cast_session::enqueue(self, body);
         }
+        let clear_return_hold = matches!(action.as_str(), "play" | "toggle-play" | "next-track");
         self.native_execute(AppStateRequest::IssuePlayerControl {
             schema_version: 1,
             control: PlayerControlInput {
@@ -2208,6 +2230,9 @@ impl AppState {
             },
             now,
         })?;
+        if clear_return_hold {
+            self.native_session.remote_mode_return = None;
+        }
         self.native_session.cast.prefer_local_playback();
         Ok(())
     }

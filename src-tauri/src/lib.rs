@@ -77,6 +77,10 @@ mod ios_presentation;
 #[cfg(any(target_os = "ios", test))]
 mod ios_presentation_policy;
 #[cfg(target_os = "ios")]
+mod ios_remote;
+#[cfg(target_os = "ios")]
+mod ios_remote_policy;
+#[cfg(target_os = "ios")]
 mod ios_scene_accessory;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile_export;

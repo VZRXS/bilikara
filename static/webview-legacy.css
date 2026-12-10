@@ -1,4 +1,5 @@
-/* Only explicitly selected legacy documents use these missing-capability adapters. */
+/* Shared missing-capability adapters; selected explicitly on Android and by
+   capability in the iOS Host/startup and owned audience. */
 html[data-webview-mode="legacy"][data-legacy-inert] [inert],
 html[data-webview-mode="legacy"][data-legacy-inert] [inert] * {
   pointer-events: none !important;

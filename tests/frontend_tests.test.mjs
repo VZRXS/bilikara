@@ -15,6 +15,7 @@ import './media_output_transport.test.mjs';
 import './android_alpha_bootstrap_contract.test.mjs';
 import './android_component_construction_contract.test.mjs';
 import './android_remote_mode.test.mjs';
+import './ios_remote_mode.test.mjs';
 import './android_builtin_remote.test.mjs';
 import './android_webview_timeout.test.mjs';
 import './android_webview_diagnostics.test.mjs';

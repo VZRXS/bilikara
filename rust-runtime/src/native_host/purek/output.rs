@@ -236,6 +236,7 @@ pub(super) fn start_managed(
 ) -> Result<Value, ApiError> {
     let managed = Some((position, version));
     let (generation, trace) = with_app(|app| {
+        app.native_remote_mode_guard()?;
         let session = app.native();
         let room = &mut session.local_output;
         if managed.is_some_and(|(_, v)| !room.controller.managed(v))

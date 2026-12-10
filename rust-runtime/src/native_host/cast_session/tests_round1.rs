@@ -548,6 +548,22 @@ fn reconnecting_a_retained_purek_room_registers_again_after_release() {
     assert_eq!(disconnected["purek"]["connection_type"], "purek");
     assert_eq!(receiver.state.lock().unwrap().releases, 1);
 
+    // Ordinary Disconnect retains authorized room metadata. Entering Remote
+    // requires the completed output release, not forgetting that saved room.
+    assert!(!disconnected["cast"]["room_target"].is_null());
+    let document = "a".repeat(32);
+    let remote=host.post("/api/host/remote-mode",json!({"action":"begin","document_id":document,"attempt_id":"b".repeat(32),
+        "state_epoch":disconnected["state_epoch"],"playback_generation":disconnected["playback_generation"],"item_id":""})).unwrap();
+    assert_eq!(
+        remote["snapshot"]["cast"]["room_target"],
+        disconnected["cast"]["room_target"]
+    );
+    host.post(
+        "/api/host/remote-mode",
+        json!({"action":"end","document_id":document,"lease_id":remote["lease_id"]}),
+    )
+    .unwrap();
+
     host.post("/api/cast/connect", json!({"device_key":key}))
         .unwrap();
     let next = host.wait(|s| s["cast"]["connected"] == true && s["purek"]["busy"] == false);

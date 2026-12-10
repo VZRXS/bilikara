@@ -1,4 +1,6 @@
-/* One shared UI. Adapters run only after an explicit legacy selection. */
+/* Shared missing-feature adapters. Android keeps its explicit legacy choice;
+   the iOS Host/startup and owned audience select WebKit adapters by capability.
+   These rendering hints grant no native bridge or navigation permission. */
 (function () {
   "use strict";
   var root = document.documentElement;
@@ -6,12 +8,15 @@
   var major = /(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent);
   var required = typeof AbortController === 'function' && typeof crypto === 'object'
     && typeof crypto.getRandomValues === 'function' && typeof Promise.allSettled === 'function'
-    && typeof ResizeObserver === 'function' && typeof URL === 'function' && typeof Number.isSafeInteger === 'function'
+    && typeof ResizeObserver === 'function' && typeof MutationObserver === 'function' && typeof URL === 'function' && typeof Number.isSafeInteger === 'function'
     && (root.getAttribute('data-host-platform') !== 'android' || window.isSecureContext === true);
-  var legacy = selected && required && (!major || Number(major[1]) >= 83);
-  root.setAttribute("data-webview-mode", legacy ? "legacy" : "latest");
-  if (!legacy) return;
-  window.BilikaraWebViewCompatibility = { mode: "legacy", chromiumMajor: major ? Number(major[1]) : null, engine: !major || Number(major[1]) < 91 ? 83 : 91, adapters: [
+  var ios = root.getAttribute("data-host-platform") === "ios"
+    || (window.BilikaraHostPresentation && window.BilikaraHostPresentation.platform === "ios");
+  if (!required || typeof CSS === "undefined" || typeof CSS.supports !== "function") {
+    root.setAttribute("data-webview-mode", "latest");
+    return;
+  }
+  var adapters = [
     ["Element.replaceChildren", typeof Element.prototype.replaceChildren !== "function"],
     ["String.replaceAll", typeof String.prototype.replaceAll !== "function"],
     ["Object.hasOwn", typeof Object.hasOwn !== "function"],
@@ -22,7 +27,14 @@
     ["CSS dvh", !CSS.supports("height: 100dvh")],
     ["CSS containers", !CSS.supports("container-type: size")],
     ["CSS color-mix()", !CSS.supports("color: color-mix(in srgb, black, white)")]
-  ].filter(function (entry) { return entry[1]; }).map(function (entry) { return entry[0]; }) };
+  ].filter(function (entry) { return entry[1]; }).map(function (entry) { return entry[0]; });
+  var legacy = required && ((ios && adapters.length > 0) || (selected && (!major || Number(major[1]) >= 83)));
+  root.setAttribute("data-webview-mode", legacy ? "legacy" : "latest");
+  if (!legacy) return;
+  // WebKit retains native CSS, animation and media paths. In particular it must
+  // not take the Chromium 83 stylesheet rewrite or its global motion reduction.
+  window.BilikaraWebViewCompatibility = { mode: "legacy", chromiumMajor: ios ? null : major ? Number(major[1]) : null,
+    engine: ios ? "webkit" : !major || Number(major[1]) < 91 ? 83 : 91, adapters: adapters };
 
   [Element.prototype, DocumentFragment.prototype].forEach(function (prototype) {
     if (typeof prototype.replaceChildren === "function") return;

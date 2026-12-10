@@ -30,19 +30,30 @@
     invalid_startup_response: "启动检查返回了不兼容的数据。",
     invalid_host_origin: "本机 Host 启动地址校验失败。",
     native_entry_unavailable: "请在 bilikara iOS 应用中打开此页面。",
+    ios_webview_dialog_unsupported: "当前 iOS WebView 缺少网页对话框支持（iOS 15.4 起提供），请升级系统后重试。",
     ios_webview_unsupported: "当前 iOS WebView 缺少共用界面所需的功能，请升级系统后重试。",
   };
   try {
     const invoke = window.__TAURI__?.core?.invoke;
     if (typeof invoke !== "function") throw new Error("native_entry_unavailable");
-    // Probe the shared UI's actual requirements, without an Android user-agent
-    // identity or Chromium version rule. Keep failures on this diagnostic page.
+    // The same missing-feature adapters run before this script and in the Host
+    // and owned audience documents. Keep non-replaceable requirements strict;
+    // a CSS enhancement with a real adapter must not imply iOS 16.2 is required.
+    const compatibility = window.BilikaraWebViewCompatibility;
+    const adapted = feature => compatibility?.engine === "webkit" && compatibility.adapters.includes(feature);
+    const dialog = document.createElement("dialog");
+    if (typeof dialog.showModal !== "function" || typeof dialog.show !== "function" || typeof dialog.close !== "function") {
+      throw new Error("ios_webview_dialog_unsupported");
+    }
     if (typeof Object.hasOwn !== "function" || typeof Array.prototype.at !== "function"
       || typeof String.prototype.replaceAll !== "function" || typeof Promise.allSettled !== "function"
       || typeof AbortController !== "function" || typeof ResizeObserver !== "function"
-      || !("inert" in document.createElement("div")) || typeof CSS === "undefined"
-      || !CSS.supports("selector(:has(*))") || !CSS.supports("height: 100dvh")
-      || !CSS.supports("color: color-mix(in srgb, black, white)")) throw new Error("ios_webview_unsupported");
+      || typeof window.crypto?.getRandomValues !== "function" || typeof MutationObserver !== "function"
+      || !("inert" in document.createElement("div")) || typeof CSS === "undefined" || typeof CSS.supports !== "function"
+      || (!CSS.supports("selector(:has(*))") && !adapted("CSS :has()"))
+      || (!CSS.supports("height: 100dvh") && !adapted("CSS dvh"))
+      || (!CSS.supports("container-type: size") && !adapted("CSS containers"))
+      || (!CSS.supports("color: color-mix(in srgb, black, white)") && !adapted("CSS color-mix()"))) throw new Error("ios_webview_unsupported");
     const result = await invoke("ios_host_status");
     if (!result || result.schema_version !== 1 || result.platform !== "ios" || result.backend !== "rust"
       || !Number.isSafeInteger(result.revision) || result.revision < 0

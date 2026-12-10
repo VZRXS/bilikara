@@ -118,7 +118,7 @@ pub fn detect_lan_ipv4_addresses(request: &NetworkAddressRequest) -> NetworkAddr
 /// Local transport addresses include secondary adapters even when they are not
 /// preferred for QR display. This list never includes arbitrary remote hosts.
 #[cfg(feature = "native-host")]
-pub(crate) fn local_transport_addresses() -> Vec<std::net::IpAddr> {
+pub fn local_transport_addresses() -> Vec<std::net::IpAddr> {
     transport_addresses(&local_interfaces())
 }
 

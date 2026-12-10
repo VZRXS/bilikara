@@ -3,6 +3,7 @@
 //! desktop Host uses the same decisions with a native package installer.
 //! Trusted launch facts and a private shell activation boundary own replacement.
 mod desktop_install;
+mod ios_check;
 use super::*;
 use bilikara_rust::{
     ReleaseCandidate, ReleaseSelection, ReleaseSelectionRequest, UpdateAction,
@@ -68,7 +69,7 @@ impl Default for UpdateState {
     fn default() -> Self {
         Self {
             status: if super::mobile::platform() == "ios" {
-                json!({"state":"unsupported","supported":false,"message":"iOS 安装与更新渠道尚未接入","updated_at":0})
+                ios_check::idle()
             } else {
                 json!({"state":"idle","supported":true,"message":"可检查 Android 更新","updated_at":0})
             },
@@ -635,11 +636,7 @@ pub(super) fn route(
         return desktop_route(context, path, body);
     }
     if super::mobile::platform() == "ios" {
-        return Err(ApiError::new(
-            501,
-            "ios_update_unavailable",
-            "iOS 安装与更新渠道尚未接入",
-        ));
+        return ios_check::route(context, path, body);
     }
     match path {
         "/api/app/update/check" => {

@@ -38,6 +38,27 @@ pub(super) fn dispatch(
     body: Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, false))?;
+    if method == Method::POST && path == "/api/host/remote-mode" {
+        return with_app(|app| app.native_remote_mode(identity, &body));
+    }
+    // Renderer suspension does not drop or acknowledge queued controls. Reject
+    // new playback/output mutations through the ordinary API error contract.
+    if method == Method::POST
+        && (path.starts_with("/api/player/")
+            || path.starts_with("/api/cast/")
+            || path.starts_with("/api/purek/")
+            || path == "/api/playlist/play-now")
+        && ![
+            "/api/player/status",
+            "/api/player/diagnostic",
+            "/api/player/control-ack",
+            "/api/player/retire-program",
+            "/api/cast/overlay",
+        ]
+        .contains(&path)
+    {
+        with_app(|app| app.native_remote_mode_guard())?;
+    }
     if path == "/api/network/same-ssid/detect" {
         with_app(|app| app.native_authorize(identity, true))?;
         if method != Method::POST || !body.as_object().is_some_and(serde_json::Map::is_empty) {
@@ -551,6 +572,11 @@ pub(super) fn dispatch(
             "/api/playlist/move-next",
         ];
         app.native_authorize(identity, !shared.contains(&path))?;
+        // This is the actual mutation lock; the early dispatch precheck may
+        // have preceded a concurrently admitted presentation lease.
+        if path.starts_with("/api/player/") || path == "/api/playlist/play-now" {
+            app.native_remote_mode_guard()?;
+        }
         if matches!(
             path,
             "/api/player/volume" | "/api/player/key-shift" | "/api/player/av-delay-action"

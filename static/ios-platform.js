@@ -25,8 +25,8 @@
   root.document.addEventListener("DOMContentLoaded", () => notifyDocument("document"), {once: true});
   const documentReady=root.document.readyState==='loading'
     ?new Promise(resolve=>root.document.addEventListener('DOMContentLoaded',resolve,{once:true})):Promise.resolve();
-  function cancel(id, generation = documentId) {
-    try { pipe()?.postMessage(JSON.stringify({schema_version: 1, document_id: generation, id, action: "cancel"})); }
+  function cancel(id, generation = documentId, remote = false) {
+    try { pipe()?.postMessage(JSON.stringify({schema_version: 1, document_id: generation, id, action: remote ? "cancel-remote-mode" : "cancel"})); }
     catch {}
   }
   function call(action, data, timeoutMs = 15000, signal = null) {
@@ -41,11 +41,22 @@
       const generation = documentId;
       const timeout = root.setTimeout(() => {
         if (generation !== documentId || !pending.has(id)) return;
-        pending.get(id)?.cleanup?.();pending.delete(id); cancel(id, generation); reject(new Error("ios_platform_timeout"));
+        const request=pending.get(id);
+        request?.cleanup?.();
+        if(action==="open-remote-mode"){
+          // Ending the Rust lease alone cannot prove UIKit has dismissed the
+          // peer. Keep this promise until native finish returns its receipt.
+          request.cancelling=true;root.clearTimeout(timeout);request.timeout=null;cancel(id,generation,true);return;
+        }
+        pending.delete(id); cancel(id, generation); reject(new Error("ios_platform_timeout"));
       }, timeoutMs);
       const abort=()=>{
         if(generation!==documentId||!pending.has(id))return;
-        pending.get(id).cleanup?.();pending.delete(id);root.clearTimeout(timeout);cancel(id,generation);
+        const request=pending.get(id);request.cleanup?.();
+        if(action==="open-remote-mode"){
+          request.cancelling=true;cancel(id,generation,true);return;
+        }
+        pending.delete(id);root.clearTimeout(timeout);cancel(id,generation);
         reject(new DOMException('Aborted','AbortError'));
       };
       const cleanup=()=>signal?.removeEventListener('abort',abort);
@@ -61,10 +72,16 @@
     if (retired || reply?.schema_version !== 1 || reply.document_id !== documentId) return;
     const request = pending.get(reply.id);
     if (!request || typeof reply.ok !== "boolean") return;
-    // The preparation deadline stops when UIKit has presented its picker.
-    // Choosing a Files provider/destination has no arbitrary UI deadline.
-    if (request.action === "save-history" && reply.ok && reply.data?.status === "choosing") {
+    // The preparation deadline stops when UIKit presents Files or its share
+    // sheet. Choosing a provider/recipient has no arbitrary UI deadline.
+    if (["save-history", "save-cast-report", "save-diagnostics", "share-cast-report", "share-diagnostics"].includes(request.action) && reply.ok && reply.data?.status === "choosing") {
       root.clearTimeout(request.timeout); request.timeout = null; return;
+    }
+    if (request.action === "open-remote-mode" && reply.ok && reply.data?.status === "presented") {
+      if(request.cancelling)return;
+      root.clearTimeout(request.timeout); request.timeout = null;
+      root.dispatchEvent(new CustomEvent("bilikara:ios-remote-presented"));
+      return;
     }
     pending.delete(reply.id); root.clearTimeout(request.timeout);request.cleanup?.();
     if (reply.ok) request.resolve(reply.data);
@@ -99,6 +116,30 @@
     if (refreshAfterRestore) root.dispatchEvent(new CustomEvent("bilikara:ios-login-return"));
     refreshAfterRestore = false;
   });
+  async function saveFile(action, data = {}) {
+    const result = await call(action, data, 120000);
+    const completed = action.startsWith("share-") ? "shared" : "saved";
+    if (result?.status === completed || result?.status === "cancelled") return result.status;
+    throw new Error(result?.errorCode || "ios_export_failed");
+  }
+  function shareAnchor(element) {
+    if (typeof element?.getBoundingClientRect !== "function") return {};
+    const rect = element.getBoundingClientRect(), viewport = root.visualViewport;
+    const width = viewport?.width || root.innerWidth, height = viewport?.height || root.innerHeight;
+    const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+    if (!(width > 0 && height > 0)) return {};
+    const x = Math.max(0, Math.min(width, rect.left - left)), y = Math.max(0, Math.min(height, rect.top - top));
+    const right = Math.max(x, Math.min(width, rect.right - left)), bottom = Math.max(y, Math.min(height, rect.bottom - top));
+    if (right <= x || bottom <= y) return {};
+    return {anchor: {x:x / width, y:y / height, width:(right - x) / width, height:(bottom - y) / height}};
+  }
+  async function diagnosticFile(action, token, format, anchor) {
+    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)
+      || !["zip", "txt"].includes(format)) throw new Error("ios_export_options");
+    return saveFile(action, {diagnostic_token: token, diagnostic_format: format,
+      ...(action === "share-diagnostics" ? shareAnchor(anchor) : {})});
+  }
+
   Object.defineProperty(root, "BilikaraIosPlatform", {value: Object.freeze({
     available: () => !retired && typeof pipe()?.postMessage === "function",
     ...("__BILIKARA_IOS_HTTP__" === "enabled" ? {requestJson:async (request,signal=null)=>{
@@ -110,7 +151,21 @@
       if(!Number.isInteger(reply?.status)||reply.status<200||reply.status>599||!reply.body||typeof reply.body!=='object')throw new Error('native_api_invalid_reply');
       return reply;
     }} : {}),
+    remoteMode: Object.freeze({
+      documentId: () => documentId,
+      waitClosed: async () => {
+        const reply=await call("wait-remote-mode-close",{},35000);
+        if(reply?.native_closed!==true)throw Error("ios_remote_closing");
+      },
+      open: (url, leaseId, clientId, language, signal = null) => call("open-remote-mode", {url,
+        remote: {lease_id:leaseId, client_id:clientId, language}}, 120000, signal),
+    }),
     openQrWebLink: url => call("open-qr-web-link", {url}),
+    openReleasePage: async url => {
+      const result = await call("open-release-page", {url});
+      if (result?.opened !== true) throw new Error("ios_platform_failed");
+      return result;
+    },
     openBilibiliVideo: async url => {
       const result = await call("open-bilibili-video", {url});
       if (result?.opened !== true) throw new Error("ios_platform_failed");
@@ -140,6 +195,10 @@
         throw error;
       }
     },
+    saveCastReport: () => saveFile("save-cast-report"),
+    shareCastReport: anchor => saveFile("share-cast-report", shareAnchor(anchor)),
+    saveDiagnostics: (token, format = "zip") => diagnosticFile("save-diagnostics", token, format),
+    shareDiagnostics: (token, format = "zip", anchor = null) => diagnosticFile("share-diagnostics", token, format, anchor),
     setPlayerFullscreen: async active => {
       if (typeof active !== "boolean") throw new Error("ios_platform_request");
       const result = await call("set-player-fullscreen", {active});

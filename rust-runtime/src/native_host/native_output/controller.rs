@@ -170,6 +170,7 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
         .ok_or_else(|| ApiError::invalid("JSON object required"))?;
     with_app(|app| {
         let host = app.native_authorize(identity, false)?;
+        app.native_remote_mode_guard()?;
         if object.len() == 1 && body.get("offset_mode").is_some() {
             let mode = match body["offset_mode"].as_str() {
                 Some("splice") => bilikara_rust::output_audio::OffsetMode::Splice,

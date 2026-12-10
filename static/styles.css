@@ -1896,6 +1896,18 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   justify-content: flex-end;
 }
 
+/* The native Files/share format is an inline maintenance choice. Keep its
+   real select as the complete focus/hit owner and match the adjacent tools. */
+:root .diagnostic-panel-actions .diagnostic-format-select {
+  width: auto;
+  max-width: 100%;
+  height: 44px;
+  min-height: 44px;
+}
+html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-actions button.settings-tool-button {
+  --cache-control-height: 44px;
+}
+
 .cache-update-control {
   grid-column: 1 / -1;
   display: inline-flex;
@@ -6572,6 +6584,9 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   inset: 0;
   display: grid;
   place-items: center;
+  /* Keep readable insets/type before container units became available. */
+  padding: 8px;
+  font-size: 18px;
   /* The title scales with the card as the grid adds columns. */
   padding: clamp(8px, 7cqi, 18px);
   color: var(--ink);
@@ -7896,7 +7911,7 @@ body {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 0;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .topbar {
@@ -8096,7 +8111,7 @@ body {
   display: grid;
   grid-template-columns: var(--host-rail-width) minmax(0, 1fr);
   gap: 12px;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .work-rail {
@@ -8166,7 +8181,7 @@ body {
 .layout {
   height: 100%;
   display: block;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .host-content-region {
@@ -8176,7 +8191,7 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1.82fr) var(--host-tool-card-width);
   gap: 14px;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 .left-column {
@@ -10779,7 +10794,7 @@ body[data-tauri-platform="windows"] .app-shell {
     radial-gradient(circle at top left, var(--bg-glow), transparent 28%),
     linear-gradient(140deg, var(--bg) 0%, var(--bg-middle) 45%, var(--bg-deep) 100%);
   box-shadow: none;
-  overflow: clip;
+  overflow: hidden; overflow: clip;
 }
 
 /* Windows chrome always owns a separate system-control row so native window
@@ -12000,7 +12015,7 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(
   #project-link
 ) { display: none !important; }
 
-html[data-native-host="true"][data-host-platform="ios"] #diagnostic-package-button,
+html[data-native-host="true"][data-host-platform="ios"]:not([data-diagnostics-export="true"]) #diagnostic-package-button,
 html[data-host-platform="android"]:not([data-diagnostics-export="true"]) #diagnostic-package-button {
   display: none !important;
 }

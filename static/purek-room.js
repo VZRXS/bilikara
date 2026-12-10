@@ -779,7 +779,12 @@
     physicalBusy:()=>state.presentationControlBusy||["activating","recovering"].includes(state.presentationSession?.phase),
     selfTestAvailable:()=>Boolean(cast().self_test),error:message=>setAppMessage(message,true),
     getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
-    saveReport:()=>saveTauriBackendDownload("/api/cast/self-test/download"),
+    saveReport:()=>document.documentElement.dataset.hostPlatform==="ios"
+      ? window.BilikaraIosPlatform.saveCastReport()
+      : saveTauriBackendDownload("/api/cast/self-test/download"),
+    shareReport:document.documentElement.dataset.nativeHost==="true"&&document.documentElement.dataset.hostPlatform==="ios"
+      &&window.BilikaraIosPlatform?.available?.()&&typeof window.BilikaraIosPlatform.shareCastReport==="function"
+      ? anchor=>window.BilikaraIosPlatform.shareCastReport(anchor):null,
     copyReport:(value,container)=>window.BilikaraDiagnosticsCopy.copyText(value,{container,fallbackMessage:t("service.diagnosticsFailed")})});
   // host-layout.js alone places these live controls in desktop Tools or phone
   // Settings. This module owns receiver actions and their presentation only.

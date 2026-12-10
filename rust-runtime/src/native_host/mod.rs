@@ -18,6 +18,10 @@ pub use android_media::{android_media_unavailable, configure_android_media};
 mod ios_cast_media;
 #[cfg(target_os = "ios")]
 pub use ios_cast_media::configure_ios_cast_media;
+#[cfg(any(target_os = "ios", all(test, unix)))]
+mod ios_cast_samples;
+#[cfg(target_os = "ios")]
+pub use ios_cast_samples::configure_ios_cast_samples;
 mod announcements;
 mod api;
 mod automatic_volume;

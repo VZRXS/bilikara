@@ -158,7 +158,10 @@ pub(super) fn command(
     identity: &Identity,
     body: &Value,
 ) -> Result<Value, ApiError> {
-    match with_app(|app| app.begin_automatic_volume(identity, body))? {
+    match with_app(|app| {
+        app.native_remote_mode_guard()?;
+        app.begin_automatic_volume(identity, body)
+    })? {
         AutomaticVolumeCommand::Complete(snapshot) => Ok(snapshot),
         AutomaticVolumeCommand::Verify(job, cancelled) => {
             // This HTTP operation already runs on the bounded blocking pool.

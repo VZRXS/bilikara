@@ -3058,3 +3058,68 @@ fn review_round3_stale_pre_handback_report_after_ack_keeps_reconnect() {
     assert_eq!(local["player_status"]["current_time"], 50.0);
     assert_eq!(local["player_status"]["is_paused"], true);
 }
+
+#[test]
+fn remote_mode_admission_is_rechecked_under_the_output_mutation_lock() {
+    let _global = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    // Deterministically interleave after the HTTP dispatch's first guard. The
+    // actual route below must not rely on that now-obsolete admission.
+    with_app(|app| app.native_remote_mode_guard()).unwrap();
+    let document = "a".repeat(32);
+    let lease=with_app(|app| {
+        let snapshot=app.native_snapshot(true)?;
+        app.native_remote_mode(&host.identity,&json!({"action":"begin","document_id":document,"attempt_id":"c".repeat(32),
+            "state_epoch":snapshot["state_epoch"],"playback_generation":snapshot["playback_generation"],"item_id":snapshot["current_item"]["id"]}))
+    }).unwrap();
+    let before = host.snapshot()["cast"].clone();
+    for path in [
+        "/api/cast/discover",
+        "/api/cast/command",
+        "/api/cast/self-test/start",
+    ] {
+        let error = route(
+            &host.context,
+            &host.identity,
+            &Method::POST,
+            path,
+            &json!({}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "host_remote_mode", "{path}");
+        assert_eq!(host.snapshot()["cast"], before, "{path}");
+    }
+    let error = super::super::purek::route(
+        &host.context,
+        &Method::POST,
+        "/api/purek/prepare",
+        &json!({"url":"http://192.168.1.8:8200/renderer/device.xml"}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "host_remote_mode");
+    assert_eq!(host.snapshot()["cast"], before);
+    let error = super::super::native_output::controller::command(
+        &host.identity,
+        &json!({"target":"native"}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "host_remote_mode");
+    let automatic_volume = host.snapshot()["automatic_volume"].clone();
+    let error = super::super::automatic_volume::command(
+        &host.context,
+        &host.identity,
+        &json!({"action":"resume"}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "host_remote_mode");
+    assert_eq!(host.snapshot()["automatic_volume"], automatic_volume);
+    with_app(|app| {
+        app.native_remote_mode(
+            &host.identity,
+            &json!({"action":"end","document_id":document,"lease_id":lease["lease_id"]}),
+        )
+    })
+    .unwrap();
+}

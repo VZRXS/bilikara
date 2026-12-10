@@ -8,11 +8,12 @@ const valid = {schema_version: 1, platform: 'ios', backend: 'rust', revision: 0,
   host_api_ready: true, persistence_ready: true, playback: 'unverified',
   bootstrap_url: `http://127.0.0.1:12345/bootstrap/${'a'.repeat(43)}`};
 
-async function run(invoke, capabilities = {}) {
+async function run(invoke, capabilities = {}, compatibility) {
   const status = {textContent: ''};
   let destination;
-  const context = {URL, AbortController, ResizeObserver: class {}, CSS: {supports: () => true},
-    document: {getElementById: () => status, createElement: () => ({inert: false})}, window: {
+  const context = {URL, AbortController, ResizeObserver: class {}, MutationObserver: class {}, CSS: {supports: () => true},
+    document: {getElementById: () => status, createElement: () => ({inert: false, showModal() {}, show() {}, close() {}})}, window: {
+    crypto: {getRandomValues() {}}, BilikaraWebViewCompatibility: compatibility,
     location: {replace: url => {destination = url;}},
     ...(invoke ? {__TAURI__: {core: {invoke}}} : {}),
   }, ...capabilities};
@@ -89,6 +90,41 @@ test('unsupported WebKit stays on the diagnostic page without selecting Android 
     assert.match(result.text, /iOS WebView/);
   }
   assert.equal(calls, 0);
+});
+
+
+test('iOS startup accepts only its installed WebKit CSS adapters and keeps the bootstrap URL exact', async () => {
+  const missing = new Set(['selector(:has(*))', 'height: 100dvh', 'container-type: size', 'color: color-mix(in srgb, black, white)']);
+  const capabilities = {CSS: {supports: value => !missing.has(value)}};
+  const adapters = ['CSS :has()', 'CSS dvh', 'CSS containers', 'CSS color-mix()'];
+  let calls = 0;
+  const invoke = async () => {calls++; return valid;};
+  const accepted = await run(invoke, capabilities, {engine: 'webkit', adapters});
+  assert.equal(accepted.destination, valid.bootstrap_url);
+  assert.equal(calls, 1);
+  for (const compatibility of [undefined, {engine: 83, adapters}, {engine: 91, adapters},
+    ...adapters.map(absent => ({engine: 'webkit', adapters: adapters.filter(name => name !== absent)}))]) {
+    assert.equal((await run(invoke, capabilities, compatibility)).destination, undefined);
+  }
+  assert.equal(calls, 1, 'missing or unrelated adapters cannot start native IPC');
+});
+
+test('pre-15.4 dialog absence remains a specific failure before native IPC', async () => {
+  let called = false;
+  const status = {textContent: ''};
+  const result = await run(async () => {called = true; return valid;}, {
+    document: {getElementById: () => status, createElement: name => name === 'dialog' ? {} : {inert: false}},
+  });
+  assert.equal(result.destination, undefined);
+  assert.equal(called, false);
+  assert.match(status.textContent, /对话框.*15\.4/);
+});
+
+test('iOS bootstrap loads the shared adapters before admission without a legacy URL', () => {
+  const html = readFileSync(new URL('../static/ios-startup.html', import.meta.url), 'utf8');
+  assert.match(html, /<html[^>]+data-host-platform="ios"/);
+  assert.ok(html.indexOf('/webview-compat.js') < html.indexOf('/ios-startup.js'));
+  assert.doesNotMatch(html, /bilikara-legacy|webviewMode|webview83/);
 });
 
 test('iOS startup capability cannot grant HTTP Host, Remote, other windows or desktop IPC', () => {
