@@ -2110,6 +2110,17 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   overflow: auto;
   transform: none;
 }
+/* Host owns its row-menu motion through setRowMenuVisible. Remote opens the
+   same measured surface through CSS; its coordinates already include centering. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-ui-client="remote"] .media-row-actions.menu-content {
+    animation: media-row-menu-in 160ms ease-out;
+  }
+}
+@keyframes media-row-menu-in {
+  from { opacity: 0; transform: translateX(6px); }
+  to { opacity: 1; transform: translateX(0); }
+}
 :root .media-row-actions.menu-content button {
   position: relative;
   display: inline-flex;

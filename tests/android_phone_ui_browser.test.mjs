@@ -843,7 +843,9 @@ test('Android headings, insets, empty guidance and segmented fills share one pho
     assert.deepEqual(quick.type,random.type,'Quick Request and Gatcha share heading typography');
     assert.equal(quick.subtitle,'block');assert.equal(random.subtitle,'block');
     await go(page,'my');await page.locator('#android-open-settings').click();await settle(page);
-    assert.equal(await page.locator('.settings-workspace-head').isVisible(),false);
+    const settingsHead=page.locator('#host-workspace-settings > .settings-workspace-head');
+    assert.equal(await settingsHead.count(),1,'Settings retains its own heading independently of Tools');
+    assert.equal(await settingsHead.isVisible(),false);
     assert.equal(await page.locator('#android-page-heading #android-settings-back svg').isVisible(),true);
     await page.locator('#android-settings-back').click();await settle(page);
   }

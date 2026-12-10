@@ -38,9 +38,17 @@ export async function openHostSettingControl(page, id) {
       await page.locator('[data-android-page="my"]').click();
       await page.locator('#android-open-settings').click();
     }
-  } else if (await page.locator('#work-rail-settings').getAttribute('aria-selected') !== 'true'
-      || !await page.locator('#host-workspace-settings').isVisible()) {
-    await page.locator('#work-rail-settings').click();
+  } else {
+    // At the desktop minimum width the runtime popover can cover the rail.
+    // Dismiss it through its trigger before activating the Settings owner.
+    if (await page.locator('#cache-settings-toggle').getAttribute('aria-expanded') === 'true') {
+      await page.locator('#cache-settings-toggle').click();
+    }
+    await page.locator('#cache-panel').waitFor({ state: 'hidden' });
+    if (await page.locator('#work-rail-settings').getAttribute('aria-selected') !== 'true'
+        || !await page.locator('#host-workspace-settings').isVisible()) {
+      await page.locator('#work-rail-settings').click();
+    }
   }
   await page.locator('#' + id).waitFor({ state: 'visible' });
   await page.evaluate(() => Promise.allSettled(document.getAnimations()
