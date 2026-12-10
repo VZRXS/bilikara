@@ -46,8 +46,9 @@
                 android:value="true" />
         </activity>
         <activity android:name=".RemoteModeActivity" android:launchMode="singleTask" android:exported="false"
+            android:theme="@style/Theme.bilikara.Handoff"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|fontScale|density|smallestScreenSize|screenLayout|uiMode" />
-        <activity android:name=".RemoteModeRestart" android:process=":restart"
+        <activity android:name=".RemoteModeRestart" android:process=":restart" android:theme="@style/Theme.bilikara.Handoff"
             android:taskAffinity="${applicationId}.restart" android:excludeFromRecents="true" android:exported="false" />
         <activity android:name=".LaunchRouterActivity" android:taskAffinity="${applicationId}.launcher"
             android:excludeFromRecents="true" android:exported="true">
