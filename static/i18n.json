@@ -2,6 +2,10 @@
   "defaultLanguage": "zh",
   "languages": {
     "zh": {
+      "remoteMode.ios.warning": "本机播放将暂停，返回 Host 后保持暂停。请先断开本机投屏；本机公网房间会关闭。",
+      "remoteMode.ios.castActive": "请先断开本机投屏，再切换到点歌台。",
+      "remoteMode.ios.failed": "未能完成切换。请检查播放、连接或暂停状态后重试。",
+      "remoteMode.ios.recoverFailed": "本机仍处于暂停保护。请点击切换到 Remote 入口重试返回 Host。",
       "poolContributor.title": "曲库贡献密钥",
       "poolContributor.save": "保存密钥",
       "poolContributor.clear": "清除密钥",
@@ -1948,6 +1952,10 @@
       "transport.sendFailed": "Remote 发送失败：{message}"
     },
     "en": {
+      "remoteMode.ios.warning": "Local playback will pause and stay paused when you return. Disconnect casting first; the local Internet room will close.",
+      "remoteMode.ios.castActive": "Disconnect local casting before switching to Remote.",
+      "remoteMode.ios.failed": "The switch did not complete. Check playback, connection and pause status, then retry.",
+      "remoteMode.ios.recoverFailed": "Local playback remains suspended. Use Switch to Remote to retry returning to Host.",
       "poolContributor.title": "Catalog contributor key",
       "poolContributor.save": "Save key",
       "poolContributor.clear": "Clear key",
@@ -3894,6 +3902,10 @@
       "transport.sendFailed": "Could not send to Remote: {message}"
     },
     "ja": {
+      "remoteMode.ios.warning": "本機の再生を一時停止し、Host に戻っても停止状態を保ちます。キャストを先に切断してください。本機のインターネットルームは終了します。",
+      "remoteMode.ios.castActive": "本機のキャストを切断してから Remote に切り替えてください。",
+      "remoteMode.ios.failed": "切り替えが完了しませんでした。再生・接続・一時停止状態を確認して再試行してください。",
+      "remoteMode.ios.recoverFailed": "本機の再生は保護のため停止中です。「Remote に切替」から Host への復帰を再試行してください。",
       "poolContributor.title": "共有ライブラリへの投稿用キー",
       "poolContributor.save": "キーを保存",
       "poolContributor.clear": "キーを消去",

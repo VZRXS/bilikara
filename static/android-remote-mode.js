@@ -173,6 +173,7 @@
     module.exports = {available, classify, stopAndEnter};
     return;
   }
+  window.BilikaraRemoteTarget = Object.freeze({classify});
   if (!available(document.documentElement.dataset, window.BilikaraHostPlatform, navigator.userAgent)) return;
   const platform = window.BilikaraAndroidPlatform.remoteMode;
   const byId = id => document.getElementById("android-remote-" + id);

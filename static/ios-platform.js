@@ -25,8 +25,8 @@
   root.document.addEventListener("DOMContentLoaded", () => notifyDocument("document"), {once: true});
   const documentReady=root.document.readyState==='loading'
     ?new Promise(resolve=>root.document.addEventListener('DOMContentLoaded',resolve,{once:true})):Promise.resolve();
-  function cancel(id, generation = documentId) {
-    try { pipe()?.postMessage(JSON.stringify({schema_version: 1, document_id: generation, id, action: "cancel"})); }
+  function cancel(id, generation = documentId, remote = false) {
+    try { pipe()?.postMessage(JSON.stringify({schema_version: 1, document_id: generation, id, action: remote ? "cancel-remote-mode" : "cancel"})); }
     catch {}
   }
   function call(action, data, timeoutMs = 15000, signal = null) {
@@ -41,11 +41,22 @@
       const generation = documentId;
       const timeout = root.setTimeout(() => {
         if (generation !== documentId || !pending.has(id)) return;
-        pending.get(id)?.cleanup?.();pending.delete(id); cancel(id, generation); reject(new Error("ios_platform_timeout"));
+        const request=pending.get(id);
+        request?.cleanup?.();
+        if(action==="open-remote-mode"){
+          // Ending the Rust lease alone cannot prove UIKit has dismissed the
+          // peer. Keep this promise until native finish returns its receipt.
+          request.cancelling=true;root.clearTimeout(timeout);request.timeout=null;cancel(id,generation,true);return;
+        }
+        pending.delete(id); cancel(id, generation); reject(new Error("ios_platform_timeout"));
       }, timeoutMs);
       const abort=()=>{
         if(generation!==documentId||!pending.has(id))return;
-        pending.get(id).cleanup?.();pending.delete(id);root.clearTimeout(timeout);cancel(id,generation);
+        const request=pending.get(id);request.cleanup?.();
+        if(action==="open-remote-mode"){
+          request.cancelling=true;cancel(id,generation,true);return;
+        }
+        pending.delete(id);root.clearTimeout(timeout);cancel(id,generation);
         reject(new DOMException('Aborted','AbortError'));
       };
       const cleanup=()=>signal?.removeEventListener('abort',abort);
@@ -65,6 +76,12 @@
     // sheet. Choosing a provider/recipient has no arbitrary UI deadline.
     if (["save-history", "save-cast-report", "save-diagnostics", "share-cast-report", "share-diagnostics"].includes(request.action) && reply.ok && reply.data?.status === "choosing") {
       root.clearTimeout(request.timeout); request.timeout = null; return;
+    }
+    if (request.action === "open-remote-mode" && reply.ok && reply.data?.status === "presented") {
+      if(request.cancelling)return;
+      root.clearTimeout(request.timeout); request.timeout = null;
+      root.dispatchEvent(new CustomEvent("bilikara:ios-remote-presented"));
+      return;
     }
     pending.delete(reply.id); root.clearTimeout(request.timeout);request.cleanup?.();
     if (reply.ok) request.resolve(reply.data);
@@ -134,6 +151,15 @@
       if(!Number.isInteger(reply?.status)||reply.status<200||reply.status>599||!reply.body||typeof reply.body!=='object')throw new Error('native_api_invalid_reply');
       return reply;
     }} : {}),
+    remoteMode: Object.freeze({
+      documentId: () => documentId,
+      waitClosed: async () => {
+        const reply=await call("wait-remote-mode-close",{},35000);
+        if(reply?.native_closed!==true)throw Error("ios_remote_closing");
+      },
+      open: (url, leaseId, clientId, language, signal = null) => call("open-remote-mode", {url,
+        remote: {lease_id:leaseId, client_id:clientId, language}}, 120000, signal),
+    }),
     openQrWebLink: url => call("open-qr-web-link", {url}),
     openReleasePage: async url => {
       const result = await call("open-release-page", {url});

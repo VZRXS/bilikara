@@ -10905,6 +10905,7 @@ function render() {
   window.BilikaraDefaultAudioTrack?.sync(data.player_settings);
   renderEarMonitorHostSetting();
   renderRemoteAccess(data.remote_access);
+  window.BilikaraIosRemoteMode?.reconcile(data);
   if (sessionChoicePending) return;
   if (window.BilikaraPresentationFeedback) renderPresentationFeedback();
 
@@ -13608,7 +13609,7 @@ function maybeShowSongTransitionOverlay(previousData, nextData, { force = false,
     clearLocalAdvanceDelay({ resetInFlight: true });
     return;
   }
-  if (!nextData) {
+  if (!nextData || state.iosRemoteSuspended || nextData.remote_mode?.active) {
     return;
   }
   const previousId = currentItemIdFromData(previousData);
@@ -17407,6 +17408,11 @@ function claimPendingHostPlaybackRestore(session, currentItem) {
     }
     return {...pendingRestore, itemIncarnationId: currentItem.item_incarnation_id};
   }
+  if ((pendingRestore.stateEpoch !== undefined && pendingRestore.stateEpoch !== state.data?.state_epoch)
+    || (pendingRestore.playbackGeneration !== undefined && pendingRestore.playbackGeneration !== session.playbackGeneration)) {
+    state.pendingPlaybackRestore = null;
+    return null;
+  }
   if (
     pendingRestore.itemIncarnationId !== currentItem.item_incarnation_id
     || pendingRestore.itemIncarnationId !== session.playbackProgram?.item_incarnation_id
@@ -18251,7 +18257,11 @@ function reconcileHostPlaybackSession(currentItem) {
   // A different current song ends the return hold; it must not suppress a
   // later transition for an unrelated program.
   if (state.remoteModePausedItem && state.remoteModePausedItem !== currentItem.id) state.remoteModePausedItem = null;
-  const pausedOnReturn = state.remoteModePausedItem === currentItem.id;
+  const returnHold = state.data?.remote_mode?.return_hold;
+  const pausedOnReturn = state.remoteModePausedItem === currentItem.id || Boolean(returnHold
+    && returnHold.state_epoch === state.data?.state_epoch
+    && returnHold.playback_generation === playbackGeneration
+    && returnHold.item_id === currentItem.id && returnHold.item_incarnation_id === currentItem.item_incarnation_id);
   if (mountData.mountable) state.remoteModePausedItem = null;
   session.heldForReturn = pausedOnReturn && mountData.mountable;
   session.logicalPlayIntent = !pausedOnReturn && (session.playbackRestore
@@ -18319,6 +18329,17 @@ function holdLocalPlaybackForNetworkOutput() {
 
 function renderPlayer(currentItem, playbackMode) {
   handleRatingCurrentItemChange(currentItem);
+  if (state.iosRemoteSuspended || state.data?.remote_mode?.active) {
+    const session = state.hostPlaybackSession;
+    if (session) {
+      state.hostPlaybackSessionCarry = {generation:session.playbackGeneration, statusSequence:session.statusSequence};
+      retireHostPlaybackSession(session, {releaseProgramOwnership:false});
+    }
+    // Keep the existing AppState claim while the exact native/legacy renderer
+    // retires. The lease rejects new controls; no command is silently ACKed.
+    if(currentItem)renderPreparingHostPlaybackState(currentItem);else renderEmptyHostPlaybackState();
+    return;
+  }
   if (!state.nativeOutputPreview && globalThis.BilikaraNativeOutput) {
     state.nativeOutputPreview=BilikaraNativeOutput.create(elements.playerFrame,{
       read:async()=>{const response=await fetchHostApi('/api/player/output-preview',{headers:clientHeaders()});const body=await parseApiResponse(response,'/api/player/output-preview');if(!response.ok||!body.ok)throw new Error(body.error||t('mediaOutput.error'));return body.data;},
@@ -18781,7 +18802,7 @@ function renderPlayer(currentItem, playbackMode) {
 
 
 function applyRemotePlayerControl(command, currentItem, playbackMode) {
-  if(networkOutputOwnsPlayback())return;
+  if(networkOutputOwnsPlayback() || state.iosRemoteSuspended || state.data?.remote_mode?.active)return;
   const seq = Number(command?.seq || 0);
   if (!Number.isSafeInteger(seq) || seq < 1) {
     return;
@@ -26132,6 +26153,11 @@ async function pollHostState({replace=false}={}) {
 }
 
 async function restartHostPlaybackAfterBootstrap() {
+  if (state.iosRemoteSuspended || state.data?.remote_mode?.active) return false;
+  const remoteHold = state.data?.remote_mode?.return_hold;
+  if (remoteHold?.item_id === state.data?.current_item?.id && remoteHold?.state_epoch === state.data?.state_epoch) {
+    state.remoteModePausedItem = remoteHold.item_id;
+  }
   if (state.remoteModeReturn || globalThis.BilikaraAndroidPlatform?.remoteMode?.awaitingStartup) return false;
   if (!state.hostPlaybackBootstrapRestartPending || !state.hasValidStateResponse || state.data?.session_flags?.startup_choice_pending) {
     return false;
@@ -26153,6 +26179,7 @@ async function restartHostPlaybackAfterBootstrap() {
 }
 
 async function restartHostPlaybackAfterPageRestore() {
+  if (state.iosRemoteSuspended || state.data?.remote_mode?.active) return false;
   if (
     !state.pageHidePlaybackRestartRequired
     || state.pageRestoreRestartInFlight
