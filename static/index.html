@@ -1146,6 +1146,11 @@
                   <button type="button" id="user-sync-restore" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button" data-i18n="userSync.restore">从云端恢复</span></button>
                   <button type="button" id="user-sync-manage" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button" data-i18n="userSync.manage">管理账号记录</span></button>
                 </div>
+                <label class="cache-preview-field" id="remote-names-setting" hidden>
+                  <span data-i18n="userSync.remoteAllow">允许 Remote 选择曾用名</span>
+                  <input id="remote-names-toggle" type="checkbox" role="switch" />
+                  <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                </label>
                 <p class="settings-supporting-text is-error" id="user-sync-message" role="status"></p>
               </div>
             </section>
@@ -2388,6 +2393,18 @@
   <script src="/android-export.js" defer></script>
   <script src="/android-playback.js" defer></script>
   <script src="/native-session.js" defer></script>
+  <dialog id="remote-names-prompt" class="history-export-dialog user-sync-dialog" aria-labelledby="remote-names-question">
+    <div class="selection-modal-head">
+      <h2 id="remote-names-question" data-i18n="userSync.remoteQuestion">是否允许 Remote 选择过往用户的曾用名？</h2>
+      <button id="remote-names-close" type="button" class="banner-close" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
+    <label for="remote-names-suppress"><input id="remote-names-suppress" type="checkbox" /> <span data-i18n="userSync.remoteSuppress">不再提示此消息</span></label>
+    <p id="remote-names-error" role="status"></p>
+    <div class="android-remote-actions">
+      <button type="button" id="remote-names-no" class="toolbar-button purek-action" data-i18n="userSync.no">否</button>
+      <button type="button" id="remote-names-yes" class="toolbar-button purek-action purek-primary" data-i18n="userSync.yes">是</button>
+    </div>
+  </dialog>
   <dialog id="user-sync-dialog" class="user-sync-dialog" aria-labelledby="user-sync-title">
     <div class="selection-modal-head"><h2 id="user-sync-title" data-i18n="userSync.manage">管理账号记录</h2>
       <button type="button" class="banner-close" id="user-sync-close" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>

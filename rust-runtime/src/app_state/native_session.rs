@@ -1609,6 +1609,7 @@ impl AppState {
         if host {
             let sync = self.sync_store()?;
             value["user_sync"] = json!({"generation":sync.generation,"status":sync.label(),"enabled":sync.enabled(),
+                "allow_remote_names":sync.shared_account().is_some(), "qr_prompt":sync.qr_prompt,
                 "singer_capacity_reached":sync.singer_capacity_reached()});
             value["network_diagnostics_enabled"] = json!(session.network_diagnostics);
             value["startup_warning"] = json!(session.startup_warning);
@@ -1699,6 +1700,19 @@ impl AppState {
             value["player_status"]["anchor"] = anchor.clone();
         }
         value["capabilities"] = json!({"native_android_alpha":!session.desktop,"native_android_beta":!session.desktop,"desktop_preview":session.desktop,"backend":"rust","platform":if session.desktop {"desktop"} else {"android"},"native_host":true,"event_heartbeat":true,"local_remote":true,"internet_remote":true,"gatcha":true,"shared_search":true,"desktop_tools":false,"playlist_export":session.remote_export_ready,"app_update":true,"announcements":host,"song_rating":true,"catalog_write":true,"maintenance":true});
+        let sync = self.sync_store()?;
+        if sync
+            .shared_account()
+            .is_some_and(|a| !a.view.singers.is_empty())
+        {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut marker = DefaultHasher::new();
+            sync.generation.hash(&mut marker);
+            for row in self.shared_names() {
+                row.hash(&mut marker);
+            }
+            value["capabilities"]["past_names"] = json!(format!("{:016x}", marker.finish()));
+        }
         value["capabilities"]["stats"] = json!(true);
         value["capabilities"]["ear_monitor"] = json!(snapshot.player_settings.ear_monitor_enabled);
         if host {

@@ -1,4 +1,4 @@
-#user-sync-dialog {
+#user-sync-dialog, #remote-names-prompt {
   box-sizing: border-box; width: min(38rem, calc(100% - 28px));
   max-height: calc(var(--legacy-vh, 1vh) * 86); overflow-y: auto;
   color: var(--ink); padding: 20px;
@@ -19,6 +19,18 @@
 @media (hover: hover) and (pointer: fine) {
   #user-sync-settings .user-sync-tools > button:not(:disabled):hover > span { background:var(--cache-retry-hover-bg); }
 }
+#remote-names-prompt .selection-modal-head { align-items:flex-start; gap:8px; }
+#remote-names-question { min-width:0; overflow-wrap:anywhere; }
+#remote-names-prompt label[for="remote-names-suppress"] {
+  display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer;
+}
+#remote-names-suppress {
+  -webkit-appearance:checkbox; appearance:auto; box-sizing:border-box;
+  flex:0 0 18px; width:18px; height:18px; min-height:18px; margin:0; padding:0;
+  accent-color:var(--accent); cursor:pointer;
+}
+#remote-names-suppress:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#remote-names-error:empty { display:none; }
 #user-sync-member { width:100%; }
 #user-sync-category { width:100%; margin:12px 0; }
 #user-sync-status:is([data-sync-status="signedOut"], [data-sync-status="conflict"]) {

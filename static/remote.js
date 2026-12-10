@@ -1847,6 +1847,49 @@ function normalizedRemoteIdentity(payload) {
   };
 }
 
+let pastNamesRequest = null;
+let pastNamesSelect = null;
+
+function syncPastNames(snapshot) {
+  const version = snapshot?.capabilities?.past_names;
+  const key = version && JSON.stringify([snapshot.state_epoch, version]);
+  if (key && key === pastNamesRequest?.key) return;
+  if (pastNamesSelect) pastNamesSelect.remove();
+  pastNamesSelect = null;
+  pastNamesRequest = null;
+  if (!key) return;
+  const request = {key};
+  pastNamesRequest = request;
+  void fetch("/api/remote/past-names", {cache: "no-store", headers: clientHeaders()})
+    .then(async response => {
+      const payload = await response.json();
+      if (request !== pastNamesRequest) return;
+      if (!response.ok || !payload.ok) throw Error();
+      if (!Array.isArray(payload.data) || !payload.data.length) {
+        pastNamesRequest = null;
+        return;
+      }
+      const select = document.createElement("select");
+      select.id = "remote-past-names";
+      select.className = "remote-past-names";
+      select.dataset.i18nAriaLabel = "userSync.pastNames";
+      select.setAttribute("aria-label", t("userSync.pastNames"));
+      const placeholder = new Option(t("userSync.pastNames"), "");
+      placeholder.dataset.i18n = "userSync.pastNames";
+      select.add(placeholder);
+      for (const row of payload.data) select.add(new Option(row.name, row.requester));
+      select.onchange = event => {
+        const name = select.value;
+        select.selectedIndex = 0;
+        if (name) void submitRemoteIdentity(event, name);
+      };
+      pastNamesSelect = select;
+      renderRemoteIdentity();
+    }).catch(() => {
+      if (request === pastNamesRequest) pastNamesRequest = null;
+    });
+}
+
 function renderRemoteIdentity() {
   const identity = state.remoteIdentity;
   const registered = Boolean(identity.registered && identity.name);
@@ -1860,6 +1903,13 @@ function renderRemoteIdentity() {
     const unavailable = window.BilikaraRemoteTransport?.mode === "internet" && !(state.data?.session_user_edit_version >= 1);
     elements.remoteIdentityRename.disabled = !registered || state.remoteIdentitySaving || unavailable;
     elements.remoteIdentityRename.title = unavailable ? t("remoteIdentity.upgradeRequired") : t("remoteIdentity.rename");
+  }
+  if (pastNamesSelect) {
+    const anchor = modalOpen ? elements.remoteIdentityInput : document.getElementById("remote-requester-row");
+    if (anchor && anchor.nextElementSibling !== pastNamesSelect) anchor.after(pastNamesSelect);
+    pastNamesSelect.disabled = state.remoteIdentityChecking || state.remoteIdentitySaving;
+    if (state.remoteIdentitySaving) pastNamesSelect.setAttribute("aria-busy", "true");
+    else pastNamesSelect.removeAttribute("aria-busy");
   }
   const identityModal = elements.remoteIdentityModal;
   if (identityModal && modalOpen) {
@@ -1962,6 +2012,7 @@ async function fetchRemoteIdentity({ showExpired = false } = {}) {
 }
 
 function syncRemoteIdentityWithSnapshot(snapshot) {
+  syncPastNames(snapshot);
   if (!state.remoteIdentity.registered) {
     renderRemoteIdentity();
     return;
@@ -2015,18 +2066,18 @@ function closeRemoteIdentityRename() {
   });
 }
 
-async function submitRemoteIdentity(event) {
+async function submitRemoteIdentity(event, pastRequester = "") {
   event.preventDefault();
   if (state.remoteIdentityChecking || state.remoteIdentitySaving) {
     return;
   }
-  const name = String(elements.remoteIdentityInput?.value || "").trim();
+  const name = String(pastRequester || elements.remoteIdentityInput?.value || "").trim();
   if (!name || Array.from(name).length > 24) {
     state.remoteIdentityError = t(name ? "session.nameLength" : "remoteIdentity.required");
     renderRemoteIdentity();
     return;
   }
-  const renameMode = state.remoteIdentity.registered && state.remoteIdentityModalMode === "rename";
+  const renameMode = !pastRequester && state.remoteIdentity.registered && state.remoteIdentityModalMode === "rename";
   state.remoteIdentitySaving = true;
   state.remoteIdentityError = "";
   renderRemoteIdentity();

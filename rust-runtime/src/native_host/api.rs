@@ -211,6 +211,7 @@ pub(super) fn dispatch(
         }
         return with_app(|app| match path {
             "/api/state" => app.native_snapshot(host),
+            "/api/remote/past-names" => Ok(app.remote_past_names()),
             "/api/remote-identity" => app.native_identity(identity),
             "/api/diagnostics/native" if host => Ok(app.native_diagnostics()),
             _ => Err(unavailable()),

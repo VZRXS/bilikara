@@ -751,7 +751,7 @@ fn start_observed(
     })?;
     with_app(|app| {
         if app.sync_store()?.generation == 0 {
-            user_sync::login(&context, app, sync_mid)?;
+            user_sync::login(&context, app, sync_mid, false)?;
         }
         Ok(())
     })?;

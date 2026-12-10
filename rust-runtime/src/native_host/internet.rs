@@ -11,6 +11,9 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
     let snapshot = app.native_snapshot(false)?;
     state["media_output"] = snapshot["media_output"].clone();
     state["ktv_room"] = snapshot["ktv_room"].clone();
+    if let Some(marker) = snapshot["capabilities"].get("past_names") {
+        state["capabilities"]["past_names"] = marker.clone();
+    }
     state["capabilities"]["stats"] = snapshot["capabilities"]["stats"].clone();
     state["capabilities"]["ktv_assistance"] = json!(true);
     state["capabilities"]["ktv_page_presence"] = json!(true);

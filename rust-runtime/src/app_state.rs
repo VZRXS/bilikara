@@ -4419,6 +4419,33 @@ fn apply_mutation(
 }
 
 impl AppState {
+    fn shared_names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.data.iter().flat_map(|data| {
+            data.user_sync
+                .shared_account()
+                .into_iter()
+                .flat_map(move |account| {
+                    account.view.singers.iter().map(move |singer| {
+                        let requester = account
+                            .bindings
+                            .iter()
+                            .filter(|(_, profile)| **profile == singer.singer_id)
+                            .find_map(|(id, _)| data.user_name_for_id(id))
+                            .unwrap_or(&singer.display_name);
+                        (singer.display_name.as_str(), requester)
+                    })
+                })
+        })
+    }
+
+    pub(crate) fn remote_past_names(&self) -> Value {
+        Value::Array(
+            self.shared_names()
+                .map(|(name, requester)| json!({ "name": name, "requester": requester }))
+                .collect(),
+        )
+    }
+
     fn initialize_once(&mut self, seed: AppStateSeed) -> AppStateResponse {
         // Activity recreation must not reset an existing queue, playback generation,
         // cache attempt, or authenticated Remote peer. The check and initialization
@@ -4542,6 +4569,15 @@ impl AppState {
                     data,
                     &validation,
                     json!(project_remote_state(&snapshot)),
+                    None,
+                    false,
+                );
+            }
+            RemoteRequestV1::PastNames => {
+                return internet_remote_reply(
+                    data,
+                    &validation,
+                    self.remote_past_names(),
                     None,
                     false,
                 );
