@@ -223,7 +223,7 @@ and [local-network privacy](https://developer.apple.com/documentation/technotes/
 | Network/TLS | Existing Rust HTTP/TLS and Apple interface discovery. SDK linkage, platform trust and another device's LAN Remote are mandatory checks. |
 | Public Remote | Existing signaling/ICE/DataChannel protocol; iOS room authentication, initial identity/state and reconnection have not been qualified. |
 | QuickJS | iOS device/simulator bindgen enabled; actual C compilation and execution require the corresponding SDK. |
-| Export/fonts | Shared renderer is present; mobile renderer registration, font discovery, system sharing and temporary-file ownership remain to be implemented/verified. |
+| Exports | History, receiver reports and the diagnostic ZIP use the system Files picker. The diagnostic ZIP uses the shared redacted report and one-time download used by Android. Saving to a physical device or Files provider still requires Apple validation. |
 | Automatic volume | The iOS shell selects the statically linked Rust AAC-LC/FLAC scanner. First enable must actually decode the current cached audio before confirming availability; old sidecars or a saved enable preference cannot qualify a new process. Device energy, interruptions and long playback remain unqualified. |
 | libav / Pure K / DLNA | Standard ARM64 device builds embed the shared cast framework. The Host loads it only from the app bundle and the common Cast Session negotiates L0/L1. A missing or incompatible framework leaves WebKit and Host startup available. |
 | Updates | iOS rejects the Android APK workflow. Version checks, installation guidance and upgrade retention require a separate iOS implementation. |
@@ -338,10 +338,9 @@ retain WebKit text selection and its ordinary callout. No page-wide gesture or
 context-menu cancellation is installed, so rename, native input selection,
 keyboard activation, paging and the existing drag owners keep their behavior.
 
-Android TLS/JNI, window preferences, media visibility workarounds, export and
-platform commands remain Android adapters. iOS continues to use the existing
-WebKit player path. System sharing remains unavailable; validated Bilibili login
-links use the main-frame bridge described above. Startup still runs only
+Android TLS/JNI, window preferences, media visibility workarounds and platform
+commands remain Android adapters. iOS saves supported exports through Files.
+Validated Bilibili login links use the main-frame bridge described above. Startup still runs only
 once per process; reloading or restoring the page never starts another Host.
 
 The iOS fullscreen bridge changes only the existing Tao view controller's

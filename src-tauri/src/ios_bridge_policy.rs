@@ -62,6 +62,7 @@ pub(crate) struct Request {
     pub active: Option<bool>,
     pub dock: Option<Dock>,
     pub export: Option<ExportOptions>,
+    pub diagnostic_token: Option<String>,
     pub json_request: Option<serde_json::Value>,
     pub native_media: Option<serde_json::Value>,
 }
@@ -88,6 +89,7 @@ impl Request {
                     | "sync-dock"
                     | "save-history"
                     | "save-cast-report"
+                    | "save-diagnostics"
                     | "request-json"
                     | "native-media"
             )
@@ -130,6 +132,16 @@ impl Request {
                     && request.active.is_none()
                     && request.export.as_ref().is_some_and(ExportOptions::valid)
             }
+            "save-diagnostics" => {
+                request.url.is_none()
+                    && request.active.is_none()
+                    && request.diagnostic_token.as_ref().is_some_and(|token| {
+                        token.len() == 43
+                            && token.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+                            })
+                    })
+            }
             "sync-dock" => {
                 request.active.is_none()
                     && request.url.is_none()
@@ -156,6 +168,7 @@ impl Request {
         if !fields_valid
             || (request.action != "sync-dock" && request.dock.is_some())
             || (request.action != "save-history" && request.export.is_some())
+            || (request.action != "save-diagnostics" && request.diagnostic_token.is_some())
             || (request.action != "request-json" && request.json_request.is_some())
             || (request.action != "native-media" && request.native_media.is_some())
             || (request.action != "request-json" && body.len() > 8192)
@@ -441,6 +454,27 @@ mod tests {
                 serde_json::json!({"format":"csv","source":"history","pageSize":50}),
             ),
             ("json_request", serde_json::json!({"path":"/api/state"})),
+        ] {
+            let mut modified = request.clone();
+            modified[field] = value;
+            assert!(Request::parse(&modified.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn diagnostic_save_requires_a_prepared_token_only() {
+        let request = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,
+            "action":"save-diagnostics","diagnostic_token":"a".repeat(43)});
+        assert!(Request::parse(&request.to_string()).is_ok());
+        for (field, value) in [
+            ("diagnostic_token", serde_json::Value::Null),
+            (
+                "diagnostic_token",
+                serde_json::json!(format!("{}/x", "a".repeat(41))),
+            ),
+            ("action", serde_json::json!("save-cast-report")),
+            ("url", serde_json::json!("http://127.0.0.1/api/state")),
+            ("path", serde_json::json!("/private/file")),
         ] {
             let mut modified = request.clone();
             modified[field] = value;

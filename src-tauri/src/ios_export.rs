@@ -134,6 +134,7 @@ pub(crate) fn clean_stale(cache: &Path) {
 pub(crate) enum Source {
     History(ExportOptions, NativePlaylistExporter),
     CastReport(NativeJsonClient),
+    Diagnostics(NativeJsonClient, String),
 }
 
 fn prepare(source: Source, cache: PathBuf, document: &str, id: u32) -> Result<Output, String> {
@@ -166,6 +167,11 @@ fn prepare(source: Source, cache: PathBuf, document: &str, id: u32) -> Result<Ou
             output.file = output.directory.join("bilikara-cast-self-test.json");
             let bytes = serde_json::to_vec_pretty(&response.body).map_err(|e| e.to_string())?;
             std::fs::write(&output.file, bytes).map_err(|e| e.to_string())?;
+        }
+        Source::Diagnostics(client, token) => {
+            output.file = output.directory.join("bilikara-diagnostics.zip");
+            let mut file = std::fs::File::create(&output.file).map_err(|e| e.to_string())?;
+            client.download_diagnostic_zip(&token, &mut file)?;
         }
     }
     Ok(output)

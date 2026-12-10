@@ -63,7 +63,7 @@
     if (!request || typeof reply.ok !== "boolean") return;
     // The preparation deadline stops when UIKit has presented its picker.
     // Choosing a Files provider/destination has no arbitrary UI deadline.
-    if (["save-history", "save-cast-report"].includes(request.action) && reply.ok && reply.data?.status === "choosing") {
+    if (["save-history", "save-cast-report", "save-diagnostics"].includes(request.action) && reply.ok && reply.data?.status === "choosing") {
       root.clearTimeout(request.timeout); request.timeout = null; return;
     }
     pending.delete(reply.id); root.clearTimeout(request.timeout);request.cleanup?.();
@@ -99,6 +99,12 @@
     if (refreshAfterRestore) root.dispatchEvent(new CustomEvent("bilikara:ios-login-return"));
     refreshAfterRestore = false;
   });
+  async function saveFile(action, data = {}) {
+    const result = await call(action, data, 120000);
+    if (result?.status === "saved" || result?.status === "cancelled") return result.status;
+    throw new Error(result?.errorCode || "ios_export_failed");
+  }
+
   Object.defineProperty(root, "BilikaraIosPlatform", {value: Object.freeze({
     available: () => !retired && typeof pipe()?.postMessage === "function",
     ...("__BILIKARA_IOS_HTTP__" === "enabled" ? {requestJson:async (request,signal=null)=>{
@@ -140,11 +146,8 @@
         throw error;
       }
     },
-    saveCastReport: async () => {
-      const result = await call("save-cast-report", {}, 120000);
-      if (result?.status === "saved" || result?.status === "cancelled") return result.status;
-      throw new Error(result?.errorCode || "ios_export_failed");
-    },
+    saveCastReport: () => saveFile("save-cast-report"),
+    saveDiagnostics: token => saveFile("save-diagnostics", {diagnostic_token: token}),
     setPlayerFullscreen: async active => {
       if (typeof active !== "boolean") throw new Error("ios_platform_request");
       const result = await call("set-player-fullscreen", {active});

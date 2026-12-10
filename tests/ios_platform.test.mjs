@@ -199,6 +199,58 @@ test('iOS compatibility report opens Files with no client-supplied path or conte
   assert.equal(await cancelled, 'cancelled');
 });
 
+test('iOS diagnostics hands only a one-time token to Files', async () => {
+  const page = fixture();
+  const token = 'a'.repeat(43);
+  const saving = page.api.saveDiagnostics(token);
+  const request = page.sent.at(-1);
+  assert.equal(request.action, 'save-diagnostics');
+  assert.equal(request.diagnostic_token, token);
+  assert.deepEqual(Object.keys(request).sort(), ['action', 'diagnostic_token', 'document_id', 'id', 'schema_version']);
+  page.reply(request, {data:{status:'choosing'}});
+  assert.equal(page.timers.size, 0);
+  page.reply(request, {data:{status:'saved'}});
+  assert.equal(await saving, 'saved');
+});
+
+test('the owned iOS Host prepares a diagnostic ZIP once and waits for Files', async () => {
+  const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  const action = app.slice(app.indexOf('async function downloadDiagnosticsPackage()'),
+    app.indexOf('// Mobile hosts end without the desktop exit cleanup'));
+  const token = 'a'.repeat(43), calls = [], messages = [];
+  let picker = Promise.withResolvers();
+  const state = {diagnosticsBusy:false};
+  const save = vm.runInNewContext(action + '\ndownloadDiagnosticsPackage', {
+    document:{documentElement:{dataset:{nativeHost:'true', hostPlatform:'ios'}}},
+    state, setDiagnosticsBusy:busy => {state.diagnosticsBusy = busy;},
+    setAppMessage:(...args) => messages.push(args), t:key => key,
+    diagnosticResponse:async path => {calls.push(path);return {json:async()=>({data:{token}})};},
+    saveTauriBackendDownload:() => assert.fail('iOS does not use the desktop command'),
+    window:{BilikaraIosPlatform:{saveDiagnostics:value => {calls.push(value);return picker.promise;}}},
+  });
+  const pending = save();
+  await save();
+  assert.equal(state.diagnosticsBusy, true);
+  picker.resolve('saved');
+  await pending;
+  assert.deepEqual(calls, ['/api/diagnostics/prepare', token]);
+  assert.deepEqual(messages, [['service.diagnosticsGenerating'], ['service.diagnosticsSaved']]);
+  assert.equal(state.diagnosticsBusy, false);
+  picker = Promise.withResolvers();
+  const cancelled = save();
+  picker.resolve('cancelled');
+  await cancelled;
+  assert.deepEqual(messages.at(-1), ['']);
+  assert.equal(state.diagnosticsBusy, false);
+  picker = Promise.withResolvers();
+  const failed = save();
+  await Promise.resolve();
+  picker.reject(new Error('private cache path'));
+  await failed;
+  assert.deepEqual(messages.at(-1), ['service.diagnosticsExportFailed', true]);
+  assert.equal(state.diagnosticsBusy, false);
+});
+
 test('video opener has a separate action and retains document cancellation without login refresh',async()=>{
   const page=fixture();let refresh=0;page.events.addEventListener('bilikara:ios-login-return',()=>refresh++);
   const opening=page.api.openBilibiliVideo('https://www.bilibili.com/video/BV1yyjzzCEQn?p=2');

@@ -161,7 +161,10 @@ define_class!(
                     }
                     return;
                 }
-                if matches!(request.action.as_str(), "save-history" | "save-cast-report") {
+                if matches!(
+                    request.action.as_str(),
+                    "save-history" | "save-cast-report" | "save-diagnostics"
+                ) {
                     if ivars.pending.borrow().is_some() {
                         reply_data(&view, &request.document_id, request.id, None);
                     } else {
@@ -169,6 +172,11 @@ define_class!(
                             ivars.exporter.clone().map(|exporter| {
                                 crate::ios_export::Source::History(options, exporter)
                             })
+                        } else if let Some(token) = request.diagnostic_token {
+                            ivars
+                                .json_client
+                                .clone()
+                                .map(|client| crate::ios_export::Source::Diagnostics(client, token))
                         } else {
                             ivars
                                 .json_client

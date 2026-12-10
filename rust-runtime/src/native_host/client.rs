@@ -1,10 +1,10 @@
-//! JSON transport for an owned native Host window. This calls the existing
+//! HTTP transport for an owned native Host window. This calls the existing
 //! authenticated HTTP adapter; it never duplicates a command or AppState rule.
 use reqwest::{blocking::Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    io::Read,
+    io::{Read, Write},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -96,11 +96,11 @@ impl NativeJsonClient {
         }
     }
 
-    /// Run off the UI thread. Exactly one HTTP attempt, including for POST:
-    /// a lost response is not permission to repeat a committed command.
-    pub fn execute(&self, request: NativeJsonRequest) -> Result<NativeJsonReply, &'static str> {
-        let destination = request.destination(self.port)?;
-        let verifies_scanner = request.verifies_scanner();
+    fn request(
+        &self,
+        method: reqwest::Method,
+        destination: url::Url,
+    ) -> Result<reqwest::blocking::RequestBuilder, &'static str> {
         if self.stop.load(Ordering::Acquire) {
             return Err("native_api_retired");
         }
@@ -119,28 +119,18 @@ impl NativeJsonClient {
             })
             .as_ref()
             .map_err(|code| *code)?;
-        let method = if request.method == "POST" {
-            reqwest::Method::POST
-        } else {
-            reqwest::Method::GET
-        };
-        let mut outgoing = client
+        Ok(client
             .request(method, destination)
             .header(
                 "Cookie",
                 format!("bilikara_native={}", self.host_capability),
             )
-            .header("Origin", format!("http://127.0.0.1:{}", self.port))
-            .header("Accept", "application/json")
-            .header("X-Bilikara-Client", request.client_id);
-        if verifies_scanner {
-            // First qualification is synchronous and has a 120-second decoder
-            // budget. Control/state requests retain their ordinary deadline.
-            outgoing = outgoing.timeout(Duration::from_secs(125));
-        }
-        if let Some(body) = request.body {
-            outgoing = outgoing.json(&body);
-        }
+            .header("Origin", format!("http://127.0.0.1:{}", self.port)))
+    }
+
+    fn send(
+        outgoing: reqwest::blocking::RequestBuilder,
+    ) -> Result<reqwest::blocking::Response, &'static str> {
         let response = outgoing.send().map_err(|error| {
             if error.is_timeout() {
                 "native_api_timeout"
@@ -153,40 +143,107 @@ impl NativeJsonClient {
         if response.status().is_redirection() {
             return Err("native_api_redirect");
         }
-        let json = response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
-            });
-        if !json {
+        Ok(response)
+    }
+
+    /// Run off the UI thread. Exactly one HTTP attempt, including for POST:
+    /// a lost response is not permission to repeat a committed command.
+    pub fn execute(&self, request: NativeJsonRequest) -> Result<NativeJsonReply, &'static str> {
+        let destination = request.destination(self.port)?;
+        let method = if request.method == "POST" {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::GET
+        };
+        let mut outgoing = self
+            .request(method, destination)?
+            .header("Accept", "application/json")
+            .header("X-Bilikara-Client", request.client_id.as_str());
+        if request.verifies_scanner() {
+            // First qualification has a 120-second decoder budget.
+            outgoing = outgoing.timeout(Duration::from_secs(125));
+        }
+        if let Some(body) = request.body {
+            outgoing = outgoing.json(&body);
+        }
+        let response = Self::send(outgoing)?;
+        if !has_mime(&response, "application/json") {
             return Err("native_api_not_json");
         }
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        self.copy_response(response, &mut bytes)?;
+        let body = serde_json::from_slice(&bytes).map_err(|_| "native_api_invalid_json")?;
+        Ok(NativeJsonReply { status, body })
+    }
+
+    /// Consume one prepared ZIP over the authenticated loopback connection.
+    /// The shell owns the destination. No URL or path comes from the WebView.
+    pub fn download_diagnostic_zip(
+        &self,
+        token: &str,
+        output: &mut impl Write,
+    ) -> Result<(), &'static str> {
+        if token.len() != 43
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err("native_api_request");
+        }
+        let url = format!(
+            "http://127.0.0.1:{}/api/diagnostics/prepared/{token}?format=zip",
+            self.port
+        )
+        .parse()
+        .map_err(|_| "native_api_request")?;
+        let response = Self::send(
+            self.request(reqwest::Method::GET, url)?
+                .header("Accept", "application/zip"),
+        )?;
+        if response.status() != reqwest::StatusCode::OK || !has_mime(&response, "application/zip") {
+            return Err("diagnostics_missing");
+        }
+        if self.copy_response(response, output)? == 0 {
+            return Err("diagnostics_missing");
+        }
+        Ok(())
+    }
+
+    fn copy_response(
+        &self,
+        response: reqwest::blocking::Response,
+        output: &mut impl Write,
+    ) -> Result<u64, &'static str> {
         if response
             .content_length()
             .is_some_and(|length| length > MAX_RESPONSE)
         {
             return Err("native_api_response_limit");
         }
-        let status = response.status().as_u16();
-        let mut bytes = Vec::new();
-        response
-            .take(MAX_RESPONSE + 1)
-            .read_to_end(&mut bytes)
+        let bytes = std::io::copy(&mut response.take(MAX_RESPONSE + 1), output)
             .map_err(|_| "native_api_read")?;
-        if bytes.len() as u64 > MAX_RESPONSE {
+        if bytes > MAX_RESPONSE {
             return Err("native_api_response_limit");
         }
         if self.stop.load(Ordering::Acquire) {
             return Err("native_api_retired");
         }
-        let body = serde_json::from_slice(&bytes).map_err(|_| "native_api_invalid_json")?;
-        Ok(NativeJsonReply { status, body })
+        Ok(bytes)
     }
+}
+
+fn has_mime(response: &reqwest::blocking::Response, expected: &str) -> bool {
+    response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(expected))
+        })
 }
 
 #[cfg(test)]
@@ -323,6 +380,60 @@ mod tests {
         let value = client(0);
         value.stop.store(true, Ordering::Release);
         assert_eq!(value.execute(request()).err(), Some("native_api_retired"));
+    }
+
+    #[test]
+    fn diagnostic_zip_download_uses_the_fixed_authenticated_endpoint() {
+        let (port, worker) = server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPK\x03\x04",
+        );
+        let token = "a".repeat(43);
+        let mut bytes = Vec::new();
+        client(port)
+            .download_diagnostic_zip(&token, &mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"PK\x03\x04");
+        let captured = worker.join().unwrap();
+        assert!(captured.starts_with(&format!(
+            "GET /api/diagnostics/prepared/{token}?format=zip HTTP/1.1\r\n"
+        )));
+        assert!(
+            captured
+                .to_ascii_lowercase()
+                .contains("cookie: bilikara_native=fixture-capability\r\n")
+        );
+        assert_eq!(
+            client(0).download_diagnostic_zip(&format!("{}/x", "a".repeat(41)), &mut bytes),
+            Err("native_api_request")
+        );
+    }
+
+    #[test]
+    fn diagnostic_zip_download_refuses_errors_and_oversized_attachments() {
+        let token = "a".repeat(43);
+        for (reply, expected) in [
+            (
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                "diagnostics_missing",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n",
+                "diagnostics_missing",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 16777217\r\n\r\n",
+                "native_api_response_limit",
+            ),
+        ] {
+            let (port, worker) = server(reply);
+            let mut bytes = Vec::new();
+            assert_eq!(
+                client(port).download_diagnostic_zip(&token, &mut bytes),
+                Err(expected)
+            );
+            assert!(bytes.is_empty());
+            worker.join().unwrap();
+        }
     }
 
     #[test]

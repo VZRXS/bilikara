@@ -21698,9 +21698,20 @@ async function downloadDiagnosticsPackage() {
   if (state.diagnosticsBusy) {
     return;
   }
+  const {dataset} = document.documentElement;
+  const nativeIos = dataset.nativeHost === "true" && dataset.hostPlatform === "ios";
   setDiagnosticsBusy(true);
   setAppMessage(t("service.diagnosticsGenerating"));
   try {
+    if (nativeIos) {
+      const bridge = window.BilikaraIosPlatform;
+      if (!bridge?.saveDiagnostics) throw new Error(t("service.diagnosticsExportFailed"));
+      const response = await diagnosticResponse("/api/diagnostics/prepare");
+      const {data} = await response.json();
+      const result = await bridge.saveDiagnostics(data.token);
+      setAppMessage(result === "saved" ? t("service.diagnosticsSaved") : "");
+      return;
+    }
     const exportDiagnostics = window.BilikaraExportDownload?.getExportDiagnosticsSnapshot
       ? window.BilikaraExportDownload.getExportDiagnosticsSnapshot()
       : [];
@@ -21740,7 +21751,7 @@ async function downloadDiagnosticsPackage() {
     setAppMessage(t("service.diagnosticsDownloaded"));
   } catch (error) {
     setAppMessage(
-      window.BilikaraExportDownload.normalizedErrorMessage(
+      nativeIos ? t("service.diagnosticsExportFailed") : window.BilikaraExportDownload.normalizedErrorMessage(
         error,
         t("service.diagnosticsFailed"),
       ),
