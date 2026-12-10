@@ -477,6 +477,15 @@ switch back to SSD for speed. Do not relocate shared credentials or tool setting
 Keep the private `bilikara-next` CI workflow disabled; use local checks and follow
 [docs/ci.md](docs/ci.md) for public CI and Bundle validation.
 
+### Commit organization
+
+Group changes with the same purpose into one commit. Amend fixes to that work
+instead of accumulating follow-up fix commits; keep independent features in
+separate commits. When the user has authorized rewriting the published work
+branch, preserve unrelated history and use `--force-with-lease` with the exact
+previous branch SHA. After rewriting or exporting a snapshot, run the required
+CI and Bundle gates against the resulting commit, and report that exact SHA.
+
 ### Full Release Validation Gate
 
 ```bash
