@@ -285,22 +285,59 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     await touch('touchStart',x,y);await touch('touchMove',x,y-25);await delay(150);await touch('touchEnd');await idle();await sheet.waitFor({state:'hidden'});
     await touch('touchStart',x,y);await touch('touchMove',x+70,y-4);await touch('touchCancel');
     assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),false);
+    // Synthetic flicks carry only a few samples, so the velocity the page sees
+    // depends on how quickly it handles each one; a loaded browser can stretch
+    // them past the sheet's 100ms recent-velocity window. Each gesture first
+    // starts its drag (the heavy step) and waits until that sample has left
+    // the window, then flicks with two light moves. The rule is asserted only
+    // when the page handled those moves and the release at most 70ms apart:
+    // 126px in 70ms is at least 1800px/s, while even the whole 812px viewport
+    // as travel needs at most ~1420px/s. Otherwise the starting state is
+    // restored and the gesture repeated, at most three times. The log listens
+    // on the window capture phase, ahead of the sheet's document listeners.
+    await remote.evaluate(()=>{window.sheetPointerLog=[];for(const type of ['pointermove','pointerup'])
+      window.addEventListener(type,event=>window.sheetPointerLog.push({type,at:performance.now()}),{capture:true,passive:true});});
+    const settled=()=>remote.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const quickGesture=async(name,startOpen,perform)=>{
+      const attempts=[];
+      for(let attempt=0;attempt<3;attempt++) {
+        if(await remote.evaluate(()=>state.playbackSheetOpen)!==startOpen) {
+          await delay(750);await (startOpen?openByClick:closeByClick)(); // after the 700ms post-gesture click guard
+        }
+        await idle();await remote.evaluate(()=>{window.sheetPointerLog.length=0;});
+        await perform();await idle();
+        const log=await remote.evaluate(()=>window.sheetPointerLog);
+        const moves=log.filter(entry=>entry.type==='pointermove').map(entry=>entry.at),up=log.find(entry=>entry.type==='pointerup')?.at;
+        // The two flick moves and the release were quick, and the earlier
+        // (starting) sample had already left the 100ms window.
+        if(up!==undefined&&moves.length>=3&&moves.at(-1)-moves.at(-2)<=70&&up-moves.at(-1)<=70&&moves.at(-2)-moves.at(-3)>=110) return;
+        attempts.push(log.map(entry=>entry.type.slice(7)+'@'+entry.at.toFixed(1)).join(' '));
+      }
+      assert.fail(`${name}: the runner did not deliver it as a quick gesture in 3 attempts; page-handled times: ${JSON.stringify(attempts)}`);
+    };
     // Real quick flicks decide by recent velocity, before passing halfway.
-    await touch('touchStart',x,y);
-    await touch('touchMove',x,y-12);await delay(20);await touch('touchMove',x,y-130);await touch('touchEnd');
-    await idle();assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),true,'Upward flick expands');
-    box=await header.boundingBox();x=box.x+25;y=box.y+box.height/2;
-    await touch('touchStart',x,y);
-    await touch('touchMove',x,y+12);await delay(20);await touch('touchMove',x,y+140);await touch('touchEnd');
-    await idle();await sheet.waitFor({state:'hidden'});
+    await quickGesture('Upward flick',false,async()=>{
+      box=await dock.boundingBox();x=box.x+box.width/2;y=box.y+box.height/2;
+      await touch('touchStart',x,y);await touch('touchMove',x,y-12);await settled();await delay(150);
+      await touch('touchMove',x,y-24);await delay(20);await touch('touchMove',x,y-150);await touch('touchEnd');
+    });
+    assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),true,'Upward flick expands');
+    await quickGesture('Downward flick',true,async()=>{
+      box=await header.boundingBox();x=box.x+25;y=box.y+box.height/2;
+      await touch('touchStart',x,y);await touch('touchMove',x,y+12);await settled();await delay(150);
+      await touch('touchMove',x,y+24);await delay(20);await touch('touchMove',x,y+150);await touch('touchEnd');
+    });
+    await sheet.waitFor({state:'hidden'});
     // Reverse direction shortly before release: use recent movement, not the
     // full gesture average or a previous animation's velocity.
-    box=await dock.boundingBox();x=box.x+box.width/2;y=box.y+box.height/2;
-    await touch('touchStart',x,y);
-    for(const dy of [12,120,300,400]) {await touch('touchMove',x,y-dy);await delay(35);}
-    await delay(140);
-    await touch('touchMove',x,y-380);await delay(20);await touch('touchMove',x,y-260);await touch('touchEnd');
-    await idle();await sheet.waitFor({state:'hidden'});
+    await quickGesture('Reversed release',false,async()=>{
+      box=await dock.boundingBox();x=box.x+box.width/2;y=box.y+box.height/2;
+      await touch('touchStart',x,y);
+      for(const dy of [12,120,300,400]) {await touch('touchMove',x,y-dy);await delay(35);}
+      await settled();await delay(140);
+      await touch('touchMove',x,y-380);await delay(20);await touch('touchMove',x,y-260);await touch('touchEnd');
+    });
+    await sheet.waitFor({state:'hidden'});
     for(const [width,height] of [[320,640],[360,640],[360,1000],[812,375]]) {
       await remote.setViewportSize({width,height});await openByClick();
       await remote.waitForFunction(()=>!state.playbackMetadataLayoutFrame);
