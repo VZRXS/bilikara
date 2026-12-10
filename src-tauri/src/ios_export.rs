@@ -1,7 +1,7 @@
-//! Save-only UIKit adapter. Rust owns selection/rendering; Files owns the
+//! UIKit Files/share adapter. Rust owns selection/rendering; UIKit owns the
 //! destination. No caller path, URL, cookie or record crosses the WK bridge.
 use crate::{
-    ios_bridge_policy::{ExportOptions, HostFramePolicy},
+    ios_bridge_policy::{DiagnosticFormat, ExportOptions, HostFramePolicy, ShareAnchor},
     ios_platform::{HostWebView, reply_data},
 };
 use bilikara_runtime::native_host::{NativeJsonClient, NativeJsonRequest, NativePlaylistExporter};
@@ -9,10 +9,16 @@ use block2::RcBlock;
 use objc2::{
     DefinedClass, MainThreadOnly, Message, define_class, msg_send,
     rc::{Retained, Weak},
-    runtime::{NSObject, ProtocolObject},
+    runtime::{AnyObject, Bool, NSObject, ProtocolObject},
 };
-use objc2_foundation::{MainThreadMarker, NSArray, NSObjectProtocol, NSOperationQueue, NSURL};
-use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSError, NSObjectProtocol, NSOperationQueue, NSPoint as CGPoint,
+    NSRect as CGRect, NSSize as CGSize, NSURL,
+};
+use objc2_ui_kit::{
+    UIActivityType, UIActivityViewController, UIDocumentPickerDelegate,
+    UIDocumentPickerViewController, UIPopoverArrowDirection, UIViewController,
+};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -33,9 +39,38 @@ struct Job {
     id: u32,
     view: Weak<HostWebView>,
     policy: HostFramePolicy,
-    picker: Option<Retained<UIDocumentPickerViewController>>,
-    _delegate: Option<Retained<SaveDelegate>>,
+    delivery: Delivery,
+    sheet: Option<Sheet>,
     output: Option<Output>,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Delivery {
+    Save,
+    Share(Option<ShareAnchor>),
+}
+#[derive(Clone)]
+enum Sheet {
+    Files {
+        picker: Retained<UIDocumentPickerViewController>,
+        _delegate: Retained<SaveDelegate>,
+    },
+    Share(Retained<UIActivityViewController>),
+}
+impl Sheet {
+    fn controller(&self) -> &UIViewController {
+        match self {
+            Self::Files { picker, .. } => picker,
+            Self::Share(sheet) => sheet,
+        }
+    }
+    fn detach(&self) {
+        match self {
+            Self::Files { picker, .. } => picker.setDelegate(None),
+            Self::Share(sheet) => unsafe {
+                sheet.setCompletionWithItemsHandler(std::ptr::null_mut());
+            },
+        }
+    }
 }
 thread_local! { static JOB: RefCell<Option<Job>> = const { RefCell::new(None) }; }
 struct DelegateIvars {
@@ -134,7 +169,7 @@ pub(crate) fn clean_stale(cache: &Path) {
 pub(crate) enum Source {
     History(ExportOptions, NativePlaylistExporter),
     CastReport(NativeJsonClient),
-    Diagnostics(NativeJsonClient, String),
+    Diagnostics(NativeJsonClient, String, DiagnosticFormat),
 }
 
 fn prepare(source: Source, cache: PathBuf, document: &str, id: u32) -> Result<Output, String> {
@@ -168,10 +203,12 @@ fn prepare(source: Source, cache: PathBuf, document: &str, id: u32) -> Result<Ou
             let bytes = serde_json::to_vec_pretty(&response.body).map_err(|e| e.to_string())?;
             std::fs::write(&output.file, bytes).map_err(|e| e.to_string())?;
         }
-        Source::Diagnostics(client, token) => {
-            output.file = output.directory.join("bilikara-diagnostics.zip");
+        Source::Diagnostics(client, token, format) => {
+            output.file = output
+                .directory
+                .join(format!("bilikara-diagnostics.{}", format.extension()));
             let mut file = std::fs::File::create(&output.file).map_err(|e| e.to_string())?;
-            client.download_diagnostic_zip(&token, &mut file)?;
+            client.download_diagnostic(&token, format.extension(), &mut file)?;
         }
     }
     Ok(output)
@@ -182,6 +219,7 @@ pub(crate) fn start(
     policy: HostFramePolicy,
     document: String,
     id: u32,
+    delivery: Delivery,
     source: Option<Source>,
     cache: Option<PathBuf>,
 ) {
@@ -199,8 +237,8 @@ pub(crate) fn start(
             id,
             view: Weak::new(view),
             policy,
-            picker: None,
-            _delegate: None,
+            delivery,
+            sheet: None,
             output: None,
         })
     });
@@ -223,7 +261,8 @@ pub(crate) fn start(
             }
         });
     if let Err(error) = spawned {
-        finish(&document, id, "failed", Some(&error.to_string()));
+        eprintln!("[ios-export] stage=ios_worker status=failed error={error}");
+        finish(&document, id, "failed", Some("无法准备导出文件，请重试"));
     }
 }
 
@@ -235,7 +274,7 @@ fn prepared(document: &str, id: u32, result: Result<Output, String>) {
         Ok(output) => output,
         Err(error) => {
             eprintln!("[ios-export] stage=ios_prepare status=failed error={error}");
-            finish(document, id, "failed", Some(&error));
+            finish(document, id, "failed", Some("无法准备导出文件，请重试"));
             return;
         }
     };
@@ -258,29 +297,118 @@ fn prepared(document: &str, id: u32, result: Result<Output, String>) {
         }
         let url =
             NSURL::fileURLWithPath(&objc2_foundation::NSString::from_str(output.file.to_str()?));
-        let picker = UIDocumentPickerViewController::initForExportingURLs_asCopy(
-            UIDocumentPickerViewController::alloc(mtm),
-            &NSArray::from_retained_slice(&[url]),
-            true,
-        );
-        let delegate = mtm.alloc::<SaveDelegate>().set_ivars(DelegateIvars {
-            document: document.into(),
-            id,
-        });
-        let delegate: Retained<SaveDelegate> = unsafe { msg_send![super(delegate), init] };
-        picker.setModalInPresentation(true);
-        picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        job.picker = Some(picker.clone());
-        job._delegate = Some(delegate);
+        let sheet = match job.delivery {
+            Delivery::Save => {
+                let picker = UIDocumentPickerViewController::initForExportingURLs_asCopy(
+                    UIDocumentPickerViewController::alloc(mtm),
+                    &NSArray::from_retained_slice(&[url]),
+                    true,
+                );
+                let delegate = mtm.alloc::<SaveDelegate>().set_ivars(DelegateIvars {
+                    document: document.into(),
+                    id,
+                });
+                let delegate: Retained<SaveDelegate> = unsafe { msg_send![super(delegate), init] };
+                picker.setModalInPresentation(true);
+                picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                Sheet::Files {
+                    picker,
+                    _delegate: delegate,
+                }
+            }
+            Delivery::Share(anchor) => {
+                // NSURL is an Apple-supported activity item. It references only
+                // the completed, redacted artifact in our owned cache directory.
+                let items = NSArray::<AnyObject>::from_slice(&[&url]);
+                let share = unsafe {
+                    UIActivityViewController::initWithActivityItems_applicationActivities(
+                        UIActivityViewController::alloc(mtm),
+                        &items,
+                        None,
+                    )
+                };
+                let doc = document.to_owned();
+                let completed = RcBlock::new(
+                    move |_activity: *mut UIActivityType,
+                          done: Bool,
+                          _items: *mut NSArray,
+                          error: *mut NSError| {
+                        let status = if !error.is_null() {
+                            "failed"
+                        } else if done.as_bool() {
+                            "shared"
+                        } else {
+                            "cancelled"
+                        };
+                        let doc = doc.clone();
+                        let callback = RcBlock::new(move || {
+                            finish(
+                                &doc,
+                                id,
+                                status,
+                                (status == "failed").then_some("ios_share_failed"),
+                            )
+                        });
+                        // Retain the file through the terminal system callback;
+                        // presentation alone is never reported as a completed share.
+                        unsafe {
+                            NSOperationQueue::mainQueue().addOperationWithBlock(&callback);
+                        }
+                    },
+                );
+                unsafe {
+                    share.setCompletionWithItemsHandler(RcBlock::as_ptr(&completed));
+                }
+                if let Some(popover) = share.popoverPresentationController() {
+                    let bounds = view.bounds();
+                    if bounds.size.width < 1.0 || bounds.size.height < 1.0 {
+                        return None;
+                    }
+                    let (rect, arrows) = if let Some(anchor) = anchor {
+                        let x = (anchor.x * bounds.size.width).clamp(0.0, bounds.size.width - 1.0);
+                        let y =
+                            (anchor.y * bounds.size.height).clamp(0.0, bounds.size.height - 1.0);
+                        (
+                            CGRect::new(
+                                CGPoint::new(bounds.origin.x + x, bounds.origin.y + y),
+                                CGSize::new(
+                                    (anchor.width * bounds.size.width)
+                                        .clamp(1.0, bounds.size.width - x),
+                                    (anchor.height * bounds.size.height)
+                                        .clamp(1.0, bounds.size.height - y),
+                                ),
+                            ),
+                            UIPopoverArrowDirection::Any,
+                        )
+                    } else {
+                        (
+                            CGRect::new(
+                                CGPoint::new(
+                                    bounds.origin.x + bounds.size.width / 2.0,
+                                    bounds.origin.y + bounds.size.height / 2.0,
+                                ),
+                                CGSize::new(1.0, 1.0),
+                            ),
+                            UIPopoverArrowDirection::empty(),
+                        )
+                    };
+                    popover.setSourceView(Some(&view));
+                    popover.setSourceRect(rect);
+                    popover.setPermittedArrowDirections(arrows);
+                }
+                Sheet::Share(share)
+            }
+        };
+        job.sheet = Some(sheet.clone());
         job.output = Some(output);
-        Some((controller, picker))
+        Some((controller, sheet))
     });
-    let Some((controller, picker)) = presenting else {
+    let Some((controller, sheet)) = presenting else {
         finish(
             document,
             id,
             "failed",
-            Some("无法打开系统文件保存窗口，请先关闭其他系统窗口后重试"),
+            Some("ios_export_presentation_unavailable"),
         );
         return;
     };
@@ -296,7 +424,7 @@ fn prepared(document: &str, id: u32, result: Result<Output, String>) {
             }
         })
     });
-    controller.presentViewController_animated_completion(&picker, true, Some(&ready));
+    controller.presentViewController_animated_completion(sheet.controller(), true, Some(&ready));
 }
 
 pub(crate) fn cancel(document: &str, id: Option<u32>, retire: bool) {
@@ -312,15 +440,17 @@ pub(crate) fn cancel(document: &str, id: Option<u32>, retire: bool) {
         if matches { slot.take() } else { None }
     });
     if let Some(mut job) = job
-        && let Some(picker) = job.picker.take()
+        && let Some(sheet) = job.sheet.take()
     {
-        picker.setDelegate(None);
+        sheet.detach();
         // Keep the temporary file until dismissal completes; a late worker's
         // result is dropped independently and cannot present in another page.
         let output = RefCell::new(job.output.take());
         let done = RcBlock::new(move || {
             output.borrow_mut().take();
         });
-        picker.dismissViewControllerAnimated_completion(false, Some(&done));
+        sheet
+            .controller()
+            .dismissViewControllerAnimated_completion(false, Some(&done));
     }
 }

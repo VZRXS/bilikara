@@ -63,6 +63,8 @@ pub(crate) struct Request {
     pub dock: Option<Dock>,
     pub export: Option<ExportOptions>,
     pub diagnostic_token: Option<String>,
+    pub diagnostic_format: Option<DiagnosticFormat>,
+    pub anchor: Option<ShareAnchor>,
     pub json_request: Option<serde_json::Value>,
     pub native_media: Option<serde_json::Value>,
 }
@@ -82,6 +84,7 @@ impl Request {
                 "open-bilibili-login"
                     | "open-bilibili-video"
                     | "open-qr-web-link"
+                    | "open-release-page"
                     | "cancel"
                     | "set-player-fullscreen"
                     | "document"
@@ -90,6 +93,8 @@ impl Request {
                     | "save-history"
                     | "save-cast-report"
                     | "save-diagnostics"
+                    | "share-cast-report"
+                    | "share-diagnostics"
                     | "request-json"
                     | "native-media"
             )
@@ -132,7 +137,7 @@ impl Request {
                     && request.active.is_none()
                     && request.export.as_ref().is_some_and(ExportOptions::valid)
             }
-            "save-diagnostics" => {
+            "save-diagnostics" | "share-diagnostics" => {
                 request.url.is_none()
                     && request.active.is_none()
                     && request.diagnostic_token.as_ref().is_some_and(|token| {
@@ -162,13 +167,28 @@ impl Request {
                         .as_deref()
                         .is_some_and(|value| qr_web_url(value).is_some())
             }
+            "open-release-page" => {
+                request.active.is_none()
+                    && request
+                        .url
+                        .as_deref()
+                        .is_some_and(|value| release_page_url(value).is_some())
+            }
             "set-player-fullscreen" => request.active.is_some() && request.url.is_none(),
             _ => request.active.is_none() && request.url.is_none(),
         };
         if !fields_valid
             || (request.action != "sync-dock" && request.dock.is_some())
             || (request.action != "save-history" && request.export.is_some())
-            || (request.action != "save-diagnostics" && request.diagnostic_token.is_some())
+            || (!matches!(
+                request.action.as_str(),
+                "save-diagnostics" | "share-diagnostics"
+            ) && (request.diagnostic_token.is_some() || request.diagnostic_format.is_some()))
+            || (request.anchor.is_some()
+                && (!matches!(
+                    request.action.as_str(),
+                    "share-diagnostics" | "share-cast-report"
+                ) || !request.anchor.as_ref().is_some_and(ShareAnchor::valid)))
             || (request.action != "request-json" && request.json_request.is_some())
             || (request.action != "native-media" && request.native_media.is_some())
             || (request.action != "request-json" && body.len() > 8192)
@@ -177,6 +197,79 @@ impl Request {
         }
         Ok(request)
     }
+}
+
+/// The existing prepared diagnostic service owns both representations.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DiagnosticFormat {
+    #[default]
+    Zip,
+    Txt,
+}
+impl DiagnosticFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::Txt => "txt",
+        }
+    }
+}
+
+/// Normalized visible-viewport geometry only. UIKit maps this to its owned
+/// WebView bounds; the page cannot select another view or native controller.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ShareAnchor {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+impl ShareAnchor {
+    fn valid(&self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|n| n.is_finite())
+            && self.x >= 0.0
+            && self.y >= 0.0
+            && self.width > 0.0
+            && self.height > 0.0
+            && self.x + self.width <= 1.000_001
+            && self.y + self.height <= 1.000_001
+    }
+}
+
+/// A release check may open this project's GitHub page, never an arbitrary
+/// external URL, a package download, a query redirect or an installation URL.
+pub(crate) fn release_page_url(value: &str) -> Option<Url> {
+    if value.len() > 160 || value.trim() != value {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    if url.as_str() != value
+        || url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let path = url.path();
+    let allowed = path == "/VZRXS/bilikara/releases"
+        || path
+            .strip_prefix("/VZRXS/bilikara/releases/tag/")
+            .is_some_and(|tag| {
+                tag.starts_with('v')
+                    && tag.len() <= 80
+                    && tag
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
+            });
+    allowed.then_some(url)
 }
 
 /// Revalidate the scanned destination at the UIKit boundary.
@@ -483,6 +576,60 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_formats_and_share_anchors_are_narrow_presentation_facts() {
+        let base = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,
+            "action":"share-diagnostics","diagnostic_token":"a".repeat(43),"diagnostic_format":"txt",
+            "anchor":{"x":0.2,"y":0.3,"width":0.1,"height":0.05}});
+        assert!(Request::parse(&base.to_string()).is_ok());
+        for format in ["txt", "zip"] {
+            let mut saving = base.clone();
+            saving["action"] = serde_json::json!("save-diagnostics");
+            saving["diagnostic_format"] = serde_json::json!(format);
+            saving.as_object_mut().unwrap().remove("anchor");
+            let parsed = Request::parse(&saving.to_string()).unwrap();
+            assert_eq!(parsed.diagnostic_format.unwrap().extension(), format);
+        }
+        for (field, value) in [
+            ("diagnostic_format", serde_json::json!("../private")),
+            ("diagnostic_format", serde_json::json!("html")),
+            ("diagnostic_token", serde_json::Value::Null),
+            ("action", serde_json::json!("save-diagnostics")),
+            ("url", serde_json::json!("file:///private/secret")),
+            (
+                "anchor",
+                serde_json::json!({"x":-0.1,"y":0.0,"width":0.1,"height":0.1}),
+            ),
+            (
+                "anchor",
+                serde_json::json!({"x":0.9,"y":0.0,"width":0.2,"height":0.1}),
+            ),
+            (
+                "anchor",
+                serde_json::json!({"x":0.0,"y":0.0,"width":0.0,"height":0.1}),
+            ),
+            (
+                "anchor",
+                serde_json::json!({"x":0.0,"y":0.0,"width":0.1,"height":0.1,"view":"private"}),
+            ),
+        ] {
+            let mut invalid = base.clone();
+            invalid[field] = value;
+            assert!(Request::parse(&invalid.to_string()).is_err(), "{invalid}");
+        }
+        let mut report = base;
+        report["action"] = serde_json::json!("share-cast-report");
+        report.as_object_mut().unwrap().remove("diagnostic_token");
+        assert!(Request::parse(&report.to_string()).is_err());
+        report.as_object_mut().unwrap().remove("diagnostic_format");
+        assert!(Request::parse(&report.to_string()).is_ok());
+        report.as_object_mut().unwrap().remove("anchor");
+        assert!(
+            Request::parse(&report.to_string()).is_ok(),
+            "native center fallback needs no page geometry"
+        );
+    }
+
+    #[test]
     fn export_accepts_save_options_without_paths_records_or_unbounded_work() {
         let good = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,"action":"save-history",
           "export":{"format":"image","source":"played-2026.json","pageSize":50}});
@@ -653,6 +800,37 @@ mod tests {
             assert!(Request::parse(&bad.to_string()).is_err());
         }
         assert!(Request::parse(&"x".repeat(8193)).is_err());
+    }
+
+    #[test]
+    fn release_opener_only_accepts_this_projects_https_release_pages() {
+        let base = "https://github.com/VZRXS/bilikara/releases";
+        for url in [
+            base.to_owned(),
+            format!("{base}/tag/v0.9.1"),
+            format!("{base}/tag/v0.9.1-preview.2"),
+        ] {
+            assert!(super::release_page_url(&url).is_some());
+            let request = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,
+                "action":"open-release-page","url":url});
+            assert!(Request::parse(&request.to_string()).is_ok());
+        }
+        for url in [
+            "http://github.com/VZRXS/bilikara/releases",
+            "https://github.com.evil.org/VZRXS/bilikara/releases",
+            "https://github.com/other/project/releases",
+            "https://github.com/VZRXS/bilikara/releases/download/v1/app.ipa",
+            "https://github.com/VZRXS/bilikara/releases?redirect=https://evil.org",
+            "https://user@github.com/VZRXS/bilikara/releases",
+            "https://github.com:444/VZRXS/bilikara/releases",
+            "https://github.com:443/VZRXS/bilikara/releases",
+            "https://github.com/VZRXS/bilikara/releases/tag/v1%2fother",
+        ] {
+            assert!(super::release_page_url(url).is_none(), "{url}");
+            let request = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,
+                "action":"open-release-page","url":url});
+            assert!(Request::parse(&request.to_string()).is_err(), "{url}");
+        }
     }
 
     #[test]

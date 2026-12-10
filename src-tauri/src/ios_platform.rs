@@ -1,7 +1,7 @@
 //! Narrow UIKit operations from this process's Host main WKWebView. No Tauri
 //! remote IPC permission, arbitrary URL opener or parallel business authority.
 use crate::ios_bridge_policy::{
-    DocumentSession, HostFramePolicy, Request, login_url, qr_web_url, video_url,
+    DocumentSession, HostFramePolicy, Request, login_url, qr_web_url, release_page_url, video_url,
 };
 use block2::RcBlock;
 use objc2::{
@@ -163,7 +163,11 @@ define_class!(
                 }
                 if matches!(
                     request.action.as_str(),
-                    "save-history" | "save-cast-report" | "save-diagnostics"
+                    "save-history"
+                        | "save-cast-report"
+                        | "save-diagnostics"
+                        | "share-cast-report"
+                        | "share-diagnostics"
                 ) {
                     if ivars.pending.borrow().is_some() {
                         reply_data(&view, &request.document_id, request.id, None);
@@ -173,10 +177,13 @@ define_class!(
                                 crate::ios_export::Source::History(options, exporter)
                             })
                         } else if let Some(token) = request.diagnostic_token {
-                            ivars
-                                .json_client
-                                .clone()
-                                .map(|client| crate::ios_export::Source::Diagnostics(client, token))
+                            ivars.json_client.clone().map(|client| {
+                                crate::ios_export::Source::Diagnostics(
+                                    client,
+                                    token,
+                                    request.diagnostic_format.unwrap_or_default(),
+                                )
+                            })
                         } else {
                             ivars
                                 .json_client
@@ -188,6 +195,11 @@ define_class!(
                             ivars.policy.clone(),
                             request.document_id,
                             request.id,
+                            if request.action.starts_with("share-") {
+                                crate::ios_export::Delivery::Share(request.anchor)
+                            } else {
+                                crate::ios_export::Delivery::Save
+                            },
                             source,
                             ivars.export_cache.clone(),
                         );
@@ -287,6 +299,7 @@ define_class!(
                         "open-bilibili-login" => login_url(value).ok(),
                         "open-bilibili-video" => video_url(value).ok(),
                         "open-qr-web-link" => qr_web_url(value),
+                        "open-release-page" => release_page_url(value),
                         _ => None,
                     });
                 if pending.is_some() || crate::ios_export::busy() || url.is_none() {

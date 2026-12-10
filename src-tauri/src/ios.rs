@@ -61,6 +61,7 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, Failure> {
         && let Some(bundle) = executable.parent()
     {
         bilikara_runtime::native_host::configure_ios_cast_media(bundle);
+        bilikara_runtime::native_host::configure_ios_cast_samples(bundle);
     }
     // Tauri maps app_data_dir to Library/Application Support/<bundle identifier>
     // on iOS. Keep durable data out of Documents and temporary directories.
