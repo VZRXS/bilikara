@@ -210,8 +210,12 @@ test('Android semantic headings retain no visual track and tools keep their role
       assert.equal(colors.weight, '700'); assert.ok(colors.height >= 44);
     }
     await page.locator('#android-open-settings').click();
+    // AGENTS §5.3: touch-first phone Settings keeps the compact pill type and
+    // shape but gives its maintenance tools a 44px target (30px on desktop).
+    assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the Android phone fixture is touch-first');
     for (const id of ['diagnostic-copy-button']) {
-      assert.equal((await page.locator('#' + id).boundingBox()).height, 30, id + ' is a compact settings tool');
+      const tool = await page.locator('#' + id).evaluate(n => { const s = getComputedStyle(n); return [n.getBoundingClientRect().height, s.fontSize, s.fontWeight, s.borderRadius]; });
+      assert.deepEqual(tool, [44, '12px', '700', '999px'], id + ' is a compact settings tool with the phone touch target');
     }
     await page.locator('[data-android-page="playback"]').click();
     assert.equal(await page.locator('#presentation-settings').evaluate(n => Boolean(n.closest('.topbar'))), true);

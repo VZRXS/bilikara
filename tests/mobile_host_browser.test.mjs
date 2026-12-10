@@ -828,9 +828,11 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
     assert.equal(await page.evaluate(()=>mobileMedia.every(({node,parent})=>node.isConnected && node.parentElement===parent && [...document.querySelectorAll('video,audio')].includes(node))),true);
     assert.equal(await page.evaluate(()=>mobileSession===state.hostPlaybackSession),true);
   }
+  // My now contains only login and playback/download. Use a short viewport to
+  // exercise nonzero scroll restoration without relying on a removed cast card.
+  await page.setViewportSize({width:393,height:520});
   await go(page,'my');
-  // The Settings entry follows My's groups (login, playback/download, output);
-  // save the furthest reachable offset, where the entry is in view.
+  // Save the furthest reachable offset, where the Settings entry is in view.
   const scroll=await page.locator('#android-my-scroll').evaluate(port=>Math.floor(port.scrollHeight-port.clientHeight));
   assert.ok(scroll>0,'My scrolls on this viewport');
   const point=await page.locator('#android-open-settings').evaluate((button,offset)=>{
@@ -853,6 +855,7 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
   assert.equal(await page.locator('#android-my-scroll').evaluate(node=>node.scrollTop),scroll);
   assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.hostPlatform,
     Boolean(window.BilikaraAndroidPlatform),Boolean(window.BilikaraAndroidExport),Boolean(window.BilikaraAndroidPlayback),isAndroidNativePlaybackRuntime()]),['ios',false,false,false,false]);
+  await page.setViewportSize({width:393,height:844});
   await screenshot(page,'ios-my-blue-safe-areas');
   await page.evaluate(()=>applyTheme('light'));
   await screenshot(page,'ios-my-safe-areas');
@@ -1081,7 +1084,8 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
       for(const theme of ['light','dark','blue']){
         await page.evaluate(theme=>applyTheme(theme),theme);
         const groups=await page.locator('.android-my-scroll > .android-my-card').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>{const s=getComputedStyle(n);return {id:n.id,height:n.getBoundingClientRect().height,border:s.borderTopWidth,bg:s.backgroundColor,radius:s.borderRadius,padding:s.padding,inline:s.paddingLeft+' '+s.paddingRight,margin:s.marginBottom};}));
-        assert.ok(groups.length>=3);
+        assert.deepEqual(groups.map(g=>g.id),['android-account-slot','android-settings-slot'],'My keeps account and playback/download groups; output belongs to Settings');
+        assert.equal(await page.locator('#purek-settings').evaluate(n=>Boolean(n.closest('#settings-device-tools')?.closest('#host-workspace-settings'))),true,'the output group remains under Settings → Tools & Devices');
         // B3 D4: the collapsed one-row login card is 44px with 14px inline insets; other groups keep 14px on every side.
         assert.ok(groups.every(g=>g.border==='1px'&&g.bg!=='rgba(0, 0, 0, 0)'&&g.radius==='14px'&&g.margin==='0px'
           &&(g.id==='android-account-slot'?g.inline==='14px 14px'&&Math.abs(g.height-44)<=0.5:g.padding==='14px')),JSON.stringify(groups));
@@ -1274,7 +1278,9 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const rect=id=>{const n=document.getElementById(id),r=n.getBoundingClientRect();return {x:r.x,contentX:r.x+parseFloat(getComputedStyle(n).paddingLeft),y:r.y,width:r.width,height:r.height,visible:r.height>0&&getComputedStyle(n).visibility!=='hidden'&&!n.closest('[hidden]')};};
       return {my:rect('android-my-page'),settings:rect('host-workspace-region'),title:rect('android-my-title'),back:rect('android-settings-back'),dock:rect('android-host-dock')};
     });
-    await page.setViewportSize({width:393,height:736});
+    // The shorter My page still needs a genuine nonzero scroll position for
+    // the navigation contract; keep this fixture explicitly height-constrained.
+    await page.setViewportSize({width:393,height:520});
     await page.waitForFunction(()=>state.hostPlaybackSession?.readyCommitted);
     await page.evaluate(async()=>{
       fetchState=async()=>{};state.eventSource?.close();await document.fonts.ready;
@@ -1285,8 +1291,8 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     if(nativeDock)await page.evaluate(()=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index:4}})));
     else await go(page,'my');
     await page.locator('#android-my-scroll').evaluate(n=>{n.scrollTop=120;});
-    // Clicking scrolls a partly covered entry into view first (the iOS native
-    // dock's inset leaves it 3px short at 120px); My saves the offset it leaves at.
+    // Bring the Settings entry fully into view before recording the offset
+    // that My must restore after navigation, regardless of the dock variant.
     await page.locator('#android-open-settings').scrollIntoViewIfNeeded();
     const scroll=await page.locator('#android-my-scroll').evaluate(n=>n.scrollTop);
     assert.ok(scroll>0,'the scroll restoration case must start at a nonzero offset');
@@ -1556,22 +1562,31 @@ test('phone Host request tab labels fit or reveal a scrolling cue at the clipped
 
 test('English phone current requester remains legible beside reachable queue actions', {skip:unavailable}, async t => {
   const {page} = await open(t,'android',{media:true});
-  await go(page,'queue');
   await page.evaluate(()=>setLanguage('en'));
-  for (const width of [360,393]) {
-    await page.setViewportSize({width,height:width===360?740:844});
-    const badge=page.locator('#queue-current-requester');
-    assert.match(await badge.innerText(),/Alice/);
-    const geometry=await badge.evaluate(n=>{
-      const rect=n.getBoundingClientRect(),range=document.createRange();
-      range.selectNodeContents(n);
-      const text=range.getBoundingClientRect(), actions=document.querySelector('.queue-current-actions').getBoundingClientRect();
-      return {visible:text.left>=rect.left-1 && text.right<=rect.right+1,overlap:Math.min(rect.right,actions.right)>Math.max(rect.left,actions.left) && Math.min(rect.bottom,actions.bottom)>Math.max(rect.top,actions.top)};
-    });
+  for (const form of ['badge','text']) {
+    await go(page,'my');
+    await page.locator('#android-open-settings').click();
+    await page.locator('#requester-display-style').selectOption(form);
+    await go(page,'queue');
+    for (const width of [360,393]) {
+      await page.setViewportSize({width,height:width===360?740:844});
+      const badge=page.locator('#queue-current-requester');
+      assert.equal(await badge.isVisible(),true);
+      assert.equal(await badge.locator('.requester-name').innerText(),'Alice');
+      const geometry=await badge.evaluate((n,form)=>{
+        const rect=n.getBoundingClientRect(),range=document.createRange();
+        // Badge context stays accessible through visually hidden spans. It is
+        // not painted text and must not enlarge the measured visible label.
+        // Text mode paints that context, so retain the complete-label check.
+        range.selectNodeContents(form==='badge'?n.querySelector('.requester-name'):n);
+        const text=range.getBoundingClientRect(), actions=document.querySelector('.queue-current-actions').getBoundingClientRect();
+        return {form,visible:text.width>0 && text.height>0 && text.left>=rect.left-1 && text.right<=rect.right+1 && text.top>=rect.top-1 && text.bottom<=rect.bottom+1,overlap:Math.min(rect.right,actions.right)>Math.max(rect.left,actions.left) && Math.min(rect.bottom,actions.bottom)>Math.max(rect.top,actions.top)};
+      },form);
 
-    assert.ok(geometry.visible && !geometry.overlap,JSON.stringify(geometry));
-    for(const action of await page.locator('.queue-current-actions button:visible').all()) {
-      assert.ok(await action.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+      assert.ok(geometry.visible && !geometry.overlap,JSON.stringify(geometry));
+      for(const action of await page.locator('.queue-current-actions button:visible').all()) {
+        assert.ok(await action.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+      }
     }
   }
 });

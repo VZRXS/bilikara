@@ -1,0 +1,352 @@
+// Gacha pool settings scope picker (shared catalog-categories.js) on the desktop
+// Host dialog and the Remote sheet against the real native Host: My pool /
+// Category / Tag segments, 16:9 Discover covers (4 columns on desktop, 2 on a
+// phone), 44px tag pills, the selected summary, retained nodes and the save
+// busy guard.
+import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, rmSync, readFileSync} from 'node:fs';
+import path from 'node:path';
+import test, {before} from 'node:test';
+import {chromium} from 'playwright';
+import {root} from './desktop_construction_support.mjs';
+import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
+import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+
+const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
+const skip = process.platform !== 'linux' && !alphaBinary && 'Set BILIKARA_TEST_NATIVE_ALPHA_BINARY outside Linux';
+const catalog = JSON.parse(readFileSync(path.join(root, 'static/catalog-categories.json'), 'utf8'));
+let alpha;
+before(async () => { if (!skip) alpha = alphaBinary || await buildNativeAlpha(); }, {timeout: 300000});
+
+async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop', viewport} = {}) {
+  mkdirSync(path.join(root, '.tmp'), {recursive: true});
+  const home = mkdtempSync(path.join(root, '.tmp/Gacha scope 中文 & '));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally {
+      try { await host?.close(); }
+      finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); }
+    }
+  });
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  await host.api('/api/session-users/add', {name: 'Alice'});
+  browser = await chromium.launch({headless: true});
+  const remote = role === 'remote';
+  const context = await browser.newContext(remote || platform !== 'desktop'
+    ? {viewport: viewport || {width: 360, height: 740}, hasTouch: true}
+    : {viewport: viewport || {width: 1280, height: 800}});
+  if (!remote) await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
+  const saves = [];
+  let saveGate = null;
+  let saved = {scope: 'pool', uid_weight: 50, favlist_weight: 50, excluded_uids: [], excluded_favlist_folders: []};
+  await context.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== host.base) return route.abort();
+    if (!remote && ['/', '/index.html'].includes(url.pathname)) {
+      const response = await route.fetch();
+      return route.fulfill({response, body: (await response.text()).replace('data-host-platform="android"', `data-host-platform="${platform}"`)});
+    }
+    if (url.pathname === '/api/gatcha/pool-config') {
+      if (route.request().method() === 'POST') {
+        saves.push(route.request().postDataJSON());
+        await saveGate;
+        saved = {...saved, ...saves.at(-1)};
+      }
+      return route.fulfill({json: {ok: true, data: {...saved, uid_options: [{uid: '123', name: 'Fixture UP', count: 4}],
+        favlist_folder_options: [{id: '456', title: 'Fixture folder', count: 2}]}}});
+    }
+    return route.continue();
+  });
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.goto(host.base + (remote ? '/remote' : ''));
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.session_user_entries?.length === 1);
+  if (remote) {
+    await page.waitForFunction(() => !state.remoteIdentityChecking);
+    await page.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Alice', claim: true})));
+    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+  } else if (platform === 'desktop') {
+    await page.locator('#work-rail-random').click();
+  }
+  await page.evaluate(([lang, theme]) => { setLanguage(lang); applyTheme(theme); }, [lang, theme]);
+  const openSettings = async () => {
+    await page.locator('#gatcha-pool-config-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => {
+      const tabs = document.querySelector('[data-gatcha-scope-tabs]');
+      return tabs && !tabs.hidden && !tabs.querySelector('button').disabled;
+    });
+  };
+  await openSettings();
+  return {page, saves, openSettings, holdSaves: () => { let release; saveGate = new Promise(r => { release = r; }); return release; },
+    save: remote ? '#gatcha-pool-config-sheet-save' : '#gatcha-pool-config-modal-save'};
+}
+
+const value = page => page.locator('#gatcha-pool-scope').inputValue();
+const tab = (page, view) => page.locator(`[data-scope-view="${view}"]`);
+const option = (page, key) => page.locator(`[data-scope-value="${key}"]`);
+const personalVisible = page => page.locator('[data-gatcha-personal-pool]').evaluateAll(nodes => nodes.map(n => n.getClientRects().length > 0));
+
+for (const role of ['host', 'remote']) {
+  test(`${role} scope picker shows Discover covers, tag pills and the chosen summary`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, role);
+    // Three 48px segments on the shared segmented surface; My pool shows the personal pool.
+    const tabs = await page.locator('[data-gatcha-scope-tabs]').evaluate(node => ({
+      role: node.getAttribute('role'), label: node.getAttribute('aria-label'),
+      tabs: [...node.children].map(n => ({view: n.dataset.scopeView, h: n.offsetHeight, selected: n.getAttribute('aria-selected'), text: n.textContent})),
+    }));
+    assert.equal(tabs.role, 'tablist');
+    assert.equal(tabs.label, await page.evaluate(() => t('gatcha.scope')));
+    assert.deepEqual(tabs.tabs.map(x => [x.view, x.h, x.selected]), [['pool', 48, 'true'], ['category', 48, 'false'], ['tag', 48, 'false']]);
+    assert.deepEqual(tabs.tabs.map(x => x.text), await page.evaluate(() => ['gatcha.scopePool', 'gatcha.scopeCategory', 'gatcha.scopeTag'].map(k => t(k))));
+    assert.equal(await page.locator('[data-gatcha-scope-panel]').isVisible(), false);
+    assert.ok((await personalVisible(page)).every(Boolean));
+    assert.equal(await page.locator('[data-gatcha-scope-summary]').textContent(), await page.evaluate(() => t('gatcha.scopeSummary').replace('{name}', t('gatcha.scopePool'))));
+
+    // Browsing a view does not change the saved scope until a cover is chosen.
+    await tab(page, 'category').click();
+    assert.equal(await value(page), 'pool');
+    assert.ok((await personalVisible(page)).every(visible => !visible), 'browsing categories hides the personal pool');
+    const grid = await page.locator('.gatcha-scope-grid').evaluate(node => {
+      const cards = [...node.querySelectorAll('.gatcha-scope-card')];
+      const lefts = new Set(cards.slice(0, 8).map(card => Math.round(card.getBoundingClientRect().left)));
+      return {
+        columns: lefts.size,
+        ratios: cards.map(card => { const r = card.getBoundingClientRect(); return r.width / r.height; }),
+        keys: cards.map(card => card.dataset.scopeValue),
+        covers: cards.map(card => new URL(card.querySelector('img').src).pathname),
+        classes: cards[0].className,
+      };
+    });
+    assert.equal(grid.columns, role === 'remote' ? 2 : 4);
+    assert.ok(grid.ratios.every(ratio => Math.abs(ratio - 16 / 9) < 0.03), JSON.stringify(grid.ratios));
+    assert.match(grid.classes, /category-browser-card/, 'reuses the Discover cover card');
+    const expected = catalog.categories.map((c, i) => [c, i]).filter(([c]) => c.gatcha);
+    assert.deepEqual(grid.keys, expected.map(([c]) => `category:${c.key}`));
+    assert.deepEqual(grid.covers, expected.map(([, i]) => `/pic/cat_${i + 1}.jpg`));
+    const loaded = await page.locator('.gatcha-scope-card img').first().evaluate(async image => { await image.decode(); return image.naturalWidth; });
+    assert.ok(loaded > 0);
+
+    const fantasy = catalog.categories.find(c => c.key === 'fantasy');
+    const card = option(page, 'category:fantasy');
+    const cardNode = await card.elementHandle();
+    await card.click();
+    assert.equal(await value(page), 'category:fantasy');
+    assert.equal(await card.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('.gatcha-scope-card[aria-pressed="true"]').count(), 1);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.gatcha-scope-card[aria-pressed="true"] .gatcha-scope-check')).opacity === '1');
+    const ring = await card.evaluate(node => getComputedStyle(node, '::after').borderTopColor);
+    assert.notEqual(ring, 'rgba(0, 0, 0, 0)');
+    assert.equal(await page.locator('[data-gatcha-scope-summary]').textContent(), await page.evaluate(count =>
+      t('gatcha.scopeSummaryCount', {count}).replace('{name}', t('search.category.fantasy')), fantasy.count));
+    assert.equal(await page.locator('[data-gatcha-scope-summary] strong').textContent(), await page.evaluate(() => t('search.category.fantasy')));
+
+    // Tags are 44px pills with their song counts.
+    await tab(page, 'tag').click();
+    assert.equal(await page.locator('.gatcha-scope-grid').isVisible(), false);
+    const pills = await page.locator('.gatcha-scope-tag').evaluateAll(nodes => nodes.map(n => ({h: n.offsetHeight, text: n.textContent})));
+    assert.equal(pills.length, catalog.gatcha_tags.length);
+    assert.ok(pills.every(p => p.h === 44));
+    assert.deepEqual(pills.map(p => p.text), catalog.gatcha_tags.map(e => `${e.tag}${e.count}`));
+    await option(page, 'tag:偶像').click();
+    assert.equal(await value(page), 'tag:偶像');
+    assert.equal(await card.getAttribute('aria-pressed'), 'false');
+    const pillStyle = await option(page, 'tag:偶像').evaluate(n => getComputedStyle(n).fontWeight);
+    assert.equal(pillStyle, '700');
+
+    // Re-rendering for an unrelated update keeps the view, nodes and focus.
+    await option(page, 'tag:偶像').focus();
+    await page.evaluate(role => role === 'remote' ? renderPoolConfigSheet() : renderPoolConfigModal(), role);
+    assert.equal(await tab(page, 'tag').getAttribute('aria-selected'), 'true');
+    assert.equal(await option(page, 'tag:偶像').evaluate(n => n === document.activeElement), true);
+    assert.equal(await option(page, 'category:fantasy').evaluate((n, original) => n === original, cardNode), true);
+
+    // Keyboard: arrows move between segments; My pool restores the personal pool.
+    await tab(page, 'tag').focus();
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await tab(page, 'category').evaluate(n => n === document.activeElement && n.getAttribute('aria-selected') === 'true'), true);
+    assert.equal(await value(page), 'tag:偶像');
+    await page.keyboard.press('Home');
+    assert.equal(await value(page), 'pool');
+    assert.ok((await personalVisible(page)).every(Boolean));
+    assert.equal(await page.locator('[data-gatcha-scope-panel]').isVisible(), false);
+
+    // Languages relabel the existing nodes in place.
+    await page.evaluate(() => setLanguage('ja'));
+    await page.evaluate(role => role === 'remote' ? renderPoolConfigSheet() : renderPoolConfigModal(), role);
+    assert.equal(await tab(page, 'tag').textContent(), await page.evaluate(() => t('gatcha.scopeTag')));
+    assert.equal(await option(page, 'category:fantasy').locator('.category-browser-card-name').textContent(), await page.evaluate(() => t('search.category.fantasy')));
+    assert.equal(await option(page, 'category:fantasy').evaluate((n, original) => n === original, cardNode), true);
+    await cardNode.dispose();
+  });
+
+  test(`${role} scope picker saves once, stays disabled while saving and reopens on the saved view`, {skip, timeout: 120000}, async t => {
+    const {page, saves, holdSaves, save, openSettings} = await open(t, role, {theme: 'dark'});
+    await tab(page, 'category').click();
+    await option(page, 'category:vocaloid').click();
+    const release = holdSaves();
+    await page.locator(save).evaluate(n => { n.click(); n.click(); });
+    await page.waitForFunction(selector => document.querySelector(selector).getAttribute('aria-busy') === 'true', save);
+    const disabled = await page.evaluate(() => [...document.querySelectorAll('[data-scope-view], [data-scope-value]')].every(n => n.disabled));
+    assert.equal(disabled, true, 'the picker is inert while saving');
+    await option(page, 'category:fantasy').evaluate(n => n.click());
+    assert.equal(await value(page), 'category:vocaloid');
+    release();
+    await page.locator('[data-gatcha-scope-tabs]').waitFor({state: 'hidden'});
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].scope, 'category:vocaloid');
+    assert.equal(saves[0].uid_weight, 50);
+
+    // Reopening starts on the saved scope's own view, with that cover visible.
+    await openSettings();
+    assert.equal(await tab(page, 'category').getAttribute('aria-selected'), 'true');
+    assert.equal(await option(page, 'category:vocaloid').getAttribute('aria-pressed'), 'true');
+    const inView = await option(page, 'category:vocaloid').evaluate(node => {
+      const panel = node.closest('[data-gatcha-scope-panel]').getBoundingClientRect(), r = node.getBoundingClientRect();
+      return r.top >= panel.top - 1 && r.bottom <= panel.bottom + 1;
+    });
+    assert.equal(inView, true);
+    // Reset returns to My pool.
+    await page.locator(role === 'remote' ? '#gatcha-pool-config-sheet-reset' : '#gatcha-pool-config-modal-reset').click();
+    assert.equal(await value(page), 'pool');
+    assert.equal(await tab(page, 'pool').getAttribute('aria-selected'), 'true');
+    assert.ok((await personalVisible(page)).every(Boolean));
+  });
+}
+
+test('Remote scope picker has no hover-only styling', {skip, timeout: 90000}, async t => {
+  const {page} = await open(t, 'remote');
+  await tab(page, 'category').click();
+  for (const selector of ['[data-scope-value="category:hotBlood"]', '[data-scope-view="tag"]']) {
+    const style = () => page.locator(selector).evaluate(n => { const s = getComputedStyle(n); return [s.backgroundColor, s.borderColor, s.color, s.transform, s.boxShadow].join('|'); });
+    const before = await style();
+    await page.locator(selector).hover();
+    assert.equal(await style(), before, selector);
+  }
+});
+
+// The segments keep the shared request contract (content-sized minimum, then
+// spare width shared), so no translated label leaves its segment on phones.
+for (const [role, platform, width, height] of [['host', 'android', 360, 734], ['remote', 'desktop', 360, 734], ['remote', 'desktop', 390, 844]]) {
+  test(`${role} ${width}px scope segments keep every language inside its segment`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, role, {platform, viewport: {width, height}});
+    for (const lang of ['zh', 'en', 'ja']) {
+      await page.evaluate(lang => setLanguage(lang), lang);
+      await page.evaluate(role => role === 'remote' ? renderPoolConfigSheet() : renderPoolConfigModal(), role);
+      await page.waitForTimeout(250);
+      const fit = await page.locator('[data-gatcha-scope-tabs]').evaluate(track => {
+        const t = track.getBoundingClientRect();
+        return {track: {left: t.left, right: t.right}, tabs: [...track.children].map(tab => {
+          const b = tab.getBoundingClientRect(), range = document.createRange();
+          range.selectNodeContents(tab);
+          const text = range.getBoundingClientRect();
+          return {text: tab.textContent, scroll: tab.scrollWidth, client: tab.clientWidth, left: b.left, right: b.right, textLeft: text.left, textRight: text.right};
+        })};
+      });
+      const detail = lang + ' ' + JSON.stringify(fit);
+      for (const [i, tab] of fit.tabs.entries()) {
+        assert.ok(tab.scroll <= tab.client, 'no overflow: ' + detail);
+        assert.ok(tab.textLeft >= tab.left - 0.5 && tab.textRight <= tab.right + 0.5, 'text stays inside its segment: ' + detail);
+        assert.ok(tab.left >= fit.track.left - 0.5 && tab.right <= fit.track.right + 0.5, 'segment stays inside the track: ' + detail);
+        if (i) assert.ok(fit.tabs[i - 1].right <= tab.left + 0.5, 'segments do not overlap: ' + detail);
+      }
+    }
+  });
+}
+
+// WCAG AA (4.5:1) for the selected tag label and the category check mark in
+// every theme, measured on the rendered colors over the dialog surface.
+for (const role of ['host', 'remote']) {
+  test(`${role} selected tag and category check stay legible in every theme`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, role);
+    await tab(page, 'category').click();
+    await option(page, 'category:fantasy').click();
+    await tab(page, 'tag').click();
+    await option(page, 'tag:偶像').click();
+    for (const theme of ['light', 'dark', 'blue']) {
+      await page.evaluate(theme => applyTheme(theme), theme);
+      await page.waitForTimeout(300);
+      const ratios = await page.evaluate(() => {
+        const parse = value => {
+          const m = value.match(/[\d.]+/g).map(Number), k = value.startsWith('color(srgb') ? 255 : 1;
+          return {r: m[0] * k, g: m[1] * k, b: m[2] * k, a: m.length > 3 ? m[3] : 1};
+        };
+        const over = (top, base) => ({r: top.r * top.a + base.r * (1 - top.a), g: top.g * top.a + base.g * (1 - top.a), b: top.b * top.a + base.b * (1 - top.a), a: 1});
+        const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+        const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+        const surface = parse('rgb(' + getComputedStyle(document.documentElement).getPropertyValue('--modal-surface-rgb') + ')');
+        const pill = document.querySelector('.gatcha-scope-tag[aria-pressed="true"]'), ps = getComputedStyle(pill);
+        // The mark keeps one color pairing whether or not its card is chosen.
+        const check = document.querySelector('.gatcha-scope-check'), cs = getComputedStyle(check);
+        const pillBg = over(parse(ps.backgroundColor), surface);
+        return {tag: ratio(parse(ps.color), pillBg), check: ratio(parse(cs.color), over(parse(cs.backgroundColor), surface)),
+          tagColors: [ps.color, ps.backgroundColor], checkColors: [cs.color, cs.backgroundColor]};
+      });
+      t.diagnostic(`${theme}: tag ${ratios.tag.toFixed(2)}:1, check ${ratios.check.toFixed(2)}:1`);
+      assert.ok(ratios.tag >= 4.5, theme + ' selected tag ' + JSON.stringify(ratios));
+      assert.ok(ratios.check >= 4.5, theme + ' category check ' + JSON.stringify(ratios));
+    }
+  });
+
+  test(`${role} Reset while browsing categories returns to the reset personal pool`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, role);
+    const slider = page.locator('#gatcha-pool-weight-slider');
+    await slider.focus();
+    await slider.press('Home');
+    await page.locator('input[name="gatcha-pool-uid"]').uncheck();
+    await tab(page, 'category').click();
+    assert.ok((await personalVisible(page)).every(visible => !visible));
+    await page.locator(role === 'remote' ? '#gatcha-pool-config-sheet-reset' : '#gatcha-pool-config-modal-reset').click();
+    assert.equal(await value(page), 'pool');
+    assert.equal(await tab(page, 'pool').getAttribute('aria-selected'), 'true', 'Reset shows My pool');
+    assert.equal(await page.locator('[data-gatcha-scope-panel]').isVisible(), false);
+    assert.ok((await personalVisible(page)).every(Boolean), 'the reset personal pool is visible');
+    assert.equal(await slider.inputValue(), '50');
+    assert.equal(await page.locator('input[name="gatcha-pool-uid"]').isChecked(), true);
+  });
+}
+
+// Category titles keep a bottom safe band: no line of any title may reach the
+// check mark's area (its layout box, ignoring the entry scale), in any client
+// width, language or theme, and every title keeps its complete text. A title
+// that a wide fallback font needs three lines for is clamped to two visible
+// lines with its full text still in the DOM (and accessible name).
+for (const [role, platform, width, height] of [['host', 'android', 360, 734], ['host', 'android', 412, 915], ['host', 'desktop', 1280, 800],
+  ['remote', 'desktop', 360, 734], ['remote', 'desktop', 390, 844]]) {
+  test(`${role} ${platform} ${width}px category titles never meet the check mark`, {skip, timeout: 180000}, async t => {
+    const {page} = await open(t, role, {platform, viewport: {width, height}});
+    await tab(page, 'category').click();
+    for (const lang of ['zh', 'en', 'ja']) for (const theme of ['light', 'dark', 'blue']) {
+      await page.evaluate(([lang, theme]) => { setLanguage(lang); applyTheme(theme); }, [lang, theme]);
+      await page.evaluate(role => role === 'remote' ? renderPoolConfigSheet() : renderPoolConfigModal(), role);
+      await page.evaluate(() => document.fonts.ready);
+      const report = await page.evaluate(() => [...document.querySelectorAll('.gatcha-scope-card')].map(card => {
+        const c = card.getBoundingClientRect(), check = card.querySelector('.gatcha-scope-check');
+        const zone = {left: c.left + check.offsetLeft, top: c.top + check.offsetTop, right: c.left + check.offsetLeft + check.offsetWidth, bottom: c.top + check.offsetTop + check.offsetHeight};
+        const name = card.querySelector('.category-browser-card-name'), range = document.createRange();
+        range.selectNodeContents(name);
+        const outer = name.getBoundingClientRect();
+        // Only lines painted inside the clip (the padding box: overflow clips
+        // at the padding edge, not the border) count.
+        const box = {top: outer.top + name.clientTop, bottom: outer.top + name.clientTop + name.clientHeight};
+        const lines = [...range.getClientRects()].filter(r => r.width && r.bottom > box.top + 0.5 && r.top < box.bottom - 0.5);
+        const hit = lines.some(r => r.left < zone.right && r.right > zone.left && r.top < zone.bottom && r.bottom > zone.top);
+        const lineHeight = parseFloat(getComputedStyle(name).lineHeight);
+        const painted = new Set(lines.map(r => Math.round(r.top))).size;
+        return {key: card.dataset.scopeValue.slice(9), text: name.textContent, hit, truncated: name.scrollHeight > name.clientHeight + 1,
+          painted, clamped: name.clientHeight <= 2 * lineHeight + 7, label: card.textContent.includes(name.textContent),
+          expected: t('search.category.' + card.dataset.scopeValue.slice(9))};
+      }));
+      const detail = `${lang} ${theme}`;
+      assert.equal(report.length, 39, detail);
+      assert.deepEqual(report.filter(r => r.hit).map(r => r.text), [], detail + ' titles overlapping the check');
+      assert.deepEqual(report.filter(r => r.text !== r.expected).map(r => r.key), [], detail + ' titles keep their full text');
+      const truncated = report.filter(r => r.truncated).map(r => r.text);
+      if (truncated.length) t.diagnostic(`${detail}: clamped to two lines ${JSON.stringify(truncated)}`);
+      assert.deepEqual(report.filter(r => r.painted > 2 || !r.clamped).map(r => r.text), [], detail + ' titles show at most two lines');
+      assert.deepEqual(report.filter(r => !r.label).map(r => r.key), [], detail + ' each card keeps its full title as its accessible text');
+    }
+  });
+}

@@ -46,10 +46,16 @@ async function checkScannerGeometry(page) {
     const c=card.getBoundingClientRect(),b=body.getBoundingClientRect(),v=view.getBoundingClientRect(),h=card.querySelector('.selection-modal-head').getBoundingClientRect();
     const cs=getComputedStyle(card),ms=getComputedStyle(modal),vs=getComputedStyle(view),bs=getComputedStyle(body);
     const number=(style,key)=>parseFloat(style[key])||0;
+    // Manage extends its scrollport into the trailing gutter, then restores the
+    // content inset with padding. Measure the camera's visible content axis,
+    // not that deliberately wider scrollport. Classic scrollbars consume space
+    // only while overflowing; exclude their measured width from the end axis.
+    const scrollbar=Math.max(0,body.offsetWidth-body.clientWidth-number(bs,'borderLeftWidth')-number(bs,'borderRightWidth'));
     return {padding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(k=>number(cs,k)),
       inner:number(vs,'borderTopLeftRadius'),
-      axes:[b.left-c.left-number(cs,'borderLeftWidth'),c.right-b.right-number(cs,'borderRightWidth')],
-      scanWidth:v.width,bodyWidth:body.clientWidth,headerGap:b.top-h.bottom,minHeight:number(vs,'minHeight'),height:v.height,
+      axes:[v.left-c.left-number(cs,'borderLeftWidth'),c.right-v.right-number(cs,'borderRightWidth')-scrollbar],
+      scanWidth:v.width,bodyWidth:body.clientWidth-number(bs,'paddingLeft')-number(bs,'paddingRight'),scrollbar,
+      headerGap:b.top-h.bottom,minHeight:number(vs,'minHeight'),height:v.height,
       overflow:bs.overflowY,top:c.top-number(ms,'paddingTop'),bottom:innerHeight-number(ms,'paddingBottom')-c.bottom,
       viewport:c.left>=0&&c.right<=innerWidth+1&&c.top>=0&&c.bottom<=innerHeight+1,
       targets:[...view.querySelectorAll('button')].filter(n=>n.getClientRects().length).map(n=>{const r=n.getBoundingClientRect();return [r.width,r.height];})};
@@ -95,7 +101,10 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     const scan=await host.locator('#purek-open').evaluate(toolStyle);
     const reference=await host.locator('#diagnostic-copy-button').evaluate(toolStyle);
     const styles={scan,reference};
+    // Output now belongs to Settings → Tools & Devices on every platform.
+    // Keep the shared compact pill styling, with its 44px phone touch target.
     assert.deepEqual(styles.scan,styles.reference,'Scan entry reuses the full settings-tool style');
+    assert.deepEqual(styles.reference.slice(0,2),platform==='desktop'?['30px','30px']:['44px','44px'],'Settings maintenance tool height');
     assert.deepEqual(styles.scan.slice(2,7),['12px','700','999px','12px','12px']);
     const size=await host.locator('.purek-scan-tool').boundingBox();// CI-1 diagnostics: when the 44 px hit area is not met, report what was measured (count, computed box, transforms,
     // workspace transition classes and running animations). The assertion itself is unchanged.
@@ -103,17 +112,31 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     assert.ok(size.height>=44,`scan tool ${JSON.stringify(size)} ${JSON.stringify(scanDiag)}`);
     assert.equal(await host.locator('#purek-open').evaluate(n=>getComputedStyle(n,'::before').height),'44px','theme borders must not shrink the hit region');
     const geometry=await host.locator('#purek-settings').evaluate(section=>{
-      const heading=section.querySelector('.purek-heading').getBoundingClientRect();
+      const headingNode=section.querySelector('.purek-heading'),heading=headingNode.getBoundingClientRect();
       const card=section.querySelector('.purek-settings-card').getBoundingClientRect();
-      const room=section.querySelector('.purek-room-entry').getBoundingClientRect();
-      const status=section.querySelector('#ktv-host-room-status').getBoundingClientRect();
-      const toggle=section.querySelector('.media-output-targets').getBoundingClientRect();
+      const roomNode=section.querySelector('.purek-room-entry'),room=roomNode.getBoundingClientRect();
+      const controlsNode=section.querySelector('.purek-settings-controls'),controls=controlsNode.getBoundingClientRect();
+      const toggleNode=section.querySelector('.media-output-targets'),toggle=toggleNode.getBoundingClientRect();
       const scan=section.querySelector('.purek-scan-tool').getBoundingClientRect();
+      const statuses=[...headingNode.querySelectorAll('[role="status"]')].filter(n=>n.getClientRects().length);
+      const contains=(outer,inner)=>inner.left>=outer.left-.5&&inner.right<=outer.right+.5&&inner.top>=outer.top-.5&&inner.bottom<=outer.bottom+.5;
+      const sameRow=Math.abs((scan.top+scan.bottom)-(toggle.top+toggle.bottom))<1;
+      const gap=parseFloat(getComputedStyle(controlsNode).columnGap)||0;
       return {outside:heading.bottom<=card.top+1,associated:scan.top>=room.top-.5&&scan.bottom<=room.bottom+.5,
-        follows:toggle.top>=room.bottom,aligned:Math.abs(scan.right-toggle.right)<1,
-        statusInRoom:status.top>=room.top-.5&&status.bottom<=room.bottom+.5};
+        sharedControls:roomNode.parentElement===controlsNode&&toggleNode.parentElement===controlsNode,
+        ordered:sameRow?toggle.left>=scan.right-.5:toggle.top>=room.bottom-.5,
+        compact:sameRow||scan.width+toggle.width+gap>controls.width+.5,
+        trailing:Math.abs(toggle.right-controls.right)<1,contained:contains(card,scan)&&contains(card,toggle),
+        statuses:statuses.length,statusInHeading:statuses.every(n=>contains(heading,n.getBoundingClientRect())),
+        overflow:section.scrollWidth-section.clientWidth};
     });
-    assert.deepEqual(geometry,{outside:true,associated:true,follows:true,aligned:true,statusInRoom:true});
+    const {overflow,...layout}=geometry;
+    assert.deepEqual(layout,{outside:true,associated:true,sharedControls:true,ordered:true,compact:true,trailing:true,contained:true,
+      statuses:1,statusInHeading:true},'one heading status and non-overlapping scan/DLNA controls share the compact group');
+    assert.ok(overflow<=1,'translated controls stay within the settings group: '+JSON.stringify(geometry));
+    assert.equal(await host.locator('#purek-settings').getAttribute('aria-labelledby'),'purek-title');
+    assert.equal(await host.locator('#purek-open').getAttribute('aria-controls'),'purek-modal');
+    assert.equal(await host.locator('.purek-heading [role="status"]:visible').innerText(),await host.evaluate(()=>t('mediaOutput.status.notConnected')));
   }
   await host.evaluate(()=>{setLanguage('zh');applyTheme('light');});
   await host.locator('#purek-settings').scrollIntoViewIfNeeded();
@@ -144,7 +167,9 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   }
   await shot(host,`chooser-lan-${platform}-${engine.name()}`);
   if(platform==='android')assert.equal(await host.evaluate(()=>__unsafeDetectorCalls),0,'Android startup never enters an optional JNI barcode provider');
-  const oldConnection=(await server.api('/api/ktv/host')).devices[0].connection_id;
+  // Constructing EventSource does not mean Rust has committed its registration.
+  // Invite only after the sole Remote fixture is visible in Host authority.
+  const oldConnection=await waitFor(async()=>{const {devices}=await server.api('/api/ktv/host');return devices.length===1&&devices[0].connection_id;},'the Remote fixture is registered with the Host');
   if(platform==='desktop')await host.locator('#ktv-host-devices button').click();
   else await server.api('/api/ktv/host',{operation:'invite',connection_id:oldConnection});
   await remote.locator('#ktv-invitation').waitFor({state:'visible'});

@@ -19,7 +19,7 @@ test('cast and compatibility translations retain Unicode and intentional questio
     }
   }
 });
-async function open(t, width = 700, language = 'zh', hasTouch = true) {
+async function open(t, width = 700, language = 'zh', hasTouch = true, share = false) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch });
@@ -27,7 +27,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true) {
   const trigger = '<button type="button" class="toolbar-button purek-action" data-cast-compatibility-test></button>';
   await page.setContent(`<style>${read('accent-palette.css')}\n${read('styles.css')}\n${read('ui-surfaces.css')}\n${read('purek-room.css')}</style><div class="purek-device">${trigger}<button id="purek-close">Close</button></div><button id="purek-open">Manage</button><video id="retained-video"></video>`);
   await page.addScriptTag({ content: read('cast-self-test.js') });
-  await page.evaluate(({ dictionary, language }) => {
+  await page.evaluate(({ dictionary, language, share }) => {
     const state = { cast: { phase: 'idle', renderers: [{ device_key: 'one', label: 'Living room' }], self_test: {} } };
     const calls = [], pending = new Map(), errors = [], rejections = new Map(), translations = [];
     let copied = '', saved = false;
@@ -40,6 +40,10 @@ async function open(t, width = 700, language = 'zh', hasTouch = true) {
       post: async (path, payload) => { calls.push({ path, payload }); return new Promise(resolve => pending.set(path.split('/').at(-1), resolve)); },
       getReport: async () => report,
       saveReport: () => new Promise((resolve, reject) => { rejections.set('save', reject); pending.set('save', result => { saved = result !== 'cancelled'; resolve(result || 'saved'); }); }),
+      shareReport: share ? anchor => new Promise((resolve,reject) => {
+        calls.push({share:true,anchored:anchor===document.querySelector('[data-test-share]')});
+        rejections.set('share',reject);pending.set('share',resolve);
+      }) : null,
     });
     document.querySelector('[data-cast-compatibility-test]').addEventListener('click', event => controller.open(event.currentTarget, 'one'));
     window.fixture = { state, calls, errors, report, translations, video: document.querySelector('video'),
@@ -49,7 +53,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true) {
       copied: () => copied, saved: () => saved,
       timeout() { setTimeout(() => { this.update({ cell: 'file_b', question: true }); }, 60000); },
     };
-  }, { dictionary, language });
+  }, { dictionary, language, share });
   await page.locator('[data-cast-compatibility-test]').click();
   return page;
 }
@@ -150,6 +154,30 @@ test('save cancellation and failure restore controls without leaking native deta
   await page.waitForFunction(text => document.querySelector('[data-test-export-status]').textContent === text, dictionary.zh['cast.test.saveFailed']);
   assert.deepEqual(await page.evaluate(() => fixture.errors), []);
   assert.equal(await page.locator('[data-test-save]').isDisabled(), false);
+  assert.equal(await page.locator('[data-test-share]').isVisible(), false,'share is absent without a platform adapter');
+});
+
+test('native report sharing retains its anchor, guards sibling actions and distinguishes cancel/failure', async t => {
+  const page = await open(t,320,'ja',true,true);
+  await page.evaluate(()=>fixture.update({generation:1,report_available:true}));
+  await page.waitForFunction(()=>!document.querySelector('[data-test-share]').disabled);
+  for(const result of ['cancelled','shared','failed']){
+    await page.locator('[data-test-share]').click();
+    assert.equal(await page.locator('[data-test-share]').getAttribute('aria-busy'),'true');
+    assert.equal(await page.locator('[data-test-save]').isDisabled(),true);
+    assert.equal(await page.locator('[data-test-copy]').isDisabled(),true);
+    assert.ok(await page.evaluate(()=>fixture.calls.at(-1).anchored));
+    const count=await page.evaluate(()=>fixture.calls.length);
+    await page.locator('[data-test-share]').dispatchEvent('click');
+    assert.equal(await page.evaluate(()=>fixture.calls.length),count);
+    if(result==='failed')await page.evaluate(()=>fixture.reject('share'));
+    else await page.evaluate(result=>fixture.resolve('share',result),result);
+    await page.waitForFunction(()=>!document.querySelector('[data-test-share]').hasAttribute('aria-busy'));
+    assert.equal(await page.locator('[data-test-export-status]').textContent(),result==='cancelled'?'':dictionary.ja[result==='shared'?'cast.test.shared':'cast.test.shareFailed']);
+    assert.doesNotMatch(await page.locator('body').innerText(),/private native detail/);
+  }
+  const layout=await page.locator('#cast-self-test footer button:visible').evaluateAll(nodes=>nodes.map(n=>{const r=n.getBoundingClientRect();return {h:r.height,l:r.left,r:r.right};}));
+  assert.ok(layout.every(r=>r.h>=44&&r.l>=0&&r.r<=321),JSON.stringify(layout));
 });
 
 test('device-row self-test reuses its prepared renderer without a second QR authorization input', async t => {

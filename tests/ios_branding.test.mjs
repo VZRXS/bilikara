@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {crc32} from 'node:zlib';
 import {pngRgba} from '../scripts/png-rgba.mjs';
-import {configureIosAssetCompilation, prepareIosBranding, regenerateIosIcons, verifyAppInfo, verifyIosScenes, verifyIconSources, verifyPackagedBranding} from '../scripts/ios-branding.mjs';
+import {configureIosAssetCompilation, prepareIosBranding, regenerateIosIcons, verifyAppInfo, verifyIosScenes, verifyIconSources, verifyIosCastSamples, verifyPackagedBranding} from '../scripts/ios-branding.mjs';
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const icons = 'src-tauri/icons/ios', catalog = 'src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset';
 function fixture(t) {
@@ -17,6 +17,7 @@ function fixture(t) {
   t.after(() => rmSync(root, {recursive: true, force: true}));
   for (const relative of [icons, 'static/pic', catalog]) mkdirSync(path.join(root, relative), {recursive: true});
   cpSync(path.join(repository, icons), path.join(root, icons), {recursive: true});
+  cpSync(path.join(repository, 'resources/cast-samples'), path.join(root, 'resources/cast-samples'), {recursive: true});
   for (const relative of ['static/pic/icon.png', 'package.json', 'src-tauri/tauri.conf.json', 'src-tauri/tauri.ios.conf.json']) {
     copyFileSync(path.join(repository, relative), path.join(root, relative));
   }
@@ -76,6 +77,10 @@ test('asset compiler flags belong to the generated Xcode project before any buil
   const config = JSON.parse(readFileSync(spec, 'utf8'));
   assert.deepEqual(config.include, ['project.yml']);
   assert.equal(config.settings.base.ASSETCATALOG_OTHER_FLAGS, '$(inherited) --standalone-icon-behavior all');
+  assert.deepEqual(config.targets.bilikara_iOS.sources, ['sample-b.ts', 'SOURCE.md'].map(name => ({
+    path: path.join(root, 'resources/cast-samples', name),
+    buildPhase: {copyFiles: {destination: 'resources', subpath: 'cast-samples'}},
+  })));
   assert.deepEqual(calls, [['xcodegen', ['generate', '--spec', spec]]]);
   assert.equal(readFileSync(path.join(project, 'project.yml'), 'utf8'), original);
   rmSync(spec);symlinkSync(path.join(project, 'project.yml'), spec);
@@ -100,7 +105,30 @@ test('iOS cast candidates embed the framework without linking it into startup', 
     {framework, link:false, embed:true, codeSign:false},
   ]);
   assert.equal(readFileSync(path.join(project, 'project.yml'), 'utf8'), original);
-  assert.equal(JSON.parse(readFileSync(configureIosAssetCompilation(root, () => {}), 'utf8')).targets, undefined);
+  const withoutFramework = JSON.parse(readFileSync(configureIosAssetCompilation(root, () => {}), 'utf8'));
+  assert.equal(withoutFramework.targets.bilikara_iOS.dependencies, undefined);
+  assert.equal(withoutFramework.targets.bilikara_iOS.sources.length, 2);
+});
+
+test('offline cast samples retain the recorded hash and fail for missing, linked or tampered package files', t => {
+  const root = fixture(t), resources = path.join(root, 'resources/cast-samples');
+  const packaged = path.join(root, 'bilikara.app/cast-samples');
+  cpSync(resources, packaged, {recursive: true});
+  assert.deepEqual(verifyIosCastSamples(packaged), {
+    sample_sha256: '8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3', files: 2,
+  });
+  const sample = path.join(packaged, 'sample-b.ts'), bytes = readFileSync(sample);
+  const changed = Buffer.from(bytes); changed[188] ^= 1;
+  writeFileSync(sample, changed);
+  assert.throws(() => verifyIosCastSamples(packaged), /sample_integrity/);
+  rmSync(sample);
+  assert.throws(() => verifyIosCastSamples(packaged), /file_missing/);
+  symlinkSync(path.join(resources, 'sample-b.ts'), sample);
+  assert.throws(() => verifyIosCastSamples(packaged), /file_invalid/);
+  rmSync(sample); writeFileSync(sample, bytes);
+  writeFileSync(path.join(packaged, 'SOURCE.md'), 'unbound source notice');
+  assert.throws(() => verifyIosCastSamples(packaged), /sample_source/);
+  assert.deepEqual(readFileSync(path.join(resources, 'sample-b.ts')), bytes);
 });
 
 test('actual Tauri icon generation uses the sole logo and never rewrites desktop/Android project assets', {timeout: 60000}, t => {
@@ -157,6 +185,7 @@ test('final app requires one Host scene and both independent external roles, wit
 test('native macOS normalizes compiled icons without modifying the app seal',
   {skip: process.platform !== 'darwin' && 'Requires native plutil/sips; real IPA/device qualification is separate'}, t => {
     const root = fixture(t), app = path.join(root, 'bilikara.app'); mkdirSync(app);
+    cpSync(path.join(root, 'resources/cast-samples'), path.join(app, 'cast-samples'), {recursive: true});
     const plist = path.join(app, 'Info.plist'); writeFileSync(plist, JSON.stringify(info), 'utf8');
     assert.equal(spawnSync('/usr/bin/plutil', ['-convert', 'xml1', plist], {encoding: 'utf8'}).status, 0);
     writeFileSync(path.join(app, 'Assets.car'), 'test-only catalog marker');

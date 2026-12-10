@@ -88,6 +88,93 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
     assert.deepEqual(errors, []);
   });
 
+for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics exposes TXT/ZIP Files and share actions with guarded native results`,
+  {skip:process.platform!=='linux',timeout:90000},async t=>{
+    const directory=ownedDirectory('ios diagnostic bridge');t.after(()=>rmSync(directory,{recursive:true,force:true}));
+    const host=await RunningHost.start(alpha,directory,[directory,path.join(root,'static')],isolatedEnvironment(directory),true);t.after(()=>host.close());
+    const browser=await engine.launch();t.after(()=>browser.close());
+    const context=await browser.newContext({viewport:{width:320,height:568},hasTouch:true});
+    await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+    await context.addInitScript(()=>{
+      localStorage.setItem('bilikara.update.automatic','false');window.iosDiagnosticRequests=[];
+      window.webkit={messageHandlers:{bilikaraPlatform:{postMessage(raw){const r=JSON.parse(raw);
+        if(r.action==='sync-dock')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:false}));
+        if(r.action==='native-media')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
+        if(['save-diagnostics','share-diagnostics'].includes(r.action))iosDiagnosticRequests.push(r);
+      }}}};
+    });
+    const script=readFileSync(new URL('../static/ios-platform.js',import.meta.url),'utf8');
+    await context.addInitScript(script.replace('"__BILIKARA_IOS_ORIGIN__"',JSON.stringify(host.base)));
+    let prepares=0;
+    await context.route('**/*',async route=>{const u=new URL(route.request().url());if(u.origin!==host.base)return route.abort();
+      if(u.pathname==='/api/diagnostics/prepare')prepares++;
+      if(['/', '/index.html'].includes(u.pathname)){const r=await route.fetch();return route.fulfill({response:r,body:(await r.text()).replace('data-host-platform="android"','data-host-platform="ios"')});}return route.continue();});
+    const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
+    await page.locator('[data-android-page="my"]').click();await page.locator('#android-open-settings').click();
+    const controls='#diagnostic-copy-button,#diagnostic-format-select,#diagnostic-package-button,#diagnostic-share-button';
+    let count=0;
+    for(const [language,theme,width,height,format,sharing,status] of [
+      ['zh','light',320,568,'txt',false,'saved'],
+      ['en','dark',393,650,'zip',true,'shared'],
+      ['ja','blue',768,600,'txt',true,'cancelled'],
+      ['ja','blue',320,500,'zip',false,'failed'],
+    ]){
+      await page.setViewportSize({width,height});
+      await page.evaluate(({language,theme})=>{setLanguage(language);document.documentElement.dataset.theme=theme;},{language,theme});
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      if(!await page.locator('#diagnostic-format-select').isVisible()){
+        if(await page.locator('#work-rail-settings').isVisible())await page.locator('#work-rail-settings').click();
+        else {await page.locator('[data-android-page="my"]').click();await page.locator('#android-open-settings').click();}
+      }
+      await page.evaluate(async()=>{
+        await document.fonts.ready;
+        const root=document.getElementById('host-workspace-settings');
+        await Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity&&root?.contains(a.effect?.target)&&a.effect.target.checkVisibility?.({contentVisibilityAuto:true})!==false).map(a=>a.finished));
+        await new Promise(requestAnimationFrame);
+      });
+      await page.locator('#diagnostic-format-select').selectOption(format);
+      assert.equal(await page.locator('#diagnostic-text-button').isVisible(),false,'Android-only share-text entry is not duplicated');
+      assert.equal(await page.locator('#diagnostic-format-select').getAttribute('aria-label'),await page.evaluate(()=>t('service.diagnosticsFormat')));
+      const layout=await page.locator(controls).evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {height:r.height,width:r.width,left:r.left,right:r.right,overflow:node.scrollWidth-node.clientWidth};}));
+      assert.ok(layout.every(r=>r.height>=44&&r.width>=44&&r.left>=0&&r.right<=width+1&&r.overflow<=1),JSON.stringify({language,theme,layout}));
+      const button=page.locator(sharing?'#diagnostic-share-button':'#diagnostic-package-button');
+      await button.click();count++;
+      await page.waitForFunction(n=>iosDiagnosticRequests.length===n,count);
+      const request=await page.evaluate(()=>iosDiagnosticRequests.at(-1));
+      assert.equal(request.action,sharing?'share-diagnostics':'save-diagnostics');assert.equal(request.diagnostic_format,format);
+      assert.equal(prepares,count,'each action prepares one fresh token');
+      await page.locator('#diagnostic-package-button').dispatchEvent('click');await page.locator('#diagnostic-share-button').dispatchEvent('click');
+      assert.equal(await page.evaluate(()=>iosDiagnosticRequests.length),count,'duplicate actions remain guarded');
+      assert.equal(await page.locator(controls).evaluateAll(nodes=>nodes.every(n=>n.disabled)),true);
+      assert.equal(await button.getAttribute('aria-busy'),'true');
+      // The Rust service supplies the actual requested representation. UIKit is
+      // an explicit transport fixture, never a device/provider qualification.
+      const artifact=await host.request(`/api/diagnostics/prepared/${request.diagnostic_token}?format=${format}`);
+      assert.equal(artifact.status,200);assert.match(artifact.headers['content-type'],format==='txt'?/^text\/plain/:/^application\/zip/);
+      if(format==='zip')assert.equal(artifact.body.subarray(0,2).toString(),'PK');else assert.ok(artifact.body.toString('utf8').length>50);
+      assert.equal((await host.request(`/api/diagnostics/prepared/${request.diagnostic_token}?format=${format}`)).status,404,'prepared token is single-use');
+      if(sharing){const a=request.anchor;assert.ok(a&&a.x>=0&&a.y>=0&&a.width>0&&a.height>0&&a.x+a.width<=1.000001&&a.y+a.height<=1.000001);}
+      await page.evaluate(()=>BilikaraIosPlatform._receive({...iosDiagnosticRequests.at(-1),ok:true,data:{status:'choosing'}}));
+      assert.equal(await button.isDisabled(),true);assert.equal(await button.getAttribute('aria-busy'),'true');
+      await page.evaluate(status=>BilikaraIosPlatform._receive({...iosDiagnosticRequests.at(-1),ok:true,data:{status,errorCode:status==='failed'?'ios_export_failed':null,errorMessage:'private provider detail'}}),status);
+      await page.waitForFunction(()=>!state.diagnosticsBusy);
+      assert.equal(await page.locator(controls).evaluateAll(nodes=>nodes.every(n=>!n.disabled)),true);
+      assert.equal(await button.getAttribute('aria-busy'),null);
+      assert.doesNotMatch(await page.locator('body').innerText(),/private provider detail/);
+    }
+    // A genuine non-iOS page never shows the new format/share controls.
+    const other=await browser.newContext({viewport:{width:393,height:650},hasTouch:true});
+    await other.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+    await other.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
+    await other.route('**/*',route=>new URL(route.request().url()).origin===host.base?route.continue():route.abort());
+    const android=await other.newPage();await android.goto(host.base);await android.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
+    await android.locator('[data-android-page="my"]').click();await android.locator('#android-open-settings').click();
+    assert.equal(await android.locator('#diagnostic-format-control').isVisible(),false);
+    assert.equal(await android.locator('#diagnostic-share-button').isVisible(),false);
+    assert.deepEqual(errors,[]);
+  });
+
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS export dialog keeps guards until Files confirms saved or cancelled`,
   {skip:process.platform!=='linux',timeout:90000},async t=>{
     const directory=ownedDirectory('ios export bridge');t.after(()=>rmSync(directory,{recursive:true,force:true}));

@@ -213,10 +213,10 @@ test('Android diagnostics bridge passes only the token and selected format', asy
   }
 });
 
-test('diagnostic controls select the supported Android bridge and guard the whole operation', async () => {
+test('diagnostic controls select only supported platform bridges and guard the whole operation', async () => {
   const source = readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
   const actions = source.slice(source.indexOf('async function exportAndroidDiagnostics('),source.indexOf('async function copyDiagnosticsMarkdown('));
-  for (const [platform, supported] of [['desktop',false], ['ios',false], ['android','unsupported'], ['android','failed'], ['android',true]]) {
+  for (const [platform, supported] of [['desktop',false], ['ios',false], ['ios','partial'], ['ios',true], ['android','unsupported'], ['android','failed'], ['android',true]]) {
     const dataset = {nativeHost:'true',hostPlatform:platform};
     const calls = [], messages = [];
     const pause = Promise.withResolvers();
@@ -226,8 +226,8 @@ test('diagnostic controls select the supported Android bridge and guard the whol
         setAttribute(key,val){this[key]=val;},removeAttribute(key){delete this[key];},addEventListener(_,listener){assert.ok(!this.click,'single click listener');this.click=listener;},
         removeEventListener(_,listener){assert.equal(this.click,listener);delete this.click;}};
     }
-    const copy=button('copy'), txt=button('txt'), zip=button('zip');
-    txt.hidden=true;
+    const copy=button('copy'), txt=button('txt'), zip=button('zip'), share=button('share'), format={hidden:true};
+    txt.hidden=true;share.hidden=true;
     const bridge={environment: async () => {
         if (supported === 'failed') throw new Error('bridge unavailable');
         return supported === 'unsupported' ? {diagnostics_export:'true'} : {diagnostics_export:supported};
@@ -237,13 +237,25 @@ test('diagnostic controls select the supported Android bridge and guard the whol
         calls.push(args);
       },
       copyDiagnostics: async token => {calls.push([token]);throw Object.assign(new Error(),{code:'diagnostics_clipboard_too_large'});}};
-    const context={window:{BilikaraAndroidPlatform:bridge},document:{documentElement:{dataset},getElementById:() => ({dataset:{}})},
+    const iosBridge=supported===true?{available:()=>true,saveDiagnostics(){},shareDiagnostics(){}}
+      :supported==='partial'?{available:()=>true,saveDiagnostics(){}}:undefined;
+    const context={window:{BilikaraAndroidPlatform:bridge,BilikaraIosPlatform:iosBridge},document:{documentElement:{dataset},getElementById:() => ({dataset:{}})},
       state:{},t:key=>key,setAppMessage:(...args)=>messages.push(args),
-      elements:{diagnosticCopyButton:copy,diagnosticTextButton:txt,diagnosticPackageButton:zip},
+      elements:{diagnosticCopyButton:copy,diagnosticTextButton:txt,diagnosticPackageButton:zip,diagnosticShareButton:share,diagnosticFormatControl:format},
       copyDiagnosticsMarkdown(){calls.push("legacy-copy");},downloadDiagnosticsPackage(){},
+      exportIosDiagnostics(button,sharing){assert.equal(button,share);assert.equal(sharing,true);calls.push('ios-share');},
       diagnosticResponse:async path=>{calls.push(path);await pause.promise;return {json:async()=>({data:{token:'once'}})};}};
     await vm.runInNewContext(actions+'\nsetupDiagnosticsButtons()',context);
-    if (platform !== 'android') {
+    if (platform === 'ios') {
+      assert.equal(copy.click,context.copyDiagnosticsMarkdown);
+      assert.equal(zip.click,supported===true?context.downloadDiagnosticsPackage:undefined);
+      assert.equal(share.hidden,supported!==true);
+      assert.equal(format.hidden,supported!==true);
+      assert.equal(dataset.diagnosticsExport,supported===true?'true':undefined);
+      assert.equal(txt.hidden,true,'Android TXT share action is not reused as a Files action');
+      if(supported===true){share.click();assert.deepEqual(calls,['ios-share']);}
+      else assert.equal(share.click,undefined,'a missing share capability exposes no partial native tool group');
+    } else if (platform !== 'android') {
       assert.equal(copy.click,context.copyDiagnosticsMarkdown);
       assert.equal(zip.click,context.downloadDiagnosticsPackage);
       assert.equal(txt.hidden,true);

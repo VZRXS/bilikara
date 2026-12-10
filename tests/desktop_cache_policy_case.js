@@ -15,10 +15,19 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
     for(let n=0;n<5;n++){await okay("/api/state");await new Promise(r=>setTimeout(r,180));}
     assert.equal((await stats()).media.length,expected);
   };
-  await page.locator("#cache-settings-toggle").click();
+  const openPlaybackPreferences=async()=>{
+    await page.locator("#cache-settings-toggle").click();
+    await page.locator("#runtime-playback-preferences").click();
+    await page.locator('#host-workspace-settings:not([hidden]):not([inert])').waitFor({state:"visible"});
+    await page.locator("#cache-quality-select").waitFor({state:"visible"});
+  };
+  // Persistent quality/HiRes preferences now live in Settings;
+  // the runtime shortcut must navigate there before the real controls act.
+  await openPlaybackPreferences();
   await page.locator("#cache-quality-select").selectOption("1080P 高清");
   await page.waitForFunction(()=>state.data.cache_policy.video_quality==="1080P 高清");
   await page.locator('label[for="cache-hires-checkbox"]').click();
+  await page.locator("#cache-settings-toggle").click();
   await page.locator("#cache-limit-slider").focus();await page.locator("#cache-limit-slider").press("Home");
   await page.waitForFunction(()=>state.data.cache_policy.max_cache_items===1 && !state.data.cache_policy.audio_hires);
   const stored=await inspectPersisted();
@@ -26,7 +35,11 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
   assert.equal(await inspectPersisted(),stored,"Rejected mixed patch must preserve the entire stored policy");
   await caps(3); // The existing quality service maps this to 480P, not requested 1080P.
   await control("delay");
+  // Cache window and downloader selection remain active runtime controls. Close the popup
+  // after the authoritative update so later Settings actions remain reachable.
   await page.locator("#cache-download-source-select").selectOption("native");
+  await page.waitForFunction(()=>state.data.cache_policy.download_source==="native");
+  await page.locator("#cache-settings-toggle").click();
   await until(async()=> (await stats()).media.some(v=>v.path==="/video.mp4" && v.quality==="32"));
   const started=Date.now();await okay("/api/player/volume",{volume_percent:41});assert.ok(Date.now()-started<1500,"Playback settings blocked behind a media job");
   await caps(4); // Replace the delayed old attempt with a narrower actual decode limit.
@@ -171,7 +184,7 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
   await page.waitForFunction(()=>state.data.current_item.cache_status==="ready",null,{timeout:25000});
   assert.equal((await okay("/api/state")).cache_policy.video_quality,"720P 高清");
   await page.waitForFunction(()=>state.data.cache_policy.usage_bytes>0);
-  await page.locator("#cache-settings-toggle").click();await capture("cache-policy-restarted.png",page);
+  await openPlaybackPreferences();await capture("cache-policy-restarted.png",page);
   assert.deepEqual(errors,[]);
   await fs.writeFile(path.join(evidence,"cache-policy-summary.json"),JSON.stringify({passed:true,desktopCounts:[1,2,4,5],disabledCachingSupported:false,actualRustJobs:true,delayedReplacement:true,deferredPreferences:true,hiresFlac:true,effectiveNoop:true,atomicRejectedPatch:true,restartPersistence:true,transientPlayerFacts:true,remoteViewport:[375,812],realDataChannel:false,consoleErrors:errors,browserWarnings},null,2));
 };

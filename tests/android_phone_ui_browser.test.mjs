@@ -365,6 +365,9 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
   const trigger = page.locator('#android-remote-switch');
   for (const lang of ['en','ja','zh']) {
     await page.evaluate(lang=>setLanguage(lang),lang);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    // The wordmark scales only when its slot is too narrow, never below 3/4 of 27px.
+    assert.ok(await page.locator('.host-brand h1').evaluate(n=>parseFloat(getComputedStyle(n).fontSize))>=20.25);
     const box = await trigger.boundingBox(), brand = await page.locator('.host-brand h1').boundingBox();
     const dual = await page.locator('#presentation-settings-toggle').boundingBox();
     assert.ok(brand.x+brand.width <= box.x+1 && box.x+box.width <= dual.x+1, JSON.stringify({lang, brand, box, dual}));
@@ -373,6 +376,12 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
     assert.ok(dual.x+dual.width <= 360);
     assert.equal(await trigger.getAttribute('aria-label'),await page.evaluate(()=>t('remoteMode.enter')));
   }
+  // With room beside the actions the wordmark keeps its full 27px size.
+  await page.setViewportSize({width:412,height:760});
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.host-brand h1')).fontSize==='27px');
+  const roomyBrand = await page.locator('.host-brand h1').boundingBox(), roomyBox = await trigger.boundingBox();
+  assert.ok(roomyBrand.x+roomyBrand.width <= roomyBox.x+1, JSON.stringify({roomyBrand, roomyBox}));
+  await page.setViewportSize({width:360,height:760});
   const back = () => page.evaluate(()=>window.bilikaraHostBack());
   await trigger.click();
   assert.equal(await back(),true);
@@ -946,6 +955,44 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
   for(const login of [{state:'failed',login_url:'https://account.bilibili.com/fixture'}, {state:'waiting',login_url:'https://account.bilibili.com.evil.test/'},{state:'logged_in',logged_in:true,login_url:'https://account.bilibili.com/fixture'}]){
     await page.evaluate(login=>renderBBDownLogin(login),login);assert.equal(await page.locator('#bbdown-login-link').isVisible(),false);
     assert.equal(await page.locator('#bbdown-login-link').getAttribute('href'),null);
+  }
+});
+
+// Account sync adds a roster action (and a capacity status) above the form.
+// Only the badge stage may take the spare height: the add action follows its
+// field and the badges follow the form, with the tools resident below them.
+test('phone and landscape Users keep the form, add action and badges together with account sync',{skip:!nativePhoneAvailable,timeout:120000},async t=>{
+  const {page,host}=await open(t,chromium,{viewport:{width:360,height:740}});
+  await host.api('/api/session-users/add',{name:'Second singer'});await go(page,'users');
+  await page.locator('.session-user-badge').nth(1).waitFor();
+  for(const viewport of [{width:360,height:740},{width:393,height:844},{width:412,height:915},{width:1180,height:820}]){
+    await page.setViewportSize(viewport);await settle(page);
+    for(const sync of ['off','roster','capacity']){
+      // Toggle and measure in one task so a live snapshot cannot hide the roster in between.
+      const g=await page.evaluate(sync=>{
+        state.data.user_sync={...(state.data.user_sync||{}),enabled:sync!=='off',status:sync==='off'?'unconfigured':'ready',generation:1,singer_capacity_reached:sync==='capacity'};
+        window.BilikaraUserSync.sync();
+        const box=s=>{const n=document.querySelector(s);if(!n||!n.getClientRects().length)return null;const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
+        return {layout:document.documentElement.dataset.hostLayout,panel:box('#session-users-panel'),roster:box('#user-sync-roster'),capacity:box('#user-sync-roster-capacity'),
+          form:box('#session-user-form'),input:box('#session-user-input'),add:box('#session-user-form button'),badge:box('.session-user-badge'),tools:box('.session-user-tools')};
+      },sync);
+      const label=JSON.stringify({viewport,sync,g});
+      assert.equal(Boolean(g.roster),sync!=='off',label);assert.equal(Boolean(g.capacity),sync==='capacity',label);
+      if(viewport.width<1000){
+        assert.equal(g.layout,'portrait',label);
+        assert.ok(Math.abs((g.roster||g.form).top-g.panel.top)<=1,'the first visible control starts the unframed page: '+label);
+        assert.ok(g.add.top-g.input.bottom>=8&&g.add.top-g.input.bottom<=12,'the add action follows its field: '+label);
+      }else assert.ok(Math.abs(g.add.top-g.input.top)<1,'the wide form keeps its field and action on one row: '+label);
+      assert.ok(g.form.height<=g.add.bottom-g.input.top+1,'the form owns no spare height: '+label);
+      assert.ok(g.badge.top-g.add.bottom>=8&&g.badge.top-g.add.bottom<=24,'the badges follow the form: '+label);
+      if(g.roster){
+        const above=g.capacity||g.roster;
+        assert.ok(g.form.top-above.bottom>=8&&g.form.top-above.bottom<=12,'the form follows the sync rows: '+label);
+        if(g.capacity)assert.ok(g.capacity.top-g.roster.bottom>=4&&g.capacity.top-g.roster.bottom<=8,label);
+      }
+      assert.ok(g.tools.top>=g.badge.bottom,'tools stay below the badges: '+label);
+      assert.ok(g.panel.bottom-g.tools.bottom>=0&&g.panel.bottom-g.tools.bottom<=24,'tools stay resident at the panel bottom: '+label);
+    }
   }
 });
 

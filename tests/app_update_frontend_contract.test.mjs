@@ -263,6 +263,7 @@ function indicatorState() {
     failed: { state: "failed", operation: "check", include_preview: false, updated_at: 5, error: "offline" },
     installable: { state: "available", include_preview: false, updated_at: 6, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.8.1", auto_update_supported: true, release_url: "https://example.test/v0.8.1" },
     viewOnly: { state: "available", include_preview: false, updated_at: 7, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.8.2", auto_update_supported: false, release_url: "https://example.test/v0.8.2" },
+    viewOnlyIos: { state: "available", include_preview: false, updated_at: 7.5, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.9.1", auto_update_supported: false, manual_download_only: true, release_url: "https://github.com/VZRXS/bilikara/releases/tag/v0.9.1" },
     stalePreview: { state: "available", include_preview: true, updated_at: 8, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.9.0-preview.1", auto_update_supported: true },
   })) {
     state.data.app_update = update;
@@ -291,7 +292,19 @@ function indicatorState() {
   state.updatePreviewEnabled = true;
   await checkAppUpdate({});
 
-  process.stdout.write(JSON.stringify({ states, posts, confirms, opened, messages, messagesBeforeActions }));
+  state.updatePreviewEnabled = false;
+  state.data.app_update = { state: "available", include_preview: false, updated_at: 12, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.9.1", auto_update_supported: false, manual_download_only: true, release_url: "https://github.com/VZRXS/bilikara/releases/tag/v0.9.1" };
+  const nativeOpened=[];let finishOpening;
+  globalThis.BilikaraHostUpdates={manualRelease:true,openRelease:url=>{nativeOpened.push(url);return new Promise(resolve=>{finishOpening=resolve;});}};
+  const opening=checkAppUpdate({});
+  await checkAppUpdate({});
+  const nativeBusy=elements.updateCheckButton.disabled&&elements.updateCheckButton.attributes['aria-busy']==='true';
+  finishOpening({opened:true});await opening;
+  globalThis.BilikaraHostUpdates.openRelease=async()=>{throw Error('native refusal');};
+  await checkAppUpdate({});
+  const nativeFailure=messages.at(-1);
+
+  process.stdout.write(JSON.stringify({ states, posts, confirms, opened, messages, messagesBeforeActions, nativeOpened, nativeBusy, nativeFailure }));
 })().catch((error) => { process.stderr.write(String(error)); process.exit(1); });
 `);
 result = (await this.run_node(script));
@@ -312,6 +325,8 @@ assert.ok(hasContent(result["states"][name]["badge"]));
 assert.deepEqual(result["states"]["installable"]["button"], "service.update:");
 assert.deepEqual(result["states"]["installable"]["status"], "");
 assert.deepEqual(result["states"]["viewOnly"]["button"], "service.viewVersion:v0.8.2");
+assert.deepEqual(result["states"]["viewOnlyIos"]["button"], "service.openReleasePage:");
+assert.deepEqual(result["states"]["viewOnlyIos"]["status"], "service.iosUpdateManualHint:");
 assert.ok(!hasContent(result["states"]["automaticOff"]["settings"]));
 assert.ok(!hasContent(result["states"]["automaticOff"]["badge"]));
 assert.deepEqual(result["states"]["automaticOff"]["button"], "service.checkUpdate:");
@@ -323,6 +338,9 @@ assert.deepEqual(Array.from(Array.from(iterableValues(result["posts"]))).map((po
 assert.deepEqual(result["confirms"].length, 1);
 assert.deepEqual(result["confirms"][0]["type"], "install-app-update");
 assert.deepEqual(result["opened"], ["https://example.test/v0.8.2"]);
+assert.deepEqual(result["nativeOpened"], ["https://github.com/VZRXS/bilikara/releases/tag/v0.9.1"]);
+assert.equal(result["nativeBusy"], true);
+assert.deepEqual(result["nativeFailure"], {message:"mobile.externalLinkUnavailable:", isError:true});
 }
 };
 test("AppUpdateFrontendTest.test_shared_update_actions_keep_platform_installers_separate", async () => { const instance = Object.create(AppUpdateFrontendTest); await instance.setUpClass(); await instance.test_shared_update_actions_keep_platform_installers_separate(); });

@@ -10,7 +10,7 @@ function fixture({url = 'http://127.0.0.1:12345/', frame = false, nativeFailure 
   document.visibilityState = 'visible';
   let next = 0;
   const context = vm.createContext({URL, Uint8Array, crypto: webcrypto, Event, CustomEvent,
-    Response,AbortController,DOMException,TextEncoder,
+    Response,AbortController,DOMException,TextEncoder,innerWidth:400,innerHeight:800,
     location: new URL(url), document, setTimeout(fn, delay) {const id = ++next; timers.set(id, fn); timerDelays.set(id, delay); return id;},
     clearTimeout(id) {timers.delete(id); timerDelays.delete(id);}, addEventListener: events.addEventListener.bind(events),
     dispatchEvent: events.dispatchEvent.bind(events), webkit: {messageHandlers: {bilikaraPlatform: {postMessage(value) {
@@ -80,6 +80,22 @@ test('timeouts and page retirement release guards and late replies cannot resolv
   assert.equal(page.sent.filter(item => item.action === 'cancel').length, 2);
   const other = fixture(); const newRequest = other.api.openLoginLink('https://account.bilibili.com/');
   other.reply(request); other.reply(other.sent[0]); await newRequest;
+});
+
+test('release-page opener waits for the native result and rejects a stale document reply', async () => {
+  const page=fixture();
+  const url='https://github.com/VZRXS/bilikara/releases/tag/v0.9.1';
+  let finished=false;
+  const opening=page.api.openReleasePage(url).then(()=>{finished=true;});
+  const request=page.sent.at(-1);
+  assert.equal(request.action,'open-release-page');assert.equal(request.url,url);
+  page.reply(request,{document_id:'b'.repeat(32)});await Promise.resolve();assert.equal(finished,false);
+  page.reply(request);await opening;assert.equal(finished,true);
+  const refused=page.api.openReleasePage(url);
+  page.reply(page.sent.at(-1),{data:{opened:false}});await assert.rejects(refused,/ios_platform_failed/);
+  const retired=page.api.openReleasePage(url);
+  page.events.dispatchEvent(new Event('pagehide'));await assert.rejects(retired,/retired/);
+  assert.equal(page.timers.size,0);
 });
 
 test('returning from external login requests one state refresh; failures hide native payloads', async () => {
@@ -206,49 +222,115 @@ test('iOS diagnostics hands only a one-time token to Files', async () => {
   const request = page.sent.at(-1);
   assert.equal(request.action, 'save-diagnostics');
   assert.equal(request.diagnostic_token, token);
-  assert.deepEqual(Object.keys(request).sort(), ['action', 'diagnostic_token', 'document_id', 'id', 'schema_version']);
+  assert.equal(request.diagnostic_format, 'zip');
+  assert.deepEqual(Object.keys(request).sort(), ['action', 'diagnostic_format', 'diagnostic_token', 'document_id', 'id', 'schema_version']);
   page.reply(request, {data:{status:'choosing'}});
   assert.equal(page.timers.size, 0);
   page.reply(request, {data:{status:'saved'}});
   assert.equal(await saving, 'saved');
 });
 
-test('the owned iOS Host prepares a diagnostic ZIP once and waits for Files', async () => {
+test('iOS sharing keeps its token, format and clamped presentation anchor without completing on presentation', async () => {
+  const page = fixture(), token = 'a'.repeat(43);
+  const button = {getBoundingClientRect:()=>({left:-20,top:760,right:100,bottom:820})};
+  const sharing = page.api.shareDiagnostics(token, 'txt', button);
+  const request = page.sent.at(-1);
+  assert.equal(request.action, 'share-diagnostics');
+  assert.equal(request.diagnostic_format, 'txt');
+  assert.deepEqual(request.anchor, {x:0,y:0.95,width:0.25,height:0.05});
+  let terminal = false; sharing.then(()=>{terminal=true;});
+  page.reply(request, {data:{status:'choosing'}}); await Promise.resolve();
+  assert.equal(terminal, false); assert.equal(page.timers.size, 0);
+  page.reply(request, {document_id:'f'.repeat(32),data:{status:'shared'}}); await Promise.resolve();
+  assert.equal(terminal, false);
+  page.reply(request, {data:{status:'shared'}}); assert.equal(await sharing, 'shared');
+  const cancelled = page.api.shareCastReport();
+  const report = page.sent.at(-1);
+  assert.deepEqual(Object.keys(report).sort(), ['action','document_id','id','schema_version']);
+  assert.equal(report.action, 'share-cast-report');
+  page.reply(report, {data:{status:'cancelled'}}); assert.equal(await cancelled, 'cancelled');
+  const failed = page.api.shareDiagnostics(token, 'zip');
+  page.reply(page.sent.at(-1), {data:{status:'saved'}});
+  await assert.rejects(failed, /ios_export_failed/, 'a Files status is not a completed share');
+  for (const args of [[token,'html'],['../private','txt'],[token,'TXT']]) {
+    const count = page.sent.length;
+    await assert.rejects(page.api.shareDiagnostics(...args), /options/);
+    await assert.rejects(page.api.saveDiagnostics(...args), /options/);
+    assert.equal(page.sent.length, count);
+  }
+  const retired = page.api.shareDiagnostics(token, 'zip');
+  page.reply(page.sent.at(-1), {data:{status:'choosing'}});
+  page.events.dispatchEvent(new Event('pagehide')); await assert.rejects(retired, /retired/);
+});
+
+test('the owned iOS Host prepares each diagnostic once and waits for save/share terminal results', async () => {
   const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
-  const action = app.slice(app.indexOf('async function downloadDiagnosticsPackage()'),
+  const action = app.slice(app.indexOf('async function exportIosDiagnostics('),
     app.indexOf('// Mobile hosts end without the desktop exit cleanup'));
   const token = 'a'.repeat(43), calls = [], messages = [];
   let picker = Promise.withResolvers();
   const state = {diagnosticsBusy:false};
-  const save = vm.runInNewContext(action + '\ndownloadDiagnosticsPackage', {
+  const label = {dataset:{i18n:'service.saveDiagnostics'},textContent:''};
+  const button = {disabled:false,querySelector:()=>label};
+  const elements = {diagnosticPackageButton:button,diagnosticShareButton:button,diagnosticFormatSelect:{value:'zip'}};
+  const actions = vm.runInNewContext(action + '\n({save:downloadDiagnosticsPackage,share:()=>exportIosDiagnostics(elements.diagnosticShareButton,true)})', {
     document:{documentElement:{dataset:{nativeHost:'true', hostPlatform:'ios'}}},
-    state, setDiagnosticsBusy:busy => {state.diagnosticsBusy = busy;},
+    state, elements, setDiagnosticsBusy:busy => {state.diagnosticsBusy = busy;},
     setAppMessage:(...args) => messages.push(args), t:key => key,
     diagnosticResponse:async path => {calls.push(path);return {json:async()=>({data:{token}})};},
     saveTauriBackendDownload:() => assert.fail('iOS does not use the desktop command'),
-    window:{BilikaraIosPlatform:{saveDiagnostics:value => {calls.push(value);return picker.promise;}}},
+    window:{BilikaraIosPlatform:{saveDiagnostics:(value,format) => {calls.push([value,format]);return picker.promise;},
+      shareDiagnostics:(value,format,anchor)=>{assert.equal(anchor,button);calls.push([value,format]);return picker.promise;}}},
   });
-  const pending = save();
-  await save();
+  const pending = actions.save();
+  await actions.save();
   assert.equal(state.diagnosticsBusy, true);
   picker.resolve('saved');
   await pending;
-  assert.deepEqual(calls, ['/api/diagnostics/prepare', token]);
+  assert.deepEqual(calls, ['/api/diagnostics/prepare', [token,'zip']]);
   assert.deepEqual(messages, [['service.diagnosticsGenerating'], ['service.diagnosticsSaved']]);
   assert.equal(state.diagnosticsBusy, false);
   picker = Promise.withResolvers();
-  const cancelled = save();
+  elements.diagnosticFormatSelect.value = 'txt';
+  const cancelled = actions.save();
   picker.resolve('cancelled');
   await cancelled;
   assert.deepEqual(messages.at(-1), ['']);
   assert.equal(state.diagnosticsBusy, false);
+  assert.deepEqual(calls.at(-1), [token,'txt']);
   picker = Promise.withResolvers();
-  const failed = save();
+  const sharing = actions.share();
+  await actions.share();
+  assert.equal(state.diagnosticsBusy, true);
+  picker.resolve('shared'); await sharing;
+  assert.deepEqual(messages.at(-1), ['service.diagnosticsShareCompleted']);
+  assert.equal(label.dataset.i18n, 'service.saveDiagnostics');
+  picker = Promise.withResolvers();
+  const failed = actions.share();
   await Promise.resolve();
   picker.reject(new Error('private cache path'));
   await failed;
   assert.deepEqual(messages.at(-1), ['service.diagnosticsExportFailed', true]);
   assert.equal(state.diagnosticsBusy, false);
+});
+
+test('iOS diagnostic controls remain unavailable until the owned bridge supplies both destinations', async () => {
+  const app=readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
+  const source=app.slice(app.indexOf('async function setupDiagnosticsButtons()'),app.indexOf('async function refreshAndroidDiagnosticsSupport()'));
+  for(const ready of [false,true]){
+    const dataset={nativeHost:'true',hostPlatform:'ios'},calls=[];
+    const label={dataset:{i18n:'service.downloadDiagnostics'},textContent:''};
+    const control=()=>({hidden:true,addEventListener:(...args)=>calls.push(args),querySelector:()=>label});
+    const elements={diagnosticCopyButton:control(),diagnosticPackageButton:control(),diagnosticShareButton:control(),diagnosticFormatControl:control()};
+    const setup=vm.runInNewContext(source+'\nsetupDiagnosticsButtons',{document:{documentElement:{dataset}},elements,t:key=>key,
+      copyDiagnosticsMarkdown(){},downloadDiagnosticsPackage(){},exportIosDiagnostics(){},
+      window:{BilikaraIosPlatform:{available:()=>ready,saveDiagnostics(){},shareDiagnostics(){}}}});
+    await setup();
+    assert.equal(elements.diagnosticFormatControl.hidden,!ready);
+    assert.equal(elements.diagnosticShareButton.hidden,!ready);
+    assert.equal(dataset.diagnosticsExport,ready?'true':undefined);
+    assert.equal(calls.length,ready?3:1,'the copy action survives an unavailable platform bridge');
+  }
 });
 
 test('video opener has a separate action and retains document cancellation without login refresh',async()=>{

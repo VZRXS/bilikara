@@ -220,9 +220,9 @@ test('CI shared selection retains every public suite test exactly once, includin
     }
   }
   assert.deepEqual(new Set(plan.files), expected);
-  assert.equal(plan.duplicates, 16, 'V7 playback/clock, P0/OEM, network diagnostics and the user-sync frontend contract retain their shared aggregate coverage');
+  assert.equal(plan.duplicates, 19, 'V7 playback/clock, P0/OEM, network diagnostics, the user-sync frontend contract, and the playback-sheet and built-in Remote contracts already in other suites retain their shared aggregate coverage');
   const fast = selectTests(groups.frontend, scripts);
-  assert.equal(fast.duplicates, 14, 'frontend includes the already selected user-sync frontend contract');
+  assert.equal(fast.duplicates, 17, 'frontend includes the already selected user-sync frontend, playback-sheet and built-in Remote contracts');
   assert.ok(!fast.files.includes('tests/native_desktop_media.test.mjs'));
   assert.ok(fast.files.includes('tests/ios_playback_browser.test.mjs'));
   for (const selection of [fast, plan]) {
