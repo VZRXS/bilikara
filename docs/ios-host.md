@@ -223,12 +223,25 @@ and [local-network privacy](https://developer.apple.com/documentation/technotes/
 | Network/TLS | Existing Rust HTTP/TLS and Apple interface discovery. SDK linkage, platform trust and another device's LAN Remote are mandatory checks. |
 | Public Remote | Existing signaling/ICE/DataChannel protocol; iOS room authentication, initial identity/state and reconnection have not been qualified. |
 | QuickJS | iOS device/simulator bindgen enabled; actual C compilation and execution require the corresponding SDK. |
-| Exports | History, receiver reports and the diagnostic ZIP use the system Files picker. The diagnostic ZIP uses the shared redacted report and one-time download used by Android. Saving to a physical device or Files provider still requires Apple validation. |
+| Exports | History, receiver reports and diagnostic TXT/ZIP use the system Files picker. Diagnostics and receiver reports also offer UIKit system sharing. The shared Rust service still owns redaction and one-time prepared downloads; native files remain alive through the terminal picker/share result. iPhone/iPad providers, cancellation and sharing still require Apple validation. |
 | Automatic volume | The iOS shell selects the statically linked Rust AAC-LC/FLAC scanner. First enable must actually decode the current cached audio before confirming availability; old sidecars or a saved enable preference cannot qualify a new process. Device energy, interruptions and long playback remain unqualified. |
 | libav / Pure K / DLNA | Standard ARM64 device builds embed the shared cast framework. The Host loads it only from the app bundle and the common Cast Session negotiates L0/L1. A missing or incompatible framework leaves WebKit and Host startup available. |
-| Updates | iOS rejects the Android APK workflow. Version checks, installation guidance and upgrade retention require a separate iOS implementation. |
+| Updates | Read-only GitHub release checks use the installed version supplied by the iOS shell and the shared stable/preview policy. An available version exposes “View on GitHub”; a document-bound UIKit action opens only this project's release page. Any unsigned IPA provided there requires the user to handle signing/installation. No APK, OTA, in-app installer or signing credentials are accepted. Physical Safari handoff and retention after a manually installed IPA remain device checks. |
 | Audio session | A narrow Rust/Objective-C adapter selects `AVAudioSessionCategoryPlayback` before Host startup and reports fixed startup errors. It does not activate audio at launch or request a microphone. Actual activation and routing remain device checks. |
 | Lifecycle / audience | A scene-bound UIKit adapter discovers independent external scenes and opens the shared muted audience compositor only on explicit activation. Host audio and Rust state remain authoritative. Physical AirPlay/HDMI, interruptions and background playback still require device qualification. |
+
+The iOS checker reads GitHub's fixed `/releases/latest` endpoint for stable
+updates and a bounded release list for preview updates, following the
+[GitHub release API contract](https://docs.github.com/en/rest/releases/releases).
+It compares release versions without requiring an IPA asset to be attached.
+The current version comes from `NativeHost::set_app_version` during native
+startup; `native_environment` or other HTTP fields cannot override it.
+Requests are Host-authorized, time/size bounded and run outside the AppState
+lock. Missing/malformed metadata and network errors remain failures rather
+than claiming the installation is up to date. Android and desktop retain their
+existing update adapters; iOS exposes no installation operation. The release
+opener revalidates its exact HTTPS GitHub project path at the UIKit boundary,
+preserving frame, document-generation and cancellation checks.
 
 The display list reports unsupported, discovering, no independent targets,
 read failure, mirroring only, or selectable targets separately. AirPlay audio or system mirroring
@@ -617,6 +630,35 @@ Native Files providers, cancellation, retained-data playback during export and
 large libraries still require device acceptance; browser/native-service tests
 and a device-target build alone do not close those gates.
 
+Diagnostic tools expose the native ZIP/TXT selector, Save file and Share file
+only when the owned iOS bridge is available; the existing report-copy action
+remains. They use the compact Settings tool style with non-overlapping 44px
+targets, and the format selector retains its accessible translated name and
+system picker. Android and other clients retain their existing actions.
+Each save/share prepares a new bounded, redacted Rust artifact; the shell accepts
+only the prepared token and the enumerated format, never a caller path, URL or
+report body. The cast self-test offers the same native share adapter for its
+validated JSON report, alongside its existing Files action.
+
+`UIActivityViewController` presents from the Host's own controller. On iPad its
+popover source is the owned WebView and a validated normalized trigger rectangle,
+clamped to that view's current bounds; an absent/offscreen trigger uses the center
+without an arrow. Files/share presentation clears only the preparation deadline.
+Controls remain busy until UIKit reports saved/shared, cancellation or failure.
+A displayed sheet is not a successful share, and cancellation is not an error.
+Completion, explicit retirement and failed preparation remove only the operation's
+owned temporary directory; retirement keeps its file until dismissal completes.
+Late callbacks cannot resolve another document's request. Provider error details
+and temporary paths are not exposed in the UI.
+
+Shared Rust/client and bridge tests cover format/MIME/token bounds, one-time
+consumption, duplicate actions, stale documents and translated layouts. Linux
+Chromium/WebKit transport fixtures do not execute UIKit. The exact exported
+module can additionally be type-checked against pinned iOS Rust bindings, but an
+Apple SDK application build/link, signed final bundle, iPhone/iPad presentation,
+rotation/split view, Files/cloud providers, activity cancellation/extensions and
+file lifetime during app departure remain separate required acceptance checks.
+
 On mobile, the Bilibili account's first tap arms logout. An outside tap/focus,
 Host page or Settings change, app departure or hidden document disarms it.
 A second tap while still armed performs logout with the existing busy guard;
@@ -926,6 +968,18 @@ explicit output request still goes through Rust's existing authority/codec
 checks. Standard ARM64 device builds construct and verify the framework using the
 [iOS cast companion recipe](../media-libav/REBUILD.md#ios-cast-companion-artifact-check).
 The framework serves the network receiver through the shared Rust Cast Session.
+The receiver self-test also packages the existing fixed sample B and its
+`SOURCE.md` under the signed app's `cast-samples` directory. XcodeGen copies
+only those two files as resources. The pre-build configuration and final app
+verification require the recorded byte length and SHA-256 before accepting
+the package. A read-only iOS sample provider is registered from the executable's
+trusted app-bundle directory before the Host starts; it rejects missing files
+and resolved paths outside that directory. The shared self-test loader still
+owns bounded reading and checksum validation. Cleanup never removes signed
+resources. This makes the sample source available when no eligible cached song
+exists; it does not by itself prove receiver audio/video output. Final IPA
+inspection, cold/offline iPhone startup, self-test cancellation/retry and an
+actual receiver's picture and sound remain Apple/device acceptance checks.
 Local-network access still requires the user's approval. The standard app
 does not request Apple's restricted multicast entitlement, so SSDP discovery
 can be unavailable on a device. Manual DLNA description URL entry and authorized

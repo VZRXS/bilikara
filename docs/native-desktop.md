@@ -425,9 +425,9 @@ windows receive no authority. Missing/failed native preference reads suppress
 the optional hint. These are device-local UI preferences, not Runtime state,
 and carry no song, user, room or credential data.
 
-`npm run test:playback-sheet` is the explicit local rendered gesture gate, with
-the same cached native alpha/Chromium and synthetic-media prerequisites as the
-restart gate. It tests the default dock-to-sheet morph and a trusted local
+`npm run test:playback-sheet` is the rendered gesture gate, with the same cached
+native alpha/Chromium and synthetic-media prerequisites as the restart gate. CI
+runs it in the Linux frontend and shared groups. It tests the default dock-to-sheet morph and a trusted local
 comparison build of the bottom-slide variant; there is no product URL/storage
 selector. Both retain click/tap, keyboard, modal focus and document scroll
 ownership. The dock, expanded header, surface and ordinary buttons can start
