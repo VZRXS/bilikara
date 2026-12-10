@@ -301,7 +301,8 @@ No new Cloudflare secret is required: R2 continues using `R2_ACCOUNT_ID`,
 `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET`.
 
 Signed tag assets are `bilikara-vX.Y.Z[-preview.N]-android-arm64.apk`. The mirror
-waits for desktop and Android jobs, uploads all assets, and publishes the release
+waits for the configured six-target Bundle gate (including unsigned iOS),
+uploads all required assets and corresponding-source material, and publishes the release
 list plus per-tag/stable metadata. Metadata retains GitHub's SHA-256 digest.
 Android's versionCode mapping preserves preview-to-stable upgrades; downgrading
 to an older stable base is rejected by Android even if desktop offers that

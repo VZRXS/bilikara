@@ -40,7 +40,7 @@ Apple sysroots to QuickJS bindgen using SDK discovery and forwarded Cargo
 configuration, including when Xcode is opened separately. Build/dev commands
 retain `--locked`; the script does not download an
 SDK, disable TLS, install media CLIs or build the desktop backend. The current
-Xcode 27.1 sets an iOS 15.0 supported build floor in `tauri.ios.conf.json`;
+Xcode 27.1 build uses the iOS 15.0 deployment floor in `tauri.ios.conf.json`;
 this is not a declared minimum supported iOS version. Set the product support floor only after the WebKit,
 dependency and device matrix has been measured.
 The iOS configuration also declares `AVFAudio` in the generated Xcode target's
@@ -50,6 +50,58 @@ checks the final executable's system-framework dependencies.
 
 Development runs disable Tauri's separate development web server so the
 startup document and Host resources remain packaged and work without a PC.
+
+### Shared WebKit compatibility admission
+
+The iOS startup, Host and native-owned audience now select the shared
+`webview-compat.js` adapters by missing capability. This is a rendering choice,
+not a native permission: the exact bootstrap URL, Host origin, main-frame/view
+checks and document leases are unchanged. It does not add a hash/query mode to
+the iOS URL or admit Remote into the Host bridge. Android still requires its
+explicit legacy choice.
+
+The WebKit adapter keeps the original stylesheets, native animation methods and
+media implementation. It fills only missing primitives, inert input/focus
+handling, relational markers, viewport/container measurements and theme color
+tokens. It never takes the Chromium 83 stylesheet rewrite or its global motion
+reduction. Shared Host overflow declarations retain a `hidden` fallback when
+`clip` is not implemented. A missing color enhancement alone therefore no
+longer blocks iOS startup.
+
+Contextual search also retains the existing request owner when `requestSubmit`
+is missing: the existing submit button performs a native activation, with the
+folded form's inert state released only for that synchronous clear. Constraint
+validation, the submitter and loading guards still apply. Category-cover titles
+retain an 18px type / 8px inset baseline before container units enhance them;
+capable browsers keep the existing responsive scale.
+
+This is **not complete iOS 15.0 support**. The application uses native HTML
+`dialog.showModal()`, `show()` and `close()` for volume, statistics, user sync and
+cast self-test. There is no dialog/top-layer polyfill. Admission checks these
+methods and keeps a specific diagnostic on systems without them, before native
+startup IPC or navigation. Apple's release notes place dialog, `:has()`, dynamic
+viewport units, `Object.hasOwn` and `Array.at` in
+[Safari/iOS 15.4](https://developer.apple.com/documentation/safari-release-notes/safari-15_4-release-notes),
+[`inert` in 15.5](https://developer.apple.com/documentation/safari-release-notes/safari-15_5-release-notes),
+[container queries/units and `requestSubmit` in 16](https://developer.apple.com/documentation/safari-release-notes/safari-16-release-notes),
+and [`color-mix()` in 16.2](https://developer.apple.com/documentation/safari-release-notes/safari-16_2-release-notes).
+The new path targets the known missing UI capabilities on 15.4 and later;
+15.0–15.3 remain excluded by the real dialog requirement. The installation build
+floor stays 15.0; neither this admission path nor that setting is a claim that
+every player, audio route or external-display mode has been verified there.
+
+`tests/ios_webview_compat_browser.test.mjs` exercises real Chromium/Linux WebKit
+with selected APIs removed: input/focus restoration, theme changes, container
+and viewport updates, native-path preservation, and the real Rust Host's
+startup → Settings → history-statistics dialog flow. It also exercises the
+production contextual-search owner (unsubmitted draft, busy request and filter
+clear), native validation/submitter semantics, and category text geometry with
+the two unsupported container-unit declarations removed before parsing. These
+are behavioral fallback tests, not an emulator of historical WebKit's parser, accessibility
+tree, media stack or iOS window lifecycle. Real 15.4/15.5/15.8 execution and
+VoiceOver remain unverified. The test is part of `test:host-experience` in shared
+frontend CI; `test:ios-bootstrap` retains invalid-origin and strict-capability
+checks in the Apple build job.
 
 ### App name and icons
 
@@ -203,8 +255,15 @@ QR worker remains authoritative. Safari/Universal Link routing and actual iOS
 background/return behavior still require device qualification. Sharing and
 external-display operations remain separate capabilities.
 
-`Info.ios.plist` scopes cleartext WebKit access to the loopback IP and leaves
-arbitrary loads disabled. It declares the local-network purpose without
+`Info.ios.plist` scopes cleartext WebKit access to loopback and the literal
+private/link-local/CGNAT IPv4 ranges used by the isolated LAN Remote. It leaves
+all global arbitrary-load options disabled and declares `NSAllowsLocalNetworking`.
+Apple documents that IP-address connections are allowed by default in iOS 10–16;
+iOS 17 and later accept the explicit IP/CIDR `NSExceptionDomains` entries. See
+[Apple's local networking ATS rules](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking).
+The native Remote URL policy independently rejects self addresses, loopback,
+DNS aliases, public IPv4 and noncanonical invitations. The plist declares the
+local-network purpose without
 Bonjour services or multicast entitlements. Validate the generated and final
 application plist on each supported SDK. Loopback, incoming LAN TCP, outgoing
 LAN traffic, ATS and Rust TLS are distinct checks; see Apple's
@@ -219,22 +278,150 @@ and [local-network privacy](https://developer.apple.com/documentation/technotes/
 | Startup and HTTP | Shared in-process startup; iOS compile/link, WKWebView cookie/SSE/Range and reopen require Apple validation. |
 | Shared UI | The existing Host page receives `hostPlatform=ios` and uses the shared mobile navigation, Request pager and My/Settings components. CSS safe areas and an iOS VisualViewport adapter reserve input space. Native keyboard, rotation, gestures and iPhone/iPad layout still require device validation; no Android identity or legacy engine mode is injected. |
 | Playback | Existing split video/audio and WebKit path; iOS attenuation/zero volume reuse the same Web Audio gain used by boost and pitch. Gesture, offset with DSP, tracks, Signalsmith, drift and physical output require real-device measurements. |
-| Player fullscreen | iOS uses the same in-app fullscreen container and media/DSP nodes, with a main-frame UIKit appearance command. Cache-ready video/audio are required for entry; exit remains available. Status-bar/home-indicator restoration, safe areas and physical device behavior still require Apple validation. |
+| Player fullscreen | iOS uses the same in-app fullscreen container and media/DSP nodes, with a main-frame UIKit appearance command. Entry requires a current item and the existing fullscreen/presentation-transition guards; caching does not prevent entry. Exit remains available. Status-bar/home-indicator restoration, safe areas and physical device behavior still require Apple validation. |
 | Network/TLS | Existing Rust HTTP/TLS and Apple interface discovery. SDK linkage, platform trust and another device's LAN Remote are mandatory checks. |
 | Public Remote | Existing signaling/ICE/DataChannel protocol; iOS room authentication, initial identity/state and reconnection have not been qualified. |
+| In-app Remote | The native Host can scan another Host’s LAN or existing fixed-public-room invitation and present an isolated, nonpersistent WKWebView. Rust owns a suspension lease; returning restores only the still-current program and keeps it paused. Navigation, scene, camera and peer-page compatibility remain device checks; the Host bridge is never granted to Remote. |
 | QuickJS | iOS device/simulator bindgen enabled; actual C compilation and execution require the corresponding SDK. |
-| Export/fonts | Shared renderer is present; mobile renderer registration, font discovery, system sharing and temporary-file ownership remain to be implemented/verified. |
+| Exports | History CSV/images (ZIP for multiple images), receiver-report JSON and diagnostic TXT/ZIP use the system Files picker. Diagnostics and receiver reports also offer UIKit system sharing. The shared Rust service still owns redaction and one-time prepared downloads; native files remain alive through the terminal picker/share result. iPhone/iPad providers, cancellation and sharing still require Apple validation. |
 | Automatic volume | The iOS shell selects the statically linked Rust AAC-LC/FLAC scanner. First enable must actually decode the current cached audio before confirming availability; old sidecars or a saved enable preference cannot qualify a new process. Device energy, interruptions and long playback remain unqualified. |
 | libav / Pure K / DLNA | Standard ARM64 device builds embed the shared cast framework. The Host loads it only from the app bundle and the common Cast Session negotiates L0/L1. A missing or incompatible framework leaves WebKit and Host startup available. |
-| Updates | iOS rejects the Android APK workflow. Version checks, installation guidance and upgrade retention require a separate iOS implementation. |
+| Updates | Read-only GitHub release checks use the installed version supplied by the iOS shell and the shared stable/preview policy. An available version exposes “View on GitHub”; a document-bound UIKit action opens only this project's release page. Any unsigned IPA provided there requires the user to handle signing/installation. No APK, OTA, in-app installer or signing credentials are accepted. Physical Safari handoff and retention after a manually installed IPA remain device checks. |
 | Audio session | A narrow Rust/Objective-C adapter selects `AVAudioSessionCategoryPlayback` before Host startup and reports fixed startup errors. It does not activate audio at launch or request a microphone. Actual activation and routing remain device checks. |
 | Lifecycle / audience | A scene-bound UIKit adapter discovers independent external scenes and opens the shared muted audience compositor only on explicit activation. Host audio and Rust state remain authoritative. Physical AirPlay/HDMI, interruptions and background playback still require device qualification. |
+
+The iOS checker reads GitHub's fixed `/releases/latest` endpoint for stable
+updates and a bounded release list for preview updates, following the
+[GitHub release API contract](https://docs.github.com/en/rest/releases/releases).
+It compares release versions without requiring an IPA asset to be attached.
+The current version comes from `NativeHost::set_app_version` during native
+startup; `native_environment` or other HTTP fields cannot override it.
+Requests are Host-authorized, time/size bounded and run outside the AppState
+lock. Missing/malformed metadata and network errors remain failures rather
+than claiming the installation is up to date. Android and desktop retain their
+existing update adapters; iOS exposes no installation operation. The release
+opener revalidates its exact HTTPS GitHub project path at the UIKit boundary,
+preserving frame, document-generation and cancellation checks.
+
+The iOS update adapter currently has no native preferences store. Automatic
+check and preview choices use the Host page's origin-localStorage. The shared
+listener normally reuses the saved port from `host-network.json`; an ordinary
+restart therefore does not inherently change origin. If that port cannot be
+rebound, the listener can select another port, and the iOS adapter has no
+cross-origin migration for these choices. Recreated/cleared website storage and
+reinstallation also need separate retention checks. This is narrower than the
+desktop/Android native preference guarantee; do not report it as aligned.
 
 The display list reports unsupported, discovering, no independent targets,
 read failure, mirroring only, or selectable targets separately. AirPlay audio or system mirroring
 does not establish an app-owned external scene. No hidden view or forced scene
 activation is used to manufacture an available display. AirPlay/HDMI device
 acceptance remains outstanding.
+
+### In-app Remote and the local Host suspension contract
+
+The Playback toolbar’s “Switch to Remote” action reuses the shared QR reader. A LAN invitation must name a
+canonical literal private/link-local/CGNAT IPv4 address, an explicit nonzero port
+and `/remote`, `/remote/` or `/remote.html`. Native admission compares it against
+all actual local interface addresses; failure to enumerate interfaces cannot
+prove that a LAN destination is another device. Public-room admission accepts
+only the existing `https://rtc.kevinx96.icu` origin, exact room/join/expiry fields
+and a live invitation. The QR target is validated again in native code. The
+Host's own public invitation is refused before stopping its room.
+
+The current local Host and peer Remote are different roles. The original Host
+page remains at its exact native loopback origin. The peer page gets a new
+`WKWebViewConfiguration`, nonpersistent website storage and an empty user-content
+controller. It receives no Host script, message handler, Tauri capability,
+bootstrap token or native JSON client. Its main document can navigate only to
+the admitted origin's Remote paths; Host root/bootstrap routes, popups,
+subframes, custom schemes and cross-origin redirects are refused. This is a
+navigation and privilege boundary, not a new general-purpose network proxy.
+Closing the presentation disposes of that ephemeral peer session; cookies and
+login state are not copied from the Host or retained for the next entry.
+
+Before presenting Remote, the trusted Host pauses through the existing player
+control protocol and waits for the matching paused observation and an empty
+control FIFO. A currently connected/casting or managed-output session must be
+disconnected by the user first. Already released, retained receiver/room
+metadata and historical discovery errors do not count as active output;
+ongoing room work still blocks admission. Its public Host room is stopped
+through the existing room owner. Rust then atomically admits a Host-only
+suspension lease tied to client, Host document and a fresh attempt receipt. The lease stores the actual
+state epoch, playback generation, item incarnation, selected audio variant and
+finite observed position. New player commands, play-now and output-session
+mutations fail with the normal `409 host_remote_mode` contract under their
+actual AppState mutation lock; commands are neither discarded nor falsely
+acknowledged. Ordinary queue edits and cache work may continue.
+
+After admission, the Host retires its current renderer and waits for its actual
+native stop receipt before another view is presented. Cancel/Escape can stop
+this handoff wait without cancelling or resolving the native retirement
+promise. The ordinary Host load path still waits on that same fence. Once
+native presentation begins, cancellation and its admission deadline request
+closure but keep the bridge promise pending until native release and dismissal
+finish. Receiving an inactive Rust lease alone is not proof that UIKit has
+closed the peer view. Native presentation is admitted only from an active Host
+scene and sends `presented` only from UIKit's presentation completion. Real
+external dismissal or scene disconnection closes the owned session; a system
+panel that merely covers the Remote does not count as dismissal.
+
+Native Return ends the exact lease, suspends the peer's media, dismisses the
+controller and then replies to the still-current Host document. Position is
+restored only when epoch, generation, item incarnation and selected track still
+match; return stays paused until explicit playback. If a queue edit removed or
+replaced the original item, the obsolete checkpoint is discarded and the
+current item retains the pause hold. A repeated exact end receipt is read-only:
+it may return the still-valid paused checkpoint, but cannot rewind a new program
+or a subsequently accepted play command. A lost begin reply is recovered by
+reading the authoritative Host snapshot and matching document, client and
+attempt before ending it. An older attempt cannot release a new lease. Every
+newly admitted Host document first obtains a presentation-only native closed
+receipt, even if its first Rust snapshot already says `active=false`.
+Both normal bootstrap restart and BFCache restart remain fenced until that
+receipt. A BFCache-style document renewal retires the old async operation
+scope: delayed replies and cleanup from the old document cannot end a new
+lease, clear its fence or restore stale media. The new scope resets the
+confirmation status and obtains its own native-close receipt. It can then recover an abandoned lease using its exact Host-only
+receipt; later unsolicited state updates do not automatically cancel a new
+session. An interrupted wait retains the fence and the same toolbar action retries
+native-close confirmation rather than beginning another handoff. A recreated
+Host may perform its ordinary bootstrap program restart; that new generation
+discards the obsolete position while retaining pause. Same-document Return
+preserves position when the complete identity still matches. If a newer
+accepted Play already cleared the authoritative return hold, a late close
+reply cannot reinstate its old position or paused hint.
+
+The native Return/Reload controls remain outside the peer page, use the system
+appearance, safe areas and at least 44-point targets, and stay available for
+load/redirect/HTTP failure. Invitation expiry prevents a stale public reload.
+Public HTTPS uses the existing live-camera path when available. LAN HTTP uses
+the existing file/capture input fallback under the browser's ordinary
+secure-context restrictions, as Android already does. The point-of-song Remote
+may scan a receiver/room QR; it is not itself the receiver. Validate public live
+camera and LAN gallery/system capture separately. This feature grants a peer
+no additional camera or native permissions.
+
+The Host/Audience WebKit compatibility profile described above is not injected
+into this separate Remote. The peer supplies its own page and scripts. In
+particular, an older LAN Host or currently deployed public Remote is not proven
+to support iOS 15.4 by the Host compatibility patch. Reusing the shared Remote
+protocol does not establish old-WebKit, background-playback or device-camera
+qualification.
+
+Reproducible checks are `tests/ios_remote_mode.test.mjs`,
+`tests/ios_platform.test.mjs`, `tests/ios_remote_mode_browser.test.mjs`, the
+`ios_remote_policy` / `ios_bridge_policy` Rust integration tests and the Runtime
+`remote_mode` tests plus the retained-room disconnect/reconnect regression.
+The Chromium/WebKit scenarios use the actual Rust native JSON/HTTP service,
+QR decoder and media renderer, including lost begin replies, stalled retirement
+cancellation, a removed current song and replacement documents with either an
+active lease or an inactive lease whose native view is still closing. Each
+scenario uses a separate Host to preserve the fixture output bound. Only UIKit
+presentation is a fixture. Unit tests exercise synthetic document renewal and
+late continuations; they do not qualify real WebKit BFCache lifecycle behavior. An Apple SDK build/link and physical iPhone/iPad tests must still
+verify initial LAN consent, actual peer resources, camera/gallery, audio
+retirement, scene changes, modal cancellation and the independent Return path.
 
 ### Independent iOS audience display
 
@@ -338,10 +525,9 @@ retain WebKit text selection and its ordinary callout. No page-wide gesture or
 context-menu cancellation is installed, so rename, native input selection,
 keyboard activation, paging and the existing drag owners keep their behavior.
 
-Android TLS/JNI, window preferences, media visibility workarounds, export and
-platform commands remain Android adapters. iOS continues to use the existing
-WebKit player path. System sharing remains unavailable; validated Bilibili login
-links use the main-frame bridge described above. Startup still runs only
+Android TLS/JNI, window preferences, media visibility workarounds and platform
+commands remain Android adapters. iOS saves supported exports through Files.
+Validated Bilibili login links use the main-frame bridge described above. Startup still runs only
 once per process; reloading or restoring the page never starts another Host.
 
 The iOS fullscreen bridge changes only the existing Tao view controller's
@@ -618,6 +804,35 @@ Native Files providers, cancellation, retained-data playback during export and
 large libraries still require device acceptance; browser/native-service tests
 and a device-target build alone do not close those gates.
 
+Diagnostic tools expose the native ZIP/TXT selector, Save file and Share file
+only when the owned iOS bridge is available; the existing report-copy action
+remains. They use the compact Settings tool style with non-overlapping 44px
+targets, and the format selector retains its accessible translated name and
+system picker. Android and other clients retain their existing actions.
+Each save/share prepares a new bounded, redacted Rust artifact; the shell accepts
+only the prepared token and the enumerated format, never a caller path, URL or
+report body. The cast self-test offers the same native share adapter for its
+validated JSON report, alongside its existing Files action.
+
+`UIActivityViewController` presents from the Host's own controller. On iPad its
+popover source is the owned WebView and a validated normalized trigger rectangle,
+clamped to that view's current bounds; an absent/offscreen trigger uses the center
+without an arrow. Files/share presentation clears only the preparation deadline.
+Controls remain busy until UIKit reports saved/shared, cancellation or failure.
+A displayed sheet is not a successful share, and cancellation is not an error.
+Completion, explicit retirement and failed preparation remove only the operation's
+owned temporary directory; retirement keeps its file until dismissal completes.
+Late callbacks cannot resolve another document's request. Provider error details
+and temporary paths are not exposed in the UI.
+
+Shared Rust/client and bridge tests cover format/MIME/token bounds, one-time
+consumption, duplicate actions, stale documents and translated layouts. Linux
+Chromium/WebKit transport fixtures do not execute UIKit. The exact exported
+module can additionally be type-checked against pinned iOS Rust bindings, but an
+Apple SDK application build/link, signed final bundle, iPhone/iPad presentation,
+rotation/split view, Files/cloud providers, activity cancellation/extensions and
+file lifetime during app departure remain separate required acceptance checks.
+
 On mobile, the Bilibili account's first tap arms logout. An outside tap/focus,
 Host page or Settings change, app departure or hidden document disarms it.
 A second tap while still armed performs logout with the existing busy guard;
@@ -752,8 +967,9 @@ forward/back gestures; their final controls can scroll above the dock and
 keyboard. Bounded Request and Users lists retain resident
 pagination/editing tools at the available bottom edge. History rows keep their
 natural height; short Queue layouts use intrinsic content tracks and put scroll
-padding on their actual whole-list scroll owner. The Web dock explicitly
-occupies the same grid column when content extends behind it.
+padding on their actual whole-list scroll owner. The Web dock occupies the
+same grid column as the stage/background beneath it; this does not extend
+My, Settings or Queue scrollports behind the dock.
 
 My uses independent 14px rounded settings groups, shared theme-aware fill,
 14px inner insets and 12px gaps. Visible functional rows within a group use
@@ -927,6 +1143,18 @@ explicit output request still goes through Rust's existing authority/codec
 checks. Standard ARM64 device builds construct and verify the framework using the
 [iOS cast companion recipe](../media-libav/REBUILD.md#ios-cast-companion-artifact-check).
 The framework serves the network receiver through the shared Rust Cast Session.
+The receiver self-test also packages the existing fixed sample B and its
+`SOURCE.md` under the signed app's `cast-samples` directory. XcodeGen copies
+only those two files as resources. The pre-build configuration and final app
+verification require the recorded byte length and SHA-256 before accepting
+the package. A read-only iOS sample provider is registered from the executable's
+trusted app-bundle directory before the Host starts; it rejects missing files
+and resolved paths outside that directory. The shared self-test loader still
+owns bounded reading and checksum validation. Cleanup never removes signed
+resources. This makes the sample source available when no eligible cached song
+exists; it does not by itself prove receiver audio/video output. Final IPA
+inspection, cold/offline iPhone startup, self-test cancellation/retry and an
+actual receiver's picture and sound remain Apple/device acceptance checks.
 Local-network access still requires the user's approval. The standard app
 does not request Apple's restricted multicast entitlement, so SSDP discovery
 can be unavailable on a device. Manual DLNA description URL entry and authorized
@@ -1026,8 +1254,11 @@ The approved light phone backdrop adds a viewport-wide white gradient, from
 colors and page frames stay transparent; dark/blue and landscape Host keep
 their existing backdrop. It adds no overlay node or backdrop-filter layer.
 
-Both iOS runtime settings use their native HTML selects without an overlaid
-combobox, mirrored value or custom popover. The OS owns keyboard/assistive
+The iOS quality and downloader controls use their native HTML selects without
+an overlaid combobox, mirrored value or custom popover. Quality and Hi-Res stay
+in phone My quick settings; downloader and playback engine are under Settings
+→ Playback & downloads. The original controls and change handlers remain the
+owners after that navigation split. The OS owns keyboard/assistive
 input and Picker opening, selection and cancellation. Closed-field CSS keeps
 the existing pill; platform picker materials may differ. System Picker,
 VoiceOver, 200% text and ZH/EN/JA theme acceptance remain device-unverified.

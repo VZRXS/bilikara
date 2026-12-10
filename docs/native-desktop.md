@@ -278,12 +278,17 @@ preserve their coverage. Remaining Python verification and publication
 entries stay explicit; these cutovers do not publish a release or retire all CI
 Python requirements.
 
-`python -m bilikara` is the Source entry; `start_bilikara.sh` and the debug-log
-wrappers use the same module. They retain Python HTTP/SSE transport around Rust
-AppState, yt-dlp orchestration and explicit media-CLI compatibility routing.
+`python deprecated/run_source.py -m bilikara` is the retained Source entry;
+`start_bilikara.sh` and the debug-log wrappers forward through that same runner.
+The application and frozen compatibility modules live in `deprecated/bilikara/`,
+retaining the logical `bilikara` imports without a root shim. The runner changes
+module discovery only for that process and its children; it does not change the
+working directory or move the resource/data/FFI roots. These adapters retain
+Python HTTP/SSE around Rust AppState, yt-dlp orchestration and explicit
+media-CLI compatibility routing.
 The native Host disables yt-dlp and ships no media CLI, so replacing those Source
 entries with the native launcher would change their supported behavior.
-`scripts/dev_smoke_test.py` exercises these Source routes;
+`python deprecated/run_source.py scripts/dev_smoke_test.py` exercises these Source routes;
 `scripts/libav_manifest.py` still serves `bilikara.ffmpeg_vendor`.
 Source HTTP/FFI, loader/result-validation and media-routing tests remain active
 Python consumers until their faithful replacements are covered. These are
@@ -594,12 +599,22 @@ each successful target uploads its own artifact for seven days even if another
 fails. Optional iOS Ad Hoc requires an explicit trusted manual branch build and
 valid Apple credentials. Unsigned IPA still requires independent resigning.
 
-Full CI uses one static five-platform matrix: Linux, Windows, macOS, Android
-and iOS. Docs and frontend plans skip that whole matrix before expansion. Gate
-checks the actual complete matrix definition and its required aggregate result;
-no platform-result API lookup is needed. The matrix is a JSON flow mapping
-(valid YAML) so Gate can check the exact executed target set without another
-parser dependency. Changes to that definition must update its completeness tests.
+Full CI uses one static 14-job platform/suite matrix: Linux, Windows, macOS,
+Android and iOS, plus Linux libav, companion, two cast shards, native business
+and four shared shards. Docs and frontend plans skip that whole matrix before
+expansion. Gate validates the complete matrix definition and its aggregate
+result, then reads all attempts through the paginated Jobs API with the existing
+`actions: read` permission. Each platform/suite job's latest exact-name execution
+must be completed and successful within Gate's workflow-call prefix; a newer
+failed, cancelled, skipped or incomplete execution cannot borrow an older success.
+Partial reruns may reuse successful jobs that were not rerun. Each dedicated
+Linux suite also requires a successful `Verify Linux suite execution` step.
+Missing or duplicate executions, incomplete responses and API failures fail
+closed. Lightweight plans retain their explicit expected skips without an API
+lookup. The matrix uses JSON flow mappings (valid YAML), allowing Gate to verify
+the exact target set without another parser dependency. Changes to that
+definition must update its completeness tests; [docs/ci.md](ci.md) owns the
+detailed execution contract.
 Keep `Gate` as the required CI status check: platform checks are intentionally
 absent on Docs/Frontend runs. Existing rules requiring individual platform checks
 must migrate to Gate; verify repository/ruleset settings before integration. Bundle uses one matrix containing only the
@@ -1552,7 +1567,7 @@ evict an older song or write an unrestorable oversized backup.
 Run `cargo test --manifest-path rust-runtime/Cargo.toml --locked --test queue_ordering_r7`
 for the R7 golden/concurrency/departure cases. The same source is exercised through
 real Native Host/LAN HTTP by `npm run test:native-host`, retained Python Host HTTP
-by `python -m unittest tests.test_queue_ordering_r7`, and Chromium/WebKit by
+by `python deprecated/run_source.py -m unittest tests.test_queue_ordering_r7`, and Chromium/WebKit by
 `node --test tests/queue_ordering_browser.test.mjs`. These Linux checks do not
 qualify physical iOS/Android, AirPlay, DLNA receivers or packaged platform products.
 
@@ -1724,7 +1739,9 @@ Host permission (`player_settings.ear_monitor_enabled`, default true). It also
 covers browser restrictions, demand-driven AAC conversion, the independent
 256 MiB `.ear` storage budget and anonymous diagnostic-package fields.
 
-Host's output settings show **LAN ear monitor → Allow LAN ear monitoring**.
+The desktop **Tools & Devices** rail destination shows **LAN ear monitor →
+Allow LAN ear monitoring**. Phone Host puts the same section at the top of
+**My → Settings**, keeping its five primary dock entries.
 Only Host may change the permission through `POST /api/ear-monitor/settings`;
 Remote clients consume the dedicated LAN interfaces and the capability flag.
 See the service contract for shutdown/lease behavior and current error codes.
