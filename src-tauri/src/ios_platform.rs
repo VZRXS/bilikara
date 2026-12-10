@@ -149,6 +149,11 @@ define_class!(
                         request.action == "retire",
                     );
                     crate::ios_http::cancel(&request.document_id, None, request.action == "retire");
+                    crate::ios_remote::cancel(
+                        &request.document_id,
+                        None,
+                        request.action == "retire",
+                    );
                     ivars.back.retire();
                     if let Some(dock) = ivars.dock.borrow_mut().take() {
                         dock.remove();
@@ -169,7 +174,7 @@ define_class!(
                         | "share-cast-report"
                         | "share-diagnostics"
                 ) {
-                    if ivars.pending.borrow().is_some() {
+                    if ivars.pending.borrow().is_some() || crate::ios_remote::busy() {
                         reply_data(&view, &request.document_id, request.id, None);
                     } else {
                         let source = if let Some(options) = request.export {
@@ -206,7 +211,39 @@ define_class!(
                     }
                     return;
                 }
+                if request.action == "open-remote-mode" {
+                    if ivars.pending.borrow().is_some() || ivars.fullscreen.borrow().is_some() {
+                        reply_data(&view, &request.document_id, request.id, None);
+                    } else {
+                        crate::ios_remote::start(
+                            &view,
+                            ivars.policy.clone(),
+                            request.document_id,
+                            request.id,
+                            request.url.unwrap(),
+                            request.remote.unwrap(),
+                            ivars.json_client.clone(),
+                        );
+                    }
+                    return;
+                }
                 if request.action == "native-media" {
+                    if crate::ios_remote::busy()
+                        && request
+                            .native_media
+                            .as_ref()
+                            .is_some_and(|value| value["method"] == "command")
+                    {
+                        reply_data(
+                            &view,
+                            &request.document_id,
+                            request.id,
+                            Some(
+                                serde_json::json!({"accepted":false,"code":"host-remote-mode","retirement_pending":false}),
+                            ),
+                        );
+                        return;
+                    }
                     let result = ivars.media.borrow_mut().as_mut()
                         .map(|media| media.request(request.native_media.unwrap()))
                         .unwrap_or_else(|| serde_json::json!({"accepted":false,"code":"native-unavailable","retirement_pending":false}));
@@ -269,10 +306,36 @@ define_class!(
                     );
                     return;
                 }
+                if request.action == "wait-remote-mode-close" {
+                    crate::ios_remote::wait_closed(
+                        &view,
+                        ivars.policy.clone(),
+                        request.document_id,
+                        request.id,
+                    );
+                    return;
+                }
+                if request.action == "cancel-remote-mode" {
+                    if !crate::ios_remote::cancel(&request.document_id, Some(request.id), false) {
+                        // The exact container has already closed or was never
+                        // admitted. Do not touch a different document/id; let
+                        // this caller reconcile only its own Rust receipt.
+                        reply_data(
+                            &view,
+                            &request.document_id,
+                            request.id,
+                            Some(serde_json::json!({
+                                "status":"failed","errorCode":"ios_remote_cancelled","native_closed":true
+                            })),
+                        );
+                    }
+                    return;
+                }
                 let mut pending = ivars.pending.borrow_mut();
                 if request.action == "cancel" {
                     crate::ios_export::cancel(&request.document_id, Some(request.id), false);
                     crate::ios_http::cancel(&request.document_id, Some(request.id), false);
+                    crate::ios_remote::cancel(&request.document_id, Some(request.id), false);
                     crate::ios_fullscreen::cancel(
                         &mut ivars.fullscreen.borrow_mut(),
                         &request.document_id,
@@ -302,7 +365,11 @@ define_class!(
                         "open-release-page" => release_page_url(value),
                         _ => None,
                     });
-                if pending.is_some() || crate::ios_export::busy() || url.is_none() {
+                if pending.is_some()
+                    || crate::ios_export::busy()
+                    || crate::ios_remote::busy()
+                    || url.is_none()
+                {
                     drop(pending);
                     reply(&view, &request.document_id, request.id, false);
                     return;

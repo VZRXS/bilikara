@@ -1,0 +1,847 @@
+//! An unprivileged peer Remote, presented above (never navigated into) Host.
+//! A new ephemeral WKWebView owns no Host user scripts, message handlers,
+//! bootstrap token, native HTTP client, Tauri IPC, or persistent cookie store.
+use crate::{
+    ios_bridge_policy::{HostFramePolicy, RemoteOptions},
+    ios_platform::{HostWebView, reply_data},
+    ios_remote_policy::RemoteTarget,
+};
+use bilikara_runtime::native_host::{NativeJsonClient, NativeJsonRequest};
+use block2::{DynBlock, RcBlock};
+use objc2::{
+    DefinedClass, MainThreadOnly, Message, define_class, msg_send,
+    rc::{Retained, Weak},
+    runtime::{AnyObject, NSObject, ProtocolObject},
+    sel,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSError, NSHTTPURLResponse, NSNotificationCenter, NSObjectProtocol,
+    NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+};
+use objc2_ui_kit::{
+    UIButton, UIButtonType, UIColor, UIControlEvents, UIControlState, UILabel,
+    UIModalPresentationStyle, UIResponder, UISceneActivationState, UIView, UIViewController,
+};
+use objc2_web_kit::{
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKUserContentController, WKWebViewConfiguration,
+    WKWebsiteDataStore,
+};
+use std::{
+    cell::{Cell, RefCell},
+    sync::Mutex,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Language {
+    Chinese,
+    English,
+    Japanese,
+}
+impl Language {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "zh" | "zh-CN" => Some(Self::Chinese),
+            "en" => Some(Self::English),
+            "ja" => Some(Self::Japanese),
+            _ => None,
+        }
+    }
+    fn text(self, key: &str) -> &'static str {
+        match (self, key) {
+            (Self::English, "close") => "Return to Host",
+            (Self::Japanese, "close") => "Host に戻る",
+            (_, "close") => "返回 Host",
+            (Self::English, "retry") => "Reload",
+            (Self::Japanese, "retry") => "再読み込み",
+            (_, "retry") => "重新加载",
+            (Self::English, "loading") => "Connecting to Remote…",
+            (Self::Japanese, "loading") => "Remote に接続中…",
+            (_, "loading") => "正在连接点歌台…",
+            (Self::English, "expired") => {
+                "This invitation has expired. Return to Host and scan a new code."
+            }
+            (Self::Japanese, "expired") => {
+                "招待の有効期限が切れました。Host に戻り、新しいコードを読み取ってください。"
+            }
+            (_, "expired") => "邀请已过期，请返回 Host 扫描新二维码。",
+            (Self::English, "blocked") => "This link cannot open inside Remote.",
+            (Self::Japanese, "blocked") => "このリンクは Remote 内では開けません。",
+            (_, "blocked") => "此链接不能在点歌台内打开。",
+            (Self::English, _) => {
+                "Remote could not load. Check the Host and local network access, then reload or return."
+            }
+            (Self::Japanese, _) => {
+                "Remote を読み込めません。Host とローカルネットワーク権限を確認して再読み込みするか、Host に戻ってください。"
+            }
+            _ => "点歌台加载失败。请检查对端 Host 和局域网权限，重新加载或返回。",
+        }
+    }
+}
+
+struct Session {
+    host: Weak<HostWebView>,
+    policy: HostFramePolicy,
+    document: String,
+    id: u32,
+    controller: Option<Retained<RemoteController>>,
+    client: NativeJsonClient,
+    options: RemoteOptions,
+    closing: bool,
+    cancelled: bool,
+    failure: Option<&'static str>,
+    scene_observer: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(observer) = self.scene_observer.take() {
+            unsafe {
+                NSNotificationCenter::defaultCenter()
+                    .removeObserver(AsRef::<AnyObject>::as_ref(&*observer));
+            }
+        }
+    }
+}
+struct CloseWaiter {
+    host: Weak<HostWebView>,
+    policy: HostFramePolicy,
+    document: String,
+    id: u32,
+}
+thread_local! {
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static CLOSE_WAITER: RefCell<Option<CloseWaiter>> = const { RefCell::new(None) };
+}
+
+/// A new Host document may observe the old Rust lease already ended while its
+/// UIKit controller is still dismissing. This is a presentation-only fence;
+/// it cannot cancel an active Remote owned by this document or mutate Runtime.
+pub(crate) fn wait_closed(host: &HostWebView, policy: HostFramePolicy, document: String, id: u32) {
+    let old_closing = SESSION.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|session| session.document != document && session.closing)
+    });
+    match old_closing {
+        None => reply_data(
+            host,
+            &document,
+            id,
+            Some(serde_json::json!({"native_closed":true})),
+        ),
+        Some(true) => CLOSE_WAITER.with(|slot| {
+            *slot.borrow_mut() = Some(CloseWaiter {
+                host: Weak::new(host),
+                policy,
+                document,
+                id,
+            })
+        }),
+        Some(false) => reply_data(host, &document, id, None),
+    }
+}
+
+fn notify_closed_waiter() {
+    let waiter = CLOSE_WAITER.with(|slot| slot.borrow_mut().take());
+    let Some(waiter) = waiter else {
+        return;
+    };
+    let Some(host) = waiter.host.load() else {
+        return;
+    };
+    let current = unsafe { host.url() }.and_then(|url| url.absoluteString());
+    if current.is_some_and(|url| {
+        waiter
+            .policy
+            .allows(true, true, &url.to_string(), &url.to_string())
+    }) {
+        reply_data(
+            &host,
+            &waiter.document,
+            waiter.id,
+            Some(serde_json::json!({"native_closed":true})),
+        );
+    }
+}
+
+struct RemoteIvars {
+    page: Retained<HostWebView>,
+    close: Retained<UIButton>,
+    reload: Retained<UIButton>,
+    status: Retained<UILabel>,
+    target: RemoteTarget,
+    language: Language,
+    document: String,
+    id: u32,
+    failed: Cell<bool>,
+    closing: Cell<bool>,
+}
+
+define_class!(
+    #[unsafe(super(UIViewController, UIResponder, NSObject))]
+    #[name = "BilikaraIsolatedRemoteController"]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = RemoteIvars]
+    struct RemoteController;
+    unsafe impl NSObjectProtocol for RemoteController {}
+    unsafe impl WKNavigationDelegate for RemoteController {}
+    impl RemoteController {
+        #[unsafe(method(viewDidLayoutSubviews))]
+        fn layout(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidLayoutSubviews]; }
+            let Some(root) = self.view() else { return; };
+            let bounds = root.bounds();
+            let safe = root.safeAreaInsets();
+            let left = safe.left.max(8.0);
+            let right = safe.right.max(8.0);
+            let width = (bounds.size.width - left - right).max(0.0);
+            let top = safe.top;
+            let close_width = (width - 104.0).clamp(44.0, 180.0);
+            self.ivars().close.setFrame(rect(left, top, close_width, 44.0));
+            self.ivars().reload.setFrame(rect((bounds.size.width - right - 100.0).max(left), top, 100.0, 44.0));
+            let status_height = if self.ivars().status.isHidden() { 0.0 } else { 64.0 };
+            self.ivars().status.setFrame(rect(left + 6.0, top + 44.0, (width - 12.0).max(0.0), status_height));
+            let page_top = top + 44.0 + status_height;
+            self.ivars().page.setFrame(rect(0.0, page_top, bounds.size.width,
+                (bounds.size.height - page_top - safe.bottom).max(0.0)));
+        }
+        #[unsafe(method(viewDidDisappear:))]
+        fn disappeared(&self, animated: bool) {
+            unsafe { let _: () = msg_send![super(self), viewDidDisappear: animated]; }
+            // A file picker or fullscreen peer media may temporarily cover us.
+            // Only an actual dismissal loses the presentation relationship.
+            if !self.ivars().closing.get()
+                && (self.isBeingDismissed() || self.presentingViewController().is_none()) {
+                fail_and_close(&self.ivars().document, self.ivars().id, "ios_remote_dismissed");
+            }
+        }
+        #[unsafe(method(closeRemote:))]
+        fn close_remote(&self, _sender: &AnyObject) {
+            let _keep_alive = self.retain();
+            close(&self.ivars().document, self.ivars().id, true);
+        }
+        #[unsafe(method(reloadRemote:))]
+        fn reload_remote(&self, _sender: &AnyObject) { self.load(); }
+        // objc2-web-kit 0.3.2 gates WKWebView arguments to AppKit. The public
+        // UIKit selectors use our wrapper with WKWebView's actual superclass.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn navigation(&self, page: &HostWebView, action: &WKNavigationAction,
+            decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            let current = std::ptr::eq(page, &*self.ivars().page) && !self.ivars().closing.get();
+            let main = unsafe { action.targetFrame().is_some_and(|frame| frame.isMainFrame()) };
+            let allowed = current && unsafe { action.request().URL().and_then(|url| url.absoluteString()) }
+                .is_some_and(|url| self.ivars().target.allows_document(&url.to_string(), main));
+            decide.call((if allowed { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
+            if current && !allowed && unsafe {action.sourceFrame().is_some_and(|frame|frame.isMainFrame())} {
+                self.ivars().status.setText(Some(&NSString::from_str(self.ivars().language.text("blocked"))));
+                self.ivars().status.setHidden(false);
+                if let Some(root)=self.view(){root.setNeedsLayout();}
+            }
+        }
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn response(&self, page: &HostWebView, response: &WKNavigationResponse,
+            decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
+            let current = std::ptr::eq(page, &*self.ivars().page) && !self.ivars().closing.get();
+            let allowed = current && unsafe {
+                let raw = response.response();
+                response.isForMainFrame() && response.canShowMIMEType()
+                    && raw.URL().and_then(|url| url.absoluteString()).is_some_and(|url| self.ivars().target.allows_document(&url.to_string(), true))
+                    && raw.downcast::<NSHTTPURLResponse>().is_ok_and(|http| (200..300).contains(&http.statusCode()))
+            };
+            decide.call((if allowed { WKNavigationResponsePolicy::Allow } else { WKNavigationResponsePolicy::Cancel },));
+            if current && !allowed && unsafe {response.isForMainFrame()} { self.failure("failed"); }
+        }
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn finished(&self, page: &HostWebView, _navigation: Option<&AnyObject>) {
+            if !std::ptr::eq(page, &*self.ivars().page) || self.ivars().closing.get() || self.ivars().failed.get() { return; }
+            self.ivars().reload.setEnabled(true);
+            self.ivars().status.setHidden(true);
+            if let Some(root) = self.view() { root.setNeedsLayout(); }
+        }
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn provisional_failed(&self, page: &HostWebView, _navigation: Option<&AnyObject>, error: &NSError) { self.navigation_error(page, error); }
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn navigation_failed(&self, page: &HostWebView, _navigation: Option<&AnyObject>, error: &NSError) { self.navigation_error(page, error); }
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn terminated(&self, page: &HostWebView) {
+            if std::ptr::eq(page, &*self.ivars().page) { self.failure("failed"); }
+        }
+    }
+);
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| value.as_millis().min(u64::MAX as u128) as u64)
+}
+
+impl RemoteController {
+    fn new(
+        target: RemoteTarget,
+        language: Language,
+        document: String,
+        id: u32,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
+        unsafe {
+            let configuration = WKWebViewConfiguration::new(mtm);
+            configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+            // Explicitly start empty. In particular, never reuse Host's user
+            // content controller, process configuration, scripts or handlers.
+            configuration.setUserContentController(&WKUserContentController::new(mtm));
+            configuration
+                .preferences()
+                .setJavaScriptCanOpenWindowsAutomatically(false);
+            let _: () = msg_send![&configuration, setAllowsInlineMediaPlayback: true];
+            let _: () = msg_send![&configuration, setAllowsPictureInPictureMediaPlayback: false];
+            let page: Retained<HostWebView> = msg_send![HostWebView::alloc(mtm), initWithFrame: rect(0.0,0.0,1.0,1.0), configuration: &*configuration];
+            let _: () = msg_send![&page, setAllowsBackForwardNavigationGestures: false];
+            let close = UIButton::buttonWithType(UIButtonType::System, mtm);
+            close.setTitle_forState(
+                Some(&NSString::from_str(language.text("close"))),
+                UIControlState::Normal,
+            );
+            let reload = UIButton::buttonWithType(UIButtonType::System, mtm);
+            reload.setTitle_forState(
+                Some(&NSString::from_str(language.text("retry"))),
+                UIControlState::Normal,
+            );
+            let status = UILabel::new(mtm);
+            status.setNumberOfLines(0);
+            status.setTextColor(Some(&UIColor::secondaryLabelColor()));
+            let value = Self::alloc(mtm).set_ivars(RemoteIvars {
+                page,
+                close,
+                reload,
+                status,
+                target,
+                language,
+                document,
+                id,
+                failed: Cell::new(false),
+                closing: Cell::new(false),
+            });
+            let controller: Retained<Self> = msg_send![super(value), init];
+            let root = UIView::new(mtm);
+            root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            root.addSubview(&controller.ivars().page);
+            root.addSubview(&controller.ivars().close);
+            root.addSubview(&controller.ivars().reload);
+            root.addSubview(&controller.ivars().status);
+            controller.setView(Some(&root));
+            controller.setModalPresentationStyle(UIModalPresentationStyle::FullScreen);
+            controller.setModalInPresentation(true);
+            controller.ivars().close.addTarget_action_forControlEvents(
+                Some(&controller),
+                sel!(closeRemote:),
+                UIControlEvents::TouchUpInside,
+            );
+            controller.ivars().reload.addTarget_action_forControlEvents(
+                Some(&controller),
+                sel!(reloadRemote:),
+                UIControlEvents::TouchUpInside,
+            );
+            let delegate = ProtocolObject::<dyn WKNavigationDelegate>::from_ref(&*controller);
+            let _: () = msg_send![&controller.ivars().page, setNavigationDelegate: delegate];
+            controller
+        }
+    }
+    fn load(&self) {
+        if self.ivars().closing.get() {
+            return;
+        }
+        if !self.ivars().target.live(now_ms()) {
+            self.failure("expired");
+            return;
+        }
+        self.ivars().failed.set(false);
+        self.ivars().page.setHidden(false);
+        self.ivars().status.setText(Some(&NSString::from_str(
+            self.ivars().language.text("loading"),
+        )));
+        self.ivars().status.setHidden(false);
+        self.ivars().reload.setEnabled(false);
+        if let Some(root) = self.view() {
+            root.setNeedsLayout();
+        }
+        unsafe {
+            let done: Option<&DynBlock<dyn Fn()>> = None;
+            let _: () = msg_send![&self.ivars().page, setAllMediaPlaybackSuspended: false, completionHandler: done];
+            let url = NSURL::URLWithString(&NSString::from_str(self.ivars().target.entry()))
+                .expect("validated Remote URL");
+            let request = NSURLRequest::requestWithURL(&url);
+            let _: Option<Retained<AnyObject>> =
+                msg_send![&self.ivars().page, loadRequest: &*request];
+        }
+    }
+    fn failure(&self, key: &str) {
+        if self.ivars().closing.get() {
+            return;
+        }
+        self.ivars().failed.set(true);
+        self.ivars()
+            .status
+            .setText(Some(&NSString::from_str(self.ivars().language.text(key))));
+        self.ivars().status.setHidden(false);
+        self.ivars().reload.setEnabled(key != "expired");
+        // Stop any page audio as well as covering a failed document. Neither
+        // NSError text nor a QR invitation is interpolated into a web page.
+        unsafe {
+            let _: () = msg_send![&self.ivars().page, stopLoading];
+            let done: Option<&DynBlock<dyn Fn()>> = None;
+            let _: () = msg_send![&self.ivars().page, setAllMediaPlaybackSuspended: true, completionHandler: done];
+        }
+        self.ivars().page.setHidden(true);
+        if let Some(root) = self.view() {
+            root.setNeedsLayout();
+        }
+    }
+    fn navigation_error(&self, page: &HostWebView, error: &NSError) {
+        // Cancellation is expected after our own denied navigation or close.
+        if std::ptr::eq(page, &*self.ivars().page) && error.code() != -999 {
+            self.failure("failed");
+        }
+    }
+}
+
+pub(crate) fn busy() -> bool {
+    SESSION.with(|slot| slot.borrow().is_some())
+}
+
+fn request(
+    client: &NativeJsonClient,
+    document: &str,
+    options: &RemoteOptions,
+    action: &str,
+) -> Result<serde_json::Value, &'static str> {
+    let reply = client.execute(NativeJsonRequest {
+        method: "POST".into(),
+        path: "/api/host/remote-mode".into(),
+        client_id: options.client_id.clone(),
+        body: Some(
+            serde_json::json!({"action":action,"document_id":document,"lease_id":options.lease_id}),
+        ),
+    })?;
+    if reply.status != 200 || reply.body["ok"] != true {
+        return Err("ios_remote_lease");
+    }
+    Ok(reply.body["data"].clone())
+}
+
+/// Admission repeats the target and actual Host lease checks natively. Only
+/// value objects cross the worker boundary; UIKit stays on the main thread.
+pub(crate) fn start(
+    host: &HostWebView,
+    policy: HostFramePolicy,
+    document: String,
+    id: u32,
+    raw: String,
+    options: RemoteOptions,
+    client: Option<NativeJsonClient>,
+) {
+    let Some(client) = client else {
+        reply_data(host, &document, id, None);
+        return;
+    };
+    if busy() || crate::ios_export::busy() {
+        reply_data(host, &document, id, None);
+        return;
+    }
+    SESSION.with(|slot| {
+        *slot.borrow_mut() = Some(Session {
+            host: Weak::new(host),
+            policy,
+            document: document.clone(),
+            id,
+            controller: None,
+            client: client.clone(),
+            options: options.clone(),
+            closing: false,
+            cancelled: false,
+            failure: None,
+            scene_observer: None,
+        })
+    });
+    let worker_document = document.clone();
+    let worker = std::thread::Builder::new()
+        .name("bilikara-ios-remote-check".into())
+        .spawn(move || {
+            let result = (|| {
+                let own = bilikara_runtime::networking::local_transport_addresses()
+                    .into_iter()
+                    .map(|address| address.to_string())
+                    .collect::<Vec<_>>();
+                // Enumeration failure/absence cannot prove another LAN endpoint.
+                let target =
+                    RemoteTarget::parse(&raw, &own, now_ms()).ok_or("ios_remote_target")?;
+                if own.is_empty() && !target.is_public() {
+                    return Err("ios_remote_network");
+                }
+                if request(&client, &worker_document, &options, "check")?["active"] != true {
+                    return Err("ios_remote_lease");
+                }
+                Ok(target)
+            })();
+            let result = Mutex::new(Some(result));
+            let done = RcBlock::new(move || {
+                if let Some(result) = result.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    prepared(&worker_document, id, result);
+                }
+            });
+            unsafe {
+                NSOperationQueue::mainQueue().addOperationWithBlock(&done);
+            }
+        });
+    if worker.is_err() {
+        prepared(&document, id, Err("ios_remote_worker"));
+    }
+}
+
+fn prepared(document: &str, id: u32, result: Result<RemoteTarget, &'static str>) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let target = match result {
+        Ok(target) => target,
+        Err(code) => {
+            SESSION.with(|slot| {
+                if let Some(session) = slot
+                    .borrow_mut()
+                    .as_mut()
+                    .filter(|s| s.document == document && s.id == id)
+                {
+                    session.failure = Some(code);
+                }
+            });
+            close(document, id, true);
+            return;
+        }
+    };
+    let ready = SESSION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let session = slot.as_mut().filter(|session| {
+            session.document == document && session.id == id && !session.closing
+        })?;
+        let host = session.host.load()?;
+        let current = unsafe { host.url() }?.absoluteString()?;
+        if !session
+            .policy
+            .allows(true, true, &current.to_string(), &current.to_string())
+            || !target.live(now_ms())
+        {
+            return None;
+        }
+        let window = host.window()?;
+        let scene = window.windowScene()?;
+        if scene.activationState() != UISceneActivationState::ForegroundActive {
+            return None;
+        }
+        let presenter = window.rootViewController()?;
+        if presenter.presentedViewController().is_some() {
+            return None;
+        }
+        let controller = RemoteController::new(
+            target,
+            Language::parse(&session.options.language)?,
+            document.into(),
+            id,
+            mtm,
+        );
+        session.controller = Some(controller.clone());
+        Some((host, presenter, controller, scene))
+    });
+    let Some((host, presenter, controller, scene)) = ready else {
+        SESSION.with(|slot| {
+            if let Some(session) = slot
+                .borrow_mut()
+                .as_mut()
+                .filter(|s| s.document == document && s.id == id)
+            {
+                session.failure = Some("ios_remote_present");
+            }
+        });
+        close(document, id, true);
+        return;
+    };
+    let disconnected_document = document.to_owned();
+    let disconnected = RcBlock::new(move |_| {
+        fail_and_close(&disconnected_document, id, "ios_remote_scene");
+    });
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&NSString::from_str("UISceneDidDisconnectNotification")),
+            Some(AsRef::<AnyObject>::as_ref(&*scene)),
+            Some(&NSOperationQueue::mainQueue()),
+            &disconnected,
+        )
+    };
+    SESSION.with(|slot| {
+        if let Some(session) = slot
+            .borrow_mut()
+            .as_mut()
+            .filter(|s| s.document == document && s.id == id)
+        {
+            session.scene_observer = Some(observer);
+        }
+    });
+    let ready_document = document.to_owned();
+    let page = controller.clone();
+    let completion = RcBlock::new(move || {
+        // UIKit calls this after the presented controller's viewDidAppear.
+        // Until then JS retains its admission/cancellation deadline.
+        let host = SESSION.with(|slot| {
+            let slot = slot.borrow();
+            let session = slot
+                .as_ref()
+                .filter(|s| s.document == ready_document && s.id == id && !s.closing)?;
+            let host = session.host.load()?;
+            let url = unsafe { host.url() }?.absoluteString()?;
+            if !session
+                .policy
+                .allows(true, true, &url.to_string(), &url.to_string())
+            {
+                return None;
+            }
+            let scene = page.view()?.window()?.windowScene()?;
+            if scene.activationState() != UISceneActivationState::ForegroundActive
+                || page.presentingViewController().is_none()
+            {
+                return None;
+            }
+            Some(host)
+        });
+        if let Some(host) = host {
+            reply_data(
+                &host,
+                &ready_document,
+                id,
+                Some(serde_json::json!({"status":"presented"})),
+            );
+            page.load();
+        } else {
+            fail_and_close(&ready_document, id, "ios_remote_present");
+            // A cancellation may have released the Session before UIKit
+            // completed presenting. Never leave that orphaned controller up.
+            if !SESSION.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|s| s.document == ready_document && s.id == id)
+            }) {
+                page.dismissViewControllerAnimated_completion(false, None);
+            }
+        }
+    });
+    // Renderer retirement was awaited by the trusted Host workflow. Suspend
+    // residual Web media as an additional native fence, including late tasks.
+    unsafe {
+        let done: Option<&DynBlock<dyn Fn()>> = None;
+        let _: () = msg_send![&host,setAllMediaPlaybackSuspended:true,completionHandler:done];
+    }
+    presenter.presentViewController_animated_completion(&controller, true, Some(&completion));
+}
+
+fn fail_and_close(document: &str, id: u32, code: &'static str) {
+    SESSION.with(|slot| {
+        if let Some(session) = slot
+            .borrow_mut()
+            .as_mut()
+            .filter(|s| s.document == document && s.id == id)
+        {
+            session.failure = Some(code);
+        }
+    });
+    close(document, id, true);
+}
+
+fn close(document: &str, id: u32, notify: bool) {
+    let work=SESSION.with(|slot| {
+        let mut slot=slot.borrow_mut();
+        let session=slot.as_mut().filter(|session|session.document==document && session.id==id && !session.closing)?;
+        session.closing=true; session.cancelled|=!notify;
+        if let Some(controller)=&session.controller {
+            controller.ivars().closing.set(true);
+            controller.ivars().close.setEnabled(false);
+            controller.ivars().reload.setEnabled(false);
+            unsafe {
+                let _:()=msg_send![&controller.ivars().page,stopLoading];
+                let done:Option<&DynBlock<dyn Fn()>>=None;
+                let _:()=msg_send![&controller.ivars().page,setAllMediaPlaybackSuspended:true,completionHandler:done];
+            }
+        }
+        Some((session.client.clone(),session.options.clone()))
+    });
+    let Some((client, options)) = work else {
+        return;
+    };
+    let worker_document = document.to_owned();
+    let worker = std::thread::Builder::new()
+        .name("bilikara-ios-remote-return".into())
+        .spawn(move || {
+            let result = Mutex::new(Some(request(&client, &worker_document, &options, "end")));
+            let done = RcBlock::new(move || {
+                if let Some(result) = result.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    released(&worker_document, id, result);
+                }
+            });
+            unsafe {
+                NSOperationQueue::mainQueue().addOperationWithBlock(&done);
+            }
+        });
+    if worker.is_err() {
+        released(document, id, Err("ios_remote_worker"));
+    }
+}
+
+fn released(document: &str, id: u32, result: Result<serde_json::Value, &'static str>) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let retry = SESSION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(session) = slot
+            .as_mut()
+            .filter(|s| s.document == document && s.id == id)
+        else {
+            return false;
+        };
+        if result.is_err() && !session.cancelled && session.failure.is_none() {
+            // Keep the known lease and native Close action. A transport timeout
+            // never pretends that Rust released the playback suspension.
+            if let Some(controller) = &session.controller {
+                session.closing = false;
+                controller.ivars().closing.set(false);
+                controller.ivars().close.setEnabled(true);
+                controller.failure("failed");
+                return true;
+            }
+        }
+        false
+    });
+    if retry {
+        return;
+    }
+    let controller = SESSION.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|s| s.document == document && s.id == id)
+            .and_then(|s| s.controller.clone())
+    });
+    let result = result.ok();
+    let document = document.to_owned();
+    let done = RcBlock::new(move || {
+        finish(&document, id, result.clone());
+    });
+    if let Some(controller) = controller {
+        unsafe {
+            let delegate: Option<&ProtocolObject<dyn WKNavigationDelegate>> = None;
+            let _: () = msg_send![&controller.ivars().page,setNavigationDelegate:delegate];
+        }
+        if controller.presentingViewController().is_some()
+            && controller
+                .view()
+                .is_some_and(|view| view.window().is_some())
+        {
+            controller.dismissViewControllerAnimated_completion(true, Some(&done));
+        } else {
+            done.call(());
+        }
+    } else {
+        done.call(());
+    }
+}
+
+fn finish(document: &str, id: u32, result: Option<serde_json::Value>) {
+    let session = SESSION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|s| s.document == document && s.id == id)
+        {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    let Some(session) = session else {
+        return;
+    };
+    let Some(host) = session.host.load() else {
+        notify_closed_waiter();
+        return;
+    };
+    unsafe {
+        let done: Option<&DynBlock<dyn Fn()>> = None;
+        let _: () = msg_send![&host,setAllMediaPlaybackSuspended:false,completionHandler:done];
+    }
+    notify_closed_waiter();
+    let current = unsafe { host.url() }.and_then(|url| url.absoluteString());
+    if !session.cancelled
+        && current.is_some_and(|url| {
+            session
+                .policy
+                .allows(true, true, &url.to_string(), &url.to_string())
+        })
+    {
+        let mut data = result.unwrap_or_else(|| serde_json::json!({}));
+        data["native_closed"] = serde_json::json!(true);
+        data["status"] = serde_json::json!(if session.failure.is_some() {
+            "failed"
+        } else {
+            "returned"
+        });
+        if let Some(code) = session.failure {
+            data["errorCode"] = serde_json::json!(code);
+        }
+        reply_data(&host, &session.document, session.id, Some(data));
+    }
+    // Controller, navigation delegate and ephemeral cookie/cache storage die
+    // only after UIKit has completed dismissal, with no surviving web bridge.
+}
+
+pub(crate) fn cancel(document: &str, id: Option<u32>, retire: bool) -> bool {
+    CLOSE_WAITER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|waiter| {
+            if let Some(id) = id {
+                waiter.document == document && waiter.id == id
+            } else if retire {
+                waiter.document == document
+            } else {
+                waiter.document != document
+            }
+        }) {
+            slot.take();
+        }
+    });
+    let key = SESSION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let session = slot.as_mut().filter(|session| {
+            if let Some(id) = id {
+                session.document == document && session.id == id
+            } else if retire {
+                session.document == document
+            } else {
+                session.document != document
+            }
+        })?;
+        // A same-document Cancel (including an admission deadline) keeps the
+        // pending bridge promise until end + dismissal completes. Retiring or
+        // replacing the whole Host document has no caller left to notify.
+        let notify = id.is_some() && !retire;
+        if notify {
+            session.failure = Some("ios_remote_cancelled");
+        } else {
+            session.cancelled = true;
+        }
+        Some((session.document.clone(), session.id, notify))
+    });
+    if let Some((document, id, notify)) = key {
+        close(&document, id, notify);
+        true
+    } else {
+        false
+    }
+}

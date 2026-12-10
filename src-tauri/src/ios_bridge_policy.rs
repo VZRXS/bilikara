@@ -67,6 +67,7 @@ pub(crate) struct Request {
     pub anchor: Option<ShareAnchor>,
     pub json_request: Option<serde_json::Value>,
     pub native_media: Option<serde_json::Value>,
+    pub remote: Option<RemoteOptions>,
 }
 
 impl Request {
@@ -85,6 +86,9 @@ impl Request {
                     | "open-bilibili-video"
                     | "open-qr-web-link"
                     | "open-release-page"
+                    | "open-remote-mode"
+                    | "cancel-remote-mode"
+                    | "wait-remote-mode-close"
                     | "cancel"
                     | "set-player-fullscreen"
                     | "document"
@@ -102,6 +106,14 @@ impl Request {
             return Err("ios_platform_request");
         }
         let fields_valid = match request.action.as_str() {
+            "open-remote-mode" => {
+                request.active.is_none()
+                    && request.remote.as_ref().is_some_and(RemoteOptions::valid)
+                    && request
+                        .url
+                        .as_deref()
+                        .is_some_and(|value| value.len() <= 512)
+            }
             "native-media" => {
                 request.url.is_none()
                     && request.active.is_none()
@@ -191,11 +203,37 @@ impl Request {
                 ) || !request.anchor.as_ref().is_some_and(ShareAnchor::valid)))
             || (request.action != "request-json" && request.json_request.is_some())
             || (request.action != "native-media" && request.native_media.is_some())
+            || (request.action != "open-remote-mode" && request.remote.is_some())
             || (request.action != "request-json" && body.len() > 8192)
         {
             return Err("ios_platform_request");
         }
         Ok(request)
+    }
+}
+
+/// Receipt for the existing Host-only suspension. It never reaches the peer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoteOptions {
+    pub lease_id: String,
+    pub client_id: String,
+    pub language: String,
+}
+impl RemoteOptions {
+    fn valid(&self) -> bool {
+        self.lease_id.len() == 43
+            && self
+                .lease_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            && !self.client_id.is_empty()
+            && self.client_id.len() <= 128
+            && self
+                .client_id
+                .bytes()
+                .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
+            && ["zh", "zh-CN", "en", "ja"].contains(&self.language.as_str())
     }
 }
 
@@ -830,6 +868,51 @@ mod tests {
             let request = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,
                 "action":"open-release-page","url":url});
             assert!(Request::parse(&request.to_string()).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn remote_opener_has_only_a_bounded_receipt_and_cannot_mix_privileged_requests() {
+        let base = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,
+            "action":"open-remote-mode","url":"http://192.168.1.2:8000/remote",
+            "remote":{"lease_id":"l".repeat(43),"client_id":"host-client","language":"en"}});
+        assert!(Request::parse(&base.to_string()).is_ok());
+        let cancel = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,"action":"cancel-remote-mode"});
+        assert!(Request::parse(&cancel.to_string()).is_ok());
+        let mut session = DocumentSession::default();
+        let cancel_request = Request::parse(&cancel.to_string()).unwrap();
+        assert!(!session.accept(&cancel_request));
+        assert!(session.accept_message(&"a".repeat(32), "document"));
+        assert!(session.accept(&Request::parse(&base.to_string()).unwrap()));
+        assert!(session.accept(&cancel_request));
+        let wait = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":2,"action":"wait-remote-mode-close"});
+        let wait_request = Request::parse(&wait.to_string()).unwrap();
+        assert!(session.accept(&wait_request));
+        assert!(session.accept_message(&"b".repeat(32), "document"));
+        assert!(!session.accept(&cancel_request));
+        assert!(!session.accept(&wait_request));
+        for (field, value) in [
+            ("lease_id", serde_json::json!("short")),
+            ("client_id", serde_json::json!("")),
+            ("client_id", serde_json::json!("bad\nclient")),
+            ("language", serde_json::json!("unsupported")),
+            ("path", serde_json::json!("/private/file")),
+        ] {
+            let mut bad = base.clone();
+            bad["remote"][field] = value;
+            assert!(Request::parse(&bad.to_string()).is_err(), "{field}");
+        }
+        for (field, value) in [
+            ("url", serde_json::json!("x".repeat(513))),
+            ("active", serde_json::json!(true)),
+            ("remote", serde_json::Value::Null),
+            ("json_request", serde_json::json!({"path":"/api/state"})),
+            ("native_media", serde_json::json!({"method":"command"})),
+            ("action", serde_json::json!("cancel")),
+        ] {
+            let mut bad = base.clone();
+            bad[field] = value;
+            assert!(Request::parse(&bad.to_string()).is_err(), "{field}");
         }
     }
 
