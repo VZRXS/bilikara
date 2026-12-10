@@ -159,7 +159,8 @@ html[data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar :is(.
 }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { display: block; min-width: 0; margin: 0; font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html[data-host-layout="portrait"] .host-brand { align-self: center; }
-html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: 27px; line-height: 1.2; }
+/* host-layout.js scales the single-line wordmark only when it cannot fit beside the actions. */
+html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: calc(27px * var(--host-brand-fit, 1)); line-height: 1.2; white-space: nowrap; }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { grid-row: 2; }
 html[data-host-layout="portrait"] .android-page-heading h2 { grid-row: 1; }
 html[data-host-layout="portrait"] .critical-banner-region { grid-row: 2; padding: 0 12px; }

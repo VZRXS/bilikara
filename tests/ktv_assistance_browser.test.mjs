@@ -106,7 +106,12 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
       await settleLayout(host,'#android-my-page');
     }
     const styles={scan,reference};
-    assert.deepEqual(styles.scan,styles.reference,'Scan entry reuses the full settings-tool style');
+    // AGENTS §5.3: compact settings tools are 30px on desktop, while touch-first
+    // phone Settings gives the same maintenance tools a 44px target. The scan
+    // entry on the phone My page is not a Settings maintenance tool: it keeps the
+    // 30px pill and the separate 44px hit region asserted below.
+    assert.deepEqual(styles.scan.slice(2),styles.reference.slice(2),'Scan entry reuses the settings-tool type, shape and palette');
+    assert.deepEqual(styles.reference.slice(0,2),platform==='desktop'?['30px','30px']:['44px','44px'],'Settings maintenance tool height');
     assert.deepEqual(styles.scan.slice(0,7),['30px','30px','12px','700','999px','12px','12px']);
     const size=await host.locator('.purek-scan-tool').boundingBox();// CI-1 diagnostics: when the 44 px hit area is not met, report what was measured (count, computed box, transforms,
     // workspace transition classes and running animations). The assertion itself is unchanged.
