@@ -177,13 +177,19 @@ impl NativeJsonClient {
         Ok(NativeJsonReply { status, body })
     }
 
-    /// Consume one prepared ZIP over the authenticated loopback connection.
+    /// Consume one prepared diagnostic over the authenticated loopback connection.
     /// The shell owns the destination. No URL or path comes from the WebView.
-    pub fn download_diagnostic_zip(
+    pub fn download_diagnostic(
         &self,
         token: &str,
+        format: &str,
         output: &mut impl Write,
     ) -> Result<(), &'static str> {
+        let mime = match format {
+            "zip" => "application/zip",
+            "txt" => "text/plain",
+            _ => return Err("native_api_request"),
+        };
         if token.len() != 43
             || !token
                 .bytes()
@@ -192,22 +198,30 @@ impl NativeJsonClient {
             return Err("native_api_request");
         }
         let url = format!(
-            "http://127.0.0.1:{}/api/diagnostics/prepared/{token}?format=zip",
+            "http://127.0.0.1:{}/api/diagnostics/prepared/{token}?format={format}",
             self.port
         )
         .parse()
         .map_err(|_| "native_api_request")?;
         let response = Self::send(
             self.request(reqwest::Method::GET, url)?
-                .header("Accept", "application/zip"),
+                .header("Accept", mime),
         )?;
-        if response.status() != reqwest::StatusCode::OK || !has_mime(&response, "application/zip") {
+        if response.status() != reqwest::StatusCode::OK || !has_mime(&response, mime) {
             return Err("diagnostics_missing");
         }
         if self.copy_response(response, output)? == 0 {
             return Err("diagnostics_missing");
         }
         Ok(())
+    }
+
+    pub fn download_diagnostic_zip(
+        &self,
+        token: &str,
+        output: &mut impl Write,
+    ) -> Result<(), &'static str> {
+        self.download_diagnostic(token, "zip", output)
     }
 
     fn copy_response(
@@ -432,6 +446,42 @@ mod tests {
                 Err(expected)
             );
             assert!(bytes.is_empty());
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn diagnostic_text_is_authenticated_and_cannot_select_a_url_or_another_format() {
+        let token = "a".repeat(43);
+        let (port, worker) = server(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 6\r\nConnection: close\r\n\r\nreport",
+        );
+        let mut bytes = Vec::new();
+        client(port)
+            .download_diagnostic(&token, "txt", &mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"report");
+        let captured = worker.join().unwrap().to_ascii_lowercase();
+        assert!(captured.starts_with(&format!(
+            "get /api/diagnostics/prepared/{token}?format=txt http/1.1\r\n"
+        )));
+        assert!(captured.contains("accept: text/plain\r\n"));
+        assert!(captured.contains("cookie: bilikara_native=fixture-capability\r\n"));
+        for format in ["html", "TXT", "txt&url=http://example.com", "../private"] {
+            assert_eq!(
+                client(0).download_diagnostic(&token, format, &mut Vec::new()),
+                Err("native_api_request")
+            );
+        }
+        for response in [
+            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPKxx",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ] {
+            let (port, worker) = server(response);
+            assert_eq!(
+                client(port).download_diagnostic(&token, "txt", &mut Vec::new()),
+                Err("diagnostics_missing")
+            );
             worker.join().unwrap();
         }
     }
