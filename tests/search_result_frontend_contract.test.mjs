@@ -74,15 +74,11 @@ assert.ok(contains("id=\"gatcha-candidate-card\" class=\"search-card-surface\"",
 assert.ok(!contains(".search-result-cover.is-empty span", styles));
 },
 async test_host_history_icon_button_matches_other_history_actions() {
-let css, declaration, history_rule, menu_rule, rule;
-css = readFileSync(path.join(path.join(ROOT, "static"), "styles.css"), "utf8");
-menu_rule = sourceIndex(css, ".menu-content .icon-button {");
-history_rule = sourceIndex(css, ".history-actions .icon-button {");
-rule = css.slice(history_rule, sourceIndex(css, "}", history_rule));
-assert.ok(menu_rule < history_rule);
-for (const declaration of iterableValues(["width: 36px;", "height: 36px;", "min-width: 36px;", "min-height: 36px;"])) {
-assert.ok(contains(declaration, rule));
-}
+const css = readFileSync(path.join(ROOT, "static", "ui-surfaces.css"), "utf8");
+const menuStart = sourceIndex(css, ".media-row-actions.menu-content button {");
+const iconStart = sourceIndex(css, ".media-row-actions.menu-content .icon-button {");
+assert.ok(contains("height: var(--row-menu-action-size);", css.slice(menuStart, sourceIndex(css, "}", menuStart))));
+assert.ok(contains("width: var(--row-menu-action-size);", css.slice(iconStart, sourceIndex(css, "}", iconStart))));
 },
 async test_remote_omits_bvid() {
 (await this.assert_metadata_order("static/remote.js", {remote: true}));

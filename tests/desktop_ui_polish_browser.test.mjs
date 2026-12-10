@@ -1,7 +1,7 @@
 // Desktop Host visual refinements: fullscreen, rating header geometry and the
 // optional playback ambience, on the actual native Host with real styles.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { before } from 'node:test';
 import { chromium } from 'playwright';
@@ -13,11 +13,16 @@ const nativeLimit = process.platform !== 'linux' && 'Linux Chromium fixtures; Wi
 let alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
 before(async () => { if (process.platform === 'linux') alpha ||= await buildNativeAlpha(); }, { timeout: 300000 });
 
-async function open(t) {
+async function open(t, { playableMedia = false } = {}) {
   mkdirSync(path.join(root, '.tmp'), { recursive: true });
   const home = mkdtempSync(path.join(root, '.tmp/Desktop polish 中文 & '));
   const video = path.join(home, 'video.mp4'), audio = path.join(home, 'audio.m4a');
-  writeFileSync(video, Buffer.from('layout video bytes')); writeFileSync(audio, Buffer.from('layout audio bytes'));
+  if (playableMedia) {
+    copyFileSync(path.join(root, 'tests/fixtures/bbdown/video-reordered-start.mp4'), video);
+    copyFileSync(path.join(root, 'tests/fixtures/bbdown/audio.m4a'), audio);
+  } else {
+    writeFileSync(video, Buffer.from('layout video bytes')); writeFileSync(audio, Buffer.from('layout audio bytes'));
+  }
   let host, browser;
   t.after(async () => {
     try { await browser?.close(); } finally { try { await host?.close(); } finally { rmSync(home, { recursive: true, force: true }); } }
@@ -33,6 +38,11 @@ async function open(t) {
   await page.goto(host.base);
   await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.current_item && state.data.playlist?.length >= 1);
   await page.evaluate(() => { document.documentElement.dataset.hostPlatform = 'desktop'; render(); });
+  if (playableMedia) await page.waitForFunction(() => {
+    const session = state.hostPlaybackSession;
+    return isCurrentHostPlaybackSession(session, session?.video, session?.audio)
+      && session?.video?.dataset?.playerItemId === state.data.current_item.id;
+  });
   t.after(() => assert.deepEqual(errors, []));
   return page;
 }
@@ -96,12 +106,24 @@ test('desktop rating switch leads the dialog without meeting the close action in
 });
 
 test('playback ambience loads covers only when enabled and keeps the cache-state badge', { skip: nativeLimit, timeout: 90000 }, async t => {
-  const page = await open(t);
-  const renderUpNext = () => page.evaluate(() => {
+  const page = await open(t, { playableMedia: true });
+  const held = await page.evaluate(() => {
+    // The real native startup already selects fixture-first. A transition
+    // freezes that current item as its primary until its countdown completes.
+    // Hold the clock steady while independently inspecting appearance choices.
+    state.eventSource?.close();
+    fetchState = async () => false;
     for (const [index, item] of [state.data.current_item, ...state.data.playlist].entries()) {
       item.cover_url = `https://i0.hdslb.com/bfs/archive/fixture-${index}.jpg`;
       item.cache_status = 'ready';
     }
+    showSongTransitionOverlayForData(state.data);
+    clearLocalAdvanceDelay({ hideOverlay: false });
+    return { current: state.data.current_item.id, primary: state.localAdvanceOverlayPrimaryItem?.id,
+      following: state.localAdvanceOverlayFollowItems?.map(item => item.id) };
+  });
+  assert.deepEqual(held, { current: 'fixture-first', primary: 'fixture-first', following: ['fixture-second', 'fixture-third'] });
+  const renderUpNext = () => page.evaluate(() => {
     const model = { ...presentationOverlayModel(), visible: true, deadline: Date.now() + 60000, durationMs: 60000 };
     const overlay = presentationRendererApi().renderScene(elements.playerFrame, { overlay: model });
     const images = [...overlay.querySelectorAll('img.player-delay-cover, img.player-delay-backdrop')];
@@ -123,11 +145,20 @@ test('playback ambience loads covers only when enabled and keeps the cache-state
   await page.evaluate(() => applyPlaybackAmbience(true));
   assert.equal(await page.evaluate(() => localStorage.getItem('bilikara.ui.playbackAmbience')), 'true');
   const on = await renderUpNext();
-  assert.match(on.modelCover, /fixture-1\.jpg$/, 'the up-next primary is the first waiting song');
+  assert.equal(on.modelCover, 'https://i0.hdslb.com/bfs/archive/fixture-0.jpg', 'an active transition keeps its frozen current song');
+  assert.deepEqual(on.rowCovers, ['https://i0.hdslb.com/bfs/archive/fixture-1.jpg', 'https://i0.hdslb.com/bfs/archive/fixture-2.jpg']);
   assert.ok(on.sources.filter(Boolean).length >= 2, 'covers load once ambience is on');
   assert.equal(on.lazy, true);
   assert.equal(on.badgeState, 'ready');
   assert.equal(on.badge, on.reference, 'the up-next badge keeps the shared cache-state surface');
+
+  await page.evaluate(() => new Promise(resolve => clearLocalAdvanceDelay({ resetInFlight: true, onOverlayHidden: resolve })));
+  const next = await renderUpNext();
+  assert.equal(next.modelCover, 'https://i0.hdslb.com/bfs/archive/fixture-1.jpg', 'without an active hold the first waiting song is primary');
+  assert.deepEqual(next.rowCovers, ['https://i0.hdslb.com/bfs/archive/fixture-2.jpg']);
+  assert.ok(next.sources.filter(Boolean).length >= 2);
+  assert.equal(next.badgeState, 'ready');
+  assert.equal(next.badge, next.reference);
 
   await page.evaluate(() => applyPlaybackAmbience(false));
   const again = await renderUpNext();

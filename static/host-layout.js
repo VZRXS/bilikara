@@ -127,6 +127,15 @@
     head.before(anchor);
     return {head, anchor, view: head.parentElement.dataset.requestPanel};
   });
+  // One live set of device controls: desktop owns a Tools workspace, phone
+  // Settings hosts the same sections before the ordinary preferences.
+  const deviceSections = Array.from(byId("host-device-tools").children, section => {
+    const anchor = document.createComment("desktop device section position");
+    section.before(anchor);
+    return { section, anchor };
+  });
+  const phoneToolsAnchor = document.createComment("phone device tools position");
+  byId("host-workspace-settings").querySelector(".settings-workspace-body").prepend(phoneToolsAnchor);
   const cacheSettings = byId("cache-settings");
   const cacheAnchor = document.createComment("desktop cache settings position");
   cacheSettings.before(cacheAnchor);
@@ -142,7 +151,7 @@
   const workspaceButton = workspace => workspaceButtons.find(button => button.dataset.hostWorkspace === workspace);
   const defaultWorkspaces = new Map();
   for (const button of workspaceButtons) {
-    if (!defaultWorkspaces.has(button.dataset.compactPage)) defaultWorkspaces.set(button.dataset.compactPage, button.dataset.hostWorkspace);
+    if (!defaultWorkspaces.has(button.dataset.compactPage)) defaultWorkspaces.set(button.dataset.compactPage, button.dataset.compactWorkspace || button.dataset.hostWorkspace);
   }
   for (const [index, link] of Array.from(document.querySelectorAll("[data-shared-workspace]")).entries()) {
     const source = workspaceButton(link.dataset.sharedWorkspace);
@@ -179,7 +188,7 @@
   let requestView = "request";
   let finishSettingsTransition = null;
   let blockedImages = 0;
-  const qrIds = ["remote-qr-image", "remote-popover-qr-image", "remote-mini-qr-image", "player-fullscreen-remote-qr-image"];
+  const qrIds = ["remote-qr-image", "remote-popover-qr-image", "remote-mini-qr-image", "player-fullscreen-remote-qr-image", "stage-invite-qr-image"];
 
   function retryFailedQr() {
     let retry = false;
@@ -631,6 +640,7 @@
     if (root.dataset.hostLayout && next === portrait) return;
     if (state.requestWorkspaceExpansion) closeExpandedRequestWorkspace({ restoreFocus: false });
     const focused = document.activeElement;
+    const focusedDeviceSection = deviceSections.some(entry => entry.section.contains(focused));
     const selection = focused && typeof focused.selectionStart === "number"
       ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     const scrolls = Array.from(document.querySelectorAll(".host-workspace-panel, .settings-workspace-body, #cache-panel, .android-my-scroll"))
@@ -658,6 +668,7 @@
       for (const property of ["position", "left", "right", "top"]) {
         elements.cachePanel.style.removeProperty(property);
       }
+      phoneToolsAnchor.after(...deviceSections.map(entry => entry.section));
       byId("android-settings-slot").append(cacheSettings);
       byId("android-account-slot").append(account);
       byId("android-account-heading").append(accountStatus);
@@ -673,6 +684,10 @@
       for (const entry of contextualHeads) entry.anchor.after(entry.head);
       sharedRequestTabs.hidden = false;
       requestTabsAnchor.after(sharedRequestTabs);
+      for (const entry of deviceSections) entry.anchor.after(entry.section);
+      // A focused device control moves from phone Settings back into Tools.
+      // Reveal its new parent before restoring focus; do not focus a hidden tree.
+      if (focusedDeviceSection) activateHostWorkspace("tools", {inputOrigin: "host-navigation"});
       cacheAnchor.after(cacheSettings);
       accountAnchor.after(account);
       accountStatusAnchor.after(accountStatus);

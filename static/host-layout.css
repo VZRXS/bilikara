@@ -374,20 +374,7 @@ html[data-host-layout="portrait"] .queue-current {
 html[data-host-layout="portrait"] :is(.queue-current-main, .queue-current-meta) { display: contents; }
 html[data-host-layout="portrait"] .queue-current-side { grid-column: 1; grid-row: 1 / span 2; }
 html[data-host-layout="portrait"] .queue-current-title { grid-column: 2 / 4; grid-row: 1; }
-html[data-host-layout="portrait"] :is(.queue-current-requester, .song-requester) {
-  grid-column: 2;
-  grid-row: 2;
-  font-size: 12px;
-  height: 28px;
-  min-height: 28px;
-  max-width: 100%;
-  padding: 0 10px;
-  display: block;
-  line-height: 28px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+html[data-host-layout="portrait"] :is(.queue-current-requester, .song-requester) { grid-column: 2; grid-row: 2; }
 html[data-host-layout="portrait"] .queue-current-next {
   position: relative;
   inset: auto;
@@ -1375,9 +1362,9 @@ html[data-host-layout="portrait"] #cache-panel > .cache-panel-row:not([hidden]):
 html[data-host-layout="portrait"] #cache-panel > .cache-panel-row:not([hidden]):not(.hidden) ~ .cache-panel-row:not([hidden]):not(.hidden) {
   border-top: 1px solid var(--line);
 }
-/* The source row is the last resident function; the following legacy mode
-   remains hidden. Keep this compatible with Android WebView 83. */
-html[data-host-layout="portrait"] #cache-panel > #cache-source-row { padding-bottom: 0; }
+/* The Settings shortcut ends the quick controls after the source preferences
+   moved to Settings. The following legacy mode remains hidden. */
+html[data-host-layout="portrait"] #cache-panel > .runtime-settings-link-row:not([hidden]):not(.hidden) { padding-bottom: 0; }
 html[data-host-layout="portrait"][data-host-page="queue"] .android-page-tools { padding-bottom: 12px; }
 
 /* Queue/History reserve their 14px content inset inside the scrollport. The

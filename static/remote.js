@@ -582,6 +582,17 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
+function renderListRequester(node, name) {
+  if (!node) return;
+  if (window.BilikaraMediaList) {
+    window.BilikaraMediaList.renderRequester(node, name, t);
+  } else {
+    const label = requesterBadgeText(name);
+    node.textContent = label;
+    node.classList.toggle("hidden", !label);
+  }
+}
+
 function ownerLineText(ownerName) {
   return String(ownerName || "").trim();
 }
@@ -792,12 +803,18 @@ function blurActiveEditableElement() {
   activeElement.blur();
 }
 
-function closeOpenMenus() {
+function closeOpenMenus({ restoreFocus = false } = {}) {
+  const trigger = restoreFocus && document.querySelector(
+    ':is(.queue-actions-wrap, .history-actions-wrap) > .menu-toggle[aria-expanded="true"]',
+  );
   document.querySelectorAll(".menu-content").forEach((menu) => {
     menu.classList.add("hidden");
+    window.BilikaraMediaList?.trackActions(menu, false);
+    menu.parentElement.querySelector('[data-action="toggle-menu"]')?.setAttribute("aria-expanded", "false");
   });
   state.openQueueMenuId = null;
   state.openHistoryMenuId = null;
+  trigger?.focus?.({ preventScroll: true });
 }
 
 function isAppleTabletClient() {
@@ -2259,6 +2276,9 @@ function syncPlaybackDockMarquees() {
       container.style.setProperty("--playback-dock-marquee-duration", `${durationSeconds}s`);
       container.classList.add("is-scrolling");
       globalThis.BilikaraTextMarquee?.configure(container, textNode, availableWidth, naturalWidth);
+      if (key === "requester") {
+        renderListRequester(container.querySelector(":scope > .text-marquee-copy"), state.data?.current_item?.requester_name);
+      }
     } else {
       globalThis.BilikaraTextMarquee?.reset(container, textNode);
       container.style.removeProperty("--playback-dock-marquee-offset");
@@ -6782,18 +6802,13 @@ function renderCurrentItem(current, playbackMode) {
     if (nowPlayingSignature !== state.currentNowPlayingSignature) {
       state.currentNowPlayingSignature = nowPlayingSignature;
       elements.currentTitle.textContent = title;
-      elements.currentRequester.textContent = requesterText;
-      elements.currentRequester.classList.toggle("hidden", !requesterText);
+      renderListRequester(elements.currentRequester, current.requester_name);
       renderOwnerBadgeLabel(elements.currentOwner, ownerText);
       elements.currentOwner.classList.toggle("hidden", !ownerText);
       syncPlaybackMetadataFieldVisibility();
       setPlaybackDockMarqueeText(elements.playbackDockTitle, elements.playbackDockTitleText, title);
-      setPlaybackDockMarqueeText(
-        elements.playbackDockRequester,
-        elements.playbackDockRequesterText,
-        requesterText,
-      );
-      elements.playbackDockRequester.classList.remove("hidden");
+      renderListRequester(elements.playbackDockRequesterText, current.requester_name);
+      elements.playbackDockRequester.classList.toggle("hidden", !requesterText);
       elements.playbackDock.setAttribute(
         "aria-label",
         t("remote.openPlaybackControls", { title }),
@@ -6826,10 +6841,10 @@ function renderCurrentItem(current, playbackMode) {
     closePlaybackMetadataPopover();
     clearCurrentPlaybackClock();
     elements.currentTitle.textContent = t("remote.noCurrentSong");
-    elements.currentRequester.textContent = "";
-    elements.currentRequester.classList.add("hidden");
+    renderListRequester(elements.currentRequester, "");
     resetPlaybackDockMarquees();
     setPlaybackDockMarqueeText(elements.playbackDockTitle, elements.playbackDockTitleText, t("remote.noCurrentSong"));
+    renderListRequester(elements.playbackDockRequesterText, "");
     elements.playbackDockRequester.classList.add("hidden");
     elements.playbackDock.setAttribute("aria-label", t("remote.openPlaybackControls", { title: t("remote.noCurrentSong") }));
     elements.playbackDock.classList.remove("hidden");
@@ -8534,9 +8549,7 @@ function renderQueue(playlist) {
     }
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
-    const requesterText = requesterBadgeText(item.requester_name);
-    requesterNode.textContent = requesterText;
-    requesterNode.classList.toggle("hidden", !requesterText);
+    renderListRequester(requesterNode, item.requester_name);
     syncQueueItemCacheStatus(node, item);
     elements.queueList.appendChild(node);
   });
@@ -9046,9 +9059,7 @@ function renderHistory(history) {
     applyStaticI18n(node);
     node.querySelector(".history-title").textContent = entry.display_title;
     const requesterNode = node.querySelector(".history-requester");
-    const requesterText = requesterBadgeText(entry.requester_name);
-    requesterNode.textContent = requesterText;
-    requesterNode.classList.toggle("hidden", !requesterText);
+    renderListRequester(requesterNode, entry.requester_name);
     node.querySelector(".history-time").textContent = formatHistoryTime(entry.requested_at);
     node.querySelector(".history-count").textContent = t("history.requestCount", { count: entry.request_count });
     node.querySelectorAll("button").forEach((button) => {
@@ -9059,9 +9070,12 @@ function renderHistory(history) {
       if (menu) {
         menu.classList.remove("hidden");
         menu.classList.add("no-animate");
+        menu.parentElement.querySelector('[data-action="toggle-menu"]')?.setAttribute("aria-expanded", "true");
       }
     }
     elements.historyList.appendChild(node);
+    const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
+    if (openMenu) window.BilikaraMediaList?.trackActions(openMenu, true);
   });
 }
 
@@ -10832,7 +10846,10 @@ elements.historyList.addEventListener("click", async (event) => {
       if (isHidden) {
         content.classList.remove("hidden");
         content.classList.remove("no-animate");
+        window.BilikaraMediaList?.trackActions(content, true);
         state.openHistoryMenuId = button.dataset.url;
+        button.setAttribute("aria-expanded", "true");
+        if (event.detail === 0) content.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
       }
     }
     return;
@@ -10911,11 +10928,18 @@ document.addEventListener("keydown", (event) => {
     closeGatchaFavlistSheet();
   } else if (state.bindingSheetOpen) {
     closeBindingSheet();
+  } else if (state.openQueueMenuId || state.openHistoryMenuId) {
+    closeOpenMenus({ restoreFocus: true });
   } else {
     return;
   }
   event.preventDefault();
   event.stopImmediatePropagation();
+});
+
+window.addEventListener("bilikara:requester-appearance", () => {
+  schedulePlaybackDockMarquee();
+  if (playbackSheetIsOpen()) schedulePlaybackSheetAdaptiveLayout({ force: true });
 });
 
 document.addEventListener("visibilitychange", () => {

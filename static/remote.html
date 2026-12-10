@@ -187,6 +187,22 @@
                     </button>
                   </div>
                 </div>
+                <div>
+                  <label class="requester-style-field cache-preview-field" for="requester-multicolor">
+                    <span class="remote-menu-setting-label" data-i18n="settings.requesterMulticolor">多色点歌人</span>
+                    <input type="checkbox" id="requester-multicolor" role="switch" checked>
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                </div>
+                <div>
+                  <label class="requester-style-field" for="requester-display-style">
+                    <span class="remote-menu-setting-label" data-i18n="settings.requesterStyle">点歌人显示</span>
+                    <select id="requester-display-style">
+                      <option value="badge" data-i18n="settings.requesterBadge">标签</option>
+                      <option value="text" data-i18n="settings.requesterText">文字</option>
+                    </select>
+                  </label>
+                </div>
               </div>
             </section>
             <div class="remote-menu-divider" aria-hidden="true"></div>
@@ -741,7 +757,7 @@
           <span class="playback-dock-copy">
             <span id="playback-dock-title" class="playback-dock-title"><span class="playback-dock-marquee-text"></span></span>
             <span class="playback-dock-meta">
-              <span id="playback-dock-requester" class="playback-dock-requester"><span class="playback-dock-marquee-text"></span></span>
+              <span id="playback-dock-requester" class="playback-dock-requester"><span class="playback-dock-marquee-text requester-meta"></span></span>
               <span id="playback-dock-clock" class="playback-dock-clock hidden"></span>
             </span>
           </span>
@@ -766,7 +782,7 @@
             <h3 class="queue-title"></h3>
             <div class="queue-meta-row">
               <div class="queue-meta-info">
-                <span class="queue-requester hidden"></span>
+                <span class="queue-requester requester-meta hidden"></span>
               </div>
               <div class="queue-actions-wrap">
                 <button type="button" class="queue-retry-button hidden" data-action="retry-cache" title="重新缓存" aria-label="重新缓存" data-i18n-title="cache.retryDownload" data-i18n-aria-label="cache.retryDownload">
@@ -774,29 +790,26 @@
                     <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
                   </svg>
                 </button>
-                <button type="button" class="menu-toggle" data-action="toggle-menu" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
+                <button type="button" class="menu-toggle" data-action="toggle-menu" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
                   <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
                     <path d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" fill="currentColor"/>
                   </svg>
                 </button>
-                <div class="queue-actions menu-content hidden">
-                  <button type="button" data-action="play-now" class="primary-button" data-i18n="list.playNow">立即播放</button>
-                  <button type="button" data-action="move-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
+                <div class="queue-actions media-row-actions menu-content hidden" role="menu" aria-orientation="horizontal">
+                  <button type="button" role="menuitem" data-action="play-now" class="primary-button" data-i18n="list.playNow">立即播放</button>
+                  <button type="button" role="menuitem" data-action="move-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
                   <button
                     type="button"
                     data-action="remove"
+                    role="menuitem"
                     class="ghost-button danger-button icon-button"
                     title="删除"
                     aria-label="删除"
                     data-i18n-title="common.delete"
                     data-i18n-aria-label="common.delete"
+                    data-trash-icon
                   >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-1 6h2v8H8V9Zm6 0h2v8h-2V9ZM7 7h10l-.8 12.2A2 2 0 0 1 14.2 21H9.8a2 2 0 0 1-1.99-1.8L7 7Z"
-                        fill="currentColor"
-                      />
-                    </svg>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14H5V6m4 0V3h6v3M10 10v7M14 10v7"/></svg>
                   </button>
                 </div>
               </div>
@@ -815,17 +828,17 @@
             <div class="history-meta-info">
               <span class="history-time"></span>
               <span class="history-count"></span>
-              <span class="history-requester hidden"></span>
+              <span class="history-requester requester-meta hidden"></span>
             </div>
             <div class="history-actions-wrap">
-              <button type="button" class="menu-toggle" data-action="toggle-menu" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
+              <button type="button" class="menu-toggle" data-action="toggle-menu" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
                 <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
                   <path d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" fill="currentColor"/>
                 </svg>
               </button>
-              <div class="history-actions menu-content hidden">
-                <button type="button" data-action="history-tail" class="primary-button" data-i18n="request.submit">点歌</button>
-                <button type="button" data-action="history-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
+              <div class="history-actions media-row-actions menu-content hidden" role="menu" aria-orientation="horizontal">
+                <button type="button" role="menuitem" data-action="history-tail" class="primary-button" data-i18n="request.submit">点歌</button>
+                <button type="button" role="menuitem" data-action="history-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
               </div>
             </div>
           </div>
@@ -881,7 +894,7 @@
                   <h3 id="current-title" class="playback-metadata-text" data-i18n="remote.loadingState">正在读取状态...</h3>
                 </div>
                 <div class="playback-metadata-field hidden" data-playback-metadata-field="requester">
-                  <p id="current-requester" class="requester-line playback-metadata-text hidden"></p>
+                  <p id="current-requester" class="requester-meta requester-line playback-metadata-text hidden"></p>
                 </div>
                 <div class="playback-metadata-field hidden" data-playback-metadata-field="owner">
                   <p id="current-owner" class="current-owner-line owner-badge-label playback-metadata-text hidden"></p>
@@ -1258,7 +1271,8 @@
     <script src="/remote-ear-monitor.js" defer></script>
     <script src="/play-stats.js" defer></script>
     <script src="/gatcha-dice.js" defer></script>
-  <script src="/remote.js" defer></script>
+    <script src="/media-list.js" defer></script>
+    <script src="/remote.js" defer></script>
     <script src="/remote-queue.js" defer></script>
     <script src="/qr-decoder.js" defer></script>
     <script src="/ktv-scanner.js" defer></script>

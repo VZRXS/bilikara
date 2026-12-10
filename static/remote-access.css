@@ -319,14 +319,10 @@
 .remote-access-password { font-size: 14px; }
 .remote-access-password > span { font-weight: 400; }
 
-.remote-access-card:not(.is-management-layout) :is(.remote-access-copy-title, .remote-access-password, .remote-access-link, .remote-popover-url-link) {
+.remote-access-card:not(.is-management-layout) :is(.remote-access-password, .remote-access-link, .remote-popover-url-link) {
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
-}
-
-.remote-access-card:not(.is-management-layout) .remote-access-copy-title {
-  color: var(--muted);
 }
 
 /* Dual-entry previews and Remote share cards keep only the address/password.

@@ -1192,6 +1192,16 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
+function renderListRequester(node, name) {
+  if (window.BilikaraMediaList) {
+    window.BilikaraMediaList.renderRequester(node, name, t);
+  } else {
+    const label = requesterBadgeText(name);
+    setTextContent(node, label);
+    setClassToggle(node, "hidden", !label);
+  }
+}
+
 function setTextContent(element, value) {
   if (!element) {
     return;
@@ -1458,51 +1468,6 @@ async function loadTranslations() {
 }
 
 const rowMenuAnimations = new WeakMap();
-let rowMenuGeometryObserver = null;
-let observedRowMenu = null;
-let rowMenuGeometryFrame = null;
-
-function positionPhoneRowMenu(menu) {
-  const properties = ["--row-menu-x", "--row-menu-y", "--row-menu-max-width", "--row-menu-max-height"];
-  if (!globalThis.BilikaraHostLayout?.isPortrait?.()) {
-    properties.forEach(name => menu.style.removeProperty(name));
-    return;
-  }
-  const card = menu.closest(".song-item, .history-item");
-  const trigger = card?.querySelector('[data-action="toggle-menu"]');
-  if (!card || !trigger) return;
-  const anchor = trigger.getBoundingClientRect(), row = card.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const viewportLeft = viewport?.offsetLeft || 0, viewportTop = viewport?.offsetTop || 0;
-  const style = getComputedStyle(menu);
-  const inset = parseFloat(style.getPropertyValue("--row-menu-inset"));
-  const gap = parseFloat(style.getPropertyValue("--row-menu-anchor-gap"));
-  const padding = parseFloat(style.paddingLeft);
-  const left = Math.max(viewportLeft + inset, row.left + padding);
-  const right = Math.min(anchor.left - gap, row.right - padding, viewportLeft + (viewport?.width || innerWidth) - inset);
-  const top = viewportTop + inset;
-  const dock = document.getElementById("android-host-dock")?.getBoundingClientRect();
-  const bottom = Math.min(viewportTop + (viewport?.height || innerHeight) - inset,
-    dock && dock.height ? dock.top - inset : Infinity);
-  const set = (name, value) => {
-    const next = `${Math.max(0, value).toFixed(2)}px`;
-    if (menu.style.getPropertyValue(name) !== next) menu.style.setProperty(name, next);
-  };
-  set("--row-menu-max-width", right - left);
-  set("--row-menu-max-height", bottom - top);
-  // Use the untransformed border box while an entry/exit animation is active.
-  set("--row-menu-x", Math.max(left, right - menu.offsetWidth));
-  set("--row-menu-y", Math.max(top, Math.min((anchor.top + anchor.bottom - menu.offsetHeight) / 2, bottom - menu.offsetHeight)));
-}
-
-function scheduleRowMenuGeometry() {
-  if (!observedRowMenu || rowMenuGeometryFrame !== null) return;
-  rowMenuGeometryFrame = requestAnimationFrame(() => {
-    rowMenuGeometryFrame = null;
-    if (observedRowMenu?.isConnected && !observedRowMenu.inert) positionPhoneRowMenu(observedRowMenu);
-  });
-}
-
 function setRowMenuVisible(menu, visible) {
   const previous = rowMenuAnimations.get(menu);
   if (!visible && previous && menu.inert) return;
@@ -1510,23 +1475,9 @@ function setRowMenuVisible(menu, visible) {
   const from = visual ? { opacity: visual.opacity, transform: visual.transform } : null;
   previous?.cancel();
   rowMenuAnimations.delete(menu);
-  if (visible) {
-    menu.classList.remove("hidden");
-    positionPhoneRowMenu(menu);
-    observedRowMenu = menu;
-    rowMenuGeometryObserver?.disconnect();
-    if (typeof ResizeObserver === "function") {
-      if (!rowMenuGeometryObserver) rowMenuGeometryObserver = new ResizeObserver(scheduleRowMenuGeometry);
-      rowMenuGeometryObserver.observe(menu);
-      const card = menu.closest(".song-item, .history-item");
-      if (card) rowMenuGeometryObserver.observe(card);
-    }
-  } else if (observedRowMenu === menu) {
-    rowMenuGeometryObserver?.disconnect();
-    observedRowMenu = null;
-  }
-  const animate = globalThis.BilikaraHostLayout?.isPortrait?.()
-    && !hostWorkspaceReducedMotion() && typeof menu.animate === "function";
+  if (visible) menu.classList.remove("hidden");
+  window.BilikaraMediaList?.trackActions(menu, visible);
+  const animate = !hostWorkspaceReducedMotion() && typeof menu.animate === "function";
   if (!animate || (!visible && menu.classList.contains("hidden"))) {
     menu.classList.toggle("hidden", !visible);
     menu.inert = false;
@@ -4967,7 +4918,7 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
 
 function normalizeHostWorkspaceName(value, fallback = "queue") {
   const candidate = String(value || "").trim().toLowerCase();
-  return ["queue", "history", "request", "random", "users", "settings"].includes(candidate)
+  return ["queue", "history", "request", "random", "users", "tools", "settings"].includes(candidate)
     ? candidate
     : fallback;
 }
@@ -4978,6 +4929,7 @@ const hostWorkspaceRailOrder = Object.freeze([
   "request",
   "random",
   "users",
+  "tools",
   "settings",
 ]);
 
@@ -11608,7 +11560,7 @@ function renderRemoteAccess(remoteAccess) {
     setTextContent(node, t("remote.connectionCount", { count: localConnectedCount }));
   });
 
-  for (const link of [elements.remoteUrlLink, elements.remotePopoverUrlLink]) {
+  for (const link of [elements.remoteUrlLink, elements.remotePopoverUrlLink, elements.stageInviteUrl]) {
     if (!link) continue;
     link.classList.remove("hidden");
     if (displayUrl) link.setAttribute("href", displayUrl);
@@ -11616,7 +11568,7 @@ function renderRemoteAccess(remoteAccess) {
     link.setAttribute("aria-disabled", String(!displayUrl));
     link.tabIndex = displayUrl ? 0 : -1;
     link.dataset.shareable = String(Boolean(displayUrl));
-    link.textContent = displayUrl ? new URL(displayUrl).origin + new URL(displayUrl).pathname : t("remote.noAddress");
+    link.textContent = displayUrl || t("remote.noAddress");
     link.title = displayUrl || displayHint;
   }
   setTextContent(elements.remoteUrlHint, displayHint);
@@ -11649,13 +11601,7 @@ function renderRemoteAccess(remoteAccess) {
       emptyMessage: displayHint,
     },
   ]);
-  if (elements.stageInviteUrl) {
-    let inviteText = displayHint;
-    try { if (shareableUrl) { const url = new URL(shareableUrl); inviteText = url.host + url.pathname; } }
-    catch { inviteText = shareableUrl; }
-    setTextContent(elements.stageInviteUrl, inviteText);
-    elements.stageInvite.dataset.ready = String(Boolean(shareableUrl));
-  }
+  if (elements.stageInvite) elements.stageInvite.dataset.ready = String(Boolean(shareableUrl));
   renderPlayerFullscreenRemoteAccess({
     localQrUrl: shareableUrl,
     localDisplayUrl: popoverTargetUrl,
@@ -12033,6 +11979,8 @@ function renderUpdatePreviewControl() {
     elements.updatePreviewCheckbox.disabled = busy || state.updatePreferenceSaveInFlight;
   }
   if (elements.updateCheckButton) {
+    setClassToggle(elements.updateCheckButton, "action-primary", eligible);
+    setClassToggle(elements.updateCheckButton, "cache-retry-current-button", !eligible);
     elements.updateCheckButton.disabled = busy;
     if (busy) {
       elements.updateCheckButton.setAttribute("aria-busy", "true");
@@ -12907,9 +12855,7 @@ function renderQueueCurrent(currentItem) {
     setTextContent(elements.queueCurrentTag, currentState.label);
     setTextContent(elements.queueCurrentTitle, currentItem.display_title);
     setElementTitle(elements.queueCurrentTitle, ownerTooltipForEntry(currentItem));
-    setTextContent(elements.queueCurrentRequester, requesterText);
-    setClassToggle(elements.queueCurrentRequester, "hidden", !requesterText);
-    window.BilikaraPersonTone?.applyPersonTone(elements.queueCurrentRequester, currentItem.requester_name);
+    renderListRequester(elements.queueCurrentRequester, currentItem.requester_name);
     syncSongCover(elements.queueCurrent.querySelector(".queue-current-cover"), currentItem.cover_url);
     setTextContent(elements.queueCurrentCacheDetail, cacheDetailText);
     setClassToggle(elements.queueCurrentCacheDetail, "hidden", !cacheDetailText);
@@ -17403,7 +17349,7 @@ function replaceHostPlayerView(...nodes) {
 
 function renderEmptyHostPlaybackState() {
   const empty = document.createElement("div");
-  empty.className = "empty-state";
+  empty.className = "empty-state is-idle";
   const text = document.createElement("p");
   text.textContent = t("player.empty");
   // The scan invitation node persists across renders so its QR is not reloaded.
@@ -19216,7 +19162,7 @@ function renderStageContext(currentItem, playlist) {
   state.stageContextRenderSignature = signature;
   setTextContent(elements.stageContextSinger, singer);
   setClassToggle(elements.stageContextSinger, "hidden", !singer);
-  window.BilikaraPersonTone?.applyPersonTone(elements.stageContextSinger, singer);
+  window.BilikaraMediaList?.applyNameTone(elements.stageContextSinger, singer);
   setTextContent(elements.stageContextNextText, nextText);
   elements.stageContextNext.hidden = !nextText;
   setElementTitle(elements.stageContextNext, nextText);
@@ -19308,9 +19254,7 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
       setTextContent(titleNode, item.display_title);
       setElementTitle(node, "");
       setElementTitle(titleNode, ownerTooltip);
-      setTextContent(requesterNode, requesterText);
-      setClassToggle(requesterNode, "hidden", !requesterText);
-      window.BilikaraPersonTone?.applyPersonTone(requesterNode, item.requester_name);
+      renderListRequester(requesterNode, item.requester_name);
       syncSongCover(node.querySelector(".song-cover"), item.cover_url);
       node.querySelectorAll("button").forEach((button) => {
         if (button.dataset.id !== item.id) {
@@ -19615,10 +19559,7 @@ function renderHistory(history) {
     const ownerTooltip = ownerTooltipForEntry(entry);
     node.title = "";
     title.title = ownerTooltip;
-    const requesterText = requesterBadgeText(entry.requester_name);
-    requester.textContent = requesterText;
-    requester.classList.toggle("hidden", !requesterText);
-    window.BilikaraPersonTone?.applyPersonTone(requester, entry.requester_name);
+    renderListRequester(requester, entry.requester_name);
     node.querySelector(".history-time").textContent = formatHistoryTime(entry.requested_at);
     node.querySelector(".history-count").textContent = t("history.requestCount", { count: entry.request_count });
     node.querySelectorAll("button[data-action]").forEach((button) => {
@@ -20294,8 +20235,9 @@ function renderConfirmPopover() {
       controls.remove();
     }
   }
-  elements.confirmOk.textContent = isExport ? t("history.exportImage") : intent.primaryLabel || t("common.confirm");
-  const clearsData = intent.type === "reset-data";
+  elements.confirmOk.textContent = isExport ? t("history.exportImage")
+    : intent.type === "clear-history" ? t("history.clearAction") : intent.primaryLabel || t("common.confirm");
+  const clearsData = intent.type === "reset-data" || intent.type === "clear-history";
   elements.confirmOk.classList.toggle("next-button", !isExport && !clearsData);
   elements.confirmOk.classList.toggle("toolbar-button", isExport || clearsData);
   elements.confirmOk.classList.toggle("action-destructive", clearsData);
@@ -22390,7 +22332,9 @@ function renderEarMonitorHostSetting() {
   const enabled = state.data?.player_settings?.ear_monitor_enabled !== false;
   toggle.checked = enabled;
   toggle.setAttribute("aria-checked", String(enabled));
-  setTextContent(document.getElementById("ear-monitor-host-state"),
+  const status = document.getElementById("ear-monitor-host-state");
+  if (status) status.hidden = !earMonitorHostSaving;
+  setTextContent(status,
     t(earMonitorHostSaving ? "earMonitor.hostSaving" : enabled ? "earMonitor.hostOn" : "earMonitor.hostOff"));
 }
 
@@ -23336,6 +23280,21 @@ function bindContributorSettings() {
   document.getElementById("pool-contributor-clear")?.addEventListener("click", () => void saveContributorKey(true));
 }
 
+document.getElementById("runtime-playback-preferences")?.addEventListener("click", () => {
+  state.cacheSettingsOpen = false;
+  syncCachePanelVisibility();
+  // This shortcut always reveals Settings, including an already selected
+  // narrow tool sheet; it must not perform the rail button's close toggle.
+  activateHostWorkspace("settings", { inputOrigin: "runtime-shortcut" });
+  requestAnimationFrame(() => {
+    const heading = document.getElementById("settings-playback-title");
+    if (heading?.getClientRects().length) {
+      // Keep the group surface and its top inset visible above the focused title.
+      heading.closest(".settings-section").scrollIntoView({ block: "start" });
+      heading.focus({ preventScroll: true });
+    }
+  });
+});
 elements.cacheSettingsToggle.addEventListener("click", () => {
   state.cacheSettingsOpen = !state.cacheSettingsOpen;
   if (state.cacheSettingsOpen) {
@@ -23348,9 +23307,9 @@ elements.cacheSettingsToggle.addEventListener("click", () => {
 
 function bindHostContextualInfo(region, { actionHelp = true } = {}) {
   const info = region.matches(".cache-advanced-info") ? region : region.querySelector(".cache-advanced-info");
-  // A settings heading also hosts actions and status; only its info control
-  // shows help on hover there, as in the phone-access menu.
-  const hoverTarget = (region.closest("#remote-mini-popover") || region.matches(".settings-section-heading")) ? info : region;
+  // A dedicated help control owns its hover/focus target, not the surrounding
+  // setting label or adjacent action. Action-owned help retains its own target.
+  const hoverTarget = actionHelp ? info?.querySelector(".cache-advanced-info-button") : region;
   if (actionHelp) region.addEventListener("click", (event) => {
     const button = event.target.closest(".cache-advanced-info-button");
     if (!button) {
@@ -23414,8 +23373,8 @@ function bindHostContextualInfo(region, { actionHelp = true } = {}) {
     window.setTimeout(() => {
       if (
         !info?.classList.contains("is-pinned")
-        && !region.contains(document.activeElement)
-        && !region.matches(":hover")
+        && !hoverTarget?.contains(document.activeElement)
+        && !hoverTarget?.matches(":hover")
       ) {
         info?.classList.remove("is-visible");
         info?.querySelector(".cache-advanced-info-button")?.setAttribute("aria-expanded", "false");
@@ -24001,6 +23960,7 @@ elements.playerFullscreenButton?.addEventListener("click", async () => {
 [
   elements.remoteUrlLink,
   elements.remotePopoverUrlLink,
+  elements.stageInviteUrl,
   elements.playerFullscreenRemoteUrl,
 ].forEach((link) => link?.addEventListener("click", openRemoteAccessLink));
 
@@ -24775,7 +24735,7 @@ elements.confirmOk.addEventListener("click", async () => {
   const prevOkText = elements.confirmOk.textContent;
   elements.confirmOk.disabled = true;
   elements.confirmOk.setAttribute("aria-busy", "true");
-  elements.confirmOk.textContent = t("gatcha.adding") || "处理中…";
+  elements.confirmOk.textContent = intent.type === "clear-history" ? t("history.clearing") : t("gatcha.adding") || "处理中…";
 
   if (elements.confirmSecondary) {
     elements.confirmSecondary.disabled = true;
@@ -25030,11 +24990,11 @@ document.addEventListener("keydown", (event) => {
     event.stopImmediatePropagation();
     return;
   }
-  if (!isPlayerPanelFullscreen() && closeHostWorkspaceOverlay()) {
+  if (closeOpenMenus({ restoreFocus: true })) {
     event.preventDefault();
     return;
   }
-  if (closeOpenMenus({ restoreFocus: true })) {
+  if (!isPlayerPanelFullscreen() && closeHostWorkspaceOverlay()) {
     event.preventDefault();
     return;
   }
@@ -26235,11 +26195,7 @@ async function restartHostPlaybackAfterPageRestore() {
 window.visualViewport?.addEventListener?.("resize", scheduleConfirmPopoverPositionSync);
 window.visualViewport?.addEventListener?.("scroll", scheduleConfirmPopoverPositionSync);
 document.fonts?.addEventListener?.("loadingdone", scheduleConfirmPopoverPositionSync);
-window.visualViewport?.addEventListener?.("resize", scheduleRowMenuGeometry);
-window.visualViewport?.addEventListener?.("scroll", scheduleRowMenuGeometry);
-document.fonts?.addEventListener?.("loadingdone", scheduleRowMenuGeometry);
 window.addEventListener("resize", () => {
-  scheduleRowMenuGeometry();
   scheduleConfirmPopoverPositionSync();
   renderHostWorkspaceSelection();
   schedulePersistentStageMeasurement();
@@ -26248,7 +26204,6 @@ window.addEventListener("resize", () => {
   syncAudioVariantOverflow();
 });
 window.addEventListener("scroll", () => {
-  scheduleRowMenuGeometry();
   scheduleConfirmPopoverPositionSync();
   schedulePlaybackContextualTooltipPositionSync();
 }, true);

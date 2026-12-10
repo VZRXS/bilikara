@@ -3,35 +3,10 @@
    keep their own layouts, and Remote does not load this stylesheet.
    Font sizes, weights and families are deliberately left to their owners. */
 
-/* ---------------------------------------------------------------- person tones
-   A requester keeps one hue across queue, now playing, history and the roster.
-   Tones avoid the semantic red/green pair; only colour changes, never shape. */
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
-  --person-sat: 62%;
-  --person-text-light: 36%;
-  --person-fill-alpha: 0.13;
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="0"] { --person-hue: 20; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="1"] { --person-hue: 205; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="2"] { --person-hue: 262; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="3"] { --person-hue: 325; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="4"] { --person-hue: 40; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="5"] { --person-hue: 185; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="6"] { --person-hue: 228; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) [data-person-tone="7"] { --person-hue: 292; }
-
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.song-requester, .queue-current-requester)[data-person-tone] {
-  color: hsl(var(--person-hue) var(--person-sat) var(--person-text-light));
-  background: hsla(var(--person-hue), 70%, 50%, var(--person-fill-alpha));
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.session-user-name, .history-requester)[data-person-tone] {
-  color: hsl(var(--person-hue) var(--person-sat) var(--person-text-light));
-}
-:root[data-theme="dark"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]),
-:root[data-theme="blue"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
-  --person-sat: 78%;
-  --person-text-light: 72%;
-  --person-fill-alpha: 0.18;
+/* Roster and stage names consume the same identity palette as queue metadata.
+   Their layout and typography retain their own component roles. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.session-user-name, .stage-context-singer)[data-requester-tone] {
+  color: var(--requester-ink);
 }
 
 /* ------------------------------------------------------ queue rows with covers
@@ -45,7 +20,7 @@
   grid-template-columns: var(--queue-badge-column-width) var(--song-cover-width) minmax(0, 1fr);
   align-items: center;
   min-height: 0;
-  padding: 10px 8px 10px 10px;
+  padding: 8px 8px 8px 10px;
   border-radius: 14px;
 }
 /* Rows drop the card surface for a divider; drop targets keep their own
@@ -80,18 +55,15 @@
   align-self: center;
 }
 
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .playlist { gap: 0; }
+
 /* Now-playing card: neutral surface, cover beside the unchanged badge column. */
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current {
   grid-template-columns: var(--queue-badge-column-width) 96px minmax(0, 1fr);
   min-height: 0;
-  border: 0;
+  border: var(--current-song-border);
   background: var(--settings-group-bg);
-  box-shadow: 0 1px 2px rgba(30, 15, 5, 0.06), 0 10px 26px rgba(30, 15, 5, 0.08);
-}
-:root[data-theme="dark"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current,
-:root[data-theme="blue"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current {
-  background: rgba(255, 255, 255, 0.05);
-  box-shadow: inset 0 0 0 1px var(--line);
+  box-shadow: none;
 }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current-title {
   color: var(--ink);
@@ -100,19 +72,19 @@
 /* -------------------------------------------- stage: who is singing, what's next
    Sits on the "Now Playing" tag row. Same 12px muted type as the tag. */
 .stage-context { display: none; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 12px;
   align-items: baseline;
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > :not(.section-tag):not(.stage-context) {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > :not(.section-tag):not(.stage-context) {
   grid-column: 1 / -1;
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > .section-tag {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > .section-tag {
   grid-area: 1 / 1 / 2 / 2;
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) .stage-context:not([hidden]) {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) .stage-context:not([hidden]) {
   grid-area: 1 / 2 / 2 / 3;
   display: flex;
   min-width: 0;
@@ -128,9 +100,6 @@
   flex: none;
   font-weight: 700;
   color: var(--ink);
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-context-singer[data-person-tone] {
-  color: hsl(var(--person-hue) var(--person-sat) var(--person-text-light));
 }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-context-next {
   min-width: 0;
@@ -148,7 +117,7 @@
 /* ------------------------------------------------ idle stage invites scanning
    Reuses the local Remote QR; without an address the original hint remains. */
 .stage-invite { display: none; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-frame > .empty-state {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-frame > .empty-state.is-idle {
   align-self: stretch;
   justify-self: stretch;
   display: grid;
@@ -184,9 +153,6 @@
 .stage-invite-url {
   display: inline-block;
   max-width: 100%;
-  padding: 6px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.1);
   overflow-wrap: anywhere;
   color: #fff;
 }
@@ -273,37 +239,6 @@
   margin: 0 calc(var(--panel-header-control-size, 32px) + 8px - (20px - var(--panel-header-action-inset, 16px))) 14px 0;
 }
 
-/* ------------------------------------------------------- two-tone wordmark */
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .host-brand .brand-name-accent {
-  color: var(--accent);
-}
-
-/* ------------------------------------------------ settings tool buttons (B)
-   One vocabulary for paired settings tools: the primary action is solid
-   accent, secondary actions are outlined, destructive ones keep their red text
-   with a matching outline. Size and type stay with the compact-tool owner. */
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace .cache-retry-current-button {
-  background: transparent;
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--muted);
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace :is(#pool-contributor-save, .cache-update-button) {
-  background: var(--accent);
-  color: var(--on-accent, #fff);
-  box-shadow: none;
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace .cache-data-reset-button {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--danger-btn-color, var(--red));
-}
-@media (hover: hover) and (pointer: fine) {
-  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace :is(.cache-retry-current-button, .cache-data-reset-button):not(:disabled):hover {
-    background: var(--btn-secondary-bg);
-  }
-  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace :is(#pool-contributor-save, .cache-update-button):not(:disabled):hover {
-    background: var(--accent-deep);
-  }
-}
 
 /* Contributor key: field and its two actions on one row, status below. */
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-form {
@@ -356,19 +291,3 @@
 /* The playback-ambience setting is offered by the desktop Host only. */
 .playback-ambience-row { display: none; }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .playback-ambience-row { display: flex; }
-
-/* Softer outlines where color-mix() is available; WebView 83 keeps the opaque
-   token outlines above. */
-@supports (color: color-mix(in srgb, black, white)) {
-  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace .cache-retry-current-button {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 22%, transparent);
-  }
-  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace .cache-data-reset-button {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger-btn-color, var(--red)) 45%, transparent);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .settings-workspace :is(.cache-retry-current-button, .cache-data-reset-button):not(:disabled):hover {
-      background: color-mix(in srgb, var(--ink) 6%, transparent);
-    }
-  }
-}

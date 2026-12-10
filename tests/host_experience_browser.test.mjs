@@ -1,3 +1,4 @@
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -18,7 +19,7 @@ before(async () => {
   desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
 }, { timeout: 300000 });
 
-async function open(t, engine, role = 'host', input = {}, desktopEntry = false) {
+async function open(t, engine, role = 'host', input = {}, desktopEntry = false, hostPlatform = 'desktop') {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Host experience 中文 & '));
   let host, browser;
@@ -44,7 +45,7 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
     if (url.origin !== host.base) return route.abort();
     if (role === 'host' && !desktopEntry && ['/', '/index.html'].includes(url.pathname)) {
       const response = await route.fetch();
-      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
+      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', `data-host-platform="${hostPlatform}"`)});
     }
     return route.continue();
   });
@@ -2161,23 +2162,25 @@ test('actual local-library HTTP search counts and renders unique videos across o
   assert.equal(await page.locator('#search-results .search-result-item').count(), 3);
 });
 
-for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop runtime source settings fit translated labels before wrapping into aligned rows`,{
+for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop Settings source options fit translated labels in their visible layout`,{
   skip:nativeLimit,timeout:60000,
 },async t=>{
   const {page}=await open(t,engine,'host',{},true);
   for(const width of [700,1024]) {
     await page.setViewportSize({width,height:800});
-    for(const [language,layout] of [['en','stacked'],['zh','inline'],['ja','stacked']]) {
+    for(const language of ['en','zh','ja']) {
       await page.evaluate(language=>setLanguage(language),language);
-      if(await page.locator('#cache-settings-toggle').getAttribute('aria-expanded')!=='true')await page.locator('#cache-settings-toggle').click();
-      await page.waitForFunction(layout=>document.getElementById('cache-source-row').dataset.layout===layout,layout);
+      await openHostSettingControl(page,'cache-download-source-select');
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const layout=await page.locator('#cache-source-row').getAttribute('data-layout');
+      assert.ok(['inline','stacked'].includes(layout));
       const bounds=await page.locator('#cache-source-row').evaluate(row=>{
         const outer=row.getBoundingClientRect(),labels=[...row.children].map(n=>n.getBoundingClientRect()),
           select=row.querySelector('select').getBoundingClientRect(),toggle=row.querySelector('.cache-hires-switch').getBoundingClientRect();
         const text=[...row.querySelectorAll('.cache-panel-label')].map(n=>{
           const range=document.createRange();range.selectNodeContents(n);return range.getBoundingClientRect();
         });
-        return {inside:labels.every(r=>r.left>=outer.left-1&&r.right<=outer.right+1)
+        return {inside:outer.width>0&&labels.every(r=>r.width>0&&r.left>=outer.left-1&&r.right<=outer.right+1)
           &&select.right<=outer.right+1&&toggle.right<=outer.right+1,
           aligned:Math.abs(text[0].left-text[1].left)<1&&Math.abs(select.right-toggle.right)<1,
           sameRow:Math.abs(labels[0].top-labels[1].top)<1,
@@ -2208,3 +2211,273 @@ for(const engine of [chromium,webkit])for(const role of ['host','remote'])test(`
   await page.evaluate(()=>setAppMessage('完成'));
   assert.ok((await toast.boundingBox()).width<150,'short notices retain their natural width');
 });
+
+for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) {
+  test(`${engine.name()} ${role} media-list appearance keeps requester identity, actions and row geometry`, {
+    timeout: 60000, skip: nativeLimit,
+  }, async t => {
+    const { page } = await open(t, engine, role, { reducedMotion: 'reduce' }, role === 'host');
+    const remote = role === 'remote';
+    await page.route('https://i0.hdslb.com/bfs/archive/ui-media-list-fixture.svg', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#667b86"/><path d="M0 90L60 28l42 40 28-26 30 48" fill="#a4b4b5"/><circle cx="120" cy="23" r="9" fill="#e0d5bd"/></svg>',
+    }));
+    await page.setViewportSize(remote ? { width: 360, height: 800 } : { width: 700, height: 700 });
+    await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+    const paintFixture = page => page.evaluate(remote => {
+      state.eventSource?.close();
+      fetchState = async () => false;
+      const song = (id, name, title) => ({
+        id, display_title: title, requester_name: name, item_incarnation_id: 'inc-' + id,
+        cache_status: 'ready', cover_url: 'https://i0.hdslb.com/bfs/archive/ui-media-list-fixture.svg',
+      });
+      const current = song('current', 'Aki é', '忘れられない夏の日 — The Long Way Home');
+      const queue = [
+        song('one', 'Aki e\u0301', '长标题示例：给仍在路上的每一个人'),
+        song('two', 'Mika & <Jun>', 'NIGHT WALK (Live at the Riverside)'),
+        song('three', ' ', '春の光と街角'),
+      ];
+      const history = [{
+        ...current, requested_at: 1700000000, request_count: 2,
+        original_url: 'https://www.bilibili.com/video/BV17x411w7KC',
+      }];
+      Object.assign(state.data, { current_item: current, playlist: queue, history });
+      window.paintMediaList = () => {
+        if (remote) {
+          renderCurrentItem(current, 'local');
+          renderQueue(state.data.playlist);
+        } else {
+          renderQueueCurrent(current);
+          renderPlaylist(state.data.playlist, current, state.data.cache_policy);
+          document.getElementById('open-rating-button').disabled = false;
+        }
+        renderHistory(history);
+      };
+      paintMediaList();
+    }, remote);
+    await paintFixture(page);
+    const rows = page.locator(remote ? '.queue-item' : '#playlist .song-item');
+    const first = rows.nth(0), second = rows.nth(1), third = rows.nth(2);
+    const names = first.locator('.requester-meta'), current = page.locator(remote ? '#current-requester' : '#queue-current-requester');
+    const historical = page.locator('#history-list .requester-meta').first();
+    assert.equal(await names.getAttribute('data-requester-tone'), await current.getAttribute('data-requester-tone'));
+    assert.equal(await historical.getAttribute('data-requester-tone'), await current.getAttribute('data-requester-tone'));
+    assert.equal(await third.locator('.requester-meta').isVisible(), false);
+    assert.equal(await second.locator('.requester-name').textContent(), 'Mika & <Jun>');
+    assert.equal(await second.locator('.requester-name').locator('*').count(), 0);
+    assert.match(await names.getAttribute('title'), /Aki/);
+    assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'identity');
+    assert.equal(await page.locator('html').getAttribute('data-requester-style'), 'badge');
+
+    if (!remote) {
+      const typography = node => node.evaluate(n => {
+        const css = getComputedStyle(n);
+        return [css.fontSize, css.fontWeight, css.lineHeight, css.color];
+      });
+      assert.deepEqual(await typography(page.locator('#queue-current-title')), await typography(first.locator('.song-title')));
+      assert.deepEqual(await typography(page.locator('#queue-current-requester')), await typography(names));
+      assert.equal(await page.locator('#queue-current').evaluate(n => getComputedStyle(n).boxShadow), 'none');
+      assert.equal(await first.locator('.song-cover').isVisible(), true);
+      await first.locator('.song-cover img').evaluate(image => image.decode());
+    }
+    const toggle = second.locator('.menu-toggle');
+    const menu = second.locator('.media-row-actions');
+    const measurements = [];
+    const evidence = process.env.BILIKARA_MEDIA_LIST_EVIDENCE;
+    if (evidence) mkdirSync(evidence, { recursive: true });
+    for (const width of remote ? [360, 1024] : [700, 1440]) {
+      await page.setViewportSize({ width, height: remote ? 800 : 700 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (!await toggle.isVisible()) await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+      const originalSize = (await second.boundingBox()).height;
+      for (const theme of ['light', 'dark', 'blue']) {
+        await page.evaluate(theme => applyTheme(theme), theme);
+        await toggle.focus();
+        await page.keyboard.press('Enter');
+        await menu.waitFor({ state: 'visible' });
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        assert.equal((await second.boundingBox()).height, originalSize);
+        const commands = await menu.evaluate(panel => {
+          const box = panel.getBoundingClientRect();
+          const buttons = [...panel.querySelectorAll('button')];
+          const backgrounds = buttons.map(button => getComputedStyle(button).backgroundColor);
+          const positions = buttons.map(button => button.getBoundingClientRect().top);
+          const buttonPath = panel.querySelector('[data-action="remove"] path').getAttribute('d');
+          const button = buttons[0].getBoundingClientRect();
+          const hit = document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2);
+          const visible = panel.contains(hit);
+          return { visible, hit: hit?.className, top: box.top, position: getComputedStyle(panel).position, backgrounds, positions, buttonPath, left: box.left, right: box.right, width: innerWidth };
+        });
+        assert.ok(commands.visible && commands.left >= 0 && commands.right <= commands.width, JSON.stringify(commands));
+        assert.ok(Math.max(...commands.positions) - Math.min(...commands.positions) < 2, 'actions remain horizontal');
+        if (!remote) {
+          assert.equal(commands.backgrounds[0], commands.backgrounds[1], 'move up and down use the same fill');
+          assert.notEqual(commands.backgrounds[0], commands.backgrounds[2], 'play now has a distinct fill');
+        }
+        assert.equal(commands.buttonPath, await page.evaluate(() =>
+          new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
+        assert.equal(await toggle.evaluate(n => document.activeElement !== n), true, 'keyboard activation moves to an action');
+        const menuContrast = await controlContrast(toggle);
+        assert.ok(menuContrast.ratio >= 3, `${role} ${width} ${theme} ellipsis contrast: ${JSON.stringify(menuContrast)}`);
+        const requesterContrast = await controlContrast(names.locator('.requester-name'), await paintedBackdrop(names));
+        assert.ok(requesterContrast.ratio >= 4.5, `${role} ${theme} requester contrast: ${JSON.stringify(requesterContrast)}`);
+        measurements.push({ role, width, theme, ellipsis: menuContrast, requester: requesterContrast });
+        const skip = menu.locator('[data-action="move-next"]');
+        const wasDisabled = await skip.isDisabled();
+        await skip.evaluate(n => { n.disabled = true; });
+        await page.keyboard.press('End');
+        assert.equal(await menu.evaluate(n => document.activeElement === [...n.querySelectorAll('button:not(:disabled)')].at(-1)), true);
+        await page.keyboard.press('ArrowLeft');
+        assert.equal(await skip.evaluate(n => document.activeElement === n), false, 'horizontal navigation skips disabled actions');
+        await page.keyboard.press('Home');
+        assert.equal(await menu.evaluate(n => document.activeElement === n.querySelector('button:not(:disabled)')), true);
+        await skip.evaluate((n, value) => { n.disabled = value; }, wasDisabled);
+        await menu.locator('.primary-button').focus();
+        assert.equal(await menu.locator('.primary-button').evaluate(n => {
+          const css = getComputedStyle(n);
+          return css.outlineWidth === '2px' && css.outlineOffset === '-2px'
+            && css.outlineColor === css.color && css.outlineColor !== css.backgroundColor;
+        }), true, 'a filled primary action retains a contrasting inner focus ring');
+        if (evidence) await page.screenshot({ path: path.join(evidence, `queue-${role}-${width}-${theme}-${engine.name()}.png`) });
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'hidden' });
+        assert.equal(await toggle.evaluate(n => document.activeElement === n), true, 'Escape returns to the trigger');
+      }
+    }
+
+    await page.locator(remote ? '#history-view-button' : '#work-rail-history').click();
+    const historyToggle = page.locator('#history-list .menu-toggle').first();
+    const historyMenu = page.locator('#history-list .media-row-actions').first();
+    await historyToggle.focus();
+    await page.keyboard.press('Enter');
+    await historyMenu.waitFor({ state: 'visible' });
+    assert.equal(await historyToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await historyMenu.locator('[data-action="history-remove"]').count(), remote ? 0 : 1);
+    if (!remote) assert.equal(await historyMenu.locator('[data-action="history-remove"] path').getAttribute('d'),
+      await page.evaluate(() => new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
+    await page.keyboard.press('Escape');
+    await historyMenu.waitFor({ state: 'hidden' });
+    assert.equal(await historyToggle.evaluate(n => document.activeElement === n), true);
+    await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+
+    await first.evaluate(row => { window.mediaRow = row; window.mediaName = row.querySelector('.requester-name'); });
+    if (remote) {
+      await page.locator('#remote-menu-toggle').click();
+      await page.locator('#remote-settings-toggle').click();
+    } else await page.locator('#work-rail-settings').click();
+    const switchLabel = page.locator('label[for="requester-multicolor"]');
+    const selector = page.locator('#requester-display-style');
+    for (const color of ['identity', 'theme']) {
+      if (color === 'theme') await switchLabel.click();
+      for (const appearance of ['badge', 'text']) {
+        await selector.selectOption(appearance);
+        if (!remote) await page.locator('#work-rail-queue').click();
+        for (const theme of ['light', 'dark', 'blue']) {
+          await page.evaluate(theme => applyTheme(theme), theme);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          const paints = await page.evaluate(() => {
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--settings-group-bg)';
+            document.body.append(probe);
+            const background = getComputedStyle(probe).color;
+            probe.remove();
+            const luminance = color => {
+              const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(Number).map(v => v / 255)
+                .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+              return .2126 * r + .7152 * g + .0722 * b;
+            };
+            const read = node => {
+              const name = node.querySelector('.requester-name');
+              const fill = getComputedStyle(node).backgroundColor, ink = getComputedStyle(name).color;
+              const values = [luminance(ink), luminance(fill === 'rgba(0, 0, 0, 0)' ? background : fill)].sort((a, b) => a - b);
+              return {
+                fill, ink, contrast: (values[1] + .05) / (values[0] + .05),
+                weight: getComputedStyle(name).fontWeight,
+                contextPosition: getComputedStyle(node.querySelector('.requester-context')).position,
+              };
+            };
+            const first = read(window.mediaRow.querySelector('.requester-meta'));
+            const second = read(window.mediaRow.nextElementSibling.querySelector('.requester-meta'));
+            return { first, second };
+          });
+          assert.equal(paints.first.ink === paints.second.ink, color === 'theme', `${theme} ${color}`);
+          assert.equal(paints.first.fill === 'rgba(0, 0, 0, 0)', appearance === 'text');
+          assert.equal(paints.first.contextPosition === 'absolute', appearance === 'badge');
+          for (const paint of [paints.first, paints.second]) {
+            assert.ok(paint.contrast >= 4.5, `${theme} ${color} ${appearance}: ${JSON.stringify(paint)}`);
+            if (appearance === 'text') assert.equal(paint.weight, '600');
+          }
+        }
+        if (!remote) await page.locator('#work-rail-settings').click();
+      }
+    }
+    if (evidence) writeFileSync(path.join(evidence, `contrast-${role}-${engine.name()}.json`), JSON.stringify(measurements, null, 2));
+    await page.evaluate(() => paintMediaList());
+    assert.equal(await first.evaluate(row => row === window.mediaRow && row.querySelector('.requester-name') === window.mediaName), true);
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.requesterStyle === 'text');
+    assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'theme');
+    assert.equal(await page.locator('#requester-multicolor').isChecked(), false);
+    assert.equal(await selector.inputValue(), 'text');
+
+    // Desktop's later stylesheet used to hide a shared current-row shadow
+    // regression. Exercise the actual mobile Host documents and layout owner,
+    // including landscape tablets, with the same queue fixture and assertions.
+    if (!remote) for (const platform of ['android', 'ios']) {
+      const { page: mobile } = await open(t, engine, 'host', { hasTouch: true, reducedMotion: 'reduce' }, false, platform);
+      await paintFixture(mobile);
+      const samples = [];
+      for (const viewport of [{ width: 393, height: 844 }, { width: 1440, height: 900 }]) {
+        await mobile.setViewportSize(viewport);
+        const layout = viewport.width === 393 ? 'portrait' : 'landscape';
+        await mobile.waitForFunction(layout => document.documentElement.dataset.hostLayout === layout, layout);
+        await mobile.locator(layout === 'portrait' ? '[data-android-page="queue"]' : '#work-rail-queue').click();
+        await mobile.locator('#queue-current').waitFor({ state: 'visible' });
+        for (const theme of ['light', 'dark', 'blue']) {
+          await mobile.evaluate(theme => applyTheme(theme), theme);
+          const appearance = await mobile.evaluate(() => {
+            const current = document.getElementById('queue-current');
+            const pending = document.querySelector('#playlist .song-item');
+            const typography = node => {
+              const css = getComputedStyle(node);
+              return [css.fontSize, css.fontWeight, css.lineHeight, css.color];
+            };
+            const ring = (node, column) => {
+              const css = getComputedStyle(node), border = getComputedStyle(node, '::before');
+              return { width: css.width, height: css.height, radius: css.borderRadius,
+                column: getComputedStyle(column).width, inset: border.top,
+                ringWidth: css.getPropertyValue('--queue-badge-ring-width').trim() };
+            };
+            return {
+              platform: document.documentElement.dataset.hostPlatform,
+              layout: document.documentElement.dataset.hostLayout,
+              theme: document.documentElement.dataset.theme,
+              shadow: getComputedStyle(current).boxShadow,
+              currentTitle: typography(current.querySelector('.queue-current-title')),
+              pendingTitle: typography(pending.querySelector('.song-title')),
+              currentRequester: typography(current.querySelector('.requester-meta')),
+              pendingRequester: typography(pending.querySelector('.requester-meta')),
+              currentRing: ring(current.querySelector('.queue-current-progress-badge'), current.querySelector('.queue-current-side')),
+              pendingRing: ring(pending.querySelector('.song-progress-badge'), pending.querySelector('.song-badge-column')),
+              number: pending.querySelector('.song-index-label').textContent,
+            };
+          });
+          samples.push({ viewport, ...appearance });
+          if (evidence) writeFileSync(path.join(evidence, `current-row-${platform}-${engine.name()}.json`), JSON.stringify(samples, null, 2));
+          assert.equal(appearance.platform, platform);
+          assert.equal(appearance.layout, layout);
+          assert.deepEqual(appearance.currentTitle, appearance.pendingTitle, `${platform} ${layout} ${theme}: one title role`);
+          assert.deepEqual(appearance.currentRequester, appearance.pendingRequester, `${platform} ${layout} ${theme}: one requester role`);
+          const originalRing = { width: '48px', height: '48px', radius: '50%', column: '54px', inset: '4px', ringWidth: '1.8px' };
+          assert.deepEqual(appearance.currentRing, originalRing, 'current cache ring keeps its existing geometry');
+          assert.deepEqual(appearance.pendingRing, originalRing, 'pending number ring keeps its existing geometry');
+          assert.equal(appearance.number, '1', 'the existing pending numbering is unchanged');
+          assert.equal(appearance.shadow, 'none', `${platform} ${layout} ${theme}: the current row has no elevation`);
+          if (evidence && platform === 'ios' && engine.name() === 'webkit' && layout === 'portrait' && theme === 'light') {
+            await mobile.screenshot({ path: path.join(evidence, 'current-row-ios-marked-webkit-light-393.png') });
+          }
+        }
+      }
+    }
+  });
+}

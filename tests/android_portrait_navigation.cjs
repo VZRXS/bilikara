@@ -7,18 +7,20 @@ const {resolveLayout} = require("../static/host-layout-preferences.js");
 
 function setup(native = true, orientationType = "portrait-primary", width = 412, client = null, platform = "android") {
   class Node {
-    constructor(id) { this.id=id; this.dataset={}; this.attrs={}; this.value="0"; this.style={setProperty(key,value){this[key]=String(value);},removeProperty(key){const value=this[key] || "";delete this[key];return value;}}; this.hidden=true; this.inert=false; this.listeners={}; this.children=[]; this.parentElement=null; this.classes=new Set();
+    constructor(id, nodeType=1) { this.id=id; this.nodeType=nodeType; this.dataset={}; this.attrs={}; this.value="0"; this.style={setProperty(key,value){this[key]=String(value);},removeProperty(key){const value=this[key] || "";delete this[key];return value;}}; this.hidden=true; this.inert=false; this.listeners={}; this.childNodes=[]; this.parentElement=null; this.classes=new Set();
       this.classList={toggle:(k,v)=>v?this.classes.add(k):this.classes.delete(k),remove:k=>this.classes.delete(k)}; }
+    get children() { return this.childNodes.filter(node => node.nodeType === 1); }
+    set children(nodes) { this.childNodes=nodes; for (const node of nodes) node.parentElement=this; }
     setAttribute(k,v) { this.attrs[k]=String(v); }
     removeAttribute(k) { delete this.attrs[k]; }
     addEventListener(k,fn) { this.listeners[k]=fn; }
-    detach() { if (this.parentElement) this.parentElement.children=this.parentElement.children.filter(n=>n!==this); }
-    append(...nodes) { nodes.forEach(node => { node.detach(); node.parentElement=this; this.children.push(node); }); }
-    prepend(node) { node.detach(); node.parentElement=this; this.children.unshift(node); }
-    before(node) { node.detach(); node.parentElement=this.parentElement; if(this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this),0,node); }
-    after(node) { node.detach(); node.parentElement=this.parentElement; if(this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this)+1,0,node); }
+    detach() { if (this.parentElement) this.parentElement.childNodes=this.parentElement.childNodes.filter(n=>n!==this); }
+    append(...nodes) { nodes.forEach(node => { node.detach(); node.parentElement=this; this.childNodes.push(node); }); }
+    prepend(node) { node.detach(); node.parentElement=this; this.childNodes.unshift(node); }
+    before(node) { node.detach(); node.parentElement=this.parentElement; if(this.parentElement) this.parentElement.childNodes.splice(this.parentElement.childNodes.indexOf(this),0,node); }
+    after(node) { node.detach(); node.parentElement=this.parentElement; if(this.parentElement) this.parentElement.childNodes.splice(this.parentElement.childNodes.indexOf(this)+1,0,node); }
     contains(node) { return node===this || this.children.some(child=>child.contains(node)); }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    querySelector(selector) { if (selector === ".settings-workspace-body") return this.children.find(n => n.id === "settings-body") ?? null; return this.querySelectorAll(selector)[0] ?? null; }
     querySelectorAll(selector) { if (selector === ".session-user-badge") return []; return this.children.filter(n=>selector==="button" || (selector.includes("data-request-view") ? n.dataset.requestView : selector.includes("workspace") ? n.dataset.androidWorkspace : n.dataset.androidPage)); }
     closest(selector) { return selector==="button" ? this : selector.includes("workspace") ? (this.dataset.androidWorkspace || this.dataset.requestView ? this:null) : (this.dataset.androidPage ? this:null); }
   }
@@ -33,6 +35,8 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
   get("host-account-settings").append(get("bbdown-login-panel"));
   get("android-display-settings").className = "settings-section android-display-settings";
   get("settings-body").append(get("android-display-settings"));
+  get("host-workspace-settings").append(get("settings-body"));
+  get("host-device-tools").append(get("purek-settings"), get("ear-monitor-host-settings"));
   for (const name of ["queue", "history", "request", "users"]) {
     get(name + "-header").append(get(name + "-heading"));
     get(name + "-heading").append(get("workspace-" + name + "-heading"));
@@ -49,7 +53,7 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
   requestTabs.children=["quick","search","discover","sources"].map(p=>{const n=new Node(p);n.dataset.requestView=p;return n;});
   const random=get("android-request-random");
   random.dataset.androidWorkspace="random";
-  requestTabs.children.push(random);
+  requestTabs.append(random);
   const root={dataset:{nativeHost:native?"true":"false",hostPlatform:native?platform:"desktop"}};
   const state={activeHostWorkspace:"queue",requestSubview:"quick",cacheSettingsOpen:false};
   const elements={appShell:{getBoundingClientRect:()=>({width:window.innerWidth,height:window.innerHeight})},leftColumn:get("stage"),hostWorkspaceRegion:get("workspace"),cachePanel:get("cache-panel")};
@@ -59,7 +63,7 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
   const calls=[];
   const window={innerWidth:width,innerHeight:850,screen:{orientation},BilikaraLayoutPolicy:{resolveLayout},BilikaraHostWindowPreferences:{client,orientation:platform === "android"},addEventListener:(k,fn)=>{listeners[k]=fn;},matchMedia:()=>({matches:true})};
   const context={window,history,state,elements,clearTimeout:()=>{},t:key=>key,
-    document:{querySelectorAll:selector=>selector==='[data-host-workspace]'?workspaceButtons:[],documentElement:root,getElementById:get,querySelector:selector=>selector.includes("settings-workspace-body") ? get("settings-body") : requestTabs,createElement:tag=>new Node(tag),createComment:()=>new Node("anchor"),addEventListener:()=>{}},
+    document:{querySelectorAll:selector=>selector==='[data-host-workspace]'?workspaceButtons:[],documentElement:root,getElementById:get,querySelector:selector=>selector.includes("settings-workspace-body") ? get("settings-body") : requestTabs,createElement:tag=>new Node(tag),createComment:()=>new Node("anchor",8),addEventListener:()=>{}},
     leaveSourceEditors:()=>{state.sourceEditCancels=(state.sourceEditCancels||0)+1;},
     hostTwoColumnsFit:({width,height})=>width>=976 && height>=474,
     isPlayerPanelFullscreen:()=>Boolean(state.playerFullscreen),

@@ -87,7 +87,8 @@ async function open(t, browser, host, platform, viewport) {
 
 async function openSettings(page, platform) {
   if (platform === 'desktop') {
-    if (!await page.locator(toggleField).isVisible()) await page.locator('#work-rail-settings').click();
+    const workspace = await page.locator(toggle).evaluate(n => n.closest('[data-host-workspace-panel]').dataset.hostWorkspacePanel);
+    if (!await page.locator(toggleField).isVisible()) await page.locator('#work-rail-' + workspace).click();
   } else {
     await page.locator('[data-android-page="my"]').click();
     await page.locator('#android-open-settings').click();
@@ -102,17 +103,21 @@ const toggle = '#ear-monitor-host-toggle';
 const toggleField = 'label[for="ear-monitor-host-toggle"]';
 const tr = (page, key) => page.evaluate(key => t(key), key);
 const switchState = page => page.locator(toggle).evaluate(n => ({checked: n.getAttribute('aria-checked'), inputChecked: n.checked, busy: n.getAttribute('aria-busy'), disabled: n.disabled,
-  role: n.getAttribute('role'), label: document.getElementById('ear-monitor-host-state').textContent}));
+  role: n.getAttribute('role'), label: document.getElementById('ear-monitor-host-state').textContent,
+  statusHidden: document.getElementById('ear-monitor-host-state').hidden,
+  labelledBy: n.getAttribute('aria-labelledby')}));
 async function focusSwitchByKeyboard(page) {
-  await page.locator('#diagnostic-package-button').focus();
-  for (let i = 0; i < 6; i++) {
-    await page.keyboard.press('Tab');
-    if (await page.evaluate(() => document.activeElement?.id === 'ear-monitor-host-toggle')) break;
-  }
-  if (!await page.evaluate(() => document.activeElement?.id === 'ear-monitor-host-toggle')) {
-    await page.keyboard.press('Tab');
-    await page.locator(toggle).focus();
-  }
+  // Enter through the preceding real, visible control in the active workspace.
+  // The diagnostic tools may now belong to a different workspace.
+  await page.locator(toggle).evaluate(n => {
+    const controls = [...n.closest('[data-host-workspace-panel]').querySelectorAll('button,input,select,textarea,a[href],[tabindex]')]
+      .filter(control => control.tabIndex >= 0 && !control.disabled && !control.closest('[inert]')
+        && control.getClientRects().length && getComputedStyle(control).visibility !== 'hidden');
+    const previous = controls[controls.indexOf(n) - 1];
+    if (!previous) throw Error('No preceding focusable workspace control');
+    previous.focus();
+  });
+  await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'ear-monitor-host-toggle', 'keyboard Tab focuses the ear-monitor switch');
 }
 const capability = page => page.evaluate(() => state.data?.capabilities?.ear_monitor);
@@ -149,6 +154,8 @@ for (const engine of engines) {
         const s = await switchState(page);
         assert.deepEqual([s.role, s.checked, s.inputChecked, s.busy, s.disabled], ['switch', 'true', true, null, false], `${label}: default on, idle ${JSON.stringify(s)}`);
         assert.equal(s.label, await tr(page, 'earMonitor.hostOn'), label);
+        assert.equal(s.statusHidden, true, `${label}: idle state is conveyed by the switch without duplicate text`);
+        assert.equal(s.labelledBy, 'ear-monitor-host-label', `${label}: stable accessible switch label`);
         assert.equal(await page.locator(`${toggleField} [data-i18n="earMonitor.hostAllow"]`).innerText(), await tr(page, 'earMonitor.hostAllow'), label);
         const switchGeometry = n => { const st = getComputedStyle(n); return {width: st.width, height: st.height, borderRadius: st.borderRadius}; };
         assert.deepEqual(
@@ -202,6 +209,7 @@ for (const engine of engines) for (const platform of ['desktop', 'android']) {
     let s = await switchState(page);
     assert.deepEqual([s.busy, s.disabled, s.checked, s.inputChecked], ['true', true, 'true', true], JSON.stringify(s));
     assert.equal(s.label, await tr(page, 'earMonitor.hostSaving'));
+    assert.equal(s.statusHidden, false, 'the in-flight saving status remains visible');
     await page.locator(toggle).dispatchEvent('change'); await page.locator(toggle).dispatchEvent('change');
     release();
     await page.waitForFunction(() => document.getElementById('ear-monitor-host-toggle').getAttribute('aria-checked') === 'false'
@@ -210,6 +218,7 @@ for (const engine of engines) for (const platform of ['desktop', 'android']) {
     s = await switchState(page);
     assert.deepEqual([s.busy, s.disabled, s.checked, s.inputChecked], [null, false, 'false', false], JSON.stringify(s));
     assert.equal(s.label, await tr(page, 'earMonitor.hostOff'));
+    assert.equal(s.statusHidden, true, 'the settled off state does not reserve a duplicate status slot');
     await page.unroute('**/api/ear-monitor/settings');
     // Off: capability withdrawn in the page and on the Host, and the ear-monitor API refuses with ear_monitor_disabled.
     assert.equal(await capability(page), false);

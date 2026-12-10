@@ -48,6 +48,7 @@ $files = @(
     "remote.css",
     "remote.html",
     "remote.js",
+    "media-list.js",
     "result-pagination.css",
     "result-pagination.js",
     "subtab-swipe.js",

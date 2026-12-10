@@ -1493,7 +1493,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   width: 32px;
   height: 32px;
   min-width: 32px;
-  margin: -7px;
+  margin: 0;
+  flex-shrink: 0;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -1579,10 +1580,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 
 @media (hover: none), (pointer: coarse) {
   .cache-advanced-info-button {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    margin: -11px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
     opacity: 1;
   }
 
@@ -1911,83 +1911,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   min-width: 0;
 }
 
-.cache-update-preferences .cache-preview-field {
-  min-height: 36px;
-}
-
-.cache-preview-field {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.2;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.cache-preview-field input {
-  /* Stay inside the switch label: an escaped input makes focus scrolling move an
-     overflow-hidden ancestor that the user cannot scroll back. */
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.cache-preview-switch,
-.cache-hires-switch {
-  --cache-switch-width: 48px;
-  --cache-switch-height: 30px;
-  --cache-switch-thumb: 24px;
-  --cache-switch-travel: 18px;
-  width: var(--cache-switch-width);
-  height: var(--cache-switch-height);
-  padding: 3px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  background: rgba(109, 98, 88, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(87, 63, 43, 0.08);
-  transition:
-    background 180ms ease,
-    box-shadow 180ms ease;
-}
-
-.cache-preview-switch-thumb,
-.cache-hires-switch-thumb {
-  width: var(--cache-switch-thumb);
-  height: var(--cache-switch-thumb);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 6px 14px rgba(88, 56, 30, 0.14);
-  transform: translateX(0);
-  transition: transform 180ms ease, background 180ms ease, box-shadow 180ms ease;
-}
-
-.cache-preview-field input:checked+.cache-preview-switch,
-.cache-hires-field input:checked+.cache-hires-switch {
-  background: var(--switch-checked-bg);
-  box-shadow: var(--switch-checked-shadow);
-}
-
-.cache-preview-field input:checked+.cache-preview-switch .cache-preview-switch-thumb,
-.cache-hires-field input:checked+.cache-hires-switch .cache-hires-switch-thumb {
-  transform: translateX(var(--cache-switch-travel));
-}
-
-.cache-preview-field input:focus-visible+.cache-preview-switch,
-.cache-hires-field input:focus-visible+.cache-hires-switch {
-  box-shadow: var(--switch-focus-shadow);
-}
-
 .cache-mode-toggle {
   background: var(--accent);
   color: white;
@@ -2292,7 +2215,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 
 .mode-button.active {
   background: var(--accent);
-  color: white;
+  color: var(--primary-action-color);
 }
 
 .layout {
@@ -3583,7 +3506,6 @@ body.is-tauri-fullscreen-active {
 
 .audio-variant-button:disabled {
   opacity: 0.58;
-  cursor: wait;
   transform: none;
   box-shadow: none;
 }
@@ -4026,13 +3948,13 @@ select:disabled {
   grid-template-columns: var(--queue-badge-column-width) minmax(0, 1fr);
   gap: 12px;
   padding: 12px 14px 12px 10px;
-  background: var(--current-song-bg);
+  background: var(--settings-group-bg);
+  box-shadow: none;
   border: var(--current-song-border);
   border-radius: 20px;
   margin-bottom: 0;
   position: relative;
   overflow: hidden;
-  box-shadow: 0 4px 20px rgba(88, 56, 30, 0.04);
   align-items: center;
   min-height: 96px;
 }
@@ -4343,32 +4265,7 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   padding-left: 0;
 }
 
-.queue-current-title {
-  margin-top: 0;
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.35;
-  color: var(--accent-deep);
-  width: 100%;
-}
 
-.queue-current-requester {
-  margin-top: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: fit-content;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 14px;
-  border-radius: 999px;
-  background: var(--session-user-badge-bg, rgba(208, 90, 63, 0.1));
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--session-user-badge-color, var(--accent-deep));
-  border: none;
-}
 
 .queue-current-cache-detail {
   margin: 0;
@@ -4594,7 +4491,10 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
 
 /* Removed redundant .song-main */
 
+.queue-current-title,
 .song-title {
+  margin: 0;
+  color: var(--ink);
   min-width: 0;
   width: 100%;
   font-size: 18px;
@@ -4610,36 +4510,7 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   overflow: hidden;
 }
 
-.song-requester {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: fit-content;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 14px;
-  border-radius: 999px;
-  background: var(--session-user-badge-bg);
-  color: var(--session-user-badge-color);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-}
 
-.history-requester {
-  display: inline-flex;
-  align-items: center;
-  color: var(--accent-deep);
-  font-size: 13px;
-  line-height: 1;
-  white-space: nowrap;
-  margin-left: 8px;
-  background: transparent !important;
-  padding: 0 !important;
-  border: none !important;
-  box-shadow: none !important;
-}
 
 .icon-button.danger {
   color: var(--danger-btn-color, var(--red));
@@ -5117,21 +4988,6 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   padding-right: 4px;
 }
 
-.song-requester,
-.history-requester {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 10px;
-  min-height: 24px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--session-user-badge-color, var(--accent-deep));
-  background: var(--session-user-badge-bg, rgba(202, 91, 60, 0.1));
-  border: none;
-  white-space: nowrap;
-  width: fit-content;
-}
 
 .song-actions-wrap,
 .history-actions-wrap {
@@ -5281,6 +5137,7 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   color: var(--muted);
 }
 
+.queue-current-title,
 .song-title,
 .history-title {
   flex: 1;
@@ -11265,8 +11122,8 @@ body.is-tauri-fullscreen-active .left-column {
   border-color: var(--outline-action-border);
 }
 .settings-field-actions > input:focus-visible {
-  outline: 2px solid var(--action-focus-color);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 2px solid var(--action-focus-color));
+  outline-offset: var(--field-focus-outline-offset, 2px);
 }
 .settings-action-group > .toolbar-button {
   min-width: 0;
@@ -11276,6 +11133,9 @@ body.is-tauri-fullscreen-active .left-column {
 .settings-field-button {
   display: inline-grid;
   place-items: center;
+  height: var(--host-control-height);
+  padding-block: 0;
+  line-height: 1.25;
 }
 .settings-field-button > span { grid-area: 1 / 1; }
 .settings-field-button .settings-busy-label,
@@ -11458,7 +11318,7 @@ body.is-tauri-fullscreen-active .left-column {
   padding: 7px 0;
 }
 
-.ear-monitor-host-field {
+.ear-monitor-host-field.cache-preview-field {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -11483,6 +11343,7 @@ body.is-tauri-fullscreen-active .left-column {
 .ear-monitor-host-state {
   font-weight: 500;
 }
+.ear-monitor-host-state[hidden] { display: none; }
 
 .ear-monitor-host-field input:focus-visible + .cache-preview-switch {
   box-shadow: var(--switch-focus-shadow, inset 0 0 0 1px var(--switch-focus-border), 0 0 0 4px var(--switch-focus-ring));
@@ -12202,18 +12063,8 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
 .song-detail-actions .next-button:not(:disabled),
 .compact-form button[type="submit"]:not(:disabled),
 .session-user-form button:not(:disabled) {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-:root[data-theme="blue"] .selection-modal-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .confirm-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .rating-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .song-detail-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .compact-form button[type="submit"]:not(:disabled),
-:root[data-theme="blue"] .session-user-form button:not(:disabled) {
-  background: var(--accent);
-  color: var(--bg);
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
 }
 
 .song-badge-error {
@@ -12244,21 +12095,7 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
   padding-right: 0;
 }
 
-.queue-current-requester,
-.song-requester,
-.history-requester {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  line-height: 24px;
-}
 
-.queue-current-requester,
-.song-requester {
-  line-height: 32px;
-}
 
 .song-meta-row .song-actions-wrap,
 .history-meta-row .history-actions-wrap {
@@ -12598,4 +12435,11 @@ html[data-native-video="active"] .player-panel.is-tauri-fullscreen .player-frame
   inset: 0;
   background: transparent;
   pointer-events: none;
+}
+
+/* A neutral rating tool stays distinct from the current row's neutral surface. */
+.queue-current-actions .queue-current-rating {
+  background: var(--media-row-control-bg);
+  color: var(--ink);
+  border-color: transparent;
 }

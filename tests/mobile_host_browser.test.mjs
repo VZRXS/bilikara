@@ -1,3 +1,4 @@
+import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Browser presentation evidence over an actual isolated Rust Host. The iOS
 // HTML marker is a transport fixture; this does not run UIKit or WKWebView.
 // Flow: shared Host -> mobile pages/settings/search -> bounded controls with
@@ -490,6 +491,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
     for(const theme of ['light','dark','blue']){
       await page.evaluate(theme=>applyTheme(theme),theme);
       for(const id of ids){
+        await openHostSettingControl(page,id);
         const field=page.locator('#'+id);
         assert.equal(await field.isVisible(),true);
         assert.equal(await field.count(),1,'the original select is the only input for its setting');
@@ -541,6 +543,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
       const quality=page.locator('#cache-quality-select');
       const value=await quality.evaluate(node=>[...node.options].find(option=>!option.disabled&&option.value!==node.value)?.value);
       assert.ok(value,'the native quality select has a different enabled choice');
+      await openHostSettingControl(page,'cache-quality-select');
       await quality.selectOption(value);
       await page.waitForFunction(value=>document.getElementById('cache-quality-select').value===value
         &&state.data.cache_policy.video_quality===value&&!state.cachePolicySaving,value);
@@ -548,6 +551,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeEvents['cache-quality-select']),{input:1,change:1});
       // Re-select the downloader already in use; do not prepare another tool
       // just to exercise the original input/change event path.
+      await openHostSettingControl(page,'cache-download-source-select');
       await page.locator('#cache-download-source-select').selectOption(saved[1]);
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeEvents['cache-download-source-select']),{input:1,change:1});
       assert.equal((await host.api('/api/state')).cache_policy.download_source,saved[1]);
@@ -823,9 +827,11 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
     assert.equal(await page.evaluate(()=>mobileMedia.every(({node,parent})=>node.isConnected && node.parentElement===parent && [...document.querySelectorAll('video,audio')].includes(node))),true);
     assert.equal(await page.evaluate(()=>mobileSession===state.hostPlaybackSession),true);
   }
+  // My now retains account and quick playback controls. A short viewport
+  // still exercises a genuine nonzero offset, with no artificial filler.
+  await page.setViewportSize({width:393,height:520});
   await go(page,'my');
-  // The Settings entry follows My's groups (login, playback/download, output);
-  // save the furthest reachable offset, where the entry is in view.
+  // Save the furthest reachable offset, where Settings is actually tappable.
   const scroll=await page.locator('#android-my-scroll').evaluate(port=>Math.floor(port.scrollHeight-port.clientHeight));
   assert.ok(scroll>0,'My scrolls on this viewport');
   const point=await page.locator('#android-open-settings').evaluate((button,offset)=>{
@@ -848,6 +854,7 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
   assert.equal(await page.locator('#android-my-scroll').evaluate(node=>node.scrollTop),scroll);
   assert.deepEqual(await page.evaluate(()=>[document.documentElement.dataset.hostPlatform,
     Boolean(window.BilikaraAndroidPlatform),Boolean(window.BilikaraAndroidExport),Boolean(window.BilikaraAndroidPlayback),isAndroidNativePlaybackRuntime()]),['ios',false,false,false,false]);
+  await page.setViewportSize({width:393,height:844});
   await screenshot(page,'ios-my-blue-safe-areas');
   await page.evaluate(()=>applyTheme('light'));
   await screenshot(page,'ios-my-safe-areas');
@@ -1076,7 +1083,11 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
       for(const theme of ['light','dark','blue']){
         await page.evaluate(theme=>applyTheme(theme),theme);
         const groups=await page.locator('.android-my-scroll > .android-my-card').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>{const s=getComputedStyle(n);return {id:n.id,height:n.getBoundingClientRect().height,border:s.borderTopWidth,bg:s.backgroundColor,radius:s.borderRadius,padding:s.padding,inline:s.paddingLeft+' '+s.paddingRight,margin:s.marginBottom};}));
-        assert.ok(groups.length>=3);
+        assert.deepEqual(groups.map(group=>group.id),['android-account-slot','android-settings-slot'],'My retains account and quick playback cards');
+        for(const id of ['purek-settings','ear-monitor-host-settings']){
+          assert.equal(await page.locator('#'+id).evaluate(node=>node.closest('[data-host-workspace-panel]')?.id),'host-workspace-settings',id+' belongs to phone Settings');
+          assert.equal(await page.locator('#'+id).isVisible(),false,id+' is not duplicated on My');
+        }
         // B3 D4: the collapsed one-row login card is 44px with 14px inline insets; other groups keep 14px on every side.
         assert.ok(groups.every(g=>g.border==='1px'&&g.bg!=='rgba(0, 0, 0, 0)'&&g.radius==='14px'&&g.margin==='0px'
           &&(g.id==='android-account-slot'?g.inline==='14px 14px'&&Math.abs(g.height-44)<=0.5:g.padding==='14px')),JSON.stringify(groups));
@@ -1269,7 +1280,8 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const rect=id=>{const n=document.getElementById(id),r=n.getBoundingClientRect();return {x:r.x,contentX:r.x+parseFloat(getComputedStyle(n).paddingLeft),y:r.y,width:r.width,height:r.height,visible:r.height>0&&getComputedStyle(n).visibility!=='hidden'&&!n.closest('[hidden]')};};
       return {my:rect('android-my-page'),settings:rect('host-workspace-region'),title:rect('android-my-title'),back:rect('android-settings-back'),dock:rect('android-host-dock')};
     });
-    await page.setViewportSize({width:393,height:736});
+    // Preserve nonzero scroll restoration after the device tools moved out of My.
+    await page.setViewportSize({width:393,height:520});
     await page.waitForFunction(()=>state.hostPlaybackSession?.readyCommitted);
     await page.evaluate(async()=>{
       fetchState=async()=>{};state.eventSource?.close();await document.fonts.ready;
@@ -1280,8 +1292,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     if(nativeDock)await page.evaluate(()=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index:4}})));
     else await go(page,'my');
     await page.locator('#android-my-scroll').evaluate(n=>{n.scrollTop=120;});
-    // Clicking scrolls a partly covered entry into view first (the iOS native
-    // dock's inset leaves it 3px short at 120px); My saves the offset it leaves at.
+    // Record the real offset after making the Settings entry fully tappable.
     await page.locator('#android-open-settings').scrollIntoViewIfNeeded();
     const scroll=await page.locator('#android-my-scroll').evaluate(n=>n.scrollTop);
     assert.ok(scroll>0,'the scroll restoration case must start at a nonzero offset');
@@ -1551,22 +1562,31 @@ test('phone Host request tab labels fit or reveal a scrolling cue at the clipped
 
 test('English phone current requester remains legible beside reachable queue actions', {skip:unavailable}, async t => {
   const {page} = await open(t,'android',{media:true});
-  await go(page,'queue');
   await page.evaluate(()=>setLanguage('en'));
-  for (const width of [360,393]) {
-    await page.setViewportSize({width,height:width===360?740:844});
-    const badge=page.locator('#queue-current-requester');
-    assert.match(await badge.innerText(),/Alice/);
-    const geometry=await badge.evaluate(n=>{
-      const rect=n.getBoundingClientRect(),range=document.createRange();
-      range.selectNodeContents(n);
-      const text=range.getBoundingClientRect(), actions=document.querySelector('.queue-current-actions').getBoundingClientRect();
-      return {visible:text.left>=rect.left-1 && text.right<=rect.right+1,overlap:Math.min(rect.right,actions.right)>Math.max(rect.left,actions.left) && Math.min(rect.bottom,actions.bottom)>Math.max(rect.top,actions.top)};
-    });
+  for (const form of ['badge','text']) {
+    await go(page,'my');
+    await page.locator('#android-open-settings').click();
+    await page.locator('#requester-display-style').selectOption(form);
+    await go(page,'queue');
+    for (const width of [360,393]) {
+      await page.setViewportSize({width,height:width===360?740:844});
+      const badge=page.locator('#queue-current-requester');
+      assert.equal(await badge.isVisible(),true);
+      assert.equal(await badge.locator('.requester-name').innerText(),'Alice');
+      const geometry=await badge.evaluate((n,form)=>{
+        const rect=n.getBoundingClientRect(),range=document.createRange();
+        // Badge context stays accessible through visually hidden spans. It is
+        // not painted text and must not enlarge the measured visible label.
+        // Text mode paints that context, so retain the complete-label check.
+        range.selectNodeContents(form==='badge'?n.querySelector('.requester-name'):n);
+        const text=range.getBoundingClientRect(), actions=document.querySelector('.queue-current-actions').getBoundingClientRect();
+        return {form,visible:text.width>0 && text.height>0 && text.left>=rect.left-1 && text.right<=rect.right+1 && text.top>=rect.top-1 && text.bottom<=rect.bottom+1,overlap:Math.min(rect.right,actions.right)>Math.max(rect.left,actions.left) && Math.min(rect.bottom,actions.bottom)>Math.max(rect.top,actions.top)};
+      },form);
 
-    assert.ok(geometry.visible && !geometry.overlap,JSON.stringify(geometry));
-    for(const action of await page.locator('.queue-current-actions button:visible').all()) {
-      assert.ok(await action.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+      assert.ok(geometry.visible && !geometry.overlap,JSON.stringify(geometry));
+      for(const action of await page.locator('.queue-current-actions button:visible').all()) {
+        assert.ok(await action.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+      }
     }
   }
 });
@@ -1633,7 +1653,7 @@ test('Host song detail opens at full size on the first reduced-motion frame', {s
 
 test('Host selection cards open at their final scale with reduced motion', {skip: unavailable}, async t => {
   const {page} = await open(t, 'android');
-  await go(page, 'my');
+  await openHostDeviceTools(page);
   const dialog = page.locator('#purek-modal');
   for (const reducedMotion of ['no-preference', 'reduce']) {
     await page.emulateMedia({reducedMotion});

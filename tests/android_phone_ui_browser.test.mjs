@@ -1,3 +1,4 @@
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
 import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -842,7 +843,9 @@ test('Android headings, insets, empty guidance and segmented fills share one pho
     assert.deepEqual(quick.type,random.type,'Quick Request and Gatcha share heading typography');
     assert.equal(quick.subtitle,'block');assert.equal(random.subtitle,'block');
     await go(page,'my');await page.locator('#android-open-settings').click();await settle(page);
-    assert.equal(await page.locator('.settings-workspace-head').isVisible(),false);
+    const settingsHead=page.locator('#host-workspace-settings > .settings-workspace-head');
+    assert.equal(await settingsHead.count(),1,'Settings retains its own heading independently of Tools');
+    assert.equal(await settingsHead.isVisible(),false);
     assert.equal(await page.locator('#android-page-heading #android-settings-back svg').isVisible(),true);
     await page.locator('#android-settings-back').click();await settle(page);
   }
@@ -905,6 +908,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
       return {singleLines,separate:a.right<=b.left,inside:a.left>=r.left&&b.right<=r.right+1,overflow:row.scrollWidth>row.clientWidth+1};
     });assert.deepEqual(usage,{singleLines:true,separate:true,inside:true,overflow:false},JSON.stringify({width,language,usage}));
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    await openHostSettingControl(page,'cache-download-source-select');
     assert.ok(['stacked','inline'].includes(await page.locator('#cache-source-row').getAttribute('data-layout')));
     const source=await page.locator('#cache-source-row').evaluate(row=>{
       const [download,reset]=row.children,[a,b]=[download,reset].map(n=>n.getBoundingClientRect());
@@ -914,7 +918,9 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
       return {aligned:stacked?a.bottom<=b.top&&Math.abs(labels[0].left-labels[1].left)<1&&Math.abs(controls[0].right-controls[1].right)<1:
         Math.abs(labels[0].top-labels[1].top)<1&&Math.abs((controls[0].top+controls[0].bottom-controls[1].top-controls[1].bottom)/2)<1,
         separate:labels.every((r,i)=>stacked?r.right<=controls[i].left:r.bottom<=controls[i].top),targets:[a,b].every(r=>r.height>=44),overflow:row.scrollWidth>row.clientWidth+1};
-    });assert.deepEqual(source,{aligned:true,separate:true,targets:true,overflow:false},JSON.stringify({width,language,source}));
+    });
+    assert.deepEqual(source,{aligned:true,separate:true,targets:true,overflow:false},JSON.stringify({width,language,source}));
+    await page.locator('#android-settings-back').click();await settle(page);
   }
   await page.setViewportSize({width:393,height:736});await page.evaluate(()=>setLanguage('zh'));
   const lines=await page.locator('#cache-usage-detail').evaluate(n=>{const [size,count]=n.children;return {size:size.getBoundingClientRect().toJSON(),count:count.getBoundingClientRect().toJSON()};});
@@ -935,12 +941,21 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
       const outgoing=forward?document.getElementById('android-my-page'):document.getElementById('host-workspace-region');
       const previous=outgoing.getBoundingClientRect();document.getElementById(forward?'android-open-settings':'android-settings-back').click();
       const incoming=forward?document.getElementById('host-workspace-region'):document.getElementById('android-my-page');
-      const animation=incoming.getAnimations()[0],tops=[],scrolls=[];
-      while(animation&&animation.playState!=='finished'&&animation.playState!=='idle'){
-        tops.push([outgoing.getBoundingClientRect().top,incoming.getBoundingClientRect().top]);scrolls.push(document.querySelector('.android-my-scroll').scrollTop);await new Promise(requestAnimationFrame);
+      const nodes=document.querySelectorAll('#android-my-page,#host-workspace-region,.mobile-navigation-header');
+      const animations=[...nodes].flatMap(node=>node.getAnimations()).filter(animation=>animation.effect.getTiming().duration===200);
+      const tops=[],scrolls=[];
+      // Sample the live animation at controlled offsets so a compositor frame
+      // arriving late cannot skip the intermediate layouts under test.
+      for(const animation of animations)animation.pause();
+      if(animations.length)for(const time of [0,100,190]){
+        for(const animation of animations)animation.currentTime=time;
+        tops.push([outgoing.getBoundingClientRect().top,incoming.getBoundingClientRect().top]);
+        scrolls.push(document.querySelector('.android-my-scroll').scrollTop);
       }
-      await Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region,.mobile-navigation-header')]
-        .flatMap(n=>n.getAnimations().map(a=>a.finished)));return {previous:previous.top,final:incoming.getBoundingClientRect().top,tops,scrolls};
+      const settled=Promise.allSettled(animations.map(animation=>animation.finished));
+      for(const animation of animations)animation.finish();
+      await settled;
+      return {previous:previous.top,final:incoming.getBoundingClientRect().top,tops,scrolls};
     },forward);
     if(!forward)assert.ok(result.scrolls.every(value=>Math.abs(value-frame.scroll)<1),JSON.stringify(result.scrolls));
     assert.ok(result.tops.length>1);for(const [oldTop,newTop]of result.tops){assert.ok(Math.abs(oldTop-result.previous)<1,JSON.stringify(result));assert.ok(Math.abs(newTop-result.final)<1,JSON.stringify(result));}
@@ -1351,6 +1366,10 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
   for(const theme of ['dark','blue','light']){
     await page.evaluate(theme=>applyTheme(theme),theme);
     assert.equal(await menu.evaluate(n=>{const r=n.getBoundingClientRect();return r.left>=12&&r.right<=innerWidth-12&&r.top>=12&&r.bottom<=document.getElementById('android-host-dock').getBoundingClientRect().top-12;}),true,'all themes keep the menu inside the screen and above the dock');
+    if(menuEvidence){
+      await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));
+      await page.screenshot({path:path.join(menuEvidence,`queue-menu-${platform}-${engine.name()}-${theme}.png`)});
+    }
   }
   assert.equal(await menu.evaluate(n=>getComputedStyle(n).boxShadow),await menu.evaluate(n=>{const probe=document.createElement('div');probe.style.boxShadow='var(--anchored-menu-shadow)';n.append(probe);const value=getComputedStyle(probe).boxShadow;probe.remove();return value;}));
   const evidence=process.env.BILIKARA_MOBILE_SURFACES_EVIDENCE;

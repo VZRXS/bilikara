@@ -218,29 +218,6 @@ Remote keeps its playback dock visible without a song: it opens a localized
 empty sheet with disabled transport/seek/rating controls. New snapshots and
 reconnections reuse that sheet; a missing item cannot submit playback commands.
 
-- `host-desktop.css` holds the desktop Host visual refinements approved on
-  2026-12-08. Every rule is scoped away from portrait, Android and iOS Hosts,
-  and Remote does not load it; font sizes, weights and families stay with their
-  owners. Queue rows show the song cover between the unchanged badge column
-  (order, cache ring, drag handle) and the title, separated by dividers; the
-  now-playing card adds its cover on a neutral surface. The stage's Now Playing
-  tag is followed by the singer and the next song; an idle stage offers the
-  local Remote QR code and address while keeping its "no song" title. Category
-  labels sit at the lower left over a scrim, empty queue/history lists show an
-  icon, the rating dialog names its song and leads with the previous/current
-  switch, and the wordmark colours "kara" with the accent. Dark and blue theme
-  surface tokens are refined there; the light theme is unchanged.
-- `person-tone.js` derives one stable tone (0–7) from a requester's display
-  name. Queue, now-playing and history requester labels and session-user names
-  carry it; desktop Host CSS maps it to a theme palette that avoids the semantic
-  red/green pair and changes colour only, never shape or type.
-- `playback-ambience.css` implements the optional Appearance setting "Playback
-  ambience" (desktop Host only, off by default). It is a local appearance
-  preference like the theme and reaches the audience window through the
-  presentation scene's `ambience` flag; the up-next model carries cover URLs.
-  When on, the up-next screen shows covers over a blurred cover-tinted backdrop
-  and the dual-screen console's following list shows covers. Cover layouts apply
-  only when a cover exists; with the setting off the screens are unchanged.
 - `session-user-editor.js` owns shared stable-ID roster editing, selection, rename,
   ordered batch dragging and deletion. `app.js` connects it to authoritative
   snapshots and HTTP actions,

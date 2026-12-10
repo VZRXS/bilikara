@@ -6,10 +6,17 @@ import {installPCMChirpClock} from './pcm_chirp_clock.mjs';
 export async function avDelayOutputMatrix({main,output,host,samples,engine}) {
   const control=async(action,target)=>{
     const identity=await main.evaluate(()=>({item_id:state.data.current_item.id,playback_generation:state.data.playback_generation}));
-    await host.api('/api/player/control',{action,...identity,...(target===undefined?{}:{target_seconds:target})});
+    const result=await host.api('/api/player/control',{action,...identity,...(target===undefined?{}:{target_seconds:target})});
+    const seq=result.player_control_command?.seq;
+    assert.ok(Number.isSafeInteger(seq)&&seq>0,'the native command must be queued');
+    await main.waitForFunction(seq=>state.lastAppliedPlayerControlSeq>=seq,seq);
   };
   await control('seek-absolute',20);
-  await main.waitForFunction(()=>!state.hostPlaybackSession.seekSettling&&state.hostPlaybackSession.video.currentTime>20);
+  await main.waitForFunction(()=>{
+    const {video,audio,seekSettling,phase}=state.hostPlaybackSession;
+    return phase==='playing'&&!seekSettling&&!video.seeking&&!audio.seeking
+      &&!video.paused&&!audio.paused&&video.currentTime>20;
+  });
   if(await main.evaluate(()=>document.documentElement.dataset.hostPlatform==='desktop')){
     // Begin on native unity volume. An AV edit never captures audio by itself
     // on either engine (as in v0.7.2): an uncaptured element clock is its

@@ -1,3 +1,4 @@
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -142,7 +143,9 @@ for (const android of [false, true]) test(`pending native session keeps settings
     assert.deepEqual(report.controls.quality, snapshot.cache_policy.video_quality_choices.map(choice => typeof choice === 'string' ? choice : choice.value));
     assert.deepEqual(report.controls.sources, snapshot.cache_policy.download_source_choices.map(choice => typeof choice === 'string' ? choice : choice.value));
     assert.ok(await page.locator('#cache-quality-select').isVisible(), 'Runtime settings are actually visible');
-    assert.ok(await page.locator('#cache-download-source-select').isVisible());
+    await openHostSettingControl(page,'cache-download-source-select');
+    await pauseChoice();
+    assert.ok(await page.locator('#cache-download-source-select').isVisible(), 'Downloader preference remains reachable in Settings while startup choice is pending');
     assert.deepEqual(report.logins, [], 'Pending choice must not start automatic Bilibili login');
 
     const access = await host.api('/api/remote-access');

@@ -5,7 +5,6 @@
   const byId=id=>document.getElementById(id), section=byId("purek-settings"),modal=byId("purek-modal");
   if(!section||!modal)return;
   const discoverButton=byId("cast-discover");
-  const anchor=document.createComment("desktop room settings position");section.before(anchor);
   let snapshot=null, assistance={devices:[],session:null},pending=false,opened=false,previousFocus=null,inert=[];
   const retiredEpochs=new Set();
   // R1 T6 (695e9917, retained through b49e1ae): keyed receiver rows,
@@ -419,15 +418,6 @@
       return prepared;
     }finally{localPrepare=false;paint();}
   }
-  function position(){
-    const phone=["android","ios"].includes(document.documentElement.dataset.hostPlatform)&&document.documentElement.dataset.hostLayout==="portrait";
-    const destination=phone?byId("android-my-scroll"):anchor.parentElement;
-    // On phone the output group joins My's groups; the Settings entry stays last.
-    const settingsEntry=phone?byId("android-open-settings"):null;
-    if(phone&&section.parentElement!==destination){if(settingsEntry?.parentElement===destination)settingsEntry.before(section);else destination.append(section);}
-    else if(!phone&&anchor.nextSibling!==section)anchor.after(section);
-    section.classList.toggle("android-my-card",phone);
-  }
   function stale(value){return retiredEpochs.has(value?.state_epoch)||(value?.state_epoch===snapshot?.state_epoch&&Number.isSafeInteger(value?.revision)&&value.revision<snapshot?.revision);}
   function apply(value){
     if(stale(value))return;
@@ -461,31 +451,39 @@
     paintPipelineCheck();
     const connected=snapshot?.connected===true,output=snapshot?.output,home=snapshot?.room_kind==="home";
     if(connected||officialOwner&&officialOwner!==candidateKey()){officialUrl="";officialOwner="";}
-    byId("purek-output").hidden=!connected;
-    byId("purek-output-name").textContent=connected?`${t("purek.title")} · ${snapshot.room_name||""}`:"";
+    // The compact Tools card retains a separate connected-room row.
+    byId("purek-output").hidden = !connected;
+    const outputName = byId("purek-output-name");
+    outputName.hidden = !snapshot?.room_name;
+    text(outputName, snapshot?.room_name || "");
     const recovery=assistance.recovery?.available===true;
-    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
+    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"mediaOutput.status.notConnected");
     const reconnecting=Boolean(cast().auto_reconnect);
     const waiting=waitingForNetwork();
     if (waiting) text(byId("ktv-host-room-status"), t("cast.phase.waiting_network"));
-    const entryKey=reconnecting?"purek.manage":canRetryNow()||canReconnectFresh()?"cast.reconnect":connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
-    byId("purek-open").setAttribute("aria-haspopup",connected&&!mobile&&!reconnecting?"false":"dialog");
+    const quickDisconnect = connected && !mobile && !reconnecting && !waiting;
+    const entryKey=reconnecting?"purek.manage":canRetryNow()||canReconnectFresh()?"cast.reconnect":quickDisconnect?"purek.disconnect":connected?"purek.manage":mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
+    byId("purek-output-manage").hidden = !quickDisconnect;
+    byId("purek-open").setAttribute("aria-haspopup", quickDisconnect ? "false" : "dialog");
     byId("purek-open").dataset.i18n=entryKey;byId("purek-open").textContent=t(entryKey);byId("purek-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
     const dialogKey=waiting||snapshot?.connected?"purek.manage":mobile?(snapshot?.room_name?"purek.title":"ktv.scan"):"ktv.selectDevice";
     byId("purek-dialog-title").dataset.i18n=dialogKey;byId("purek-dialog-title").textContent=t(dialogKey);
     const help=byId("purek-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
+    const listed = connected && cast().renderers?.some(device => device.device_key === cast().selected);
     byId("purek-authorization-step").hidden=!snapshot?.room_name;
+    byId("purek-room-name").parentElement.hidden=listed;
     byId("purek-room-name").textContent=snapshot?.room_name||"";
     const reason={purek_output_no_av_transport:"noAvTransport",purek_output_no_video_format:"noVideoFormat",purek_output_validation_required:"validationRequired",purek_output_context_changed:"contextChanged",purek_output_interrupted:"interrupted",purek_output_not_requested:"notRequested",purek_output_request_rejected:"requestRejected",purek_output_no_delivery:"noDelivery"}[output?.last_error];
     const label=reason||(["starting","streaming","paused","stopped","probing","unverified"].includes(output?.status)?output.status:output?.status==="error"?(output.last_error?.startsWith("purek_output_")?"pipelineFailed":"probeFailed"):"authorized");
     const brief={noAvTransport:"purek.outputBrief.noAvTransport",noVideoFormat:"purek.outputBrief.noVideoFormat",contextChanged:"mediaOutput.status.stopped",interrupted:"mediaOutput.status.error",notRequested:"mediaOutput.status.error",requestRejected:"mediaOutput.status.error",noDelivery:"mediaOutput.status.error",pipelineFailed:"mediaOutput.status.error",probeFailed:"mediaOutput.status.unverified",validationRequired:"mediaOutput.status.authorized"}[label]||`mediaOutput.status.${label}`;
-    byId("purek-output-status").hidden=!connected;
+    byId("purek-output-status").hidden=!connected||listed;
     byId("purek-output-status").textContent=t(snapshot?.connection_type==="dlna"&&["authorized","validationRequired"].includes(label)?"purek.connected":brief);
     byId("purek-output-details").hidden=!connected;byId("purek-output-details").textContent=t(
       connected&&state.data?.media_output?.available===false&&output?.status!=="error"
         ?"mediaOutput.backendUnavailable":`purek.output.${label}`);
     byId("purek-output-hint").hidden=!connected;byId("purek-media-controls").hidden=!connected;
     const probe=byId("purek-probe");probe.hidden=!connected;probe.disabled=pending||snapshot?.busy===true||output?.pipeline_level!=null;
+    probe.parentElement.hidden=listed && (probe.hidden || probe.disabled);
     probe.textContent=t(probe.hasAttribute("aria-busy")?"purek.working":"purek.output.probe");
     const submit=byId("purek-submit");submit.hidden=waitingForNetwork()||!snapshot?.room_name||(!connected&&recovery);submit.disabled=pending||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
     submit.textContent=t(pending?"purek.working":canReconnectFresh()?"cast.reconnect":connected?"purek.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
@@ -608,7 +606,7 @@
     await action(byId("purek-open"),()=>scanner.open());
   }
   byId("purek-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("purek-open"),()=>castAction("disconnect"));return;}show();if(mobile&&!snapshot?.room_name)void openScanner();if(!mobile)void action(byId("purek-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
-  byId("purek-output-manage").addEventListener("click",()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();show();});
+  byId("purek-output-manage").addEventListener("click",show);
   byId("purek-close").addEventListener("click",close);byId("purek-cancel").addEventListener("click",close);
   let backdrop=false;
   // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.
@@ -754,7 +752,9 @@
     getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
     saveReport:()=>saveTauriBackendDownload("/api/cast/self-test/download"),
     copyReport:value=>window.BilikaraDiagnosticsCopy.copyText(value,{fallbackMessage:t("service.diagnosticsFailed")})});
-  document.addEventListener("bilikara:i18n",paint);new MutationObserver(position).observe(document.documentElement,{attributes:true,attributeFilter:["data-host-layout"]});position();
-  window.BilikaraPureK={close,syncPresentation,requestOutput,settleOutput,sync(value){paintPipelineCheck();if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
+  // host-layout.js alone places these live controls in desktop Tools or phone
+  // Settings. This module owns receiver actions and their presentation only.
+  document.addEventListener("bilikara:i18n",paint);
+  window.BilikaraPureK={close,show,syncPresentation,requestOutput,settleOutput,sync(value){paintPipelineCheck();if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
     applyAssistance(state.data?.ktv_assistance);paint();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
 })();

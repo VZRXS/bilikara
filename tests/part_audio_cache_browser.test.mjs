@@ -67,15 +67,39 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   assert.equal(await button.textContent(),'P2 伴奏');assert.equal(await button.isEnabled(),true);
   assert.equal(await button.evaluate(n=>getComputedStyle(n).borderStyle),'dashed');
   assert.equal(await button.evaluate(n=>getComputedStyle(n,'::after').content),'none');
+  await page.evaluate(() => { state.data.current_item.cache_status = 'downloading'; render(); });
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await button.getAttribute('aria-busy'), null);
+  assert.equal(await button.getAttribute('aria-description'), 'player.partCacheNeedsCurrent');
+  assert.equal(await button.evaluate(n => getComputedStyle(n).cursor), 'not-allowed');
+  await button.evaluate(n => n.click());
+  await page.evaluate(() => BilikaraPartSelector.cacheAudio({
+    item: state.data.current_item, page: 2, snapshot: state.data,
+    post: apiPostExactStateCommand, refresh: render, reportError: setAppMessage,
+  }));
+  assert.equal(await page.evaluate(() => requests.length), 0, 'initial caching admits no supplementary request');
+  await page.evaluate(() => { state.data.current_item.cache_status = 'ready'; render(); });
   await page.evaluate(()=>setAudioVariantPopoverOpen(true));
   await page.locator('#popover [data-page="2"]').click();
   await page.evaluate(()=>{window.savedPart=document.querySelector('#bar [data-page="2"]');savedPart.click();});
   assert.equal(await page.evaluate(()=>requests.length),1);
   assert.deepEqual(await page.evaluate(()=>requests[0]),{url:'/api/cache/audio',body:{item_id:'song',expected_item_incarnation_id:'fixture-incarnation',page:2}});
+  const otherPart = page.locator('#popover [data-page="3"]');
+  assert.equal(await button.getAttribute('aria-description'), 'player.partCacheRequested');
+  assert.equal(await otherPart.getAttribute('aria-description'), 'player.partCacheAnother');
+  assert.equal(await otherPart.evaluate(n => getComputedStyle(n).cursor), 'not-allowed');
+  assert.equal(await button.evaluate(n => getComputedStyle(n).cursor), 'progress');
+  await page.evaluate(() => {
+    state.data.audio_supplements.song = {item_incarnation_id:'fixture-incarnation',page:2,status:'queued'};
+    render();
+  });
+  assert.equal(await button.getAttribute('aria-description'), 'player.partCacheQueued');
+  assert.equal(await button.getAttribute('aria-busy'), 'true');
   for(const progress of [10,25,55])await page.evaluate(progress=>{state.data.audio_supplements.song={item_incarnation_id:'fixture-incarnation',page:2,status:'downloading',progress,ready:null};render();},progress);
   await page.waitForFunction(()=>document.querySelector('#bar [data-page="2"]').style.getPropertyValue('--audio-cache-progress')==='55%');
   assert.equal(await page.evaluate(()=>document.querySelector('#bar [data-page="2"]')===savedPart),true);
   assert.equal(await button.textContent(),'P2 伴奏');assert.equal(await button.isEnabled(),false);
+  assert.equal(await button.getAttribute('aria-description'), 'player.partCacheDownloading');
   const fill=await button.locator('.audio-part-progress').boundingBox(),bounds=await button.boundingBox();
   assert.ok(fill.width>bounds.width*.50&&fill.width<bounds.width*.60,'the fill reflects the actual 55 percent progress');
   assert.equal(await button.evaluate(n=>getComputedStyle(n).overflow),'hidden','progress stays inside the rounded pill');

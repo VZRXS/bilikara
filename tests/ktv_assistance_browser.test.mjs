@@ -1,3 +1,4 @@
+import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
 // Real Rust Host, real browser DOM/QR reader, and authenticated real WebRTC.
 // SDP routing and receiver XML are independent local fixtures, not TV/WeChat
 // qualification. Browser-only iOS markers never qualify UIKit or physical Safari.
@@ -81,10 +82,10 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   const context=await browserContext(t,engine,server,{host:true,ios:platform==='ios',phone:platform!=='desktop'}),host=await context.newPage(),errors=[];
   const assistanceReads=[];host.on('request',r=>{if(new URL(r.url()).pathname==='/api/ktv/host')assistanceReads.push(r.method());});
   host.on('pageerror',e=>errors.push(e.message));await host.goto(server.base);await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
-  await host.locator(platform==='desktop'?'#work-rail-settings':'[data-android-page="my"]').click();
+  await openHostDeviceTools(host);
   if(platform==='desktop'){
     // The tool transition includes ancestors outside the scan card's layout scope.
-    await host.locator('#host-workspace-settings:not(.is-tool-transition-in):not(.is-tool-transition-resume)').waitFor({state:'visible'});
+    await host.locator('#host-workspace-tools:not(.is-tool-transition-in):not(.is-tool-transition-resume)').waitFor({state:'visible'});
     await settleLayout(host,'#host-workspace-region');
   }else await host.setViewportSize({width:320,height:844});
   const toolStyle=node=>{const s=getComputedStyle(node);return [s.height,s.minHeight,s.fontSize,s.fontWeight,s.borderRadius,s.paddingLeft,s.paddingRight,s.backgroundColor,s.color];};
@@ -92,27 +93,17 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     await host.evaluate(({language,theme})=>{setLanguage(language);applyTheme(theme);},{language,theme});
     await settleLayout(host,'#purek-settings');
     const scan=await host.locator('#purek-open').evaluate(toolStyle);
-    // Compare rendered controls. WebKit can retain an old computed palette
-    // for a reference inside a display:none mobile Settings page.
-    if(platform!=='desktop'){
-      await host.locator('#android-open-settings').click();
-      await host.locator('#host-workspace-settings').waitFor({state:'visible'});
-      await settleLayout(host,'#host-workspace-settings');
-    }
+    // Compare the same compact-tool role. Desktop diagnostics live in the
+    // Settings workspace; phone output and maintenance share Settings.
+    if(platform==='desktop') await host.locator('#work-rail-settings').click();
     const reference=await host.locator('#diagnostic-copy-button').evaluate(toolStyle);
-    if(platform!=='desktop'){
-      await host.locator('#android-settings-back').click();
-      await host.locator('#android-my-page').waitFor({state:'visible'});
-      await settleLayout(host,'#android-my-page');
-    }
+    if(platform==='desktop') await openHostDeviceTools(host);
     const styles={scan,reference};
-    // AGENTS §5.3: compact settings tools are 30px on desktop, while touch-first
-    // phone Settings gives the same maintenance tools a 44px target. The scan
-    // entry on the phone My page is not a Settings maintenance tool: it keeps the
-    // 30px pill and the separate 44px hit region asserted below.
+    // Compact pills keep 30px desktop visuals and 44px phone Settings
+    // maintenance targets; their typography and semantic palette are shared.
     assert.deepEqual(styles.scan.slice(2),styles.reference.slice(2),'Scan entry reuses the settings-tool type, shape and palette');
     assert.deepEqual(styles.reference.slice(0,2),platform==='desktop'?['30px','30px']:['44px','44px'],'Settings maintenance tool height');
-    assert.deepEqual(styles.scan.slice(0,7),['30px','30px','12px','700','999px','12px','12px']);
+    assert.deepEqual(styles.scan.slice(0,7),[...(platform==='desktop'?['30px','30px']:['44px','44px']),'12px','700','999px','12px','12px']);
     const size=await host.locator('.purek-scan-tool').boundingBox();// CI-1 diagnostics: when the 44 px hit area is not met, report what was measured (count, computed box, transforms,
     // workspace transition classes and running animations). The assertion itself is unchanged.
     const scanDiag=size.height>=44?null:await host.evaluate(()=>{const nodes=[...document.querySelectorAll('.purek-scan-tool')];const n=nodes[0];const cs=getComputedStyle(n);const chain=[];for(let a=n;a;a=a.parentElement){const t=getComputedStyle(a).transform;if(t&&t!=='none')chain.push((a.id||a.className||a.tagName)+':'+t);}const fragment=document.querySelector('.host-workspace-fragment');return {count:nodes.length,display:cs.display,minHeight:cs.minHeight,height:cs.height,transform:cs.transform,rect:n.getBoundingClientRect().toJSON(),chain,fragment:fragment&&fragment.className,animations:document.getAnimations().map(a=>(a.animationName||a.transitionProperty||'anim')+'@'+((a.effect&&a.effect.target&&(a.effect.target.id||a.effect.target.className))||'')).slice(0,12),settingsHidden:document.getElementById('purek-settings')?.hidden};});
@@ -124,15 +115,20 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
         return {centers:Math.abs(a.top+a.height/2-b.top-b.height/2),left:a.left-r.left,right:r.right-b.right,separate:a.right<=b.left,widths:[a.width,b.width,r.width]};
       });
       assert.ok(geometry.centers<1&&Math.abs(geometry.left)<1&&Math.abs(geometry.right)<1&&geometry.separate,JSON.stringify(geometry));
-      const insets=await host.locator('#purek-settings').evaluate(card=>{const r=card.getBoundingClientRect(),h=card.querySelector('.purek-heading').getBoundingClientRect(),a=card.querySelector('.purek-settings-controls').getBoundingClientRect();return [h.top-r.top,r.bottom-a.bottom];});
-      assert.ok(insets.every(value=>value>=14),JSON.stringify(insets));
+      const insets=await host.locator('#purek-settings').evaluate(section=>{
+        const heading=section.querySelector('.purek-heading').getBoundingClientRect(),card=section.querySelector('.settings-section-card').getBoundingClientRect();
+        const controls=section.querySelector('.purek-settings-controls').getBoundingClientRect();
+        const expected=parseFloat(getComputedStyle(section.querySelector('.settings-section-card')).paddingLeft);
+        return {headingGap:card.top-heading.bottom,left:controls.left-card.left,right:card.right-controls.right,expected};
+      });
+      assert.ok(insets.headingGap>=8&&Math.abs(insets.left-insets.right)<1&&Math.abs(insets.left-insets.expected)<=1,JSON.stringify(insets));
     }
   }
   await host.evaluate(()=>{setLanguage('zh');applyTheme('light');});
   await host.locator('#purek-settings').scrollIntoViewIfNeeded();
   await shot(host,`settings-pill-${platform}-${engine.name()}`,'#purek-settings');
   const pill=await host.locator('#purek-open').boundingBox();
-  await host.touchscreen.tap(pill.x+pill.width/2,pill.y-4);
+  await host.touchscreen.tap(pill.x+pill.width/2,platform==='desktop'?pill.y-4:pill.y+pill.height/2);
   await host.locator(platform==='desktop'?'#ktv-host-empty':'#ktv-host-local-scan').waitFor({state:'visible'});
   assert.equal(await host.title(),'bilikara host');assert.equal(new URL(host.url()).origin,server.base);assert.equal(await host.locator('.app-shell').isVisible(),true);
   assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),platform!=='desktop');
@@ -157,7 +153,11 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   }
   await shot(host,`chooser-lan-${platform}-${engine.name()}`);
   if(platform==='android')assert.equal(await host.evaluate(()=>__unsafeDetectorCalls),0,'Android startup never enters an optional JNI barcode provider');
-  const oldConnection=(await server.api('/api/ktv/host')).devices[0].connection_id;
+  // An EventSource object on Remote is not the Host's registration receipt.
+  const oldConnection=await waitFor(async()=>{
+    const devices=(await server.api('/api/ktv/host')).devices;
+    return devices.length===1&&devices[0].connection_id;
+  },'the isolated Remote connection registered with the authoritative Host');
   if(platform==='desktop')await host.locator('#ktv-host-devices button').click();
   else await server.api('/api/ktv/host',{operation:'invite',connection_id:oldConnection});
   await remote.locator('#ktv-invitation').waitFor({state:'visible'});
@@ -211,7 +211,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
       if(track)navigator.mediaDevices.getUserMedia=async()=>{__ktvCameraCalls++;throw new DOMException('denied','NotAllowedError');};
       return true;
     },engine===chromium);
-    await host.locator('[data-android-page="my"]').click();await host.locator('#purek-open').click();
+    await openHostDeviceTools(host);await host.locator('#purek-open').click();
     await host.waitForFunction(()=>!document.querySelector('#purek-close').disabled);
     assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),true);
     assert.equal(await host.locator('#ktv-host-photo,#ktv-host-photo-input').count(),0);
@@ -422,7 +422,7 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   // A GET captured before the Remote request must not overwrite its newer SSE.
   const hostReadGate=new Promise(resolve=>{releaseHostRead=resolve;});let hostReadHeld=false,hostReadDelivered=false;
   await host.route('**/api/ktv/host',async route=>{if(route.request().method()!=='GET')return route.continue();const response=await route.fetch();hostReadHeld=true;await hostReadGate;await route.fulfill({response});hostReadDelivered=true;});
-  await host.locator('#work-rail-settings').click();await host.locator('#purek-open').click();await waitFor(()=>hostReadHeld,'old Host read captured');
+  await openHostDeviceTools(host);await host.locator('#purek-open').click();await waitFor(()=>hostReadHeld,'old Host read captured');
   await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();await remote.locator('#ktv-menu-scan').click();
   await host.locator('#ktv-host-approve:not([hidden])').waitFor();releaseHostRead();await waitFor(()=>hostReadDelivered,'old Host read delivered');await host.unroute('**/api/ktv/host');assert.equal(await host.locator('#ktv-host-approve').isVisible(),true);await host.locator('#ktv-host-approve').click();await remote.locator('#ktv-scanner:not([hidden])').waitFor();
   for(const language of['zh','en','ja']){
@@ -654,7 +654,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Android Host keeps a
   await host.evaluate(()=>setLanguage('en'));
   assert.equal(await host.evaluate(()=>document.documentElement.dataset.hostPlatform),'android');
   // First permission grant: the dialog's transient hidden must not void the pending request.
-  await host.locator('[data-android-page="my"]').click();await host.locator('#purek-open').click();
+  await openHostDeviceTools(host);await host.locator('#purek-open').click();
   await host.waitForFunction(()=>__gum.pending.length===1);
   await host.evaluate(()=>__setHidden(true));await settled(host);
   await host.evaluate(()=>__setHidden(false));await settled(host);
@@ -701,7 +701,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} iOS Host still stops
   const host=await context.newPage(),errors=[];host.on('pageerror',e=>errors.push(e.message));
   await host.goto(server.base);await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
   assert.equal(await host.evaluate(()=>document.documentElement.dataset.hostPlatform),'ios');
-  await host.locator('[data-android-page="my"]').click();await host.locator('#purek-open').click();
+  await openHostDeviceTools(host);await host.locator('#purek-open').click();
   await host.waitForFunction(()=>__gum.pending.length===1);
   await host.evaluate(()=>__setHidden(true));await settled(host);
   await host.evaluate(()=>__setHidden(false));
@@ -737,7 +737,7 @@ async function scanHost(t,engine,platform){
   await page.evaluate(()=>setLanguage('en'));return {server,tv,page,errors};
 }
 async function openLocalScan(page,first=true){
-  if(first)await page.locator('[data-android-page="my"]').click();
+  if(first)await openHostDeviceTools(page);
   await page.locator('#purek-open').click();await page.waitForFunction(()=>!document.querySelector('#purek-close').disabled);
   await page.locator('#purek-error:not([hidden])').waitFor(); // the automatic camera attempt was denied
 }
@@ -808,7 +808,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Desktop explicitly r
   host.on('pageerror',error=>errors.push(error.message));
   host.on('request',r=>{if(new URL(r.url()).pathname==='/api/ktv/host'&&r.postDataJSON()?.operation==='authorization_link')reads.push(r.postDataJSON());});
   await host.goto(server.base);await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
-  await host.locator('#work-rail-settings').click();
+  await openHostDeviceTools(host);
   const stage=async()=>{
     const requested=await send('ktv.scan.request'),binding={request_id:requested.session.request_id,host_epoch:requested.host_epoch};
     await host.locator('#ktv-host-approve:not([hidden])').click();
@@ -979,7 +979,7 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   await page.locator('#ktv-remote-close').click();
   await page.locator('#remote-menu-toggle').click();await page.locator('#ktv-menu-toggle').click();
   await page.locator('#ktv-menu-scan').waitFor({state:'hidden'});
-  await host.locator('#work-rail-settings').click();await host.locator('#purek-open').scrollIntoViewIfNeeded();
+  await openHostDeviceTools(host);await host.locator('#purek-open').scrollIntoViewIfNeeded();
   await host.waitForFunction(()=>document.querySelector('#purek-open').textContent===t('purek.disconnect'));
   await shot(host,`host-device-disconnect-${engine.name()}`);
   await host.locator('#purek-open').click();
@@ -1018,7 +1018,7 @@ async function awayAssistance(t){
   await remote.locator('#ktv-advanced summary').click();await remote.locator('#ktv-room-url').fill(roomQr(tv.base));await remote.locator('#ktv-submit-url').click();
   await remote.locator('#ktv-authorization:not([hidden])').waitFor();
   const request=(await server.api('/api/ktv/host')).session.request_id;
-  await host.locator('#work-rail-settings').click();await host.locator('#purek-open').click();await host.locator('#ktv-host-session').waitFor({state:'visible'});
+  await openHostDeviceTools(host);await host.locator('#purek-open').click();await host.locator('#ktv-host-session').waitFor({state:'visible'});
   return {server,tv,host,remote,connection,request,errors};
 }
 // Leave for another App: hide the page, cut its stream and keep it from
