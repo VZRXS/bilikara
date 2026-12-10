@@ -51,6 +51,58 @@ checks the final executable's system-framework dependencies.
 Development runs disable Tauri's separate development web server so the
 startup document and Host resources remain packaged and work without a PC.
 
+### Shared WebKit compatibility admission
+
+The iOS startup, Host and native-owned audience now select the shared
+`webview-compat.js` adapters by missing capability. This is a rendering choice,
+not a native permission: the exact bootstrap URL, Host origin, main-frame/view
+checks and document leases are unchanged. It does not add a hash/query mode to
+the iOS URL or admit Remote into the Host bridge. Android still requires its
+explicit legacy choice.
+
+The WebKit adapter keeps the original stylesheets, native animation methods and
+media implementation. It fills only missing primitives, inert input/focus
+handling, relational markers, viewport/container measurements and theme color
+tokens. It never takes the Chromium 83 stylesheet rewrite or its global motion
+reduction. Shared Host overflow declarations retain a `hidden` fallback when
+`clip` is not implemented. A missing color enhancement alone therefore no
+longer blocks iOS startup.
+
+Contextual search also retains the existing request owner when `requestSubmit`
+is missing: the existing submit button performs a native activation, with the
+folded form's inert state released only for that synchronous clear. Constraint
+validation, the submitter and loading guards still apply. Category-cover titles
+retain an 18px type / 8px inset baseline before container units enhance them;
+capable browsers keep the existing responsive scale.
+
+This is **not complete iOS 15.0 support**. The application uses native HTML
+`dialog.showModal()`, `show()` and `close()` for volume, statistics, user sync and
+cast self-test. There is no dialog/top-layer polyfill. Admission checks these
+methods and keeps a specific diagnostic on systems without them, before native
+startup IPC or navigation. Apple's release notes place dialog, `:has()`, dynamic
+viewport units, `Object.hasOwn` and `Array.at` in
+[Safari/iOS 15.4](https://developer.apple.com/documentation/safari-release-notes/safari-15_4-release-notes),
+[`inert` in 15.5](https://developer.apple.com/documentation/safari-release-notes/safari-15_5-release-notes),
+[container queries/units and `requestSubmit` in 16](https://developer.apple.com/documentation/safari-release-notes/safari-16-release-notes),
+and [`color-mix()` in 16.2](https://developer.apple.com/documentation/safari-release-notes/safari-16_2-release-notes).
+The new path targets the known missing UI capabilities on 15.4 and later;
+15.0–15.3 remain excluded by the real dialog requirement. The installation build
+floor stays 15.0; neither this admission path nor that setting is a claim that
+every player, audio route or external-display mode has been verified there.
+
+`tests/ios_webview_compat_browser.test.mjs` exercises real Chromium/Linux WebKit
+with selected APIs removed: input/focus restoration, theme changes, container
+and viewport updates, native-path preservation, and the real Rust Host's
+startup → Settings → history-statistics dialog flow. It also exercises the
+production contextual-search owner (unsubmitted draft, busy request and filter
+clear), native validation/submitter semantics, and category text geometry with
+the two unsupported container-unit declarations removed before parsing. These
+are behavioral fallback tests, not an emulator of historical WebKit's parser, accessibility
+tree, media stack or iOS window lifecycle. Real 15.4/15.5/15.8 execution and
+VoiceOver remain unverified. The test is part of `test:host-experience` in shared
+frontend CI; `test:ios-bootstrap` retains invalid-origin and strict-capability
+checks in the Apple build job.
+
 ### App name and icons
 
 iOS inherits the `bilikara` product name; `Info.ios.plist` also fixes
