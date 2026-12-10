@@ -19,7 +19,7 @@ before(async () => {
   desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
 }, { timeout: 300000 });
 
-async function open(t, engine, role = 'host', input = {}, desktopEntry = false) {
+async function open(t, engine, role = 'host', input = {}, desktopEntry = false, hostPlatform = 'desktop') {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Host experience 中文 & '));
   let host, browser;
@@ -45,7 +45,7 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
     if (url.origin !== host.base) return route.abort();
     if (role === 'host' && !desktopEntry && ['/', '/index.html'].includes(url.pathname)) {
       const response = await route.fetch();
-      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
+      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', `data-host-platform="${hostPlatform}"`)});
     }
     return route.continue();
   });
@@ -2224,7 +2224,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
     }));
     await page.setViewportSize(remote ? { width: 360, height: 800 } : { width: 700, height: 700 });
     await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
-    await page.evaluate(remote => {
+    const paintFixture = page => page.evaluate(remote => {
       state.eventSource?.close();
       fetchState = async () => false;
       const song = (id, name, title) => ({
@@ -2255,6 +2255,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
       };
       paintMediaList();
     }, remote);
+    await paintFixture(page);
     const rows = page.locator(remote ? '.queue-item' : '#playlist .song-item');
     const first = rows.nth(0), second = rows.nth(1), third = rows.nth(2);
     const names = first.locator('.requester-meta'), current = page.locator(remote ? '#current-requester' : '#queue-current-requester');
@@ -2418,5 +2419,65 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
     assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'theme');
     assert.equal(await page.locator('#requester-multicolor').isChecked(), false);
     assert.equal(await selector.inputValue(), 'text');
+
+    // Desktop's later stylesheet used to hide a shared current-row shadow
+    // regression. Exercise the actual mobile Host documents and layout owner,
+    // including landscape tablets, with the same queue fixture and assertions.
+    if (!remote) for (const platform of ['android', 'ios']) {
+      const { page: mobile } = await open(t, engine, 'host', { hasTouch: true, reducedMotion: 'reduce' }, false, platform);
+      await paintFixture(mobile);
+      const samples = [];
+      for (const viewport of [{ width: 393, height: 844 }, { width: 1440, height: 900 }]) {
+        await mobile.setViewportSize(viewport);
+        const layout = viewport.width === 393 ? 'portrait' : 'landscape';
+        await mobile.waitForFunction(layout => document.documentElement.dataset.hostLayout === layout, layout);
+        await mobile.locator(layout === 'portrait' ? '[data-android-page="queue"]' : '#work-rail-queue').click();
+        await mobile.locator('#queue-current').waitFor({ state: 'visible' });
+        for (const theme of ['light', 'dark', 'blue']) {
+          await mobile.evaluate(theme => applyTheme(theme), theme);
+          const appearance = await mobile.evaluate(() => {
+            const current = document.getElementById('queue-current');
+            const pending = document.querySelector('#playlist .song-item');
+            const typography = node => {
+              const css = getComputedStyle(node);
+              return [css.fontSize, css.fontWeight, css.lineHeight, css.color];
+            };
+            const ring = (node, column) => {
+              const css = getComputedStyle(node), border = getComputedStyle(node, '::before');
+              return { width: css.width, height: css.height, radius: css.borderRadius,
+                column: getComputedStyle(column).width, inset: border.top,
+                ringWidth: css.getPropertyValue('--queue-badge-ring-width').trim() };
+            };
+            return {
+              platform: document.documentElement.dataset.hostPlatform,
+              layout: document.documentElement.dataset.hostLayout,
+              theme: document.documentElement.dataset.theme,
+              shadow: getComputedStyle(current).boxShadow,
+              currentTitle: typography(current.querySelector('.queue-current-title')),
+              pendingTitle: typography(pending.querySelector('.song-title')),
+              currentRequester: typography(current.querySelector('.requester-meta')),
+              pendingRequester: typography(pending.querySelector('.requester-meta')),
+              currentRing: ring(current.querySelector('.queue-current-progress-badge'), current.querySelector('.queue-current-side')),
+              pendingRing: ring(pending.querySelector('.song-progress-badge'), pending.querySelector('.song-badge-column')),
+              number: pending.querySelector('.song-index-label').textContent,
+            };
+          });
+          samples.push({ viewport, ...appearance });
+          if (evidence) writeFileSync(path.join(evidence, `current-row-${platform}-${engine.name()}.json`), JSON.stringify(samples, null, 2));
+          assert.equal(appearance.platform, platform);
+          assert.equal(appearance.layout, layout);
+          assert.deepEqual(appearance.currentTitle, appearance.pendingTitle, `${platform} ${layout} ${theme}: one title role`);
+          assert.deepEqual(appearance.currentRequester, appearance.pendingRequester, `${platform} ${layout} ${theme}: one requester role`);
+          const originalRing = { width: '48px', height: '48px', radius: '50%', column: '54px', inset: '4px', ringWidth: '1.8px' };
+          assert.deepEqual(appearance.currentRing, originalRing, 'current cache ring keeps its existing geometry');
+          assert.deepEqual(appearance.pendingRing, originalRing, 'pending number ring keeps its existing geometry');
+          assert.equal(appearance.number, '1', 'the existing pending numbering is unchanged');
+          assert.equal(appearance.shadow, 'none', `${platform} ${layout} ${theme}: the current row has no elevation`);
+          if (evidence && platform === 'ios' && engine.name() === 'webkit' && layout === 'portrait' && theme === 'light') {
+            await mobile.screenshot({ path: path.join(evidence, 'current-row-ios-marked-webkit-light-393.png') });
+          }
+        }
+      }
+    }
   });
 }

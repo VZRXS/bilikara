@@ -3967,7 +3967,6 @@ select:disabled {
   margin-bottom: 0;
   position: relative;
   overflow: hidden;
-  box-shadow: 0 4px 20px rgba(88, 56, 30, 0.04);
   align-items: center;
   min-height: 96px;
 }
