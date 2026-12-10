@@ -166,8 +166,10 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
         visibility:document.visibilityState,inputValid:document.querySelector('#remote-identity-input')?.validity.valid,
         interactionEvents:window.__cacheIdentityEvents})).catch(()=>null);
       const destination=process.env.BILIKARA_IOS_PLAYBACK_EVIDENCE||evidence;await fs.mkdir(destination,{recursive:true});
-      await fs.writeFile(path.join(destination,'cache-policy-remote-identity-failure.json'),JSON.stringify({fixture:'isolated Native Host cache-policy Remote',evidenceClass:'BROWSER-TESTED',
-        physicalGate:'DEVICE-UNVERIFIED',engine:'webkit',engineVersion:browser.version(),commit:process.env.GITHUB_SHA||null,registration,observation,error:String(error)},null,2));
+      const diagnostic={fixture:'isolated Native Host cache-policy Remote',evidenceClass:'BROWSER-TESTED',
+        physicalGate:'DEVICE-UNVERIFIED',engine:'webkit',engineVersion:browser.version(),commit:process.env.GITHUB_SHA||null,registration,observation,error:String(error)};
+      await fs.writeFile(path.join(destination,'cache-policy-remote-identity-failure.json'),JSON.stringify(diagnostic,null,2));
+      console.error('Cache Remote registration evidence: '+JSON.stringify(diagnostic));
       throw error;
     }
     const denied=await remote.evaluate(async()=>{
