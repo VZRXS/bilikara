@@ -43,17 +43,19 @@ runs:
           if sudo timeout --kill-after=15s 300s bash -euc '
             attempt=$1
             shift
+            options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
+            apt-get "${options[@]}" -o APT::Update::Error-Mode=any update
             if (( attempt > 1 )); then
               echo "apt attempt $attempt/3: running dpkg --configure -a"
               dpkg --configure -a || {
                 dpkg_status=$?
-                echo "apt attempt $attempt/3: dpkg --configure -a failed (exit $dpkg_status); continuing with apt" >&2
+                echo "apt attempt $attempt/3: dpkg --configure -a failed (exit $dpkg_status); repairing dependencies with apt" >&2
+                apt-get "${options[@]}" --fix-broken --no-remove install -y
               }
             fi
-            options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60)
-            apt-get "${options[@]}" -o APT::Update::Error-Mode=any update
-            apt-get "${options[@]}" -o APT::Keep-Downloaded-Packages=true install -y "$@"
-          ' bash "$attempt" "${packages[@]}"; then
+            apt-get "${options[@]}" --download-only install -y "$@"
+          ' bash "$attempt" "${packages[@]}" &&
+            sudo timeout --kill-after=15s 300s apt-get -o APT::Keep-Downloaded-Packages=true --no-download install -y "${packages[@]}"; then
             exit 0
           else
             status=$?

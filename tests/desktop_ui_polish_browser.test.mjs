@@ -86,7 +86,11 @@ test('desktop rating switch leads the dialog without meeting the close action in
     await page.locator('#open-rating-button').click();
     const modal = page.locator('.rating-modal:not(.closing)');
     await modal.waitFor({ state: 'visible' });
-    await page.waitForTimeout(260);
+    // Measure the settled header: wall time can advance before the compositor
+    // finishes its scale animation, making an exact 8px layout gap look smaller.
+    await modal.locator('.rating-card').evaluate(async card => {
+      await Promise.all(card.getAnimations().map(animation => animation.finished));
+    });
     const geometry = await modal.evaluate(node => {
       const box = element => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
       const tabs = node.querySelector('.rating-tabs'), close = node.querySelector('.rating-close'), card = node.querySelector('.rating-card');

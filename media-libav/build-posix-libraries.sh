@@ -20,7 +20,11 @@ else
       cp "$BILIKARA_LIBAV_SOURCE_DIR/$name" "$prefix/source/$name"
     done
   else
-    curl --fail --location --retry 5 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 120 "$url" -o "$prefix/source/ffmpeg-${version}.tar.xz"
+    # Allow a healthy slow transfer of the release archive. Stop on sustained
+    # stalls and retry a transient failure once within a bounded budget.
+    curl --fail --location --retry 1 --retry-all-errors --retry-max-time 510 \
+      --connect-timeout 15 --speed-limit 8192 --speed-time 45 --max-time 480 \
+      "$url" -o "$prefix/source/ffmpeg-${version}.tar.xz"
     curl --fail --location --retry 5 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 120 "$url.asc" -o "$prefix/source/ffmpeg-${version}.tar.xz.asc"
     curl --fail --location --retry 5 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 120 https://ffmpeg.org/ffmpeg-devel.asc -o "$prefix/source/ffmpeg-devel.asc"
   fi
