@@ -90,7 +90,12 @@ class DeprecatedSourceLayoutTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             observed = json.loads(result.stdout)
-            self.assertEqual(Path(observed["cwd"]), directory.resolve())
+            # Windows may report the inherited cwd through its 8.3 alias;
+            # require the same directory, not an identical path spelling.
+            self.assertTrue(
+                Path(observed["cwd"]).samefile(directory),
+                f"runner changed cwd: {observed['cwd']!r} != {str(directory)!r}",
+            )
             self.assertEqual(observed["argv"], arguments)
             self.assertEqual(observed["sibling"], "sibling fixture")
             self.assertEqual(Path(observed["package"]).resolve(), PACKAGE / "__init__.py")
