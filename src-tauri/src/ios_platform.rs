@@ -161,17 +161,26 @@ define_class!(
                     }
                     return;
                 }
-                if request.action == "save-history" {
+                if matches!(request.action.as_str(), "save-history" | "save-cast-report") {
                     if ivars.pending.borrow().is_some() {
                         reply_data(&view, &request.document_id, request.id, None);
                     } else {
+                        let source = if let Some(options) = request.export {
+                            ivars.exporter.clone().map(|exporter| {
+                                crate::ios_export::Source::History(options, exporter)
+                            })
+                        } else {
+                            ivars
+                                .json_client
+                                .clone()
+                                .map(crate::ios_export::Source::CastReport)
+                        };
                         crate::ios_export::start(
                             &view,
                             ivars.policy.clone(),
                             request.document_id,
                             request.id,
-                            request.export.unwrap(),
-                            ivars.exporter.clone(),
+                            source,
                             ivars.export_cache.clone(),
                         );
                     }

@@ -49,6 +49,15 @@
       // labels, pending guard and connected Manage/Disconnect behavior.
       nodes.addDevice=document.getElementById("purek-open");
       header.classList.add("purek-settings-controls");
+      const roomStatus = document.getElementById("ktv-host-room-status");
+      const roomEntry = nodes.addDevice?.closest(".purek-room-entry");
+      if (roomStatus && roomEntry) {
+        nodes.roomStatus = roomStatus;
+        nodes.roomEntry = roomEntry;
+        nodes.controls = header;
+        roomStatus.after(nodes.status);
+        title.remove();
+      }
     }
     options.bindHelp?.(header);
     let current = null, errorKey = "", errorContext = "", actionEpoch = 0;
@@ -138,7 +147,14 @@
       const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
       const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
       root.hidden = !output || (!network && !waiting && !receiverReconnecting && (!options.host || root.dataset.mediaOutput === "console"));
-      if (root.hidden) { actionEpoch++; clearError(); return; }
+      if (nodes.roomEntry) {
+        if (root.hidden && nodes.roomEntry.parentElement === nodes.controls) root.before(nodes.roomEntry);
+        else if (!root.hidden && nodes.roomEntry.parentElement !== nodes.controls) nodes.controls.prepend(nodes.roomEntry);
+      }
+      if (root.hidden) {
+        if (nodes.roomStatus) { nodes.roomStatus.hidden = false; nodes.status.hidden = true; }
+        actionEpoch++; clearError(); return;
+      }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       if(nodes.addDevice){
         if(noDevice)nodes.addDevice.setAttribute("data-media-output-add-device","");
@@ -175,7 +191,8 @@
       if (!nodes.select.hasAttribute("aria-busy")) nodes.select.value=output.offset_mode||"splice";
       nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy;
       const serverError = output.status==="error" || output.status==="unsupported";
-      const specific = {purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"purek.output.noAvTransport",purek_output_no_video_format:"purek.output.noVideoFormat",purek_output_not_requested:"purek.output.notRequested",purek_output_request_rejected:"purek.output.requestRejected",purek_output_no_delivery:"purek.output.noDelivery"}[output.last_error];
+      const deliveryError = output.last_error === "cast_live_rejected" ? "cast.error.cast_live_rejected" : null;
+      const specific = deliveryError || {purek_authorization_required:"purek.error.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"purek.output.noAvTransport",purek_output_no_video_format:"purek.output.noVideoFormat",purek_output_not_requested:"purek.output.notRequested",purek_output_request_rejected:"purek.output.requestRejected",purek_output_no_delivery:"purek.output.noDelivery"}[output.last_error];
       // Host-only stable stage and code for reports; Remote never receives them.
       const failure=!trackError&&!errorKey&&options.host&&output.failure?.code===output.last_error&&["media_preparation","media_pipeline","control","before_play","starting","not_requested","request_rejected_or_interrupted","transport_stopped","delivered_unverified"].includes(output.failure?.stage)?output.failure:null;
       nodes.error.hidden = !errorKey && !serverError && !trackError;
@@ -194,6 +211,7 @@
         nodes.error.hidden=false;
         text(nodes.error,t("cast.error.cast_reconnect_exhausted"));
       }
+      if (nodes.roomStatus) nodes.roomStatus.hidden = !nodes.status.hidden;
     }
     return {render,refresh:()=>render(current)};
   }

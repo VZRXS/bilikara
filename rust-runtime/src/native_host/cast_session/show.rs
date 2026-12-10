@@ -195,6 +195,7 @@ struct Record {
 pub(super) struct Shared {
     version: AtomicU64,
     seek: Mutex<Option<f64>>,
+    manual_transition: Mutex<Option<(u64, i32)>>,
     records: Mutex<VecDeque<Record>>,
     /// Session microseconds of the newest pushed data.
     generated_us: AtomicI64,
@@ -210,6 +211,13 @@ impl Shared {
     }
     pub fn seek(&self, position: f64) {
         *self.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some(position);
+        self.retarget();
+    }
+    pub fn hold_promoted_song(&self, generation: u64, seconds: i32) {
+        *self
+            .manual_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((generation, seconds));
         self.retarget();
     }
     /// Seconds of `item` from its media, once a segment inspected it.
@@ -421,8 +429,13 @@ enum Machine {
         item: String,
         position_us: i64,
     },
-    /// The program of `generation` ended; advance at `until_us` (session).
-    Transition { generation: u64, until_us: i64 },
+    /// An inter-song card. Natural EOS advances when the card ends. Manual
+    /// Next has already promoted a song through the queue authority.
+    Transition {
+        generation: u64,
+        until_us: i64,
+        advance: bool,
+    },
     /// The program of `generation` failed; advance at `until_us`.
     Failed {
         generation: u64,
@@ -522,10 +535,11 @@ impl Generator {
     fn run(mut self) -> Result<(), ApiError> {
         let view = Arc::new(overlay::View::new(
             self.hub.clone(),
+            self.context.assets.clone(),
             self.plan.width,
             self.plan.height,
         ));
-        overlay::prewarm();
+        overlay::prewarm(self.context.assets.clone());
         self.view = Some(view);
         let mut machine: Option<Machine> = None;
         let mut failures = 0;
@@ -578,6 +592,7 @@ impl Generator {
                                 machine = Some(Machine::Transition {
                                     generation: *generation,
                                     until_us: self.offset_us + i64::from(delay) * 1_000_000,
+                                    advance: true,
                                 });
                             }
                         }
@@ -585,11 +600,21 @@ impl Generator {
                         (
                             CompositeSource::Blank,
                             Some(
-                                Machine::Transition { generation, .. }
+                                Machine::Transition {
+                                    generation,
+                                    advance: true,
+                                    ..
+                                }
                                 | Machine::Failed { generation, .. },
                             ),
                         ) if segment.until_us.is_some() => {
                             let _ = worker::advance(self.identity.0, *generation);
+                            machine = None;
+                        }
+                        (
+                            CompositeSource::Blank,
+                            Some(Machine::Transition { advance: false, .. }),
+                        ) if segment.until_us.is_some() => {
                             machine = None;
                         }
                         _ => {}
@@ -655,6 +680,22 @@ impl Generator {
             .take();
         let version = self.shared.version.load(Ordering::Acquire);
         let current = snap.current_item.clone();
+        if let Some((generation, seconds)) = self
+            .shared
+            .manual_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            && generation == snap.playback_generation
+            && current.is_some()
+            && seek.is_none()
+        {
+            *machine = Some(Machine::Transition {
+                generation,
+                until_us: self.offset_us + i64::from(seconds) * 1_000_000,
+                advance: false,
+            });
+        }
         // A different program (or a seek) restarts the machine.
         let program_changed = match (machine.as_ref(), current.as_ref()) {
             (
@@ -708,8 +749,14 @@ impl Generator {
             })
         };
         match machine.clone() {
-            Some(Machine::Transition { until_us, .. }) => {
-                let next = queue.upcoming.first();
+            Some(Machine::Transition {
+                until_us, advance, ..
+            }) => {
+                let next = if advance {
+                    queue.upcoming.first()
+                } else {
+                    current.as_ref()
+                };
                 card_segment(
                     Card::Next {
                         title: next.map(item_title),
@@ -718,7 +765,7 @@ impl Generator {
                         later: queue
                             .upcoming
                             .iter()
-                            .skip(1)
+                            .skip(usize::from(advance))
                             .take(3)
                             .map(item_title)
                             .collect(),

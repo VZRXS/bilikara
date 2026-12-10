@@ -124,8 +124,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     assert.equal(await page.locator('#purek-modal').isVisible(),false,'a missing backend cannot turn the mode switch into a scanner launcher');
     await page.waitForFunction(()=>!BilikaraMediaOutput.busy()&&state.data?.media_output?.target==='local'
       &&!state.data.media_output.busy&&!document.querySelector('[data-media-output="settings"] .media-output-toggle[aria-busy="true"]'));
-    if(platform==='desktop')await page.evaluate(()=>document.getElementById('purek-output-manage').click());
-    else await page.locator('#purek-open').click();
+    await page.locator(platform==='desktop'?'#purek-output-manage':'#purek-open').click();
     await page.locator('#purek-modal').waitFor({state:'visible'});
     assert.equal(await toggle.isChecked(),false);
     await page.locator('[aria-describedby="purek-dialog-info"]').click();
@@ -198,7 +197,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.locator(mobile?'[data-android-page="my"]':'#work-rail-settings').click();
     if(mobile)await page.locator('#android-open-settings').click();
     const group=page.locator('[data-media-output="settings"]'),entry=page.locator('#purek-settings #purek-open'),toggle=group.locator('.media-output-toggle');
-    const targets=group.locator('.media-output-targets'),status=group.locator('.media-output-status');
+    const targets=group.locator('.media-output-targets'),status=page.locator('.purek-heading .media-output-status');
     await page.locator('#purek-settings').scrollIntoViewIfNeeded();
     const unconnected=async label=>{
       assert.equal(await entry.count(),1,`${label}: the output group hosts the existing scan action`);

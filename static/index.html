@@ -948,16 +948,15 @@
                     <span class="cache-advanced-tooltip" id="purek-info" role="tooltip" data-i18n="purek.help">实验性功能。纯 K 使用房间投屏二维码并在微信中完成官方授权；普通 DLNA 使用局域网设备描述地址，无需纯 K 授权。</span>
                   </span>
                   <span class="experimental-label" data-i18n="purek.experimental">实验性</span>
+                  <span class="purek-heading-status" id="ktv-host-room-status" role="status"></span>
                 </div>
                 <div class="settings-section-card purek-settings-card">
                   <div class="purek-room-entry">
-                    <div class="purek-room-entry-label">
-                      <p class="cache-panel-label" data-i18n="service.castRoom">投屏房间</p>
-                      <p class="settings-supporting-text" id="ktv-host-room-status" role="status"></p>
-                    </div>
+                    <span class="purek-room-entry-label" id="purek-output-name" hidden></span>
                     <span class="purek-scan-tool">
                       <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="purek-open" data-i18n="ktv.requestScan" aria-haspopup="dialog" aria-controls="purek-modal">请求 Remote 扫码</button>
                     </span>
+                    <button type="button" class="toolbar-button settings-tool-button" id="purek-output-manage" data-i18n="purek.manage" aria-haspopup="dialog" aria-controls="purek-modal" hidden>管理设备</button>
                   </div>
                   <div id="cast-wifi-settings" class="cache-contextual-info-region" hidden>
                     <label class="cache-preview-field" for="cast-wifi-toggle">
@@ -972,10 +971,6 @@
                   </div>
                   <button type="button" class="toolbar-button settings-tool-button" id="cast-location-settings" data-i18n="network.openLocationSettings" hidden></button>
                   <div data-media-output="settings" hidden></div>
-                  <div class="purek-output" id="purek-output" hidden>
-                    <span id="purek-output-name"></span>
-                    <button type="button" class="toolbar-button settings-tool-button" id="purek-output-manage" data-i18n="purek.manage">管理设备</button>
-                  </div>
                 </div>
               </section>
               <section class="settings-section" id="ear-monitor-host-settings" aria-labelledby="ear-monitor-host-title" hidden>

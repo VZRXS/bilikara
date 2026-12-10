@@ -7,15 +7,15 @@
 //! cards (next song, waiting, paused, failed) chosen by its producer, with
 //! labels the Host localizes.
 use crate::experimental_libav::{ProbeError, live_audio::OverlaySource};
-use crate::native_host::ApiError;
+use crate::native_host::{ApiError, AssetSource};
 use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap, fontdb,
 };
 use serde_json::Value;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_FEEDBACK: usize = 2;
+const BUNDLED_FONT: &str = "fonts/SourceHanSans-VF.ttf";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Toast {
@@ -234,6 +234,7 @@ pub(crate) fn now_ms() -> u64 {
 /// One producer's view: re-renders when the visible content changes.
 pub(crate) struct View {
     hub: Arc<Hub>,
+    assets: AssetSource,
     width: u32,
     height: u32,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
@@ -246,17 +247,19 @@ struct ViewState {
     rgba: Vec<u8>,
 }
 impl View {
-    pub(crate) fn new(hub: Arc<Hub>, width: u32, height: u32) -> Self {
-        Self::with_clock(hub, width, height, Box::new(now_ms))
+    pub(crate) fn new(hub: Arc<Hub>, assets: AssetSource, width: u32, height: u32) -> Self {
+        Self::with_clock(hub, assets, width, height, Box::new(now_ms))
     }
     pub(crate) fn with_clock(
         hub: Arc<Hub>,
+        assets: AssetSource,
         width: u32,
         height: u32,
         clock: Box<dyn Fn() -> u64 + Send + Sync>,
     ) -> Self {
         Self {
             hub: hub.clone(),
+            assets,
             width,
             height,
             clock,
@@ -286,7 +289,7 @@ impl View {
     fn update(&self, state: &mut ViewState) -> Result<(), String> {
         let frame = self.frame();
         if state.shown.as_ref() != Some(&frame) {
-            state.rgba = render(&frame, self.width, self.height)?;
+            state.rgba = render(&frame, &self.assets, self.width, self.height)?;
             state.shown = Some(frame);
             state.generation += 1;
         }
@@ -330,30 +333,33 @@ struct Fonts {
 }
 static FONTS: OnceLock<Result<Mutex<Fonts>, String>> = OnceLock::new();
 
-fn bundled_font() -> Option<PathBuf> {
+fn bundled_font(assets: &AssetSource) -> Option<Vec<u8>> {
+    if let Some(asset) = assets(BUNDLED_FONT) {
+        return Some(asset.bytes);
+    }
     if let Some(path) = super::super::desktop::font_path() {
-        return Some(path);
+        return std::fs::read(path).ok();
     }
     #[cfg(test)]
     {
-        Some(
+        std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()?
-                .join("static/fonts/SourceHanSans-VF.ttf"),
+                .join("static")
+                .join(BUNDLED_FONT),
         )
+        .ok()
     }
     #[cfg(not(test))]
     None
 }
 
-fn fonts() -> Result<&'static Mutex<Fonts>, String> {
+fn fonts(assets: &AssetSource) -> Result<&'static Mutex<Fonts>, String> {
     FONTS
         .get_or_init(|| {
             let mut db = fontdb::Database::new();
             let mut family = None;
-            if let Some(path) = bundled_font()
-                && let Ok(data) = std::fs::read(path)
-            {
+            if let Some(data) = bundled_font(assets) {
                 let ids = db.load_font_source(fontdb::Source::Binary(Arc::new(data)));
                 family = ids
                     .first()
@@ -361,10 +367,11 @@ fn fonts() -> Result<&'static Mutex<Fonts>, String> {
                     .and_then(|face| face.families.first())
                     .map(|(name, _)| name.clone());
             }
-            // Android ships Noto CJK in /system/fonts; desktops fill gaps.
+            // iOS uses the same bundled font as its Host WebView. fontdb's
+            // Unix system search does not know the iOS system font paths.
             #[cfg(target_os = "android")]
             db.load_fonts_dir("/system/fonts");
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             db.load_system_fonts();
             if db.is_empty() {
                 return Err("No font for the cast overlay".into());
@@ -381,9 +388,9 @@ fn fonts() -> Result<&'static Mutex<Fonts>, String> {
 
 /// Loads the fonts off the producer thread; the first notice then draws
 /// without stalling a frame (Android scans /system/fonts once).
-pub(crate) fn prewarm() {
-    std::thread::spawn(|| {
-        let _ = fonts();
+pub(crate) fn prewarm(assets: AssetSource) {
+    std::thread::spawn(move || {
+        let _ = fonts(&assets);
     });
 }
 
@@ -634,7 +641,7 @@ fn draw_card(fonts: &mut Fonts, canvas: &mut Canvas, card: &Card, labels: &Label
 
 /// Premultiplied RGBA; the layout follows the Audience window at 1080p,
 /// scaled to the output height. Cards lie under the Host's notices.
-fn render(frame: &Frame, width: u32, height: u32) -> Result<Vec<u8>, String> {
+fn render(frame: &Frame, assets: &AssetSource, width: u32, height: u32) -> Result<Vec<u8>, String> {
     let model = &frame.model;
     let mut canvas = Canvas {
         width: width as i32,
@@ -644,7 +651,7 @@ fn render(frame: &Frame, width: u32, height: u32) -> Result<Vec<u8>, String> {
     if model.toast.is_none() && model.feedback.is_empty() && frame.card.is_none() {
         return Ok(canvas.rgba);
     }
-    let mut fonts = fonts()?.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fonts = fonts(assets)?.lock().unwrap_or_else(|e| e.into_inner());
     let s = height as f32 / 1080.;
     if let Some(card) = &frame.card {
         draw_card(&mut fonts, &mut canvas, card, &frame.labels, s);
@@ -721,6 +728,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn bundled_font_loads_from_the_mobile_asset_resolver() {
+        let assets: AssetSource = Arc::new(|name| {
+            assert_eq!(name, "fonts/SourceHanSans-VF.ttf");
+            Some(crate::native_host::Asset {
+                bytes: vec![1, 2, 3],
+                mime: "font/ttf".into(),
+            })
+        });
+        assert_eq!(bundled_font(&assets), Some(vec![1, 2, 3]));
+    }
+
     fn alpha(rgba: &[u8], width: u32, x: u32, y: u32) -> u8 {
         rgba[((y * width + x) * 4 + 3) as usize]
     }
@@ -771,7 +790,13 @@ mod tests {
         }
         let hub = Arc::new(Hub::default());
         hub.set(model);
-        let view = View::with_clock(hub.clone(), 320, 180, Box::new(move || now));
+        let view = View::with_clock(
+            hub.clone(),
+            Arc::new(|_| None),
+            320,
+            180,
+            Box::new(move || now),
+        );
         view.set_card(Some(Card::Next {
             title: Some("夜に駆ける".into()),
             requester: "A".into(),
@@ -815,6 +840,7 @@ mod tests {
         let clock = now.clone();
         let view = View::with_clock(
             hub.clone(),
+            Arc::new(|_| None),
             640,
             360,
             Box::new(move || clock.load(std::sync::atomic::Ordering::SeqCst)),

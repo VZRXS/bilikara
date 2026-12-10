@@ -84,11 +84,12 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     },android);
     const goSettings=async()=>{await page.locator(android?'[data-android-page="my"]':'#work-rail-settings').click();if(android)await page.locator('#android-open-settings').click();await page.locator('#purek-settings').scrollIntoViewIfNeeded();};
     await goSettings();const settings=page.locator('[data-media-output="settings"]');
-    assert.equal(await settings.locator('.media-output-status').isVisible(),false,'ordinary local/authorized state does not add a redundant caption row');
+    const outputStatus=page.locator('.purek-heading .media-output-status');
+    assert.equal(await outputStatus.isVisible(),false,'ordinary local/authorized state has one connection status');
     await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='purek_protocol_info';render();});
     for(const [language,label] of [['zh','媒体能力待验证'],['en','Media support unverified'],['ja','メディア対応は未検証']]){
       await page.evaluate(language=>setLanguage(language),language);
-      assert.equal(await settings.locator('.media-output-status').innerText(),label);
+      assert.equal(await outputStatus.innerText(),label);
       assert.equal(await settings.locator('.media-output-toggle').isEnabled(),true,'unknown capability permits an explicit trial');
       assert.equal(await settings.locator('.media-output-error').isVisible(),false,'a query failure is not a playback interruption');
     }
@@ -96,13 +97,13 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     // IOS-R2-04b: actual navigation hides ancestors without requiring a snapshot.
     failOutput=true;
     await settings.locator('.media-output-targets').click();
-    await page.waitForFunction(()=>document.querySelector('[data-media-output="settings"] .media-output-status').textContent===t('mediaOutput.actionFailed'));
+    await page.waitForFunction(()=>document.querySelector('.purek-heading .media-output-status').textContent===t('mediaOutput.actionFailed'));
     const previousPosition=await page.evaluate(()=>{const position=state.data.media_output.position;state.data.state_revision++;state.data.media_output.position++;render();return position;});
-    assert.equal(await settings.locator('.media-output-status').innerText(),await page.evaluate(()=>t('mediaOutput.actionFailed')));
+    assert.equal(await outputStatus.innerText(),await page.evaluate(()=>t('mediaOutput.actionFailed')));
     await page.evaluate(position=>{state.data.media_output.position=position;render();},previousPosition);
     await page.locator(android?'[data-android-page="playback"]':'#work-rail-request').click();
     await settings.waitFor({state:'hidden'});await goSettings();
-    assert.equal(await settings.locator('.media-output-status').isVisible(),false,'re-entering clears temporary action failure');
+    assert.equal(await outputStatus.isVisible(),false,'re-entering clears temporary action failure');
     assert.equal(await page.locator('#purek-info .media-output-error').evaluate(n=>n.hidden),true);
     failOutput=false;
     const switchAtRight=n=>{const target=n.querySelector('.media-output-targets').getBoundingClientRect(),box=n.getBoundingClientRect(),s=getComputedStyle(n);return Math.abs(target.right-(box.right-parseFloat(s.borderRightWidth)-parseFloat(s.paddingRight)))<1;};
@@ -110,7 +111,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     if(process.env.BILIKARA_OUTPUT_EVIDENCE){mkdirSync(process.env.BILIKARA_OUTPUT_EVIDENCE,{recursive:true});await page.screenshot({path:path.join(process.env.BILIKARA_OUTPUT_EVIDENCE,`${engine.name()}-${android?'android':'desktop'}-output-settings.png`),animations:'disabled'});}
     assert.equal(await settings.locator('.experimental-label').isVisible(),false,'settings reuse the room marker without repetition');
     const markerStyle=n=>{const s=getComputedStyle(n);return [s.fontSize,s.fontWeight,s.color];};
-    assert.deepEqual(await page.locator('#purek-settings .purek-heading .experimental-label').evaluate(markerStyle),await settings.locator('.media-output-heading').evaluate(markerStyle),'room experimental marker uses the quiet label treatment');
+    assert.deepEqual(await page.locator('#purek-settings .purek-heading .experimental-label').evaluate(markerStyle),await page.locator('[data-media-output="console"] .media-output-heading').evaluate(markerStyle),'room experimental marker uses the quiet label treatment');
     await checkOutputHelp(page,settings);
     await page.evaluate(()=>{state.presentationSession.phase='active';});
     await settings.locator('.media-output-targets').click();

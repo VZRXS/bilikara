@@ -66,7 +66,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     window.setAppMessage=message=>messages.push(message);
     window.render=sync;window.closeCacheAdvancedInfo=()=>{};window.syncPresentationPanelVisibility=()=>{};
     window.setRemoteQrPinned=()=>{};window.bindHostContextualInfo=()=>{};window.renderPresentationHostSurface=()=>{};
-    window.BilikaraKtvScanner={surface:({onDecode})=>(window.fixtureDecode=onDecode,{gallery:document.createElement('button'),stop(){},setDisabled(){},open:async()=>{window.fixtureScanOpens=(window.fixtureScanOpens||0)+1;},waitingForAndroidPermission:()=>false}),validOfficial:url=>/^https?:\/\/wx\.chunk\.cn(?::\d+)?\//i.test(url)};
+    window.BilikaraKtvScanner={surface:({onDecode})=>(window.fixtureDecode=onDecode,{capture:document.createElement('button'),gallery:document.createElement('button'),stop(){},setDisabled(){},open:async()=>{window.fixtureScanOpens=(window.fixtureScanOpens||0)+1;},waitingForAndroidPermission:()=>false}),validOfficial:url=>/^https?:\/\/wx\.chunk\.cn(?::\d+)?\//i.test(url)};
     window.apiPost=(path,payload)=>{
       if(path==='/api/cast/classify-qr')return Promise.resolve({code:fixture.qrCodes[payload.origin]??null});
       calls.push({path,payload});return new Promise((resolve,reject)=>waiting.push({path,resolve,reject}));

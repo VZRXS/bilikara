@@ -6,6 +6,8 @@
 }
 .purek-settings[hidden], #purek-modal [hidden] { display: none !important; }
 .purek-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.purek-heading > .purek-heading-status,
+.purek-heading > .media-output-status { margin-inline-start: auto; color: var(--muted); font-size: 13px; }
 .purek-room-entry, .media-output-header.purek-settings-controls {
   display: flex;
   flex-wrap: wrap;
@@ -13,8 +15,8 @@
   justify-content: space-between;
   gap: 8px;
 }
-.purek-room-entry-label { min-width: 0; }
-.media-output-header.purek-settings-controls { border-top: 1px solid var(--line); padding-top: 8px; }
+.purek-room-entry { flex: 1 1 auto; justify-content: flex-start; }
+.purek-room-entry-label { min-width: 0; overflow-wrap: anywhere; }
 #cast-wifi-settings:not([hidden]) {
   display: flex;
   align-items: center;
@@ -23,7 +25,7 @@
 }
 #cast-wifi-settings > * + * { margin-inline-start: 6px; }
 #cast-empty-hint, #cast-detection-status, #cast-switch-status, #cast-switch-warning { text-align: center; }
-.purek-scan-tool {position:relative;display:inline-flex;align-items:center;min-height:44px;margin-inline-start:auto;}
+.purek-scan-tool {position:relative;display:inline-flex;align-items:center;min-height:44px;}
 #purek-open {position:relative;}
 /* The shared 30px settings pill has its own 44px hit region. Reserve that
    space in the wrapper so the target cannot overlap another control. */
@@ -54,6 +56,8 @@
 #purek-dialog-info > span:not([hidden])~span:not([hidden]) {margin-top:8px;}
 #purek-modal .purek-body {
   min-height: 0; overflow: auto; overscroll-behavior: contain;
+  margin-inline-end: -12px;
+  padding-inline-end: 12px;
 }
 #purek-input-step, #purek-authorization-step { display: grid; gap: 14px; }
 #purek-modal p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -69,16 +73,12 @@
 }
 .purek-action:not(:disabled):active { transform: none; }
 @media (prefers-reduced-motion: reduce) { .purek-action { transition: none !important; } }
-.purek-output { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
-.purek-output[hidden] { display: none; }
-#purek-output-name { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .ktv-host-devices {display:grid;gap:8px;margin:12px 0;}
 .ktv-host-devices:empty {display:none;}
 .ktv-host-devices .purek-action {height:auto;min-height:44px;padding-block:10px;white-space:normal;overflow-wrap:anywhere;text-align:start;}
 #ktv-host-session:empty {display:none;}
 #ktv-host-empty {display:grid;gap:12px;margin-block:12px;}
 #ktv-host-empty[hidden] {display:none;}
-.purek-settings-controls :is(.media-output-heading,.experimental-label) {display:none;}
 #purek-modal.is-actions-empty .purek-card {grid-template-rows:auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;margin-block:0 12px;}
 #ktv-host-qr-result:not([hidden]) {display:grid;gap:12px;margin-block:0 12px;}
@@ -103,9 +103,9 @@
 .purek-device h4 {flex:1 1 100px;}
 .purek-device + .purek-device {padding-top:12px;border-top:1px solid var(--line);}
 #cast-empty {text-align:center;padding-block:8px;}
-.cast-modes {display:flex;min-width:0;}
-:root .cast-modes > button {min-width:0;flex:1 1 0;padding-inline:4px;}
-:root .cast-modes > button[aria-pressed="true"] {
+.cast-modes, .cast-pictures {display:flex;min-width:0;}
+:root :is(.cast-modes,.cast-pictures) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
+:root :is(.cast-modes,.cast-pictures) > button[aria-pressed="true"] {
   background-color:var(--remote-segmented-control-active-bg);
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);
@@ -133,6 +133,9 @@ dialog.cast-self-test:not([open]) {display:none;}
 .cast-self-test fieldset label {display:flex;align-items:center;min-height:44px;gap:8px;}
 .cast-self-test input[type="radio"] {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-self-test footer, .cast-self-test .cast-actions {display:flex;flex-wrap:wrap;gap:8px;}
+.cast-self-test .cast-actions {margin-block-start:12px;}
+.cast-self-test .cast-actions button {flex:1 1 140px;}
+.cast-self-test [data-test-export-status]:empty {margin:0;}
 .cast-self-test footer button {flex:1 1 110px;}
 .cast-self-test pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:180px;overflow:auto;}
 .cast-test-announcement {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}

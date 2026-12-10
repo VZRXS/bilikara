@@ -669,7 +669,7 @@
     gallery.addEventListener("click",()=>{imageInput.value="";imageInput.click();});
     capture.addEventListener("click",onCamera);
     for(const input of[imageInput,captureInput])input.addEventListener("change",()=>{const file=input.files&&input.files[0];if(file)onFile(file,input);});
-    return Object.freeze({...scanner,gallery,video,imageInput,captureInput,
+    return Object.freeze({...scanner,capture,gallery,video,imageInput,captureInput,
       setDisabled(value){gallery.disabled=value;capture.disabled=value;},
       stop(){scanner.stop();imageInput.value="";captureInput.value="";},
       open(){if(live())return scanner.camera();captureInput.value="";captureInput.click();return Promise.resolve();}

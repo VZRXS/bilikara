@@ -23,7 +23,12 @@
   const switching = () => ["scanning","connecting","searching","restoring"].includes(state.data?.network?.switch?.phase);
   const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnectFresh());
   // Single cast error code -> catalog key mapping shared by status text, toasts and diagnostics.
-  const castErrorKey=code=>{if(code==="cast_native_output_active")return "purek.error.native_output_active";const key=`cast.error.${code||"unknown"}`;return t(key)===key?"cast.error.unknown":key;};
+  const castErrorKey=code=>{
+    if(code==="cast_native_output_active")return "purek.error.native_output_active";
+    if(code==="authorization_required")return "purek.error.authorization_required";
+    const key=`cast.error.${code||"unknown"}`;
+    return t(key)===key?"cast.error.unknown":key;
+  };
   const castError=code=>t(castErrorKey(code));
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
   let selfTest=null,nativeTransition=null,networkRequestPending=false;
@@ -367,7 +372,7 @@
   const mobile = ["android","ios"].includes(document.documentElement.dataset.hostPlatform);
   let officialUrl="", officialOwner="", localLife=0, localAcquisition=false, localPrepare=false, qrResult=null;
   const scanner=window.BilikaraKtvScanner.surface({root:byId("ktv-host-scan-view"),prefix:"ktv-host",translate:t,
-    onCamera:()=>void openScanner(),
+    onCamera:event=>void openScanner(event.currentTarget),
     onFile:(file,input)=>void action(scanner.gallery,async()=>{localAcquisition=true;setQrResult(null);try{await scanner.file(file);}finally{localAcquisition=false;input.value="";}}),
     onDecode:raw=>pending?(localAcquisition?handleQr(raw):stopScan()):action(scanner.gallery,()=>handleQr(raw)),
     onError:showError});
@@ -470,31 +475,37 @@
     paintPipelineCheck();
     const connected=snapshot?.connected===true,output=snapshot?.output,home=snapshot?.room_kind==="home";
     if(connected||officialOwner&&officialOwner!==candidateKey()){officialUrl="";officialOwner="";}
-    byId("purek-output").hidden=!connected;
-    byId("purek-output-name").textContent=connected?`${t("purek.title")} · ${snapshot.room_name||""}`:"";
+    const outputName = byId("purek-output-name");
+    outputName.hidden = !snapshot?.room_name;
+    text(outputName, snapshot?.room_name || "");
     const recovery=assistance.recovery?.available===true;
     byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
     const reconnecting=Boolean(cast().auto_reconnect);
     const waiting=waitingForNetwork();
     if (waiting) text(byId("ktv-host-room-status"), t("cast.phase.waiting_network"));
-    const entryKey=reconnecting?"purek.manage":canRetryNow()||canReconnectFresh()?"cast.reconnect":connected?(mobile?"purek.manage":"purek.disconnect"):mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
-    byId("purek-open").setAttribute("aria-haspopup",connected&&!mobile&&!reconnecting?"false":"dialog");
+    const quickDisconnect = connected && !mobile && !reconnecting && !waiting;
+    const entryKey=reconnecting?"purek.manage":canRetryNow()||canReconnectFresh()?"cast.reconnect":quickDisconnect?"purek.disconnect":connected?"purek.manage":mobile?(snapshot?.room_name?"purek.manage":"ktv.scan"):"ktv.requestScan";
+    byId("purek-output-manage").hidden = !quickDisconnect;
+    byId("purek-open").setAttribute("aria-haspopup", quickDisconnect ? "false" : "dialog");
     byId("purek-open").dataset.i18n=entryKey;byId("purek-open").textContent=t(entryKey);byId("purek-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
     const dialogKey=waiting||snapshot?.connected?"purek.manage":mobile?(snapshot?.room_name?"purek.title":"ktv.scan"):"ktv.selectDevice";
     byId("purek-dialog-title").dataset.i18n=dialogKey;byId("purek-dialog-title").textContent=t(dialogKey);
     const help=byId("purek-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
+    const listed = connected && cast().renderers?.some(device => device.device_key === cast().selected);
     byId("purek-authorization-step").hidden=!snapshot?.room_name;
+    byId("purek-room-name").parentElement.hidden=listed;
     byId("purek-room-name").textContent=snapshot?.room_name||"";
     const reason={purek_output_no_av_transport:"noAvTransport",purek_output_no_video_format:"noVideoFormat",purek_output_validation_required:"validationRequired",purek_output_context_changed:"contextChanged",purek_output_interrupted:"interrupted",purek_output_not_requested:"notRequested",purek_output_request_rejected:"requestRejected",purek_output_no_delivery:"noDelivery"}[output?.last_error];
     const label=reason||(["starting","streaming","paused","stopped","probing","unverified"].includes(output?.status)?output.status:output?.status==="error"?(output.last_error?.startsWith("purek_output_")?"pipelineFailed":"probeFailed"):"authorized");
     const brief={noAvTransport:"purek.outputBrief.noAvTransport",noVideoFormat:"purek.outputBrief.noVideoFormat",contextChanged:"mediaOutput.status.stopped",interrupted:"mediaOutput.status.error",notRequested:"mediaOutput.status.error",requestRejected:"mediaOutput.status.error",noDelivery:"mediaOutput.status.error",pipelineFailed:"mediaOutput.status.error",probeFailed:"mediaOutput.status.unverified",validationRequired:"mediaOutput.status.authorized"}[label]||`mediaOutput.status.${label}`;
-    byId("purek-output-status").hidden=!connected;
+    byId("purek-output-status").hidden=!connected||listed;
     byId("purek-output-status").textContent=t(snapshot?.connection_type==="dlna"&&["authorized","validationRequired"].includes(label)?"purek.connected":brief);
     byId("purek-output-details").hidden=!connected;byId("purek-output-details").textContent=t(
       connected&&state.data?.media_output?.available===false&&output?.status!=="error"
         ?"mediaOutput.backendUnavailable":`purek.output.${label}`);
     byId("purek-output-hint").hidden=!connected;byId("purek-media-controls").hidden=!connected;
     const probe=byId("purek-probe");probe.hidden=!connected;probe.disabled=pending||snapshot?.busy===true||output?.pipeline_level!=null;
+    probe.parentElement.hidden=listed && (probe.hidden || probe.disabled);
     probe.textContent=t(probe.hasAttribute("aria-busy")?"purek.working":"purek.output.probe");
     const submit=byId("purek-submit");submit.hidden=waitingForNetwork()||!snapshot?.room_name||(!connected&&recovery);submit.disabled=pending||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
     submit.textContent=t(pending?"purek.working":canReconnectFresh()?"cast.reconnect":connected?"purek.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
@@ -551,14 +562,14 @@
     paintReceivers();
   }
   const errorKey=code=>["camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
-      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
+      :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","authorization_required","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // Host-only stage and stable code for support reports; never addresses or URLs.
   const messageKey=code=>{
     const hint=window.BilikaraKtvScanner.vendorHint(code);
     if(hint)return hint;
     if(code==="qr_open_failed")return "qr.openFailed";
     if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return "purek.homeAuthorizationFailed";
-    if(code.startsWith("cast_"))return castErrorKey(code);
+    if(code.startsWith("cast_")||code==="authorization_required")return castErrorKey(code);
     return errorKey(code);
   };
   const errorText=(code,key=messageKey(code))=>{
@@ -607,17 +618,21 @@
   // Remote assistance chooser on desktop. Pairing still waits for a scan.
   function scanGated(address){
     gatedTarget=address||"";paint();
-    if(mobile){void openScanner();return;}
+    if(mobile){void openScanner(scanner.capture);return;}
     const chooser=byId("ktv-host-devices");chooser.scrollIntoView?.({block:"nearest"});
     (chooser.querySelector("button:not([disabled])")||byId("ktv-host-pair"))?.focus({preventScroll:true});
   }
-  async function openScanner(){
+  async function openScanner(button){
     if(!opened||!mobile||pending)return;
     setQrResult(null);
-    await action(byId("purek-open"),()=>scanner.open());
+    await action(button,()=>scanner.open());
   }
-  byId("purek-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("purek-open"),()=>castAction("disconnect"));return;}show();if(mobile&&!snapshot?.room_name)void openScanner();if(!mobile)void action(byId("purek-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
-  byId("purek-output-manage").addEventListener("click",()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();show();});
+  // Keep a successfully prepared room in memory for an explicit reconnect.
+  // The worker still revokes its receiver registration before disconnect settles.
+  const disconnectConnected = () => castAction("disconnect",
+    snapshot?.connection_type==="purek"?{retain_room:true}:{});
+  byId("purek-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("purek-open"),disconnectConnected);return;}show();if(mobile&&!snapshot?.room_name)void openScanner(scanner.capture);if(!mobile&&!snapshot?.connected)void action(byId("purek-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
+  byId("purek-output-manage").addEventListener("click",show);
   byId("purek-close").addEventListener("click",close);byId("purek-cancel").addEventListener("click",close);
   let backdrop=false;
   // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.
@@ -674,7 +689,8 @@
   byId("purek-submit").addEventListener("click",()=>void action(byId("purek-submit"),async()=>{
     const s=assistance.session,epoch=assistance.host_epoch;
     if(snapshot?.connected||!active()){
-      await castAction(snapshot?.connected?"disconnect":"connect",snapshot?.connected?{}:{address_confirmed:byId("purek-address-confirmed").checked});
+      if(snapshot?.connected)await disconnectConnected();
+      else await castAction("connect",{address_confirmed:byId("purek-address-confirmed").checked});
       return;
     }
     const owner=`${epoch}:${s.request_id}`;
@@ -761,9 +777,11 @@
     physicalBusy:()=>state.presentationControlBusy||["activating","recovering"].includes(state.presentationSession?.phase),
     selfTestAvailable:()=>Boolean(cast().self_test),error:message=>setAppMessage(message,true),
     getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
-    saveReport:()=>saveTauriBackendDownload("/api/cast/self-test/download"),
-    copyReport:value=>window.BilikaraDiagnosticsCopy.copyText(value,{fallbackMessage:t("service.diagnosticsFailed")})});
+    saveReport:()=>document.documentElement.dataset.hostPlatform==="ios"
+      ? window.BilikaraIosPlatform.saveCastReport()
+      : saveTauriBackendDownload("/api/cast/self-test/download"),
+    copyReport:(value,container)=>window.BilikaraDiagnosticsCopy.copyText(value,{container,fallbackMessage:t("service.diagnosticsFailed")})});
   document.addEventListener("bilikara:i18n",paint);
-  window.BilikaraPureK={close,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
+  window.BilikaraPureK={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
     applyAssistance(state.data?.ktv_assistance);paint();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
 })();

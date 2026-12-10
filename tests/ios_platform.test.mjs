@@ -184,6 +184,21 @@ test('iOS export waits for the actual Files result, disarms its preparation dead
   const retired=page.api.saveHistory('csv','played',50);page.reply(page.sent.at(-1),{data:{status:'choosing'}});page.events.dispatchEvent(new Event('pagehide'));await assert.rejects(retired,/retired/);
 });
 
+test('iOS compatibility report opens Files with no client-supplied path or contents', async () => {
+  const page = fixture();
+  const saved = page.api.saveCastReport();
+  const request = page.sent.at(-1);
+  assert.equal(request.action, 'save-cast-report');
+  assert.deepEqual(Object.keys(request).sort(), ['action', 'document_id', 'id', 'schema_version']);
+  page.reply(request, {data:{status:'choosing'}});
+  assert.equal(page.timers.size, 0);
+  page.reply(request, {data:{status:'saved'}});
+  assert.equal(await saved, 'saved');
+  const cancelled = page.api.saveCastReport();
+  page.reply(page.sent.at(-1), {data:{status:'cancelled'}});
+  assert.equal(await cancelled, 'cancelled');
+});
+
 test('video opener has a separate action and retains document cancellation without login refresh',async()=>{
   const page=fixture();let refresh=0;page.events.addEventListener('bilikara:ios-login-return',()=>refresh++);
   const opening=page.api.openBilibiliVideo('https://www.bilibili.com/video/BV1yyjzzCEQn?p=2');

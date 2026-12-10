@@ -87,6 +87,7 @@ impl Request {
                     | "retire"
                     | "sync-dock"
                     | "save-history"
+                    | "save-cast-report"
                     | "request-json"
                     | "native-media"
             )
@@ -429,6 +430,24 @@ mod tests {
         assert!(Request::parse(&wrong.to_string()).is_err());
     }
     use super::*;
+    #[test]
+    fn cast_report_save_accepts_only_the_fixed_action() {
+        let request = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,"action":"save-cast-report"});
+        assert!(Request::parse(&request.to_string()).is_ok());
+        for (field, value) in [
+            ("url", serde_json::json!("http://127.0.0.1/private")),
+            (
+                "export",
+                serde_json::json!({"format":"csv","source":"history","pageSize":50}),
+            ),
+            ("json_request", serde_json::json!({"path":"/api/state"})),
+        ] {
+            let mut modified = request.clone();
+            modified[field] = value;
+            assert!(Request::parse(&modified.to_string()).is_err());
+        }
+    }
+
     #[test]
     fn export_accepts_save_options_without_paths_records_or_unbounded_work() {
         let good = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,"action":"save-history",

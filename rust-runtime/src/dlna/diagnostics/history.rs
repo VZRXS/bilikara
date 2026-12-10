@@ -8,6 +8,10 @@ pub(super) struct StageSummary {
     attempt: u8,
     elapsed_ms: Option<u64>,
     transport_error: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upnp_code: Option<u32>,
     disposition: &'static str,
     #[serde(skip)]
     code: Option<&'static str>,
@@ -24,6 +28,8 @@ impl From<&Event> for StageSummary {
             attempt: e.attempt,
             elapsed_ms: e.elapsed_ms,
             transport_error: e.transport_error,
+            http_status: e.http_status,
+            upnp_code: e.upnp_code,
             disposition: e.disposition,
             code: e.code,
             late_get: e.late_get.clone(),
@@ -171,6 +177,7 @@ const SESSION_CODES: &[&str] = &[
     "cast_backend_unavailable",
     "cast_prepare_failed",
     "cast_publish_failed",
+    "cast_live_rejected",
     "cast_renderer_unavailable",
     "cast_endpoint",
     "cast_media_unavailable",

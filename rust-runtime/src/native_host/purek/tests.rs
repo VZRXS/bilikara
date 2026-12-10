@@ -270,12 +270,21 @@ fn node_receiver_live_output_integration() {
             .error()
             .is_none()
     );
+    let composited = std::env::var_os("BILIKARA_TEST_PUREK_COMPOSITED").is_some();
     let host = super::super::start(
         &directory,
-        Arc::new(|name| match name {
+        Arc::new(move |name| match name {
             "index.html" | "remote.html" => Some(Asset {
                 bytes: b"<!doctype html><title>bilikara fixture</title>".to_vec(),
                 mime: "text/html".into(),
+            }),
+            "fonts/SourceHanSans-VF.ttf" if composited => Some(Asset {
+                bytes: std::fs::read(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../static/fonts/SourceHanSans-VF.ttf"),
+                )
+                .unwrap(),
+                mime: "font/ttf".into(),
             }),
             _ => None,
         }),
@@ -317,11 +326,11 @@ fn node_receiver_live_output_integration() {
         }
     }
     with_app(|app|{
-        for index in 0..if std::env::var_os("BILIKARA_TEST_PUREK_CONTROLLER").is_some() || std::env::var_os("BILIKARA_TEST_PUREK_EOF").is_some(){3}else{2} {
+        for index in 0..if composited || std::env::var_os("BILIKARA_TEST_PUREK_CONTROLLER").is_some() || std::env::var_os("BILIKARA_TEST_PUREK_EOF").is_some(){3}else{2} {
             let id=format!("purek-fixture-{index}");
             let item=serde_json::from_value(json!({"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":index+1,"title":"Fixture song","part_title":"P1","display_title":"Fixture song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[index+1],"selected_durations":[1],"selected_parts":["P1"],"available_pages":[1],"available_cids":[index+1],"available_durations":[1],"available_parts":["P1"]})).unwrap();
             app.native_execute(AppStateRequest::AddItem{schema_version:1,item,position:"tail".into(),requester_name:"Fixture singer".into(),requester_user_id:None,reset_av_delay:false,allow_repeat:true,now:2.0})?;
-            if index==2 {continue;}
+            if index==2 && !composited {continue;}
             let item=app.native_core_snapshot()?.current_item.into_iter().chain(app.native_core_snapshot()?.playlist).find(|i|i.id==id).unwrap();
             let reservation=app.reserve_runtime_attempt(&id,&item.item_incarnation_id).unwrap();
             let relative=&reservation.artifact_relative_directory;

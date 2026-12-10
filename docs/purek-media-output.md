@@ -373,6 +373,10 @@ Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行�
 双屏输出；Tauri 的 `presentation` 以带 generation 的网络 renderer 互斥防止物理双屏与网络输出
 并发，旧代次不能释放新占用。
 
+已完成连接的纯 K 房间可在主动断开后再次检查连接。断开等待原登记撤销，房间信息只保留在内存；
+从设备行重新连接时，仅同一设备 key 且描述地址与准备好的房间一致才复用该房间。新的连接仍执行
+完整登记和设备校验。扫码区未开启相机时整块可点击，图片选择仍是独立操作。
+
 快照包含 `cast.self_test` 时，设备行显示兼容性测试入口（见“门店自检”）。
 
 ## 投屏偏好
@@ -573,7 +577,8 @@ companion 缺少 L1 时使用 T3。
     卡片（右侧）。内容和位置与 Audience 窗口一致，像素和动画不追求一致。
   - 暂停：定格在暂停处的那一帧，中央显示“已暂停”，声音静音；继续播放从定格处接着放，不跳也不重复。
   - 换歌：歌曲自然结束后显示整屏“下一首”卡片（标题、点歌人、倒计时、之后的最多三首），时长等于 Host 的
-    换歌间隔设置；为 0 时直接切歌。卡片结束时由投屏端执行“下一首”。
+    换歌间隔设置；为 0 时直接切歌。自然结束时，在卡片之后推进队列。手动切歌先按队列顺序选定下一首，
+    倒计时结束后开始播放同一首。
     发送端在进入卡片时持久化上一首的结束时间。下一首在已接纳的投屏流生成首个可播放关键帧后才记为开始，
     电视侧的额外缓冲时间另计。
   - 等待：没有当前歌曲时显示“等待点歌”，当前歌曲还在缓存时显示缓存进度；歌曲就绪后自动开始。
@@ -601,7 +606,7 @@ companion 缺少 L1 时使用 T3。
   字段：`toast`（`key`、`label`、`title`、`expires_at`）、最多两项 `feedback`（`key`、`label`、`value`、
   `expires_at`）和可选的 `labels`（`next`、`later`、`requester`、`countdown`、`waiting`、`caching`、`paused`、
   `failed`、`finished`，各不超过 40 字；`{name}`、`{n}` 为占位符）。时间为纪元毫秒，最多比当前晚 60 秒；
-  含控制字符或超长时 400。Rust 用思源黑体（Android 用系统字体）在会话画面尺寸上绘制预乘 RGBA，只在可见
+  含控制字符或超长时 400。Rust 优先使用 Host 资源中的思源黑体，在会话画面尺寸上绘制预乘 RGBA，只在可见
   内容变化（含到期、倒计时秒数）时重画。
 - **自动兼容与回退**：以下情况自动改用纯媒体（按设备的交付模式），原因写入 `composite_reason`，Host 的 i 提示
   和设备行显示说明；重新选择电视画面会再次尝试合成：
@@ -615,6 +620,8 @@ companion 缺少 L1 时使用 T3。
 - **切换**：纯媒体与合成可在连接中随时切换（设备行的“电视画面”），保持同一个接收端连接和纯 K 注册：
   切到合成时结束当前单曲输出、发布连续流；切回纯媒体时结束连续流、从当前位置重新发布单曲输出。关闭输出
   或断开时与纯媒体相同，回到本地播放（含双屏的 Audience 窗口）并恢复位置。
+  切回纯媒体时重新读取设备保存的交付方式。电视通过 SOAP 拒绝直播启动时暂停输出，保留连接和纯 K 登记，
+  提示用户可选文件模式并重新开启投屏输出。
 - **状态**：`media_output` 的 `picture`、`composite_encoder`（`android_mediacodec`、`media_foundation_hardware`、
   `media_foundation_software`、`videotoolbox`、`mpeg2_software`；首段报告实际编码器前为计划值
   `companion_h264`／`companion_mpeg2`）、
@@ -720,7 +727,7 @@ Host-only `/api/cast/report` 的 `lifecycle.platform` 提供 Android Activity、
   `retain_room:true` 让普通会话照常被替换、登记照常撤销并等待 release，只保留已授权的纯 K 房间凭据供
   自检重新登记；尚未完成连接交接的 Remote 协助候选（含限时恢复候选）在断开推进房间代次前按原归属清理，
   不因保留参数脱离许可而残留。已交接的连接和后续 Host 代次的房间不受旧候选清理影响。
-  普通 DLNA 描述地址不保留，非布尔值作为无效请求拒绝。其他断开均不带此参数。
+  已连接的纯 K 房间也可在主动断开时请求保留，供再次检查连接。普通 DLNA 描述地址不保留，非布尔值作为无效请求拒绝。
 - 交接（继续投屏）时 `cast.room` 改为实际接管的设备；准备好的房间正是该设备时保留其凭据。
 - 样片 B 使用 Kirakara Show 投屏参数的合成测试片（`resources/cast-samples/SOURCE.md`），桌面随包资源目录分发
   （不进前端 dist），Android 作为 APK 资产；对比样片 A 可判断失败来自原片编码还是交付方式。
@@ -818,6 +825,8 @@ next 的浏览器测试只在 Linux 运行，Windows 上的跳过不算通过。
 普通 DLNA 与纯 K 共用准备流程：在 Manage 弹窗或 Remote 协助的高级入口输入完整设备描述 URL，例如
 `http://192.168.1.10:8200/description.xml`，经 `/api/purek/prepare` 准备后由 `/api/cast/connect` 连接；
 也可以直接选发现得到的设备行。普通 DLNA 没有二维码、微信授权或 `SetDeviceAuthorization`。
+手动连接时，本机继续播放，直到设备描述和接收端准入检查通过。若描述返回表示授权门禁的空 HTTP 204，
+界面会提示检查设备地址或在电视提供二维码时走现有扫码授权流程。
 
 ```bash
 BILIKARA_TEST_LIBAV_COMPANION=/absolute/prefix/bin/libbilikara_media_libav.so npm run test:dlna

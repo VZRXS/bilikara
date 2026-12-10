@@ -21,14 +21,16 @@
         <fieldset data-answer="synchronized"><legend data-test-text="sync"></legend></fieldset>
         <button type="submit" class="next-button" data-test-submit data-test-text="submit"></button>
       </form>
-      <p data-test-result></p><p data-test-platform hidden></p><pre data-test-summary hidden></pre>
+      <p data-test-result></p><p data-test-platform hidden></p><pre data-test-summary data-copyable hidden></pre>
       <div data-test-handoff hidden><p data-test-text="handoffHint"></p><div class="cast-actions"><button type="button" class="toolbar-button" data-test-finish data-test-text="finish"></button><button type="button" class="next-button" data-test-continue data-test-text="continue"></button></div></div>
+      <p data-test-export-status role="status" aria-live="polite"></p>
       <footer><button type="button" class="toolbar-button" data-test-cancel data-test-text="cancel"></button><button type="button" class="toolbar-button" data-test-copy data-test-text="copy"></button><button type="button" class="next-button" data-test-start data-test-text="start"></button><button type="button" class="next-button" data-test-save data-test-text="save"></button></footer>`;
     document.body.append(dialog);
     const el = selector => dialog.querySelector(selector);
     const buttons = new Set();
     const draft = {};
     let questionKey = "", reportKey = "", report = null, opener = null;
+    let exportStatus = "";
     let loadingReport = false;
     let countdownTimer = null, countdownBucket = null, lastRunning = false;
     function countdown() {
@@ -96,6 +98,7 @@
       // Revoke the ordinary session but keep the prepared Pure K room for S2/S3.
       await adapter.closePhysical(); await adapter.disconnect({ retain_room: true });
       report = null; reportKey = "";
+      exportStatus = "";
       await post("start", payload);
     }));
     el("[data-test-cancel]").addEventListener("click", event => action(event.currentTarget, () => post("cancel")));
@@ -109,20 +112,33 @@
         video: draft.video, audio: draft.audio, synchronized: test.ask_sync ? draft.synchronized || "uncertain" : "unanswered",
       } }));
     });
-    el("[data-test-copy]").addEventListener("click", event => action(event.currentTarget, async () => {
+    function exportReport(button, failure, work) {
+      return action(button, async () => {
+        exportStatus = "";
+        render();
+        try { exportStatus = await work(); }
+        catch { exportStatus = failure; }
+      });
+    }
+    el("[data-test-copy]").addEventListener("click", event => exportReport(event.currentTarget, "copyFailed", async () => {
       const value = report || await adapter.getReport();
       const text = `${value.text}\n\n${JSON.stringify({ diagnostics: value.diagnostics }, null, 2)}`;
-      if (adapter.copyReport) await adapter.copyReport(text);
+      if (adapter.copyReport) await adapter.copyReport(text, dialog);
       else await navigator.clipboard.writeText(text);
+      return "copied";
     }));
-    el("[data-test-save]").addEventListener("click", event => action(event.currentTarget, async () => {
+    el("[data-test-save]").addEventListener("click", event => exportReport(event.currentTarget, "saveFailed", async () => {
       const result = await adapter.saveReport();
+      if (result === "cancelled") return "";
       if (result === null) {
         const value = report || await adapter.getReport();
         const url = URL.createObjectURL(new Blob([JSON.stringify({ diagnostics: value.diagnostics, summary: value.text }, null, 2)], { type: "application/json" }));
         const link = document.createElement("a"); link.href = url; link.download = "bilikara-cast-self-test.json";
-        link.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
+        dialog.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return "downloadStarted";
       }
+      return "saved";
     }));
     async function loadReport(generation) {
       loadingReport = true;
@@ -163,6 +179,7 @@
       el("[data-test-room]").hidden = !test.purek_room_unmatched;
       el("[data-test-room]").textContent = test.purek_room_unmatched ? labelText("roomUnmatched") : "";
       el("[data-test-status]").textContent = running ? `${labelText(`stage.${test.stage || "s0"}`)}${test.cell ? ` · ${labelText(`cell.${test.cell}`)}` : ""}` : labelText(test.report_available ? "complete" : "ready");
+      el("[data-test-status]").hidden = running && test.handoff_available;
       const key = `${test.generation}:${test.cell}:${test.question_id}`;
       if (key !== questionKey) {
         questionKey = key;
@@ -175,19 +192,24 @@
       for (const name of ['continue', 'finish']) el(`[data-test-${name}]`).disabled = buttons.size > 0;
       el('[data-answer="synchronized"]').hidden = !test.ask_sync || !["normal", "stuttering"].includes(draft.video);
       el("[data-test-submit]").disabled = !draft.video || !draft.audio || !test.question;
-      el("[data-test-cancel]").hidden = !running;
+      el("[data-test-cancel]").hidden = !running || test.handoff_available;
+      el("footer").hidden = running && test.handoff_available;
       el("[data-test-start]").hidden = running;
       el("[data-test-start]").disabled = running || buttons.size > 0;
       el("[data-test-start]").className = test.report_available ? 'toolbar-button' : 'next-button';
       el("[data-test-start]").dataset.testText = test.report_available ? 'retest' : 'start';
       el("[data-test-start]").textContent = labelText(test.report_available ? 'retest' : 'start');
-      for (const name of ["copy", "save"]) { el(`[data-test-${name}]`).hidden = !test.report_available; el(`[data-test-${name}]`).disabled = running || loadingReport; }
+      for (const name of ["copy", "save"]) { el(`[data-test-${name}]`).hidden = !test.report_available || test.handoff_available; el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
       for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("purek.working"); }
       if (test.report_available && !running && reportKey !== String(test.generation) && !loadingReport) void loadReport(test.generation);
       const row = report?.diagnostics?.cast_self_test?.conclusion?.decision_row;
       el("[data-test-result]").textContent = report ? labelText(row ? `result.${row}` : "inconclusive") : "";
-      const unavailable = report?.diagnostics?.cast_self_test?.cells?.filter(cell => cell.skip_reason === 'platform_unavailable') || [];
+      const cells = report?.diagnostics?.cast_self_test?.cells || [];
+      const unavailable = cells.filter(cell => cell.skip_reason === 'platform_unavailable');
       const platformMessages = unavailable.map(cell => `${labelText(`cell.${cell.cell}`)}: ${labelText('platformUnavailable')}`);
+      if (cells.length && cells.every(cell => ["no_cached_song", "sample_unavailable"].includes(cell.skip_reason))) {
+        platformMessages.push(labelText("noTestMedia"));
+      }
       const cast = snapshot();
       if (cast.error_code) platformMessages.push(errorText({code: cast.error_code}));
       if (['cellular_default', 'wifi_unvalidated', 'vpn_active', 'multicast_unavailable', 'battery_restricted'].includes(cast.network_hint)) {
@@ -197,7 +219,12 @@
       el('[data-test-platform]').textContent = platformMessages.join(' · ');
       el("[data-test-summary]").hidden = !report;
       el("[data-test-summary]").textContent = report?.text || "";
-      if (running && !lastRunning && dialog.open) el('[data-test-status]').focus();
+      const exportMessage = exportStatus ? labelText(exportStatus) : "";
+      const exportNotice = el("[data-test-export-status]");
+      if (exportNotice.textContent !== exportMessage) exportNotice.textContent = exportMessage;
+      if (running && !lastRunning && dialog.open) {
+        el(test.handoff_available ? "[data-test-continue]" : "[data-test-status]").focus();
+      }
       lastRunning = running;
       countdown();
     }

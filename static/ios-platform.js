@@ -63,7 +63,7 @@
     if (!request || typeof reply.ok !== "boolean") return;
     // The preparation deadline stops when UIKit has presented its picker.
     // Choosing a Files provider/destination has no arbitrary UI deadline.
-    if (request.action === "save-history" && reply.ok && reply.data?.status === "choosing") {
+    if (["save-history", "save-cast-report"].includes(request.action) && reply.ok && reply.data?.status === "choosing") {
       root.clearTimeout(request.timeout); request.timeout = null; return;
     }
     pending.delete(reply.id); root.clearTimeout(request.timeout);request.cleanup?.();
@@ -139,6 +139,11 @@
           stage:"ios-system-save", status:"failed", errorCode:error.message});
         throw error;
       }
+    },
+    saveCastReport: async () => {
+      const result = await call("save-cast-report", {}, 120000);
+      if (result?.status === "saved" || result?.status === "cancelled") return result.status;
+      throw new Error(result?.errorCode || "ios_export_failed");
     },
     setPlayerFullscreen: async active => {
       if (typeof active !== "boolean") throw new Error("ios_platform_request");

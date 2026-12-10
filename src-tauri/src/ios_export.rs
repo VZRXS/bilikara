@@ -4,7 +4,7 @@ use crate::{
     ios_bridge_policy::{ExportOptions, HostFramePolicy},
     ios_platform::{HostWebView, reply_data},
 };
-use bilikara_runtime::native_host::NativePlaylistExporter;
+use bilikara_runtime::native_host::{NativeJsonClient, NativeJsonRequest, NativePlaylistExporter};
 use block2::RcBlock;
 use objc2::{
     DefinedClass, MainThreadOnly, Message, define_class, msg_send,
@@ -131,22 +131,43 @@ pub(crate) fn clean_stale(cache: &Path) {
         }
     }
 }
-fn prepare(
-    exporter: NativePlaylistExporter,
-    cache: PathBuf,
-    document: &str,
-    id: u32,
-    options: ExportOptions,
-) -> Result<Output, String> {
-    let prepared = exporter.prepare(&options.format, &options.source, options.page_size)?;
+pub(crate) enum Source {
+    History(ExportOptions, NativePlaylistExporter),
+    CastReport(NativeJsonClient),
+}
+
+fn prepare(source: Source, cache: PathBuf, document: &str, id: u32) -> Result<Output, String> {
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let directory = cache.join(format!("export-{document}-{id}"));
     std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
-    let output = Output {
-        file: directory.join(&prepared.filename),
+    let mut output = Output {
+        file: PathBuf::new(),
         directory,
     };
-    std::fs::copy(prepared.path(), &output.file).map_err(|e| e.to_string())?;
+    match source {
+        Source::History(options, exporter) => {
+            let prepared = exporter.prepare(&options.format, &options.source, options.page_size)?;
+            output.file = output.directory.join(&prepared.filename);
+            std::fs::copy(prepared.path(), &output.file).map_err(|e| e.to_string())?;
+        }
+        Source::CastReport(client) => {
+            let response = client.execute(NativeJsonRequest {
+                method: "GET".into(),
+                path: "/api/cast/self-test/download".into(),
+                client_id: "ios-cast-report".into(),
+                body: None,
+            })?;
+            if response.status != 200
+                || !response.body["diagnostics"].is_object()
+                || !response.body["summary"].is_string()
+            {
+                return Err("cast_report_unavailable".into());
+            }
+            output.file = output.directory.join("bilikara-cast-self-test.json");
+            let bytes = serde_json::to_vec_pretty(&response.body).map_err(|e| e.to_string())?;
+            std::fs::write(&output.file, bytes).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(output)
 }
 
@@ -155,11 +176,10 @@ pub(crate) fn start(
     policy: HostFramePolicy,
     document: String,
     id: u32,
-    options: ExportOptions,
-    exporter: Option<NativePlaylistExporter>,
+    source: Option<Source>,
     cache: Option<PathBuf>,
 ) {
-    let (Some(exporter), Some(cache)) = (exporter, cache) else {
+    let (Some(source), Some(cache)) = (source, cache) else {
         reply_data(view, &document, id, None);
         return;
     };
@@ -185,7 +205,7 @@ pub(crate) fn start(
         .name("bilikara-ios-export".into())
         .spawn(move || {
             let document = worker_document;
-            let result = Mutex::new(Some(prepare(exporter, cache, &document, id, options)));
+            let result = Mutex::new(Some(prepare(source, cache, &document, id)));
             let callback = RcBlock::new(move || {
                 let result = result.lock().unwrap().take();
                 if let Some(result) = result {
@@ -208,7 +228,7 @@ fn prepared(document: &str, id: u32, result: Result<Output, String>) {
     let output = match result {
         Ok(output) => output,
         Err(error) => {
-            eprintln!("[playlist-export] stage=ios_prepare status=failed error={error}");
+            eprintln!("[ios-export] stage=ios_prepare status=failed error={error}");
             finish(document, id, "failed", Some(&error));
             return;
         }

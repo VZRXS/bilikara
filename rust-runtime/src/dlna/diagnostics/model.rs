@@ -18,6 +18,7 @@ choices!(Platform {
     Macos,
     Linux,
     Android,
+    Ios,
     Other
 });
 choices!(InterfaceKind {

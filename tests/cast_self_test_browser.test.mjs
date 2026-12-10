@@ -112,10 +112,12 @@ test('compatibility dialog guards async actions, preserves drafts, copies and sa
   assert.equal(await page.locator('[data-test-copy]').getAttribute('aria-busy'), 'true');
   assert.equal(await page.evaluate(() => fixture.copied()), 'Safe diagnostic summary\n\n' + JSON.stringify({ diagnostics: { cast_self_test: { schema_version: 1, conclusion: { decision_row: 2 }, cells: [] } } }, null, 2));
   await page.evaluate(() => fixture.resolve('copy'));
+  await page.waitForFunction(text => document.querySelector('[data-test-export-status]').textContent === text, dictionary.zh['cast.test.copied']);
   await page.locator('[data-test-save]').click();
   assert.equal(await page.locator('[data-test-save]').getAttribute('aria-busy'), 'true');
   await page.evaluate(() => fixture.resolve('save'));
   await page.waitForFunction(() => fixture.saved());
+  await page.waitForFunction(text => document.querySelector('[data-test-export-status]').textContent === text, dictionary.zh['cast.test.saved']);
   assert.equal(await page.evaluate(() => fixture.video === document.querySelector('video')), true);
   assert.deepEqual(await page.evaluate(() => fixture.errors), []);
 });
@@ -145,8 +147,8 @@ test('save cancellation and failure restore controls without leaking native deta
   assert.deepEqual(await page.evaluate(() => fixture.errors), []);
   await page.locator('[data-test-save]').click();
   await page.evaluate(() => fixture.reject('save'));
-  await page.waitForFunction(() => fixture.errors.length === 1);
-  assert.deepEqual(await page.evaluate(() => fixture.errors), [dictionary.zh['cast.error.unknown']]);
+  await page.waitForFunction(text => document.querySelector('[data-test-export-status]').textContent === text, dictionary.zh['cast.test.saveFailed']);
+  assert.deepEqual(await page.evaluate(() => fixture.errors), []);
   assert.equal(await page.locator('[data-test-save]').isDisabled(), false);
 });
 
@@ -162,6 +164,22 @@ test('device-row self-test reuses its prepared renderer without a second QR auth
   await page.evaluate(() => fixture.resolve('start'));
   await page.waitForFunction(() => !document.querySelector('[data-test-start]').hasAttribute('aria-busy'));
   assert.equal(await page.locator('[data-test-start]').isDisabled(), false);
+});
+
+test('a connection-only self-test explains why it never played media', async t => {
+  const page = await open(t, 390);
+  await page.evaluate(() => {
+    const report = fixture.report.diagnostics.cast_self_test;
+    report.conclusion.decision_row = 11;
+    report.cells = [
+      {cell:'file_a', skip_reason:'no_cached_song'},
+      {cell:'file_b', skip_reason:'sample_unavailable'},
+    ];
+    fixture.update({generation:1, report_available:true});
+  });
+  await page.waitForFunction(text => document.querySelector('[data-test-platform]').textContent === text,
+    dictionary.zh['cast.test.noTestMedia']);
+  assert.equal(await page.locator('[data-test-platform]').isVisible(), true);
 });
 
 for (const language of ['zh', 'en', 'ja']) test(`short question deadline and handoff choice ${language}`, async t => {
