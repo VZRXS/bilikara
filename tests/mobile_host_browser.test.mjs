@@ -1,3 +1,4 @@
+import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Browser presentation evidence over an actual isolated Rust Host. The iOS
 // HTML marker is a transport fixture; this does not run UIKit or WKWebView.
 // Flow: shared Host -> mobile pages/settings/search -> bounded controls with
@@ -490,9 +491,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
     for(const theme of ['light','dark','blue']){
       await page.evaluate(theme=>applyTheme(theme),theme);
       for(const id of ids){
-        if(id==='cache-quality-select')await page.locator('#android-open-settings').click();
-        else await page.locator('#android-settings-back').click();
-        await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));
+        await openHostSettingControl(page,id);
         const field=page.locator('#'+id);
         assert.equal(await field.isVisible(),true);
         assert.equal(await field.count(),1,'the original select is the only input for its setting');
@@ -541,10 +540,10 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
           });
         }
       });
-      await page.locator('#android-open-settings').click();
       const quality=page.locator('#cache-quality-select');
       const value=await quality.evaluate(node=>[...node.options].find(option=>!option.disabled&&option.value!==node.value)?.value);
       assert.ok(value,'the native quality select has a different enabled choice');
+      await openHostSettingControl(page,'cache-quality-select');
       await quality.selectOption(value);
       await page.waitForFunction(value=>document.getElementById('cache-quality-select').value===value
         &&state.data.cache_policy.video_quality===value&&!state.cachePolicySaving,value);
@@ -552,7 +551,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeEvents['cache-quality-select']),{input:1,change:1});
       // Re-select the downloader already in use; do not prepare another tool
       // just to exercise the original input/change event path.
-      await page.locator('#android-settings-back').click();
+      await openHostSettingControl(page,'cache-download-source-select');
       await page.locator('#cache-download-source-select').selectOption(saved[1]);
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeEvents['cache-download-source-select']),{input:1,change:1});
       assert.equal((await host.api('/api/state')).cache_policy.download_source,saved[1]);
@@ -828,11 +827,11 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
     assert.equal(await page.evaluate(()=>mobileMedia.every(({node,parent})=>node.isConnected && node.parentElement===parent && [...document.querySelectorAll('video,audio')].includes(node))),true);
     assert.equal(await page.evaluate(()=>mobileSession===state.hostPlaybackSession),true);
   }
-  // My now contains only login and playback/download. Use a short viewport to
-  // exercise nonzero scroll restoration without relying on a removed cast card.
+  // My now retains account and quick playback controls. A short viewport
+  // still exercises a genuine nonzero offset, with no artificial filler.
   await page.setViewportSize({width:393,height:520});
   await go(page,'my');
-  // Save the furthest reachable offset, where the Settings entry is in view.
+  // Save the furthest reachable offset, where Settings is actually tappable.
   const scroll=await page.locator('#android-my-scroll').evaluate(port=>Math.floor(port.scrollHeight-port.clientHeight));
   assert.ok(scroll>0,'My scrolls on this viewport');
   const point=await page.locator('#android-open-settings').evaluate((button,offset)=>{
@@ -1084,8 +1083,11 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
       for(const theme of ['light','dark','blue']){
         await page.evaluate(theme=>applyTheme(theme),theme);
         const groups=await page.locator('.android-my-scroll > .android-my-card').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>{const s=getComputedStyle(n);return {id:n.id,height:n.getBoundingClientRect().height,border:s.borderTopWidth,bg:s.backgroundColor,radius:s.borderRadius,padding:s.padding,inline:s.paddingLeft+' '+s.paddingRight,margin:s.marginBottom};}));
-        assert.deepEqual(groups.map(g=>g.id),['android-account-slot','android-settings-slot'],'My keeps account and playback/download groups; output belongs to Settings');
-        assert.equal(await page.locator('#purek-settings').evaluate(n=>Boolean(n.closest('#settings-device-tools')?.closest('#host-workspace-settings'))),true,'the output group remains under Settings → Tools & Devices');
+        assert.deepEqual(groups.map(group=>group.id),['android-account-slot','android-settings-slot'],'My retains account and quick playback cards');
+        for(const id of ['purek-settings','ear-monitor-host-settings']){
+          assert.equal(await page.locator('#'+id).evaluate(node=>node.closest('[data-host-workspace-panel]')?.id),'host-workspace-settings',id+' belongs to phone Settings');
+          assert.equal(await page.locator('#'+id).isVisible(),false,id+' is not duplicated on My');
+        }
         // B3 D4: the collapsed one-row login card is 44px with 14px inline insets; other groups keep 14px on every side.
         assert.ok(groups.every(g=>g.border==='1px'&&g.bg!=='rgba(0, 0, 0, 0)'&&g.radius==='14px'&&g.margin==='0px'
           &&(g.id==='android-account-slot'?g.inline==='14px 14px'&&Math.abs(g.height-44)<=0.5:g.padding==='14px')),JSON.stringify(groups));
@@ -1278,8 +1280,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const rect=id=>{const n=document.getElementById(id),r=n.getBoundingClientRect();return {x:r.x,contentX:r.x+parseFloat(getComputedStyle(n).paddingLeft),y:r.y,width:r.width,height:r.height,visible:r.height>0&&getComputedStyle(n).visibility!=='hidden'&&!n.closest('[hidden]')};};
       return {my:rect('android-my-page'),settings:rect('host-workspace-region'),title:rect('android-my-title'),back:rect('android-settings-back'),dock:rect('android-host-dock')};
     });
-    // The shorter My page still needs a genuine nonzero scroll position for
-    // the navigation contract; keep this fixture explicitly height-constrained.
+    // Preserve nonzero scroll restoration after the device tools moved out of My.
     await page.setViewportSize({width:393,height:520});
     await page.waitForFunction(()=>state.hostPlaybackSession?.readyCommitted);
     await page.evaluate(async()=>{
@@ -1291,8 +1292,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     if(nativeDock)await page.evaluate(()=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index:4}})));
     else await go(page,'my');
     await page.locator('#android-my-scroll').evaluate(n=>{n.scrollTop=120;});
-    // Bring the Settings entry fully into view before recording the offset
-    // that My must restore after navigation, regardless of the dock variant.
+    // Record the real offset after making the Settings entry fully tappable.
     await page.locator('#android-open-settings').scrollIntoViewIfNeeded();
     const scroll=await page.locator('#android-my-scroll').evaluate(n=>n.scrollTop);
     assert.ok(scroll>0,'the scroll restoration case must start at a nonzero offset');
@@ -1653,8 +1653,7 @@ test('Host song detail opens at full size on the first reduced-motion frame', {s
 
 test('Host selection cards open at their final scale with reduced motion', {skip: unavailable}, async t => {
   const {page} = await open(t, 'android');
-  await go(page, 'my');
-  await page.locator('#android-open-settings').click();
+  await openHostDeviceTools(page);
   const dialog = page.locator('#purek-modal');
   for (const reducedMotion of ['no-preference', 'reduce']) {
     await page.emulateMedia({reducedMotion});

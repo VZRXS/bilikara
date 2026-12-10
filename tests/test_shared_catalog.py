@@ -474,8 +474,11 @@ class CatalogFixtureTest(unittest.TestCase):
         self.assertEqual(len(self.calls),1)
 
     def test_no_direct_feishu_implementation_or_credentials_remain(self):
-        self.assertFalse(Path("bilikara/lark_pool_client.py").exists())
-        for path in [*Path("bilikara").glob("*.py"),*Path("rust-runtime/src/shared_catalog").glob("*.rs")]:
+        root = Path(__file__).resolve().parents[1]
+        source_package = root / "deprecated" / "bilikara"
+        self.assertTrue((source_package / "shared_catalog.py").is_file())
+        self.assertFalse((source_package / "lark_pool_client.py").exists())
+        for path in [*source_package.glob("*.py"),*(root / "rust-runtime/src/shared_catalog").glob("*.rs")]:
             source=path.read_text(encoding="utf-8")
             for retired in ["open.feishu.cn", "BILIKARA_LARK_APP_SECRET", "tenant_access_token/internal"]:
                 self.assertNotIn(retired,source,path)

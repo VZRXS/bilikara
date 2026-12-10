@@ -211,7 +211,7 @@ test('phone Settings paints the section around its heading with shared My group 
   const css = load('host-layout.css');
   assert.match(load('styles.css'), /\.settings-section\s*\{\s*--settings-card-inset: 14px;/);
   assert.match(css, /html\[data-host-layout="portrait"\] \.settings-workspace-body\s*\{ --settings-section-gap: 12px; \}/);
-  const group = css.match(/html\[data-host-layout="portrait"\] \.settings-workspace-body \.settings-section\s*\{([^}]+)\}/)?.[1];
+  const group = css.match(/html\[data-host-layout="portrait"\] \.settings-workspace-body > \.settings-section\s*\{([^}]+)\}/)?.[1];
   for (const declaration of ['gap: 12px', 'padding: var(--settings-card-inset)', 'border: 1px solid var(--line)', 'border-radius: 14px', 'background: var(--settings-group-bg)']) {
     assert.ok(group?.includes(declaration), declaration);
   }

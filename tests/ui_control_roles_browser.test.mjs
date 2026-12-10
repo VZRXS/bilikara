@@ -1,0 +1,428 @@
+// Shipped Host controls against a real native Host. Platform markers select the
+// actual CSS/navigation; the iOS case uses the web dock, not a UIKit simulator.
+import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import test, {before} from 'node:test';
+import {chromium, webkit} from 'playwright';
+import {root} from './desktop_construction_support.mjs';
+import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
+import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {r7Item} from './queue_r7_support.mjs';
+
+const explicitAlpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
+const skip = process.platform !== 'linux' && !explicitAlpha && 'Requires the real native Host fixture';
+const evidence = process.env.BILIKARA_UI_CONTROLS_EVIDENCE;
+let alpha;
+before(async () => { if (!skip) alpha = explicitAlpha || await buildNativeAlpha(); }, {timeout: 300000});
+const settled = page => page.evaluate(async () => {
+  await document.fonts.ready;
+  await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished));
+});
+const rgb = value => value.match(/[\d.]+/g).slice(0, 3).map(Number);
+function contrast(a, b) {
+  const luminance = color => rgb(color).map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+    .reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
+  const [x, y] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (x + .05) / (y + .05);
+}
+const readControl = (page, selector) => page.locator(selector).evaluate(n => {
+  const r = n.getBoundingClientRect(), s = getComputedStyle(n), rootStyle = getComputedStyle(document.documentElement);
+  // Resolve the token through an existing computed property, not a CSS parser.
+  const probe = document.createElement('span'); probe.style.color = rootStyle.getPropertyValue('--accent'); document.body.append(probe);
+  const accent = getComputedStyle(probe).color; probe.remove();
+  return {x:r.x, y:r.y, width:r.width, height:r.height, background:s.backgroundColor, color:s.color,
+    border:s.border, radius:s.borderRadius, fontSize:s.fontSize, fontWeight:s.fontWeight,
+    outline:s.outlineStyle, outlineColor:s.outlineColor, outlineWidth:parseFloat(s.outlineWidth), outlineOffset:parseFloat(s.outlineOffset),
+    focusVisible:n.matches(':focus-visible'), accent, disabled:n.disabled};
+});
+async function saveEvidence(page, stem, samples) {
+  if (!evidence) return;
+  mkdirSync(evidence, {recursive:true});
+  await page.screenshot({path:path.join(evidence, stem + '.png')});
+  if (samples) writeFileSync(path.join(evidence, stem + '.json'), JSON.stringify(samples, null, 2), 'utf8');
+}
+async function open(t, engine, platform, {history = false, remote = false} = {}) {
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-ui-controls-'));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { try { await host?.close(); } finally { rmSync(home, {recursive:true, force:true}); } }
+  });
+  if (history) writeFileSync(path.join(home, 'host-state.json'), JSON.stringify({schema_version:1, state:{
+    session_started_at:1, updated_at:1, session_played_file:'controls.json', session_users:['A'],
+    current_item:r7Item('A0'), playlist:[r7Item('A1')],
+    history:[{key:'history-1', title:'UI history fixture', display_title:'UI history fixture',
+      original_url:'https://www.bilibili.com/video/BV1xx411c7mD', resolved_url:'https://www.bilibili.com/video/BV1xx411c7mD', requested_at:1}],
+  }}), 'utf8');
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  if ((await host.api('/api/state')).session_flags?.startup_choice_pending) await host.api('/api/session/startup-choice', {choice:'continue'});
+  if (!history) {
+    await host.api('/api/session-users/add', {name:'A'});
+    await host.api('/api/catalog/contributor-key', {key:'ui-control-fixture-key'});
+  }
+  browser = await engine.launch();
+  const context = await browser.newContext({viewport:platform === 'desktop' ? {width:1280,height:800} : {width:393,height:844}, hasTouch:platform !== 'desktop'});
+  if (!remote) await context.addCookies([...host.cookies].map(([name,value]) => ({name,value,url:host.base})));
+  await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
+  await context.route('**/*', async route => {
+    const u = new URL(route.request().url());
+    if (u.origin !== host.base) return route.abort();
+    if (!remote && ['/', '/index.html'].includes(u.pathname)) {
+      const response = await route.fetch();
+      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', 'data-host-platform="' + platform + '"')});
+    }
+    // Offline catalog options only; navigation, modal state and controls are real.
+    if (u.pathname === '/api/gatcha/pool-config') return route.fulfill({json:{ok:true, data:{scope:'pool',uid_weight:50,favlist_weight:50,
+      excluded_uids:[],excluded_favlist_folders:[],uid_options:[{uid:'123',name:'Fixture UP',count:4}],favlist_folder_options:[{id:'456',title:'Fixture folder',count:2}]}}});
+    return route.continue();
+  });
+  const page = await context.newPage(), errors = [];
+  page.setDefaultTimeout(12000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(host.base + (remote ? '/remote' : ''));
+  await page.waitForFunction(remote => typeof state !== 'undefined' && (remote || state.hasValidStateResponse) && state.data?.session_user_entries?.length === 1, remote);
+  if (remote) {
+    await page.waitForFunction(() => !state.remoteIdentityChecking);
+    await page.locator('#remote-identity-input').fill('UI remote');
+    await page.locator('#remote-identity-form button[type="submit"]').click();
+    await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  }
+  await page.evaluate(() => { window.__controlMediaNodes = [...document.querySelectorAll('video,audio')]; });
+  t.after(() => assert.deepEqual(errors, []));
+  return {page, host};
+}
+async function workspace(page, platform, name) {
+  if (platform === 'desktop') return page.locator('#work-rail-' + name).click();
+  if (name === 'settings' || name === 'tools') {
+    await page.locator('[data-android-page="my"]').click();
+    await page.locator('#android-open-settings').click();
+    return page.locator('#host-workspace-settings').waitFor({state:'visible'});
+  }
+  if (name === 'random') {
+    await page.locator('[data-android-page="request"]').click();
+    return page.locator('#android-request-random').click();
+  }
+  if (name === 'history') {
+    await page.locator('[data-android-page="queue"]').click();
+    return page.locator('[data-android-workspace="history"]').click();
+  }
+  throw Error('Unknown workspace ' + name);
+}
+async function revealOwner(page, platform, selector) {
+  const name = await page.locator(selector).evaluate(n => n.closest('[data-host-workspace-panel]')?.dataset.hostWorkspacePanel || 'settings');
+  if (!await page.locator(selector).isVisible()) await workspace(page, platform, name);
+  await page.locator(selector).scrollIntoViewIfNeeded();
+  await settled(page);
+}
+for (const engine of [chromium,webkit]) for (const platform of ['desktop','android','ios']) {
+  test(engine.name() + ' ' + platform + ' control roles, help targets and gacha header remain consistent in all themes', {skip,timeout:180000}, async t => {
+    const {page} = await open(t, engine, platform);
+    const samples = [];
+    await workspace(page, platform, 'settings');
+    for (const theme of ['light','dark','blue']) {
+      await page.evaluate(theme => applyTheme(theme), theme);
+      await revealOwner(page, platform, '#pool-contributor-key');
+      await page.locator('#pool-contributor-key').fill('fixture-key');
+      await settled(page);
+      const field = await readControl(page, '#pool-contributor-key');
+      assert.ok(field.focusVisible && field.outlineWidth >= 2 && (platform === 'desktop' ? field.outlineOffset >= 0 : field.outlineOffset + field.outlineWidth <= 0),
+        'the real settings field respects its platform focus owner: ' + JSON.stringify(field));
+      await page.keyboard.press('Tab');
+      await settled(page);
+      const primary = await readControl(page, '#pool-contributor-save');
+      assert.equal(primary.disabled, false, 'typing enables the actual primary save action');
+      assert.equal(primary.background, primary.accent, 'primary preserves the existing theme accent');
+      assert.ok(contrast(primary.color, primary.background) >= 4.5, 'normal-size primary text contrast: ' + JSON.stringify(primary));
+      assert.equal(primary.focusVisible, true, 'Tab reaches the primary action');
+      assert.ok(primary.outlineWidth >= 2 && (platform === 'desktop' ? primary.outlineOffset >= 0 : primary.outlineOffset + primary.outlineWidth <= 0),
+        'platform focus indicator remains fully visible: ' + JSON.stringify(primary));
+      if (platform !== 'desktop') assert.ok(contrast(primary.outlineColor,primary.background)>=3,
+        'an inset primary focus ring contrasts with the filled button, rather than painting accent on accent');
+      const outline = await readControl(page, '#pool-contributor-clear');
+      assert.equal(outline.disabled, false, 'the real configured key exposes its secondary clear action');
+      assert.equal(outline.height,field.height,'an outline does not add height to the ordinary form action');
+      assert.match(outline.border, /1px solid/, 'the paired clear-key action retains its outlined role');
+      assert.equal(outline.background, 'rgba(0, 0, 0, 0)');
+      const selected = await readControl(page, '.language-switch .mode-button.active');
+      assert.ok(contrast(selected.color, selected.background) >= 4.5, 'selected language retains readable text without changing its accent');
+      const sample = {engine:engine.name(),platform,theme,field,primary,primaryContrast:contrast(primary.color,primary.background),outline};
+      await saveEvidence(page, 'controls-' + engine.name() + '-' + platform + '-' + theme, sample);
+      if (platform === 'desktop') {
+        await page.locator('#pool-contributor-save').hover(); await settled(page);
+        const hover=await readControl(page,'#pool-contributor-save');
+        assert.equal(hover.background,primary.background);
+        assert.ok(contrast(hover.color,hover.background)>=4.5,'hover preserves the readable primary pairing');
+        await page.mouse.down();
+        const pressed=await readControl(page,'#pool-contributor-save');
+        assert.ok(contrast(pressed.color,pressed.background)>=4.5,'pressed preserves the readable primary pairing');
+        await page.mouse.move(0,0); await page.mouse.up();
+        sample.hover=hover;sample.pressed=pressed;
+      }
+      await revealOwner(page, platform, '#update-check-button');
+      await page.mouse.move(0,0); await settled(page);
+      const secondary = await readControl(page, '#update-check-button');
+      assert.notEqual(secondary.background, secondary.accent, 'routine update check is a neutral tool');
+      assert.ok(contrast(secondary.color, secondary.background) >= 4.5, 'neutral tool text is readable');
+      assert.equal(secondary.height, platform === 'desktop' ? 30 : 44, 'role-specific desktop/phone tool size');
+      sample.secondary = secondary;
+      await revealOwner(page, platform, '#data-reset-button');
+      const destructive = await readControl(page, '#data-reset-button');
+      assert.equal(destructive.background, 'rgba(0, 0, 0, 0)', 'destructive maintenance action stays restrained');
+      assert.notEqual(destructive.color, primary.color);
+      sample.destructive = destructive;
+      samples.push(sample);
+    }
+    const infoSelector = '[aria-describedby="cache-advanced-diagnostics-info"]';
+    await revealOwner(page, platform, infoSelector);
+    const help = page.locator(infoSelector);
+    const helpBounds = await help.evaluate(n => {
+      const rect = n => {const r=n.getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};};
+      return {button:rect(n), region:rect(n.closest('.cache-contextual-info-region')), margin:getComputedStyle(n).margin};
+    });
+    assert.equal(helpBounds.margin, '0px', 'help target is laid out, not expanded into its neighbors with negative margins');
+    assert.equal(helpBounds.button.width, platform === 'desktop' ? 32 : 44);
+    assert.equal(helpBounds.button.height, platform === 'desktop' ? 32 : 44);
+    const outside = {x:helpBounds.region.x+2,y:helpBounds.region.y+helpBounds.region.height/2};
+    assert.ok(outside.x < helpBounds.button.x, 'the heading has a real point outside the help control');
+    await page.mouse.move(outside.x,outside.y);
+    // Exceed the production 160ms hover delay to prove that a different target
+    // cannot schedule this help. No readiness or network behavior relies on it.
+    await page.waitForTimeout(240);
+    assert.equal(await help.getAttribute('aria-expanded'),'false','hovering the setting label does not open help');
+    if (platform === 'desktop') {
+      await help.hover();
+      await page.waitForFunction(selector => document.querySelector(selector).getAttribute('aria-expanded') === 'true', infoSelector);
+      await page.mouse.move(outside.x,outside.y);
+      await page.waitForFunction(selector => document.querySelector(selector).getAttribute('aria-expanded') === 'false', infoSelector);
+    }
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'),'true','the visible help button opens pinned help');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'),'false','the same button dismisses pinned help');
+    await revealOwner(page, platform, '#ear-monitor-host-toggle');
+    const switchGeometry = await page.locator('.ear-monitor-host-field').evaluate(n => {
+      const row=n.closest('.ear-monitor-host-row').getBoundingClientRect(),field=n.getBoundingClientRect(),track=n.querySelector('.cache-preview-switch').getBoundingClientRect();
+      return {field:{x:field.x,y:field.y,width:field.width,height:field.height},track:{width:track.width,height:track.height},
+        contained:field.left>=row.left-.5&&field.right<=row.right+.5&&field.top>=row.top-.5&&field.bottom<=row.bottom+.5,
+        statusHidden:document.getElementById('ear-monitor-host-state').hidden, label:n.querySelector('input').getAttribute('aria-labelledby')};
+    });
+    assert.ok(switchGeometry.contained && switchGeometry.field.height >= 44, 'the switch label owns one bounded accessible row: '+JSON.stringify(switchGeometry));
+    assert.deepEqual(switchGeometry.track,{width:48,height:30},'the visual track does not expand with its label');
+    assert.equal(switchGeometry.statusHidden,true);
+    assert.equal(switchGeometry.label,'ear-monitor-host-label');
+    const wasChecked = await page.locator('#ear-monitor-host-toggle').isChecked();
+    await page.locator('#ear-monitor-host-title').click();
+    assert.equal(await page.locator('#ear-monitor-host-toggle').isChecked(),wasChecked,'neighbor heading does not toggle the switch');
+    await workspace(page, platform, 'random');
+    await page.locator('#gatcha-pool-config-toggle').click();
+    await page.waitForFunction(() => {const n=document.querySelector('[data-gatcha-scope-tabs]');return n&&!n.hidden&&!n.querySelector('button').disabled;});
+    await settled(page);
+    const gacha = await page.locator('.gatcha-pool-config-card').evaluate(n => {
+      const card=n.getBoundingClientRect(),head=n.querySelector('.selection-modal-head').getBoundingClientRect(),tabs=n.querySelector('[data-gatcha-scope-tabs]').getBoundingClientRect();
+      return {headerTop:head.top-card.top-parseFloat(getComputedStyle(n).borderTopWidth),headerToTabs:tabs.top-head.bottom,token:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--panel-header-content-gap')),
+        cursor:getComputedStyle(n.querySelector('[data-scope-view="category"]')).cursor,overflow:n.scrollWidth-n.clientWidth};
+    });
+    assert.equal(gacha.headerTop,20,'the dialog owns one title inset');
+    assert.equal(gacha.headerToTabs,gacha.token,'the first segmented row has a real, shared header/content gap');
+    assert.ok(gacha.headerToTabs > 0 && gacha.headerToTabs <= 16,'spacing stays compact rather than accumulating margins');
+    assert.equal(gacha.cursor,'pointer');
+    assert.ok(gacha.overflow <= 1);
+    for (const theme of ['light','dark','blue']) {
+      await page.evaluate(theme=>applyTheme(theme),theme); await settled(page);
+      const save = await readControl(page,'#gatcha-pool-config-modal-save');
+      assert.equal(save.background,save.accent,'dialog primary uses the same theme pairing');
+      assert.ok(contrast(save.color,save.background) >= 4.5,'actual dialog save text contrast: '+JSON.stringify(save));
+      samples.push({theme,dialogPrimary:save,contrast:contrast(save.color,save.background)});
+    }
+    await page.locator('[data-scope-view="category"]').click();
+    assert.equal(await page.locator('[data-scope-view="category"]').getAttribute('aria-selected'),'true');
+    await saveEvidence(page,'gacha-'+engine.name()+'-'+platform,{gacha,helpBounds,switchGeometry,samples});
+    await page.locator('#gatcha-pool-config-modal-close').click();
+    assert.equal(await page.evaluate(() => __controlMediaNodes.every((n,i) => n === document.querySelectorAll('video,audio')[i])),true,'control/navigation changes preserve media nodes');
+  });
+}
+for (const engine of [chromium,webkit]) test(engine.name()+' clear-history is a named destructive action with cancel, failure and duplicate guards', {skip,timeout:120000}, async t => {
+  const {page,host} = await open(t,engine,'desktop',{history:true});
+  const identity = snapshot => ({current:snapshot.current_item?.id, queue:snapshot.playlist.map(n=>n.id)});
+  const before = await host.api('/api/state');
+  assert.equal(before.history.length,1,'history comes from the real persisted native checkpoint');
+  await workspace(page,'desktop','history');
+  const trigger = page.locator('#clear-history-button');
+  assert.equal(await trigger.getAttribute('aria-label'),await page.evaluate(()=>t('history.clearAction')));
+  assert.match(await trigger.getAttribute('class'),/action-destructive/);
+  let requests=0,release,fail=true;
+  const gate = new Promise(resolve=>{release=resolve;});
+  await page.route('**/api/history/clear',async route=>{
+    requests++;
+    if (fail) return route.fulfill({status:500,json:{ok:false,code:'fixture_failure',error:'fixture history failure'}});
+    await gate;
+    return route.continue();
+  });
+  await trigger.click();
+  assert.equal(await page.locator('#confirm-ok').textContent(),await page.evaluate(()=>t('history.clearAction')));
+  assert.match(await page.locator('#confirm-ok').getAttribute('class'),/action-destructive/);
+  assert.doesNotMatch(await page.locator('#confirm-ok').getAttribute('class'),/next-button/);
+  await page.locator('#confirm-cancel').click();
+  await page.locator('#confirm-popover').waitFor({state:'hidden'});
+  assert.equal(requests,0,'Cancel never sends the mutation');
+  await trigger.click();
+  await saveEvidence(page,'clear-history-'+engine.name());
+  const failure = page.waitForResponse(response => new URL(response.url()).pathname === '/api/history/clear');
+  await page.locator('#confirm-ok').click();
+  assert.equal((await failure).status(),500);
+  await page.waitForFunction(()=>!document.getElementById('confirm-ok').hasAttribute('aria-busy'));
+  assert.equal(requests,1);
+  assert.equal((await host.api('/api/state')).history.length,1,'a failed clear does not silently remove history');
+  assert.equal(await page.locator('#app-toast').textContent(),'fixture history failure','the actionable failure retains its toast');
+  assert.deepEqual(identity(await host.api('/api/state')),identity(before));
+  assert.equal(await page.locator('#confirm-ok').textContent(),await page.evaluate(()=>t('history.clearAction')),'failure restores the same explicit action');
+  fail=false;
+  await page.locator('#confirm-ok').click();
+  await page.waitForFunction(()=>document.getElementById('confirm-ok').getAttribute('aria-busy')==='true');
+  assert.equal(await page.locator('#confirm-ok').textContent(),await page.evaluate(()=>t('history.clearing')));
+  assert.equal(await page.locator('#confirm-ok').isDisabled(),true);
+  // Even a synthetic duplicate cannot bypass the async guard; the first
+  // activation above was a real user click on the visible confirmation.
+  await page.locator('#confirm-ok').dispatchEvent('click');
+  assert.equal(requests,2);
+  release();
+  await page.waitForFunction(()=>state.data.history.length===0&&!document.getElementById('confirm-ok').hasAttribute('aria-busy'));
+  assert.equal(requests,2,'one failed attempt and exactly one successful mutation');
+  assert.deepEqual(identity(await host.api('/api/state')),identity(before),'clearing history preserves current and waiting songs');
+  await page.unroute('**/api/history/clear');
+});
+
+for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the same readable primary pairing and bounded help/scope controls', {skip,timeout:90000}, async t => {
+  const {page} = await open(t,engine,'android',{remote:true});
+  await page.locator('#gatcha-pool-config-toggle').click();
+  await page.waitForFunction(()=>{const n=document.querySelector('[data-gatcha-scope-tabs]');return n&&!n.hidden&&!n.querySelector('button').disabled;});
+  const samples=[];
+  for (const theme of ['light','dark','blue']) {
+    await page.evaluate(theme=>applyTheme(theme),theme); await settled(page);
+    const primary=await readControl(page,'#gatcha-pool-config-sheet-save');
+    assert.equal(primary.background,primary.accent);
+    assert.ok(contrast(primary.color,primary.background)>=4.5,'Remote primary pairing: '+JSON.stringify(primary));
+    const bounds=await page.locator('#gatcha-pool-config-sheet .binding-sheet-panel').evaluate(n=>{
+      const head=n.querySelector('.binding-sheet-head').getBoundingClientRect(),tabs=n.querySelector('[data-gatcha-scope-tabs]').getBoundingClientRect();
+      return {gap:tabs.top-head.bottom,overflow:n.scrollWidth-n.clientWidth,cursor:getComputedStyle(n.querySelector('[data-scope-view="tag"]')).cursor};
+    });
+    assert.equal(bounds.gap,12,'Remote sheet uses the same single header/content gap');
+    assert.equal(bounds.cursor,'pointer');assert.ok(bounds.overflow<=1);
+    await page.locator('[data-scope-view="tag"]').click();
+    assert.equal(await page.locator('[data-scope-view="tag"]').getAttribute('aria-selected'),'true');
+    samples.push({theme,primary,contrast:contrast(primary.color,primary.background),bounds});
+    await saveEvidence(page,'remote-gacha-'+engine.name()+'-'+theme,samples);
+  }
+  await page.locator('#gatcha-pool-config-sheet-close').click();
+  await page.locator('#gatcha-pool-config-sheet').waitFor({state:'hidden'});
+  await page.locator('#remote-menu-toggle').click();
+  const help=page.locator('#remote-connection-status-trigger');
+  const geometry=await help.evaluate(n=>{const r=n.getBoundingClientRect(),p=n.closest('.remote-menu-status-row').getBoundingClientRect();return {width:r.width,height:r.height,margin:getComputedStyle(n).margin,contained:r.left>=p.left&&r.right<=p.right};});
+  assert.deepEqual(geometry,{width:44,height:44,margin:'0px',contained:true});
+  await help.click();assert.equal(await help.getAttribute('aria-expanded'),'true');
+  await help.click();assert.equal(await help.getAttribute('aria-expanded'),'false');
+});
+
+// The pipeline layout has an explicit capability/decoder fixture. This proves
+// shipped component geometry and hit ownership; it is not an L1 decoder test.
+for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inherits compact geometry without a full-row hit area', {timeout:60000}, async t => {
+  const browser=await engine.launch();t.after(()=>browser.close());
+  const strings=JSON.parse(readFileSync(path.join(root,'static/i18n.json'),'utf8')).languages;
+  const samples=[];
+  for (const platform of ['desktop','android','ios']) {
+    const context=await browser.newContext({viewport:platform==='desktop'?{width:700,height:600}:{width:360,height:740},hasTouch:platform!=='desktop'});
+    t.after(()=>context.close());
+    const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.route('http://ui-controls.test/**',route=>new URL(route.request().url()).pathname==='/accent-palette.css'
+      ?route.fulfill({path:path.join(root,'static/accent-palette.css'),contentType:'text/css'}):route.abort());
+    await page.setContent('<html data-ui-client="host" data-host-platform="'+platform+'" data-host-layout="'+(platform==='desktop'?'landscape':'portrait')+'"><head><base href="http://ui-controls.test/"></head><body><main class="settings-workspace-body" style="width:calc(100% - 28px);max-width:480px;margin:14px"><section class="settings-section-card"><div data-media-output="settings"></div></section></main></body></html>');
+    for(const file of ['styles.css','host-layout.css','ui-surfaces.css','purek-room.css','media-output.css']) await page.addStyleTag({path:path.join(root,'static',file)});
+    await page.addScriptTag({path:path.join(root,'static/media-output.js')});
+    await page.evaluate(()=>{window.BilikaraNativeOutput={decoderKind:()=> 'mse'};window.pipelineRequests=0;});
+    for(const language of ['zh','en','ja']) for(const theme of ['light','dark','blue']) {
+      await page.evaluate(({language,theme,strings})=>{
+        document.documentElement.dataset.theme=theme;document.documentElement.lang=language;
+        window.pipelineStrings=strings;
+        BilikaraMediaOutput.sync({media_output:{target:'local',available:true,can_manage:true,authorized:false,status:'local',busy:false}},
+          {host:true,t:key=>pipelineStrings[key]||key,request:async()=>{pipelineRequests++;}});
+      },{language,theme,strings:strings[language]});
+      await settled(page);
+      const button=page.locator('.media-output-pipeline-test');
+      assert.equal(await button.isVisible(),true,'admitted fixture exposes the actual component tool');
+      const style=await readControl(page,'.media-output-pipeline-test');
+      const geometry=await button.evaluate(n=>{
+        const b=n.getBoundingClientRect(),p=n.parentElement.getBoundingClientRect();
+        const outside=document.elementFromPoint(Math.min(innerWidth-1,p.right-2),b.top+b.height/2);
+        return {containerWidth:p.width,overflow:n.scrollWidth-n.clientWidth,inside:b.left>=p.left-.5&&b.right<=p.right+.5,
+          outsideIsButton:n===outside||n.contains(outside),radius:getComputedStyle(n).borderRadius};
+      });
+      assert.equal(style.height,platform==='desktop'?30:44,'shared compact-tool desktop/phone height');
+      assert.equal(style.fontSize,'12px');assert.equal(style.fontWeight,'700');
+      assert.equal(geometry.radius,'999px');
+      assert.ok(style.width<geometry.containerWidth-20,'pipeline tool does not fill the available row');
+      assert.equal(geometry.outsideIsButton,false,'blank row space is not a button hit target');
+      assert.ok(geometry.inside&&geometry.overflow<=1,'localized label fits its bounded control');
+      assert.ok(contrast(style.color,style.background)>=4.5);
+      assert.equal(await page.evaluate(()=>pipelineRequests),0,'layout checks perform no output mutation');
+      samples.push({platform,language,theme,style,geometry});
+      if(language==='en')await saveEvidence(page,'pipeline-'+engine.name()+'-'+platform+'-'+theme,samples);
+    }
+    assert.deepEqual(errors,[]);await page.close();
+  }
+});
+
+for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header help keeps first-line alignment and its own real target`, {skip,timeout:180000}, async t=>{
+  for(const platform of ['desktop','android','ios']){
+    const {page}=await open(t,engine,platform);
+    await revealOwner(page,platform,'#purek-open');
+    await page.locator('#purek-open').click();
+    await page.locator('#purek-modal').waitFor({state:'visible'});
+    for(const width of platform==='desktop'?[700]:[360,393])for(const language of ['zh','en','ja'])for(const theme of ['light','dark']){
+      await page.setViewportSize({width,height:844});
+      await page.evaluate(({language,theme})=>{setLanguage(language);applyTheme(theme);},{language,theme});
+      await page.evaluate(async()=>{
+        await document.fonts.ready;
+        const root=document.getElementById('purek-modal');
+        await Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity&&root.contains(a.effect?.target)&&a.effect.target.checkVisibility?.({contentVisibilityAuto:true})!==false).map(a=>a.finished));
+        await new Promise(requestAnimationFrame);
+      });
+      const geometry=await page.locator('#purek-modal').evaluate(modal=>{
+        const title=modal.querySelector('#purek-dialog-title'),help=modal.querySelector('#purek-dialog-help'),card=modal.querySelector('.purek-card');
+        const tr=title.getBoundingClientRect(),hr=help.getBoundingClientRect(),cr=card.getBoundingClientRect(),close=modal.querySelector('#purek-close').getBoundingClientRect();
+        const ts=getComputedStyle(title),cs=getComputedStyle(card);
+        const firstLineCenter=tr.top+parseFloat(ts.paddingTop)+parseFloat(ts.lineHeight)/2;
+        return {title:title.textContent,titleInset:tr.top-cr.top-parseFloat(cs.borderTopWidth),
+          centerDelta:hr.top+hr.height/2-firstLineCenter,button:{width:hr.width,height:hr.height,margin:getComputedStyle(help).margin},
+          contained:hr.left>=cr.left&&hr.right<=cr.right&&hr.top>=cr.top&&hr.bottom<=cr.bottom,
+          separate:hr.right<=close.left||hr.bottom<=close.top||close.bottom<=hr.top,
+          headerGap:modal.querySelector('.purek-body').getBoundingClientRect().top-modal.querySelector('.selection-modal-head').getBoundingClientRect().bottom,
+          // Circle corners are intentionally outside its rounded hit shape;
+          // these interior cardinal points exercise the actual named control.
+          hitOwners:[[hr.left+hr.width/2,hr.top+2],[hr.right-2,hr.top+hr.height/2],[hr.left+2,hr.top+hr.height/2],[hr.left+hr.width/2,hr.bottom-2]].map(([x,y])=>document.elementFromPoint(x,y)?.closest('button')?.id||null)};
+      });
+      assert.ok(Math.abs(geometry.centerDelta)<.5,'help aligns with the first title line, not a wrapped-title block: '+JSON.stringify({platform,language,width,geometry}));
+      assert.equal(geometry.titleInset,20,'alignment preserves the shared title inset');
+      assert.deepEqual(geometry.button,{width:platform==='desktop'?32:44,height:platform==='desktop'?32:44,margin:'0px'});
+      assert.ok(geometry.contained&&geometry.separate&&geometry.headerGap>=12,JSON.stringify(geometry));
+      assert.deepEqual(geometry.hitOwners,Array(4).fill('purek-dialog-help'),'help has no separate overlay or neighboring action owner');
+      await saveEvidence(page,`scanner-${engine.name()}-${platform}-${width}-${language}-${theme}`,geometry);
+    }
+    await page.locator('#purek-dialog-title').click();
+    assert.equal(await page.locator('#purek-dialog-help').getAttribute('aria-expanded'),'false','the title itself is not a help trigger');
+    if(platform==='desktop'){
+      await page.locator('#purek-dialog-title').hover();
+      await page.waitForTimeout(240); // exceeds the real hover delay; no readiness uses a timer
+      assert.equal(await page.locator('#purek-dialog-help').getAttribute('aria-expanded'),'false');
+    }
+    await page.locator('#purek-dialog-help').click();
+    assert.equal(await page.locator('#purek-dialog-help').getAttribute('aria-expanded'),'true');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#purek-modal').isVisible(),true,'dismiss help without closing the acquisition');
+    await page.locator('#purek-close').focus();await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'purek-dialog-help');
+    assert.equal(await page.locator('#purek-dialog-help').evaluate(n=>n.matches(':focus-visible')),true);
+    await page.locator('#purek-close').click();await page.locator('#purek-modal').waitFor({state:'hidden'});
+  }
+});

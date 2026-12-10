@@ -17,6 +17,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 BROWSER_DRIVER = Path(__file__).with_name("live_host_ui_browser.js")
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
+LEGACY_PACKAGE_ROOT = REPOSITORY_ROOT / "deprecated"
+if str(LEGACY_PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(LEGACY_PACKAGE_ROOT))
 
 from tests.live_immutable_recache_acceptance import (  # noqa: E402
     _chromium_executable,

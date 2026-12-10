@@ -43,13 +43,12 @@ this.apply_snapshot_source = earMonitorUiStubs + concatenate(source.slice(epoch_
 start = sourceIndex(source, "async function fetchState");
 end = sourceIndex(source, "async function searchGatchaCache", start);
 this.state_transport_source = earMonitorUiStubs + source.slice(start, end);
-this.requester_render_source = source.slice(
-  sourceIndex(source, "function renderListRequester"),
-  sourceIndex(source, "\n}", sourceIndex(source, "function renderListRequester")) + 2,
-);
 start = sourceIndex(source, "function renderCurrentItem");
 end = sourceIndex(source, "function renderCurrentRatingButton", start);
 this.current_item_render_source = source.slice(start, end);
+start = sourceIndex(source, "function renderListRequester");
+end = sourceIndex(source, "function ownerLineText", start);
+this.requester_render_source = source.slice(start, end);
 start = sourceIndex(source, "function currentPlayerStatus");
 end = sourceIndex(source, "function renderPlayerControls", start);
 this.player_status_sync_source = source.slice(start, end);
@@ -330,7 +329,6 @@ function setAppMessage(message, isError) {
   appMessages.push({ message: String(message), isError: Boolean(isError) });
 }
 function requesterBadgeText() { return ""; }
-` + this.requester_render_source + `
 function ownerLineText() { return ""; }
 function normalizedPlaybackCoverUrl() { return ""; }
 function syncPlaybackCoverImage() {}
@@ -381,6 +379,7 @@ async function fetch(url, options = {}) {
   };
 }
 ` + String(this.state_transport_source) + `
+` + String(this.requester_render_source) + `
 ` + String(this.current_item_render_source) + `
 function snapshot(revision, cacheStatus, progress = 0, queueSize = 0) {
   return {

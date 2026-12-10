@@ -57,6 +57,7 @@
         requester: text(row?.requester),
         duration: text(row?.duration),
         cacheStatus: normalizeCacheStatus(row?.cacheStatus),
+        cover: text(row?.cover),
       }))
       : [];
     return {
@@ -69,6 +70,7 @@
       requester: text(candidate.requester),
       duration: text(candidate.duration),
       cacheStatus: normalizeCacheStatus(candidate.cacheStatus),
+      cover: text(candidate.cover),
       queueHeading: text(candidate.queueHeading),
       rows,
       emptyText: text(candidate.emptyText),
@@ -104,6 +106,7 @@
       },
       theme: supportedThemes.has(scene.theme) ? scene.theme : "light",
       language: ["zh", "en", "ja"].includes(scene.language) ? scene.language : "zh",
+      ambience: scene.ambience === true,
       overlay: normalizeOverlay(scene.overlay),
     };
   }

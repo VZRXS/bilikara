@@ -37,13 +37,13 @@ rule = palette.match(new RegExp(concatenate(RegExp.escape(selector), "\\s*\\{([^
 assert.ok(contains(("--accent: " + String(accent) + ";"), rule));
 }
 },
-async test_right_dock_has_six_direct_icon_and_label_destinations() {
+async test_right_dock_has_seven_direct_icon_and_label_destinations() {
 let expected, rail;
-expected = ["queue", "history", "request", "random", "users", "settings"];
+expected = ["queue", "history", "request", "random", "users", "tools", "settings"];
 assert.deepEqual(Array.from(this.markup.matchAll(new RegExp("data-host-workspace=\"([^\"]+)\"","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1)), expected);
 rail = this.markup.match(new RegExp("<nav class=\"work-rail\".*?</nav>","s"))[0];
 assert.ok(contains("class=\"work-rail-icon\"", rail));
-assert.deepEqual(countOccurrences(rail, "<svg"), 6);
+assert.deepEqual(countOccurrences(rail, "<svg"), 7);
 assert.match(this.markup, new RegExp("id=\"host-workspace-history\".*?</aside>\\s*</section>\\s*</section>\\s*<nav class=\"work-rail\"","s"));
 assert.ok(contains(".layout > .work-rail", this.styles));
 },
@@ -698,9 +698,9 @@ assert.ok(contains("@keyframes host-current-title-marquee", this.styles));
 assert.match(this.styles, new RegExp("\\.audio-variant-button\\s*\\{[^}]*white-space:\\s*nowrap",""));
 },
 async test_advanced_service_copy_uses_info_buttons_and_local_update_badge() {
-let appearance, badge, cleanup, cleanup_heading, narrow_settings, restart, settings_row, update_heading;
+let appearance, badge, cleanup, cleanup_heading, narrow_settings, restart, settings_row, update_heading, update_upper;
 restart = this.markup.match(new RegExp("id=\"application-restart-row\".*?</div>\\s*</div>","s"))[0];
-cleanup_heading = lastSourceIndex(this.markup, "<div class=\"cache-advanced-label-row", 0, sourceIndex(this.markup, "data-i18n=\"service.clearDataShort\""));
+cleanup_heading = lastSourceIndex(this.markup, "<div class=\"cache-advanced-label-row", 0, sourceIndex(this.markup, "data-i18n=\"service.dataCleanup\""));
 cleanup = this.markup.slice(cleanup_heading, sourceIndex(this.markup, "id=\"data-reset-button\""));
 assert.ok(contains("cache-contextual-info-region", restart));
 assert.ok(contains("data-i18n=\"service.restartApplicationHint\"", restart));
@@ -708,9 +708,8 @@ assert.ok(!contains("<p class=\"cache-panel-hint\"", restart));
 assert.ok(sourceIndex(this.markup, "data-i18n=\"service.playbackRepair\"") < sourceIndex(this.markup, "id=\"application-restart-row\""));
 settings_row = this.styles.match(new RegExp("\\.settings-section-card > \\.cache-panel-row\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("align-items: center", settings_row));
-for (const id of ["update-preview-checkbox", "update-automatic-checkbox"]) {
-  assert.ok(this.markup.includes(`class="cache-preview-field settings-switch-row" for="${id}"`));
-}
+update_upper = this.styles.match(new RegExp("\\.cache-update-upper-field\\s*\\{([^}]*)\\}",""))[1];
+assert.ok(contains("align-self: center", update_upper));
 assert.ok(contains("cache-contextual-info-region", cleanup));
 assert.ok(contains("data-i18n=\"service.dataCleanupScope\"", cleanup));
 assert.ok(!contains("cache-data-cleanup-scope", cleanup));
@@ -899,7 +898,7 @@ assert.ok(contains(phrase, this.design));
 test("HostBuildReviewRepairTest.test_progress_revisions_do_not_invalidate_workspace_rendering", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_progress_revisions_do_not_invalidate_workspace_rendering(); });
 test("HostBuildReviewRepairTest.test_runtime_settings_account_and_media_status_presentation", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_runtime_settings_account_and_media_status_presentation(); });
 test("HostBuildReviewRepairTest.test_host_and_remote_share_one_theme_accent_palette", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_host_and_remote_share_one_theme_accent_palette(); });
-test("HostBuildReviewRepairTest.test_right_dock_has_six_direct_icon_and_label_destinations", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_right_dock_has_six_direct_icon_and_label_destinations(); });
+test("HostBuildReviewRepairTest.test_right_dock_has_seven_direct_icon_and_label_destinations", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_right_dock_has_seven_direct_icon_and_label_destinations(); });
 test("HostBuildReviewRepairTest.test_restore_banner_floats_without_reserving_a_shell_row", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_restore_banner_floats_without_reserving_a_shell_row(); });
 test("HostBuildReviewRepairTest.test_host_global_viewport_layers_are_semantic_and_ordered", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_host_global_viewport_layers_are_semantic_and_ordered(); });
 test("HostBuildReviewRepairTest.test_request_actions_use_toasts_and_duplicate_confirm_measures_real_height", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_request_actions_use_toasts_and_duplicate_confirm_measures_real_height(); });

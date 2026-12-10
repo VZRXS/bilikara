@@ -198,7 +198,7 @@ test('shared Rust release split, native libav callers and prerequisite ordering 
   for (const name of ['build-posix-libraries.sh', 'build-windows-libraries.sh']) includes(read(`media-libav/${name}`), ['libav-cache restore', 'libav-cache snapshot', 'set -euo pipefail', 'FCF986EA15E6E293A5644F10B4322F04D67658D8']);
   includes(read('media-libav/xtask.sh'), ['--target host-tuple']);
   // Other live Python suites remain explicitly installed/discovered until their own replacement.
-  includes(bundle, ['python -m unittest discover -s tests -v', 'setup-python']);
+  includes(bundle, ['python deprecated/run_source.py -m unittest discover -s tests -v', 'setup-python']);
 });
 
 test('native matrices and assembly preserve prerequisites, extracted gates and tag-only publication', () => {

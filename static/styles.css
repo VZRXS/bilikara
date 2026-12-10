@@ -71,7 +71,8 @@
   --toolbar-btn-bg: rgba(255, 255, 255, 0.8);
   --toolbar-btn-border: none;
 
-  --current-song-border: 1px solid rgba(208, 90, 63, 0.4);
+  --current-song-bg: rgba(255, 248, 242, 0.85);
+  --current-song-border: 1.5px solid rgba(208, 90, 63, 0.4);
 
   --song-item-bg: rgba(255, 255, 255, 0.74);
   --song-item-border: 1px solid rgba(91, 66, 47, 0.1);
@@ -1492,7 +1493,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   width: 32px;
   height: 32px;
   min-width: 32px;
-  margin: -7px;
+  margin: 0;
+  flex-shrink: 0;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -1578,10 +1580,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 
 @media (hover: none), (pointer: coarse) {
   .cache-advanced-info-button {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    margin: -11px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
     opacity: 1;
   }
 
@@ -1771,11 +1772,21 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 
 .cache-panel-update-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px;
+  margin: -10px;
 }
 
-.cache-app-update-copy { min-width: 0; }
+.cache-app-update-copy {
+  min-width: 0;
+}
+
+.cache-update-upper-field {
+  align-self: center;
+  justify-self: end;
+}
 
 .cache-app-update-heading {
   display: flex;
@@ -1885,8 +1896,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   justify-content: flex-end;
 }
 
-/* Inline format selection shares native dropdown styling, with a full target
-   in iOS maintenance tools. Its hidden wrapper reserves no layout space. */
+/* The native Files/share format is an inline maintenance choice. Keep its
+   real select as the complete focus/hit owner and match the adjacent tools. */
 :root .diagnostic-panel-actions .diagnostic-format-select {
   width: auto;
   max-width: 100%;
@@ -1904,6 +1915,12 @@ html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-action
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
+}
+
+.cache-update-preferences {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
 }
 
 .cache-mode-toggle {
@@ -2210,7 +2227,7 @@ html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-action
 
 .mode-button.active {
   background: var(--accent);
-  color: white;
+  color: var(--primary-action-color);
 }
 
 .layout {
@@ -3558,7 +3575,9 @@ select:disabled {
 
 .next-button,
 .compact-form button[type="submit"],
-.session-user-form button {
+.session-user-form button,
+.song-actions button:first-child,
+.history-actions button:first-child {
   background: var(--primary-action-bg);
   color: var(--primary-action-color);
 }
@@ -3939,16 +3958,18 @@ select:disabled {
 .queue-current {
   display: grid;
   grid-template-columns: var(--queue-badge-column-width) minmax(0, 1fr);
-  gap: 10px;
-  padding: 10px;
+  gap: 12px;
+  padding: 12px 14px 12px 10px;
   background: var(--settings-group-bg);
+  box-shadow: none;
   border: var(--current-song-border);
   border-radius: 20px;
   margin-bottom: 0;
   position: relative;
   overflow: hidden;
+  box-shadow: 0 4px 20px rgba(88, 56, 30, 0.04);
   align-items: center;
-  min-height: 84px;
+  min-height: 96px;
 }
 
 .queue-current.hidden,
@@ -4257,6 +4278,8 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   padding-left: 0;
 }
 
+
+
 .queue-current-cache-detail {
   margin: 0;
   max-width: min(100%, 520px);
@@ -4324,44 +4347,6 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   flex: 0 0 auto;
   cursor: default;
   overflow: visible;
-}
-
-.song-cover {
-  display: none;
-}
-
-:root:not([data-host-layout="portrait"]) :is(.queue-current, .song-item).has-song-cover {
-  grid-template-columns: var(--queue-badge-column-width) 64px minmax(0, 1fr);
-}
-
-:root:not([data-host-layout="portrait"]) .song-cover:not([hidden]) {
-  display: block;
-  width: 100%;
-  height: 36px;
-  object-fit: cover;
-  align-self: center;
-  border-radius: 8px;
-  background: var(--media-row-control-bg);
-}
-
-:root:not([data-host-layout="portrait"]) .playlist {
-  gap: 0;
-}
-
-:root:not([data-host-layout="portrait"]) .song-item {
-  gap: 10px;
-  min-height: 84px;
-  padding-block: 8px;
-}
-
-:root:not([data-host-layout="portrait"]) .song-item:not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after) {
-  border-color: transparent;
-  border-radius: 0;
-  background: transparent;
-}
-
-:root:not([data-host-layout="portrait"]) .song-item + .song-item:not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after) {
-  border-image: linear-gradient(to right, transparent calc(var(--queue-badge-column-width) + 20px), var(--line) 0, var(--line) calc(100% - 10px), transparent 0) 1 0 0;
 }
 
 .song-item.dragging {
@@ -4522,9 +4507,12 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
 .queue-current-title,
 .song-title {
   margin: 0;
+  color: var(--ink);
   min-width: 0;
   width: 100%;
-  color: var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -4534,6 +4522,8 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   word-break: normal;
   overflow: hidden;
 }
+
+
 
 .icon-button.danger {
   color: var(--danger-btn-color, var(--red));
@@ -4554,6 +4544,47 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
+}
+
+.song-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+}
+
+.song-actions button {
+  width: auto;
+  min-width: 0;
+  padding: 8px 12px;
+  height: 36px;
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.song-actions button[data-action="play-now"] {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+
+.song-actions button[data-action="move-next"] {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.song-actions .icon-button {
+  grid-column: 2;
+  grid-row: 2;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  padding: 0;
+  border-radius: 999px;
 }
 
 .history-item {
@@ -4583,6 +4614,24 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   line-clamp: 2;
 }
 
+.history-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+}
+
+.history-actions button {
+  width: auto;
+  min-width: 0;
+  height: 36px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1;
+}
 
 .bottom-grid {
   display: grid;
@@ -4952,7 +5001,7 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   padding-right: 4px;
 }
 
-.song-requester,
+
 .song-actions-wrap,
 .history-actions-wrap {
   position: relative;
@@ -4993,6 +5042,96 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
     color: var(--ink);
   }
 }
+
+.menu-content {
+  position: absolute;
+  right: 44px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--settings-panel-bg);
+  border: 1px solid rgba(87, 63, 43, 0.12);
+  border-radius: 22px;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(79, 56, 39, 0.15);
+  backdrop-filter: blur(12px);
+  z-index: 100;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  width: max-content;
+  gap: 8px;
+  animation: menu-appear 0.2s cubic-bezier(0.18, 0.89, 0.32, 1.28);
+}
+
+@keyframes menu-appear {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) translateX(10px) scale(0.95);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0) scale(1);
+  }
+}
+
+.menu-content button {
+  width: auto;
+  flex: none;
+  min-height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.menu-content .primary-button {
+  background: #d5643d;
+  color: #fff;
+}
+
+.menu-content .secondary-button {
+  background: rgba(99, 76, 60, 0.08);
+  color: #5f4e42;
+}
+
+.menu-content .danger-button {
+  background: var(--danger-icon-bg, rgba(177, 69, 69, 0.12));
+  color: var(--danger-btn-color, var(--accent-deep));
+}
+
+.menu-content .icon-button {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.menu-content .queue-move-button {
+  width: 32px;
+  min-width: 32px;
+  padding: 0;
+  font-size: 16px;
+}
+
+.history-actions .icon-button {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.menu-content .icon-button svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+
 
 .history-title-row {
   width: 100%;
@@ -5364,6 +5503,8 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
 .compact-form button[type="submit"],
 .primary-button,
 .session-user-form button,
+.song-actions button:first-child,
+.history-actions button:first-child,
 .mode-button.active,
 .audio-variant-button.active,
 .audio-variant-toggle,
@@ -5376,6 +5517,8 @@ button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent
   .compact-form button[type="submit"]:hover,
   .primary-button:hover,
   .session-user-form button:hover,
+  .song-actions button:first-child:hover,
+  .history-actions button:first-child:hover,
   .audio-variant-button.active:hover,
   .audio-variant-toggle:hover,
   .cache-update-button:hover {
@@ -7138,7 +7281,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --toolbar-btn-bg: rgba(48, 41, 37, 0.6);
   --toolbar-btn-border: 1px solid rgba(246, 241, 235, 0.1);
 
-  --current-song-border: 1px solid rgba(224, 108, 83, 0.4);
+  --current-song-bg: rgba(45, 36, 31, 0.85);
+  --current-song-border: 1.5px solid rgba(224, 108, 83, 0.4);
 
   --song-item-bg: rgba(30, 26, 23, 0.74);
   --song-item-border: 1px solid rgba(246, 241, 235, 0.12);
@@ -7306,7 +7450,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --btn-secondary-border: 1px solid rgba(148, 202, 233, 0.14);
   --toolbar-btn-bg: rgba(15, 30, 50, 0.66);
   --toolbar-btn-border: 1px solid rgba(148, 202, 233, 0.14);
-  --current-song-border: 1px solid rgba(56, 189, 248, 0.46);
+  --current-song-bg: rgba(8, 18, 32, 0.9);
+  --current-song-border: 1.5px solid rgba(56, 189, 248, 0.46);
   --song-item-bg: rgba(8, 18, 32, 0.76);
   --song-item-border: 1px solid rgba(148, 202, 233, 0.14);
   --variant-btn-bg: rgba(15, 30, 50, 0.84);
@@ -7494,7 +7639,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --btn-secondary-border: 1px solid rgba(255, 255, 255, 0.12);
   --toolbar-btn-bg: rgba(30, 41, 59, 0.66);
   --toolbar-btn-border: 1px solid rgba(255, 255, 255, 0.12);
-  --current-song-border: 1px solid rgba(0, 210, 255, 0.46);
+  --current-song-bg: rgba(17, 25, 40, 0.9);
+  --current-song-border: 1.5px solid rgba(0, 210, 255, 0.46);
   --song-item-bg: rgba(17, 25, 40, 0.76);
   --song-item-border: 1px solid rgba(255, 255, 255, 0.1);
   --variant-btn-bg: rgba(30, 41, 59, 0.84);
@@ -7598,6 +7744,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .icon-button:not(.danger),
 :root:is([data-theme="dark"], [data-theme="blue"]) .menu-toggle,
+:root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .secondary-button,
+:root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .icon-button:not(.danger-button),
 :root:is([data-theme="dark"], [data-theme="blue"]) .theme-switch .mode-button:not(.active),
 :root:is([data-theme="dark"], [data-theme="blue"]) .tag-browser-back,
 :root:is([data-theme="dark"], [data-theme="blue"]) .tag-browser-tag,
@@ -7610,6 +7758,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 @media (hover: hover) and (pointer: fine) {
   :root:is([data-theme="dark"], [data-theme="blue"]) .icon-button:not(.danger):hover,
   :root:is([data-theme="dark"], [data-theme="blue"]) .menu-toggle:hover,
+  :root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .secondary-button:hover,
+  :root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .icon-button:not(.danger-button):hover,
   :root:is([data-theme="dark"], [data-theme="blue"]) .follow-up-button:hover,
   :root:is([data-theme="dark"], [data-theme="blue"]) .tag-browser-tag:hover,
   :root:is([data-theme="dark"], [data-theme="blue"]) .av-sync-step-button:hover,
@@ -7683,6 +7833,19 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 }
 
 /* Dark theme host request and form polish. */
+:root:is([data-theme="dark"], [data-theme="blue"]) .menu-content {
+  box-shadow: var(--dark-menu-shadow);
+}
+
+:root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .primary-button {
+  color: var(--on-accent);
+}
+
+:root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .danger-button {
+  background: var(--dark-danger-control-bg);
+  color: var(--red);
+}
+
 :root:is([data-theme="dark"], [data-theme="blue"]) .gatcha-main-view,
 :root:is([data-theme="dark"], [data-theme="blue"]) .bbdown-login-qr {
   background: var(--dark-inner-card-bg);
@@ -8783,7 +8946,8 @@ body {
   .queue-view-tab,
   .queue-current-rating,
   .queue-current-next,
-  .menu-toggle {
+  .menu-toggle,
+  .menu-content .queue-move-button {
     min-height: 44px;
   }
 
@@ -8810,7 +8974,8 @@ body {
     min-height: 44px;
   }
 
-  .menu-toggle {
+  .menu-toggle,
+  .menu-content .queue-move-button {
     width: 44px;
     min-width: 44px;
   }
@@ -10926,43 +11091,11 @@ body.is-tauri-fullscreen-active .left-column {
   min-width: 0;
 }
 
-.settings-section-heading :is(h3, h4) {
+.settings-section-heading h3 {
   margin: 0;
   font-size: 16px;
   line-height: 24px;
 }
-.settings-section-set {
-  display: grid;
-  min-width: 0;
-  gap: var(--settings-section-gap);
-}
-.settings-section-set[hidden] { display: none; }
-.settings-section-set > h3 { font-size: 18px; line-height: 24px; }
-.settings-section-set .settings-section-heading :is(h3, h4) { font-weight: 600; }
-.settings-switch-row { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: space-between; }
-.settings-switch-row > span:first-child { min-width: 0; white-space: normal; }
-:root #cache-quality-row > .cache-quality-field {
-  display: grid;
-  width: 100%;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
-  align-items: center;
-  gap: 8px;
-}
-.performance-recording-actions {
-  display: flex;
-  width: 100%;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-#runtime-playback-preferences {
-  align-self: flex-start;
-  width: fit-content;
-  max-width: 100%;
-  margin-block: 10px;
-}
-#cache-quality-row .cache-panel-label { white-space: normal; }
 
 .settings-section-card {
   width: 100%;
@@ -11005,8 +11138,8 @@ body.is-tauri-fullscreen-active .left-column {
   border-color: var(--outline-action-border);
 }
 .settings-field-actions > input:focus-visible {
-  outline: 2px solid var(--action-focus-color);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 2px solid var(--action-focus-color));
+  outline-offset: var(--field-focus-outline-offset, 2px);
 }
 .settings-action-group > .toolbar-button {
   min-width: 0;
@@ -11016,6 +11149,9 @@ body.is-tauri-fullscreen-active .left-column {
 .settings-field-button {
   display: inline-grid;
   place-items: center;
+  height: var(--host-control-height);
+  padding-block: 0;
+  line-height: 1.25;
 }
 .settings-field-button > span { grid-area: 1 / 1; }
 .settings-field-button .settings-busy-label,
@@ -11056,6 +11192,11 @@ body.is-tauri-fullscreen-active .left-column {
 
 .settings-section-card .cache-update-control {
   flex-wrap: wrap;
+}
+
+.settings-section-card .cache-update-preferences {
+  flex: 1 1 auto;
+  min-width: max-content;
 }
 
 .settings-section-card .cache-update-button,
@@ -11161,7 +11302,7 @@ body.is-tauri-fullscreen-active .left-column {
     justify-content: space-between;
   }
 
-  .settings-section-card > .cache-panel-row:not(.cache-panel-update-row) > :first-child:not(:is(.settings-switch-row, .cache-quality-field, .performance-recording-actions)) {
+  .settings-section-card > .cache-panel-row:not(.cache-panel-update-row) > :first-child {
     min-width: max-content;
     flex: 1 1 auto;
   }
@@ -11193,7 +11334,7 @@ body.is-tauri-fullscreen-active .left-column {
   padding: 7px 0;
 }
 
-.ear-monitor-host-field {
+.ear-monitor-host-field.cache-preview-field {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -11218,6 +11359,7 @@ body.is-tauri-fullscreen-active .left-column {
 .ear-monitor-host-state {
   font-weight: 500;
 }
+.ear-monitor-host-state[hidden] { display: none; }
 
 .ear-monitor-host-field input:focus-visible + .cache-preview-switch {
   box-shadow: var(--switch-focus-shadow, inset 0 0 0 1px var(--switch-focus-border), 0 0 0 4px var(--switch-focus-ring));
@@ -11937,18 +12079,8 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
 .song-detail-actions .next-button:not(:disabled),
 .compact-form button[type="submit"]:not(:disabled),
 .session-user-form button:not(:disabled) {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-:root[data-theme="blue"] .selection-modal-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .confirm-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .rating-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .song-detail-actions .next-button:not(:disabled),
-:root[data-theme="blue"] .compact-form button[type="submit"]:not(:disabled),
-:root[data-theme="blue"] .session-user-form button:not(:disabled) {
-  background: var(--accent);
-  color: var(--bg);
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
 }
 
 .song-badge-error {
@@ -11979,9 +12111,8 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
   padding-right: 0;
 }
 
-.queue-current-requester,
-.song-requester,
-.queue-current-requester,
+
+
 .song-meta-row .song-actions-wrap,
 .history-meta-row .history-actions-wrap {
   flex-shrink: 0;
@@ -12072,7 +12203,7 @@ html .volume-adjust-popover::backdrop {
 .host-search-summary[hidden] { display: none; }
 
 .queue-current-actions .queue-current-rating {
-  background: var(--media-row-control-bg);
+  background: var(--btn-secondary-bg);
   color: var(--ink);
   border-color: transparent;
 }
@@ -12320,4 +12451,11 @@ html[data-native-video="active"] .player-panel.is-tauri-fullscreen .player-frame
   inset: 0;
   background: transparent;
   pointer-events: none;
+}
+
+/* A neutral rating tool stays distinct from the current row's neutral surface. */
+.queue-current-actions .queue-current-rating {
+  background: var(--media-row-control-bg);
+  color: var(--ink);
+  border-color: transparent;
 }

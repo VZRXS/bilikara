@@ -118,6 +118,20 @@ test('iOS can reopen the camera from the scanner surface while the dialog entry 
   await page.evaluate(()=>fixture.update({cast:{phase:'connecting'},purek:{busy:true}}));
   assert.equal(await page.locator('#purek-open').isDisabled(),true);
   const scanner=page.locator('#ktv-host-scan-view');
+  await scanner.scrollIntoViewIfNeeded();
+  const capture=scanner.locator('.ktv-scan-capture');
+  const targets=await scanner.evaluate(root=>{
+    const box=root.getBoundingClientRect(),capture=root.querySelector('.ktv-scan-capture').getBoundingClientRect();
+    const gallery=root.querySelector('.ktv-scan-gallery'),fileBox=gallery.getBoundingClientRect();
+    return {area:[capture.x-box.x,capture.y-box.y,capture.width-box.width,capture.height-box.height],
+      galleryReachable:gallery.contains(document.elementFromPoint(fileBox.x+fileBox.width/2,fileBox.y+fileBox.height/2))};
+  });
+  assert.ok(targets.area.every(value=>Math.abs(value)<1),JSON.stringify(targets));
+  assert.equal(targets.galleryReachable,true,'the full scan target must preserve the separate image picker');
+  await page.keyboard.press('Tab');await capture.focus();
+  assert.equal(await capture.evaluate(node=>node.matches(':focus-visible')),true);
+  assert.deepEqual(await capture.evaluate(node=>({width:getComputedStyle(node).outlineWidth,offset:getComputedStyle(node).outlineOffset})),
+    {width:'2px',offset:'-4px'});
   await scanner.tap({position:{x:30,y:30}});
   await page.locator('#ktv-host-camera-preview').waitFor({state:'visible'});
   assert.equal(await page.evaluate(()=>fixtureCameraCalls),2,'the tap away from the icon opens a fresh camera stream');
@@ -475,6 +489,28 @@ test('Host network controls publish audience feedback for applied composited com
   assert.equal(commands[2][1].expected_queue_version, 'queue');
 });
 
+test('cast overlay eligibility and Unicode text respect the Runtime boundary', () => {
+  const state={data:{media_output:null}};
+  const helpers=vm.runInNewContext(
+    appSection('function castCompositedActive()', 'function publishCastOverlay()')+
+    '({active:castCompositedActive,text:castOverlayText})',{state});
+  const cases=[
+    [null,false],
+    [{picture:'composited',target:'purek'},true],
+    [{picture:'composited',target:'local',requested_target:'purek'},true],
+    [{picture:'composited',target:'purek',requested_target:'purek',composite_reason:'receiver_rejected'},false],
+    [{picture:'pure',target:'purek'},false],
+    [{picture:'composited',target:'native'},false],
+  ];
+  for(const [output,expected]of cases){
+    state.data.media_output=output;assert.equal(helpers.active(),expected,JSON.stringify(output));
+  }
+  assert.equal(helpers.text('😀'.repeat(39)+'🎵suffix',40),'😀'.repeat(39)+'🎵');
+  assert.equal(helpers.text('A\u0085B\ud800C\udc00D\nE',40),'A B C D E');
+  assert.equal(helpers.text('音🎵乐',3),'音🎵乐');
+  assert.equal(helpers.text(null,40),'');
+});
+
 test('Manage active-session text follows actual output in every language',async t=>{
   const page=await openManage(t);
   for(const language of ['zh','en','ja']){
@@ -518,15 +554,50 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
   assert.equal(await dialog.getByText('Living room', {exact:true}).filter({visible:true}).count(), 1);
   const picture = dialog.locator('[data-cast-picture="composited"]');
   assert.equal(await picture.getAttribute('aria-pressed'), 'true');
-  assert.equal(await picture.evaluate(button => getComputedStyle(button).backgroundColor),
-    await dialog.locator('[data-cast-mode="live"]').evaluate(button => getComputedStyle(button).backgroundColor));
-  assert.equal(await dialog.locator('.purek-body').evaluate(body => parseFloat(getComputedStyle(body).paddingInlineEnd)), 12);
+  for(const theme of ['light','dark','blue']){
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    const pressed=await dialog.evaluate(async root=>{
+      const picture=root.querySelector('[data-cast-picture="composited"]'),mode=root.querySelector('[data-cast-mode="live"]');
+      await Promise.all([picture,mode].flatMap(node=>node.getAnimations())
+        .filter(animation=>Number.isFinite(animation.effect.getComputedTiming().endTime))
+        .map(animation=>animation.finished.catch(()=>{})));
+      return {picture:getComputedStyle(picture).backgroundColor,mode:getComputedStyle(mode).backgroundColor};
+    });
+    assert.equal(pressed.picture,pressed.mode,theme);
+    assert.notEqual(pressed.picture,'rgba(0, 0, 0, 0)',theme+': the selected picture retains a visible surface');
+  }
+  const contentAxis=await dialog.evaluate(root=>{
+    const card=root.querySelector('.purek-card'),box=card.getBoundingClientRect(),style=getComputedStyle(card);
+    const title=root.querySelector('.selection-modal-head').getBoundingClientRect();
+    const body=root.querySelector('.purek-body'),content=root.querySelector('.purek-receivers').getBoundingClientRect();
+    const left=box.left+parseFloat(style.borderLeftWidth),right=box.right-parseFloat(style.borderRightWidth);
+    return {title:title.left-left,left:content.left-left,right:right-content.right-(body.offsetWidth-body.clientWidth)};
+  });
+  for(const [edge,inset]of Object.entries(contentAxis))assert.ok(Math.abs(inset-20)<=1,edge+': '+JSON.stringify(contentAxis));
   await dialog.locator('#purek-close').click();
   await page.waitForFunction(() => document.getElementById('purek-modal').classList.contains('hidden'));
   const card = page.locator('#purek-settings');
   assert.equal(await card.getByRole('button',{name:dictionary.zh['purek.manage'],exact:true}).count(), 1);
-  assert.equal(await card.locator('.purek-heading .media-output-status').innerText(), dictionary.zh['mediaOutput.status.streaming']);
-  assert.equal(await card.locator('#ktv-host-room-status').isVisible(), false);
+  const connection=card.locator('.purek-heading #ktv-host-room-status');
+  const activity=card.locator('.purek-settings-card [data-media-output="settings"] .media-output-status');
+  assert.equal(await connection.isVisible(),true);
+  assert.equal(await connection.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await activity.isVisible(),true);
+  assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.streaming']);
+  await page.evaluate(()=>fixture.update({media_output:{status:'error',last_error:'purek_output_codec'}}));
+  assert.equal(await connection.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await activity.isVisible(),true);
+  assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.error']);
+  const error=card.locator('#purek-info .media-output-error');
+  assert.equal(await error.getAttribute('hidden'),null);
+  assert.equal(await error.textContent(),dictionary.zh['mediaOutput.codec']);
+  await page.evaluate(()=>fixture.update({
+    cast:{phase:'recovering',connected:false,busy:true,auto_reconnect:{attempt:2,limit:3}},
+    purek:{connected:false},media_output:{status:'waiting',last_error:null},
+  }));
+  assert.equal(await activity.isVisible(),true);
+  assert.equal(await activity.innerText(),dictionary.zh['cast.autoReconnect'].replace('{attempt}','2').replace('{limit}','3'));
+  assert.equal(await card.getByRole('button',{name:dictionary.zh['purek.manage'],exact:true}).count(),1);
 });
 
 test('Host cast volume explains unsupported delivery and keeps its control geometry', async t => {
@@ -1008,6 +1079,8 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   await page.evaluate(()=>fixture.update({cast:{pipeline_running:true,pipeline_result:null}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.running']);
   assert.equal(await line.isVisible(),true);
+  assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
+    await page.locator('[data-media-output="settings"] .media-output-status').evaluate(node=>getComputedStyle(node).color));
   await page.evaluate(()=>fixture.update({cast:{pipeline_running:false,pipeline_result:{ok:true,first_byte:true,sample_b:'verified'}}}));
   assert.equal(await line.isVisible(),false);
   assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),text['mediaOutput.pipelineCheck.passed']);
@@ -1019,8 +1092,11 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.failed'].replace('{reason}',text['cast.error.cast_pipeline_failed']));
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'not_a_known_code'}}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.failed'].replace('{reason}',text['cast.error.unknown']));
-  const style=await line.evaluate(n=>({size:getComputedStyle(n).fontSize,margin:getComputedStyle(n).marginTop}));
-  assert.deepEqual(style,{size:'14px',margin:'0px'});
+  const style=await line.evaluate(n=>({size:getComputedStyle(n).fontSize,margin:getComputedStyle(n).marginTop,lineHeight:getComputedStyle(n).lineHeight}));
+  assert.deepEqual(style,{size:'13px',margin:'0px',lineHeight:'19.5px'});
+  assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
+    await page.locator('#purek-info .media-output-error').evaluate(node=>getComputedStyle(node).color),
+    'a failed pipeline check keeps the shared danger text role');
   // A local preview retains an explicit stop action. A receiver change
   // retires the feedback for the prior program.
   await page.evaluate(()=>fixture.update({media_output:{target:'native'}}));

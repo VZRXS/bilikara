@@ -278,12 +278,17 @@ preserve their coverage. Remaining Python verification and publication
 entries stay explicit; these cutovers do not publish a release or retire all CI
 Python requirements.
 
-`python -m bilikara` is the Source entry; `start_bilikara.sh` and the debug-log
-wrappers use the same module. They retain Python HTTP/SSE transport around Rust
-AppState, yt-dlp orchestration and explicit media-CLI compatibility routing.
+`python deprecated/run_source.py -m bilikara` is the retained Source entry;
+`start_bilikara.sh` and the debug-log wrappers forward through that same runner.
+The application and frozen compatibility modules live in `deprecated/bilikara/`,
+retaining the logical `bilikara` imports without a root shim. The runner changes
+module discovery only for that process and its children; it does not change the
+working directory or move the resource/data/FFI roots. These adapters retain
+Python HTTP/SSE around Rust AppState, yt-dlp orchestration and explicit
+media-CLI compatibility routing.
 The native Host disables yt-dlp and ships no media CLI, so replacing those Source
 entries with the native launcher would change their supported behavior.
-`scripts/dev_smoke_test.py` exercises these Source routes;
+`python deprecated/run_source.py scripts/dev_smoke_test.py` exercises these Source routes;
 `scripts/libav_manifest.py` still serves `bilikara.ffmpeg_vendor`.
 Source HTTP/FFI, loader/result-validation and media-routing tests remain active
 Python consumers until their faithful replacements are covered. These are
@@ -1552,7 +1557,7 @@ evict an older song or write an unrestorable oversized backup.
 Run `cargo test --manifest-path rust-runtime/Cargo.toml --locked --test queue_ordering_r7`
 for the R7 golden/concurrency/departure cases. The same source is exercised through
 real Native Host/LAN HTTP by `npm run test:native-host`, retained Python Host HTTP
-by `python -m unittest tests.test_queue_ordering_r7`, and Chromium/WebKit by
+by `python deprecated/run_source.py -m unittest tests.test_queue_ordering_r7`, and Chromium/WebKit by
 `node --test tests/queue_ordering_browser.test.mjs`. These Linux checks do not
 qualify physical iOS/Android, AirPlay, DLNA receivers or packaged platform products.
 
@@ -1724,7 +1729,9 @@ Host permission (`player_settings.ear_monitor_enabled`, default true). It also
 covers browser restrictions, demand-driven AAC conversion, the independent
 256 MiB `.ear` storage budget and anonymous diagnostic-package fields.
 
-Host's output settings show **LAN ear monitor → Allow LAN ear monitoring**.
+The desktop **Tools & Devices** rail destination shows **LAN ear monitor →
+Allow LAN ear monitoring**. Phone Host puts the same section at the top of
+**My → Settings**, keeping its five primary dock entries.
 Only Host may change the permission through `POST /api/ear-monitor/settings`;
 Remote clients consume the dedicated LAN interfaces and the capability flag.
 See the service contract for shutdown/lease behavior and current error codes.

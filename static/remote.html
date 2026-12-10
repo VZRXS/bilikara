@@ -790,23 +790,27 @@
                     <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
                   </svg>
                 </button>
-                <button type="button" class="menu-toggle" data-action="toggle-menu" aria-expanded="false" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
+                <button type="button" class="menu-toggle" data-action="toggle-menu" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
                   <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
                     <path d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" fill="currentColor"/>
                   </svg>
                 </button>
-                <div class="queue-actions media-row-actions menu-content hidden">
-                  <button type="button" data-action="play-now" class="primary-button" data-i18n="list.playNow">立即播放</button>
-                  <button type="button" data-action="move-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
+                <div class="queue-actions media-row-actions menu-content hidden" role="menu" aria-orientation="horizontal">
+                  <button type="button" role="menuitem" data-action="play-now" class="primary-button" data-i18n="list.playNow">立即播放</button>
+                  <button type="button" role="menuitem" data-action="move-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
                   <button
                     type="button"
                     data-action="remove"
+                    role="menuitem"
                     class="ghost-button danger-button icon-button"
-                    title="移除"
-                    aria-label="移除"
-                    data-i18n-title="common.remove"
-                    data-i18n-aria-label="common.remove" data-trash-icon
-                  ></button>
+                    title="删除"
+                    aria-label="删除"
+                    data-i18n-title="common.delete"
+                    data-i18n-aria-label="common.delete"
+                    data-trash-icon
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14H5V6m4 0V3h6v3M10 10v7M14 10v7"/></svg>
+                  </button>
                 </div>
               </div>
             </div>
@@ -827,14 +831,14 @@
               <span class="history-requester requester-meta hidden"></span>
             </div>
             <div class="history-actions-wrap">
-              <button type="button" class="menu-toggle" data-action="toggle-menu" aria-expanded="false" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
+              <button type="button" class="menu-toggle" data-action="toggle-menu" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" data-i18n-aria-label="common.moreActions">
                 <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
                   <path d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" fill="currentColor"/>
                 </svg>
               </button>
-              <div class="history-actions media-row-actions menu-content hidden">
-                <button type="button" data-action="history-tail" class="primary-button" data-i18n="request.submit">点歌</button>
-                <button type="button" data-action="history-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
+              <div class="history-actions media-row-actions menu-content hidden" role="menu" aria-orientation="horizontal">
+                <button type="button" role="menuitem" data-action="history-tail" class="primary-button" data-i18n="request.submit">点歌</button>
+                <button type="button" role="menuitem" data-action="history-next" class="secondary-button" data-i18n="request.moveNext">顶歌</button>
               </div>
             </div>
           </div>
@@ -1259,7 +1263,6 @@
     <script src="/catalog-categories.js" defer></script>
     <script src="/browse-search.js" defer></script>
     <script src="/volume-control.js" defer></script>
-    <script src="/media-list.js" defer></script>
     <script src="/part-selector.js" defer></script>
     <script src="/request-input.js" defer></script>
     <script src="/playback-restart.js" defer></script>
@@ -1268,7 +1271,8 @@
     <script src="/remote-ear-monitor.js" defer></script>
     <script src="/play-stats.js" defer></script>
     <script src="/gatcha-dice.js" defer></script>
-  <script src="/remote.js" defer></script>
+    <script src="/media-list.js" defer></script>
+    <script src="/remote.js" defer></script>
     <script src="/remote-queue.js" defer></script>
     <script src="/qr-decoder.js" defer></script>
     <script src="/ktv-scanner.js" defer></script>

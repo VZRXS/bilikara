@@ -76,6 +76,7 @@
   -webkit-line-clamp: 2;
 }
 
+
 .queue-note {
   margin-top: 0;
   font-size: 12px;
@@ -345,6 +346,7 @@
   line-height: 1.35;
 }
 
+
 .queue-note,
 .queue-note.hidden {
   display: none !important;
@@ -385,6 +387,9 @@
 
 .menu-content {
   position: absolute;
+  right: 44px;
+  top: 50%;
+  transform: translateY(-50%);
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 22px;
@@ -413,8 +418,8 @@
 }
 
 @keyframes menuIn {
-  from { opacity: 0; transform: translateX(6px); }
-  to { opacity: 1; transform: translateX(0); }
+  from { opacity: 0; transform: translateY(-50%) translateX(10px) scale(0.95); }
+  to { opacity: 1; transform: translateY(-50%) translateX(0) scale(1); }
 }
 
 .menu-content.hidden {
@@ -468,7 +473,8 @@
   display: contents;
 }
 
-.queue-requester,
+
+
 .menu-toggle svg {
   width: 18px;
   height: 18px;

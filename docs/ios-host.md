@@ -40,7 +40,7 @@ Apple sysroots to QuickJS bindgen using SDK discovery and forwarded Cargo
 configuration, including when Xcode is opened separately. Build/dev commands
 retain `--locked`; the script does not download an
 SDK, disable TLS, install media CLIs or build the desktop backend. The current
-Xcode 27.1 sets an iOS 15.0 supported build floor in `tauri.ios.conf.json`;
+Xcode 27.1 build uses the iOS 15.0 deployment floor in `tauri.ios.conf.json`;
 this is not a declared minimum supported iOS version. Set the product support floor only after the WebKit,
 dependency and device matrix has been measured.
 The iOS configuration also declares `AVFAudio` in the generated Xcode target's
@@ -278,12 +278,12 @@ and [local-network privacy](https://developer.apple.com/documentation/technotes/
 | Startup and HTTP | Shared in-process startup; iOS compile/link, WKWebView cookie/SSE/Range and reopen require Apple validation. |
 | Shared UI | The existing Host page receives `hostPlatform=ios` and uses the shared mobile navigation, Request pager and My/Settings components. CSS safe areas and an iOS VisualViewport adapter reserve input space. Native keyboard, rotation, gestures and iPhone/iPad layout still require device validation; no Android identity or legacy engine mode is injected. |
 | Playback | Existing split video/audio and WebKit path; iOS attenuation/zero volume reuse the same Web Audio gain used by boost and pitch. Gesture, offset with DSP, tracks, Signalsmith, drift and physical output require real-device measurements. |
-| Player fullscreen | iOS uses the same in-app fullscreen container and media/DSP nodes, with a main-frame UIKit appearance command. Cache-ready video/audio are required for entry; exit remains available. Status-bar/home-indicator restoration, safe areas and physical device behavior still require Apple validation. |
+| Player fullscreen | iOS uses the same in-app fullscreen container and media/DSP nodes, with a main-frame UIKit appearance command. Entry requires a current item and the existing fullscreen/presentation-transition guards; caching does not prevent entry. Exit remains available. Status-bar/home-indicator restoration, safe areas and physical device behavior still require Apple validation. |
 | Network/TLS | Existing Rust HTTP/TLS and Apple interface discovery. SDK linkage, platform trust and another device's LAN Remote are mandatory checks. |
 | Public Remote | Existing signaling/ICE/DataChannel protocol; iOS room authentication, initial identity/state and reconnection have not been qualified. |
 | In-app Remote | The native Host can scan another Host’s LAN or existing fixed-public-room invitation and present an isolated, nonpersistent WKWebView. Rust owns a suspension lease; returning restores only the still-current program and keeps it paused. Navigation, scene, camera and peer-page compatibility remain device checks; the Host bridge is never granted to Remote. |
 | QuickJS | iOS device/simulator bindgen enabled; actual C compilation and execution require the corresponding SDK. |
-| Exports | History, receiver reports and diagnostic TXT/ZIP use the system Files picker. Diagnostics and receiver reports also offer UIKit system sharing. The shared Rust service still owns redaction and one-time prepared downloads; native files remain alive through the terminal picker/share result. iPhone/iPad providers, cancellation and sharing still require Apple validation. |
+| Exports | History CSV/images (ZIP for multiple images), receiver-report JSON and diagnostic TXT/ZIP use the system Files picker. Diagnostics and receiver reports also offer UIKit system sharing. The shared Rust service still owns redaction and one-time prepared downloads; native files remain alive through the terminal picker/share result. iPhone/iPad providers, cancellation and sharing still require Apple validation. |
 | Automatic volume | The iOS shell selects the statically linked Rust AAC-LC/FLAC scanner. First enable must actually decode the current cached audio before confirming availability; old sidecars or a saved enable preference cannot qualify a new process. Device energy, interruptions and long playback remain unqualified. |
 | libav / Pure K / DLNA | Standard ARM64 device builds embed the shared cast framework. The Host loads it only from the app bundle and the common Cast Session negotiates L0/L1. A missing or incompatible framework leaves WebKit and Host startup available. |
 | Updates | Read-only GitHub release checks use the installed version supplied by the iOS shell and the shared stable/preview policy. An available version exposes “View on GitHub”; a document-bound UIKit action opens only this project's release page. Any unsigned IPA provided there requires the user to handle signing/installation. No APK, OTA, in-app installer or signing credentials are accepted. Physical Safari handoff and retention after a manually installed IPA remain device checks. |
@@ -303,6 +303,15 @@ existing update adapters; iOS exposes no installation operation. The release
 opener revalidates its exact HTTPS GitHub project path at the UIKit boundary,
 preserving frame, document-generation and cancellation checks.
 
+The iOS update adapter currently has no native preferences store. Automatic
+check and preview choices use the Host page's origin-localStorage. The shared
+listener normally reuses the saved port from `host-network.json`; an ordinary
+restart therefore does not inherently change origin. If that port cannot be
+rebound, the listener can select another port, and the iOS adapter has no
+cross-origin migration for these choices. Recreated/cleared website storage and
+reinstallation also need separate retention checks. This is narrower than the
+desktop/Android native preference guarantee; do not report it as aligned.
+
 The display list reports unsupported, discovering, no independent targets,
 read failure, mirroring only, or selectable targets separately. AirPlay audio or system mirroring
 does not establish an app-owned external scene. No hidden view or forced scene
@@ -311,7 +320,7 @@ acceptance remains outstanding.
 
 ### In-app Remote and the local Host suspension contract
 
-The Settings switch reuses the shared QR reader. A LAN invitation must name a
+The Playback toolbar’s “Switch to Remote” action reuses the shared QR reader. A LAN invitation must name a
 canonical literal private/link-local/CGNAT IPv4 address, an explicit nonzero port
 and `/remote`, `/remote/` or `/remote.html`. Native admission compares it against
 all actual local interface addresses; failure to enumerate interfaces cannot
@@ -375,7 +384,7 @@ scope: delayed replies and cleanup from the old document cannot end a new
 lease, clear its fence or restore stale media. The new scope resets the
 confirmation status and obtains its own native-close receipt. It can then recover an abandoned lease using its exact Host-only
 receipt; later unsolicited state updates do not automatically cancel a new
-session. An interrupted wait retains the fence and the Settings switch retries
+session. An interrupted wait retains the fence and the same toolbar action retries
 native-close confirmation rather than beginning another handoff. A recreated
 Host may perform its ordinary bootstrap program restart; that new generation
 discards the obsolete position while retaining pause. Same-document Return
@@ -958,8 +967,9 @@ forward/back gestures; their final controls can scroll above the dock and
 keyboard. Bounded Request and Users lists retain resident
 pagination/editing tools at the available bottom edge. History rows keep their
 natural height; short Queue layouts use intrinsic content tracks and put scroll
-padding on their actual whole-list scroll owner. The Web dock explicitly
-occupies the same grid column when content extends behind it.
+padding on their actual whole-list scroll owner. The Web dock occupies the
+same grid column as the stage/background beneath it; this does not extend
+My, Settings or Queue scrollports behind the dock.
 
 My uses independent 14px rounded settings groups, shared theme-aware fill,
 14px inner insets and 12px gaps. Visible functional rows within a group use
@@ -1244,8 +1254,11 @@ The approved light phone backdrop adds a viewport-wide white gradient, from
 colors and page frames stay transparent; dark/blue and landscape Host keep
 their existing backdrop. It adds no overlay node or backdrop-filter layer.
 
-Both iOS runtime settings use their native HTML selects without an overlaid
-combobox, mirrored value or custom popover. The OS owns keyboard/assistive
+The iOS quality and downloader controls use their native HTML selects without
+an overlaid combobox, mirrored value or custom popover. Quality and Hi-Res stay
+in phone My quick settings; downloader and playback engine are under Settings
+→ Playback & downloads. The original controls and change handlers remain the
+owners after that navigation split. The OS owns keyboard/assistive
 input and Picker opening, selection and cancellation. Closed-field CSS keeps
 the existing pill; platform picker materials may differ. System Picker,
 VoiceOver, 200% text and ZH/EN/JA theme acceptance remain device-unverified.

@@ -168,6 +168,8 @@ def _runtime_library_name() -> str:
 
 def _runtime_library_candidates() -> list[Path]:
     root_dir = Path(__file__).resolve().parent.parent
+    if not getattr(sys, "frozen", False):
+        root_dir = root_dir.parent  # The source package lives under deprecated/.
     lib_name = _runtime_library_name()
     candidates: list[Path] = []
     explicit_path = str(os.environ.get("BILIKARA_RUST_RUNTIME_LIBRARY") or "").strip()

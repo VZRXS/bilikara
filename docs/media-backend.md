@@ -4,7 +4,8 @@ Rust AppState remains the business authority. A media backend executes one
 authorized program; it never owns a playlist, selects Next, admits artifacts,
 changes history, or substitutes a renderer clock for a business generation.
 The WebView split player remains available as Legacy / Compatibility Mode. The
-Linux desktop preview adds the native GStreamer engine (see below). Experimental
+Linux desktop preview adds GStreamer; other platforms have explicitly admitted
+experimental native candidates described below, with Legacy defaults. Experimental
 renderers under `research/` are not imported by Host, Remote or native product
 packages.
 
@@ -15,7 +16,7 @@ packages.
 | Intent entry | Host controls in `static/app.js`; Remote HTTP controls; desktop/iOS/Android presentation commands and native media-session callbacks |
 | Admission and business commit | `rust-runtime/src/app_state.rs` and its native-session adapters under the serialized AppState authority; queue version and playback generation protect Next/order changes |
 | Renderer binding | `createHostPlaybackSession`, exact program claim and `mountHostPlaybackSessionElements` in `static/app.js`; one existing video/audio pair, one artifact owner |
-| Local media execution | HTML video plus independent HTML audio in that pair; `setSplitPlaybackIntent`, `seekHostPlayer`, existing startup recovery and `syncSplitPlayer` |
+| Local media execution | Legacy uses HTML video plus independent HTML audio in the existing pair, with `setSplitPlaybackIntent`, `seekHostPlayer`, startup recovery and `syncSplitPlayer`. An admitted native candidate uses the same immutable program/claim and native-playback facade, with confirmed sink retirement before replacement. |
 | DSP and volume | `ensureAudioPitchSource`, `applyKeyShiftToAudio`, `static/pitch-player.js` and pinned Signalsmith; native element volume or the existing Web Audio gain path |
 | Local time mapping | Video remains the navigation/readiness reference. Split synchronization relates it to offset-adjusted audio. Captured Web Audio paths additionally use `static/audio-clock.js` output segments and DSP/alignment latency; an element's read-ahead cursor alone is not audible time |
 | Readiness and success | Exact session claim, both metadata/readiness checks and `commitHostPlaybackSessionReadyPaused`; actual playing observation is separate from a successful `play()` Promise |
@@ -77,10 +78,15 @@ playback `error`, phase changes and drained `eos` are distinct observations.
 EOS is not acknowledged by the facade; the existing Host remains responsible for
 generation validation, history and exactly-once advancement.
 
-## Playback engine selection (v0.9 Preview 1)
+## Playback engine selection
 
-Runtime settings → *Playback engine* offers **GStreamer** and **Legacy /
-Compatibility Mode**.
+Settings → *Playback & downloads* → *Playback engine* exposes **Legacy / Compatibility Mode**
+and the native candidate admitted for the current platform. GStreamer was
+introduced in the Linux v0.9 Preview 1 artifact; the Android/Apple/Windows
+candidates below have separate capability and device-validation boundaries.
+The desktop runtime popover and phone My retain quality/Hi-Res quick controls
+and a shortcut to this Settings group; moving the engine selector does not
+change its admission or persistence owner.
 The preference is persisted by the desktop shell in `media-engine-v1.json`
 beside the Host UI preferences; Remote and Audience never change it. The row
 shows the configured preference and, separately, the engine that currently runs
@@ -89,10 +95,16 @@ An engine the build or device cannot run is shown disabled with its reason
 (`not-qualified-on-platform`, `runtime-plugins-missing` or
 `webview-renderer-unsupported`) and never selected.
 
-| Platform | GStreamer | Default |
+| Platform | Native candidate / admission | Default |
 | --- | --- | --- |
-| Linux x86_64 desktop (new preview artifact) | Available when the system GStreamer 1.20+ runtime and base/good/libav plugins are present and WebKitGTK runs its default DMA-BUF renderer | GStreamer |
-| Windows, macOS, Android, iOS | Not included in this preview; reported `not-qualified-on-platform` | Legacy |
+| Linux x86_64 desktop preview | GStreamer, when system GStreamer 1.20+ and base/good/libav plugins exist and WebKitGTK uses its default DMA-BUF renderer | GStreamer |
+| Android | Android native (experimental), with the compatible companion and actual native stage/codec capability | Legacy |
+| iOS | iOS native (experimental), with the bundled companion and attached UIKit stage; compile-only/simulator builds without the companion retain Legacy | Legacy |
+| macOS / Windows | Platform-native experimental candidate under the private shell program/artifact lease and actual native capability checks | Legacy |
+
+GStreamer itself is not the Android/Apple/Windows candidate. A visible option
+or successful software check does not establish physical output, hardware
+decoding or device qualification; see each platform section below.
 
 ### Architecture
 
@@ -163,7 +175,7 @@ produced. Observations from the retired engine are dropped by identity.
 A fatal engine error, a failed load or a second stall within one program falls
 back once to Legacy for the same claimed program at the preserved position. The
 fallback stays in effect, and is shown in Settings, until the user explicitly
-selects GStreamer again; there is no retry loop and no application restart.
+selects the native engine again; there is no retry loop and no application restart.
 
 ### Retirement and recovery contract (every native engine)
 

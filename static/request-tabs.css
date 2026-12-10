@@ -49,8 +49,10 @@
   white-space: nowrap;
   box-shadow: none;
   animation: none;
+  cursor: pointer;
   transition: background 180ms ease, color 180ms ease;
 }
+:root .gatcha-scope-tabs > button:disabled { cursor: not-allowed; }
 :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
   .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs, .gatcha-scope-tabs) > button[aria-selected="true"],
 :root .android-page-tabs > button[aria-pressed="true"] {

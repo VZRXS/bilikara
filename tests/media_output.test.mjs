@@ -12,7 +12,7 @@ function fixture() {
     setAttribute(key,value){this.attrs.set(key,value);}
     removeAttribute(key){this.attrs.delete(key);}
     hasAttribute(key){return this.attrs.has(key);}
-    append(...nodes){for(const node of nodes)for(const name of (node.className||'').split(' ').filter(Boolean))this.children.set('.'+name,node);} prepend(){}
+    append(...nodes){for(const node of nodes)for(const name of (node.className||'').split(/\s+/).filter(Boolean))this.children.set('.'+name,node);} prepend(){}
     addEventListener(key,fn){this.listeners[key]=fn;}
     click(){if(!this.disabled)this.listeners.click?.();}
     getClientRects(){return this.hidden||this.parentElement?.hidden?[]:[{}];}
@@ -88,7 +88,7 @@ for(const available of [false,true])test(`R8 14.3 disconnected scan entry remain
   assert.equal(f.scanButton.hasAttribute('data-media-output-add-device'),true);
   assert.equal(f.scanButton.hidden,false);assert.equal(f.scanButton.disabled,false);
   assert.equal(f.status(),'mediaOutput.status.notConnected');
-  assert.equal(f.node('.media-output-status').hidden,false);
+  assert.equal(f.node('.media-output-status').hidden,true,'Tools heading owns the ordinary connection summary');
   const toggle=f.node('.media-output-toggle');
   assert.equal(toggle.checked,false);assert.equal(toggle.disabled,true);
   assert.match(toggle.attrs.get('aria-label'),/mediaOutput.status.notConnected/);
@@ -262,4 +262,20 @@ test('the info tip lists receiver capabilities, what the picture lacks and a com
   f.output({picture:'composited',composite_reason:null});
   assert.equal(caps().textContent.split('\n')[1],'Missing: MPEG-2');
   f.output({target:'local'});assert.equal(caps().hidden,true);
+});
+
+
+test('Tools collapses a duplicate connection caption while retaining independent media and recovery states',()=>{
+  const f=fixture();
+  f.output({authorized:false,target:'local',requested_target:'local',status:'local'});
+  assert.equal(f.node('.media-output-status').hidden,true);
+  for(const status of ['probing','unverified','waiting','unsupported','error']){
+    f.output({status});
+    assert.equal(f.node('.media-output-status').hidden,false,status+' stays visible');
+  }
+  f.output({target:'native',requested_target:'native',status:'streaming'});
+  assert.equal(f.node('.media-output-status').hidden,false,'standalone preview has its own activity');
+  f.output({target:'local',requested_target:'local',status:'local'});
+  f.sync({cast:{auto_reconnect:{attempt:1,limit:3}}});
+  assert.equal(f.node('.media-output-status').hidden,false,'network recovery overrides the ordinary connection caption');
 });

@@ -21,6 +21,9 @@ import webbrowser
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+LEGACY_PACKAGE_ROOT = REPO_ROOT / "deprecated"
+if str(LEGACY_PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(LEGACY_PACKAGE_ROOT))
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")

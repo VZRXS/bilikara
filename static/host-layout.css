@@ -374,10 +374,7 @@ html[data-host-layout="portrait"] .queue-current {
 html[data-host-layout="portrait"] :is(.queue-current-main, .queue-current-meta) { display: contents; }
 html[data-host-layout="portrait"] .queue-current-side { grid-column: 1; grid-row: 1 / span 2; }
 html[data-host-layout="portrait"] .queue-current-title { grid-column: 2 / 4; grid-row: 1; }
-html[data-host-layout="portrait"] :is(.queue-current-requester, .song-requester) {
-  grid-column: 2;
-  grid-row: 2;
-}
+html[data-host-layout="portrait"] :is(.queue-current-requester, .song-requester) { grid-column: 2; grid-row: 2; }
 html[data-host-layout="portrait"] .queue-current-next {
   position: relative;
   inset: auto;
@@ -400,6 +397,20 @@ html[data-host-layout="portrait"] .queue-current-next::before {
   inset: -8px 0;
 }
 
+/* Fixed positioning keeps both row menus out of list clipping without moving
+   their DOM nodes or changing delegated actions. Geometry follows the trigger. */
+html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-content {
+  position: fixed;
+  inset: var(--row-menu-y, 0px) auto auto var(--row-menu-x, 0px);
+  width: max-content;
+  max-width: var(--row-menu-max-width, calc(100vw - 24px));
+  max-height: var(--row-menu-max-height, calc(100dvh - var(--mobile-dock-height) - 24px));
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  overflow: auto;
+  transform: none;
+}
 html[data-host-layout="portrait"] .menu-toggle {
   position: relative;
   width: 28px; min-width: 28px; max-width: 28px;
@@ -742,8 +753,10 @@ html[data-host-layout="portrait"] #android-settings-slot #cache-panel {
 html[data-host-layout="portrait"] #android-settings-slot .cache-panel-row { flex-wrap: wrap; gap: 12px; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-slider-row { min-width: 0; width: 100%; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-quality-select { max-width: 100%; }
-html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; letter-spacing: normal; text-transform: none; }
-html[data-host-layout="portrait"] #runtime-playback-preferences { display: none; }
+html[data-host-layout="portrait"] #android-settings-slot #cache-quality-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+/* Keep the original pair until the measured labels and controls no longer fit. */
+html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; letter-spacing: normal; text-transform: none; white-space: nowrap; }
+html[data-host-layout="portrait"] #android-settings-slot #cache-source-row[data-layout="stacked"] .cache-panel-label { white-space: normal; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-panel-row { flex-direction: row; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-limit-slider { width: 100%; min-height: 32px; }
 /* The range already supplies touch height; avoid stacking its desktop margins
@@ -1298,7 +1311,7 @@ html[data-host-layout="portrait"] .settings-workspace { grid-template-rows: minm
 /* On phone, the section owns the whole group surface, including its heading.
    Desktop retains the separate heading and inner control card. */
 html[data-host-layout="portrait"] .settings-workspace-body { --settings-section-gap: 12px; }
-html[data-host-layout="portrait"] .settings-workspace-body .settings-section {
+html[data-host-layout="portrait"] .settings-workspace-body > .settings-section {
   gap: 12px;
   padding: var(--settings-card-inset);
   border: 1px solid var(--line);
@@ -1349,9 +1362,9 @@ html[data-host-layout="portrait"] #cache-panel > .cache-panel-row:not([hidden]):
 html[data-host-layout="portrait"] #cache-panel > .cache-panel-row:not([hidden]):not(.hidden) ~ .cache-panel-row:not([hidden]):not(.hidden) {
   border-top: 1px solid var(--line);
 }
-/* The source row is the last resident function; the following legacy mode
-   remains hidden. Keep this compatible with Android WebView 83. */
-html[data-host-layout="portrait"] #cache-panel > #cache-source-row { padding-bottom: 0; }
+/* The Settings shortcut ends the quick controls after the source preferences
+   moved to Settings. The following legacy mode remains hidden. */
+html[data-host-layout="portrait"] #cache-panel > .runtime-settings-link-row:not([hidden]):not(.hidden) { padding-bottom: 0; }
 html[data-host-layout="portrait"][data-host-page="queue"] .android-page-tools { padding-bottom: 12px; }
 
 /* Queue/History reserve their 14px content inset inside the scrollport. The

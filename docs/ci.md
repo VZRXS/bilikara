@@ -17,6 +17,15 @@ job conditions before runner allocation, and all other CI jobs depend on Plan.
 This also applies to manual and reusable CI calls in the private repository.
 Public CI, Bundle and Release validation retain their existing gates.
 
+For an authorized private-source export, compare the actual product tree with
+the public temporary validation branch, preserving unrelated work and explicit
+workflow-only differences. Some public snapshots carry `ci-bundle.yml` as a
+dispatch wrapper; it is not required in private and must not be copied back as
+product source. Inspect the actual push filters before relying on automatic CI;
+a temporary branch outside them requires an explicit Full CI/Bundle dispatch.
+Commit grouping, authorized amend and exact `--force-with-lease` rules live in
+[AGENTS.md](../AGENTS.md#62-commit-organization-and-repository-flow).
+
 Automatic CI requires a complete pull-request or push comparison. Plain Markdown
 documentation uses the docs job. Top-level shared CSS and the existing Host,
 Remote, controller and audience HTML use the Linux frontend job and auxiliary
@@ -110,7 +119,11 @@ Preparation pins each Cargo-reported executable beside the original so later
 feature switches cannot replace it. Timed fixture hooks resolve the exact
 argument list in the job manifest without invoking Cargo or taking the build
 lock. A missing variant fails immediately. The business job separately builds
-both release FFI libraries before Python tests.
+both release FFI libraries before Python tests. Retained application/FFI tests
+run through `python deprecated/run_source.py -m unittest ...`, preserving
+`BILIKARA_REQUIRE_RUST_LIB=1` and `BILIKARA_RUST_STRICT_EQUIVALENCE=1`. The
+runner exposes `deprecated/bilikara/` only within that Source process tree;
+independent Python build/IPA/publication tools retain their ordinary entries.
 
 The update-preferences browser fixture compiles the shell's actual file adapter
 as a test-only Runtime example, reusing the prepared Host graph without building
@@ -248,11 +261,15 @@ checks still require their actual operating systems and native prerequisites.
 ## Build source commit
 
 When a packaging branch adds workflow-only commits or carries a source snapshot,
-set `BILIKARA_SOURCE_COMMIT=<next source SHA>` in the build job's environment
+set `BILIKARA_SOURCE_COMMIT=<final private source SHA>` in the build job's environment
 before invoking the Bundle actions. For the separate iOS Ad Hoc lane, set it in
 that job too. The value must be the full 40-character lowercase hexadecimal
 commit ID. With the variable unset, the build records the checked-out `HEAD`.
-A source export without Git metadata requires the explicit declaration.
+A source export without Git metadata requires the explicit declaration. In a
+private-to-public snapshot, record the final private source SHA and the public
+checkout/Actions SHA separately; update the declaration after source changes
+and verify it in the packaged output. A commit message alone does not prove
+that the two business trees match.
 
 On the Host, the version in the Settings footer shows the first seven characters
 of the source commit. In Settings under Diagnostics, **Copy .md** includes the

@@ -1,7 +1,8 @@
+import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
 // Driven by the Rust test host_find_devices_lists_unpaired_dpsplayer_for_scan_authorization:
 // a real native Host serving the production pages, real Rust discovery, and a
 // loopback receiver that refuses its description like an unpaired DpsPlayer.
-// From Settings > add device > "Find devices" to the rendered Manage row.
+// From Tools > add device > "Find devices" to the rendered Manage row.
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 
@@ -21,7 +22,7 @@ try{
     .catch(async error=>{throw new Error('Host page never received its purek snapshot: '+await describe(),{cause:error});});
   assert.equal(await page.evaluate(()=>state.data.cast),undefined);
 
-  await page.locator('#work-rail-settings').click();
+  await openHostDeviceTools(page);
   await page.locator('#purek-open').click();
   await page.locator('#purek-modal:not(.hidden)').waitFor({timeout:10000});
   assert.equal(await page.locator('[data-cast-gated]').count(),0);

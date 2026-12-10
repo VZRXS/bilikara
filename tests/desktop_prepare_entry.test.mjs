@@ -53,7 +53,7 @@ test('retired Python construction and duplicate Source entries have no live call
     assert.equal(existsSync(path.join(root, name)), false, name);
   }
   const workflow = desktopWorkflow;
-  assert.match(workflow, /python -m compileall -q bilikara\s*\n/);
+  assert.match(workflow, /python -m compileall -q deprecated\/bilikara\s*\n/);
   assert.doesNotMatch(workflow, /py_compile[^\n]*(?:start_bilikara|server\.py|build_bundle)/);
   for (const [file, invocation] of [['build_windows.bat', /call npm run build/], ['build_macos.command', /npm run build/]]) {
     const wrapper = readFileSync(path.join(root, file), 'utf8');

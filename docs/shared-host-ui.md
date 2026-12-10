@@ -2,46 +2,62 @@
 
 The [v0.9 UI rules](v0.9-ui-design-audit.md#action-roles-and-appearance) define action emphasis, the Host wordmark and Settings form spacing. This document describes how shared Host surfaces and navigation are mounted.
 
-The desktop and Android Hosts serve the same `static/index.html`, `app.js`,
-controls, song cards, dialogs and translations. Both consume the authoritative
+Desktop, Android and iOS Hosts serve the same `static/index.html`, `app.js`,
+controls, song cards, dialogs and translations. All consume the authoritative
 Rust Host state. Remote remains a controller with its own page and permissions;
 the audience page remains a presentation surface.
 
-The behavior baseline is the shipped preview.2 native desktop Host, preserving
-approved Preview 1 behavior and subsequent changes. Android reuses those shared components; improvements
-from Android may supplement the desktop when they preserve its existing flows.
+The baseline is the current approved shared behavior and platform contracts,
+including preserved desktop flows and subsequent mobile/UI changes. Mobile
+adapters reuse the same components; they do not create independent copies.
 Viewport width, input method and native capabilities are separate concerns:
-a compact desktop must not inherit Android-only action restrictions. The compact
-Android account page waits for an explicit login action, while opening desktop
-Settings retains automatic QR preparation even in a narrow window.
+a compact desktop must not inherit mobile-only action restrictions. The compact
+Android/iOS account page waits for an explicit login action, while opening desktop
+Runtime settings retains automatic QR preparation even in a narrow window.
 
-`native-session.js` presents the persisted-session choice on either Host.
+`native-session.js` presents the persisted-session choice on the shared Host.
 Continuing keeps the saved session; dismissing the banner or letting its
 10-second countdown finish starts a new session through the same Rust command.
 Hover, keyboard focus and a hidden page pause the countdown. A failed command
 leaves the banner available for retry without retrying automatically.
-The desktop Settings rail and phone My → Settings lead to one ordered set of
-settings groups. The device groups and long-term playback fields stay mounted
-with their existing bindings while the workspace is hidden. Quality and Hi-Res
-apply on the next download and automatic AV-delay reset applies at song changes.
-Runtime keeps the original engine and downloader selectors for live recovery
-and the existing account/login path. See the [design audit](v0.9-ui-design-audit.md#host-settings-and-tools)
-for navigation and feedback rules.
+The desktop rail has separate Tools & Devices and Settings destinations, also
+in the compact desktop sheet. Phone navigation retains Playback, Queue,
+Request, Session Users and My; My → Settings starts with Casting devices and
+LAN ear monitor before the ordinary preference groups. `host-layout.js` moves
+the same device sections between these destinations. It alone owns placement,
+hidden/inert state and focus restoration; device controllers keep their existing
+nodes, handlers and state. Returning to a rail layout reveals Tools before
+restoring focus to a device control. No extra phone dock item or duplicate card
+is created.
+
+The desktop runtime popover and phone My retain cache occupancy/count,
+capacity, advance delay, quality, Hi-Res, the default audio track for new
+requests and the existing account/login path. Settings → Playback & downloads
+contains the original playback-engine and downloader controls plus automatic
+AV-delay reset. The quick-settings shortcut reveals that group, scrolls its
+whole card into view and focuses its heading, including when a narrow desktop
+Settings sheet is already selected. Quality and Hi-Res apply to new download
+tasks; AV-delay reset applies at song changes. Native engine admission and
+downloader preparation/login rules are unchanged. See the
+[design audit](v0.9-ui-design-audit.md#host-settings-and-tools) for feedback rules.
 The shared Host song controls expose the existing rating dialog for the selected
 session requester. Host and Remote submissions retain their playback identity
 across layout changes, release failed submissions for retry, and check HTTP and
 service failures before retaining a successful submission. The native backend
 validates identity and eligible plays independently of these presentation gates.
 `host-layout.js` adapts the shared controls to a phone navigation dock or the
-existing desktop workspace rail. Preview 2 uses responsive layout without an
-Auto/Desktop/Phone selector: On Android, Phone applies below 700 CSS pixels, independently of keyboard height
-or physical orientation. Desktop keeps its workspace rail and compact tool sheets
-at narrow widths; it does not adopt phone navigation. The desktop shell retains
-its minimum window size. Earlier manual layout preferences remain stored but do
-not override this responsive behavior. Android follows the system's
-auto-rotation setting; player fullscreen temporarily requests landscape and
-restores system orientation on exit. Neither Host exposes a manual direction
-selector. See [Android layout](android-layout.md) for the native limitations.
+existing desktop workspace rail. There is no Auto/Desktop/Phone or manual
+screen-direction selector. Mobile widths below 700 CSS pixels use the phone
+layout; Android also requires the measured shared two-column layout to fit
+before adopting the desktop arrangement. iPad windows retain their shared
+compact/two-column fallback. Desktop keeps its rail and compact tool sheets at
+narrow widths instead of adopting phone navigation. Earlier manual preferences
+do not override this responsive policy. Android requests portrait when even
+landscape cannot fit the two-column layout; eligible tablets follow system
+rotation, and player fullscreen temporarily requests landscape before restoring
+the current windowed policy. iOS owns its separate UIKit scene/fullscreen
+adapter. See [Android layout](android-layout.md) and [iOS Host](ios-host.md) for
+native safe areas, input, rotation and device-validation limits.
 
 Layout changes move existing non-media controls, retaining their drafts,
 selection and applicable focus/scroll state. They do not reparent the player,
@@ -116,6 +132,8 @@ the badge's height.
 | Surface | Placement and scroll owner |
 | --- | --- |
 | Queue and History | Direct destinations on an independent fixed right-side tool rail. Queue's Now Playing card owns the current-song actions; the waiting queue and history list own their scrolling. |
+| Tools & Devices | A separate rail destination for casting and LAN ear monitoring. Phone layout moves those original sections to the top of Settings, retaining the five-item dock. |
+| Settings | Appearance, Playback & downloads, contributor/account forms and Advanced & system maintenance retain their existing controllers. Update, repair, diagnostics and data actions are subgroups of that single maintenance card. Desktop section headings sit outside cards; phone section surfaces include their headings, without a second inner card. |
 | Request workspaces | Use the same width at a fixed viewport. Search, discovery and source detail keep one scroll owner for the active list, without scrolling their controls away. |
 | Player Stage | Uses width-and-height measured Stage modes. Song and playback controls fit the available frame; they do not change the workspace width or replace media nodes. |
 | Global toolbar | Keeps one-line icon-plus-label controls. Anchored menus remain viewport-clamped and retain their nodes through exit. |
@@ -218,8 +236,8 @@ Mobile Host song details use a page-wide backdrop, dialog semantics and a
 contained keyboard focus cycle; desktop details retain their contextual
 workspace surface. The same detail node survives reopening and layout changes.
 Host queue and history action popovers stay horizontal when their commands fit.
-They use the shared row-action spacing, with wrapping for narrow localized
-groups. Compact icon and text actions on touch retain 44px hit regions. The
+They use equal 8px gaps between visible controls and wrap when translated
+labels need more room. Compact 36px visuals on touch retain 44px hit regions. The
 popover tracks its trigger within the visible list and above the dock.
 See [Media lists and contextual actions](v0.9-ui-design-audit.md#media-lists-and-contextual-actions)
 for appearance and action roles. Shared Host/Remote toasts fit their content up
@@ -229,6 +247,43 @@ Remote keeps its playback dock visible without a song: it opens a localized
 empty sheet with disabled transport/seek/rating controls. New snapshots and
 reconnections reuse that sheet; a missing item cannot submit playback commands.
 
+- `host-desktop.css` holds desktop Host visual refinements. Desktop layout
+  treatments are scoped away from portrait, Android and iOS Hosts, and Remote
+  does not load it; shared font and component rules retain their owners.
+  Queue rows show the song cover between the unchanged badge column
+  (order, cache ring, drag handle) and the title, separated by dividers; the
+  now-playing card adds its cover on a neutral surface. The stage's Now Playing
+  tag is followed by the singer and the next song; an idle stage offers the
+  local Remote QR code and full clickable address, including its protocol,
+  with the shared link underline. It retains the existing QR/image nodes and
+  the unavailable-address guidance. Only `.empty-state.is-idle` uses the
+  spacious invitation grid: non-fullscreen cache preparation keeps the compact
+  summary and track/byte log together. Stage-context layout does not override
+  the separate dual-screen/network-output console header. Category
+  labels sit at the lower left over a scrim, empty queue/history lists show an
+  icon, the rating dialog names its song and leads with the previous/current
+  switch. The lowercase wordmark remains single-color in the system display
+  face; its neutral repository link follows the same baseline. Shared action
+  tokens own button colors rather than a desktop-only paired-button override.
+- `media-list.js` derives one stable tone (0–7) from a requester's normalized
+  display name. Queue, now-playing, history, roster and stage names share that
+  palette on Host and Remote. Appearance offers multicolor (default) or theme
+  color and badge (default) or text. Badges hide only the visible requester
+  prefix; text keeps the context and makes the name semibold. These are viewer
+  preferences in local storage, not session-user identity or command data.
+  `ui-surfaces.css` owns their theme palettes and compact row-menu appearance.
+  Current and pending queue rows share title/requester typography; a neutral
+  fill and thin accent border identify the current row without a clipped shadow.
+  Circular horizontal ellipsis controls, number rings and existing permissions
+  remain intact. The shared geometry owner preserves DOM nodes, follows scroll,
+  and restores keyboard focus when the menu closes.
+- `playback-ambience.css` implements the optional Appearance setting "Playback
+  ambience" (desktop Host only, off by default). It is a local appearance
+  preference like the theme and reaches the audience window through the
+  presentation scene's `ambience` flag; the up-next model carries cover URLs.
+  When on, the up-next screen shows covers over a blurred cover-tinted backdrop
+  and the dual-screen console's following list shows covers. Cover layouts apply
+  only when a cover exists; with the setting off the screens are unchanged.
 - `session-user-editor.js` owns shared stable-ID roster editing, selection, rename,
   ordered batch dragging and deletion. `app.js` connects it to authoritative
   snapshots and HTTP actions,
@@ -265,12 +320,26 @@ reconnections reuse that sheet; a missing item cannot submit playback commands.
   measured space participates in result capacity. Desktop headings stay visible.
 - `styles.css` owns component visuals and tokens. `host-layout.css` adapts
   placement, available space and touch geometry without a second component
-  renderer. A shared component change must reach both native Hosts from that
-  shared definition; a layout preference alone does not establish this.
+  renderer. A shared component change must reach the affected desktop, Android and iOS
+  Hosts from that shared definition; a layout preference alone does not establish this.
+
+`ui-surfaces.css` owns the accent-background primary action with its theme-paired
+foreground, neutral/destructive roles and shared setting switches. Routine
+update checks and diagnostics remain secondary; an eligible update may use the
+primary role. Mobile field/action focus stays inset, and a filled primary uses
+its paired foreground for a visible inner outline. Desktop retains its outer
+focus treatment. Help opens from the actual named info button, not the surrounding
+label or action row; its 32px desktop / 44px coarse-pointer slot occupies normal
+layout space. Switch labels retain their associated row target without overlapping
+neighbors, while the 48×30px visual track remains fixed. Normal ear-monitor
+On/Off text is redundant with the switch and stays hidden; saving/error feedback
+and the stable accessible name remain. Gacha's scope tabs start 12px below their
+dialog header and use a pointer cursor when enabled. Clearing history is a
+destructive action with a scope-specific confirmation, not a primary completion.
 
 Platform adapters stay narrow:
 
-- Android links the shared Rust application services in process, with no Python
+- Android and iOS link the shared Rust application services in process, with no Python
   backend, sidecar or media-CLI requirement. Pure domain logic stays independent
   of Tauri, FFI transport and platform adapters.
 - Desktop Tauri owns window preferences, native dialogs, exports, validated
@@ -280,21 +349,30 @@ Platform adapters stay narrow:
   permission/share dialogs and APK verification/system installation consent.
   `android-host.js` contains only Android window/display hooks. Its playback,
   export and presentation adapters remain separate from the shared UI.
+- iOS uses exact main-frame/origin/document-scoped bridges for Files/sharing,
+  scene presentation and its restricted Release opener. The Playback toolbar
+  Remote action uses a separate ephemeral WKWebView with no Host bridge;
+  Rust owns the Host suspension/return contract. Device permission and native
+  lifecycle checks do not transfer to an arbitrary peer Remote page.
 - `host-updates.js` supplies one update action interface to the shared controls.
   Desktop uses the private shell activation boundary; Android uses its APK
-  adapter and Rust operation settlement. Neither can enter the other's installer.
-  See [native desktop deployment](native-desktop.md) for supported installation
-  layouts and the Preview 1 macOS transition limitation.
+  adapter and Rust operation settlement. iOS only checks GitHub versions and
+  opens an admitted Release page; it has no update-package installer. Its
+  preferences currently remain origin-localStorage rather than the native
+  desktop/Android preference adapters. See [upgrading](upgrading.md) and the
+  platform guides for the actual persistence and installation boundaries.
 
-Tauri embeds the same maintained `static/` directory for Android. Desktop
+Tauri embeds the same maintained `static/` directory for Android and iOS. Desktop
 bundles stage that directory alongside the native backend. The desktop startup
 and update validators require the shared layout/session/update modules, so a
 package missing these resources fails explicitly.
 
-Android remains a preview. Background playback, external display/audio routing
-and device-specific WebView behavior retain their documented limitations;
-sharing the interface does not certify long sessions or casting. Desktop
-feature parity and platform acceptance remain separate from UI convergence.
+Mobile native capabilities remain subject to each platform guide. Android
+service/lock handling is not an iOS background guarantee, and the current iOS
+path has no PiP keep-alive implementation. Shared UI and modern desktop browser
+checks do not certify device WebViews, long sessions, physical output or
+casting. The iOS Host/Audience capability fallback does not apply automatically
+to the isolated peer Remote; its page resources remain peer-owned.
 
 ### V7 scanner, selection and bounded result geometry
 
@@ -303,7 +381,7 @@ first frame with centered `object-fit: cover`, without scale/size transitions.
 The decoder receives that same visible source rectangle; image imports still
 use their entire image. Lens autofocus/zoom behavior is a separate device gate.
 
-Closed runtime selects retain native selection semantics, 34px pill geometry
+Compact preference selects retain native selection semantics, 34px pill geometry
 and a 1px `--line` boundary in each theme. Fixed heading/label/status chrome
 suppresses selection; inputs, copyable links, user prose and diagnostic/error
 details retain native copying. This does not install a document-wide gesture

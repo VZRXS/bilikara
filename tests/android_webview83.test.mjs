@@ -11,6 +11,61 @@ const executable=process.env.BILIKARA_TEST_CHROMIUM83;
 test('WebView 83 generated syntax/layout assets are reproducible; pinned vendor DSP is unchanged', async()=>{
   for(const [name,output] of await artifacts()) assert.equal(readFileSync(new URL('../static/'+name,import.meta.url),'utf8').replace(/\r\n|\r/g,'\n'),output,name);
 });
+// WebView 83 drops declarations it cannot parse (color-mix(), container query
+// units). Each must sit inside a matching @supports block or follow a
+// same-property fallback in its rule; cq* may appear only as the fallback of
+// var(--legacy-cq*, …). Gaps already present at a1b82b8a are listed by selector.
+function unguardedLegacyFeatures(css) {
+  css = css.replace(/\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, ' '));
+  const problems = [];
+  const walk = (text, preludes) => {
+    let index = 0, start = 0; const seen = [];
+    while (index < text.length) {
+      const char = text[index];
+      if (char === '{') {
+        const prelude = text.slice(start, index).trim();
+        let depth = 1, end = index + 1;
+        while (end < text.length && depth) { if (text[end] === '{') depth++; else if (text[end] === '}') depth--; end++; }
+        walk(text.slice(index + 1, end - 1), [...preludes, prelude]);
+        index = end; start = index; continue;
+      }
+      if (char === ';' || index === text.length - 1) {
+        const declaration = text.slice(start, char === ';' ? index : index + 1).trim(), colon = declaration.indexOf(':');
+        if (colon > 0 && !declaration.startsWith('@')) {
+          const property = declaration.slice(0, colon).trim(), value = declaration.slice(colon + 1);
+          const mix = /color-mix\(/.test(value);
+          const container = /(?<![\w-])\d*\.?\d+cq(?:w|h|i|b|min|max)\b/.test(value.replace(/var\(--legacy-cq[a-z]+,\s*\d*\.?\d+cq[a-z]+\)/g, ''));
+          const guarded = preludes.some(prelude => prelude.startsWith('@supports') && (mix ? /color-mix/.test(prelude) : /cq|container/.test(prelude)));
+          const fallback = seen.some(entry => entry.property === property && !entry.unsupported);
+          if ((mix || container) && !guarded && !fallback) problems.push(`${preludes.filter(prelude => !prelude.startsWith('@')).at(-1)} | ${property}`);
+          seen.push({ property, unsupported: mix || container });
+        }
+        start = index + 1;
+      }
+      index++;
+    }
+  };
+  walk(css, []);
+  return problems;
+}
+const legacyFeatureBaseline = new Set([
+  'styles.css :: .category-browser-card-name | padding',
+  'styles.css :: .category-browser-card-name | font-size',
+  'ui-surfaces.css :: :root | --host-control-pressed-bg',
+  'ui-surfaces.css :: :root:not([data-ui-client="remote"]) :-webkit-any(.banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close):hover:not(:disabled) | background-color',
+  'ui-surfaces.css :: :root:not([data-ui-client="remote"]) :is(.banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close):hover:not(:disabled) | background-color',
+  'ui-surfaces.css :: :root .tag-letter-button.active | background',
+]);
+test('WebView 83 stylesheets guard color-mix() and container units with fallbacks', async () => {
+  const problems = [];
+  for (const [name, output] of await artifacts()) {
+    if (!name.endsWith('.css')) continue;
+    for (const problem of unguardedLegacyFeatures(output)) problems.push(`${name.slice('compat83/'.length)} :: ${problem}`);
+  }
+  assert.deepEqual(problems.filter(problem => !legacyFeatureBaseline.has(problem)), [], 'new WebView 83 gaps');
+  assert.deepEqual(unguardedLegacyFeatures('a{color:red;color:color-mix(in srgb,red,blue)}@supports (color:color-mix(in srgb,red,blue)){b{color:color-mix(in srgb,red,blue)}}c{width:calc(var(--legacy-cqw, 1cqw) * 4)}'), []);
+  assert.deepEqual(unguardedLegacyFeatures('a{box-shadow:0 0 0 1px color-mix(in srgb,red,blue)}b{width:4cqw}'), ['a | box-shadow', 'b | width']);
+});
 test('WebView 83 generation has an explicit portable LF/CRLF text boundary', async t => {
   const directory=mkdtempSync(path.join(tmpdir(),'bilikara-webview83-crlf-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const expected=await artifacts();

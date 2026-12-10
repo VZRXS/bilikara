@@ -52,8 +52,8 @@ assert.ok(contains("#remote-av-sync-panel .remote-input-wrap input[type=\"number
 },
 async test_host_and_remote_contextual_info_markup_is_accessible_and_audited() {
 let advanced, metadata_popover, playback_controls, playback_sheet, volume_panel;
-const advancedStart = sourceIndex(this.host_html, 'id="settings-playback-title"');
-advanced = this.host_html.slice(advancedStart, sourceIndex(this.host_html, 'class="cache-panel-footer"'));
+const advancedStart = sourceIndex(this.host_html, "id=\"cache-advanced-inline-view\"");
+advanced = this.host_html.slice(advancedStart, this.host_html.indexOf("</section>", advancedStart));
 assert.deepEqual(countOccurrences(advanced, "class=\"cache-advanced-info-button\""), 4);
 assert.deepEqual(countOccurrences(advanced, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 4);
 assert.deepEqual(countOccurrences(advanced, "data-i18n-aria-label=\"common.moreInfo\""), 4);
@@ -96,7 +96,7 @@ volume_panel = playback_sheet.slice(sourceIndex(playback_sheet, "id=\"remote-vol
 assert.ok(contains("remote-info-button", volume_panel));
 assert.ok(contains("aria-describedby=\"remote-volume-info\"", volume_panel));
 assert.ok(contains("data-i18n=\"player.volumeBoostHelp\"", volume_panel));
-playback_controls = this.host_html.slice(sourceIndex(this.host_html, "id=\"av-sync-panel\""), sourceIndex(this.host_html, "id=\"host-workspace-settings\""));
+playback_controls = this.host_html.slice(sourceIndex(this.host_html, "id=\"av-sync-panel\""), sourceIndex(this.host_html, "id=\"host-workspace-region\""));
 assert.deepEqual(countOccurrences(playback_controls, "class=\"playback-contextual-info-button"), 3);
 assert.deepEqual(countOccurrences(playback_controls, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 3);
 assert.ok(!contains("aria-hidden=\"true\">?</span>", playback_controls));

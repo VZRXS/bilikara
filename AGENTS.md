@@ -9,28 +9,57 @@ This document provides operational guidance, architectural rules, and validation
 - **Precedence Rule**: The closest applicable `AGENTS.md` file takes precedence over root guidance.
 - **User Instruction Precedence**: The user's explicit task instructions take precedence over general repository guidance.
 
-## 2. Current Architecture
+## 2. Architecture and source map
 
-bilikara is a karaoke system supporting Bilibili and YouTube, consisting of a Host (PC display & desktop application) and a Remote (Mobile controller).
+bilikara has a Host, a Remote (the song-request/controller client), and optional
+Audience/receiver outputs. Hosts run on desktop, Android and iOS; a phone is not
+necessarily a Remote. A Pure K room is a receiver. Asking a Remote phone to scan
+that room's QR assists the Host; it does not reverse those roles.
 
-The architecture consists of the following primary layers:
+Read the implementation and the matching durable guide before changing a
+platform boundary. A function name, old comment, build target or screenshot
+alone does not establish a working capability. Trace the entry, bridge,
+authoritative operation, platform registration, resources and terminal result.
 
-- `static/`: Frontend Host and Remote user interfaces built with vanilla JavaScript, HTML5, and CSS3. UI components use state-driven re-rendering and subscribe to real-time state updates via Server-Sent Events (SSE) at `/api/events`. Bundled and served by the Host server or packaged into the Tauri desktop shell.
-- `bilikara/`: Retained Python source Host transport and compatibility adapter, used by development workflows and tests, not native desktop products or their build imports. Handles legacy HTTP/SSE routing (`http.server.ThreadingHTTPServer`), persistence I/O derived from Rust snapshots, trusted tool configuration, BBDown preparation and retained yt-dlp orchestration/source-mode media CLI compatibility, version checks/updates, and frozen Python compatibility references. `PlaylistStore` is an AppState/persistence adapter, not a mutable state authority.
-- `rust/`: Shared typed Rust domain core crate (`bilikara_rust`). Native products link its `rlib`; the `cdylib` and C ABI remain for Python compatibility/integration tests and source workflows. Implements pure, deterministic business logic domains.
-- `rust-runtime/`: Typed Rust runtime and application-services crate (`bilikara_runtime`), compiled as both `cdylib` and `rlib`. Owns the process-wide authoritative `AppState`, production native HTTP/SSE Host, Rust Native cache/runtime services and operational I/O such as the independent HTTP media downloader. Its C ABI remains for the legacy Python adapter and tests; native products link Rust directly.
-- `scripts/`, `media-libav/`: Platform recipes, independent verification and retained compatibility tooling. Replaced Python desktop/libav construction references and their dedicated tests are retired; normal native desktop construction uses `xtask` and must not execute Python or import `bilikara` application modules. Shared package validation belongs in the tooling layer.
-- `xtask/`: Independent Rust build and package-verification tool for adjacent desktop development preparation, ordinary release construction/assembly, libav prerequisites/cache and pinned build-time BBDown acquisition (`prepare-bbdown`). `prepare:desktop`, Tauri's development hook and `npm run build` use it; CI uses its shared backend/assembly entries around the existing Tauri build and native checks. Libav shell/MSVC recipes use its C-only cache, library probe, companion and dependency/metadata stages. It must not invoke Python or link the application Runtime. The extracted native package gate uses `verify-native-desktop` with isolated actual Host execution; remaining Python verification drivers stay separate. Native business tests use `npm run test:native-host` with test-only Node transport and actual isolated Rust processes; foreign-platform fixtures do not qualify native Windows/macOS products.
-- `media-engine/`: Native GStreamer playback engine crate (`bilikara_media_engine`), linked by the Linux desktop shell for v0.9 Preview 1. It executes one already-authorized program per pipeline (independent video/audio sources, pitch, signed AV delay, exactly-once EOS) and never selects Next, reorders the queue or writes history. Frames are composited by the shell beneath the WebView; they never cross JavaScript IPC. See `docs/media-backend.md`.
-- `src-tauri/`: Tauri 2 desktop shell providing native windowing, system tray integration, and cross-platform desktop application packaging.
-- `tests/`: Node desktop construction contracts and entry checks run via `npm run test:desktop-build`, using actual xtask and compiled native fixtures with independent expectations. `test:libav-wrapper` checks the real shell helper; required `test:libav-prerequisites` checks actual prepared libraries, shim/sanitizers, collection and cache after CI exports the native prefix. Frontend behavior/source contracts use `test:frontend`; Remote asset-copy checks use `test:remote-sync`, and auxiliary asset/metadata/workflow contracts use `test:auxiliary`. Native HTTP/catalog/SSE orchestration uses Node; `test:native-smoke` covers compiled process fixtures and separate macOS Tauri acceptance. Its locked manifest checks follow native Cargo graph preparation; required GUI checks use isolated extracted native apps. Remaining Python `unittest` covers source Host/legacy/FFI and operational consumers, including native library loading (`BILIKARA_REQUIRE_RUST_LIB=1`). Native package/GUI qualification remains a separate artifact gate.
+| Layer | Owner and entry |
+| --- | --- |
+| `rust/` | Shared typed, deterministic domain policy (`bilikara_rust`). Native products link its `rlib`; the C ABI remains for the retained source Host and compatibility tests. |
+| `rust-runtime/` | The sole mutable `AppState`, native HTTP/SSE Host, authentication, checkpoints, queue/cache services, cast sessions, exports and update services. Native products link Rust directly. |
+| `src-tauri/` | Tauri desktop/mobile shell, platform lifecycle, native display/media integration and narrowly scoped bridges. Desktop supervises `bilikara-desktop-host`; mobile embeds the Host in its process. |
+| `src-tauri/gen/android/` | Maintained Android Gradle/Kotlin/Java project and platform adapters. Do not overwrite it by indiscriminate regeneration. |
+| `src-tauri/gen/apple/` | Generated and ignored Xcode output. Keep durable inputs in `src-tauri/`, `scripts/ios*.mjs` and the existing build recipes, not in generated files. |
+| `static/` | Shared vanilla JS/HTML/CSS Host, Remote and Audience. State comes from authorized Rust snapshots/events; UI state, rendering and input remain frontend responsibilities. |
+| `media-engine/` | Linux GStreamer execution of an already-authorized program. Other native playback candidates use the shared native-worker contract and their platform sinks. Engines do not own the queue or history. |
+| `xtask/`, `media-libav/`, `scripts/` | Independent native preparation, libav/source-kit construction, package verification and CI tooling. Native desktop construction uses xtask without importing the Python app or linking the application Runtime. |
+| `deprecated/bilikara/`, `deprecated/run_source.py` | Retained Python Host, transport/FFI adapters and frozen references; the explicit stdlib runner preserves the logical `bilikara` import in its own process tree. No root package shim, native payload or native-build import. Active standalone Python tools stay in `scripts/` by responsibility. |
+| `tests/` | Domain, actual native Host, browser, platform, packaging and compatibility tests. Each evidence class has its own prerequisites and acceptance boundary. |
 
-## 3. Backend Ownership After Phase 2
+Key guides:
 
-Phase 2 is complete. Its existing Python reference implementations may remain
-frozen for compatibility and historical equivalence testing, but its rule of
-creating a complete Python fallback for each Rust migration no longer applies
-to new work.
+- [Native desktop and storage](docs/native-desktop.md),
+  [media execution](docs/media-backend.md),
+  [cast authority](docs/purek-media-output.md), and
+  [ear monitoring](docs/ear-monitor.md).
+- [Android Host](docs/android-host-beta.md), [Android layout](docs/android-layout.md),
+  and [iOS Host, trust, compatibility and device gates](docs/ios-host.md).
+- [UI decisions and exceptions](docs/v0.9-ui-design-audit.md),
+  [shared component owners](docs/ui/component-ownership.md), and §5 below.
+- [CI, Bundle and source provenance](docs/ci.md), the actual
+  `.github/workflows/` / `.github/actions/`, `package.json` and
+  `scripts/ci_tests.mjs`. [Media rebuild recipes](media-libav/REBUILD.md) own
+  native library/source-kit requirements.
+
+Use manifests and approved behavior at the current branch as the baseline.
+Historical release/phase labels do not override current contracts. If code and
+a durable guide disagree, inspect the complete behavior and approved decisions,
+then update the affected contract with the change; do not silently choose the
+less restrictive statement.
+
+## 3. Backend ownership and frozen compatibility
+
+The Rust-core convergence is complete. Existing Python domain references stay
+frozen for compatibility and historical equivalence tests. New Rust work does
+not require a matching Python implementation.
 
 For all **new backend or business functionality** from this point forward:
 
@@ -44,8 +73,6 @@ For all **new backend or business functionality** from this point forward:
   when Rust cannot execute it. Do not silently add a Python semantic fallback.
 - New stateful backend features must extend the authoritative Rust `AppState`;
   they must not create Python-owned state or a parallel authority.
-- This boundary is not a new "Phase 3." The current architectural milestone is
-  **v0.8 Preview 2 stabilization after Rust Core Convergence**.
 
 Pure deterministic policy remains a good small Rust-domain boundary when all
 of the following criteria are met:
@@ -105,32 +132,25 @@ available for isolated tests or a deliberate import.
 the native data root; it does not select a different backend. See
 `docs/native-desktop.md` for layouts, builds, storage and explicit legacy import.
 Packaged Windows/macOS update installation uses the shared Rust installer and
-private shell lifecycle boundary. **v0.8.0-preview.2 has been released** with
-this Rust desktop runtime. Current work stabilizes that baseline and scopes
-remaining Python to tooling, testing, compatibility or development workflows;
-it is not another desktop migration. Per-platform validation is still required
-for each subsequent change.
+private shell lifecycle boundary. Android and iOS have different update paths
+described below; do not route mobile packages through the desktop installer.
+Per-platform build, package and device validation remain separate requirements.
 
-The retained legacy Python Host has the following adapter responsibilities.
-They are not dependencies of normal native desktop launch or packaging; the
-native product uses the shared Rust services and native Host adapters. Keep UI
-and shell responsibilities in their existing layers:
+The retained Python source Host adapts HTTP/SSE, FFI values, environment/tool
+facts and filesystem persistence derived from Rust snapshots. Its existing
+source-mode yt-dlp/media-CLI compatibility, legacy BBDown preparation and
+trusted login transport remain operational adapters. Rust Native, DownKyi and
+the retained Source BBDown cache admission/execution/publication, plus aria2c
+preparation, are Rust-owned. Source yt-dlp orchestration retains its existing
+adapter boundary. v0.9 native products no longer bundle, discover or execute
+BBDown. Do not move these business rules back into Python. Frontend DOM/input/rendering stays
+in `static/`; native lifecycle, menus, windows and platform UI stay in the shell.
+Packaged FFmpeg/ffprobe executables remain retired; test fixture generators do
+not authorize a product fallback to those tools.
 
-- DOM event handling, button states, modal behavior, toast notifications, and UI rendering (`static/`).
-- HTTP request/response routing, SSE connection lifecycle, cookies, URL fetching, and API endpoints (`bilikara/`).
-- Retained Host filesystem I/O, archive extraction, and system paths. Export font discovery/rendering and archive assembly belong to Rust Runtime.
-- Retained subprocess execution and management for `yt-dlp` and existing source-mode media CLI compatibility. BBDown and DownKyi/aria2c download execution is shared Rust-owned. Python retains BBDown preparation and trusted configuration/login/status transport; aria2c preparation also belongs to Rust. Packaged FFmpeg/ffprobe executables remain retired.
-- Host runtime capability detection and environment variable evaluation.
-- Real-time clock acquisition and timestamping.
-- Atomic state-file reads/writes, legacy-shape loading, backup/archive file handling, and persistence-error reporting. All semantic data written by Python is derived from Rust snapshots.
-- Retained cache scheduling, retries, cancellation, and execution for explicit yt-dlp and its existing media CLI compatibility. Its projections are committed through Rust AppState. Native, BBDown and DownKyi admissions, execution and publication are owned by shared `rust-runtime` services.
-- Tauri application lifecycle, native menus, and OS shell integrations (`src-tauri/`).
-
-These are retained adapter and I/O responsibilities, not Python application-core
-ownership. Existing operational code may be maintained for release safety, but
-new stateful backend capabilities belong in Rust AppState.
-
-P03 releases only the former `bilikara/playlist_export.py` subsystem freeze.
+The established playlist-export exception releases only the former
+`deprecated/bilikara/playlist_export.py` subsystem freeze (the logical import
+remains `bilikara.playlist_export`).
 CSV/image interpretation, layout, font discovery/fallback/cache/prewarm, PNG and
 multi-page ZIP encoding now belong to Rust. Python retains the public entry
 signatures, configured asset-root transport, native output validation and HTTP
@@ -146,7 +166,7 @@ interpret a backend EOS observation as authority to select Next or write history
 
 ### Network cast authority (DLNA / Pure K)
 
-The ported R1 cast session (`rust-runtime/src/native_host/cast_session/`, state in
+The shared cast session (`rust-runtime/src/native_host/cast_session/`, state in
 `native_session.cast`) is the only authority for receiver discovery, connection,
 Pure K registration, delivery, control, diagnostics and the store self-test.
 `media_output`, `player_control_command`, `purek`, `ktv_assistance` and
@@ -161,9 +181,16 @@ they are not written before native startup is Ready, and the desktop import tool
 neither converts nor validates them (a native directory copy carries the file
 unchanged). The same storage and Ready boundary applies to `host-network.json`,
 which holds the preferred listener port and same-SSID switch preference.
-Self-test sample B ships in the desktop resource directory
-(`cast-samples/`, outside the frontend dist) and as Android APK assets unless
-`bilikara.includeCastSamples=false`. See `docs/purek-media-output.md`.
+Self-test sample B ships in desktop `cast-samples/` resources outside frontend
+dist, in Android APK assets unless `bilikara.includeCastSamples=false`, and in
+the iOS device app bundle through the checked XcodeGen resource inputs. The
+shared loader verifies bounded size and checksum; final-package inspection is
+separate from code-level availability. Never delete or rewrite signed sample
+resources. See `docs/purek-media-output.md` and `docs/ios-host.md`.
+Normal Pure K Disconnect may retain an already Host-authorized room for later
+reconnection. A retained room or historical error is not an active output
+lease. Preserve actual busy/phase/ownership checks, receiver deregistration,
+assistance-grant expiry and late-callback generation checks.
 Home Dolphinstar QR codes use the bare official Remote URL and a strict private
 IPv4/port credential parser, distinct from KTV wrappers. Scanning only prepares
 the room; an explicit connection check registers the Host's own routed IP.
@@ -205,6 +232,71 @@ bounded private departure audit out of public snapshots and credential/song data
 The independent stress oracle must check exact local order deltas, stable-cursor
 insertion and conservation, not assert a global rebuild after every operation.
 
+### Native platform and trust boundaries
+
+- **Desktop:** Keep the private shell/Host boundary, extracted-package checks,
+  native filesystem rules and actual Windows/macOS/Linux behavior. A browser
+  marker or Linux fixture cannot qualify another platform's windowing, signing
+  or audio implementation.
+- **Android:** The shared in-process Host uses its admitted loopback WebView.
+  Remote handoff follows its existing pause/disconnect/room-stop and observed
+  process-exit/restart path. The Remote Activity has no Host bridge/listener.
+  Bundled Remote resources come from the APK's explicit asset list; API/events,
+  media and signaling remain on the admitted network origin. Preserve the
+  documented single-session fallback to the same peer page, network/proxy
+  restrictions, identity/cookie continuity and explicit return semantics.
+- **iOS Host:** Startup and the NativeJson/UIKit bridges admit only the owned
+  main Host document at the exact origin/path, with frame/view/document checks.
+  Preserve typed request allowlists, bounded requests, retirement and late-reply
+  rejection. Do not expose general Tauri IPC to HTTP, Remote, login or Audience
+  pages. Platform operations remain narrow, separate capabilities.
+- **iOS in-app Remote:** The Playback toolbar switch opens a separate,
+  nonpersistent WKWebView with no Host scripts/bridge. Revalidate the precise
+  LAN/public target and main-frame navigation natively. Rust AppState owns the
+  Host suspension lease; pause/FIFO drain and real renderer retirement precede
+  presentation. Conflicting controls/output changes return normal errors under
+  the same mutation lock. Do not swallow commands or fake acknowledgments.
+  Native close confirmation and Runtime release are distinct fences. Return
+  remains paused, restoring only a valid current program/track/position;
+  changed identities and a newer explicit Play invalidate stale restoration.
+  Keep cancellation, lost-reply attempt ownership, new-document recovery and
+  retired-document/BFCache guards. Android process restart and APK resource
+  interception are not iOS implementations. iOS currently loads the peer's own
+  Remote resources; it has no Android-style bundled Remote fallback.
+- **iOS compatibility:** `minimumSystemVersion` 15.0 is a deployment/build
+  floor, not a support claim. Native HTML dialog remains a real admission
+  requirement, excluding 15.0–15.3. The Host/startup/owned Audience adapters
+  target missing UI capabilities on 15.4+ without Chromium-83 CSS rewrites or
+  bridge permission changes. They do not certify historical WebKit or apply
+  automatically to the isolated peer Remote. Preserve strict capability failures
+  and the platform-specific standard/legacy selection policies.
+- **iOS exports and updates:** History CSV/images (ZIP for multiple images),
+  receiver-report JSON and diagnostic TXT/ZIP save through Files. Diagnostics
+  and receiver reports also use UIKit system sharing. Rust owns redaction and
+  prepared-download authorization, while native temporary files survive until
+  the terminal picker/share result. Keep cancellation/document checks and a
+  valid iPad popover anchor. Updates only compare public GitHub releases and
+  offer this project's release page through the restricted native opener.
+  Installed version is supplied by the shell. Update choices currently use
+  origin-localStorage, without the desktop/Android native persistence guarantee
+  across a changed Host port. There is no iOS update-package downloader,
+  installer, signing service or entitlement escalation.
+- **Platform limits:** Existing iOS cast/sample, audio-session and independent
+  Audience wiring is not proof of receiver output or background continuity.
+  SSDP depends on actual multicast entitlement/signing and LAN permission; the
+  standard iOS app does not request that restricted entitlement. Manual DLNA
+  URLs and authorized Pure K QR still require LAN access. Android's same-SSID
+  detection/switching and foreground-service/lock leases must not be advertised
+  as iOS capabilities. The current iOS path has no PiP/background keep-alive
+  implementation. A hidden video, playing silence or a build flag is not an
+  acceptance substitute. Preserve existing unavailable/error states.
+
+Platform capability changes require tracing UI visibility, bridge admission,
+implementation, compilation/cfg, permissions/resources, lifecycle and errors.
+Distinguish implemented software, unavailable platform support, a missing
+credential/entitlement and unverified hardware behavior in reports. Update the
+relevant platform guide and UI rules when that behavior changes.
+
 ## 5. UI Rules
 
 ### 5.1 Behavior baseline and shared ownership
@@ -214,23 +306,25 @@ The implemented component ownership pilot and executable-check scope are in
 appearance and global font tokens have one owner; client stacking and layout
 variants remain explicit.
 
-- Design reference order is Apple HIG, Microsoft Fluent/Windows, then Google Material/Android. Apply the current decisions in [docs/v0.9-ui-design-audit.md](docs/v0.9-ui-design-audit.md); superseded exceptions are inactive. Existing CSS materials, role-specific shapes and 44px visual geometry remain; effective touch targets require separate platform measurement. Only the supported native iOS UIKit UITabBar is actual system Liquid Glass; Web surfaces and the fallback dock are ordinary CSS.
+- Design reference order is Apple HIG, Microsoft Fluent/Windows, then Google Material/Android. Apply the current decisions in [docs/v0.9-ui-design-audit.md](docs/v0.9-ui-design-audit.md); superseded exceptions are inactive. Existing CSS materials, role-specific shapes and the ordinary 44px visual baseline remain; effective touch targets require separate platform measurement. Only the supported native iOS UIKit UITabBar is actual system Liquid Glass; Web surfaces and the fallback dock are ordinary CSS.
 - Primary sections (Playback, Queue, Request, Session Users, My) switch only by direct activation of their tabs. Content swipes never switch primary sections. Fixed page headings, Back/navigation bars, segmented/tab bars, query rows and toolbars cannot start a sub-tab swipe or preview; only noninteractive space inside the active content panel is eligible. Result pagers own their horizontal gestures over their rendered results, including boundaries/loading/empty states, and controls retain their own gestures. The blank space below a partly filled result page is not pager-owned: a gesture starting there is an ordinary content-panel sub-tab swipe (`result-pagination.js` and `subtab-swipe.js` apply the same start-point geometry). `subtab-swipe.js` recursively flattens only the active section's genuine sub-tabs. Host Queue/History has two leaves; Request has nine, including its independent Random workspace. Remote Request has its own eight-leaf scope. Back-stack pages, pagers, scrollers and standalone cards are not tab leaves. A direct parent tap may restore its remembered child; a swipe always selects the immediate eligible neighbor without wrapping. Commit the full route atomically and replace within-section history; preserve primary-click history and complete route restoration.
 - Desktop and landscape tablets share measured two-column admission: actual content width must fit the shared stage/workspace minimums plus gap, with enough block space. CSS and JavaScript consume the same `data-host-columns` result and rem-based minima; no iPad-only DOM or 1180px admission threshold. In two columns, prefer `inline-natural` or `inline-scrollable` controls while title, video and track strip stay fixed. Only the existing control tray scrolls; actual insufficient width/height retains the shared compact/overlay and popup fallbacks. Android uses the existing phone layout whenever the shared two-column admission fails. iPad and desktop retain their compact fallback. Geometry changes never remount media or recreate DSP.
 
-- Use the released **v0.8.0-preview.2 native desktop Host**, plus subsequently approved changes, as the current desktop behavior baseline. Preserve all approved Preview 1 behavior and later changes; Android previews do not redefine desktop behavior.
+- Preserve the current approved desktop behavior and its regression contracts. Mobile changes do not redefine desktop workflows; explicitly identify intentional platform differences.
 - Reuse shared components, actions, tokens and layout definitions across Host, local Remote and public Remote. Keep platform adaptations narrow; do not copy whole screens.
 - Mobile Host should reuse Remote's shared component/action/layout definitions whenever the same workflow fits, beginning with Request. Keep the source UID field, add/fetch and manual-refresh actions on one shared row; the input yields width instead of stacking ordinary phone controls. English Remote UID fields retain at least 128px; at 360px, action labels may wrap to two 18px lines at the ordinary 16px font size within the unchanged 44px height. Compact inline padding preserves single-line labels at wider phone widths; Chinese and Japanese retain their single-line treatment. Native Host's bounded page frame remains distinct from Remote's document scrolling.
 - Treat viewport size, input method and platform capabilities separately. Narrow desktop windows retain desktop navigation, tool rail, playback controls and mouse/keyboard operations. Width alone must not select Android workflows or hide supported desktop features.
+- Desktop/rail layout has a separate Tools & Devices destination for casting and LAN ear monitoring. Phone layout keeps the five existing dock sections and places those two device sections at the top of My → Settings, before Appearance. `host-layout.js` alone moves their original nodes and owns focus, visibility and inert state; device controllers must not independently move or duplicate them. Re-enter the owning workspace before restoring a moved control's focus. Desktop section headings remain outside their cards; phone sections include their headings in the same group surface as the other phone settings, without an extra inner card or Tools heading.
+- The desktop runtime popover and phone My keep cache occupancy/count, cache capacity, advance delay, quality, Hi-Res, default audio track for new requests and Bilibili login. Settings → Playback & downloads contains the original engine, downloader and automatic AV-delay-reset fields. Its quick-settings shortcut always reveals the group, scrolls the whole card into view and focuses the heading, even when compact Settings is already selected. Preserve each field's native control, bindings, capability gates and effective download/song-boundary semantics. Advanced & system maintenance remains one card containing the update, playback-repair, diagnostic and data subgroups; do not split them into extra top-level cards.
 - Do not expose manual screen-direction selectors in Host settings. Desktop adapts to window dimensions; Android Host locks the window to portrait if its landscape dimensions cannot admit both columns. A window that can fit both follows system rotation. Fullscreen playback can request landscape and restores the current windowed policy on exit. Ignore former manual direction preferences.
 - Native player fullscreen must hide the Host toolbar, tool rail and workspace at every desktop width, release narrow-layout stacking isolation, and restore them on exit without recreating media nodes. Test the native fullscreen path separately from browser DOM fullscreen, including high-DPI-sized logical viewports.
 - Windows native fullscreen must cover the monitor rather than its taskbar-excluding work area. Keep the fullscreen client area equal to the monitor bounds even when maximized, without an intermediate restore/maximize step. Preserve the original window placement for exit; serialize transitions on the native window thread, suppress system transition animations during the operation and exclude intermediate geometry from saved preferences. Validate both normal-window and maximized entry on Windows; browser layout tests do not verify the system taskbar.
 - Ordinary Host/Remote controls share a 44px height. Only Android's phone layout adopts Remote's two-row delay layout (four adjustment buttons, then reset/value/lock). Touch targets must not overflow native window chrome.
-- Android phone bottom navigation reuses desktop workspace icons, including their selected variants; Playback and My use matching outline/filled variants. Per V7, selection highlights the icon and text without an accent background block. Keep all five targets visible on one row, retain focus and pressed feedback, and respect reduced motion. Android uses native overlay scrollbars rather than desktop custom tracks; idle scrollbars should not remain visible. Login guidance follows the desktop surface instead of adding persistent mobile-only prose.
+- Android phone bottom navigation reuses desktop workspace icons, including their selected variants; Playback and My use matching outline/filled variants. Selection highlights the icon and text without an accent background block. Keep all five targets visible on one row, retain focus and pressed feedback, and respect reduced motion. Android uses native overlay scrollbars rather than desktop custom tracks; idle scrollbars should not remain visible. Login guidance follows the desktop surface instead of adding persistent mobile-only prose.
 - Phone My presents Bilibili login and playback/download as independent 14px rounded groups using the shared settings-group fill, 14px inner insets and 12px spacing, without an enclosing page card. Separate visible functions inside each group with theme-aware 1px inset dividers; do not put redundant lines between group cards. Settings uses the same grouped treatment: its section owns the card surface and contains the heading, with 14px page gutters, 14px inner insets/corners and 12px between groups. Collapsed single-row status groups such as Bilibili login use a 44px minimum height with compact vertical padding, retaining 14px side insets and ordinary font sizes; wrapping content may grow, and expanded QR content retains ordinary group padding. Page frames remain transparent against the continuous viewport backdrop, without a rectangular base. During My/Settings navigation, clip the covered part of the underlay at the moving page boundary so it cannot show through transparent groups or lower blank space. Resident My controls stay rendered beneath Settings during forward/back gestures; page visibility and inert state, rather than desktop popover state, control access. Align the compact login status with its heading at the right edge. The Settings entry uses the same 16px bold subheading style, retaining its ordinary full-row action shape, full touch target and 12px clearance from the preceding controls.
 - Android dock accent surfaces cap at 68px without reducing the five full-slot touch targets. Phone pages retain 14px outer gutters without first-level panel cards. My/Settings motion moves the original heading, Back control and divider with their page body, preserves measured bounds, focus and My's scroll offset, and leaves the dock stationary. Interactive Back cancellation and interrupted navigation restore the original header nodes and release temporary layers. Android result lists reuse Remote's shared pager and horizontal swipe. Source selection keeps paging available; a subsequent long press captures the gesture for dragging, while a short swipe still changes pages.
-- Android phone Request contextual tabs replace the primary tab row above the card; release the former header grid track. Phone Playback keeps its stage and track selector fixed without remounting media; only the inline white controls scroll. Playback retains its page behind the floating dock and its existing trailing scroll space. Android Queue/History and My/Settings scroll owners end at or above the dock's top. On iOS, portrait content extends behind the dock, while fixed pager/editing controls remain above it; retain 14px trailing content space so the last item can clear the dock by at least 12px, including Queue's whole-list fallback. My/Settings navigation moves the complete usable viewport width, with 14px content gutters inside the moving frame, and respects reduced motion. The soft keyboard overlays the stationary bottom dock; only content and transient messages avoid its inset. Keep equal 14px page side gutters; remove former card-owned padding from first-level content, keep bounded lists and bottom tools, and reserve reachable scroll padding above the dock/keyboard. Do not retain a former heading/list margin above the first visible control. Quick Request and Gatcha share their inner heading axis. Android audience output hides its own corner controls and follows the Host phone-access menu when showing or hiding its corner QR panel.
-- Validate desktop first, including the native 700px minimum width and mixed mouse/touch input, then Android. Adopt an Android improvement only when it preserves desktop workflows and demonstrates a benefit; record intentional behavior changes.
+- Android phone Request contextual tabs replace the primary tab row above the card; release the former header grid track. Phone Playback keeps its stage and track selector fixed without remounting media; only the inline white controls scroll. Playback retains its page behind the floating dock and its existing trailing scroll space. Android Queue/History and My/Settings scroll owners end at or above the dock's top. Android/iOS My/Settings and Queue/History scrollports end at the dock's top; only the continuous page backdrop extends underneath. Playback may retain its stage background behind the dock while its control scrollport stays above it. Keep the 14px in-flow trailing spacer, including Queue's whole-list fallback, and resident pager/editing tracks. My/Settings navigation moves the complete usable viewport width, with 14px content gutters inside the moving frame, and respects reduced motion. The soft keyboard overlays the stationary bottom dock; only content and transient messages avoid its inset. Keep equal 14px page side gutters; remove former card-owned padding from first-level content, keep bounded lists and bottom tools, and reserve reachable scroll padding above the dock/keyboard. Do not retain a former heading/list margin above the first visible control. Quick Request and Gatcha share their inner heading axis. Android audience output hides its own corner controls and follows the Host phone-access menu when showing or hiding its corner QR panel.
+- Validate shared desktop behavior, including the native 700px minimum width and mixed input, then the affected Android/iOS phone and tablet paths and Remote. Measure viewport size, input capability and platform separately; record intentional differences.
 - Presentation changes must preserve media nodes, playback state, pitch graphs, selections, rating drafts and in-flight guards. Do not recreate/reparent media or attach duplicate handlers.
 - Landscape tablets retain the shared Host layout and section-local touch/pen swipes. Fixed workspace headings, segmented controls, query fields and random-request tools exclude sub-tab gestures and preview motion, including their blank space. Only noninteractive space in the active content panel may start a section-local swipe; result cards retain pager ownership. Sliders, selection/editing tools, modal scopes and horizontal scrollers retain their gestures; mouse drags retain selection and ordinary control behavior. Do not select phone workflows solely to enable touch navigation.
 - Ordinary native Host windows use a 700px logical minimum width and 600px logical minimum height. Restore shorter saved heights at the current floor while retaining other preferences; cap the height floor to the selected monitor's usable area, including frame/DPI, so small displays remain usable. This is a native window constraint, not a CSS minimum that adds scrolling or an Android screen requirement.
@@ -245,7 +339,7 @@ For actions that start asynchronous operations or backend side effects:
 4. In `finally`, restore the original disabled state and text, and remove `aria-busy`.
 5. Never re-enable controls with a fixed short timer before the request completes.
 
-Immediate UI actions (open/close, expand/collapse, tabs, fullscreen, mute and local view switches) are exempt from busy guards.
+Immediate in-memory actions such as expanding a panel or switching tabs need no generic busy mask. A native/remote operation with an asynchronous acknowledgment still retains its transition, ownership and duplicate-activation guards until completion. Do not disable the cancellation path that is meant to end the pending operation.
 
 - Preserve snapshot-order validation and immediate playback/terminal-state updates. Revision/timestamp changes alone must not invalidate workspace rendering.
 - Preserve unchanged-content guards, node identity, open menus and pending actions when enhancing queues or other live lists.
@@ -263,9 +357,9 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 | Ordinary Host/Remote controls and single-line form fields | 44px; 16px | 14px rounded rectangle |
 | Dialog header text actions | 32px; 14px | Pill |
 | Dialog icon close | 32px; shared SVG mark | Circle; ordinary secondary fill |
-| Compact settings tools | 30px visual on desktop, 44px maintenance targets in touch-first phone Settings; 12px, weight 700 | Pill; 12px inline padding |
+| Compact settings/device tools | 30px visual on desktop, 44px maintenance targets in touch-first phone Settings; 12px, weight 700 | Pill; 12px inline padding; content-sized width for the standalone pipeline action |
 | Stacked export selects, both clients | 44px; 16px | 14px corners; visible theme-aware outline |
-| Runtime settings selects | 34px visual; 13px, weight 700 | Pill; native dropdown on every platform. iOS quality/downloader retain a 34px shell with a 44px native select hit target. |
+| Compact preference selects | 34px visual; 13px, weight 700 | Pill; native dropdown in both quick settings and Settings. iOS quality/downloader retain a 34px shell with a 44px native select hit target. |
 | Request segmented navigation, both clients | 48px track, including 4px vertical space at each edge; 16px | Shared segmented surface and active fill |
 | Pagination editor, both clients | 52px outer slot; 44px control row; 32px input centered inside it | Input 8px corners; four separate 44px square arrow targets. At viewport widths below 375px, previous/next and numeric entry remain visible; Home/End retain boundary access. |
 | Initial-letter buttons, both clients | 40px; 16px, weight 700; 6px gaps | 12px corners; lightly accented selection |
@@ -274,28 +368,32 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 | Compact request entries | 72px; title 14px/16px; metadata 12px/16px | 16px corners |
 | Settings group cards | Single-language 16px subheading | 14px corners and outline |
 | Info bubbles | 13px, weight 400; line height 1.45; maximum width 320px | 12px corners |
+| Info triggers | 32px desktop / 44px coarse-pointer box | Named button in normal layout, no negative margin or overlapping hit overlay |
+| Setting switches | 48×30px visual track; 24px thumb | Shared `ui-surfaces.css` owner; associated label owns its bounded row, with a 44px CSS minimum on coarse pointers |
 | Session-user editing tools | 44px circular icon targets; select-all uses the 30px compact tool definition | Reserve a 52px trash slot, including its 1.15 drag-over enlargement |
 
 - Action order follows the component role. Dialog footer groups place secondary/cancel actions before the primary completion action (left-to-right; preserve DOM and keyboard order). CSV and image export use equal neutral emphasis, with CSV first on both clients. Inline task forms retain their established workflow order (for example, request then queue-next); do not reverse every primary/secondary pair. Matching components share order across Host/local/public Remote.
+- Primary actions consume `--primary-action-bg: var(--accent)` and the theme-paired `--primary-action-color`. Retain the brand accent and global `--on-accent`; do not force white primary text or deepen every primary's background/hover. Routine checks, diagnostics and pipeline tools use their secondary role; an eligible update may use primary emphasis. A pair of adjacent controls does not itself require an outlined secondary. Clear history uses the destructive role, an explicit history-scoped accessible name/confirmation and its own clearing label.
 - Pills use a fully rounded radius (currently 999px). Circles constrain width, height and min/max-width equally so inherited button minima cannot stretch them.
 - Phone queue/history ellipsis controls use a 28px visual circle matching the adjacent 28px requester pill's end radius, with a 44px hit target. Pending/current badges share the same size, column width and title/requester inset; old width-only list rules must not enlarge phone pending badges. Queue/history menus use 8px gaps and 36px action surfaces with 44px non-overlapping hit targets. Phone row menus retain their node/anchor through 160ms entry and 120ms exit; rapid reopening cancels the old exit, closing actions are inert, and reduced motion is immediate. History cards keep equal content insets above and below their title/metadata block.
 - Compact tools include Check for updates and its Cancel action, Copy link, Identify display, Announcements and the Host current-song rating/next actions. Reuse the complete pill definition, not just its radius; a tool hidden by attribute stays hidden.
 - Domain actions such as room create/rebuild/close are ordinary controls, not compact tools or dismiss icons: 44px height, 16px text, weight 400, 14px corners and inline padding. Use the primary palette for create/rebuild and secondary for close, with an 8px gap and aligned text centers. Create/rebuild may fill the remaining row; close keeps its content width.
 - Volume and delay step/reset controls share the ordinary 16px font, theme-aware 1px outline and interaction states. Inline and floating playback controls retain the same typography and feedback; floating-panel prose does not change their inherited font. Their numeric wrappers retain the shared pill shape (999px), including Android phone layout, and share focus-within treatment.
-- Mobile Host and Remote fields use the shared field-focus tokens for a complete 2px inset outline, owned by the input or its numeric pill/search/select shell. Keep focus paint inside clipped scrollports without changing control dimensions or adding page padding. Preserve native dropdowns, checkbox/radio/range roles and the desktop Host's existing external halos.
+- Mobile Host and Remote fields and ordinary actions use the shared field-focus tokens for a complete 2px inset outline, owned by the control or its numeric pill/search/select shell. Filled primary actions use `--filled-action-focus-outline` in their paired foreground so the ring remains visible on the accent fill. Keep focus paint inside clipped scrollports without changing control dimensions or adding page padding. Preserve native dropdowns, checkbox/radio/range roles and the desktop Host's existing external halos.
 - Browse back actions share secondary fill, 16px normal text, 14px corners and inline padding, a theme-aware outline and no shadow. Use the client's ordinary height for category, name, artist, UP, favorites and advanced-catalog back actions; contextual navigation remains a separate role.
 - Select/input shape follows its control group: runtime selects beside pills/switches retain pills; stacked forms use rounded rectangles. Do not impose a single shape on every field.
 - Radio/checkbox controls use explicit native appearance, consistent sizing and visible focus. Never inherit text-field height or padding.
 - Refresh/regenerate icon actions are circular. Setting help icons sit beside their headings on both clients.
 - The DLNA switch only changes playback output and never opens Scan/Manage. An explicit standalone pipeline test starts through the output group's separate test action and does not require Pure K authorization or a receiver: use the real Rust L1 pipeline and local/Audience sink when its companion and local decoder are available; otherwise report unavailable and retain local Web playback. A selected, confirmed standard DLNA endpoint defaults to its admitted transport once per connection; unknown/incompatible advertisements and AirPlay screens do not imply DLNA-only. A subsequent manual off remains off. Keep Scan/Manage as separate explicit actions. Mobile connected devices open management; Desktop retains its disconnect shortcut. QR dialogs use the shared 20px content axis and 12px header/content gap; manual DLNA address entry is an advanced disclosure with a visible chevron.
-- The output group under Settings → Tools & Devices is the cast entry on every platform; the dual-screen menu has no cast panel and Android has no separate My cast card. Scan/Manage (`#purek-modal`) also lists discovered receivers as stable device rows with temporary/saved preference labels, an auto/file/live delivery selector and cancelable discovery. Device-row actions follow §5.2 busy guards and wait for the authoritative terminal snapshot; a preference revision conflict retries once only after confirming the device and action are still valid. Suspending output keeps the connection, platform lease and Pure K registration and restores local playback; only explicit Disconnect releases them. Clear transient output errors when the group or modal closes or the device/connection changes.
-- The compatibility test (store self-test) opens from a device row only while the snapshot has `cast.self_test`, as a large dialog above Manage (desktop undimmed, mobile shared dim backdrop); closing returns focus to the row, or to Manage when the row is gone. It has no second Pure K input: credentials come only from the prepared room on its matching row, and a mismatch is shown, not silently retried. Its start sequence is the only caller of `/api/cast/disconnect` with `retain_room: true`. Disconnect discards unconnected assistance candidates, including bounded recovery records, before advancing the room generation; retention never bypasses their grant lifecycle or lets an old candidate clear a newer Host room. Completed assistance handoffs retain ordinary connected-room semantics. The receiver-free pipeline test shows a live checking state, a cached-song prerequisite or a persistent scoped failure. Success uses a toast. The local preview provides its own Stop action. See the design audit for the relationship between Settings, runtime controls and tools.
+- The shared output group is reached through desktop Tools & Devices or the top of phone My → Settings; the dual-screen menu has no cast panel and phone My has no separate cast card. The heading owns the connection summary. Suppress only the redundant not-connected/local summary in the card; distinct output activity, recovery, prerequisites and failures retain their state owners. Scan/Manage (`#purek-modal`) also lists discovered receivers as stable device rows with temporary/saved preference labels, an auto/file/live delivery selector and cancelable discovery. Device-row actions follow §5.2 busy guards and wait for the authoritative terminal snapshot; a preference revision conflict retries once only after confirming the device and action are still valid. Suspending output keeps the connection, platform lease and Pure K registration and restores local playback; only explicit Disconnect releases them. Clear transient output errors when the group or modal closes or the device/connection changes.
+- The compatibility test (store self-test) opens from a device row only while the snapshot has `cast.self_test`, as a large dialog above Manage (desktop undimmed, mobile shared dim backdrop); closing returns focus to the row, or to Manage when the row is gone. It has no second Pure K input: credentials come only from the prepared room on its matching row, and a mismatch is shown, not silently retried. Its start sequence and ordinary Pure K Disconnect may use `retain_room: true` for an already Host-authorized room; retain the normal release/registration semantics. Disconnect discards unconnected assistance candidates, including bounded recovery records, before advancing the room generation; retention never bypasses their grant lifecycle or lets an old candidate clear a newer Host room. Completed assistance handoffs retain ordinary connected-room semantics. The receiver-free pipeline test shows a live checking state, a cached-song prerequisite or a persistent scoped failure. Success uses a toast. The local preview provides its own Stop action. See the design audit for the relationship between Settings, runtime controls and tools.
 - While a receiver owns playback without the live L1 pipeline (`media_output.pipeline_level !== "L1"`), Host key-shift and delay controls are disabled, with the reason reachable from their info bubbles through separate `host-*-network-dsp` description nodes; they re-enable for L1, local and standalone native output. Never infer L1 from receiver metadata. L1 changes during casting reach the receiver after the roughly 1.9 s delivery lead; do not present them as immediate.
 
 ### 5.4 Interaction, focus and motion
 
 - **Remote:** no hover-only styling or pointer-hover help, even with a mouse. Retain click/tap help, keyboard focus and pressed/busy/disabled feedback. Scope shared Host hover rules away from Remote.
 - **Host input capabilities:** hover-only appearances and previews require `(hover: hover) and (pointer: fine)`. Keep focus, selected/expanded and pressed rules outside that condition. Touch-generated compatibility mouse events must not trigger hover help or pause banner countdowns; explicit focus still retains its existing behavior.
+- A dedicated info button owns its help hover/focus, not the surrounding setting label, heading or blank row. Keep click/tap and keyboard access. A switch's associated label may toggle within its own row, but its hit region must not overlap adjacent controls; retain the fixed visual track. Ear-monitor On/Off captions stay hidden because the switch already expresses that state; preserve its stable accessible label, `aria-checked`, saving live status and existing error feedback.
 - **Host ordinary controls:** preserve the component's border/lift feedback on hover-capable fine pointers. Volume, delay, initial-letter and browse-back buttons share 120ms feedback, a 1px hover lift, the shared hover surface and accent outline; pressing restores their position and uses the shared darker surface and focus-border color. Numeric wrappers retain shared focus-within treatment.
 - **Top management/menu triggers, Host and Remote:** keep the normal surface and text colors when expanded, strengthen the theme-aware accent outline, and use the shared darker surface when pressed. Retain 120ms color transitions, visible keyboard focus and reduced-motion handling. Keep size, position and shadow fixed so anchored menus do not move. Host alone strengthens the outline on hover; Remote has no hover-only feedback. Full menus open by click/Enter/Space, with the Host phone QR hover preview remaining a separate annotation.
 - **Host dismiss icons:** blend 12% ink into the secondary background and use the existing danger icon color. Transition colors over 120ms; never translate or scale on hover or activation. This rule does not apply to labeled domain actions such as Close room.
@@ -323,6 +421,7 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 ### 5.6 Panel geometry, positioning and spacing
 
 - The panel container owns outer padding; first/last content blocks add no redundant padding/margins. Hidden status, actions and content must not reserve layout tracks or gaps.
+- Gacha scope tabs start `--panel-header-content-gap: 12px` below the dialog header, separately from their following content gap. Keep that spacing with the panel/shared owner. Enabled tabs use the pointer cursor; disabled tabs use the unavailable cursor, retaining selected/focus semantics and the existing list scroll owner.
 - Dialog titles use 18px/24px typography and at least a 32px title row. Retain 20px title/side insets; header actions align with the first-line center, not the center of a wrapped title block.
 - A dismissible dialog has one close icon inside its upper-right corner. Close and neighboring header actions share the ordinary secondary background token, not a separate palette.
 - Compare rendered top/right action bounds, including border and title-centering offset. The current 20px inset and -4px offset put action backgrounds 16px from both inner edges. Move adjacent actions as one group and preserve their gaps/touch areas; the rule also applies to absolute close icons.
@@ -343,7 +442,7 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 - Bilingual pairs describe the same feature. Chinese/Japanese use its full English title as eyebrow; English uses the corresponding Chinese title. Host/Remote and dynamic headings remain equivalent. Compact navigation labels do not supply full section headings; playback status and individual control labels are not bilingual pairs.
 - Settings groups use single-language 16px subheadings.
 - Browse loading, selection hints and empty results use one plain centered muted 13px/1.5 status block with 8px vertical padding and no filled card. Place it directly below relevant controls/content, at the start of the list region, never at the bottom of a tall Host panel or duplicated in a footer. Remote may naturally end below it because its panel shrinks to content.
-- Put explanatory guidance in the shared heading-adjacent info button by default. Keep essential prerequisites, actionable status/errors and short text that does not affect layout visible. Phone Host page titles use one 80px toolbar on Android/iOS: a shared 27px title axis and restored localized 12px/16px subtitles below it; a narrow subtitle may ellipsize without losing its DOM text. The single-line Playback brand centers vertically with its action row; other sections retain the shared title/subtitle axes. First-level panels are transparent and unframed; contextual tabs and list content use the reclaimed page area. Queue/history tabs retain at least 12px before the first song, while song rows use 8px vertical padding. Toolbar actions match the home dual-screen/phone-access height and vertical alignment only; retain translated text labels, content widths and existing role-specific shapes. Desktop/Remote retain bilingual heading pairs. Phone Settings uses a back action with an SVG chevron, without a duplicate large title. Audit controls by role: compact tools and login status actions must not inherit the 44px ordinary-action size.
+- Put explanatory guidance in the shared heading-adjacent info button by default. Keep essential prerequisites, actionable status/errors and short text that does not affect layout visible. Phone Host page titles use one 80px toolbar on Android/iOS: a shared 27px title axis and restored localized 12px/16px subtitles below it; a narrow subtitle may ellipsize without losing its DOM text. The single-line Playback brand centers vertically with its action row; other sections retain the shared title/subtitle axes. First-level panels are transparent and unframed; contextual tabs and list content use the reclaimed page area. Queue/history tabs retain at least 12px before the first song, while song rows use 8px vertical padding. Toolbar actions match the home dual-screen/phone-access height and vertical alignment only; retain translated text labels, content widths and existing role-specific shapes. Desktop/Remote retain bilingual heading pairs. Phone Settings uses a back action with an SVG chevron, without a duplicate large title. Audit controls by role: compact desktop tools and login status actions retain their compact visual geometry; touch-first phone Settings still uses the full targets in §5.3.
 - Session-user guidance appears only in the empty list state; populated lists do not keep an instructional message or help button. The empty-session prerequisite uses the same bold accent as Request, with regular muted editing guidance directly below.
 - Preserve actionable errors through their existing error/toast owner. Empty display-list guidance uses bold accent text without a message-card background.
 - If an action's busy label already expresses checking/channel changes, do not duplicate that status in a message. Retain failures and completed outcomes.
@@ -353,7 +452,7 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 - Host/Remote request navigation shares `static/request-tabs.css` typography, states, spacing and colors. Wide Host can keep primary/secondary rows; portrait uses the approved compact contextual row and back action.
 - Host Quick, Search, Discover and Sources share Quick's responsive panel axis throughout landscape widths. Align the first control below equally sized title/tab tracks; do not stack header bottom padding and content top padding.
 - Ordinary request contextual TopSlots (the whole bar, including the search toggle) share the query/source form's outer axis and ordinary control height. `static/request-tabs.css` owns `--request-top-content-gap: 12px` from the TopSlot bottom to the first card, including `--request-content-paint-inset: 2px` inside the grid. Apply it across Host/Remote search, contextual discovery, source lists and details. Keep header hover paint room outside this measured gap without shifting the TopSlot; non-scrolling detail wrappers must pass that paint through to the outer inset, while result lists retain their own scroll clipping. Visible status/notice rows may expand the space; empty ones leave no track or gap. Apply Sources' additional top spacing at the TopSlot, preserving its separate 8px list-to-tools gap.
-- Category cover strips retain their Preview 2 geometry and scrolling cues: Host 74px covers (64px at widths up to 760px), Remote 64px, with existing platform padding/scrollbar behavior. Their total TopSlot height is a content-role exception, but its lower edge to the first card still uses the shared 12px gap. Only the existing phone text-button strip uses the ordinary 44px control track; do not shrink cover strips or hide desktop scrollbars to force equal heights.
+- Category cover strips retain their approved geometry and scrolling cues: Host 74px covers (64px at widths up to 760px), Remote 64px, with existing platform padding/scrollbar behavior. Their total TopSlot height is a content-role exception, but its lower edge to the first card still uses the shared 12px gap. Only the existing phone text-button strip uses the ordinary 44px control track; do not shrink cover strips or hide desktop scrollbars to force equal heights.
 - Desktop name/artist browsing retains its persistent alphabet filter as independent navigation above the contextual TopSlot; do not hide or collapse it for geometric alignment. Exclude that alphabet block from TopSlot equal-height and cross-page y comparisons. Still measure the full sequence through its following TopSlot: the TopSlot's lower edge to the first card uses the same 12px gap. Native/Remote contextual levels retain the ordinary cross-page x/y/width/height comparisons.
 - Host rail hover uses the selected icon's theme color. Random-song covers keep a stable 16:9 geometry independent of title length and artwork dimensions.
 - Primary searches use the shared magnifier, busy spinner and translated accessible label. Host submits use the Host control height.
@@ -361,10 +460,10 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 - A search action beside a horizontal card strip centers on the card track, excluding padding and scrollbar from the center calculation.
 - Host song-result grids (search/category/name/artist) and large category covers share a 200px `--request-song-card-min-inline-size` by default. Within an already admitted `data-host-columns="two"` workspace, the minimum may yield toward 178px to admit two cards only when the actual grid width fits both cards plus `--request-song-grid-gap`. Wide grid tracks retain 200px; insufficient width retains one column. Use the shared measured two-column admission and actual grid columns, never a device name or 1180px viewport threshold. Add columns before cards become oversized; scale category-cover titles to the card. Name/artist entry cards instead reuse compact UP/favorites widths, surface, typography and feedback.
 - SongGrid (song results and large category covers) defaults to `--request-song-grid-gap: 8px`; CompactGrid (UP/favorites and name/artist entries) defaults to `--request-compact-grid-gap: 10px`. Native Android/iOS Hosts, including tablets, portrait Host and Remote retain these values. `static/ui-surfaces.css` owns both tokens and all scoped values; client sheets only reference them.
-- Desktop Host retains Preview 2 spacing through scoped token values: songs use 10px; category covers use 16px, or 12px at widths up to 760px; 220px tag grids use 12px, while the workspace's 104px compact entries retain 10px. This scope excludes portrait Host, Remote and `data-host-platform="android"`/`"ios"`; an unmarked Web Host counts as desktop. Platform markers select the desktop exception, not viewport width. Grid columns and the 200px default admission remain unchanged.
+- Desktop Host retains its approved spacing through scoped token values: songs use 10px; category covers use 16px, or 12px at widths up to 760px; 220px tag grids use 12px, while the workspace's 104px compact entries retain 10px. This scope excludes portrait Host, Remote and `data-host-platform="android"`/`"ios"`; an unmarked Web Host counts as desktop. Platform markers select the desktop exception, not viewport width. Grid columns and the 200px default admission remain unchanged.
 - Remote queue order badges own a 44px square drag/tap target without a separate grip column. A tap opens the shared localized help bubble; movement of at least 6px begins dragging, with no long-press delay. Keep small pointer jitter as a tap, suppress post-drag help clicks, and cancel interrupted gestures without committing a reorder.
 - Session-user lists retain their tag sizes and vertical scrolling in normal, selection and rename modes. Keep rename, multi-select and trash tools outside the scroll track; rename and multi-select are mutually exclusive. Selection replaces only number badges with native checkboxes. Batch dragging preserves roster order within the selection; normal-mode touch dragging uses the numbered handle so names and list space remain scrollable; in selection mode the checkbox only selects and the rest of the tag drags the selected group. The fixed trash slot owns drag hit-testing; its enlarged icon and snapshots must not interrupt drag feedback. Anchored rename editors use shared floating-panel geometry, ordinary fields/actions and keyboard focus management.
-- Reserve space inside the user-list scroll region for selection outlines and before/after insertion marks, including the first item. Desktop and touch drag previews retain the source tag's dimensions and editing-mode styles; touch previews follow the pointer with translucent fill. Source/session selection retains Tab/Enter/Space access without Alt-arrow reorder shortcuts. Trash help uses the shared animated tooltip and remains keyboard-accessible when deletion is disabled.
+- Reserve space inside the user-list scroll region for selection outlines and before/after insertion marks, including the first item. Desktop and touch drag previews retain the source tag's dimensions and editing-mode styles; touch previews follow the pointer with translucent fill. Source selection retains keyboard access without Alt-arrow reorder shortcuts; Session Users retain their existing name-focused Alt-arrow handling in `session-user-editor.js`. Do not infer identical deletion or keyboard behavior from their shared tool visuals. Trash help uses the shared animated tooltip and remains keyboard-accessible when deletion is disabled.
 - Visible app-owned page scrollbars stay within the intersection of the actual scrollable content viewport and the area below fixed top controls and above the bottom dock. A resident pager or editing footer further bounds its list viewport. Size the scroll owner at these edges so the scrollbar follows the same bounds.
 - Scroll regions reserve scrollbar space only when actually scrolling. Native scrollbar width participates in layout; never apply unconditional `scrollbar-gutter: stable`. Use the queue's conditional overflow handling as the pattern. Announcement content uses `overflow-y: auto` with `scrollbar-gutter: auto`, letting native classic scrollbars reserve width only on overflow.
 - Bounded name/artist, history and source lists, and bounded request result-page viewports, add a 4px content gap only while scrolling. Result pagination's existing ResizeObserver checks overflow at the uninset content width, so aspect-ratio card reflow cannot feed back into the inset decision; the inset must preserve page capacity, pager geometry and hit targets. Name/artist grids retain 2px vertical paint room so first-row Host hover lift is not clipped. Remote request and queue/history lists use document scrolling without bounded nested scrollports or list-owned scrollbar gaps. Queue dragging scrolls the document near the visible list edges above the playback dock; retain the document's trailing space so the last item clears the dock. Observe content/size changes, not playback ticks.
@@ -390,14 +489,14 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 
 ### 5.10 Playback and selection
 
-- V7 supersedes the former iPhone portrait-only, title-free and duplicate inline-player overlay decisions. Normal iPhone pages may remain portrait; player fullscreen must permit landscape and restore the previous policy. Preserve visible localized mobile page headings. Do not add a second custom video transport overlay; iOS single-screen playback uses the system video overlay after deliberate interaction, including fullscreen; the application transport also serves the experimental iOS native engine, which has no system video overlay. Its single-screen picture toggles the overlay on tap, toggles playback on double tap, and seeks by 15 seconds on release of a horizontal swipe. The overlay hides after five idle seconds. Fullscreen is available while the selected item caches. Request no fullscreen/PiP via element hints and report WK enforcement limitations.
+- Normal iPhone pages may remain portrait; player fullscreen must permit landscape and restore the previous policy. Preserve visible localized mobile page headings. Do not add a second custom video transport overlay; iOS single-screen playback uses the system video overlay after deliberate interaction, including fullscreen; the application transport also serves the experimental iOS native engine, which has no system video overlay. Its single-screen picture toggles the overlay on tap, toggles playback on double tap, and seeks by 15 seconds on release of a horizontal swipe. The overlay hides after five idle seconds. Fullscreen is available while the selected item caches. Request no fullscreen/PiP via element hints and report WK enforcement limitations.
 - Ordinary iOS dialogs retain the native dock's visibility and reserved height while blocking its interaction and covering/dimming its surface. Fullscreen separately hides it. Native selection uses semantic theme tokens and versioned presentation updates, never an animated button's sampled color. Settings back interaction must follow the gesture continuously and support cancellation; a threshold-triggered click alone is insufficient. A native gesture driving DOM presentation must be described accurately, without claiming UIKit navigation-stack transitions.
 - Disable page pinch/focus zoom only for the owned native Host/audience WebViews. Preserve system accessibility zoom, external login pages and browser Remote zoom. Fixed UI labels suppress selection; inputs, user content, links and diagnostics retain copying.
 
 - Single-screen fullscreen enters without native video controls and ignores incidental focus/hover from layout changes; deliberate pointer movement, touch/click or keyboard interaction can reveal the seekbar afterward. Keep controls and cursor available while scrubbing. The single-screen cursor hides after 1.8 seconds idle and restores on input/exit, independently of dual-screen listeners. Audience playback remains free of native video controls. Fullscreen QR/exit hover expansion requires actual pointer movement over the control and resets on exit, pointer leave, window blur and resize; touch retains explicit tap pinning.
 - Right-center fullscreen/audience feedback uses compact vertical cards with an icon above a fully localized label/value, shared 18px floating surfaces and one outer blur per card. Use 32px icons and equal top/bottom content insets; keep icons and labels in the ordinary text color, accenting only the information value. Show confirmed volume/mute, effective audio/video delay/lock, key shift and explicit playback/seek/next operations; no user-edit cards (Host toasts own those). Ignore initial loads, song/session defaults, reorder and progress-only snapshots. Keep at most two recent visible categories in entry order, newer entries below earlier ones; same-category updates retain their slot and refresh expiry, while a new third category evicts the least recently updated category without a waiting queue. Each card expires independently. After the upper card finishes fading, move the lower card into its slot; a single card stays in that first slot. Passive cards retain the shared fill, outline and blur without external shadows that darken a neighboring card. Retain nodes/positions through 120ms opacity/3px entry/exit and movement, cancel exits on rapid reopening, expire two seconds after the latest actual adjustment and respect reduced motion. Keep cards inside the player/audience root, noninteractive and focus-neutral. Audience delivery uses the existing role/generation-checked master-state relay; replay/localization must not extend expiry or remount media.
 - Remote transport fills its available column and stays next to the song summary without stretch space. Resizing between one/two columns preserves control nodes and keeps progress inside its column.
-- Remote retains preview.1's 44px seek/next and 48px play/pause circles on one center line. Part/setting controls are 44px; header actions are 32px.
+- Remote uses 44px seek/next and 48px play/pause circles on one center line. Part/setting controls are 44px; header actions are 32px.
 - Playback-sheet collapse is an unfilled icon, centered when space permits and moving left only to avoid adjacent actions.
 - Rating entry remains openable without pending/submitted labels so users can revisit drafts; enforce eligibility and async submission guards inside the dialog.
 - Saving a rating before its submission trigger updates the waiting score; Host and Remote keep it editable until sending/acceptance. Preserve unsaved edits across unrelated snapshots, bind them to the stable user/session/play identity, and show the saved score when submission becomes read-only.
@@ -416,6 +515,7 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 - Identifier windows initialize theme/language via a native-CSP-compatible external script and follow Host preferences while open.
 - New-request notices derive from accepted queue additions and appear on both single-screen fullscreen and audience windows. Audience notices use the native master-state relay, retain an expiry time and deduplicate replay; progress-only updates, initial loads and song transitions must not announce a new request.
 - All access QR cards share one 3px white frame; do not add a second SVG frame.
+- The idle desktop stage retains its local Remote QR and a full clickable URL including protocol, using the shared underline and existing external-link boundary. Reuse the existing QR/image nodes, address eligibility and retry lifecycle; unavailable addresses keep the idle guidance. Scope the spacious invitation grid to `.empty-state.is-idle` so non-fullscreen cache preparation keeps its summary and track/byte log compact. Stage-context grid rules must not override the dual-screen/network-output console header.
 - Show the applied public-room password even while an unsaved replacement is edited. Full management menus alone use bold Local/Public scan instructions; their password label stays normal and muted.
 - Compact dual-entry Host/fullscreen/audience cards and all Remote share cards omit scan/network/expansion help below QR codes. Local shows the complete clickable URL including protocol with the shared underline on every surface. Public shows muted normal “Room password” and bold accent password on one 12px line. Long passwords scroll horizontally without growing/clipping the panel. Preserve help in the full menu and Host local-only preview.
 - Connection counts represent connected Remote devices, merge multiple tabs and exclude Host/audience windows. Full menus use translated labels, compact cards a people icon/count. The full menu's Local count aligns with the Public disclosure chevron's right edge, without reserving a nonexistent Local chevron. Compact counts align with each column's right content edge. Fullscreen headers must not inherit management-menu close-button clearance.
@@ -431,9 +531,10 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 
 ## 6. Change Discipline
 
-- **Context Inspection**: Inspect the latest branch HEAD and `git status` before editing files.
+- **Context Inspection**: Inspect the actual branch HEAD, remotes, `git status` and applicable nested instructions before editing. Preserve unrelated user/agent changes; do not assume an open PR, local comment or exported snapshot names the current source.
 - **Minimal Changes**: Make the smallest coherent change necessary to accomplish the user request.
 - **Repository Documentation**: Commit development guidelines, user instructions, and necessary established architecture, interface, behavior and maintenance contracts. Keep exploratory plans, investigation notes, implementation diaries, one-off validation results, screenshots, traces and engineering receipts in ignored `.tmp/` or another noncommitted evidence location. Extract durable decisions into the relevant guideline or usage document instead of committing the development narrative; retain reproducible verification instructions, but report run-specific outcomes separately.
+- **Synchronize Instructions With Code**: Changes to directories or entry commands, state ownership, platform capabilities/limits, persistence or permission boundaries, component ownership, or build/CI gates must update this `AGENTS.md` and the corresponding active guides in the same logical change. Verify their paths and commands against the implementation. Preserve clearly historical release/research references as history; do not overwrite them with current behavior or place temporary branch SHAs and test receipts in permanent guidance.
 - **Product Name**: Use lowercase `bilikara` in user-facing text, window titles and documentation. Preserve established protocol headers, environment variables, public symbols and historical compatibility fixtures when their spelling is part of a contract.
 - **Domain Boundaries**: Do not begin work on an unrelated business domain or migration area.
 - **Behavior Preservation**: Preserve existing fallback behaviors and user-visible functionality unless explicitly directed to alter them.
@@ -441,7 +542,7 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 - **Python Retirement**: Identify repository, CI, release-script and test consumers before removing legacy code. Keep useful source entry points, frozen references and compatibility coverage. Native build tooling must run without importing the Python application package; keep package layout, provenance/metadata validation and artifact verification unchanged.
 - **Explicit UTF-8 for Repository Text**: Python code and tests reading repository JavaScript (especially files containing Chinese text), HTML, CSS, JSON, Markdown, or other UTF-8 source/assets must explicitly pass `encoding="utf-8"` to `Path.read_text()`, `Path.write_text()`, and text-mode `open()`. Text subprocess pipes carrying this content, including Node.js test harnesses, must also specify `encoding="utf-8"` in `subprocess.run()` / `Popen()`; `text=True` alone is insufficient. Never rely on the OS locale, Linux defaults, `PYTHONUTF8`, or a CI environment switch to make these operations portable: Windows may default to CP1252/GBK. Apply this rule to new and modified scripts/tests; do not fix decode failures by ignoring/replacing invalid bytes or weakening assertions.
 - **Reviewability**: Each business-rule domain change should remain independently reviewable and revertible.
-- **Git Hygiene**: Do not create unexpected branches, worktrees, tags, release builds, or remote pushes unless requested. Never rewrite published history without an explicit request and backup.
+- **Git Hygiene**: Work within the existing user authorization. Isolated branches/worktrees and reversible local validation may support that work; do not reset or delete unrelated changes. Keep tags, release publication, merges and remote/history mutations within the authorized scope. Follow §6.2 for authorized branch updates; do not add repeated confirmation steps to an already authorized workflow.
 
 ### 6.1 Cross-platform construction and distribution
 
@@ -462,22 +563,7 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 - **CI Inputs and Evidence**: Install pinned host tools and native compiler prerequisites before their first consumer; place required real-library checks after the prefix is prepared/exported. Explicitly required missing or invalid inputs must fail, while an optional local skip must state its reason. Keep strict Source/native gates and supported platform matrices. Separate fixture, local native, remote CI, extracted-package/signature and physical GUI/device evidence; none substitutes for the others, and a pushed commit is not release acceptance.
 - **Dependency Updates**: Prefer recent stable dependencies and commit reproducible lockfiles. Validate changed development, browser and packaging paths with their matching tools; reinstall Playwright browsers after updating its test client. Diagnose automation-client defects separately from product WebViews. Keep media/tool integrity pins until an explicitly validated update; do not use unbounded `latest` acquisition in product preparation.
 
-## 7. Validation Standards
-
-Run targeted checks during feature development, and execute the full release-quality gate before completing cross-layer work or release preparation.
-
-### Local build environment
-
-Before local builds or tests, read and source `.tmp/local-build-env.sh` when it
-exists. Use `.tmp/local-build-run.sh` when provided to retain the machine's CPU
-and priority limits. These ignored, machine-specific files select build outputs,
-temporary directories and dependency caches; keep them out of commits. Honor the
-user's storage choice throughout the work, including subprocesses, and do not
-switch back to SSD for speed. Do not relocate shared credentials or tool settings.
-Keep the private `bilikara-next` CI workflow disabled; use local checks and follow
-[docs/ci.md](docs/ci.md) for public CI and Bundle validation.
-
-### Commit organization
+### 6.2 Commit organization and repository flow
 
 Group changes with the same purpose into one commit. Amend fixes to that work
 instead of accumulating follow-up fix commits; keep independent features in
@@ -486,97 +572,154 @@ branch, preserve unrelated history and use `--force-with-lease` with the exact
 previous branch SHA. After rewriting or exporting a snapshot, run the required
 CI and Bundle gates against the resulting commit, and report that exact SHA.
 
-### Full Release Validation Gate
+Keep private development in `VZRXS/bilikara-next` on the authorized source
+branch; keep private CI disabled. When rebuilding approved work on current
+main, retain the previous branch as a recovery reference and validate the
+rebuild in an isolated branch before updating main. Export the
+reviewed source to the authorized temporary branch in public `VZRXS/bilikara`
+for Full CI and Bundle, preserving unrelated public history and changes.
+Verify product source equivalence between the source tree and exported tree;
+do not rely only on a commit message. Public-only workflow wrappers are an
+explicit exception, not product changes to copy back into private.
 
-```bash
-# 1. Rust Domain Checks
-cd rust
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo build --release --locked
-cd ..
+Inspect the actual public workflows before dispatch. If that snapshot has
+`ci-bundle.yml`, it is a public-only convenience wrapper; private does not need
+it. The canonical CI/Bundle workflows and `docs/ci.md` remain the gate owners.
+Declare `BILIKARA_SOURCE_COMMIT` as the final private source's full lowercase
+40-character SHA in each wrapping build job, including optional iOS signing;
+retain the public checkout/run SHA separately. Refresh the declaration when
+source changes, verify its packaged value, and never carry a stale wrapper SHA
+forward. Temporary branches, run IDs and their SHAs belong in evidence rather
+than this long-lived guide.
 
-# 1b. Rust Runtime Infrastructure Checks
-cd rust-runtime
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo build --release --locked
-cd ..
+For an authorized rewrite, record the prior remote tip and retain a recoverable
+backup/reference, then use the exact expected SHA form
+`--force-with-lease=refs/heads/<branch>:<previous-remote-sha>` for that branch.
+If the remote moved, inspect/reconcile the intervening work instead of weakening
+the lease or forcing blindly. Never rewrite unrelated user history. If a
+restricted environment only permits intermediate web commits, record them and
+supply the concrete Linux handoff to consolidate each logical change; do not
+claim the desired history is already achieved. Rerun the required gates on the
+final resulting/exported commit after history cleanup.
 
-# 1c. Desktop Construction Contracts (Node 24, pinned host-native xtask)
-# Native feature coverage includes the Pure K receiver probe and AppState leases.
+## 7. Validation standards and environment boundaries
+
+Use targeted checks while developing. Cross-layer or release readiness requires
+the applicable full platform, package and device gates; a narrow green command
+is not their replacement. Documentation-only work can validate its references
+and documentation lane without manufacturing unrelated runtime results.
+Keep exact commands, failures, skips, logs, artifact hashes and tested SHAs in
+noncommitted evidence. A required input that is missing is blocked, an
+unexecuted check is not tested, and a failed check remains failed.
+
+### 7.1 Local environment and reproducible tools
+
+Before builds/tests, read and source `.tmp/local-build-env.sh` when present.
+Use `.tmp/local-build-run.sh` when provided to retain CPU/priority limits.
+Honor the user's storage choice for sources, caches, temporary files and
+subprocesses; do not move work to another disk for speed or relocate shared
+credentials/tool settings. These machine-specific files stay ignored.
+
+Use Node 24+, `npm ci`, the checked-in Rust toolchain, lockfiles and matching
+Playwright browsers. Native browser tests require the actual Host fixture and
+relevant FFmpeg/media/system libraries. Preparation can happen on Linux;
+FFmpeg used to generate fixture media is not a product dependency. Resolve
+current Cargo compiler artifacts or the exact prepared fixture manifest,
+including target, profile and feature set. Do not silently reuse a prior
+binary after source changes. Keep `CARGO_TARGET_DIR` and fixture overrides
+explicit in evidence; do not overwrite another concurrent run's artifacts.
+
+Linux may be the only local environment. Use the configured public Actions
+Apple runner for full iOS/macOS SDK checks and packaging; do not make a local
+Mac a prerequisite for completing Linux-editable work. A Linux Rust cross-target
+check or partial UIKit harness is useful evidence but is not an Apple SDK link,
+archive, signature, simulator run or iPhone/iPad test. The iOS wrapper
+`scripts/ios.mjs` deliberately fails outside macOS; preserve that check.
+
+### 7.2 Select the real gate for the changed surface
+
+`package.json`, `scripts/ci_tests.mjs`, `.github/actions/desktop-checks/`,
+`.github/actions/mobile-checks/` and `docs/ci.md` own the executable selection
+and prerequisites. The following are entry points, not permission to omit
+another affected gate:
+
+| Changed surface | Checks / required inputs |
+| --- | --- |
+| Rust domain / Runtime | `cargo fmt`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` for the affected crate; also Runtime `--features native-host` and the affected `portable-loudness` graph. Preserve default-feature, native and release distinctions. |
+| Native construction / shell | xtask and `src-tauri` fmt/clippy/tests on their actual OS, `node scripts/ci_tests.mjs tooling`, native import/smoke and extracted-package checks. `npm run build` constructs the current desktop, not mobile. |
+| Shared frontend / responsive UI | `npm run test:frontend`, affected real-Host browser tests on Chromium and WebKit, `test:host-experience`, `test:mobile-host`, Remote and media-output tests. CI de-duplicates these through its frontend/shared selectors. |
+| Android Remote / WebView | `test:android-builtin-remote`, `test:android-webview`, JVM/Gradle checks and actual selected-NDK build/APK validation. Generated APK assets come from the maintained Remote asset list. Native instrumentation/device gates remain distinct. |
+| iOS bridge / Remote / compatibility | `test:ios-bootstrap`, `test:ios-build`, `test:ios-signing`, `test:ios-fullscreen`, affected `ios_remote_mode_browser` / `ios_webview_compat_browser` / export/update tests and actual Rust bridge/target policy tests. Apple Actions runs `node scripts/ios.mjs check`; Bundle owns final framework/resource/plist/IPA checks. |
+| Playback / timing | `test:media-core`, `test:ios-playback`, actual GStreamer/native/portable-loudness checks for the changed engine and the documented captured-output gates. A ready flag, element time or synthesized platform marker does not establish audible output or device sync. |
+| Cast / ear monitoring | `test:purek`, `test:media-output`, `test:cast-ui`, `test:ear-companion`, `test:purek-output`, `test:purek-l1`, `test:purek-controller`, `test:cast-scan`, ear/transcode tests and affected real-companion Rust cases. Supply verified production/test companions and actual network prerequisites. |
+| Retained Python / FFI | Build both current release FFI libraries, then run `python deprecated/run_source.py -m unittest discover -s tests -v` with `BILIKARA_REQUIRE_RUST_LIB=1` and `BILIKARA_RUST_STRICT_EQUIVALENCE=1`; compile `deprecated/bilikara/` and its runner. Do not execute stale libraries or add new Python semantics to satisfy equivalence. |
+| CSS/shared assets | `npm run prepare:webview83` when its source inputs change, `node scripts/build_webview83.mjs --check`, shared-owner/appearance tests and `test:remote-sync`. Do not hand-edit generated compatibility output. |
+| Workflows / release tooling | `npm run test:auxiliary`, tooling selection and actionlint, then the real affected platform/package gates. Preserve plan/matrix, failure/skip accounting, artifact integrity and source-kit checks. |
+
+Examples from the repository root after environment preparation:
+
+```sh
+cargo fmt --manifest-path rust/Cargo.toml --check
+cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path rust/Cargo.toml --locked
+cargo fmt --manifest-path rust-runtime/Cargo.toml --check
+cargo clippy --manifest-path rust-runtime/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path rust-runtime/Cargo.toml --locked
 cargo clippy --manifest-path rust-runtime/Cargo.toml --features native-host --all-targets --locked -- -D warnings
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked
-npm run test:desktop-build
-# Shell wrapper checks; recording commands, not library qualification
-npm run test:libav-wrapper
-# Required real native prefix; Linux CI invokes this after its prerequisite
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/prefix/bin/libbilikara_media_libav.so npm run test:libav-prerequisites
-npm run test:frontend
-# Rendered Host/Remote interactions, including shared layout and audience relay
-npm run test:host-experience
-# Shared experimental output UI: desktop first, Android-sized browser and Remote.
-npm run test:media-output
-# Pure K Host-only API and rendered authorization/capability/retry controls.
-# Physical receiver gates remain separate; simulated receivers cannot qualify DLNA.
-npm run test:purek
-# Actual companion is required; runs the R1 T4 transport (no rejection when the
-# source differs from the description address, public sources still 403, no 409,
-# 15 s backpressure, file Range / live keyframe join) and receiver monitoring.
-# The test library beside it, or BILIKARA_TEST_CAST_COMPANION, must exist.
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/prefix/bin/libbilikara_media_libav.so npm run test:purek-output
-# L1 requires the current C/C++ companion; standalone native DSP plus L1 through T4 live casting.
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/prefix/bin/libbilikara_media_libav.so npm run test:purek-l1
-# R1 session control for Pure K and ordinary DLNA: Pause/Seek, next, receiver EOF, local recovery.
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/prefix/bin/libbilikara_media_libav.so npm run test:purek-controller
-# Cast Manage rows, self-test dialog and DSP limits (also part of test:host-experience).
-npm run test:cast-ui
-# Real-companion cast session, self-test and Android loading cases; keep serial.
-BILIKARA_TEST_CAST_COMPANION=/absolute/prefix/bin/libbilikara_media_libav_test.so cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --lib --locked native_host::cast_session -- --ignored --test-threads=1
-# Android shared media construction: actual pinned NDK and private C cache.
-BILIKARA_TEST_ANDROID_NDK=/absolute/sdk/ndk/27.0.12077973 BILIKARA_TEST_ANDROID_LIBAV_CACHE=/absolute/cache npm run test:android-libav
-npm run test:remote-sync
+cargo fmt --manifest-path xtask/Cargo.toml --check
+cargo clippy --manifest-path xtask/Cargo.toml --all-targets --locked --target host-tuple -- -D warnings
+cargo test --manifest-path xtask/Cargo.toml --locked --target host-tuple
+node scripts/ci_tests.mjs tooling
 npm run test:auxiliary
-npm run test:native-qr
-npm run test:native-images
-npm run test:native-login
-
-# 2. Python Test Suite (forcing native library verification)
-BILIKARA_REQUIRE_RUST_LIB=1 \
-python -m unittest discover -s tests -v
-
-# 3. Python Compilation Checks
-python -m compileall -q bilikara
-
-# 3b. Native playback engine (Linux; CPU-only, opt-in live suites need GStreamer
-# and a private PulseAudio server with a null sink)
-cargo fmt --manifest-path media-engine/Cargo.toml --check
-cargo clippy --manifest-path media-engine/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path media-engine/Cargo.toml --locked
-BILIKARA_TEST_GSTREAMER_ENGINE=1 BILIKARA_TEST_PULSE_SERVER=unix:/path/to/native \
-cargo test --manifest-path media-engine/Cargo.toml --locked --test live -- --ignored --test-threads=1
-BILIKARA_TEST_GSTREAMER_DESKTOP=1 BILIKARA_TEST_TAURI_EXE=/absolute/dist/bilikara/bilikara-desktop \
-BILIKARA_TEST_PULSE_SERVER=unix:/path/to/native npm run test:native-gstreamer-desktop
-
-# 4. Tauri Shell Checks
-cd src-tauri
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo build --release --locked
-cd ..
-
-# 5. Frontend & Asset Build
-npm ci
-npm run build
-
-# 6. Formatting & Diff Check
+node scripts/build_webview83.mjs --check
 git diff --check
 ```
 
-*Development Guidance*: Narrow unit tests (e.g. `cargo test` in `rust/` or targeted `unittest` files) may be used for rapid feedback during development. However, full release validation must pass cleanly before finalizing tasks.
+For real libav/cast gates, use the verified prefix/companions through
+`BILIKARA_TEST_LIBAV_COMPANION` and `BILIKARA_TEST_CAST_COMPANION`.
+Keep ignored companion cases serial and validate the complete ignored-case
+inventory through `scripts/ci_cast_session.sh`; an unexecuted ignored test is
+not a pass. Android media tests also need the selected real NDK/cache through
+`BILIKARA_TEST_ANDROID_NDK` and `BILIKARA_TEST_ANDROID_LIBAV_CACHE`.
+Linux GStreamer live checks need real GStreamer/PulseAudio and their documented
+opt-in environment; fixtures or recordings do not qualify native output.
+Use the actual recipe and action, rather than copying a placeholder path.
+
+The four shared CI shards are selected with
+`node scripts/ci_tests.mjs shared --list --shard i/4`; enumerate all four and
+verify their union when selection changes. Prepare each shard's exact variants
+with the existing fixture helper. Do not remove an expensive test, ignore a
+missing variant, relax geometry/ownership assertions, raise a deadline blindly
+or turn a private-network failure into a loopback-only pass. Fix obsolete
+fixtures to assert the approved actual behavior and keep a regression for the
+underlying contract. Environment limitations and test assumptions must be
+reported separately from product defects.
+
+### 7.3 Full CI, Bundle, signing and physical acceptance
+
+Full CI tests Linux, Windows, macOS, Android and iOS plus independent Linux
+suites. CI Gate must validate the intended matrix and terminal job outcomes;
+a cancelled or missing required job cannot count as success. Automatic docs or
+eligible frontend plans do not qualify a source/platform change as Full CI.
+Manual CI is Full. A temporary public branch may require explicit dispatch
+because automatic push filters do not cover every branch name.
+
+Bundle independently constructs/verifies the six configured packages:
+Windows x64/ARM64, macOS ARM64/Intel, Android ARM64 and unsigned iOS ARM64.
+Manual Bundle does not publish a release. Release retains its Full CI, six-target
+artifact, Android corresponding-source and GitHub/R2 integrity gates. Read the
+actual workflow when selecting target names or optional lanes.
+
+Apple Actions provides the selected Xcode/SDK and pinned XcodeGen. iOS check,
+unsigned device IPA, optional Ad Hoc signing, installation and device playback
+are separate results. Keep the unsigned IPA available; an optional signed lane
+uses only the real configured credentials/profile and retains validation and
+cleanup. Do not substitute ad-hoc code signing for distribution credentials,
+claim a simulator IPA is installable on an iPhone, or alter entitlements to
+silence a missing capability. Native gestures, camera/pickers, actual receiver
+output, network/route changes, background/lock-screen continuity, thermal and
+long-session behavior require their documented device matrix.
 
 ## 8. Final-Report Requirements
 
@@ -587,99 +730,42 @@ When completing a task, agents must report:
 3. **Validation Commands Run**: Exact commands executed and their pass/fail status.
 4. **Skipped / Unavailable Validation**: Any checks that were skipped along with exact technical reasons.
 5. **Commit Details**: Commit SHA and message if a git commit was created.
-6. **Push Status**: Confirmation of whether any remote push occurred (must be "No" unless requested).
+6. **Push Status**: Whether any authorized push, merge or history rewrite occurred; identify the source branch/SHA and public validation branch/run SHA separately.
+7. **Qualification Boundary**: Distinguish source/unit/browser, actual native SDK, package/signature and physical-device results. Report incomplete CI/Bundle or device gates explicitly, plus a concrete next action when the current environment cannot run them.
 
-## 9. Directory and Module Map
+## 9. Frequently changed boundaries
 
-### Retained Python Source Host and Compatibility Layer (`bilikara/`)
+Use `rg`/`rg --files` to find the actual caller and implementation; this map
+identifies owners, not a complete inventory or a capability certificate.
 
-This layer supports source development and compatibility/equivalence tests. It
-is not shipped or imported by the native desktop build. `ffmpeg_vendor.py`
-retains its legacy import surface by forwarding to `scripts/libav_manifest.py`;
-legacy diagnostics use that tooling verifier; native construction validates the
-same manifest contract in xtask.
+| Boundary | Entry / owner |
+| --- | --- |
+| Rust state, snapshots and admission | `rust-runtime/src/app_state.rs`, `app_state/native_session.rs`, native Host API dispatch; mutation and generation/queue-version checks belong under AppState's serialized lock. |
+| In-app Remote suspension | `app_state/native_session/remote_mode.rs`; Host-only lease/checkpoint/return hold. `static/ios-remote-mode.js` owns UI orchestration, not a parallel state authority. |
+| Native HTTP/JSON and authentication | `rust-runtime/src/native_host/`, especially `api.rs` and `client.rs`; the shell supplies its private client and installed version. |
+| Native media execution | `static/media-backend.js`, `static/native-playback.js`, `src-tauri/src/native_local_worker.rs`, platform sinks and Linux `media-engine/`; preserve exact program/artifact leases and retirement. |
+| Cast and receiver transport | `native_host/cast_session/`, `dlna/`, `native_output/`, `cast_platform.rs`; device preferences live separately from `host-state.json`. |
+| Cache / source media / DSP | Runtime cache/downloader/media services, platform companion recipes and pinned Signalsmith assets; no renderer-owned cache admission or product media-CLI fallback. |
+| Exports / redaction | Runtime `playlist_export/`, `diagnostics.rs` and prepared native-client downloads; native Android/iOS document/share adapters only present/save the authorized output. |
+| Updates | Runtime release policy / desktop installer / Android package verifier / `native_host/updates/ios_check.rs`; each platform retains its own installation capability boundary. |
+| iOS setup and scene UI | `scripts/ios.mjs`, `scripts/ios-branding.mjs`, `Info.ios.plist`, `tauri.ios.conf.json`, `src-tauri/src/ios*.rs`; generated Xcode outputs are not durable inputs. |
+| iOS trusted/isolated views | `ios_platform.rs`, `ios_bridge_policy.rs`, `ios_remote.rs`, `ios_remote_policy.rs`, `mobile_navigation.rs`; Host, peer Remote, login and Audience have separate rights. |
+| Android setup and Remote | `gen/android/app/` Gradle/Kotlin/Java, `HostPlatform.kt`, `RemoteModeActivity.kt`, `RemoteTarget.kt`, `RemoteResume.kt`, `RemoteBuiltin.kt`, and `remote-builtin.gradle.kts`; keep process/lifecycle and network/resource isolation. |
+| Shared layout / controls | `static/app.js`, `host-layout.js/.css`, `ui-surfaces.css`, `request-tabs.css`, `media-list.js`, `part-selector.js`; use the component ownership document for scoped exceptions. |
+| Host/Remote/audience pages | `index.html`, `remote.html`, `controller.html` and their modules; shared public Remote assets use `scripts/sync_internet_remote_assets.ps1`. Tests/sync do not authorize production Worker deployment. |
+| Compatibility selection | `ios-startup.js`, `webview-compat.js`, `webview-legacy.css`, Android admission and `scripts/build_webview83.mjs`; rendering adapters cannot grant native rights. |
+| Build, CI and provenance | `xtask/`, native recipes, `scripts/ci_tests.mjs`, fixture preparation, `.github/actions/`, workflows and `scripts/source_commit.mjs`. |
 
-Source startup uses `python -m bilikara` from the repository root. The
-`start_bilikara.sh` convenience wrapper uses that same module entry. Root-level
-Python launcher aliases are retired; the `bilikara/server.py` transport remains
-active.
-
-| File | Purpose |
-| :--- | :--- |
-| `server.py` | HTTP Server, API endpoints, SSE event hub (`AppContext`). |
-| `store.py` | `PlaylistStore` AppState/FFI adapter, defensive read-only projection, and atomic JSON persistence derived from Rust snapshots. |
-| `bilibili.py` | Bilibili API querying, metadata parsing, media-page selection wrapper; DASH is a thin adapter to the Rust Bilibili service for DownKyi too. Shared Gatcha/maintenance WBI helpers remain. |
-| `cache.py` | Rust CacheRuntime configuration/state projection plus BBDown preparation/login adapters, retained yt-dlp orchestration and existing source-mode media CLI compatibility. |
-| `rust_backend.py` | Native FFI loader, JSON payload validation, frozen compatibility fallbacks for older domains, and fail-closed adapters for new Rust-authoritative capabilities. |
-| `updater.py` | GitHub release checking, semver comparison, update asset resolution. |
-| `config.py` | Global settings, path resolution, runtime tool discovery. |
-| `models.py` | Python data models (`PlaylistItem`, `VideoPage`, etc.). |
-
-### Typed Rust Core (`rust/`)
-| File / Module | Purpose |
-| :--- | :--- |
-| `src/lib.rs` | Domain API exports (`rlib`) and FFI C-ABI entrypoints (`cdylib`). |
-| `src/media_page_selection.rs` | Pure matching and ranking algorithm for video pages. |
-| `src/audio_binding.rs` | Dual-audio and instrumental variant pairing policy. |
-| `src/download_candidate_planning.rs` | Pure updater download URL construction, source labeling, ordering, and deduplication policy. |
-| `src/media_download_candidate_planning.rs` | Pure DASH and preferred-audio primary/backup URL flattening, identity, and ordering policy. |
-| `src/tool_download_candidate_planning.rs` | Pure BBDown, yt-dlp, and aria2c asset fallback construction, labeling, ordering, and deduplication policy. |
-| `src/quality_policy.rs` | Pure quality-label/ID normalization plus BBDown and yt-dlp preference intent. |
-| `src/video_stream_ranking.rs` | Pure DASH video codec, quality, bandwidth, AVC-cap, fallback, and stable ranking policy. |
-| `src/audio_stream_ranking.rs` | Pure regular DASH audio quality ordering, Hi-Res filtering/fallback, and stable ties. |
-| `src/preferred_audio_source_binding.rs` | Pure first-regular, FLAC, and Dolby preferred-audio source binding without regular ranking. |
-| `src/cache_planning.rs` | Pure cache-window desired, pending, retention, and preemption planning policy. |
-| `src/playlist_planning.rs` | Pure playlist ordering and duplicate-identity planning policy. |
-| `src/av_delay.rs` | Pure global/local AV-delay transition, clamping, and lock-button state policy. |
-| `src/dlna_policy.rs` | Pure DLNA/UPnP policy: LAN URL and description rules, SOAP/DIDL wire format, and the single bounded network-XML entry (`bounded_xml`). |
-| `src/tool_prepare_policy.rs` | Rust-authoritative deterministic tool prepare routing from immutable host-gathered facts. |
-| `src/release_selection.rs` | Semantic version sorting and release filtering rules. |
-| `src/asset_selection.rs` | Update package scoring by platform and architecture. |
-| `src/ffi.rs` | FFI wrapper utilities, memory safety helpers, panic containment. |
-
-### Rust Runtime Infrastructure (`rust-runtime/`)
-| File / Module | Purpose |
-| :--- | :--- |
-| `src/app_state.rs` | Process-wide authoritative mutable application state, strict commands, revision/generation tracking, snapshots, and persistence effects. |
-| `src/http_downloader.rs` | Typed HTTP transfer, URL fallback, progress, cancellation, response validation, and atomic publication. |
-| `src/cache_runtime.rs` | Rust Native cache queues, primary/urgent workers, retries, cancellation, multi-track validation, and atomic cache-group publication. |
-| `src/media_backend.rs` | Native media probing and MP4/FLAC normalization for Rust Native playback artifacts. |
-| `src/bilibili_service.rs` | Bilibili WBI signing, DASH resolution, and redirect handling. |
-| `src/gatcha_repository.rs` | Gacha configuration, persistence, browsing, candidate selection, and Bilibili refresh operations. |
-| `src/cloudflare_service.rs` | Cloudflare API execution, pool-entry normalization, and bounded background append scheduling. |
-| `src/status_service.rs` | Bilibili login state and Gacha refresh lease/status ownership. |
-| `src/update_installer.rs` and `src/update_installer/` | Update extraction, native package validation and preparation, retained published-era helper launch, and the external `bilikara-updater` (`apply.rs`, `src/bin/bilikara-updater.rs`) that replaces and reopens a desktop installation. |
-| `src/diagnostics.rs` | Diagnostic sanitization and artifact assembly. |
-| `src/playlist_export.rs` and `src/playlist_export/` | Complete CSV/image export service, local-time formatting, reusable fonts, text layout/rasterization, PNG/ZIP and coarse wire adaptation; no AppState lock during rendering. |
-| `src/networking.rs` and `src/networking/` | Native LAN interface and routing facts per platform, plus the pure address classification and ranking policy. |
-| `src/dlna/` | DLNA discovery/control (`discovery.rs`, `control.rs`), cast HTTP transport (`cast_http/`), Pure K authorization (`purek/`) and redacted session diagnostics (`diagnostics/`). |
-| `src/native_host/cast_session/` | Authoritative cast session: worker, projections, file/live media, L1 producer (`l1.rs`), receiver-free pipeline check and store self-test (`self_test/`). |
-| `src/app_state/cast.rs` and `src/app_state/cast/` | Cast device preferences and their separate `cast-devices.json` storage. |
-| `src/cast_platform.rs` | Platform output/discovery leases and network facts shared by desktop and Android. |
-| `src/ffi.rs` | Temporary C ABI, including the additive schema-v1 AppState request entry used by the Python Host adapter. |
-
-### Native Playback Engine (`media-engine/`)
-| File / Module | Purpose |
-| :--- | :--- |
-| `src/engine.rs` | Engine thread, program identity checks, commands/observations, watchdogs and capability probe. |
-| `src/pipeline.rs` | Per-program GStreamer pipeline, sources, audio sink policy (PulseAudio stream opens at first Play) and output settings. |
-| `src/pitch.rs` | Signalsmith pitch element with priming, tail drain and persistent buffers. |
-| `tests/live.rs` | Opt-in live suites on real GStreamer and PulseAudio. |
-
-### Tauri Shell Layer (`src-tauri/`)
-| File / Module | Purpose |
-| :--- | :--- |
-| `src/main.rs` | Tauri application entry point and windowing initialization. |
-| `tauri.conf.json` | Tauri desktop app configuration, permissions, and build targets. |
-| `src/native_media.rs` | Linux GStreamer engine hosting, engine preference, frame compositing beneath the WebView and Tauri media commands. |
-
-### Frontend Layer (`static/`)
-| File / Module | Purpose |
-| :--- | :--- |
-| `index.html` / `app.js` | Host playback view, video/audio sync engine, UI state listeners. |
-| `remote.html` / `remote.js` | Mobile controller UI, search, queueing, remote commands. |
-| `export-guard.js` | Asynchronous action concurrency guard helper. |
-| `styles.css` / `remote.css` | CSS stylesheets for Host and Remote views. |
-| `media-output.js/.css` | Shared output group (DLNA switch, add device, pipeline test); also synchronized to the public Remote. |
-| `purek-room.js/.css` | Host Scan/Manage modal: Pure K scan and authorization, cast device rows, delivery modes and the R1 link-check line. |
-| `cast-self-test.js` | Store self-test dialog opened from a Manage device row. |
+The retained Source entry from the repository root is
+`python deprecated/run_source.py -m bilikara`; `start_bilikara.sh` and the debug
+wrappers forward to that runner. It accepts `-m unittest` and explicit Source
+scripts such as `scripts/dev_smoke_test.py` without global `PYTHONPATH` setup.
+It preserves the working directory and sets module discovery only for its own
+process and children. The old modules live in `deprecated/bilikara/`: `server.py`
+owns HTTP/SSE, `store.py` adapts Rust snapshots/persistence, `rust_backend.py`
+owns FFI validation, and `cache.py` / `bilibili.py` retain Source adapters.
+`ffmpeg_vendor.py` forwards its legacy import to the tooling verifier. Resource,
+default data and FFI-library roots stay at the actual repository, not under
+`deprecated/`. Keep standalone build/IPA/publication tools in their maintained
+locations; do not revive a root package shim, retired launcher aliases,
+PyInstaller/native Python payloads or former Python build/reference scripts.

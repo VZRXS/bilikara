@@ -39,6 +39,13 @@
     return String(hash % 8);
   }
 
+  function applyNameTone(node, value) {
+    if (!node) return;
+    const name = String(value || "").trim();
+    if (name) node.dataset.requesterTone = toneForName(name);
+    else delete node.dataset.requesterTone;
+  }
+
   const rendered = new WeakMap();
 
   function renderRequester(node, requesterName, translate) {
@@ -67,7 +74,7 @@
     after.textContent = label.slice(marker + 1);
     value.textContent = name;
     node.title = label.replace("\uFFFC", () => name);
-    node.dataset.requesterTone = toneForName(name);
+    applyNameTone(node, name);
     node.replaceChildren(before, value, after);
   }
 
@@ -78,15 +85,16 @@
   function placeActions(menu) {
     const row = menu.closest(".song-item, .queue-item, .history-item");
     const trigger = row?.querySelector(".menu-toggle");
-    const parent = menu.offsetParent;
-    if (!trigger || !parent) return;
+    const fixed = getComputedStyle(menu).position === "fixed";
+    const parent = fixed ? null : menu.offsetParent;
+    if (!trigger || (!fixed && !parent)) return;
 
     const viewport = window.visualViewport;
     const viewportLeft = viewport?.offsetLeft || 0;
     const viewportTop = viewport?.offsetTop || 0;
     const rowBox = row.getBoundingClientRect();
     const anchor = trigger.getBoundingClientRect();
-    const offset = parent.getBoundingClientRect();
+    const offset = parent?.getBoundingClientRect();
     const style = getComputedStyle(menu);
     const inset = parseFloat(style.getPropertyValue("--row-menu-inset"));
     const gap = parseFloat(style.getPropertyValue("--row-menu-anchor-gap"));
@@ -112,8 +120,8 @@
     set("--row-menu-max-height", Math.max(0, bottom - top));
     const x = Math.max(left, right - menu.offsetWidth);
     const y = Math.max(top, Math.min((anchor.top + anchor.bottom - menu.offsetHeight) / 2, bottom - menu.offsetHeight));
-    set("--row-menu-x", x - offset.left - parent.clientLeft + parent.scrollLeft);
-    set("--row-menu-y", y - offset.top - parent.clientTop + parent.scrollTop);
+    set("--row-menu-x", fixed ? x : x - offset.left - parent.clientLeft + parent.scrollLeft);
+    set("--row-menu-y", fixed ? y : y - offset.top - parent.clientTop + parent.scrollTop);
   }
 
   function scheduleActionGeometry() {
@@ -134,6 +142,8 @@
     if (typeof ResizeObserver === "function") {
       if (!geometryObserver) geometryObserver = new ResizeObserver(scheduleActionGeometry);
       geometryObserver.observe(menu);
+      const row = menu.closest(".song-item, .queue-item, .history-item");
+      if (row) geometryObserver.observe(row);
       if (menu.offsetParent) geometryObserver.observe(menu.offsetParent);
     }
   }
@@ -176,5 +186,5 @@
   for (const template of document.querySelectorAll("#playlist-item-template, #queue-item-template, #history-item-template")) {
     for (const button of template.content.querySelectorAll("[data-trash-icon]")) button.innerHTML = trashIcon;
   }
-  window.BilikaraMediaList = Object.freeze({ renderRequester, trackActions, trashIcon });
+  window.BilikaraMediaList = Object.freeze({ renderRequester, applyNameTone, trackActions, trashIcon });
 })();

@@ -1,3 +1,4 @@
+import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Actual isolated Rust Host + Linux browser. Native iOS markers/IPC replies
 // are fixtures, never physical AirPlay/Scene/receiver acceptance.
 import assert from 'node:assert/strict';
@@ -81,8 +82,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
   },async t=>{
     const {page,host}=await open(t,engine,platform),tv=await receiver(t),outputPosts=[];
     page.on('request',r=>{if(new URL(r.url()).pathname==='/api/player/output')outputPosts.push(r.postDataJSON());});
-    await page.locator(platform==='desktop'?'#work-rail-settings':'[data-android-page="my"]').click();
-    if(platform!=='desktop')await page.locator('#android-open-settings').click();
+    await openHostDeviceTools(page);
     await page.locator('#purek-settings').scrollIntoViewIfNeeded();
     const toggle=page.locator('[data-media-output="settings"] .media-output-toggle');
     const targets=page.locator('[data-media-output="settings"] .media-output-targets');
@@ -194,10 +194,9 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         Object.assign(d.media_output,{target:body.target,requested_target:body.target,status:body.target==='local'?'stopped':'streaming',busy:false,desired_playing:true});return d;},body);
       return route.fulfill({json:{ok:true,data}});
     });
-    await page.locator(mobile?'[data-android-page="my"]':'#work-rail-settings').click();
-    if(mobile)await page.locator('#android-open-settings').click();
-    const group=page.locator('[data-media-output="settings"]'),entry=page.locator('#purek-settings #purek-open'),toggle=group.locator('.media-output-toggle');
-    const targets=group.locator('.media-output-targets'),status=page.locator('.purek-heading .media-output-status');
+    await openHostDeviceTools(page);
+    const group=page.locator('[data-media-output="settings"]'),entry=group.locator('#purek-open'),toggle=group.locator('.media-output-toggle');
+    const targets=group.locator('.media-output-targets'),status=group.locator('.media-output-status');
     await page.locator('#purek-settings').scrollIntoViewIfNeeded();
     const unconnected=async label=>{
       assert.equal(await entry.count(),1,`${label}: the output group hosts the existing scan action`);
@@ -208,24 +207,25 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       const notConnected=await page.evaluate(()=>t('mediaOutput.status.notConnected'));
       assert.equal(await toggle.getAttribute('aria-label'),await page.evaluate(()=>t('mediaOutput.dlna'))+' · '+notConnected,`${label}: accessible name carries the reason`);
       assert.equal(await targets.getAttribute('title'),notConnected);
-      assert.equal(await status.isVisible(),true);assert.equal(await status.innerText(),notConnected,`${label}: visible not-connected hint`);
+      assert.equal(await status.isVisible(),false,`${label}: no duplicate disconnected caption inside the card`);
+      assert.equal(await page.locator('#ktv-host-room-status').innerText(),notConnected,`${label}: heading keeps the visible connection summary`);
     };
     const geometry=()=>group.evaluate(n=>{
-      const card=n.closest('.purek-settings-card'),box=card.getBoundingClientRect(),entry=card.querySelector('#purek-open'),tool=entry.closest('.purek-scan-tool'),targets=n.querySelector('.media-output-targets');
+      const box=n.getBoundingClientRect(),entry=n.querySelector('#purek-open'),tool=entry.closest('.purek-scan-tool'),targets=n.querySelector('.media-output-targets');
       const e=entry.getBoundingClientRect(),w=tool.getBoundingClientRect(),g=targets.getBoundingClientRect(),s=getComputedStyle(entry);
       return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::before').height,toolHeight:w.height,targetHeight:g.height,
         inside:[e,g].every(r=>r.left>=box.left-0.5&&r.right<=box.right+0.5),overlap:Math.min(e.right,g.right)>Math.max(e.left,g.left)&&Math.min(e.bottom,g.bottom)>Math.max(e.top,g.top)};
     });
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
       await page.setViewportSize({width,height});await page.evaluate(language=>setLanguage(language),language);await settle(page);
-      // A narrow desktop window turns Settings into a closed tool sheet; reopen it rather than toggling it shut.
-      if(!mobile&&!await page.locator('#purek-settings').isVisible()){await page.locator('#work-rail-settings').click();await settle(page);}
+      // A narrow desktop window turns Tools into a closed tool sheet; reopen it rather than toggling it shut.
+      if(!mobile&&!await page.locator('#purek-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
       await page.locator('#purek-settings').scrollIntoViewIfNeeded();
       const label=`${width}x${height} ${language}`;
       await unconnected(label);
       const g=await geometry();
       assert.ok(g.overflow<=1,`${label}: no horizontal overflow `+JSON.stringify(g));
-      assert.deepEqual(g.pill.slice(1),['999px','12px'],`${label}: the entry keeps the compact settings-tool pill`);
+      assert.deepEqual(g.pill,[mobile?'44px':'30px','999px','12px'],`${label}: the entry keeps the compact settings-tool pill`);
       assert.equal(g.hit,'44px',`${label}: the compact pill keeps its 44px hit region`);
       assert.ok(g.toolHeight>=44&&g.targetHeight>=44,`${label}: entry row and switch keep 44px targets `+JSON.stringify(g));
       assert.equal(g.inside,true,`${label}: entry and switch stay inside the group`);assert.equal(g.overlap,false,`${label}: entry and switch do not overlap`);
@@ -290,7 +290,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.evaluate(mobile=>{if(mobile)fetchState=async()=>{};state.data.state_revision++;
       Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();},mobile);
     assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,'standalone output leaves the DLNA switch off');
-    const stop=group.locator('.media-output-pipeline-test');
+    const stop=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
     assert.equal(await stop.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineStop')));
     await stop.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return from standalone output to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
@@ -312,8 +312,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         Object.assign(d.media_output,{target:body.target,requested_target:body.target,status:body.target==='local'?'stopped':'streaming',busy:false,desired_playing:true});return d;},body);
       return route.fulfill({json:{ok:true,data}});
     });
-    await page.locator(mobile?'[data-android-page="my"]':'#work-rail-settings').click();
-    if(mobile)await page.locator('#android-open-settings').click();
+    await openHostDeviceTools(page);
     const group=page.locator('[data-media-output="settings"]'),action=group.locator('.media-output-pipeline-test'),toggle=group.locator('.media-output-toggle');
     await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};window.realNativeOutput=window.BilikaraNativeOutput;});
     const snapshot=patch=>page.evaluate(patch=>{state.data.state_revision++;Object.assign(state.data.media_output,patch);render();},patch);
@@ -335,14 +334,14 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // Ordinary control geometry and narrow layouts in three languages.
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
       await page.setViewportSize({width,height});await page.evaluate(language=>setLanguage(language),language);await settle(page);
-      if(!mobile&&!await page.locator('#purek-settings').isVisible()){await page.locator('#work-rail-settings').click();await settle(page);}
+      if(!mobile&&!await page.locator('#purek-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
       await action.scrollIntoViewIfNeeded();
       const label=`${width}x${height} ${language}`;
       assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineTest')));
       const g=await group.evaluate(n=>{const a=n.querySelector('.media-output-pipeline-test'),r=a.getBoundingClientRect(),b=n.getBoundingClientRect(),s=getComputedStyle(a);
         return {height:r.height,font:s.fontSize,radius:s.borderRadius,inside:r.left>=b.left-0.5&&r.right<=b.right+0.5,overflow:n.scrollWidth-n.clientWidth,textFits:a.scrollWidth<=a.clientWidth+1};});
-      assert.ok(g.height>=44,`${label}: 44px ordinary action `+JSON.stringify(g));
-      assert.deepEqual([g.font,g.radius],['16px','14px'],`${label}: ordinary control typography and corners (AGENTS §5.3) `+JSON.stringify(g));
+      assert.equal(g.height,mobile?44:30,`${label}: compact desktop / touch-safe phone action `+JSON.stringify(g));
+      assert.deepEqual([g.font,g.radius],['12px','999px'],`${label}: shared compact tool typography and corners (AGENTS §5.3) `+JSON.stringify(g));
       assert.equal(g.inside,true,`${label}: stays inside the group`);assert.ok(g.overflow<=1&&g.textFits,`${label}: no overflow `+JSON.stringify(g));
       assert.equal(await toggle.isDisabled(),true,`${label}: the switch stays disabled`);
     }
@@ -385,11 +384,9 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       await page.setViewportSize({width,height});
       await page.evaluate(({theme,language})=>{applyTheme(theme);setLanguage(language);},{theme,language});
       await settle(page);
-      const paint=[];
+      const paint=[],geometry=[];
       for(const id of ids) {
-        if(id==='cache-quality-select')await page.locator('#android-open-settings').click();
-        else await page.locator('#android-settings-back').click();
-        await settle(page);
+        await openHostSettingControl(page,id);
         const select=page.locator('#'+id);await select.waitFor({state:'visible'});await select.scrollIntoViewIfNeeded();
         assert.equal(await select.count(),1,'one original native input per setting');
         const hit=await select.evaluate(n=>{
@@ -405,7 +402,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         assert.equal(hit.shellHeight,34);assert.equal(hit.height,44);assert.ok(hit.centerDelta<1);
         assert.deepEqual(hit.edgeHits,[true,true],'the original native select owns both extended hit edges: '+JSON.stringify(hit));
         assert.equal(hit.overflow,'visible');assert.equal(hit.radius,'999px');assert.deepEqual(hit.font,['13px','700']);
-        assert.ok(hit.bounds[0]>=14&&hit.bounds[1]<=width-14+1,`native target stays inside the page gutters: ${id} ${JSON.stringify(hit.bounds)}`);
+        assert.ok(hit.bounds[0]>=14&&hit.bounds[1]<=width-14+1,'native target stays inside the page gutters');
         paint.push(hit.paint);
         await select.focus();
         assert.equal(await select.evaluate(n=>document.activeElement===n),true,'keyboard focus reaches the native control');
@@ -413,38 +410,41 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('.runtime-select-trigger,.runtime-select-menu,.runtime-select-option').count(),0,
           'keyboard/cancellation never constructs a CSS Picker');
-        const geometry=await select.evaluate(select=>{
-          const r=select.getBoundingClientRect(),row=select.closest('.settings-section-card,#cache-panel');
-          const controls=[...row.querySelectorAll('button,input,select,textarea,a[href],summary,[role="button"],[role="switch"],[tabindex]')];
-          const peers=controls.filter(control=>control!==select&&!control.contains(select)&&!select.contains(control)).map(control=>{
-            // Labels also activate their associated inputs. Include their full
-            // hit regions, especially when a checkbox's own box is clipped.
-            const targets=[...new Set([control,...(control.labels||[])])].filter(node=>!node.contains(select));
-            const rects=targets.filter(node=>getComputedStyle(node).visibility!=='hidden').flatMap(node=>[...node.getClientRects()])
-              .filter(b=>b.width>0&&b.height>0);
-            return {id:control.id||control.tagName,rects:rects.map(b=>[b.left,b.top,b.width,b.height]),
-              overlap:rects.some(b=>Math.min(r.right,b.right)>Math.max(r.left,b.left)&&Math.min(r.bottom,b.bottom)>Math.max(r.top,b.top))};
-          }).filter(peer=>peer.rects.length);
-          return {select:select.id,peers};
-        });
-        assert.ok(geometry.peers.every(peer=>!peer.overlap),
-          `44px native target overlaps another control at ${width}x${height}/${theme}/${language}: `+JSON.stringify(geometry));
+        geometry.push(await select.evaluate(select=>{
+        const r=select.getBoundingClientRect(),row=select.closest('.cache-panel-row');
+        const controls=[...row.querySelectorAll('button,input,select,textarea,a[href],summary,[role="button"],[role="switch"],[tabindex]')];
+        const peers=controls.filter(control=>control!==select&&!control.contains(select)&&!select.contains(control)).map(control=>{
+          // Labels also activate their associated inputs. Include their full
+          // hit regions, especially when a checkbox's own box is clipped.
+          const targets=[...new Set([control,...(control.labels||[])])].filter(node=>!node.contains(select));
+          const rects=targets.filter(node=>getComputedStyle(node).visibility!=='hidden').flatMap(node=>[...node.getClientRects()])
+            .filter(b=>b.width>0&&b.height>0);
+          return {id:control.id||control.tagName,rects:rects.map(b=>[b.left,b.top,b.width,b.height]),
+            overlap:rects.some(b=>Math.min(r.right,b.right)>Math.max(r.left,b.left)&&Math.min(r.bottom,b.bottom)>Math.max(r.top,b.top))};
+        }).filter(peer=>peer.rects.length);
+        return {select:select.id,peers};
+        }));
       }
       assert.deepEqual(paint[0],paint[1],'the two closed pills still share their painted surface');
       assert.deepEqual(await page.evaluate(()=>nativeRuntimeSelects.map(select=>select.value)),saved,'theme/language/size never reset a selection');
       assert.equal(await page.evaluate(()=>nativeRuntimeSelects.every(select=>document.getElementById(select.id)===select)),true);
-
+      assert.equal(geometry.length,ids.length);
+      for(const sample of geometry) {
+        assert.ok(sample.peers.length>0,sample.select+': measure actual neighboring interactive hit regions');
+        assert.ok(sample.peers.every(peer=>!peer.overlap),
+          `44px native target overlaps another control in its row at ${width}x${height}/${theme}/${language}: `+JSON.stringify(sample));
+      }
     }
-    await page.locator('#android-open-settings').click();
     const quality=page.locator('#cache-quality-select');
     const value=await page.locator('#cache-quality-select').evaluate(n=>n.options[n.options.length-1].value);
+    await openHostSettingControl(page,'cache-quality-select');
     await quality.selectOption(value);
     await page.waitForFunction(value=>document.querySelector('#cache-quality-select').value===value&&state.data.cache_policy.video_quality===value&&!state.cachePolicySaving,value);
     assert.equal((await host.api('/api/state')).cache_policy.video_quality,value);
     assert.deepEqual(await page.evaluate(()=>runtimeSelectEvents['cache-quality-select']),{input:1,change:1},'one native selection delivers one change');
     // Re-selecting the current downloader preserves its backend preference,
     // without preparing/installing an unrelated downloader in this UI fixture.
-    await page.locator('#android-settings-back').click();
+    await openHostSettingControl(page,'cache-download-source-select');
     await page.locator('#cache-download-source-select').selectOption(saved[1]);
     assert.deepEqual(await page.evaluate(()=>runtimeSelectEvents['cache-download-source-select']),{input:1,change:1});
     assert.equal((await host.api('/api/state')).cache_policy.download_source,saved[1]);
@@ -492,7 +492,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.locator('[data-android-page="my"]').click();
     const background=await page.evaluate(()=>({canvas:getComputedStyle(document.body).backgroundImage,underlay:getComputedStyle(elements.hostWorkspaceRegion).backgroundImage}));
     assert.ok(background.underlay.includes('radial-gradient'));
-    await page.locator('#android-open-settings').click();
+    await openHostDeviceTools(page);
     await page.locator('#purek-open').click();await page.locator('#purek-error:not([hidden])').waitFor();
     for(const [width,height]of [[393,852],[320,568],[844,393],[1024,768]]){
       await page.setViewportSize({width,height});await settle(page);

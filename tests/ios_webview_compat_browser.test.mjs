@@ -179,6 +179,43 @@ for (const engine of [chromium, webkit]) {
     assert.equal(await cancel.getAttribute('aria-expanded'), 'true');
   });
 
+  test(`${engine.name()} Host frames retain clipping when the clip overflow value is unavailable`, async t => {
+    const page = await adapterFixture(t, engine);
+    const original = readFileSync(path.join(root, 'static', 'styles.css'), 'utf8');
+    // Model an older parser rejecting clip while retaining the preceding
+    // supported declaration. CSS.supports alone cannot change the CSS parser.
+    const style = await page.addStyleTag({content: original.replace(/overflow:\s*clip\s*;/g, '')});
+    await page.evaluate(() => {
+      document.body.replaceChildren();
+      for (const name of ['app-shell', 'shell-body', 'layout', 'host-content-region']) {
+        const frame = document.createElement('div'); frame.className = name;
+        frame.style.cssText = 'position:relative;display:block;width:120px;height:60px;padding:0;margin:16px;border:0;';
+        const child = document.createElement('button'); child.textContent = 'outside';
+        child.style.cssText = 'position:absolute;left:140px;top:10px;width:60px;height:30px;';
+        frame.append(child); document.body.append(frame);
+      }
+    });
+    const frames = page.locator('body > div');
+    for (const windows of [false, true]) {
+      await page.evaluate(value => {document.body.dataset.tauriPlatform = value ? 'windows' : 'ios';}, windows);
+      for (const frame of await frames.all()) {
+        const result = await frame.evaluate(node => {
+          const child = node.firstElementChild, box = child.getBoundingClientRect();
+          return {owner: node.className, overflow: getComputedStyle(node).overflow,
+            childHit: document.elementFromPoint(box.left + 2, box.top + 2) === child};
+        });
+        assert.equal(result.overflow, 'hidden', JSON.stringify({windows, ...result}));
+        assert.equal(result.childHit, false, 'out-of-frame controls must not remain clickable: ' + JSON.stringify(result));
+      }
+    }
+    // Preserve the current cascade: the shell and content frame use clip,
+    // while the newer shared layout deliberately keeps its middle frames hidden.
+    await page.evaluate(() => {delete document.body.dataset.tauriPlatform;});
+    await style.evaluate((node, original) => {node.textContent = original;}, original);
+    assert.deepEqual(await frames.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).overflow)),
+      ['clip', 'hidden', 'hidden', 'clip'], 'capable parsers retain the current shared layout overflow behavior');
+  });
+
   test(`${engine.name()} category cover titles retain readable baseline geometry when container-unit declarations are unavailable`, async t => {
     const page = await adapterFixture(t, engine);
     const original = readFileSync(path.join(root, 'static', 'styles.css'), 'utf8');

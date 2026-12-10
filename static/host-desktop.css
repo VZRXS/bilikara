@@ -1,0 +1,293 @@
+/* Desktop Host visual refinements (UI loop-3, user-approved items).
+   Every rule is scoped to the desktop Host: portrait, Android and iOS Hosts
+   keep their own layouts, and Remote does not load this stylesheet.
+   Font sizes, weights and families are deliberately left to their owners. */
+
+/* Roster and stage names consume the same identity palette as queue metadata.
+   Their layout and typography retain their own component roles. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.session-user-name, .stage-context-singer)[data-requester-tone] {
+  color: var(--requester-ink);
+}
+
+/* ------------------------------------------------------ queue rows with covers
+   The badge column (order, cache ring, ready check, drag handle) keeps its own
+   surface and size. Rows drop their card surface and use a divider instead;
+   the cover sits between the badge column and the title. */
+.song-cover,
+.queue-current-cover { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .song-item {
+  --song-cover-width: 96px;
+  grid-template-columns: var(--queue-badge-column-width) var(--song-cover-width) minmax(0, 1fr);
+  align-items: center;
+  min-height: 0;
+  padding: 8px 8px 8px 10px;
+  border-radius: 14px;
+}
+/* Rows drop the card surface for a divider; drop targets keep their own
+   highlighted surface from the shared drag feedback. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .song-item:not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after) {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--line), var(--line)) no-repeat right 8px top 0 / calc(100% - var(--queue-badge-column-width) - 30px) 1px;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .song-item:first-child:not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after) {
+  background-image: none;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.song-cover, .queue-current-cover) {
+  display: block;
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--song-item-bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.song-cover, .queue-current-cover) img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.song-cover, .queue-current-cover) img[hidden] {
+  display: none;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .song-item .song-main {
+  align-self: center;
+}
+
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .playlist { gap: 0; }
+
+/* Now-playing card: neutral surface, cover beside the unchanged badge column. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current {
+  grid-template-columns: var(--queue-badge-column-width) 96px minmax(0, 1fr);
+  min-height: 0;
+  border: var(--current-song-border);
+  background: var(--settings-group-bg);
+  box-shadow: none;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current-title {
+  color: var(--ink);
+}
+
+/* -------------------------------------------- stage: who is singing, what's next
+   Sits on the "Now Playing" tag row. Same 12px muted type as the tag. */
+.stage-context { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: baseline;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > :not(.section-tag):not(.stage-context) {
+  grid-column: 1 / -1;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > .section-tag {
+  grid-area: 1 / 1 / 2 / 2;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body:not(.is-presentation-control-host) .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) .stage-context:not([hidden]) {
+  grid-area: 1 / 2 / 2 / 3;
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--muted);
+  white-space: nowrap;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-context-singer {
+  flex: none;
+  font-weight: 700;
+  color: var(--ink);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-context-next {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-context-singer:not(.hidden) + .stage-context-next {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-context-label {
+  font-weight: 700;
+}
+
+/* ------------------------------------------------ idle stage invites scanning
+   Reuses the local Remote QR; without an address the original hint remains. */
+.stage-invite { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-frame > .empty-state.is-idle {
+  align-self: stretch;
+  justify-self: stretch;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-invite[data-ready="true"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 320px);
+  align-items: center;
+  gap: 32px;
+  text-align: left;
+  color: rgba(255, 244, 233, 0.92);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-invite[data-ready="true"] ~ p { display: none; }
+.stage-invite-qr {
+  display: grid;
+  place-items: center;
+  width: 200px;
+  height: 200px;
+  width: min(200px, 34vh);
+  height: min(200px, 34vh);
+  padding: 12px;
+  box-sizing: border-box;
+  border-radius: 20px;
+  background: #fff;
+  color: #333;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.35);
+}
+.stage-invite-qr img { width: 100%; height: 100%; }
+.stage-invite-copy h3 { margin: 0 0 8px; color: #fff; }
+.stage-invite-copy p { margin: 0 0 14px; color: rgba(255, 244, 233, 0.72); }
+.stage-invite-url {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: #fff;
+}
+
+/* ------------------------------------------- category covers: label on a scrim
+   The label keeps its owner's size and weight; it moves to the lower left over
+   a soft gradient so the artwork stays visible. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-card {
+  border: 0;
+  border-radius: 16px;
+  box-shadow: 0 6px 18px rgba(30, 15, 5, 0.12);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-card-media::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 40%, rgba(10, 6, 16, 0.7));
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-card-name {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  text-align: left;
+  color: #fff;
+  -webkit-text-stroke: 0;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* ------------------------------------------------------------ empty lists
+   Queue and history share .queue-empty; text keeps its existing type. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(#playlist, #history-list) > .queue-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  max-width: 320px;
+  margin: 56px auto 0;
+  padding: 0;
+  background: none;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(#playlist, #history-list) > .queue-empty::before {
+  content: "";
+  width: 64px;
+  height: 64px;
+  margin-bottom: 8px;
+  border-radius: 22px;
+  background-color: var(--accent-soft);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(#playlist, #history-list) > .queue-empty::after {
+  content: "";
+  position: absolute;
+  top: 17px;
+  left: 50%;
+  width: 30px;
+  height: 30px;
+  transform: translateX(-50%);
+  background-color: var(--accent);
+  -webkit-mask: var(--empty-list-icon) center / contain no-repeat;
+  mask: var(--empty-list-icon) center / contain no-repeat;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(#playlist, #history-list) > .queue-empty {
+  position: relative;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #playlist > .queue-empty {
+  --empty-list-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V6l11-2v12'/%3E%3Ccircle cx='6' cy='18' r='3'/%3E%3Ccircle cx='17' cy='16' r='3'/%3E%3C/svg%3E");
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #history-list > .queue-empty {
+  --empty-list-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 3-6.7L3 8'/%3E%3Cpath d='M3 3v5h5M12 7v5l3 2'/%3E%3C/svg%3E");
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(#playlist, #history-list) > .queue-empty p:first-child {
+  color: var(--ink);
+}
+
+/* ------------------------------------------------------------ rating dialog */
+.rating-song-title { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .rating-song-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  padding-right: 0;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .rating-body > .rating-tabs:first-child {
+  /* Share the header row with the close action (§5.6): reserve its 32px slot,
+     an 8px gap and the difference between the body and action insets. */
+  margin: 0 calc(var(--panel-header-control-size, 32px) + 8px - (20px - var(--panel-header-action-inset, 16px))) 14px 0;
+}
+
+
+/* Contributor key: field and its two actions on one row, status below. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "input tools" "status status";
+  gap: 8px 10px;
+  align-items: center;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-key { grid-area: input; margin: 0; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-form .user-sync-tools {
+  grid-area: tools;
+  flex-wrap: nowrap;
+  gap: 8px;
+  margin: 0;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-form .user-sync-tools > * { margin: 0; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-status { grid-area: status; margin: 0; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-status:empty { display: none; }
+
+/* ------------------------------------------------------ dark and blue themes
+   Dark: deeper page, more solid panels and secondary controls that stay
+   visible on settings groups. Blue: one cyan ramp instead of cyan + cobalt.
+   Accent hues of dark and all fonts are unchanged; light is untouched. */
+:root[data-theme="dark"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
+  --bg: #141110;
+  --bg-middle: #110f0d;
+  --bg-deep: #0c0a09;
+  --bg-glow: rgba(40, 33, 28, 0.7);
+  --panel: rgba(35, 30, 27, 0.96);
+  --line: rgba(246, 241, 235, 0.11);
+  --song-item-bg: rgba(246, 241, 235, 0.035);
+  --song-item-border: 1px solid rgba(246, 241, 235, 0.08);
+  --settings-group-bg: #2b2521;
+  --btn-secondary-bg: rgba(246, 241, 235, 0.08);
+  --btn-secondary-border: 1px solid transparent;
+  --toolbar-btn-bg: rgba(246, 241, 235, 0.08);
+  --toolbar-btn-border: 1px solid transparent;
+  --chip-bg: rgba(246, 241, 235, 0.06);
+  --input-bg: rgba(12, 10, 9, 0.55);
+  --modal-surface-rgb: 38, 33, 30;
+}
+:root[data-theme="blue"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
+  --accent: #22c6ee;
+  --accent-deep: #6fdcff;
+  --accent-soft: rgba(34, 198, 238, 0.13);
+  --accent-soft-hover: rgba(34, 198, 238, 0.2);
+}
+
+/* The playback-ambience setting is offered by the desktop Host only. */
+.playback-ambience-row { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .playback-ambience-row { display: flex; }

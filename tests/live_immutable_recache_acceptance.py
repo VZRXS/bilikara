@@ -26,6 +26,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 BROWSER_DRIVER = Path(__file__).with_name("live_immutable_recache_browser.js")
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
+LEGACY_PACKAGE_ROOT = REPOSITORY_ROOT / "deprecated"
+if str(LEGACY_PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(LEGACY_PACKAGE_ROOT))
 SCENARIOS = (
     "player-reset",
     "failed-reset",

@@ -470,7 +470,7 @@ pub(crate) fn start(
         .name("bilikara-ios-remote-check".into())
         .spawn(move || {
             let result = (|| {
-                let own = bilikara_runtime::networking::local_transport_addresses()
+                let own = bilikara_runtime::local_transport_addresses()
                     .into_iter()
                     .map(|address| address.to_string())
                     .collect::<Vec<_>>();

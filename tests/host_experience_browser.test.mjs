@@ -1,3 +1,4 @@
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -2161,32 +2162,34 @@ test('actual local-library HTTP search counts and renders unique videos across o
   assert.equal(await page.locator('#search-results .search-result-item').count(), 3);
 });
 
-for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop runtime opens the shared playback preferences without replacing controls`,{
+for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop Settings source options fit translated labels in their visible layout`,{
   skip:nativeLimit,timeout:60000,
 },async t=>{
   const {page}=await open(t,engine,'host',{},true);
-  await page.evaluate(()=>{window.originalQuality=document.getElementById('cache-quality-select');});
   for(const width of [700,1024]) {
     await page.setViewportSize({width,height:800});
     for(const language of ['en','zh','ja']) {
       await page.evaluate(language=>setLanguage(language),language);
-      await page.locator('#cache-settings-toggle').click();
-      assert.equal(await page.locator('#cache-download-source-select').isVisible(),true);
-      assert.equal(await page.locator('#cache-panel #cache-quality-select').count(),0);
-      await page.locator('#runtime-playback-preferences').click();
-      const heading=page.locator('#settings-playback-title');
-      await heading.waitFor({state:'visible'});
-      await page.waitForFunction(()=>document.activeElement?.id==='settings-playback-title');
-      assert.equal(await page.locator('#cache-panel').isVisible(),false);
-      const geometry=await page.locator('#cache-quality-row').evaluate(row=>{
-        const select=row.querySelector('select');
-        const container=row.parentElement.getBoundingClientRect();
-        const quality=select.getBoundingClientRect(),reset=container.right-document.getElementById('reset-offset-checkbox').labels[0].getBoundingClientRect().right;
-        return {same:select===originalQuality,inside:quality.left>=container.left&&quality.right<=container.right+1,
-          align:Math.abs(container.right-quality.right-reset)<=1};
+      await openHostSettingControl(page,'cache-download-source-select');
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const layout=await page.locator('#cache-source-row').getAttribute('data-layout');
+      assert.ok(['inline','stacked'].includes(layout));
+      const bounds=await page.locator('#cache-source-row').evaluate(row=>{
+        const outer=row.getBoundingClientRect(),labels=[...row.children].map(n=>n.getBoundingClientRect()),
+          select=row.querySelector('select').getBoundingClientRect(),toggle=row.querySelector('.cache-hires-switch').getBoundingClientRect();
+        const text=[...row.querySelectorAll('.cache-panel-label')].map(n=>{
+          const range=document.createRange();range.selectNodeContents(n);return range.getBoundingClientRect();
+        });
+        return {inside:outer.width>0&&labels.every(r=>r.width>0&&r.left>=outer.left-1&&r.right<=outer.right+1)
+          &&select.right<=outer.right+1&&toggle.right<=outer.right+1,
+          aligned:Math.abs(text[0].left-text[1].left)<1&&Math.abs(select.right-toggle.right)<1,
+          sameRow:Math.abs(labels[0].top-labels[1].top)<1,
+          separateRows:labels[1].top>=labels[0].bottom};
       });
-      assert.deepEqual(geometry,{same:true,inside:true,align:true},JSON.stringify({width,language}));
-      if(width===700)await page.keyboard.press('Escape');
+      assert.equal(bounds.inside,true,JSON.stringify({width,language,bounds}));
+      if(layout==='stacked')assert.ok(bounds.aligned&&bounds.separateRows,JSON.stringify({width,language,bounds}));
+      else assert.equal(bounds.sameRow,true);
+      await page.keyboard.press('Escape');
     }
   }
 });
@@ -2215,6 +2218,10 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
   }, async t => {
     const { page } = await open(t, engine, role, { reducedMotion: 'reduce' }, role === 'host');
     const remote = role === 'remote';
+    await page.route('https://i0.hdslb.com/bfs/archive/ui-media-list-fixture.svg', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#667b86"/><path d="M0 90L60 28l42 40 28-26 30 48" fill="#a4b4b5"/><circle cx="120" cy="23" r="9" fill="#e0d5bd"/></svg>',
+    }));
     await page.setViewportSize(remote ? { width: 360, height: 800 } : { width: 700, height: 700 });
     await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
     await page.evaluate(remote => {
@@ -2222,7 +2229,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
       fetchState = async () => false;
       const song = (id, name, title) => ({
         id, display_title: title, requester_name: name, item_incarnation_id: 'inc-' + id,
-        cache_status: 'ready', cover_url: 'https://example.test/cover.jpg',
+        cache_status: 'ready', cover_url: 'https://i0.hdslb.com/bfs/archive/ui-media-list-fixture.svg',
       });
       const current = song('current', 'Aki é', '忘れられない夏の日 — The Long Way Home');
       const queue = [
@@ -2267,43 +2274,90 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
         return [css.fontSize, css.fontWeight, css.lineHeight, css.color];
       });
       assert.deepEqual(await typography(page.locator('#queue-current-title')), await typography(first.locator('.song-title')));
+      assert.deepEqual(await typography(page.locator('#queue-current-requester')), await typography(names));
       assert.equal(await page.locator('#queue-current').evaluate(n => getComputedStyle(n).boxShadow), 'none');
       assert.equal(await first.locator('.song-cover').isVisible(), true);
+      await first.locator('.song-cover img').evaluate(image => image.decode());
     }
     const toggle = second.locator('.menu-toggle');
     const menu = second.locator('.media-row-actions');
-    const originalSize = (await second.boundingBox()).height;
-    for (const theme of ['light', 'dark', 'blue']) {
-      await page.evaluate(theme => applyTheme(theme), theme);
-      await toggle.focus();
-      await page.keyboard.press('Enter');
-      await menu.waitFor({ state: 'visible' });
-      assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-      assert.equal((await second.boundingBox()).height, originalSize);
-      const commands = await menu.evaluate(panel => {
-        const box = panel.getBoundingClientRect();
-        const buttons = [...panel.querySelectorAll('button')];
-        const backgrounds = buttons.map(button => getComputedStyle(button).backgroundColor);
-        const positions = buttons.map(button => button.getBoundingClientRect().top);
-        const buttonPath = panel.querySelector('[data-action="remove"] path').getAttribute('d');
-        const button = buttons[0].getBoundingClientRect();
-        const hit = document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2);
-        const visible = panel.contains(hit);
-        return { visible, hit: hit?.className, top: box.top, position: getComputedStyle(panel).position, backgrounds, positions, buttonPath, left: box.left, right: box.right, width: innerWidth };
-      });
-      assert.ok(commands.visible && commands.left >= 0 && commands.right <= commands.width, JSON.stringify(commands));
-      assert.ok(Math.max(...commands.positions) - Math.min(...commands.positions) < 2, 'actions remain horizontal');
-      if (!remote) {
-        assert.equal(commands.backgrounds[0], commands.backgrounds[1], 'move up and down use the same fill');
-        assert.notEqual(commands.backgrounds[0], commands.backgrounds[2], 'play now has a distinct fill');
+    const measurements = [];
+    const evidence = process.env.BILIKARA_MEDIA_LIST_EVIDENCE;
+    if (evidence) mkdirSync(evidence, { recursive: true });
+    for (const width of remote ? [360, 1024] : [700, 1440]) {
+      await page.setViewportSize({ width, height: remote ? 800 : 700 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (!await toggle.isVisible()) await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+      const originalSize = (await second.boundingBox()).height;
+      for (const theme of ['light', 'dark', 'blue']) {
+        await page.evaluate(theme => applyTheme(theme), theme);
+        await toggle.focus();
+        await page.keyboard.press('Enter');
+        await menu.waitFor({ state: 'visible' });
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        assert.equal((await second.boundingBox()).height, originalSize);
+        const commands = await menu.evaluate(panel => {
+          const box = panel.getBoundingClientRect();
+          const buttons = [...panel.querySelectorAll('button')];
+          const backgrounds = buttons.map(button => getComputedStyle(button).backgroundColor);
+          const positions = buttons.map(button => button.getBoundingClientRect().top);
+          const buttonPath = panel.querySelector('[data-action="remove"] path').getAttribute('d');
+          const button = buttons[0].getBoundingClientRect();
+          const hit = document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2);
+          const visible = panel.contains(hit);
+          return { visible, hit: hit?.className, top: box.top, position: getComputedStyle(panel).position, backgrounds, positions, buttonPath, left: box.left, right: box.right, width: innerWidth };
+        });
+        assert.ok(commands.visible && commands.left >= 0 && commands.right <= commands.width, JSON.stringify(commands));
+        assert.ok(Math.max(...commands.positions) - Math.min(...commands.positions) < 2, 'actions remain horizontal');
+        if (!remote) {
+          assert.equal(commands.backgrounds[0], commands.backgrounds[1], 'move up and down use the same fill');
+          assert.notEqual(commands.backgrounds[0], commands.backgrounds[2], 'play now has a distinct fill');
+        }
+        assert.equal(commands.buttonPath, await page.evaluate(() =>
+          new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
+        assert.equal(await toggle.evaluate(n => document.activeElement !== n), true, 'keyboard activation moves to an action');
+        const menuContrast = await controlContrast(toggle);
+        assert.ok(menuContrast.ratio >= 3, `${role} ${width} ${theme} ellipsis contrast: ${JSON.stringify(menuContrast)}`);
+        const requesterContrast = await controlContrast(names.locator('.requester-name'), await paintedBackdrop(names));
+        assert.ok(requesterContrast.ratio >= 4.5, `${role} ${theme} requester contrast: ${JSON.stringify(requesterContrast)}`);
+        measurements.push({ role, width, theme, ellipsis: menuContrast, requester: requesterContrast });
+        const skip = menu.locator('[data-action="move-next"]');
+        const wasDisabled = await skip.isDisabled();
+        await skip.evaluate(n => { n.disabled = true; });
+        await page.keyboard.press('End');
+        assert.equal(await menu.evaluate(n => document.activeElement === [...n.querySelectorAll('button:not(:disabled)')].at(-1)), true);
+        await page.keyboard.press('ArrowLeft');
+        assert.equal(await skip.evaluate(n => document.activeElement === n), false, 'horizontal navigation skips disabled actions');
+        await page.keyboard.press('Home');
+        assert.equal(await menu.evaluate(n => document.activeElement === n.querySelector('button:not(:disabled)')), true);
+        await skip.evaluate((n, value) => { n.disabled = value; }, wasDisabled);
+        await menu.locator('.primary-button').focus();
+        assert.equal(await menu.locator('.primary-button').evaluate(n => {
+          const css = getComputedStyle(n);
+          return css.outlineWidth === '2px' && css.outlineOffset === '-2px'
+            && css.outlineColor === css.color && css.outlineColor !== css.backgroundColor;
+        }), true, 'a filled primary action retains a contrasting inner focus ring');
+        if (evidence) await page.screenshot({ path: path.join(evidence, `queue-${role}-${width}-${theme}-${engine.name()}.png`) });
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'hidden' });
+        assert.equal(await toggle.evaluate(n => document.activeElement === n), true, 'Escape returns to the trigger');
       }
-      assert.equal(commands.buttonPath, await page.evaluate(() =>
-        new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
-      assert.equal(await toggle.evaluate(n => document.activeElement !== n), true, 'keyboard activation moves to an action');
-      await page.keyboard.press('Escape');
-      await menu.waitFor({ state: 'hidden' });
-      assert.equal(await toggle.evaluate(n => document.activeElement === n), true, 'Escape returns to the trigger');
     }
+
+    await page.locator(remote ? '#history-view-button' : '#work-rail-history').click();
+    const historyToggle = page.locator('#history-list .menu-toggle').first();
+    const historyMenu = page.locator('#history-list .media-row-actions').first();
+    await historyToggle.focus();
+    await page.keyboard.press('Enter');
+    await historyMenu.waitFor({ state: 'visible' });
+    assert.equal(await historyToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await historyMenu.locator('[data-action="history-remove"]').count(), remote ? 0 : 1);
+    if (!remote) assert.equal(await historyMenu.locator('[data-action="history-remove"] path').getAttribute('d'),
+      await page.evaluate(() => new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
+    await page.keyboard.press('Escape');
+    await historyMenu.waitFor({ state: 'hidden' });
+    assert.equal(await historyToggle.evaluate(n => document.activeElement === n), true);
+    await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
 
     await first.evaluate(row => { window.mediaRow = row; window.mediaName = row.querySelector('.requester-name'); });
     if (remote) {
@@ -2316,27 +2370,47 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
       if (color === 'theme') await switchLabel.click();
       for (const appearance of ['badge', 'text']) {
         await selector.selectOption(appearance);
+        if (!remote) await page.locator('#work-rail-queue').click();
         for (const theme of ['light', 'dark', 'blue']) {
-          const paints = await page.evaluate(theme => {
-            applyTheme(theme);
+          await page.evaluate(theme => applyTheme(theme), theme);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          const paints = await page.evaluate(() => {
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--settings-group-bg)';
+            document.body.append(probe);
+            const background = getComputedStyle(probe).color;
+            probe.remove();
+            const luminance = color => {
+              const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(Number).map(v => v / 255)
+                .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+              return .2126 * r + .7152 * g + .0722 * b;
+            };
             const read = node => {
               const name = node.querySelector('.requester-name');
+              const fill = getComputedStyle(node).backgroundColor, ink = getComputedStyle(name).color;
+              const values = [luminance(ink), luminance(fill === 'rgba(0, 0, 0, 0)' ? background : fill)].sort((a, b) => a - b);
               return {
-                fill: getComputedStyle(node).backgroundColor,
-                ink: getComputedStyle(name).color,
+                fill, ink, contrast: (values[1] + .05) / (values[0] + .05),
+                weight: getComputedStyle(name).fontWeight,
                 contextPosition: getComputedStyle(node.querySelector('.requester-context')).position,
               };
             };
             const first = read(window.mediaRow.querySelector('.requester-meta'));
             const second = read(window.mediaRow.nextElementSibling.querySelector('.requester-meta'));
             return { first, second };
-          }, theme);
+          });
           assert.equal(paints.first.ink === paints.second.ink, color === 'theme', `${theme} ${color}`);
           assert.equal(paints.first.fill === 'rgba(0, 0, 0, 0)', appearance === 'text');
           assert.equal(paints.first.contextPosition === 'absolute', appearance === 'badge');
+          for (const paint of [paints.first, paints.second]) {
+            assert.ok(paint.contrast >= 4.5, `${theme} ${color} ${appearance}: ${JSON.stringify(paint)}`);
+            if (appearance === 'text') assert.equal(paint.weight, '600');
+          }
         }
+        if (!remote) await page.locator('#work-rail-settings').click();
       }
     }
+    if (evidence) writeFileSync(path.join(evidence, `contrast-${role}-${engine.name()}.json`), JSON.stringify(measurements, null, 2));
     await page.evaluate(() => paintMediaList());
     assert.equal(await first.evaluate(row => row === window.mediaRow && row.querySelector('.requester-name') === window.mediaName), true);
     await page.reload();

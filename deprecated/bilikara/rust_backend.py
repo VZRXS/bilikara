@@ -241,6 +241,8 @@ def _rust_library_name() -> str:
 
 def _get_rust_lib_path() -> Path | None:
     root_dir = Path(__file__).resolve().parent.parent
+    if not getattr(sys, "frozen", False):
+        root_dir = root_dir.parent  # The source package lives under deprecated/.
     lib_name = _rust_library_name()
     candidates = [
         root_dir / "rust" / "target" / "release" / lib_name,

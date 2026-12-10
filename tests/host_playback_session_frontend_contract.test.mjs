@@ -1221,6 +1221,38 @@ result = (await this.run_foundation(`
 `));
 assert.deepEqual(result, {["beforeRestart"]: "retired", ["retiredGeneration"]: 7, ["restarted"]: true, ["duplicate"]: false, ["noCurrent"]: false, ["restartCalls"]: 1, ["renderCalls"]: 1, ["mounted"]: {["generation"]: 8, ["phase"]: "binding", ["freshPair"]: true, ["counts"]: {["video"]: 1, ["audio"]: 1}}, ["finalCounts"]: {["video"]: 0, ["audio"]: 0}, ["pending"]: false});
 },
+async test_bootstrap_uses_only_present_matching_remote_return_holds() {
+const result = await this.run_foundation(`
+(async () => {
+  const current = item(), observations = [];
+  for (const [name, selected, extras] of [
+    ["empty absent hold", null, {}],
+    ["empty null hold", null, {remote_mode:{return_hold:null}}],
+    ["current absent hold", current, {state_epoch:"epoch"}],
+    ["matching hold", current, {state_epoch:"epoch",remote_mode:{return_hold:{item_id:current.id,state_epoch:"epoch"}}}],
+    ["other item", current, {state_epoch:"epoch",remote_mode:{return_hold:{item_id:"other",state_epoch:"epoch"}}}],
+    ["old epoch", current, {state_epoch:"epoch",remote_mode:{return_hold:{item_id:current.id,state_epoch:"old"}}}],
+  ]) {
+    installSnapshot(7, selected, extras);
+    state.hostPlaybackBootstrapRestartPending = true;
+    state.remoteModePausedItem = null;
+    let restarts = 0;
+    apiPostStateSnapshotImpl = async () => { restarts++; return false; };
+    await restartHostPlaybackAfterBootstrap();
+    observations.push({name,hold:state.remoteModePausedItem,pending:state.hostPlaybackBootstrapRestartPending,restarts});
+  }
+  process.stdout.write(JSON.stringify(observations));
+})().catch(error => {process.stderr.write(String(error));process.exit(1);});
+`);
+assert.deepEqual(result, [
+  {name:"empty absent hold",hold:null,pending:false,restarts:0},
+  {name:"empty null hold",hold:null,pending:false,restarts:0},
+  {name:"current absent hold",hold:null,pending:false,restarts:1},
+  {name:"matching hold",hold:"song-a",pending:false,restarts:1},
+  {name:"other item",hold:null,pending:false,restarts:1},
+  {name:"old epoch",hold:null,pending:false,restarts:1},
+]);
+},
 async test_page_restore_restarts_rust_program_before_one_fresh_mount() {
 let result;
 result = (await this.run_foundation(`
@@ -1678,6 +1710,7 @@ test("HostPlaybackSessionFrontendTest.test_queued_media_listener_rechecks_exact_
 test("HostPlaybackSessionFrontendTest.test_retirement_settles_owned_seek_once_without_clearing_new_session", async () => { const instance = Object.create(HostPlaybackSessionFrontendTest); await instance.setUpClass(); await instance.test_retirement_settles_owned_seek_once_without_clearing_new_session(); });
 test("HostPlaybackSessionFrontendTest.test_player_signature_and_context_are_not_lifetime_authority", async () => { const instance = Object.create(HostPlaybackSessionFrontendTest); await instance.setUpClass(); await instance.test_player_signature_and_context_are_not_lifetime_authority(); });
 test("HostPlaybackSessionFrontendTest.test_bootstrap_restarts_before_mounting_one_current_program_pair", async () => { const instance = Object.create(HostPlaybackSessionFrontendTest); await instance.setUpClass(); await instance.test_bootstrap_restarts_before_mounting_one_current_program_pair(); });
+test("HostPlaybackSessionFrontendTest.test_bootstrap_uses_only_present_matching_remote_return_holds", async () => { const instance = Object.create(HostPlaybackSessionFrontendTest); await instance.setUpClass(); await instance.test_bootstrap_uses_only_present_matching_remote_return_holds(); });
 test("HostPlaybackSessionFrontendTest.test_page_restore_restarts_rust_program_before_one_fresh_mount", async () => { const instance = Object.create(HostPlaybackSessionFrontendTest); await instance.setUpClass(); await instance.test_page_restore_restarts_rust_program_before_one_fresh_mount(); });
 test("HostPlaybackSessionFrontendTest.test_page_restore_reconciles_a_newer_accepted_program_after_a_stale_response", async () => { const instance = Object.create(HostPlaybackSessionFrontendTest); await instance.setUpClass(); await instance.test_page_restore_reconciles_a_newer_accepted_program_after_a_stale_response(); });
 test("HostPlaybackSessionFrontendTest.test_resets_retire_only_after_an_authoritative_snapshot_is_accepted", async () => { const instance = Object.create(HostPlaybackSessionFrontendTest); await instance.setUpClass(); await instance.test_resets_retire_only_after_an_authoritative_snapshot_is_accepted(); });

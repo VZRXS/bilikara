@@ -364,6 +364,8 @@ assert.deepEqual(countOccurrences(this.markup, "class=\"history-actions media-ro
 escape_start = sourceIndex(this.source, "document.addEventListener(\"keydown\", (event) => {");
 escape_end = sourceIndex(this.source, "document.addEventListener(\"visibilitychange\"", escape_start);
 escape_source = this.source.slice(escape_start, escape_end);
+// A row menu belongs inside the workspace. Closing the workspace first makes
+// its trigger inert and loses keyboard focus on compact desktop layouts.
 ordered_layers = ["if (state.confirmIntent)", "closeHighestRequestTaskLayerForEscape()", "searchDetailController?.isOpen?.()", "closeOrdinaryPopoverForEscape()", "if (state.stageControlTrayOpen && !stageControlsAreInline())", "closeOpenMenus({ restoreFocus: true })", "closeHostWorkspaceOverlay()"];
 positions = Array.from(Array.from(iterableValues(ordered_layers))).map((layer) => sourceIndex(escape_source, layer));
 assert.deepEqual(positions, Array.from(positions).sort((a, b) => typeof a === "number" ? a - b : a < b ? -1 : a > b ? 1 : 0));

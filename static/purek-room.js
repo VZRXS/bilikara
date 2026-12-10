@@ -475,11 +475,13 @@
     paintPipelineCheck();
     const connected=snapshot?.connected===true,output=snapshot?.output,home=snapshot?.room_kind==="home";
     if(connected||officialOwner&&officialOwner!==candidateKey()){officialUrl="";officialOwner="";}
+    // The compact Tools card retains a separate connected-room row.
+    byId("purek-output").hidden = !connected;
     const outputName = byId("purek-output-name");
     outputName.hidden = !snapshot?.room_name;
     text(outputName, snapshot?.room_name || "");
     const recovery=assistance.recovery?.available===true;
-    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"ktv.room.disconnected");
+    byId("ktv-host-room-status").textContent=t(connected?"purek.connected":recovery?"ktv.recoveryAvailable":home?"purek.homeReady":snapshot?.room_name?"ktv.room.authorization_pending":"mediaOutput.status.notConnected");
     const reconnecting=Boolean(cast().auto_reconnect);
     const waiting=waitingForNetwork();
     if (waiting) text(byId("ktv-host-room-status"), t("cast.phase.waiting_network"));
@@ -784,6 +786,8 @@
       &&window.BilikaraIosPlatform?.available?.()&&typeof window.BilikaraIosPlatform.shareCastReport==="function"
       ? anchor=>window.BilikaraIosPlatform.shareCastReport(anchor):null,
     copyReport:(value,container)=>window.BilikaraDiagnosticsCopy.copyText(value,{container,fallbackMessage:t("service.diagnosticsFailed")})});
+  // host-layout.js alone places these live controls in desktop Tools or phone
+  // Settings. This module owns receiver actions and their presentation only.
   document.addEventListener("bilikara:i18n",paint);
   window.BilikaraPureK={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
     applyAssistance(state.data?.ktv_assistance);paint();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};

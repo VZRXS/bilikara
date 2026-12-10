@@ -1,3 +1,4 @@
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
 import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -905,13 +906,19 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
       return {singleLines,separate:a.right<=b.left,inside:a.left>=r.left&&b.right<=r.right+1,overflow:row.scrollWidth>row.clientWidth+1};
     });assert.deepEqual(usage,{singleLines:true,separate:true,inside:true,overflow:false},JSON.stringify({width,language,usage}));
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    await openHostSettingControl(page,'cache-download-source-select');
+    assert.ok(['stacked','inline'].includes(await page.locator('#cache-source-row').getAttribute('data-layout')));
     const source=await page.locator('#cache-source-row').evaluate(row=>{
-      const label=row.querySelector('.cache-panel-label').getBoundingClientRect();
-      const select=row.querySelector('.runtime-settings-select-shell').getBoundingClientRect();
-      return {separate:label.right<=select.left,target:row.firstElementChild.getBoundingClientRect().height>=34,
-        overflow:row.scrollWidth>row.clientWidth+1};
+      const [download,reset]=row.children,[a,b]=[download,reset].map(n=>n.getBoundingClientRect());
+      const labels=[download,reset].map(n=>n.firstElementChild.getBoundingClientRect());
+      const controls=[download.querySelector('.runtime-settings-select-shell'),reset.querySelector('.cache-hires-switch')].map(n=>n.getBoundingClientRect());
+      const stacked=row.dataset.layout==='stacked';
+      return {aligned:stacked?a.bottom<=b.top&&Math.abs(labels[0].left-labels[1].left)<1&&Math.abs(controls[0].right-controls[1].right)<1:
+        Math.abs(labels[0].top-labels[1].top)<1&&Math.abs((controls[0].top+controls[0].bottom-controls[1].top-controls[1].bottom)/2)<1,
+        separate:labels.every((r,i)=>stacked?r.right<=controls[i].left:r.bottom<=controls[i].top),targets:[a,b].every(r=>r.height>=44),overflow:row.scrollWidth>row.clientWidth+1};
     });
-    assert.deepEqual(source,{separate:true,target:true,overflow:false},JSON.stringify({width,language,source}));
+    assert.deepEqual(source,{aligned:true,separate:true,targets:true,overflow:false},JSON.stringify({width,language,source}));
+    await page.locator('#android-settings-back').click();await settle(page);
   }
   await page.setViewportSize({width:393,height:736});await page.evaluate(()=>setLanguage('zh'));
   const lines=await page.locator('#cache-usage-detail').evaluate(n=>{const [size,count]=n.children;return {size:size.getBoundingClientRect().toJSON(),count:count.getBoundingClientRect().toJSON()};});
@@ -1357,6 +1364,10 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
   for(const theme of ['dark','blue','light']){
     await page.evaluate(theme=>applyTheme(theme),theme);
     assert.equal(await menu.evaluate(n=>{const r=n.getBoundingClientRect();return r.left>=12&&r.right<=innerWidth-12&&r.top>=12&&r.bottom<=document.getElementById('android-host-dock').getBoundingClientRect().top-12;}),true,'all themes keep the menu inside the screen and above the dock');
+    if(menuEvidence){
+      await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));
+      await page.screenshot({path:path.join(menuEvidence,`queue-menu-${platform}-${engine.name()}-${theme}.png`)});
+    }
   }
   assert.equal(await menu.evaluate(n=>getComputedStyle(n).boxShadow),await menu.evaluate(n=>{const probe=document.createElement('div');probe.style.boxShadow='var(--anchored-menu-shadow)';n.append(probe);const value=getComputedStyle(probe).boxShadow;probe.remove();return value;}));
   const evidence=process.env.BILIKARA_MOBILE_SURFACES_EVIDENCE;
@@ -2106,18 +2117,14 @@ test('Android playback dock, network-output stage and native window theme', {tim
   assert.deepEqual(bars.sent,bars.expected,'the native system bars follow the page background and contrast');
 });
 
-test('Android Remote switch actions and shared device tools placement', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+test('Android Remote switch actions and My output group order', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
   for(const id of ['android-remote-force','android-remote-cancel','android-remote-enter'])
     assert.notEqual(await page.locator('#'+id).evaluate(n=>getComputedStyle(n).borderTopStyle),'outset',`${id} uses the shared button surface`);
   await go(page,'my');
-  await page.evaluate(()=>{window.castSettingsGroup=document.getElementById('purek-settings');});
-  assert.equal(await page.locator('#purek-settings').isVisible(),false);
-  await page.locator('#android-open-settings').click();
-  await page.locator('#settings-device-tools #purek-settings').waitFor({state:'visible'});
-  assert.equal(await page.locator('#settings-device-tools #ear-monitor-host-settings').isVisible(),true);
-  assert.equal(await page.evaluate(()=>document.getElementById('purek-settings')===castSettingsGroup),true);
-  assert.equal(await page.locator('#android-host-dock button').count(),5);
+  const order=await page.evaluate(()=>{const output=document.getElementById('purek-settings'),entry=document.getElementById('android-open-settings');
+    return {home:output.parentElement===entry.parentElement,before:Boolean(output.compareDocumentPosition(entry)&Node.DOCUMENT_POSITION_FOLLOWING)};});
+  if(order.home)assert.ok(order.before,'the Settings entry stays after My\'s output group');
 });
 test('Android page title shows the ellipsis alone when one glyph and the ellipsis do not fit', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});

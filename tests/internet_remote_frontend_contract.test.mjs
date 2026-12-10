@@ -55,7 +55,7 @@ this.remote_transport = readFileSync(path.join(path.join(ROOT, "static"), "remot
 this.remote_css = readFileSync(path.join(path.join(ROOT, "static"), "remote.css"), "utf8");
 this.remote_js = readFileSync(path.join(path.join(ROOT, "static"), "remote.js"), "utf8");
 this.asset_sync = readFileSync(path.join(path.join(ROOT, "scripts"), "sync_internet_remote_assets.ps1"), "utf8");
-this.server_source = readFileSync(path.join(path.join(ROOT, "bilikara"), "server.py"), "utf8");
+this.server_source = readFileSync(path.join(path.join(ROOT, "deprecated", "bilikara"), "server.py"), "utf8");
 },
 async test_host_exposes_local_and_internet_modes_without_replacing_local_remote() {
 assert.ok(contains("id=\"internet-remote-local-content\"", this.host_html));
@@ -953,7 +953,7 @@ assert.ok(contains("window.BilikaraRemoteTransport.disconnect()", source));
 },
 async test_worker_asset_sync_uses_the_product_remote_dependencies() {
 let asset;
-for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "remote.html", "remote.css", "remote.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css", "gatcha-dice.js", "gatcha-dice.css"])) {
+for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "remote.html", "remote.css", "remote.js", "media-list.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css", "gatcha-dice.js", "gatcha-dice.css"])) {
 {
 assert.ok(contains(("\"" + String(asset) + "\""), this.asset_sync));
 }

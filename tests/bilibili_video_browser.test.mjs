@@ -54,6 +54,12 @@ for(const engine of [chromium,webkit])for(const platform of ['ios','android'])te
       queueMicrotask(()=>BilikaraHostPlatform.onmessage({data:JSON.stringify({id:r.id,ok:!videoOpenFailure,data:{opened:true}})}));
     }};
     window.webkit={messageHandlers:{bilikaraPlatform:{postMessage(raw){const r=JSON.parse(raw);
+      // A fresh Host document waits for UIKit's explicit closed-presentation
+      // receipt before resuming its player, even when no Remote was presented.
+      if(r.action==='wait-remote-mode-close'){
+        queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{native_closed:true}}));
+        return;
+      }
       if(r.action==='open-bilibili-video'){videoRequests.push(r);if(videoHold)return;}
       // The shell answers every native-media request; this is its reply without a native stage.
       if(r.action==='native-media')return queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));

@@ -14,7 +14,7 @@
     const find = s => root.querySelector(s);
     const nodes = {heading:find(".media-output-heading"),status:find(".media-output-status"),note:find(".media-output-note"),targets:find(".media-output-targets"),toggle:find(".media-output-toggle"),retry:find(".media-output-retry"),mode:find(".media-output-mode"),select:find("select"),error:find(".media-output-error")};
     nodes.pipeline=document.createElement("button");nodes.pipeline.type="button";
-    nodes.pipeline.className="toolbar-button cache-retry-current-button media-output-pipeline-test";nodes.pipeline.hidden=true;
+    nodes.pipeline.className="toolbar-button cache-retry-current-button settings-tool-button media-output-pipeline-test";nodes.pipeline.hidden=true;
     root.append(nodes.pipeline);
     const header = document.createElement("div"), help = document.createElement("span");
     const helpId = `media-output-help-${++nextHelpId}`;
@@ -48,16 +48,9 @@
       // Reuse the existing scan/authorization action, including its platform
       // labels, pending guard and connected Manage/Disconnect behavior.
       nodes.addDevice=document.getElementById("purek-open");
+      const scanTool=nodes.addDevice?.closest(".purek-scan-tool");
+      if(scanTool)header.prepend(scanTool);
       header.classList.add("purek-settings-controls");
-      const roomStatus = document.getElementById("ktv-host-room-status");
-      const roomEntry = nodes.addDevice?.closest(".purek-room-entry");
-      if (roomStatus && roomEntry) {
-        nodes.roomStatus = roomStatus;
-        nodes.roomEntry = roomEntry;
-        nodes.controls = header;
-        roomStatus.after(nodes.status);
-        title.remove();
-      }
     }
     options.bindHelp?.(header);
     let current = null, errorKey = "", errorContext = "", actionEpoch = 0;
@@ -147,14 +140,7 @@
       const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
       const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
       root.hidden = !output || (!network && !waiting && !receiverReconnecting && (!options.host || root.dataset.mediaOutput === "console"));
-      if (nodes.roomEntry) {
-        if (root.hidden && nodes.roomEntry.parentElement === nodes.controls) root.before(nodes.roomEntry);
-        else if (!root.hidden && nodes.roomEntry.parentElement !== nodes.controls) nodes.controls.prepend(nodes.roomEntry);
-      }
-      if (root.hidden) {
-        if (nodes.roomStatus) { nodes.roomStatus.hidden = false; nodes.status.hidden = true; }
-        actionEpoch++; clearError(); return;
-      }
+      if (root.hidden) { actionEpoch++; clearError(); return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       if(nodes.addDevice){
         if(noDevice)nodes.addDevice.setAttribute("data-media-output-add-device","");
@@ -198,7 +184,10 @@
       nodes.error.hidden = !errorKey && !serverError && !trackError;
       text(nodes.error,t(errorKey||trackError||specific||"mediaOutput.error")+(failure?` (${t(`mediaOutput.stage.${failure.stage}`)} · ${failure.code})`:""));
       if(errorKey)text(nodes.status,t("mediaOutput.actionFailed"));
-      nodes.status.hidden=!errorKey&&options.host&&root.dataset.mediaOutput!=="console"&&["local","authorized"].includes(phase);
+      // The Settings/Tools heading owns the connection summary. Keep this
+      // row for distinct media activity, recovery and actionable failures.
+      nodes.status.hidden=!errorKey&&options.host&&root.dataset.mediaOutput!=="console"
+        &&(["local","authorized"].includes(phase)||root.dataset.mediaOutput==="settings"&&phase==="notConnected");
       if (host && data.cast?.auto_reconnect) {
         nodes.status.hidden=false;
         nodes.error.hidden=true;
@@ -211,7 +200,6 @@
         nodes.error.hidden=false;
         text(nodes.error,t("cast.error.cast_reconnect_exhausted"));
       }
-      if (nodes.roomStatus) nodes.roomStatus.hidden = !nodes.status.hidden;
     }
     return {render,refresh:()=>render(current)};
   }

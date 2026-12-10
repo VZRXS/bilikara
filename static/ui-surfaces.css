@@ -59,6 +59,7 @@
   --field-focus-outline: 2px solid var(--accent);
   --field-focus-outline-offset: -2px;
   --field-focus-shadow: 0 0 0 0 transparent;
+  --filled-action-focus-outline: 2px solid var(--primary-action-color);
 }
 .queue-order {
   box-sizing: border-box;
@@ -298,8 +299,10 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root {
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-display: var(--font-sans);
-  --primary-action-bg: var(--accent-deep);
-  --primary-action-color: #fff;
+  --primary-action-bg: var(--accent);
+  /* Keep the existing light accent. Warm ink gives its ordinary-size labels
+     4.65:1 contrast; white on the same accent is only 4.03:1. */
+  --primary-action-color: #17110e;
   --action-focus-color: var(--accent-deep);
   --outline-action-border: #94847a;
   --modal-surface-rgb: 255, 250, 244;
@@ -312,6 +315,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --panel-header-control-size: 32px;
   --panel-header-control-offset: calc((var(--panel-title-line-height) - var(--panel-header-control-size)) / 2);
   --panel-header-action-inset: calc(20px + var(--panel-header-control-offset));
+  --panel-header-content-gap: 12px;
   --host-control-hover-bg: rgba(255, 255, 255, 0.95);
   --host-control-pressed-bg: color-mix(in srgb, var(--sync-btn-bg, var(--btn-secondary-bg)), var(--ink) 6%);
   --rating-card-shadow: 0 18px 48px rgba(35, 26, 20, 0.24);
@@ -361,14 +365,108 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root .action-primary:not(:disabled):active { box-shadow: inset 0 0 0 2px currentColor; }
 :root :is(.action-primary, .action-outline, .action-destructive):focus-visible {
-  outline: 2px solid var(--action-focus-color);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 2px solid var(--action-focus-color));
+  outline-offset: var(--field-focus-outline-offset, 2px);
+}
+/* An inset accent outline disappears on an accent-filled action. Use its
+   paired foreground there, while desktop retains the existing outer ring. */
+:root :is(.action-primary, .next-button, .primary-button):focus-visible {
+  outline: var(--filled-action-focus-outline, 2px solid var(--action-focus-color));
+  outline-offset: var(--field-focus-outline-offset, 2px);
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) :is(.action-outline, .action-destructive):not(:disabled):hover {
     background: var(--btn-secondary-bg);
     background: var(--host-control-pressed-bg);
   }
+}
+
+/* Shared setting switches: the associated label owns its row-sized target;
+   the visual track never stretches or creates an overlapping hit overlay. */
+.cache-update-preferences .cache-preview-field {
+  min-height: 36px;
+}
+
+.cache-preview-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cache-preview-field input {
+  /* Stay inside the switch label: an escaped input makes focus scrolling move an
+     overflow-hidden ancestor that the user cannot scroll back. */
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cache-preview-switch,
+.cache-hires-switch {
+  --cache-switch-width: 48px;
+  --cache-switch-height: 30px;
+  --cache-switch-thumb: 24px;
+  --cache-switch-travel: 18px;
+  box-sizing: border-box;
+  flex: 0 0 var(--cache-switch-width);
+  width: var(--cache-switch-width);
+  height: var(--cache-switch-height);
+  padding: 3px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  background: rgba(109, 98, 88, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(87, 63, 43, 0.08);
+  transition:
+    background 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.cache-preview-switch-thumb,
+.cache-hires-switch-thumb {
+  width: var(--cache-switch-thumb);
+  height: var(--cache-switch-thumb);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 6px 14px rgba(88, 56, 30, 0.14);
+  transform: translateX(0);
+  transition: transform 180ms ease, background 180ms ease, box-shadow 180ms ease;
+}
+
+.cache-preview-field input:checked+.cache-preview-switch,
+.cache-hires-field input:checked+.cache-hires-switch {
+  background: var(--switch-checked-bg, var(--accent));
+  box-shadow: var(--switch-checked-shadow, none);
+}
+
+.cache-preview-field input:checked+.cache-preview-switch .cache-preview-switch-thumb,
+.cache-hires-field input:checked+.cache-hires-switch .cache-hires-switch-thumb {
+  transform: translateX(var(--cache-switch-travel));
+}
+
+.cache-preview-field input:focus-visible+.cache-preview-switch,
+.cache-hires-field input:focus-visible+.cache-hires-switch {
+  box-shadow: var(--switch-focus-shadow, 0 0 0 2px var(--accent));
+}
+
+@media (hover: none), (pointer: coarse) {
+  .cache-preview-field, .cache-hires-field,
+  .cache-update-preferences .cache-preview-field { min-height: 44px; }
 }
 
 /* Every dialog title starts at the same inset, independent of action height. */
@@ -654,21 +752,38 @@ button:focus-visible {
 }
 /* AppKit owns the popup and must be able to paint outside the closed pill. */
 :root[data-tauri-platform="macos"] .runtime-settings-select-shell { overflow: visible; }
-/* The downloader is the only field in the runtime source row. */
-:root #cache-source-row > label {
+/* Keep the two runtime settings on one row when their translated labels fit.
+   host-layout.js measures content, size and font changes for every Host. */
+:root #cache-source-row {
+  --cache-source-control-width: 160px;
+  --cache-source-inline-gap: 12px;
   display: grid;
-  width: 100%;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
+  grid-template-columns: minmax(var(--cache-source-control-width), 1fr) max-content;
+  gap: var(--cache-source-inline-gap);
+  align-items: start;
+}
+:root #cache-source-row > label { min-width: 0; width: 100%; grid-template-rows: auto 34px; align-items: center; }
+:root #cache-source-row .cache-panel-label { white-space: nowrap; }
+:root #cache-source-row[data-layout="stacked"] { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+:root #cache-source-row[data-layout="stacked"] > label {
+  display: grid;
+  /* Reserve the translated label's word width; the native pill may shrink
+     below its preferred width without obscuring either text or hit targets. */
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, auto);
+  grid-template-rows: auto;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
 }
+:root #cache-source-row[data-layout="stacked"] .cache-panel-label { white-space: normal; justify-self: start; text-align: start; }
+:root #cache-source-row[data-layout="stacked"] .runtime-settings-select-shell { width: var(--cache-source-control-width); max-width: 100%; }
 /* Gacha scope picker: one shared definition for the Host dialog and Remote
    sheet. Segments use the request segmented surface; categories reuse each
    client's Discover cover card; tags reuse the initial-letter button colors. */
 :root .gatcha-scope-tabs {
   display: flex;
   flex: 0 0 auto;
-  margin: 0 0 12px;
+  margin: var(--panel-header-content-gap) 0 12px;
 }
 /* The visible scope list is the dialog's shrinking scroll owner; it keeps a
    2px paint inset for selection rings and Host hover lift. */
@@ -1867,6 +1982,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   --requester-theme-fill: #f7e7de;
   --requester-identity-ink-lightness: 28%;
   --requester-identity-fill-lightness: 91%;
+  --requester-ink: var(--requester-theme-ink);
+  --requester-fill: var(--requester-theme-fill);
 }
 :root[data-theme="dark"] {
   --media-row-control-bg: #453a33;
@@ -1884,18 +2001,16 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   --requester-identity-ink-lightness: 83%;
   --requester-identity-fill-lightness: 25%;
 }
-.requester-meta[data-requester-tone="0"] { --requester-hue: 20; }
-.requester-meta[data-requester-tone="1"] { --requester-hue: 205; }
-.requester-meta[data-requester-tone="2"] { --requester-hue: 262; }
-.requester-meta[data-requester-tone="3"] { --requester-hue: 325; }
-.requester-meta[data-requester-tone="4"] { --requester-hue: 40; }
-.requester-meta[data-requester-tone="5"] { --requester-hue: 183; }
-.requester-meta[data-requester-tone="6"] { --requester-hue: 228; }
-.requester-meta[data-requester-tone="7"] { --requester-hue: 292; }
+[data-requester-tone="0"] { --requester-hue: 20; }
+[data-requester-tone="1"] { --requester-hue: 205; }
+[data-requester-tone="2"] { --requester-hue: 262; }
+[data-requester-tone="3"] { --requester-hue: 325; }
+[data-requester-tone="4"] { --requester-hue: 40; }
+[data-requester-tone="5"] { --requester-hue: 183; }
+[data-requester-tone="6"] { --requester-hue: 228; }
+[data-requester-tone="7"] { --requester-hue: 292; }
 
 :root .requester-meta:not(.hidden) {
-  --requester-ink: var(--requester-theme-ink);
-  --requester-fill: var(--requester-theme-fill);
   display: inline-block;
   width: fit-content;
   max-width: 100%;
@@ -1903,6 +2018,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   box-sizing: border-box;
   margin: 0;
   padding: 0 8px;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  box-shadow: none;
   border-radius: 999px;
   overflow: hidden;
   background: var(--requester-fill);
@@ -1914,7 +2033,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   white-space: nowrap;
 }
 :root[data-host-layout="portrait"] { --requester-line-height: 28px; }
-:root[data-requester-colors="identity"] .requester-meta[data-requester-tone] {
+:root[data-requester-colors="identity"] [data-requester-tone] {
   --requester-ink: hsl(var(--requester-hue), 63%, var(--requester-identity-ink-lightness));
   --requester-fill: hsl(var(--requester-hue), 38%, var(--requester-identity-fill-lightness));
 }
@@ -1937,80 +2056,6 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 @media (prefers-reduced-motion: reduce) {
   :root .playback-dock-requester.is-scrolling .requester-meta:not(.hidden) { max-width: 100%; }
 }
-
-.cache-preview-field {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.2;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.cache-preview-field input {
-  /* Stay inside the switch label: an escaped input makes focus scrolling move an
-     overflow-hidden ancestor that the user cannot scroll back. */
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.cache-preview-switch,
-.cache-hires-switch {
-  --cache-switch-width: 48px;
-  --cache-switch-height: 30px;
-  --cache-switch-thumb: 24px;
-  --cache-switch-travel: 18px;
-  width: var(--cache-switch-width);
-  height: var(--cache-switch-height);
-  padding: 3px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  background: rgba(109, 98, 88, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(87, 63, 43, 0.08);
-  transition:
-    background 180ms ease,
-    box-shadow 180ms ease;
-}
-
-.cache-preview-switch-thumb,
-.cache-hires-switch-thumb {
-  width: var(--cache-switch-thumb);
-  height: var(--cache-switch-thumb);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 6px 14px rgba(88, 56, 30, 0.14);
-  transform: translateX(0);
-  transition: transform 180ms ease, background 180ms ease, box-shadow 180ms ease;
-}
-
-.cache-preview-field input:checked+.cache-preview-switch,
-.cache-hires-field input:checked+.cache-hires-switch {
-  background: var(--switch-checked-bg, var(--accent));
-  box-shadow: var(--switch-checked-shadow, none);
-}
-
-.cache-preview-field input:checked+.cache-preview-switch .cache-preview-switch-thumb,
-.cache-hires-field input:checked+.cache-hires-switch .cache-hires-switch-thumb {
-  transform: translateX(var(--cache-switch-travel));
-}
-
-.cache-preview-field input:focus-visible+.cache-preview-switch,
-.cache-hires-field input:focus-visible+.cache-hires-switch {
-  box-shadow: var(--switch-focus-shadow, 0 0 0 2px var(--focus-border-color, var(--accent)));
-}
-
 .requester-style-field {
   display: flex;
   width: 100%;
@@ -2030,7 +2075,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--input-bg, var(--settings-group-bg));
   font: inherit;
 }
-:root[data-ui-client="remote"] .requester-style-field.cache-preview-field { min-height: 44px; }
+.requester-style-field.cache-preview-field { min-height: 44px; }
 
 /* One action group tracks its trigger inside the visible list and above the dock. */
 :root {
@@ -2053,6 +2098,9 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--settings-group-bg);
   box-shadow: var(--anchored-menu-shadow);
   position: absolute;
+  right: auto;
+  bottom: auto;
+  animation: none;
   top: var(--row-menu-y, 0px);
   left: var(--row-menu-x, 0px);
   max-width: var(--row-menu-max-width, calc(100vw - 24px));
@@ -2111,10 +2159,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   outline-offset: 2px;
 }
 :root .media-row-actions button:focus-visible { outline-offset: -2px; }
+:root .media-row-actions.menu-content .primary-button:focus-visible {
+  outline-color: var(--primary-action-color);
+}
 :root .media-row-actions button:not(:disabled):active { filter: brightness(.92); }
 @media (hover: hover) and (pointer: fine) {
-  :root .media-row-actions.menu-content .secondary-button:not(:disabled):hover,
-  :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:hover {
+  :root:not([data-ui-client="remote"]) .media-row-actions.menu-content .secondary-button:not(:disabled):hover,
+  :root:not([data-ui-client="remote"]) :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:hover {
     background: var(--media-row-control-active-bg);
   }
 }

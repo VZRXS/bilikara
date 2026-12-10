@@ -1,3 +1,4 @@
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
@@ -339,7 +340,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.match(rename.blur, /blur\(/);
     await page.keyboard.press('Escape');
     await page.locator('#cache-settings-toggle').click();
-    for (const selector of ['#cache-download-source-select', '#default-audio-track']) {
+    for (const selector of ['#cache-quality-select', '#cache-download-source-select', '#default-audio-track']) {
+      await openHostSettingControl(page,selector.slice(1));
       assert.deepEqual(await page.locator(selector).evaluate(select => {
         const style = getComputedStyle(select);
         return { height: select.getBoundingClientRect().height, font: style.fontSize,

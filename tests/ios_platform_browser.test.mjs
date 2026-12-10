@@ -2,7 +2,7 @@
 // is a transport fixture; this cannot qualify iPhone Safari/Universal Links.
 import assert from 'node:assert/strict';
 import {test, before} from 'node:test';
-import {readFileSync, mkdirSync, rmSync} from 'node:fs';
+import {readFileSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
@@ -90,7 +90,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
   });
 
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics exposes TXT/ZIP Files and share actions with guarded native results`,
-  {skip:process.platform!=='linux',timeout:90000},async t=>{
+  {skip:process.platform!=='linux',timeout:180000},async t=>{
     const directory=ownedDirectory('ios diagnostic bridge');t.after(()=>rmSync(directory,{recursive:true,force:true}));
     const host=await RunningHost.start(alpha,directory,[directory,path.join(root,'static')],isolatedEnvironment(directory),true);t.after(()=>host.close());
     const browser=await engine.launch();t.after(()=>browser.close());
@@ -115,12 +115,27 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
     await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
     await page.locator('[data-android-page="my"]').click();await page.locator('#android-open-settings').click();
     const controls='#diagnostic-copy-button,#diagnostic-format-select,#diagnostic-package-button,#diagnostic-share-button';
+    const measurements=[];
+    async function geometry(phase,context){
+      const layout=await page.locator(controls).evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {id:node.id,height:r.height,width:r.width,left:r.left,right:r.right,top:r.top,bottom:r.bottom,overflow:node.scrollWidth-node.clientWidth};}));
+      assert.ok(layout.every(r=>r.height>=44&&r.width>=44&&r.left>=0&&r.right<=context.width+1&&r.overflow<=1),JSON.stringify({phase,...context,layout}));
+      for(let i=0;i<layout.length;i++)for(let j=i+1;j<layout.length;j++){
+        const a=layout[i],b=layout[j];
+        assert.ok(a.right<=b.left+.5||b.right<=a.left+.5||a.bottom<=b.top+.5||b.bottom<=a.top+.5,'diagnostic control hit boxes stay separate: '+JSON.stringify({phase,...context,a,b}));
+      }
+      measurements.push({phase,...context,layout});
+    }
+    const responsiveCases=[360,393].flatMap(width=>['zh','en','ja'].flatMap(language=>['light','dark'].flatMap(theme=>[
+      [language,theme,width,844,'txt',false,'saved'],
+      [language,theme,width,844,'zip',true,'shared'],
+    ])));
     let count=0;
     for(const [language,theme,width,height,format,sharing,status] of [
       ['zh','light',320,568,'txt',false,'saved'],
       ['en','dark',393,650,'zip',true,'shared'],
       ['ja','blue',768,600,'txt',true,'cancelled'],
       ['ja','blue',320,500,'zip',false,'failed'],
+      ...responsiveCases,
     ]){
       await page.setViewportSize({width,height});
       await page.evaluate(({language,theme})=>{setLanguage(language);document.documentElement.dataset.theme=theme;},{language,theme});
@@ -136,10 +151,22 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
         await new Promise(requestAnimationFrame);
       });
       await page.locator('#diagnostic-format-select').selectOption(format);
+      await page.locator('.diagnostic-panel-actions').scrollIntoViewIfNeeded();
       assert.equal(await page.locator('#diagnostic-text-button').isVisible(),false,'Android-only share-text entry is not duplicated');
       assert.equal(await page.locator('#diagnostic-format-select').getAttribute('aria-label'),await page.evaluate(()=>t('service.diagnosticsFormat')));
-      const layout=await page.locator(controls).evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {height:r.height,width:r.width,left:r.left,right:r.right,overflow:node.scrollWidth-node.clientWidth};}));
-      assert.ok(layout.every(r=>r.height>=44&&r.width>=44&&r.left>=0&&r.right<=width+1&&r.overflow<=1),JSON.stringify({language,theme,layout}));
+      const scenario={language,theme,width,height,format,sharing,status};
+      await geometry('ready',scenario);
+      await page.locator('#diagnostic-copy-button').focus();
+      for(const id of ['diagnostic-format-select','diagnostic-package-button','diagnostic-share-button']){
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(()=>document.activeElement.id),id,'the visible native format/save/share controls keep their DOM keyboard order');
+        const focus=await page.locator('#'+id).evaluate(n=>{const s=getComputedStyle(n);return {visible:n.matches(':focus-visible'),width:parseFloat(s.outlineWidth),style:s.outlineStyle};});
+        assert.ok(focus.visible&&focus.width>=2&&focus.style!=='none','keyboard focus remains painted: '+JSON.stringify({id,...scenario,focus}));
+      }
+      if(process.env.BILIKARA_IOS_UI_EVIDENCE){
+        mkdirSync(process.env.BILIKARA_IOS_UI_EVIDENCE,{recursive:true});
+        await page.screenshot({path:path.join(process.env.BILIKARA_IOS_UI_EVIDENCE,`diagnostics-${engine.name()}-${width}-${height}-${language}-${theme}-${format}-${sharing?'share':'save'}.png`)});
+      }
       const button=page.locator(sharing?'#diagnostic-share-button':'#diagnostic-package-button');
       await button.click();count++;
       await page.waitForFunction(n=>iosDiagnosticRequests.length===n,count);
@@ -150,6 +177,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
       assert.equal(await page.evaluate(()=>iosDiagnosticRequests.length),count,'duplicate actions remain guarded');
       assert.equal(await page.locator(controls).evaluateAll(nodes=>nodes.every(n=>n.disabled)),true);
       assert.equal(await button.getAttribute('aria-busy'),'true');
+      await geometry('busy',scenario);
       // The Rust service supplies the actual requested representation. UIKit is
       // an explicit transport fixture, never a device/provider qualification.
       const artifact=await host.request(`/api/diagnostics/prepared/${request.diagnostic_token}?format=${format}`);
@@ -165,15 +193,27 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
       assert.equal(await button.getAttribute('aria-busy'),null);
       assert.doesNotMatch(await page.locator('body').innerText(),/private provider detail/);
     }
-    // A genuine non-iOS page never shows the new format/share controls.
+    if(process.env.BILIKARA_IOS_UI_EVIDENCE)writeFileSync(path.join(process.env.BILIKARA_IOS_UI_EVIDENCE,`diagnostics-${engine.name()}-measurements.json`),JSON.stringify(measurements,null,2));
+    // Neither Android nor an iOS Host without the admitted bridge gets native
+    // Files/share controls merely from its platform marker.
+    for(const platform of ['android','ios']){
     const other=await browser.newContext({viewport:{width:393,height:650},hasTouch:true});
     await other.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
     await other.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
-    await other.route('**/*',route=>new URL(route.request().url()).origin===host.base?route.continue():route.abort());
+    await other.route('**/*',async route=>{
+      const u=new URL(route.request().url());if(u.origin!==host.base)return route.abort();
+      if(platform==='ios'&&['/', '/index.html'].includes(u.pathname)){
+        const response=await route.fetch();return route.fulfill({response,body:(await response.text()).replace('data-host-platform="android"','data-host-platform="ios"')});
+      }
+      return route.continue();
+    });
     const android=await other.newPage();await android.goto(host.base);await android.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
     await android.locator('[data-android-page="my"]').click();await android.locator('#android-open-settings').click();
     assert.equal(await android.locator('#diagnostic-format-control').isVisible(),false);
     assert.equal(await android.locator('#diagnostic-share-button').isVisible(),false);
+    assert.equal(await android.locator('#diagnostic-package-button').isVisible(),false);
+    await other.close();
+    }
     assert.deepEqual(errors,[]);
   });
 

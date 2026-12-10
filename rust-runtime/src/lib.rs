@@ -83,6 +83,8 @@ pub use native_video::{
     NativeVideoError, NativeVideoRequest, VideoOperation, VideoServiceError, VideoServiceRequest,
     execute_video, fetch_native_video,
 };
+#[cfg(feature = "native-host")]
+pub use networking::local_transport_addresses;
 pub use networking::{
     InterfaceAddress, NetworkAddressRequest, NetworkAddressResult, detect_lan_ipv4_addresses,
     local_lan_ipv4_addresses, rank_lan_ipv4_candidates,

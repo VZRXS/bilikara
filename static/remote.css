@@ -781,7 +781,7 @@ h1 {
 
 
 .remote-menu-panel .mode-button.active {
-  color: var(--on-accent);
+  color: var(--primary-action-color);
   background: var(--accent);
 }
 
@@ -896,7 +896,7 @@ h1 {
 
 .mode-button.active {
   background: var(--accent);
-  color: white;
+  color: var(--primary-action-color);
 }
 
 
@@ -1211,7 +1211,6 @@ h1 {
 .muted,
 .message,
 .queue-note,
-.requester-line,
 .current-owner-line,
 .history-meta {
   color: var(--muted);
@@ -1222,14 +1221,9 @@ h1 {
   line-height: 1.35;
 }
 
-.requester-line,
 .current-owner-line {
   font-size: 13px;
   line-height: 1.4;
-}
-
-.requester-line {
-  color: var(--accent-deep);
 }
 
 .current-owner-line {
@@ -1272,6 +1266,7 @@ h1 {
   padding: 0;
   color: var(--red);
 }
+
 
 .audio-variant-bar {
   position: relative;
@@ -1990,6 +1985,7 @@ button[data-control-action="next-track"] {
 
 .audio-variant-button:disabled {
   opacity: 0.58;
+  cursor: wait;
 }
 
 .binding-sheet {
@@ -4038,7 +4034,8 @@ body.remote-identity-modal-open {
   width: 32px;
   height: 32px;
   min-width: 32px;
-  margin: -7px;
+  margin: 0;
+  flex-shrink: 0;
   border-radius: 999px;
   border: 0;
   background: transparent;
@@ -4167,7 +4164,6 @@ body.remote-identity-modal-open {
     width: 44px;
     height: 44px;
     min-width: 44px;
-    margin: -13px;
     opacity: 1;
   }
 }
@@ -4919,7 +4915,7 @@ body.remote-identity-modal-open {
   min-width: 44px;
   height: 44px;
   min-height: 44px;
-  margin: -12px;
+  margin: 0;
 }
 
 .playback-sheet-panel > .remote-tooltip-bubble.is-portaled {

@@ -141,7 +141,12 @@
 
     const nowRow = createElement("div", "player-delay-now-row");
     const playIcon = createBadge("player-delay-play-icon", true);
+    // Cover nodes are inert unless the optional playback ambience is enabled.
+    const nowCover = createCover();
+    const backdrop = createCover("player-delay-backdrop");
+    overlay.appendChild(backdrop);
     nowRow.append(
+      nowCover,
       playIcon,
       createDataElement("p", "player-delay-song-title", "delay-next-title"),
       createDataElement("p", "player-delay-requester", "delay-next-requester"),
@@ -161,16 +166,39 @@
     return overlay;
   }
 
+  function createCover(className = "player-delay-cover") {
+    const image = createElement("img", className);
+    image.alt = "";
+    image.setAttribute("aria-hidden", "true");
+    image.referrerPolicy = "no-referrer";
+    image.loading = "lazy";
+    image.hidden = true;
+    return image;
+  }
+
+  function setCover(image, url) {
+    if (!image) return;
+    const source = String(url || "");
+    if ((image.getAttribute("src") || "") !== source) {
+      if (source) image.setAttribute("src", source);
+      else image.removeAttribute("src");
+    }
+    setHidden(image, !source);
+  }
+
   function createQueueRow(row) {
     const item = createElement("div", "player-delay-list-row");
     const indexNode = createBadge("player-delay-list-index");
+    const cover = createCover();
+    setCover(cover, row?.cover);
+    item.classList.toggle("has-cover", Boolean(row?.cover));
     const title = createElement("p", "player-delay-song-title");
     title.textContent = String(row?.title ?? "");
     const requester = createElement("p", "player-delay-requester");
     requester.textContent = String(row?.requester ?? "");
     const duration = createElement("p", "player-delay-duration");
     duration.textContent = String(row?.duration ?? "");
-    item.append(indexNode, title, requester, duration);
+    item.append(indexNode, cover, title, requester, duration);
     return item;
   }
 
@@ -192,6 +220,9 @@
     setText(overlay.querySelector("[data-delay-next-requester]"), model?.requester);
     setText(overlay.querySelector("[data-delay-next-duration]"), model?.duration);
     setCacheState(overlay.querySelector(".player-delay-now-row"), model?.cacheStatus);
+    setCover(overlay.querySelector(".player-delay-now-row > .player-delay-cover"), model?.cover);
+    overlay.querySelector(".player-delay-now-row")?.classList.toggle("has-cover", Boolean(model?.cover));
+    setCover(overlay.querySelector(".player-delay-backdrop"), model?.cover);
     const primaryBadge = overlay.querySelector(".player-delay-play-icon");
     if (primaryBadge) {
       const numbered = options.primaryIndex !== undefined;
@@ -220,7 +251,7 @@
     if (list) {
       const rows = Array.isArray(model?.rows) ? model.rows.slice(0, 5) : [];
       const rowsSignature = JSON.stringify({
-        rows: rows.map((row) => ({ title: row?.title, requester: row?.requester, duration: row?.duration })),
+        rows: rows.map((row) => ({ title: row?.title, requester: row?.requester, duration: row?.duration, cover: row?.cover })),
         emptyText: String(model?.emptyText || ""),
         remainingText: String(model?.remainingText || ""),
       });

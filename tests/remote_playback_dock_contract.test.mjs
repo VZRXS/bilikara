@@ -45,7 +45,9 @@ assert.ok(!contains(interactive, dock));
 assert.ok(!contains("data-control-action", dock));
 assert.ok(!contains("chevron", dock.toLowerCase()));
 assert.ok(!contains("grabber", dock.toLowerCase()));
-assert.deepEqual(Array.from(dock.matchAll(/class="playback-dock-marquee-text(?: |")/g)).length, 2);
+const marqueeNodes = [...dock.matchAll(/class="([^"]*)"/g)]
+  .filter(match => match[1].split(/\s+/).includes("playback-dock-marquee-text"));
+assert.equal(marqueeNodes.length, 2, "title and requester retain their separate marquee nodes");
 },
 async test_sheet_header_and_content_order_match_the_product_contract() {
 let collapse, header, marker, panel, panel_id, panel_start, positions, sequence, settings, sheet;

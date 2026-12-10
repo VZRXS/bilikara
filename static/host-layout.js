@@ -4,6 +4,45 @@
   "use strict";
   const root = document.documentElement;
   let edgeBack = null, backTransition = null;
+  // Runtime settings share content-based wrapping on every Host platform.
+  const sourceRow = document.getElementById?.("cache-source-row");
+  let sourceRowFrame = null;
+  function scheduleSourceRowLayout() {
+    if (sourceRowFrame !== null || !sourceRow?.clientWidth) return;
+    sourceRowFrame = window.requestAnimationFrame(() => {
+      sourceRowFrame = null;
+      if (!sourceRow?.clientWidth) return;
+      const style = getComputedStyle(sourceRow);
+      const labels = Array.from(sourceRow.querySelectorAll(".cache-panel-label"));
+      const widths = labels.map(label => {
+        // Measure the full translated label even while the narrow layout wraps it.
+        const measure = label.cloneNode(true);
+        measure.removeAttribute("data-i18n");
+        measure.setAttribute("aria-hidden", "true");
+        measure.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;width:max-content;max-width:none;pointer-events:none";
+        label.after(measure);
+        const width = measure.getBoundingClientRect().width;
+        measure.remove();
+        return width;
+      });
+      const required = Math.max(widths[0], parseFloat(style.getPropertyValue("--cache-source-control-width")))
+        + Math.max(widths[1], sourceRow.querySelector(".cache-hires-switch").getBoundingClientRect().width)
+        + parseFloat(style.getPropertyValue("--cache-source-inline-gap"));
+      const layout = Math.ceil(required) > sourceRow.clientWidth ? "stacked" : "inline";
+      if (sourceRow.dataset.layout !== layout) sourceRow.dataset.layout = layout;
+    });
+  }
+
+  if (sourceRow && typeof ResizeObserver === "function") {
+    const observer = new ResizeObserver(scheduleSourceRowLayout);
+    observer.observe(sourceRow);
+    sourceRow.querySelectorAll(".cache-panel-label").forEach(label => observer.observe(label));
+  }
+  document.addEventListener("bilikara:i18n", scheduleSourceRowLayout);
+  document.fonts?.ready.then(scheduleSourceRowLayout);
+  document.fonts?.addEventListener?.("loadingdone", scheduleSourceRowLayout);
+  window.addEventListener("resize", scheduleSourceRowLayout);
+  scheduleSourceRowLayout();
   if (root.dataset.nativeHost !== "true") return;
   const mobileLabel = document.querySelector('.native-alpha-notice > [data-mobile-build-label]');
   if (mobileLabel && ['android', 'ios'].includes(root.dataset.hostPlatform)) {
@@ -88,6 +127,15 @@
     head.before(anchor);
     return {head, anchor, view: head.parentElement.dataset.requestPanel};
   });
+  // One live set of device controls: desktop owns a Tools workspace, phone
+  // Settings hosts the same sections before the ordinary preferences.
+  const deviceSections = Array.from(byId("host-device-tools").children, section => {
+    const anchor = document.createComment("desktop device section position");
+    section.before(anchor);
+    return { section, anchor };
+  });
+  const phoneToolsAnchor = document.createComment("phone device tools position");
+  byId("host-workspace-settings").querySelector(".settings-workspace-body").prepend(phoneToolsAnchor);
   const cacheSettings = byId("cache-settings");
   const cacheAnchor = document.createComment("desktop cache settings position");
   cacheSettings.before(cacheAnchor);
@@ -103,7 +151,7 @@
   const workspaceButton = workspace => workspaceButtons.find(button => button.dataset.hostWorkspace === workspace);
   const defaultWorkspaces = new Map();
   for (const button of workspaceButtons) {
-    if (!defaultWorkspaces.has(button.dataset.compactPage)) defaultWorkspaces.set(button.dataset.compactPage, button.dataset.hostWorkspace);
+    if (!defaultWorkspaces.has(button.dataset.compactPage)) defaultWorkspaces.set(button.dataset.compactPage, button.dataset.compactWorkspace || button.dataset.hostWorkspace);
   }
   for (const [index, link] of Array.from(document.querySelectorAll("[data-shared-workspace]")).entries()) {
     const source = workspaceButton(link.dataset.sharedWorkspace);
@@ -140,7 +188,7 @@
   let requestView = "request";
   let finishSettingsTransition = null;
   let blockedImages = 0;
-  const qrIds = ["remote-qr-image", "remote-popover-qr-image", "remote-mini-qr-image", "player-fullscreen-remote-qr-image"];
+  const qrIds = ["remote-qr-image", "remote-popover-qr-image", "remote-mini-qr-image", "player-fullscreen-remote-qr-image", "stage-invite-qr-image"];
 
   function retryFailedQr() {
     let retry = false;
@@ -381,6 +429,7 @@
     const workspace = page === "queue" ? queueView : page === "request" ? requestView : defaultWorkspaces.get(page);
     if (workspace) activateHostWorkspace(workspace, {inputOrigin: "host-navigation"});
     syncVisibility();
+    scheduleSourceRowLayout();
     schedulePersistentStageMeasurement();
     if (remember && changed) saveRoute();
     const restoreFocus = () => {
@@ -591,6 +640,7 @@
     if (root.dataset.hostLayout && next === portrait) return;
     if (state.requestWorkspaceExpansion) closeExpandedRequestWorkspace({ restoreFocus: false });
     const focused = document.activeElement;
+    const focusedDeviceSection = deviceSections.some(entry => entry.section.contains(focused));
     const selection = focused && typeof focused.selectionStart === "number"
       ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     const scrolls = Array.from(document.querySelectorAll(".host-workspace-panel, .settings-workspace-body, #cache-panel, .android-my-scroll"))
@@ -618,6 +668,7 @@
       for (const property of ["position", "left", "right", "top"]) {
         elements.cachePanel.style.removeProperty(property);
       }
+      phoneToolsAnchor.after(...deviceSections.map(entry => entry.section));
       byId("android-settings-slot").append(cacheSettings);
       byId("android-account-slot").append(account);
       byId("android-account-heading").append(accountStatus);
@@ -633,6 +684,10 @@
       for (const entry of contextualHeads) entry.anchor.after(entry.head);
       sharedRequestTabs.hidden = false;
       requestTabsAnchor.after(sharedRequestTabs);
+      for (const entry of deviceSections) entry.anchor.after(entry.section);
+      // A focused device control moves from phone Settings back into Tools.
+      // Reveal its new parent before restoring focus; do not focus a hidden tree.
+      if (focusedDeviceSection) activateHostWorkspace("tools", {inputOrigin: "host-navigation"});
       cacheAnchor.after(cacheSettings);
       accountAnchor.after(account);
       accountStatusAnchor.after(accountStatus);
@@ -885,6 +940,7 @@
     edgeBack=null;endEdgeBack(false, true);
     finishSettingsTransition?.();
     updateOrientation();
+    if (typeof ResizeObserver !== "function") scheduleSourceRowLayout();
   });
 
   window.addEventListener("pagehide", () => {endEdgeBack(false, true); finishSettingsTransition?.({restoreFocus: false});});
