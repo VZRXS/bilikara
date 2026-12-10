@@ -24,6 +24,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
       localStorage.setItem('bilikara.update.automatic', 'false');
       window.iosNativeRequests = [];
       window.webkit = {messageHandlers: {bilikaraPlatform: {postMessage(value) {const request = JSON.parse(value);
+        if(request.action==='wait-remote-mode-close'){queueMicrotask(()=>BilikaraIosPlatform._receive({...request,ok:true,data:{native_closed:true}}));return;}
         if (request.action === 'sync-dock') {
           queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:false}));
         } else if (request.action === 'native-media') {
@@ -98,6 +99,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
     await context.addInitScript(()=>{
       localStorage.setItem('bilikara.update.automatic','false');window.iosDiagnosticRequests=[];
       window.webkit={messageHandlers:{bilikaraPlatform:{postMessage(raw){const r=JSON.parse(raw);
+        if(r.action==='wait-remote-mode-close'){queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{native_closed:true}}));return;}
         if(r.action==='sync-dock')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:false}));
         if(r.action==='native-media')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
         if(['save-diagnostics','share-diagnostics'].includes(r.action))iosDiagnosticRequests.push(r);
@@ -185,6 +187,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS export dialo
     await context.addInitScript(()=>{
       localStorage.setItem('bilikara.update.automatic','false');window.iosExports=[];
       window.webkit={messageHandlers:{bilikaraPlatform:{postMessage(raw){const r=JSON.parse(raw);
+        if(r.action==='wait-remote-mode-close'){queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{native_closed:true}}));return;}
         if(r.action==='sync-dock')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:false}));
         if(r.action==='native-media')queueMicrotask(()=>BilikaraIosPlatform._receive({...r,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
         if(r.action==='save-history')iosExports.push(r);

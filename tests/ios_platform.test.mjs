@@ -378,3 +378,50 @@ test('only first scanner qualification receives its native work budget', async (
     assert.equal(page.sent.filter(value=>value.action==='request-json').length,1);
   }
 });
+
+test('isolated Remote request stays document-bound through presentation, return and cancellation',async()=>{
+  const page=fixture();let finished=false,presented=0;
+  page.events.addEventListener('bilikara:ios-remote-presented',()=>presented++);
+  const work=page.api.remoteMode.open('http://192.168.1.2:8000/remote','l'.repeat(43),'host-client','en').then(value=>{finished=true;return value;});
+  const sent=page.sent.at(-1);
+  assert.equal(sent.action,'open-remote-mode');assert.equal(sent.remote.lease_id,'l'.repeat(43));
+  assert.equal(sent.document_id,page.api.remoteMode.documentId());
+  page.reply(sent,{document_id:'b'.repeat(32),data:{status:'presented'}});assert.equal(presented,0);
+  page.reply(sent,{data:{status:'presented'}});await Promise.resolve();
+  assert.equal(presented,1);assert.equal(finished,false);assert.equal(page.timers.size,0);
+  page.reply(sent,{data:{status:'returned',restored:false}});assert.equal((await work).status,'returned');
+  const controller=new AbortController();
+  const cancelled=page.api.remoteMode.open('http://192.168.1.2:8000/remote','m'.repeat(43),'host-client','en',controller.signal);
+  let cancelledFinished=false;void cancelled.then(()=>{cancelledFinished=true;});
+  const cancelledMessage=page.sent.at(-1);controller.abort();await Promise.resolve();
+  assert.equal(page.sent.at(-1).action,'cancel-remote-mode');assert.equal(page.sent.at(-1).id,cancelledMessage.id);
+  assert.equal(cancelledFinished,false,'Cancel must wait for native end/dismiss, not just dispatch');
+  page.reply(cancelledMessage,{data:{status:'presented'}});assert.equal(presented,1);
+  assert.equal(cancelledFinished,false);assert.equal(page.timers.size,1);
+  page.reply(cancelledMessage,{data:{status:'failed',errorCode:'ios_remote_cancelled'}});
+  assert.equal((await cancelled).errorCode,'ios_remote_cancelled');assert.equal(page.timers.size,0);
+  let expiredFinished=false;
+  const expired=page.api.remoteMode.open('http://192.168.1.2:8000/remote','n'.repeat(43),'host-client','en');
+  void expired.then(()=>{expiredFinished=true;});const expiredMessage=page.sent.at(-1);
+  page.timers.values().next().value();await Promise.resolve();
+  assert.equal(page.sent.at(-1).action,'cancel-remote-mode');assert.equal(expiredFinished,false);
+  page.reply(expiredMessage,{data:{status:'failed',errorCode:'ios_remote_cancelled',native_closed:true}});
+  assert.equal((await expired).errorCode,'ios_remote_cancelled');
+  const retired=page.api.remoteMode.open('http://192.168.1.2:8000/remote','o'.repeat(43),'host-client','en');
+  const old=page.sent.at(-1);page.events.dispatchEvent(new Event('pagehide'));await assert.rejects(retired,/retired/);
+  page.reply(old,{data:{status:'returned'}});assert.equal(page.timers.size,0);
+});
+
+
+test('new Host document waits for an explicit native closed receipt, and retirement cannot satisfy another document',async()=>{
+  const page=fixture();let settled=false;
+  const work=page.api.remoteMode.waitClosed().then(()=>{settled=true;});const request=page.sent.at(-1);
+  assert.equal(request.action,'wait-remote-mode-close');
+  page.reply(request,{document_id:'b'.repeat(32),data:{native_closed:true}});await Promise.resolve();assert.equal(settled,false);
+  page.reply(request,{data:{native_closed:true}});await work;assert.equal(settled,true);
+  const unconfirmed=page.api.remoteMode.waitClosed();const other=page.sent.at(-1);
+  page.reply(other,{data:{native_closed:false}});await assert.rejects(unconfirmed,/closing/);
+  const retired=page.api.remoteMode.waitClosed();const old=page.sent.at(-1);
+  page.events.dispatchEvent(new Event('pagehide'));await assert.rejects(retired,/retired/);
+  page.reply(old,{data:{native_closed:true}});assert.equal(page.timers.size,0);
+});

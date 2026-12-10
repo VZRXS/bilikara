@@ -109,6 +109,26 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
   const remoteContext=await browser.newContext({viewport:{width:375,height:812}});
   try {
     const remote=await remoteContext.newPage();watch(remote);
+    // Passive failure evidence for the real pointer/form path. Do not replace
+    // the user click with requestSubmit(), force a click, or relax the LAN gate.
+    await remote.addInitScript(()=>{
+      window.__cacheIdentityEvents=[];
+      for(const type of ['pointerdown','pointerup','click','submit','invalid']) {
+        document.addEventListener(type,event=>{
+          const target=event.target;
+          if(!target?.closest?.('#remote-identity-modal'))return;
+          const input=document.querySelector('#remote-identity-input');
+          let checking,saving;
+          try{checking=state.remoteIdentityChecking;saving=state.remoteIdentitySaving;}catch{}
+          const observation={type:event.type,target:target.id,inputHasName:input?.value==='Cache Remote',
+            inputValid:input?.validity.valid,inertAncestor:Boolean(target.closest('[inert]')),
+            checking,saving,visibility:document.visibilityState};
+          window.__cacheIdentityEvents.push(observation);
+          if(window.__cacheIdentityEvents.length>64)window.__cacheIdentityEvents.shift();
+          queueMicrotask(()=>{observation.defaultPrevented=event.defaultPrevented;});
+        },true);
+      }
+    });
     const registration=[],registrationReads=[];
     remote.on('framenavigated',frame=>{if(frame===remote.mainFrame()&&registration.length<32)registration.push({navigation:new URL(frame.url()).pathname});});
     remote.on('response',response=>{
@@ -143,7 +163,8 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
         submitDisabled:document.querySelector('#remote-identity-submit')?.disabled,submitBusy:document.querySelector('#remote-identity-submit')?.getAttribute('aria-busy'),
         toast:document.querySelector('#app-toast')?.textContent.replace(/https?:\/\/[^\s)]+/g,'[url]').slice(0,300),
         animations:document.querySelector('.remote-identity-card')?.getAnimations().slice(0,8).map(a=>({name:a.animationName,state:a.playState,time:a.currentTime})),
-        visibility:document.visibilityState})).catch(()=>null);
+        visibility:document.visibilityState,inputValid:document.querySelector('#remote-identity-input')?.validity.valid,
+        interactionEvents:window.__cacheIdentityEvents})).catch(()=>null);
       const destination=process.env.BILIKARA_IOS_PLAYBACK_EVIDENCE||evidence;await fs.mkdir(destination,{recursive:true});
       await fs.writeFile(path.join(destination,'cache-policy-remote-identity-failure.json'),JSON.stringify({fixture:'isolated Native Host cache-policy Remote',evidenceClass:'BROWSER-TESTED',
         physicalGate:'DEVICE-UNVERIFIED',engine:'webkit',engineVersion:browser.version(),commit:process.env.GITHUB_SHA||null,registration,observation,error:String(error)},null,2));

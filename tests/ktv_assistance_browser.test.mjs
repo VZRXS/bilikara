@@ -270,10 +270,23 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     await host.locator('#purek-close').click();
     await host.locator('#purek-open').click();
     assert.equal(await host.locator('#purek-modal').isVisible(),true,'mobile management stays separate from the output switch');
-    await host.locator('#purek-submit').click();await waitFor(async()=>!(await roomState(server)).connected,'Host management disconnect');
+    await host.locator('#purek-submit').click();
+    // A manual disconnect revokes receiver registration but retains the room
+    // already authorized by this Host for an explicit reconnect. Wait for the
+    // authoritative terminal state, not the intermediate disconnected frame.
+    const retainedRoom=await waitFor(async()=>{
+      const s=await server.api('/api/state');
+      return s.cast.phase==='idle'&&!s.cast.busy&&!s.purek.connected&&s.purek;
+    },'Host management disconnect released the receiver');
+    assert.equal(retainedRoom.room_name,'Fixture room','disconnect keeps the Host-authorized room');
+    assert.equal(retainedRoom.connection_type,'purek');
+    assert.equal(tv.state.authorized,false,'the receiver registration is revoked before disconnect settles');
     await host.locator('#purek-close').click();
     await host.locator('#purek-open').click();await host.waitForFunction(()=>!document.querySelector('#purek-close').disabled);
-    await host.waitForFunction(()=>document.querySelector('#purek-open').textContent===t('ktv.scan'));
+    await host.waitForFunction(()=>state.data.cast.phase==='idle'&&!state.data.cast.busy&&!state.data.purek.connected
+      &&document.querySelector('#purek-open').textContent===t('purek.manage'));
+    assert.equal(await host.locator('#purek-dialog-title').textContent(),await host.evaluate(()=>t('purek.title')));
+    assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),true,'retained-room management still admits a new scan');
     const authorizations=tv.state.actions.filter(a=>a==='SetDeviceAuthorization').length;
     const unexpectedPrepares=[];
     host.on('request',request=>{if(new URL(request.url()).pathname==='/api/purek/prepare')unexpectedPrepares.push(request.url());});

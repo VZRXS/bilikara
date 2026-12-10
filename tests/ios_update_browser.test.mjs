@@ -23,6 +23,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} iOS update opens th
   await context.addInitScript(()=>{
     localStorage.setItem('bilikara.update.automatic','false');window.iosReleaseRequests=[];
     window.webkit={messageHandlers:{bilikaraPlatform:{postMessage(raw){const request=JSON.parse(raw);
+      if(request.action==='wait-remote-mode-close'){queueMicrotask(()=>BilikaraIosPlatform._receive({...request,ok:true,data:{native_closed:true}}));return;}
       if(request.action==='sync-dock')queueMicrotask(()=>BilikaraIosPlatform._receive({...request,ok:false}));
       if(request.action==='native-media')queueMicrotask(()=>BilikaraIosPlatform._receive({...request,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
       if(request.action==='open-release-page')iosReleaseRequests.push(request);
@@ -40,7 +41,8 @@ for(const engine of [chromium,webkit])test(`${engine.name()} iOS update opens th
     return route.continue();
   });
   const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
-  await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
+  await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse
+    &&state.iosRemoteSuspended===false&&!state.hostPlaybackBootstrapRestartPending);
   await page.evaluate(()=>{
     state.eventSource?.close();pollHostState=async()=>{};fetchState=async()=>{};
     state.updateAutomaticEnabled=false;state.updateManualVisibleChannel='stable';state.updatePreviewEnabled=false;
