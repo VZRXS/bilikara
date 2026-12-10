@@ -47,7 +47,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BILIKARA_SOURCE_COMMIT: 1901d3d292aa63cb17dd457a3227761356828d1f
+  BILIKARA_SOURCE_COMMIT: da1f3f3e7c9ced5cc41ef491d1c3e8eb3c58a062
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
