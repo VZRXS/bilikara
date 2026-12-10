@@ -329,7 +329,7 @@ class RustRuntimeAdapterTest(unittest.TestCase):
             release.parent.mkdir(parents=True)
             release.touch()
             with patch.dict(os.environ, {"BILIKARA_RUST_RUNTIME_LIBRARY": ""}), patch.object(
-                rust_runtime.Path, "resolve", return_value=root / "bilikara" / "rust_runtime.py"
+                rust_runtime.Path, "resolve", return_value=root / "deprecated" / "bilikara" / "rust_runtime.py"
             ), patch("bilikara.rust_runtime.platform.system", return_value="Linux"):
                 self.assertEqual(rust_runtime._get_runtime_lib_path(), release)
 

@@ -55,7 +55,7 @@ this.remote_transport = readFileSync(path.join(path.join(ROOT, "static"), "remot
 this.remote_css = readFileSync(path.join(path.join(ROOT, "static"), "remote.css"), "utf8");
 this.remote_js = readFileSync(path.join(path.join(ROOT, "static"), "remote.js"), "utf8");
 this.asset_sync = readFileSync(path.join(path.join(ROOT, "scripts"), "sync_internet_remote_assets.ps1"), "utf8");
-this.server_source = readFileSync(path.join(path.join(ROOT, "bilikara"), "server.py"), "utf8");
+this.server_source = readFileSync(path.join(path.join(ROOT, "deprecated", "bilikara"), "server.py"), "utf8");
 },
 async test_host_exposes_local_and_internet_modes_without_replacing_local_remote() {
 assert.ok(contains("id=\"internet-remote-local-content\"", this.host_html));

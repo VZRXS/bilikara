@@ -53,7 +53,7 @@ def _resource_root() -> Path:
             if resources.exists():
                 return resources
         return exe_dir
-    return Path(__file__).resolve().parent.parent
+    return Path(__file__).resolve().parents[2]
 
 
 def _frozen_runtime_home() -> Path:

@@ -94,7 +94,7 @@ for (const asset of iterableValues(assets)) {
 assert.ok(hasContent((existsSync(path.join(this.static, asset)) && statSync(path.join(this.static, asset)).isFile())), asset);
 }
 assert.ok(!hasContent(existsSync(path.join(this.static, "stage.html"))));
-server_source = readFileSync(path.join(path.join(ROOT, "bilikara"), "server.py"), "utf8");
+server_source = readFileSync(path.join(path.join(ROOT, "deprecated", "bilikara"), "server.py"), "utf8");
 static_handler = server_source.slice(sourceIndex(server_source, "    def _serve_static"), sourceIndex(server_source, "    def _serve_media", sourceIndex(server_source, "    def _serve_static")));
 assert.ok(contains("relative = route.lstrip", static_handler));
 assert.ok(contains("not static_path.exists()", static_handler));

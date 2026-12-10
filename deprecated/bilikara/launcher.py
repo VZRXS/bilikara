@@ -26,7 +26,7 @@ def _fallback_app_home() -> Path:
         if sys.platform == "darwin":
             return Path("~/Library/Application Support/bilikara").expanduser()
         return Path(sys.executable).resolve().parent / "runtime"
-    return Path(__file__).resolve().parent.parent
+    return Path(__file__).resolve().parents[2]
 
 
 def _ensure_std_streams() -> None:

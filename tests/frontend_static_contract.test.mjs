@@ -83,7 +83,7 @@ test('Android pages/languages/visibility reuse native desktop source defaults an
   const expected = ['3145040', '671767', '33091201', '3494356589742209', '44627483', '8474818', '10077309', '74089392', '1879151', '87101327', '99061404', '602998', '1159885664', '215040', '31624333', '21129450', '2625848', '29955371', '3014315', '80148988', '464873', '41924655', '356716', '174980119', '1326466', '13775191', '524220885'];
   const native = JSON.parse(read('rust-runtime/src/native_host/default_uids.json')); assert.deepEqual(native, expected); assert.equal(native.length, new Set(native).size);
   // Retained source Host still consumes this table until its active gap closes.
-  assert.deepEqual(JSON.parse(read('bilikara/config.py').match(/^GATCHA_UIDS = (\[[^\n]+\])/m)[1]), expected);
+  assert.deepEqual(JSON.parse(read('deprecated/bilikara/config.py').match(/^GATCHA_UIDS = (\[[^\n]+\])/m)[1]), expected);
 });
 
 test('hidden main geometry precedes backend launch; accepted ready alone shows/focuses/navigates', () => {

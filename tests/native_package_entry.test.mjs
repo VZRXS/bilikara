@@ -42,7 +42,7 @@ test('both native gates verify the extracted artifact and then run actual instal
   assert.ok(bundle.includes("BILIKARA_EXPECT_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}"));
   for (const required of ['codesign --verify --deep --strict', 'lipo -archs', 'plutil -lint', 'cmp README-macOS.txt']) assert.ok(bundle.includes(required), required);
   assert.doesNotMatch(bundle, /setup-python|pip install/);
-  for (const required of ['actions/setup-python@v6', 'requirements-packaging.txt', 'python -m unittest discover -s tests -v']) assert.ok(workflow.includes(required), required);
+  for (const required of ['actions/setup-python@v6', 'requirements-packaging.txt', 'python deprecated/run_source.py -m unittest discover -s tests -v']) assert.ok(workflow.includes(required), required);
 });
 
 test('real host-native verifier entry rejects missing and excess inputs without constructing a package', () => {

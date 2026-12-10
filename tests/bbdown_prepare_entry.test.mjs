@@ -60,7 +60,7 @@ test('native packaging gates and unrelated Python verification remain present', 
     'Verify extracted Windows bundle', 'Archive and verify round-trip macOS bundle',
     'codesign --verify --deep --strict', 'plutil -lint']) assert.ok(bundle.includes(gate), gate);
   assert.doesNotMatch(bundle, /setup-python|pip install/);
-  for (const required of ['actions/setup-python@v6', 'requirements-packaging.txt', 'python -m unittest discover -s tests -v']) assert.ok(workflow.includes(required), required);
+  for (const required of ['actions/setup-python@v6', 'requirements-packaging.txt', 'python deprecated/run_source.py -m unittest discover -s tests -v']) assert.ok(workflow.includes(required), required);
   assert.match(workflow, /node scripts\/ci_tests\.mjs tooling/);
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.ok(pkg.scripts['test:desktop-build'].includes('tests/bbdown_prepare_entry.test.mjs'));

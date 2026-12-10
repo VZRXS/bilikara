@@ -88,7 +88,7 @@ test('shared test ownership is explicit while Full retains native data/media/pac
   const shell = desktop.split('cd ../src-tauri')[1].split('cd ..')[0];
   assert.ok(!shell.includes('build --release'));
   for (const command of ['test:native-import', 'test:native-smoke', 'ci_tests.mjs shared', 'test:libav-prerequisites',
-    'test:purek-controller', 'test:native-http', 'cargo test --features native-host --locked', 'python -m unittest']) assert.ok(desktop.includes(command), command);
+    'test:purek-controller', 'test:native-http', 'cargo test --features native-host --locked', 'python deprecated/run_source.py -m unittest']) assert.ok(desktop.includes(command), command);
   assert.ok(mobile.includes('cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked'));
   assert.ok(mobile.includes('node scripts/ios.mjs check'));
   assert.ok(!mobile.includes('test:ios-playback'));

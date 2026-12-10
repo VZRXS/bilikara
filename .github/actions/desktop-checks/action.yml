@@ -164,7 +164,7 @@ runs:
       if: inputs.suite == 'core'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
-        python -m compileall -q bilikara
+        python -m compileall -q deprecated/bilikara
 
     - name: Test release mirror verification
       if: inputs.suite == 'core'
@@ -314,7 +314,7 @@ runs:
       if: inputs.suite == 'business' || runner.os != 'Linux'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
-        python -m unittest discover -s tests -v
+        python deprecated/run_source.py -m unittest discover -s tests -v
       env:
         BILIKARA_REQUIRE_RUST_LIB: "1"
         BILIKARA_RUST_STRICT_EQUIVALENCE: "1"
