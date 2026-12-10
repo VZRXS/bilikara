@@ -721,11 +721,13 @@ assert.ok(contains("elements.stop.addEventListener(\"click\"", this.host_js));
 },
 async test_search_covers_are_requested_without_a_referrer() {
 let end, source, start;
-start = sourceIndex(this.remote_js, "function createSearchResultCover");
-end = sourceIndex(this.remote_js, "function createSearchResultRow", start);
+start = sourceIndex(this.remote_js, "function renderSearchResultCoverImage");
+end = sourceIndex(this.remote_js, "function createSearchResultCover", start);
 source = this.remote_js.slice(start, end);
 assert.ok(contains("image.referrerPolicy = \"no-referrer\"", source));
 assert.ok(sourceIndex(source, "image.referrerPolicy = \"no-referrer\"") < sourceIndex(source, "image.src = coverUrl"));
+const coverFactory = this.remote_js.slice(end, sourceIndex(this.remote_js, "function createSearchResultRow", end));
+assert.ok(contains("renderSearchResultCoverImage(cover, searchResultCoverUrl(item)", coverFactory));
 },
 async test_application_rejections_do_not_disconnect_the_peer() {
 let end, source, start;

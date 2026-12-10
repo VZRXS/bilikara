@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
 import test, {before} from 'node:test';
-import {chromium} from 'playwright';
+import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha, buildNativeHost} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
@@ -27,8 +27,10 @@ const CLIENTS = {
   remote: {alpha: true, viewport: {width: 360, height: 740}, touch: true, remote: true},
 };
 const SONG = {bvid: 'BV1dice000001', title: 'Dice fixture song', url: 'https://www.bilibili.com/video/BV1dice000001', owner_name: 'Fixture UP'};
+const REMOTE_COVER = 'https://i0.hdslb.com/bilikara-gatcha-reveal.jpg';
+const remoteCoverResponse = {path: path.join(root, 'static/pic/cat_2.jpg'), contentType: 'image/jpeg'};
 
-async function open(t, kind, {theme = 'light', reducedMotion = 'no-preference'} = {}) {
+async function open(t, kind, {theme = 'light', reducedMotion = 'no-preference', engine = chromium} = {}) {
   const client = CLIENTS[kind];
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Gatcha dice 中文 & '));
@@ -45,7 +47,7 @@ async function open(t, kind, {theme = 'light', reducedMotion = 'no-preference'} 
     : ['--headless', '--port', '0', '--data-dir', path.join(home, 'data'), '--static-dir', path.join(root, 'static')],
   isolatedEnvironment(home), client.alpha);
   await host.api('/api/session-users/add', {name: 'Alice'});
-  browser = await chromium.launch({headless: true});
+  browser = await engine.launch({headless: true});
   const context = await browser.newContext({viewport: client.viewport, hasTouch: Boolean(client.touch), reducedMotion});
   if (!client.remote) await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
@@ -61,12 +63,12 @@ async function open(t, kind, {theme = 'light', reducedMotion = 'no-preference'} 
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
 
-  const draws = {count: 0, gate: null, fail: false};
+  const draws = {count: 0, gate: null, fail: false, candidate: SONG};
   await page.route('**/api/gatcha/candidate*', async route => {
     draws.count += 1;
     if (draws.gate) await draws.gate;
     if (draws.fail) return route.fulfill({status: 503, json: {ok: false, error: 'Fixture draw failed'}});
-    return route.fulfill({json: {ok: true, data: SONG}});
+    return route.fulfill({json: {ok: true, data: draws.candidate}});
   });
   draws.hold = () => { let release; draws.gate = new Promise(resolve => { release = resolve; }); return () => { draws.gate = null; release(); }; };
 
@@ -163,6 +165,137 @@ test('desktop Host plays one complete throw for a fast draw, guards repeats and 
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'gatcha-confirm-button');
   assert.equal(await page.locator('#gatcha-retry-button').isVisible(), true);
   assert.equal(await draw.getAttribute('aria-busy'), null);
+});
+
+for (const [engineName, engine, failPrefetch] of [
+  ['Chromium', chromium, false], ['Chromium', chromium, true],
+  ['WebKit', webkit, false], ['WebKit', webkit, true],
+]) {
+  const outcome = failPrefetch ? 'retries a failed prefetch at reveal' : 'reuses a cover fetched before reveal';
+  test(`${engineName} desktop Host ${outcome}`, {skip, timeout: 90000}, async t => {
+    const {page, draws, draw} = await open(t, 'desktop', {engine});
+    const cover = 'https://i0.hdslb.com/bilikara-gatcha-cover.png';
+    draws.candidate = {...SONG, cover_url: cover.replace('https:', '')};
+    const requests = [];
+    await page.route(cover, route => {
+      requests.push(route.request().url());
+      if (failPrefetch && requests.length === 1) return route.abort();
+      return route.fulfill({path: path.join(root, 'static/pic/gatcha-dice-light.png'), contentType: 'image/png'});
+    });
+    const prefetched = page.waitForRequest(cover);
+    await draw.click();
+    assert.equal((await prefetched).resourceType(), 'image');
+    assert.equal(await draw.getAttribute('aria-busy'), 'true');
+    assert.ok(['intro', 'settle'].includes(await page.locator('#gatcha-dice').getAttribute('data-dice-phase')));
+    assert.equal(await page.locator('#gatcha-result-view').isVisible(), false);
+
+    await idle(page);
+    const image = page.locator('#gatcha-candidate-card img');
+    assert.equal(await image.evaluate(async node => {
+      await node.decode();
+      return node.currentSrc;
+    }), cover);
+    assert.equal(await image.getAttribute('referrerpolicy'), 'no-referrer');
+    assert.deepEqual(requests, failPrefetch ? [cover, cover] : [cover]);
+    assert.equal(await page.evaluate(() => state.gatchaView), 'candidate');
+    assert.deepEqual((await log(page)).phases, ['intro', 'settle', 'done']);
+  });
+}
+
+for (const coverState of ['loaded', 'error']) {
+  test(`Remote prefetches the result cover before reveal and renders ${coverState}`, {skip, timeout: 90000}, async t => {
+    const {page, draws, draw} = await open(t, 'remote');
+    draws.candidate = {...SONG, cover_url: REMOTE_COVER.replace('https:', '')};
+    const requests = [];
+    await page.route(REMOTE_COVER, route => {
+      requests.push(route.request().url());
+      return coverState === 'error' ? route.abort() : route.fulfill(remoteCoverResponse);
+    });
+    const cover = page.locator('#gatcha-candidate-cover');
+    const original = await cover.elementHandle();
+    const prefetch = page.waitForRequest(REMOTE_COVER);
+    await draw.click();
+    const request = await prefetch;
+    assert.equal(request.resourceType(), 'image');
+    assert.equal((await request.allHeaders()).referer, undefined);
+    assert.equal(await draw.getAttribute('aria-busy'), 'true');
+    assert.ok(['intro', 'settle'].includes(await page.locator('#gatcha-dice').getAttribute('data-dice-phase')));
+    assert.equal(await page.locator('#gatcha-result-view').isVisible(), false);
+
+    await idle(page);
+    await page.locator(`#gatcha-candidate-cover[data-cover-state="${coverState}"]`).waitFor();
+    assert.equal(await cover.evaluate((node, original) => node === original, original), true);
+    assert.equal(await page.locator('#gatcha-candidate-title').textContent(), SONG.title);
+    assert.equal(await page.locator('#gatcha-confirm-button').isDisabled(), false);
+    if (coverState === 'loaded') {
+      assert.equal(await cover.locator('img').evaluate(image => image.currentSrc), REMOTE_COVER);
+      assert.equal(await cover.locator('img').getAttribute('referrerpolicy'), 'no-referrer');
+    } else {
+      assert.equal(await cover.locator('img').count(), 0);
+      await page.evaluate(() => setLanguage('ja'));
+      assert.equal(await cover.locator('.search-result-cover-fallback').textContent(),
+        await page.evaluate(() => t('search.thumbnailFallback')));
+    }
+    assert.deepEqual(requests, [REMOTE_COVER], 'reveal does not repeat the prefetch request');
+    assert.deepEqual((await log(page)).phases, ['intro', 'settle', 'done']);
+  });
+}
+
+test('Remote keeps the cover, title and actions bounded at 360px without waiting for the image', {skip, timeout: 90000}, async t => {
+  const {page, draws, draw} = await open(t, 'remote', {reducedMotion: 'reduce'});
+  draws.candidate = {...SONG, title: 'A long karaoke title 中文のカラオケ '.repeat(6), cover_url: REMOTE_COVER};
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  let requests = 0;
+  await page.route(REMOTE_COVER, async route => {
+    requests += 1;
+    await pending;
+    await route.fulfill(remoteCoverResponse);
+  });
+  await draw.click();
+  await idle(page);
+  const cover = page.locator('#gatcha-candidate-cover');
+  assert.equal(await cover.getAttribute('data-cover-state'), 'loading');
+  assert.equal(await page.locator('#gatcha-confirm-button').isDisabled(), false);
+  await page.locator('.gatcha-result-copy').evaluate(copy => Promise.allSettled(copy.getAnimations().map(animation => animation.finished)));
+  const geometry = () => page.locator('#gatcha-result-view').evaluate(view => {
+    const rect = node => {
+      const {x, y, width, height} = node.getBoundingClientRect();
+      return {x, y, width, height};
+    };
+    const image = view.querySelector('.search-result-cover');
+    const searchCard = createSearchResultRow({title: 'Search cover reference'});
+    document.querySelector('#remote-search-shared-panel .search-results').append(searchCard);
+    const searchRadius = getComputedStyle(searchCard.querySelector('.search-result-cover').parentElement).borderRadius;
+    searchCard.remove();
+    return {cover: rect(image), title: rect(view.querySelector('h3')),
+      actions: [...view.querySelectorAll('button')].map(rect),
+      radius: getComputedStyle(image).borderRadius, searchRadius,
+      viewport: innerWidth, scroll: document.documentElement.scrollWidth};
+  });
+  const loading = await geometry();
+  release();
+  await page.locator('#gatcha-candidate-cover[data-cover-state="loaded"]').waitFor();
+  assert.deepEqual(await geometry(), loading, 'loading the artwork does not move the title or actions');
+  const image = await cover.locator('img').elementHandle();
+  for (const theme of ['light', 'dark', 'blue']) {
+    for (const language of ['zh', 'en', 'ja']) {
+      await page.evaluate(({theme, language}) => { applyTheme(theme); setLanguage(language); }, {theme, language});
+      const {cover, title, actions, radius, searchRadius, viewport, scroll} = await geometry();
+      assert.equal(viewport, 360);
+      assert.equal(scroll, viewport);
+      assert.equal(radius, searchRadius, 'the reveal clips the cover with the same radius as the search card');
+      assert.ok(cover.width > 0 && Math.abs(cover.width / cover.height - 16 / 9) < 0.01);
+      for (const box of [cover, title, ...actions]) {
+        assert.ok(box.x >= 0 && box.width > 0 && box.x + box.width <= viewport, JSON.stringify({theme, language, box}));
+      }
+      assert.ok(title.y >= cover.y + cover.height && actions.every(action => action.y >= title.y + title.height));
+    }
+  }
+  assert.equal(await cover.locator('img').evaluate((node, original) => node === original, image), true);
+  assert.equal(requests, 1, 'the pending prefetch becomes the revealed image without a second request');
+  assert.deepEqual((await log(page)).phases, ['still', 'done']);
 });
 
 test('phone Host loops in place while a slow draw is pending, then lands from the next bounce', {skip, timeout: 90000}, async t => {
@@ -305,6 +438,88 @@ test('Remote keeps the previous candidate unconfirmable while a redraw rolls', {
   assert.equal(await confirm.isDisabled(), false);
   assert.equal(draws.count, 2);
 });
+
+for (const [engineName, engine, newCoverState] of [
+  ['Chromium', chromium, 'loaded'], ['Chromium', chromium, 'error'],
+  ['WebKit', webkit, 'loaded'], ['WebKit', webkit, 'error'],
+]) {
+  test(`${engineName} Remote ignores a late cover after repeated redraw clicks (${newCoverState})`, {skip, timeout: 90000}, async t => {
+    const {page, draws, draw} = await open(t, 'remote', {engine});
+    const oldUrl = REMOTE_COVER + '?draw=first', newUrl = REMOTE_COVER + '?draw=second';
+    const cover = page.locator('#gatcha-candidate-cover');
+    const slot = await cover.elementHandle();
+    const confirm = page.locator('#gatcha-confirm-button');
+    const retry = page.locator('#gatcha-retry-button');
+    const requests = [];
+    let releaseOldCover;
+    const pendingOldCover = new Promise(resolve => { releaseOldCover = resolve; });
+    await page.route(oldUrl, async route => {
+      requests.push(route.request().url());
+      await pendingOldCover;
+      await route.fulfill(remoteCoverResponse);
+    });
+    await page.route(newUrl, route => {
+      requests.push(route.request().url());
+      return newCoverState === 'error' ? route.abort() : route.fulfill(remoteCoverResponse);
+    });
+    try {
+      draws.candidate = {...SONG, cover_url: oldUrl};
+      await draw.click();
+      await idle(page);
+      assert.equal(await cover.getAttribute('data-cover-state'), 'loading');
+      const oldImage = await cover.locator('img').elementHandle();
+      await oldImage.evaluate(image => {
+        image.fixtureSettled = new Promise(resolve => {
+          image.addEventListener('load', () => resolve('load'), {once: true});
+          image.addEventListener('error', () => resolve('error'), {once: true});
+        });
+      });
+
+      draws.candidate = {...SONG, title: 'Redrawn fixture song', cover_url: newUrl};
+      const releaseDraw = draws.hold();
+      try {
+        const redrawRequest = page.waitForRequest('**/api/gatcha/candidate');
+        await retry.click();
+        await redrawRequest;
+        assert.equal(await retry.getAttribute('aria-busy'), 'true');
+        assert.equal(await retry.isDisabled(), true);
+        assert.equal(await confirm.isDisabled(), true);
+        await retry.evaluate(button => {
+          button.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+          button.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        });
+        assert.equal(await oldImage.evaluate(image => image.isConnected), true);
+        assert.equal(await page.locator('#gatcha-candidate-title').textContent(), SONG.title);
+      } finally {
+        releaseDraw();
+      }
+
+      await idle(page);
+      await page.locator(`#gatcha-candidate-cover[data-cover-state="${newCoverState}"]`).waitFor();
+      const result = () => page.locator('#gatcha-result-view').evaluate(view => {
+        const artwork = view.querySelector('#gatcha-candidate-cover');
+        return {title: view.querySelector('h3').textContent, state: artwork.dataset.coverState,
+          urls: [...artwork.querySelectorAll('img')].map(image => image.currentSrc),
+          fallback: artwork.querySelector('.search-result-cover-fallback')?.textContent ?? null};
+      });
+      const expected = {title: 'Redrawn fixture song', state: newCoverState,
+        urls: newCoverState === 'loaded' ? [newUrl] : [],
+        fallback: newCoverState === 'error' ? await page.evaluate(() => t('search.thumbnailFallback')) : null};
+      assert.deepEqual(await result(), expected);
+      assert.equal(await oldImage.evaluate(image => image.isConnected), false);
+      releaseOldCover();
+      assert.equal(await oldImage.evaluate(image => image.fixtureSettled), 'load');
+
+      assert.deepEqual(await result(), expected, 'the late image cannot change the new result or its placeholder');
+      assert.equal(await cover.evaluate((node, original) => node === original, slot), true);
+      assert.equal(await confirm.isDisabled(), false);
+      assert.equal(draws.count, 2);
+      assert.deepEqual(requests, [oldUrl, newUrl]);
+    } finally {
+      releaseOldCover();
+    }
+  });
+}
 
 test('returning to the idle view after a failed redraw clears the failure dim on both clients', {skip, timeout: 120000}, async t => {
   for (const [kind, clear] of [['desktop', 'clearAcceptedGatchaCandidate'], ['remote', 'clearGatchaCandidate']]) {

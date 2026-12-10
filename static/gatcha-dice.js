@@ -24,6 +24,30 @@
   const SHAKE_X = [1, -1, 1, -1, 0];
   const SLOW_NOTICE_MS = 4000;
   const REVEAL_MS = 260;
+  const prefetchedCovers = new WeakMap();
+
+  function prefetchCover(candidate, url) {
+    if (!candidate || typeof candidate !== "object" || !url) return;
+    const image = new Image();
+    image.alt = "";
+    image.referrerPolicy = "no-referrer";
+    image.decoding = "async";
+    image.src = url;
+    prefetchedCovers.set(candidate, { url, image });
+    if (typeof image.decode === "function") image.decode().catch(() => {});
+  }
+
+  function takeCoverPrefetch(candidate, url) {
+    const cover = prefetchedCovers.get(candidate);
+    prefetchedCovers.delete(candidate);
+    return cover && cover.url === url ? cover.image : null;
+  }
+
+  function takePrefetchedCover(candidate, url) {
+    const image = takeCoverPrefetch(candidate, url);
+    if (image && image.complete && image.naturalWidth) return image;
+    return null;
+  }
 
   function prefersReducedMotion() {
     return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -348,6 +372,9 @@
 
   window.BilikaraGatchaDice = {
     create,
+    prefetchCover,
+    takeCoverPrefetch,
+    takePrefetchedCover,
     prefersReducedMotion,
     frames: { size: FRAME_SIZE, idle: IDLE_FRAME, tumbleFirst: TUMBLE_FIRST, tumbleFrames: TUMBLE_FRAMES,
       tumbleMs: TUMBLE_MS, settleFirst: SETTLE_FIRST, settleMs: SETTLE_MS.slice() },

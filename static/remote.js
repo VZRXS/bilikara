@@ -455,6 +455,7 @@ const elements = {
   gatchaInitView: document.getElementById("gatcha-init-view"),
   gatchaResultView: document.getElementById("gatcha-result-view"),
   gatchaCandidateTitle: document.getElementById("gatcha-candidate-title"),
+  gatchaCandidateCover: document.getElementById("gatcha-candidate-cover"),
   refreshGatchaCacheButton: document.getElementById("refresh-gatcha-cache-button"),
   gatchaUidMessage: document.getElementById("gatcha-uid-message"),
   listTag: document.getElementById("list-tag"),
@@ -4185,6 +4186,7 @@ function setSourceManagementLoadingMessage(target, message) {
 function appendSearchResultCoverFallback(cover, stateName) {
   const fallback = document.createElement("span");
   fallback.className = "search-result-cover-fallback";
+  fallback.dataset.i18n = "search.thumbnailFallback";
   fallback.textContent = t("search.thumbnailFallback");
   cover.appendChild(fallback);
   cover.classList.add("is-empty");
@@ -4192,32 +4194,44 @@ function appendSearchResultCoverFallback(cover, stateName) {
   cover.dataset.coverState = stateName;
 }
 
-function createSearchResultCover(item, { eagerCover = false } = {}) {
-  const coverUrl = searchResultCoverUrl(item);
-  const cover = document.createElement("div");
-  cover.className = "search-result-cover";
-  if (coverUrl) {
-    const image = document.createElement("img");
+function renderSearchResultCoverImage(cover, coverUrl, { eagerCover = false, prefetchedCover = null } = {}) {
+  if (!coverUrl) {
+    appendSearchResultCoverFallback(cover, "missing");
+    return;
+  }
+  if (prefetchedCover?.complete) {
+    if (prefetchedCover.naturalWidth) {
+      cover.appendChild(prefetchedCover);
+      cover.dataset.coverState = "loaded";
+    } else {
+      appendSearchResultCoverFallback(cover, "error");
+    }
+    return;
+  }
+  const image = prefetchedCover || document.createElement("img");
+  if (!prefetchedCover) {
     image.alt = "";
     image.loading = eagerCover ? "eager" : "lazy";
     image.decoding = "async";
     image.referrerPolicy = "no-referrer";
-    cover.dataset.coverState = "loading";
-    image.onload = () => {
-      cover.dataset.coverState = "loaded";
-    };
-    image.onerror = () => {
-      if (cover.dataset.coverState === "error") {
-        return;
-      }
-      image.remove();
-      appendSearchResultCoverFallback(cover, "error");
-    };
-    cover.appendChild(image);
-    image.src = coverUrl;
-  } else {
-    appendSearchResultCoverFallback(cover, "missing");
   }
+  cover.dataset.coverState = "loading";
+  image.onload = () => {
+    if (image.parentElement === cover) cover.dataset.coverState = "loaded";
+  };
+  image.onerror = () => {
+    if (image.parentElement !== cover) return;
+    image.remove();
+    appendSearchResultCoverFallback(cover, "error");
+  };
+  cover.appendChild(image);
+  if (!prefetchedCover) image.src = coverUrl;
+}
+
+function createSearchResultCover(item, { eagerCover = false } = {}) {
+  const cover = document.createElement("div");
+  cover.className = "search-result-cover";
+  renderSearchResultCoverImage(cover, searchResultCoverUrl(item), { eagerCover });
 
   const stats = document.createElement("div");
   stats.className = "search-result-cover-stats";
@@ -5688,6 +5702,7 @@ async function previewGatchaFavlistFromInput(input, { messageTarget = "sources-f
 
 // The shared pixel dice is presentation only; without it, draws complete as before.
 let gatchaDiceController;
+let gatchaCoverCandidate;
 function gatchaDice() {
   if (gatchaDiceController === undefined) {
     gatchaDiceController = window.BilikaraGatchaDice?.create?.(document.getElementById("gatcha-dice")) || null;
@@ -5710,6 +5725,7 @@ async function handleGatchaDraw(event = null) {
     if (!response.ok || !payload.ok) {
       throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
     }
+    window.BilikaraGatchaDice?.prefetchCover?.(payload.data, searchResultCoverUrl(payload.data));
     return payload;
   })();
   const dice = gatchaDice();
@@ -5777,6 +5793,19 @@ function gatchaLoggedIn() {
   return Boolean(state.data?.bbdown?.login?.logged_in || state.data?.bbdown?.logged_in);
 }
 
+function renderGatchaCover(candidate) {
+  const cover = elements.gatchaCandidateCover;
+  if (!cover || candidate === gatchaCoverCandidate) return;
+  gatchaCoverCandidate = candidate;
+  cover.textContent = "";
+  cover.classList.remove("is-empty", "is-error");
+  delete cover.dataset.coverState;
+  if (!candidate) return;
+  const url = searchResultCoverUrl(candidate);
+  const prefetchedCover = window.BilikaraGatchaDice?.takeCoverPrefetch?.(candidate, url);
+  renderSearchResultCoverImage(cover, url, { eagerCover: true, prefetchedCover });
+}
+
 function renderGatchaView() {
   const loggedIn = gatchaLoggedIn();
   const notice = document.getElementById("gatcha-login-notice");
@@ -5785,6 +5814,7 @@ function renderGatchaView() {
   if (elements.gatchaCandidateTitle && state.gatchaCandidate?.title) {
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
   }
+  renderGatchaCover(state.gatchaCandidate);
   syncGatchaMainContent(hasCandidate);
   gatchaDice()?.setResult(hasCandidate && !state.gatchaDrawBusy);
   // A redraw keeps the previous candidate visible; it cannot be confirmed
