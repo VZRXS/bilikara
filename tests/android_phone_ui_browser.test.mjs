@@ -131,6 +131,11 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
   t.after(()=>assert.deepEqual(errors,[]));
   return {page,host,choices,processA,beforePage};
 }
+// Overlays enter with a short scale/opacity animation, and boundingBox()
+// includes transforms. Measure only after the entry animations of the overlay
+// and its descendants have finished; fast machines otherwise read mid-transition.
+const settledAnimations = locator => locator.evaluate(node => Promise.allSettled(
+  [node, ...node.querySelectorAll('*')].flatMap(element => element.getAnimations()).map(animation => animation.finished)));
 const settle = page => page.evaluate(()=>Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region')]
   .flatMap(n=>n.getAnimations().map(a=>a.finished))));
 const go = async (page,name) => {await page.locator(`[data-android-page="${name}"]`).click();await settle(page);};
@@ -277,6 +282,7 @@ test('localized Android dock, search, categories, favorites and theme fit at 320
     const csv = page.locator('#confirm-secondary'), image = page.locator('#confirm-ok');
     await assertLabelFits(csv);
     await assertLabelFits(image);
+    await settledAnimations(page.locator('.confirm-popover:not(.hidden)'));
     const boxes = await Promise.all([csv.boundingBox(),image.boundingBox()]);
     assert.ok(Math.abs(boxes[0].y - boxes[1].y) <= 1 && boxes[0].x + boxes[0].width <= boxes[1].x + 1,
       'Both export actions fit on one row');
@@ -498,6 +504,8 @@ test('desktop phone-access menu explains the Android Remote switch in all three 
       assert.match(await bubble.innerText(), instructions);
       assert.equal(await bubble.locator('use').getAttribute('href'), await page.locator('#android-remote-switch use').getAttribute('href'));
       assert.ok(await bubble.locator('use').evaluate(icon => icon.getBBox().width > 0), 'the shared icon renders while the Android switch is hidden');
+      await settledAnimations(page.locator('#remote-mini-popover'));
+      await settledAnimations(bubble);
       for (const element of [page.locator('#remote-mini-popover'),button,bubble]) {
         const bounds = await element.boundingBox();
         assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1, JSON.stringify({lang,width,bounds}));
@@ -563,7 +571,7 @@ test('LAN Remote header shows the return action only inside the Android Remote W
   await page.locator('#remote-identity-modal').waitFor({state:'visible'});
   await identityExit.waitFor({state:'visible'});
   // Measure the settled card, not its scale-to-center entry animation.
-  await page.locator('.remote-identity-card').evaluate(card=>Promise.allSettled(card.getAnimations().map(animation=>animation.finished)));
+  await settledAnimations(page.locator('.remote-identity-card'));
   const [exitBox, submitBox] = [await identityExit.boundingBox(), await page.locator('#remote-identity-submit').boundingBox()];
   assert.equal(exitBox.height, submitBox.height);
   const card = await page.locator('.remote-identity-card').boundingBox();
@@ -888,16 +896,13 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
       return {singleLines,separate:a.right<=b.left,inside:a.left>=r.left&&b.right<=r.right+1,overflow:row.scrollWidth>row.clientWidth+1};
     });assert.deepEqual(usage,{singleLines:true,separate:true,inside:true,overflow:false},JSON.stringify({width,language,usage}));
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-    assert.ok(['stacked','inline'].includes(await page.locator('#cache-source-row').getAttribute('data-layout')));
     const source=await page.locator('#cache-source-row').evaluate(row=>{
-      const [download,reset]=row.children,[a,b]=[download,reset].map(n=>n.getBoundingClientRect());
-      const labels=[download,reset].map(n=>n.firstElementChild.getBoundingClientRect());
-      const controls=[download.querySelector('.runtime-settings-select-shell'),reset.querySelector('.cache-hires-switch')].map(n=>n.getBoundingClientRect());
-      const stacked=row.dataset.layout==='stacked';
-      return {aligned:stacked?a.bottom<=b.top&&Math.abs(labels[0].left-labels[1].left)<1&&Math.abs(controls[0].right-controls[1].right)<1:
-        Math.abs(labels[0].top-labels[1].top)<1&&Math.abs((controls[0].top+controls[0].bottom-controls[1].top-controls[1].bottom)/2)<1,
-        separate:labels.every((r,i)=>stacked?r.right<=controls[i].left:r.bottom<=controls[i].top),targets:[a,b].every(r=>r.height>=44),overflow:row.scrollWidth>row.clientWidth+1};
-    });assert.deepEqual(source,{aligned:true,separate:true,targets:true,overflow:false},JSON.stringify({width,language,source}));
+      const label=row.querySelector('.cache-panel-label').getBoundingClientRect();
+      const select=row.querySelector('.runtime-settings-select-shell').getBoundingClientRect();
+      return {separate:label.right<=select.left,target:row.firstElementChild.getBoundingClientRect().height>=34,
+        overflow:row.scrollWidth>row.clientWidth+1};
+    });
+    assert.deepEqual(source,{separate:true,target:true,overflow:false},JSON.stringify({width,language,source}));
   }
   await page.setViewportSize({width:393,height:736});await page.evaluate(()=>setLanguage('zh'));
   const lines=await page.locator('#cache-usage-detail').evaluate(n=>{const [size,count]=n.children;return {size:size.getBoundingClientRect().toJSON(),count:count.getBoundingClientRect().toJSON()};});
@@ -918,12 +923,21 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
       const outgoing=forward?document.getElementById('android-my-page'):document.getElementById('host-workspace-region');
       const previous=outgoing.getBoundingClientRect();document.getElementById(forward?'android-open-settings':'android-settings-back').click();
       const incoming=forward?document.getElementById('host-workspace-region'):document.getElementById('android-my-page');
-      const animation=incoming.getAnimations()[0],tops=[],scrolls=[];
-      while(animation&&animation.playState!=='finished'&&animation.playState!=='idle'){
-        tops.push([outgoing.getBoundingClientRect().top,incoming.getBoundingClientRect().top]);scrolls.push(document.querySelector('.android-my-scroll').scrollTop);await new Promise(requestAnimationFrame);
+      const nodes=document.querySelectorAll('#android-my-page,#host-workspace-region,.mobile-navigation-header');
+      const animations=[...nodes].flatMap(node=>node.getAnimations()).filter(animation=>animation.effect.getTiming().duration===200);
+      const tops=[],scrolls=[];
+      // Sample the live animation at controlled offsets so a compositor frame
+      // arriving late cannot skip the intermediate layouts under test.
+      for(const animation of animations)animation.pause();
+      if(animations.length)for(const time of [0,100,190]){
+        for(const animation of animations)animation.currentTime=time;
+        tops.push([outgoing.getBoundingClientRect().top,incoming.getBoundingClientRect().top]);
+        scrolls.push(document.querySelector('.android-my-scroll').scrollTop);
       }
-      await Promise.allSettled([...document.querySelectorAll('#android-my-page,#host-workspace-region,.mobile-navigation-header')]
-        .flatMap(n=>n.getAnimations().map(a=>a.finished)));return {previous:previous.top,final:incoming.getBoundingClientRect().top,tops,scrolls};
+      const settled=Promise.allSettled(animations.map(animation=>animation.finished));
+      for(const animation of animations)animation.finish();
+      await settled;
+      return {previous:previous.top,final:incoming.getBoundingClientRect().top,tops,scrolls};
     },forward);
     if(!forward)assert.ok(result.scrolls.every(value=>Math.abs(value-frame.scroll)<1),JSON.stringify(result.scrolls));
     assert.ok(result.tops.length>1);for(const [oldTop,newTop]of result.tops){assert.ok(Math.abs(oldTop-result.previous)<1,JSON.stringify(result));assert.ok(Math.abs(newTop-result.final)<1,JSON.stringify(result));}
@@ -1370,7 +1384,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
       list.scrollTop+=(r.top+r.bottom)/2-(p.top+Math.min(p.bottom,dock.top))/2;
     });await toggle.focus();await page.keyboard.press('Enter');
     const popup=list.locator('.menu-content:not(.hidden)').first();
-    await popup.evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
+    await settledAnimations(popup);
     const before=await popup.boundingBox();
     const triggerBefore=await toggle.boundingBox();
     const scrollBefore=await list.evaluate(n=>({top:n.scrollTop,range:n.scrollHeight-n.clientHeight,count:n.children.length}));
@@ -1702,6 +1716,8 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
     assert.equal(await error.innerText(),await page.evaluate(()=>t('remoteMode.missingRoom')));
     assert.equal(await submit.innerText(),await page.evaluate(()=>t('remoteMode.retry')));
     const rescan=form.locator('[data-i18n="remoteMode.rescan"]');
+    // The join card scales in from 0.96 over 200 ms; measure the settled card.
+    await settledAnimations(page.locator('.internet-remote-join-card'));
     assert.equal((await rescan.boundingBox()).height,44);
     await rescan.click();
     assert.ok(await page.evaluate(()=>actions.includes('rescan-remote-mode')));
@@ -1964,3 +1980,242 @@ for (const action of ['play','toggle-play']) test(`Android return whose readines
         && status.anchor.play_intent===true && status.current_time>=0.45;
     },'Rust observes the resumed program playing from the saved position');
   });
+// Android Host UI audit (2026-12-08): rendered geometry on the 412px Pixel 6 viewport.
+test('Android Settings/My switches keep the page frame still; hidden rows and pills stay consistent', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
+  const frames=()=>page.evaluate(()=>[...document.querySelectorAll('#host-workspace-region,.host-content-region')].map(n=>Math.round(n.scrollTop)));
+  // A switch input escaping its label made focus scrolling move an overflow-hidden
+  // ancestor the user could not scroll back.
+  const checkSwitches=async scope=>{
+    for(const label of await page.locator(`${scope} label:is(.cache-preview-field,.cache-hires-field):visible`).all()){
+      await label.scrollIntoViewIfNeeded();
+      const placement=await label.evaluate(l=>{const i=l.querySelector('input'),a=i.getBoundingClientRect(),b=l.getBoundingClientRect();
+        i.focus();return {id:i.id,inside:a.top>=b.top-.5&&a.bottom<=b.bottom+.5&&a.left>=b.left-.5&&a.right<=b.right+.5};});
+      assert.ok(placement.inside,`${placement.id} stays inside its switch label`);
+      assert.deepEqual(await frames(),[0,0],`focusing ${placement.id} leaves the bounded page frame unscrolled`);
+      await page.evaluate(()=>document.activeElement?.blur());
+    }
+  };
+  await go(page,'my');
+  await page.locator('#android-account-slot').evaluate(n=>n.querySelector('.bbdown-login-panel')?.classList.remove('hidden'));
+  await checkSwitches('#android-my-page');
+  await page.locator('#android-open-settings').click();await settle(page);
+  await checkSwitches('#host-workspace-settings');
+  const view=await page.evaluate(()=>(document.getElementById('network-diagnostics-row').hidden=false,{
+    leaked:[...document.querySelectorAll('#host-workspace-settings [hidden], #android-my-page [hidden]')]
+      .filter(n=>getComputedStyle(n).display!=='none').map(n=>n.id||n.className),
+    performance:getComputedStyle(document.getElementById('performance-diagnostics-row')).display,
+    network:getComputedStyle(document.getElementById('network-diagnostics-row')).borderTopWidth,
+    pills:['diagnostic-text-button','diagnostic-package-button'].map(id=>{const s=getComputedStyle(document.getElementById(id));return [s.backgroundColor,s.height,s.borderRadius];}),
+    fieldTools:['pool-contributor-key','pool-contributor-save','pool-contributor-clear'].map(id=>document.getElementById(id).getBoundingClientRect().height),
+    peer:(s=>[s.backgroundColor,s.height,s.borderRadius])(getComputedStyle(document.getElementById('diagnostic-copy-button'))),
+  }));
+  assert.deepEqual(view.leaked,[],'platform rows hidden by attribute stay hidden');
+  assert.equal(view.performance,'none','the desktop-only performance row stays hidden on Android');
+  assert.equal(view.network,'0px','network diagnostics continues the Diagnostics group without a group divider');
+  for(const pill of view.pills)assert.deepEqual(pill,view.peer,'settings tools share the visible compact pill');
+  assert.deepEqual(view.fieldTools,[44,44,44],'the credential input and actions share ordinary touch geometry');
+});
+
+test('Android playback dock, network-output stage and native window theme', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842},liveFixture:true});
+  await page.waitForFunction(()=>state.data.current_item&&document.querySelector('.split-playback-start-button'),null,{timeout:15000});
+  const dock=await page.evaluate(()=>{
+    window.auditMedia=[...document.querySelectorAll('#player-frame video, audio')];
+    const tray=document.getElementById('stage-control-tray'),d=document.getElementById('android-host-dock').getBoundingClientRect();
+    tray.scrollTop=40;
+    return {endsAtDock:Math.abs(tray.getBoundingClientRect().bottom-d.top)<=1,
+      owner:[[d.left+2,d.top+2],[d.right-2,d.bottom-2],[d.left+d.width/2,d.top+1]].every(([x,y])=>document.getElementById('android-host-dock').contains(document.elementFromPoint(x,y)))};
+  });
+  assert.ok(dock.endsAtDock,'the scrolling inline controls end at the floating dock (bounded scroll owner)');
+  assert.ok(dock.owner,'the dock surface owns its area over the scrolled controls');
+  const cast=await page.evaluate(()=>{
+    state.data.media_output={...state.data.media_output,target:'native',desired_playing:true,position:1,duration:30};
+    renderPresentationHostSurface();
+    const frame=document.getElementById('player-frame').getBoundingClientRect(),list=document.getElementById('presentation-host-announcement');
+    return {cast:document.body.classList.contains('is-presentation-control-host'),height:frame.height,width:frame.width,
+      fits:list.scrollHeight<=list.clientHeight+1,mounted:auditMedia.length>0&&auditMedia.every(n=>n.isConnected)};
+  });
+  assert.ok(cast.cast);
+  assert.ok(cast.height<cast.width*9/16-20,`a short next-song list does not reserve the 16:9 stage (${cast.height}px)`);
+  assert.ok(cast.fits,'the next-song list remains complete');
+  assert.ok(cast.mounted,'media nodes stay mounted');
+  await page.evaluate(()=>{state.data.media_output={...state.data.media_output,target:'local'};renderPresentationHostSurface();});
+  assert.equal(await page.locator('.split-playback-start-button').getAttribute('data-i18n'),'player.startPlayback');
+  for(const language of ['en','ja']){
+    await page.evaluate(language=>setLanguage(language),language);
+    assert.equal(await page.locator('.split-playback-start-button').textContent(),await page.evaluate(()=>t('player.startPlayback')));
+  }
+  const bars=await page.evaluate(()=>{
+    const sent=[],expected=[],bridge=window.BilikaraHostWindow,original=bridge.postMessage;
+    bridge.postMessage=function(raw){if(String(raw).startsWith('system-bars:'))sent.push(raw);else return original.call(this,raw);};
+    for(const theme of ['dark','blue','light']){
+      applyTheme(theme);
+      expected.push(`system-bars:${getComputedStyle(document.documentElement).getPropertyValue('--bg-middle').trim()}:${theme==='light'?'light':'dark'}`);
+    }
+    bridge.postMessage=original;
+    return {sent,expected};
+  });
+  assert.deepEqual(bars.sent,bars.expected,'the native system bars follow the page background and contrast');
+});
+
+test('Android Remote switch actions and shared device tools placement', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
+  for(const id of ['android-remote-force','android-remote-cancel','android-remote-enter'])
+    assert.notEqual(await page.locator('#'+id).evaluate(n=>getComputedStyle(n).borderTopStyle),'outset',`${id} uses the shared button surface`);
+  await go(page,'my');
+  await page.evaluate(()=>{window.castSettingsGroup=document.getElementById('purek-settings');});
+  assert.equal(await page.locator('#purek-settings').isVisible(),false);
+  await page.locator('#android-open-settings').click();
+  await page.locator('#settings-device-tools #purek-settings').waitFor({state:'visible'});
+  assert.equal(await page.locator('#settings-device-tools #ear-monitor-host-settings').isVisible(),true);
+  assert.equal(await page.evaluate(()=>document.getElementById('purek-settings')===castSettingsGroup),true);
+  assert.equal(await page.locator('#android-host-dock button').count(),5);
+});
+test('Android page title shows the ellipsis alone when one glyph and the ellipsis do not fit', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+  await go(page,'queue');await page.locator('[data-android-workspace="history"]').click();await settle(page);
+  const view=async (width,language,fit=null)=>{
+    await page.setViewportSize({width,height:842});
+    await page.evaluate(async language=>{await setLanguage(language);renderListHeader(Array(12),Array(12));
+      document.getElementById('clear-history-button').classList.remove('hidden');await document.fonts.ready;},language);
+    // The coalesced measurement follows the size/content change; wait for its state.
+    await page.waitForFunction(fit=>(document.querySelector('#workspace-history-heading > [data-i18n]').dataset.headingFit??null)===fit,fit,{timeout:5000});
+    return page.locator('#workspace-history-heading > [data-i18n]').evaluate(n=>({fit:n.dataset.headingFit??null,text:n.textContent,
+      fits:n.scrollWidth<=n.clientWidth+.5,mark:getComputedStyle(n,'::after').content,count:document.getElementById('history-count').textContent}));
+  };
+  const narrow=await view(360,'ja','ellipsis');
+  assert.equal(narrow.fit,'ellipsis','360px Japanese: no room for one glyph plus the ellipsis');
+  assert.equal(narrow.text,'履歴','the DOM keeps the complete title');
+  assert.match(narrow.mark,/…/);
+  assert.equal(narrow.count,'(12 曲)','the phone History count uses the compact form');
+  const wide=await view(412,'ja');
+  assert.deepEqual([wide.fit,wide.fits],[null,true],'412px Japanese: the complete title returns');
+  assert.deepEqual(await view(393,'ja').then(v=>[v.fit,v.fits]),[null,true],'393px Japanese keeps the complete title');
+  assert.equal((await view(360,'zh')).fit,null,'360px Chinese keeps its native ellipsis after a glyph');
+  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'导出');
+  await view(412,'ja');
+  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'書き出し');
+  assert.equal((await view(393,'en')).fit,null,'393px English keeps its native one-glyph ellipsis (H…)');
+});
+test('Android network-output stage keeps the next-song list inside a tight stage, in fullscreen and after a scene render', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:360,height:734},liveFixture:true});
+  await page.waitForFunction(()=>state.data.current_item&&state.data.playlist?.length>=1&&document.querySelector('#player-frame video'),null,{timeout:15000});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};window.stageMedia=[...document.querySelectorAll('#player-frame video, audio')];});
+  const cast=pending=>page.evaluate(pending=>{
+    const base=state.data.playlist[0];
+    state.data.playlist=Array.from({length:pending},(_,i)=>({...base,id:`stage-${i}`,item_incarnation_id:`stage-${i}`,title:`Pending fixture song ${i+1}`}));
+    state.data.media_output={...state.data.media_output,target:'native',desired_playing:true,position:1,duration:30};
+    renderPresentationHostSurface();
+  },pending);
+  const geometry=()=>page.evaluate(()=>{
+    const frame=document.getElementById('player-frame').getBoundingClientRect(),list=document.getElementById('presentation-host-announcement');
+    const box=list.getBoundingClientRect(),heading=list.querySelector('.player-delay-heading')?.getBoundingClientRect();
+    return {frame:{top:frame.top,bottom:frame.bottom,height:frame.height,width:frame.width},list:{top:box.top,bottom:box.bottom,height:box.height},
+      heading:heading&&{top:heading.top,height:heading.height},scrollable:list.scrollHeight>list.clientHeight+1,overflow:getComputedStyle(list).overflowY,
+      mounted:stageMedia.length>0&&stageMedia.every(n=>n.isConnected)};
+  });
+  // 360x734 as reported; 360x640 forces the flexed (compressed) stage here.
+  for(const height of [734,640])for(const pending of [2,5]){
+    await page.setViewportSize({width:360,height});
+    await cast(pending);
+    const g=await geometry();
+    assert.ok(g.list.top>=g.frame.top-.5&&g.list.bottom<=g.frame.bottom+.5,`${height}px/${pending} pending: the list stays inside the stage ${JSON.stringify(g)}`);
+    assert.ok(g.heading&&g.heading.height>0&&g.heading.top>=g.list.top-.5,`${height}px/${pending} pending: the heading is not cut ${JSON.stringify(g)}`);
+    if(g.scrollable)assert.equal(g.overflow,'auto','an overflowing list scrolls within itself');
+    assert.ok(g.mounted,'media nodes stay mounted');
+  }
+  // Fullscreen keeps its own stage layout: no portrait 16:9 cap on the list.
+  await page.evaluate(()=>{document.querySelector('.player-panel').classList.add('is-tauri-fullscreen');});
+  const full=await geometry();
+  assert.ok(full.list.height>=full.frame.height-1,`fullscreen: the list fills the stage ${JSON.stringify(full)}`);
+  assert.ok(full.frame.height>full.frame.width*9/16+1,`fullscreen: the stage is not held at the portrait 16:9 cap ${JSON.stringify(full)}`);
+  await page.evaluate(()=>{document.querySelector('.player-panel').classList.remove('is-tauri-fullscreen');});
+  // After a reload under network output the stage's own overlay does not exist
+  // yet when the scene first renders; it must not take over the nested list.
+  await page.evaluate(()=>{
+    for(const own of [...document.getElementById('player-frame').children].filter(n=>n.matches('.player-delay-overlay')))own.remove();
+    renderCurrentPresentationScene();
+  });
+  const scene=await page.evaluate(()=>{const overlay=document.querySelector('#presentation-host-announcement .presentation-host-next-song-overlay');
+    return {compact:overlay.classList.contains('is-compact'),heading:overlay.querySelector('.player-delay-heading').getBoundingClientRect().height,
+      own:[...document.getElementById('player-frame').children].filter(n=>n.matches('.player-delay-overlay')).length};});
+  assert.equal(scene.compact,false,'the next-song list keeps its content after a scene render');
+  assert.ok(scene.heading>0);
+  assert.equal(scene.own,1,'the player frame keeps its own direct overlay');
+  // The 412px single-pending stage still sizes to its short list.
+  await page.setViewportSize({width:412,height:842});await cast(1);
+  const wide=await geometry();
+  assert.ok(wide.frame.height<wide.frame.width*9/16-20,`412px: a short list does not reserve the 16:9 stage ${JSON.stringify(wide)}`);
+});
+
+test('Android phone volume -/+ snap to 10%, merge rapid presses and keep media nodes', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:360,height:734},liveFixture:true});
+  await page.waitForFunction(()=>state.data.current_item&&document.querySelector('.split-playback-start-button'),null,{timeout:15000});
+  // Pure snapping rule, including both bounds and the receiver 100% cap.
+  const snaps=await page.evaluate(()=>{const s=BilikaraVolumeControl.snapStep;
+    return [s(53,1),s(53,-1),s(60,1),s(60,-1),s(0,-1),s(4,-1),s(500,1),s(495,1),s(100,1,100),s(95,1,100),s(130,-1,100)];});
+  assert.deepEqual(snaps,[60,50,70,50,0,0,500,500,100,100,100]);
+  const layout=await page.evaluate(()=>{
+    window.auditMedia=[...document.querySelectorAll('#player-frame video, audio')];
+    const box=n=>{const r=n.getBoundingClientRect();return {l:r.left,r:r.right,t:r.top,b:r.bottom,w:r.width,h:r.height,cy:r.top+r.height/2};};
+    const row=document.querySelector('#volume-panel .volume-controls');
+    const parts=[document.getElementById('volume-mute-button'),row.querySelector('[data-volume-inline-step="-1"]'),
+      row.querySelector('.volume-range-wrap'),row.querySelector('[data-volume-inline-step="1"]'),document.getElementById('volume-value')];
+    const style=n=>{const c=getComputedStyle(n);return [c.fontSize,c.fontWeight,c.borderRadius,c.borderTopWidth,c.backgroundColor].join('|');};
+    return {boxes:parts.map(box),row:box(row),panel:box(document.getElementById('volume-panel')),
+      same:style(parts[1])===style(document.getElementById('key-shift-dec-button'))&&style(parts[3])===style(parts[1]),
+      font:getComputedStyle(parts[1]).fontSize,text:[parts[1].textContent,parts[3].textContent]};
+  });
+  const [mute,minus,range,plus,value]=layout.boxes;
+  for(const [i,b] of [minus,plus].entries())assert.ok(Math.abs(b.w-44)<=0.5&&Math.abs(b.h-44)<=0.5,`step ${i} is a 44px target ${JSON.stringify(b)}`);
+  assert.ok([mute,minus,range,plus,value].every(b=>Math.abs(b.cy-mute.cy)<=1),`one row ${JSON.stringify(layout.boxes)}`);
+  assert.ok(mute.r<=minus.l&&minus.r<=range.l&&range.r<=plus.l&&plus.r<=value.l,'mute, -, slider, +, value in order without overlap');
+  assert.ok(range.w>=80,`the slider keeps a usable width at 360px (${range.w}px)`);
+  assert.ok(value.r<=layout.panel.r+0.5&&mute.l>=layout.panel.l-0.5,'the row stays inside its panel');
+  assert.ok(layout.same,'the -/+ steps reuse the key-shift step definition');
+  assert.equal(layout.font,'16px');
+  assert.deepEqual(layout.text,['−','+']);
+  // Single presses snap, unmute through the shared commit rule and persist.
+  const press=async(direction,times=1)=>page.evaluate(({direction,times})=>{
+    const button=document.querySelector(`[data-volume-inline-step="${direction}"]`);
+    for(let i=0;i<times;i+=1)button.click();
+    return {local:Math.round(state.localPlayerVolume*100),muted:state.localPlayerMuted,slider:document.getElementById('volume-slider').value,
+      value:document.getElementById('volume-value').textContent,boosted:document.querySelector('#volume-panel .volume-control').classList.contains('is-boosted')};
+  },{direction,times});
+  const persisted=percent=>page.waitForFunction(p=>state.data.player_settings.volume_percent===p&&!state.playerSettingsWriteActive&&!(state.playerSettingsWrites||[]).length,percent,{timeout:10000});
+  await page.evaluate(()=>setLocalPlayerVolumeAndMuted(0.53,true));await persisted(53);
+  assert.deepEqual(await press(1),{local:60,muted:false,slider:'60',value:'60%',boosted:false},'muted 53% + unmutes to 60%');
+  await persisted(60);
+  assert.equal(await page.evaluate(()=>state.data.player_settings.is_muted),false);
+  assert.equal((await press(-1)).local,50);await persisted(50);
+  // Rapid presses step from the latest local value and merge their writes.
+  await page.evaluate(()=>{window.volumeWrites=0;const f=window.fetch;window.fetch=function(url,...rest){if(String(url).includes('/api/player/volume'))window.volumeWrites+=1;return f.call(this,url,...rest);};});
+  assert.deepEqual(await press(1,8),{local:130,muted:false,slider:'100',value:'130%',boosted:true},'eight presses from 50% reach 130% and mark the boost range');
+  await persisted(130);
+  const writes=await page.evaluate(()=>window.volumeWrites);
+  assert.ok(writes>=1&&writes<=2,`eight presses are merged into at most two writes (${writes})`);
+  // Bounds disable the step that cannot move.
+  await page.evaluate(()=>setLocalPlayerVolumeAndMuted(4.95,false));await persisted(495);
+  assert.equal((await press(1)).local,500);await persisted(500);
+  assert.equal(await page.locator('[data-volume-inline-step="1"]').isDisabled(),true);
+  await page.evaluate(()=>setLocalPlayerVolumeAndMuted(0.05,true));await persisted(5);
+  const zero=await press(-1);
+  assert.equal(zero.local,0);assert.equal(zero.muted,true,'reaching 0% keeps the existing mute state');
+  await persisted(0);
+  assert.equal(await page.locator('[data-volume-inline-step="-1"]').isDisabled(),true);
+  assert.equal(await page.locator('[data-volume-inline-step="1"]').isDisabled(),false);
+  // Localized accessible names follow the language in place.
+  for(const [language,labels] of [['zh',['减小音量','增大音量']],['en',['Decrease volume','Increase volume']],['ja',['音量を下げる','音量を上げる']]]){
+    await page.evaluate(language=>setLanguage(language),language);
+    assert.deepEqual(await page.evaluate(()=>[-1,1].map(d=>{const b=document.querySelector(`[data-volume-inline-step="${d}"]`);return [b.getAttribute('aria-label'),b.title];})),
+      labels.map(label=>[label,label]),language);
+  }
+  assert.ok(await page.evaluate(()=>auditMedia.length>0&&auditMedia.every(n=>n.isConnected)
+    &&[...document.querySelectorAll('#player-frame video, audio')].every(n=>auditMedia.includes(n))),'media nodes are neither recreated nor removed');
+  // Other platforms keep the steps in the DOM but do not render them.
+  assert.deepEqual(await page.evaluate(()=>{const root=document.documentElement,before=root.dataset.hostPlatform;
+    const shown=()=>[...document.querySelectorAll('.volume-inline-step')].map(b=>getComputedStyle(b).display);
+    root.dataset.hostPlatform='ios';const ios=shown();root.dataset.hostPlatform=before;return ios;}),['none','none']);
+});

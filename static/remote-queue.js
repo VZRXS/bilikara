@@ -138,12 +138,13 @@
       }
       node.querySelector(".queue-title").textContent = item.display_title;
       const requesterNode = node.querySelector(".queue-requester");
-      const requesterText = typeof requesterBadgeText === "function"
-        ? requesterBadgeText(item.requester_name)
-        : String(item.requester_name || "").trim();
       if (requesterNode) {
-        requesterNode.textContent = requesterText;
-        requesterNode.classList.toggle("hidden", !requesterText);
+        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name);
+        else {
+          const name = String(item.requester_name || "").trim();
+          requesterNode.textContent = name;
+          requesterNode.classList.toggle("hidden", !name);
+        }
       }
       const noteNode = node.querySelector(".queue-note");
       const noteText = typeof queueNoteText === "function"
@@ -168,9 +169,12 @@
         if (menu) {
           menu.classList.remove("hidden");
           menu.classList.add("no-animate");
+          menu.parentElement.querySelector('[data-action="toggle-menu"]')?.setAttribute("aria-expanded", "true");
         }
       }
       elements.queueList.appendChild(node);
+      const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
+      if (openMenu) globalThis.BilikaraMediaList?.trackActions(openMenu, true);
     });
     syncQueueDragHandles();
   };
@@ -470,7 +474,10 @@
         if (isHidden) {
           content.classList.remove("hidden");
           content.classList.remove("no-animate");
+          globalThis.BilikaraMediaList?.trackActions(content, true);
           state.openQueueMenuId = button.dataset.id;
+          button.setAttribute("aria-expanded", "true");
+          if (event.detail === 0) content.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
         }
       }
       return;

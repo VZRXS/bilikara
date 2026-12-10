@@ -82,7 +82,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       state.data.media_output={schema_version:1,target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,qualified:false,offset_mode:'splice',position:3,duration:120,busy:false,desired_playing:true,measured_adjust_latency_ms:null};
       render();
     },android);
-    const goSettings=async()=>{await page.locator(android?'[data-android-page="my"]':'#work-rail-settings').click();await page.locator('#purek-settings').scrollIntoViewIfNeeded();};
+    const goSettings=async()=>{await page.locator(android?'[data-android-page="my"]':'#work-rail-settings').click();if(android)await page.locator('#android-open-settings').click();await page.locator('#purek-settings').scrollIntoViewIfNeeded();};
     await goSettings();const settings=page.locator('[data-media-output="settings"]');
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'ordinary local/authorized state does not add a redundant caption row');
     await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='purek_protocol_info';render();});

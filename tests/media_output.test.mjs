@@ -12,7 +12,7 @@ function fixture() {
     setAttribute(key,value){this.attrs.set(key,value);}
     removeAttribute(key){this.attrs.delete(key);}
     hasAttribute(key){return this.attrs.has(key);}
-    append(...nodes){for(const node of nodes)if(node.className)this.children.set('.'+node.className,node);} prepend(){}
+    append(...nodes){for(const node of nodes)for(const name of (node.className||'').split(' ').filter(Boolean))this.children.set('.'+name,node);} prepend(){}
     addEventListener(key,fn){this.listeners[key]=fn;}
     click(){if(!this.disabled)this.listeners.click?.();}
     getClientRects(){return this.hidden||this.parentElement?.hidden?[]:[{}];}
@@ -41,7 +41,7 @@ test('IOS-R2-04b retains actionable failure across progress, revisions and local
   f.sync({state_revision:2});f.output({position:12,measured_adjust_latency_ms:20,busy:false});
   assert.equal(f.status(),'mediaOutput.actionFailed');
   f.options.t=key=>'translated:'+key;f.sync();assert.equal(f.status(),'translated:mediaOutput.actionFailed');
-  f.output({target:'native',status:'streaming'});assert.equal(f.status(),'translated:mediaOutput.status.streaming');
+  f.output({target:'native',status:'streaming'});assert.equal(f.status(),'translated:mediaOutput.pipelinePreview');
   assert.equal(f.node('.media-output-error').hidden,true);
 });
 
@@ -161,9 +161,11 @@ test('local output shows each automatic retry and the exhaustion error',()=>{
 test('R8 14.3 an active standalone pipeline can still return to local without opening device management',async()=>{
   const f=fixture(),requests=[];f.options.request=async(...args)=>requests.push(args);
   f.output({authorized:false,target:'native',status:'streaming'});
-  const toggle=f.node('.media-output-toggle');assert.equal(toggle.disabled,false);assert.equal(toggle.checked,true);
-  toggle.checked=false;await f.fail();
-  assert.equal(requests[0][1].target,'local');assert.deepEqual(f.scans,[]);
+  const toggle=f.node('.media-output-toggle'),stop=f.node('.media-output-pipeline-test');
+  assert.equal(toggle.disabled,true);assert.equal(toggle.checked,false);
+  assert.equal(stop.hidden,false);assert.equal(stop.textContent,'mediaOutput.pipelineStop');
+  stop.click();stop.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests.map(request=>request[1].target),['local']);assert.deepEqual(f.scans,[]);
 });
 
 test('R8 14.3 disconnected status is localized in all three supported languages',()=>{
@@ -188,9 +190,9 @@ test('standalone pipeline action starts native explicitly, guards duplicates, an
   assert.equal(button.textContent,'mediaOutput.working');assert.deepEqual(f.scans,[]);
   release();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(button.hasAttribute('aria-busy'),false);assert.equal(button.disabled,false);
-  f.output({target:'native',status:'streaming'});assert.equal(button.hidden,true);
-  assert.equal(toggle.checked,true);assert.equal(toggle.disabled,false);
-  toggle.checked=false;await f.fail();assert.equal(requests[1][1].target,'local');
+  f.output({target:'native',status:'streaming'});assert.equal(button.hidden,false);
+  assert.equal(toggle.checked,false);assert.equal(toggle.disabled,true);
+  button.click();assert.equal(requests[1][1].target,'local');
   release();await new Promise(resolve=>setImmediate(resolve));
 });
 
@@ -214,10 +216,33 @@ test('standalone action is absent when connected, rechecks capability, and keeps
   assert.equal(f.node('.media-output-toggle').checked,false);assert.equal(f.node('.media-output-toggle').disabled,true);
 });
 
+test('standalone backend refusal leaves the test and receiver entry usable and names the local preview',async()=>{
+  const f=fixture(),requests=[];
+  f.output({target:'local',authorized:false,available:true});
+  f.options.request=async(path,body)=>{
+    requests.push([path,body.target,body.experimental]);
+    throw {code:'purek_output_backend_unavailable'};
+  };
+  const action=f.node('.media-output-pipeline-test');
+  action.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[['/api/player/output','native',true]]);
+  assert.deepEqual(f.errors,['mediaOutput.standaloneUnavailable']);
+  assert.equal(action.hidden,false);assert.equal(action.disabled,false);
+  const toggle=f.node('.media-output-toggle');
+  assert.equal(toggle.checked,false);assert.equal(toggle.disabled,true);
+  f.scanButton.click();assert.deepEqual(f.scans,['existing-scan-flow']);
+  f.output({authorized:true});
+  toggle.checked=true;
+  await f.fail();
+  assert.deepEqual(requests.at(-1),['/api/player/output','purek',true]);
+  assert.deepEqual(f.errors,['mediaOutput.standaloneUnavailable','mediaOutput.backendUnavailable']);
+});
+
 test('standalone action has an explicit three-language test label',()=>{
   const {languages}=JSON.parse(readFileSync(new URL('../static/i18n.json',import.meta.url),'utf8'));
   for(const [language,label] of [['zh','管线测试'],['en','Test pipeline'],['ja','パイプラインテスト']]){
     assert.equal(languages[language]['mediaOutput.pipelineTest'],label);
+    assert.notEqual(languages[language]['mediaOutput.standaloneUnavailable'],undefined);
   }
 });
 

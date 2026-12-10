@@ -14,7 +14,7 @@
     const find = s => root.querySelector(s);
     const nodes = {heading:find(".media-output-heading"),status:find(".media-output-status"),note:find(".media-output-note"),targets:find(".media-output-targets"),toggle:find(".media-output-toggle"),retry:find(".media-output-retry"),mode:find(".media-output-mode"),select:find("select"),error:find(".media-output-error")};
     nodes.pipeline=document.createElement("button");nodes.pipeline.type="button";
-    nodes.pipeline.className="media-output-pipeline-test";nodes.pipeline.hidden=true;
+    nodes.pipeline.className="toolbar-button cache-retry-current-button media-output-pipeline-test";nodes.pipeline.hidden=true;
     root.append(nodes.pipeline);
     const header = document.createElement("div"), help = document.createElement("span");
     const helpId = `media-output-help-${++nextHelpId}`;
@@ -48,8 +48,6 @@
       // Reuse the existing scan/authorization action, including its platform
       // labels, pending guard and connected Manage/Disconnect behavior.
       nodes.addDevice=document.getElementById("purek-open");
-      const scanTool=nodes.addDevice?.closest(".purek-scan-tool");
-      if(scanTool)header.prepend(scanTool);
       header.classList.add("purek-settings-controls");
     }
     options.bindHelp?.(header);
@@ -73,7 +71,8 @@
       const disabled = control.disabled; control.disabled = true; refresh(); options.onBusy?.();
       try { await work(); clearError(); }
       catch (error) {
-        const key = error?.outputKey || (error?.code==="purek_output_backend_unavailable"?"mediaOutput.backendUnavailable":"mediaOutput.error");
+        const unavailable = control === nodes.pipeline ? "mediaOutput.standaloneUnavailable" : "mediaOutput.backendUnavailable";
+        const key = error?.outputKey || (error?.code==="purek_output_backend_unavailable"?unavailable:"mediaOutput.error");
         if(epoch===actionEpoch&&visible()){errorKey=key;errorContext=context(current);}
         else clearError();
         options.onError?.(options.t(key), key, error?.code);
@@ -90,8 +89,8 @@
       await post({target,experimental:true});
     };
     nodes.toggle.addEventListener("change", () => {
-      const enabled=nodes.toggle.checked,output=current?.media_output;
-      if(pending||nodes.toggle.disabled){nodes.toggle.checked=selected(current);return;}
+      const enabled=nodes.toggle.checked;
+      if(pending||nodes.toggle.disabled){refresh();return;}
       act(nodes.toggle,()=>enabled?start():post({target:"local"}));
     });
     nodes.retry.addEventListener("click", () => act(nodes.retry,start));
@@ -105,11 +104,13 @@
       }
       return decoderAvailable;
     };
-    const canTestPipeline = () => options.host&&root.dataset.mediaOutput==="settings"
-      &&current?.media_output?.available&&!current.media_output.authorized&&!selected(current)&&canDecode();
+    const settingsGroup=options.host&&root.dataset.mediaOutput==="settings";
+    const standalone=()=>settingsGroup&&current?.media_output?.target==="native";
+    const canTestPipeline = () => settingsGroup&&current?.media_output?.can_manage
+      &&current.media_output.available&&!current.media_output.authorized&&!selected(current)&&canDecode();
     nodes.pipeline.addEventListener("click",()=>{
-      if(!canTestPipeline())return;
-      act(nodes.pipeline,()=>start("native"));
+      if(standalone())act(nodes.pipeline,()=>post({target:"local"}));
+      else if(canTestPipeline())act(nodes.pipeline,()=>start("native"));
     });
     nodes.select.addEventListener("change", () => {const mode=nodes.select.value;act(nodes.select, () => post({offset_mode:mode}));});
     // "TV capabilities · MPEG-TS ✓ · H.264 ?", what the picture lacks, and
@@ -152,15 +153,17 @@
         text(nodes.status,t(`cast.waiting.${output.waiting_reason}`));
       text(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"purek.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "purek.output.unverified" : "mediaOutput.chooseHint"));
       renderCapabilities(output, network, t);
-      nodes.pipeline.hidden=!canTestPipeline();
+      const localTest=standalone();
+      if(localTest && phase==="streaming")text(nodes.status,t("mediaOutput.pipelinePreview"));
+      nodes.pipeline.hidden=!host||(!localTest&&!canTestPipeline());
       nodes.pipeline.disabled=pending||output.busy;
       nodes.pipeline.title=t("mediaOutput.standaloneHint");
-      text(nodes.pipeline,t(nodes.pipeline.hasAttribute("aria-busy")?"mediaOutput.working":"mediaOutput.pipelineTest"));
+      text(nodes.pipeline,t(nodes.pipeline.hasAttribute("aria-busy")?"mediaOutput.working":localTest?"mediaOutput.pipelineStop":"mediaOutput.pipelineTest"));
       nodes.targets.hidden = !host;
-      nodes.toggle.checked=network || waiting;
+      nodes.toggle.checked=!localTest && (network || waiting);
       nodes.toggle.setAttribute("aria-label",t("mediaOutput.dlna")+(!network&&noDevice?` · ${t("mediaOutput.status.notConnected")}`:""));
-      nodes.toggle.disabled=pending||output.busy||(!network&&noDevice);
-      nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
+      nodes.toggle.disabled=pending||output.busy||localTest||(!network&&noDevice);
+      nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":localTest?"mediaOutput.pipelineStop":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
       const trackError = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output.last_error)
         ? `cast.error.${output.last_error}` : null;
       nodes.retry.hidden=!host||!network||!output.last_error||Boolean(trackError && phase!=="error");

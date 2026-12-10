@@ -82,6 +82,7 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   const assistanceReads=[];host.on('request',r=>{if(new URL(r.url()).pathname==='/api/ktv/host')assistanceReads.push(r.method());});
   host.on('pageerror',e=>errors.push(e.message));await host.goto(server.base);await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
   await host.locator(platform==='desktop'?'#work-rail-settings':'[data-android-page="my"]').click();
+  if(platform!=='desktop')await host.locator('#android-open-settings').click();
   if(platform==='desktop'){
     // The tool transition includes ancestors outside the scan card's layout scope.
     await host.locator('#host-workspace-settings:not(.is-tool-transition-in):not(.is-tool-transition-resume)').waitFor({state:'visible'});
@@ -92,42 +93,33 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     await host.evaluate(({language,theme})=>{setLanguage(language);applyTheme(theme);},{language,theme});
     await settleLayout(host,'#purek-settings');
     const scan=await host.locator('#purek-open').evaluate(toolStyle);
-    // Compare rendered controls. WebKit can retain an old computed palette
-    // for a reference inside a display:none mobile Settings page.
-    if(platform!=='desktop'){
-      await host.locator('#android-open-settings').click();
-      await host.locator('#host-workspace-settings').waitFor({state:'visible'});
-      await settleLayout(host,'#host-workspace-settings');
-    }
     const reference=await host.locator('#diagnostic-copy-button').evaluate(toolStyle);
-    if(platform!=='desktop'){
-      await host.locator('#android-settings-back').click();
-      await host.locator('#android-my-page').waitFor({state:'visible'});
-      await settleLayout(host,'#android-my-page');
-    }
     const styles={scan,reference};
     assert.deepEqual(styles.scan,styles.reference,'Scan entry reuses the full settings-tool style');
-    assert.deepEqual(styles.scan.slice(0,7),['30px','30px','12px','700','999px','12px','12px']);
+    assert.deepEqual(styles.scan.slice(2,7),['12px','700','999px','12px','12px']);
     const size=await host.locator('.purek-scan-tool').boundingBox();// CI-1 diagnostics: when the 44 px hit area is not met, report what was measured (count, computed box, transforms,
     // workspace transition classes and running animations). The assertion itself is unchanged.
     const scanDiag=size.height>=44?null:await host.evaluate(()=>{const nodes=[...document.querySelectorAll('.purek-scan-tool')];const n=nodes[0];const cs=getComputedStyle(n);const chain=[];for(let a=n;a;a=a.parentElement){const t=getComputedStyle(a).transform;if(t&&t!=='none')chain.push((a.id||a.className||a.tagName)+':'+t);}const fragment=document.querySelector('.host-workspace-fragment');return {count:nodes.length,display:cs.display,minHeight:cs.minHeight,height:cs.height,transform:cs.transform,rect:n.getBoundingClientRect().toJSON(),chain,fragment:fragment&&fragment.className,animations:document.getAnimations().map(a=>(a.animationName||a.transitionProperty||'anim')+'@'+((a.effect&&a.effect.target&&(a.effect.target.id||a.effect.target.className))||'')).slice(0,12),settingsHidden:document.getElementById('purek-settings')?.hidden};});
     assert.ok(size.height>=44,`scan tool ${JSON.stringify(size)} ${JSON.stringify(scanDiag)}`);
     assert.equal(await host.locator('#purek-open').evaluate(n=>getComputedStyle(n,'::before').height),'44px','theme borders must not shrink the hit region');
-    {
-      const geometry=await host.locator('.purek-settings-controls').evaluate(row=>{
-        const a=row.querySelector('.purek-scan-tool').getBoundingClientRect(),b=row.querySelector('.media-output-targets').getBoundingClientRect(),r=row.getBoundingClientRect();
-        return {centers:Math.abs(a.top+a.height/2-b.top-b.height/2),left:a.left-r.left,right:r.right-b.right,separate:a.right<=b.left,widths:[a.width,b.width,r.width]};
-      });
-      assert.ok(geometry.centers<1&&Math.abs(geometry.left)<1&&Math.abs(geometry.right)<1&&geometry.separate,JSON.stringify(geometry));
-      const insets=await host.locator('#purek-settings').evaluate(card=>{const r=card.getBoundingClientRect(),h=card.querySelector('.purek-heading').getBoundingClientRect(),a=card.querySelector('.purek-settings-controls').getBoundingClientRect();return [h.top-r.top,r.bottom-a.bottom];});
-      assert.ok(insets.every(value=>value>=14),JSON.stringify(insets));
-    }
+    const geometry=await host.locator('#purek-settings').evaluate(section=>{
+      const heading=section.querySelector('.purek-heading').getBoundingClientRect();
+      const card=section.querySelector('.purek-settings-card').getBoundingClientRect();
+      const room=section.querySelector('.purek-room-entry').getBoundingClientRect();
+      const status=section.querySelector('#ktv-host-room-status').getBoundingClientRect();
+      const toggle=section.querySelector('.media-output-targets').getBoundingClientRect();
+      const scan=section.querySelector('.purek-scan-tool').getBoundingClientRect();
+      return {outside:heading.bottom<=card.top+1,associated:scan.top>=room.top-.5&&scan.bottom<=room.bottom+.5,
+        follows:toggle.top>=room.bottom,aligned:Math.abs(scan.right-toggle.right)<1,
+        statusInRoom:status.top>=room.top-.5&&status.bottom<=room.bottom+.5};
+    });
+    assert.deepEqual(geometry,{outside:true,associated:true,follows:true,aligned:true,statusInRoom:true});
   }
   await host.evaluate(()=>{setLanguage('zh');applyTheme('light');});
   await host.locator('#purek-settings').scrollIntoViewIfNeeded();
   await shot(host,`settings-pill-${platform}-${engine.name()}`,'#purek-settings');
   const pill=await host.locator('#purek-open').boundingBox();
-  await host.touchscreen.tap(pill.x+pill.width/2,pill.y-4);
+  await host.touchscreen.tap(pill.x+pill.width/2,pill.y+(pill.height<44?-4:4));
   await host.locator(platform==='desktop'?'#ktv-host-empty':'#ktv-host-local-scan').waitFor({state:'visible'});
   assert.equal(await host.title(),'bilikara host');assert.equal(new URL(host.url()).origin,server.base);assert.equal(await host.locator('.app-shell').isVisible(),true);
   assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),platform!=='desktop');
@@ -206,7 +198,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
       if(track)navigator.mediaDevices.getUserMedia=async()=>{__ktvCameraCalls++;throw new DOMException('denied','NotAllowedError');};
       return true;
     },engine===chromium);
-    await host.locator('[data-android-page="my"]').click();await host.locator('#purek-open').click();
+    await host.locator('[data-android-page="my"]').click();await host.locator('#android-open-settings').click();await host.locator('#purek-open').click();
     await host.waitForFunction(()=>!document.querySelector('#purek-close').disabled);
     assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),true);
     assert.equal(await host.locator('#ktv-host-photo,#ktv-host-photo-input').count(),0);
@@ -649,7 +641,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Android Host keeps a
   await host.evaluate(()=>setLanguage('en'));
   assert.equal(await host.evaluate(()=>document.documentElement.dataset.hostPlatform),'android');
   // First permission grant: the dialog's transient hidden must not void the pending request.
-  await host.locator('[data-android-page="my"]').click();await host.locator('#purek-open').click();
+  await host.locator('[data-android-page="my"]').click();await host.locator('#android-open-settings').click();await host.locator('#purek-open').click();
   await host.waitForFunction(()=>__gum.pending.length===1);
   await host.evaluate(()=>__setHidden(true));await settled(host);
   await host.evaluate(()=>__setHidden(false));await settled(host);
@@ -696,7 +688,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} iOS Host still stops
   const host=await context.newPage(),errors=[];host.on('pageerror',e=>errors.push(e.message));
   await host.goto(server.base);await host.waitForFunction(()=>state.hasValidStateResponse&&window.BilikaraPureK);
   assert.equal(await host.evaluate(()=>document.documentElement.dataset.hostPlatform),'ios');
-  await host.locator('[data-android-page="my"]').click();await host.locator('#purek-open').click();
+  await host.locator('[data-android-page="my"]').click();await host.locator('#android-open-settings').click();await host.locator('#purek-open').click();
   await host.waitForFunction(()=>__gum.pending.length===1);
   await host.evaluate(()=>__setHidden(true));await settled(host);
   await host.evaluate(()=>__setHidden(false));
@@ -732,7 +724,10 @@ async function scanHost(t,engine,platform){
   await page.evaluate(()=>setLanguage('en'));return {server,tv,page,errors};
 }
 async function openLocalScan(page,first=true){
-  if(first)await page.locator('[data-android-page="my"]').click();
+  if(first){
+    await page.locator('[data-android-page="my"]').click();
+    await page.locator('#android-open-settings').click();
+  }
   await page.locator('#purek-open').click();await page.waitForFunction(()=>!document.querySelector('#purek-close').disabled);
   await page.locator('#purek-error:not([hidden])').waitFor(); // the automatic camera attempt was denied
 }

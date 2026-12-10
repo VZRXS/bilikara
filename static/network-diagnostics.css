@@ -14,3 +14,21 @@
 #network-status-detail > span { display: block; margin-top: 6px; }
 #network-status-readings { white-space: pre-line; font-variant-numeric: tabular-nums; }
 #network-status-advice { font-weight: 700; }
+/* The status trigger shares the neighbouring top-control surface and its
+   expanded/pressed/hover feedback; the inline help-icon class only supplies
+   the shared tooltip behaviour. */
+.topbar #network-status-button {
+  border: var(--top-control-border);
+  border-radius: 11px;
+  background: var(--panel);
+  box-shadow: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.topbar #network-status-button[aria-expanded="true"] { border-color: var(--sync-focus-border); }
+.topbar #network-status-button:not(:disabled):active { background: var(--host-control-pressed-bg); border-color: var(--sync-focus-border); }
+@media (hover: hover) and (pointer: fine) {
+  .topbar #network-status-button:not(:disabled):hover { border-color: var(--sync-button-hover-border); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topbar #network-status-button { transition: none; }
+}

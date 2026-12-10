@@ -86,6 +86,20 @@ test('Host access menu refreshes once and accepted network generations recover t
   await generation(1);
   assert.equal(await toast.innerText(),'later notification');
   await page.locator('#remote-popover-qr-image').waitFor({state:'visible'});
+  const localTitle=menu.locator('.remote-access-entry--local .remote-access-copy-title');
+  const titleStyle=()=>localTitle.evaluate(node=>{
+    const style=getComputedStyle(node);
+    return [style.fontSize,style.fontWeight,style.lineHeight,style.color];
+  });
+  const expandedTitle=await titleStyle();
+  const trigger=page.locator('#remote-mini-trigger');
+  await trigger.click();
+  await page.mouse.move(0,0);
+  await trigger.hover();
+  await localTitle.waitFor({state:'visible'});
+  assert.deepEqual(await titleStyle(),expandedTitle,'local scan title keeps the expanded hierarchy in hover preview');
+  await screenshot(menu,'host-network-preview');
+  await trigger.click();
   await screenshot(page.locator('#internet-remote-local-content').locator('..'),'host-network-refresh');
   await button.click();
   await page.waitForFunction(() => document.querySelector('#host-network-refresh').disabled);

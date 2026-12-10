@@ -359,12 +359,12 @@ assert.ok(contains("elements.confirmCancel.focus({ preventScroll: true })", this
 async test_escape_uses_one_authoritative_layer_before_row_menus() {
 let escape_end, escape_source, escape_start, layer, ordered_layers, positions;
 assert.deepEqual(countOccurrences(this.markup, "aria-haspopup=\"menu\" aria-expanded=\"false\""), 2);
-assert.deepEqual(countOccurrences(this.markup, "class=\"song-actions menu-content hidden\" role=\"menu\""), 1);
-assert.deepEqual(countOccurrences(this.markup, "class=\"history-actions menu-content hidden\" role=\"menu\""), 1);
+assert.deepEqual(countOccurrences(this.markup, "class=\"song-actions media-row-actions menu-content hidden\" role=\"menu\""), 1);
+assert.deepEqual(countOccurrences(this.markup, "class=\"history-actions media-row-actions menu-content hidden\" role=\"menu\""), 1);
 escape_start = sourceIndex(this.source, "document.addEventListener(\"keydown\", (event) => {");
 escape_end = sourceIndex(this.source, "document.addEventListener(\"visibilitychange\"", escape_start);
 escape_source = this.source.slice(escape_start, escape_end);
-ordered_layers = ["if (state.confirmIntent)", "closeHighestRequestTaskLayerForEscape()", "searchDetailController?.isOpen?.()", "closeOrdinaryPopoverForEscape()", "if (state.stageControlTrayOpen && !stageControlsAreInline())", "closeHostWorkspaceOverlay()", "closeOpenMenus({ restoreFocus: true })"];
+ordered_layers = ["if (state.confirmIntent)", "closeHighestRequestTaskLayerForEscape()", "searchDetailController?.isOpen?.()", "closeOrdinaryPopoverForEscape()", "if (state.stageControlTrayOpen && !stageControlsAreInline())", "closeOpenMenus({ restoreFocus: true })", "closeHostWorkspaceOverlay()"];
 positions = Array.from(Array.from(iterableValues(ordered_layers))).map((layer) => sourceIndex(escape_source, layer));
 assert.deepEqual(positions, Array.from(positions).sort((a, b) => typeof a === "number" ? a - b : a < b ? -1 : a > b ? 1 : 0));
 assert.ok(contains("state.openRowMenuTrigger = toggle", this.source));

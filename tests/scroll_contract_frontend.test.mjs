@@ -209,9 +209,10 @@ test('Remote queue dragging scrolls the document at visible edges above the dock
 
 test('phone Settings paints the section around its heading with shared My group geometry [B3-D4]', () => {
   const css = load('host-layout.css');
+  assert.match(load('styles.css'), /\.settings-section\s*\{\s*--settings-card-inset: 14px;/);
   assert.match(css, /html\[data-host-layout="portrait"\] \.settings-workspace-body\s*\{ --settings-section-gap: 12px; \}/);
-  const group = css.match(/html\[data-host-layout="portrait"\] \.settings-workspace-body > \.settings-section\s*\{([^}]+)\}/)?.[1];
-  for (const declaration of ['gap: 12px', 'padding: 14px', 'border: 1px solid var(--line)', 'border-radius: 14px', 'background: var(--settings-group-bg)']) {
+  const group = css.match(/html\[data-host-layout="portrait"\] \.settings-workspace-body \.settings-section\s*\{([^}]+)\}/)?.[1];
+  for (const declaration of ['gap: 12px', 'padding: var(--settings-card-inset)', 'border: 1px solid var(--line)', 'border-radius: 14px', 'background: var(--settings-group-bg)']) {
     assert.ok(group?.includes(declaration), declaration);
   }
   const inner = css.match(/html\[data-host-layout="portrait"\] \.settings-section > \.settings-section-card\s*\{([^}]+)\}/)?.[1];

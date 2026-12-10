@@ -362,6 +362,8 @@ for(const [platform,width]of [['desktop',700],['desktop',360],['android',360],['
         manageBlur:getComputedStyle(document.getElementById('purek-modal')).backdropFilter};
     });
     assert.equal(layer.background,layer.reference,`${platform}/${theme}: use the shared large-dialog surface`);
+    assert.equal(await page.locator('#purek-modal-backdrop').evaluate(n=>getComputedStyle(n).backgroundColor),layer.reference,
+      `${platform}/${theme}: Manage itself dims like the other large dialogs (desktop stays undimmed)`);
     assert.equal(layer.blur,'none');assert.equal(layer.manageBlur,'none');
     assert.equal(layer.opacity,'1');
     assert.equal(layer.background==='rgba(0, 0, 0, 0)',platform==='desktop');
@@ -886,30 +888,29 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.running']);
   assert.equal(await line.isVisible(),true);
   await page.evaluate(()=>fixture.update({cast:{pipeline_running:false,pipeline_result:{ok:true,first_byte:true,sample_b:'verified'}}}));
-  assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.passed']);
-  assert.equal(await line.isVisible(),true);
+  assert.equal(await line.isVisible(),false);
+  assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),text['mediaOutput.pipelineCheck.passed']);
   assert.equal(await line.getAttribute('role'),'status');
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:true,first_byte:true,sample_b:'unavailable'}}}));
-  assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.passedNoSample']);
+  assert.equal(await line.isVisible(),false);
+  assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),text['mediaOutput.pipelineCheck.passedNoSample']);
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'cast_pipeline_failed',sample_b:'verified'}}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.failed'].replace('{reason}',text['cast.error.cast_pipeline_failed']));
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'not_a_known_code'}}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.failed'].replace('{reason}',text['cast.error.unknown']));
   const style=await line.evaluate(n=>({size:getComputedStyle(n).fontSize,margin:getComputedStyle(n).marginTop}));
-  assert.deepEqual(style,{size:'13px',margin:'0px'});
-  // P10 review R1: the result follows its action. While the pipeline test is
-  // playing (or otherwise unavailable) the button and its result are hidden.
-  await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:true,first_byte:true,sample_b:'verified'}}}));
-  assert.equal(await line.isVisible(),true);
-  for(const media_output of [{target:'native'},{target:'local',authorized:true}]){
-    await page.evaluate(value=>fixture.update({media_output:value}),media_output);
-    assert.equal(await button.isVisible(),false,JSON.stringify(media_output));
-    assert.equal(await line.isVisible(),false,JSON.stringify(media_output));
-    await page.evaluate(()=>fixture.update({media_output:{target:'local',authorized:false}}));
-    assert.equal(await line.isVisible(),true);
-  }
+  assert.deepEqual(style,{size:'14px',margin:'0px'});
+  // A local preview retains an explicit stop action. A receiver change
+  // retires the feedback for the prior program.
+  await page.evaluate(()=>fixture.update({media_output:{target:'native'}}));
+  assert.equal(await button.isVisible(),true);
+  assert.equal(await button.textContent(),text['mediaOutput.pipelineStop']);
+  await page.evaluate(()=>fixture.update({media_output:{target:'local',authorized:true}}));
+  assert.equal(await button.isVisible(),false);
+  assert.equal(await line.isVisible(),false);
+  await page.evaluate(()=>fixture.update({media_output:{target:'local',authorized:false},cast:{pipeline_running:true,pipeline_result:null}}));
   // Stopping the pipeline test early cancels the check; it is not shown as a failure.
-  await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'cast_cancelled',sample_b:'verified'}}}));
+  await page.evaluate(()=>fixture.update({cast:{pipeline_running:false,pipeline_result:{ok:false,code:'cast_cancelled',sample_b:'verified'}}}));
   assert.equal(await button.isVisible(),true);
   assert.equal(await line.isVisible(),false);
   assert.equal(await line.textContent(),'');
@@ -1004,4 +1005,37 @@ test('a failed native web QR handoff leaves the result available for retry witho
   await page.evaluate(()=>fixtureDecode('plain example'));
   assert.equal(await page.locator('#ktv-host-qr-copy').isVisible(),true);
   assert.match(await page.locator('#ktv-host-qr-preview').innerText(),/plain example/);
+});
+
+test('pipeline feedback distinguishes prerequisites, cancellation and failures, and retires old results after a song change', async t => {
+  const page = await openManage(t, {language:'en'});
+  await page.locator('#purek-close').click();
+  await page.evaluate(()=>{
+    window.BilikaraNativeOutput={decoderKind:()=> 'mse'};
+    fixture.update({cast:{pipeline_running:true,pipeline_result:null},media_output:{target:'native',status:'streaming'}});
+  });
+  const result=page.locator('.media-output-pipeline-check');
+  assert.equal(await result.innerText(),dictionary.en['mediaOutput.pipelineCheck.running']);
+  const stop=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
+  assert.equal(await stop.innerText(),dictionary.en['mediaOutput.pipelineStop']);
+  assert.ok(await stop.evaluate(button=>button.offsetWidth<button.parentElement.clientWidth));
+  const update=(running,result)=>page.evaluate(({running,result})=>fixture.update({cast:{pipeline_running:running,pipeline_result:result}}),{running,result});
+  await update(false,{ok:false,code:'cast_no_media'});
+  assert.equal(await result.innerText(),dictionary.en['cast.error.cast_no_media']);
+  assert.equal(await result.evaluate(node=>node.classList.contains('is-error')),false);
+  await update(true,null);
+  await update(false,{ok:false,code:'cast_pipeline_failed'});
+  assert.equal(await result.evaluate(node=>node.classList.contains('is-error')),true);
+  await page.evaluate(()=>fixture.update({playback_generation:4,current_item:{id:'next'}}));
+  assert.equal(await result.isVisible(),false);
+  await update(true,null);
+  await update(false,{ok:false,code:'cast_cancelled'});
+  assert.equal(await result.isVisible(),false);
+  await update(true,null);
+  const success={ok:true,sample_b:'verified'};
+  await update(false,success);
+  await update(false,success);
+  assert.equal(await result.isVisible(),false);
+  const messages=await page.evaluate(()=>fixture.messages);
+  assert.deepEqual(messages,[dictionary.en['mediaOutput.pipelineCheck.passed']]);
 });

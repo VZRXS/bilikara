@@ -4,11 +4,10 @@
   const icon = paths => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   const pencil = icon('<path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/>');
   const checklist = icon('<path d="m3 6 2 2 3-3m-5 9 2 2 3-3M12 7h9M12 15h9"/>');
-  const trash = icon('<path d="M3 6h18M19 6v14H5V6m4 0V3h6v3M10 10v7M14 10v7"/>');
 
   class SessionUserEditor {
     static get selectionIcon() { return checklist; }
-    static get trashIcon() { return trash; }
+    static get trashIcon() { return global.BilikaraMediaList?.trashIcon || ""; }
     static toolHelp(button, id, bindHelp, slot) {
       const region = slot || document.createElement("span");
       if (!slot) { button.before(region); region.append(button); }
@@ -44,7 +43,7 @@
         <span class="session-user-selection-count" role="status"></span>
         <button type="button" class="session-user-mode-button" data-mode="rename" aria-pressed="false">${pencil}</button>
         <button type="button" class="session-user-mode-button" data-mode="select" aria-pressed="false">${checklist}</button>
-        <span class="session-user-trash-slot cache-advanced-info" tabindex="0" aria-describedby="session-user-trash-help"><button type="button" id="session-user-trash" class="session-user-trash" data-contextual-info-anchor>${trash}</button><span id="session-user-trash-help" class="cache-advanced-tooltip" role="tooltip"></span></span>`;
+        <span class="session-user-trash-slot cache-advanced-info" tabindex="0" aria-describedby="session-user-trash-help"><button type="button" id="session-user-trash" class="session-user-trash" data-contextual-info-anchor>${SessionUserEditor.trashIcon}</button><span id="session-user-trash-help" class="cache-advanced-tooltip" role="tooltip"></span></span>`;
       stage.querySelector("#session-user-trash")?.remove();
       stage.append(this.footer);
       this.trash = this.footer.querySelector(".session-user-trash");

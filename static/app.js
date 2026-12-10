@@ -866,6 +866,7 @@ const elements = {
   gatchaButton: document.getElementById("gatcha-button"),
   gatchaPoolConfigToggle: document.getElementById("gatcha-pool-config-toggle"),
   gatchaMainView: document.getElementById("gatcha-main-view"),
+  gatchaDice: document.getElementById("gatcha-dice"),
   gatchaConfirmButton: document.getElementById("gatcha-confirm-button"),
   gatchaRetryButton: document.getElementById("gatcha-retry-button"),
   gatchaMessage: document.getElementById("gatcha-message"),
@@ -1180,6 +1181,28 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
+function renderListRequester(node, name) {
+  if (window.BilikaraMediaList) {
+    window.BilikaraMediaList.renderRequester(node, name, t);
+  } else {
+    const label = requesterBadgeText(name);
+    setTextContent(node, label);
+    setClassToggle(node, "hidden", !label);
+  }
+}
+
+function syncQueueCover(row, value) {
+  const image = row.querySelector(".song-cover");
+  if (!image) return;
+  const url = safeHttpUrl(value) || "";
+  if ((image.getAttribute("src") || "") !== url) {
+    if (url) image.setAttribute("src", url);
+    else image.removeAttribute("src");
+  }
+  image.hidden = !url;
+  setClassToggle(row, "has-song-cover", Boolean(url));
+}
+
 function setTextContent(element, value) {
   if (!element) {
     return;
@@ -1362,6 +1385,17 @@ function publishHostAppearance() {
 }
 
 function syncNativeWindowTheme() {
+  // Android draws its edge-to-edge system bars over the native root, which
+  // follows the page background and the theme's light/dark icon contrast.
+  const androidWindow = window.BilikaraHostWindow;
+  if (typeof androidWindow?.postMessage === "function") {
+    const background = getComputedStyle(document.documentElement).getPropertyValue("--bg-middle").trim();
+    if (/^#[0-9a-f]{6}$/i.test(background)) {
+      try {
+        androidWindow.postMessage(`system-bars:${background}:${state.theme === "light" ? "light" : "dark"}`);
+      } catch { /* Window chrome is presentation only. */ }
+    }
+  }
   const invoke = tauriInvoke();
   if (typeof invoke !== "function") return;
   const style = getComputedStyle(document.documentElement);
@@ -1422,51 +1456,6 @@ async function loadTranslations() {
 }
 
 const rowMenuAnimations = new WeakMap();
-let rowMenuGeometryObserver = null;
-let observedRowMenu = null;
-let rowMenuGeometryFrame = null;
-
-function positionPhoneRowMenu(menu) {
-  const properties = ["--row-menu-x", "--row-menu-y", "--row-menu-max-width", "--row-menu-max-height"];
-  if (!globalThis.BilikaraHostLayout?.isPortrait?.()) {
-    properties.forEach(name => menu.style.removeProperty(name));
-    return;
-  }
-  const card = menu.closest(".song-item, .history-item");
-  const trigger = card?.querySelector('[data-action="toggle-menu"]');
-  if (!card || !trigger) return;
-  const anchor = trigger.getBoundingClientRect(), row = card.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const viewportLeft = viewport?.offsetLeft || 0, viewportTop = viewport?.offsetTop || 0;
-  const style = getComputedStyle(menu);
-  const inset = parseFloat(style.getPropertyValue("--row-menu-inset"));
-  const gap = parseFloat(style.getPropertyValue("--row-menu-anchor-gap"));
-  const padding = parseFloat(style.paddingLeft);
-  const left = Math.max(viewportLeft + inset, row.left + padding);
-  const right = Math.min(anchor.left - gap, row.right - padding, viewportLeft + (viewport?.width || innerWidth) - inset);
-  const top = viewportTop + inset;
-  const dock = document.getElementById("android-host-dock")?.getBoundingClientRect();
-  const bottom = Math.min(viewportTop + (viewport?.height || innerHeight) - inset,
-    dock && dock.height ? dock.top - inset : Infinity);
-  const set = (name, value) => {
-    const next = `${Math.max(0, value).toFixed(2)}px`;
-    if (menu.style.getPropertyValue(name) !== next) menu.style.setProperty(name, next);
-  };
-  set("--row-menu-max-width", right - left);
-  set("--row-menu-max-height", bottom - top);
-  // Use the untransformed border box while an entry/exit animation is active.
-  set("--row-menu-x", Math.max(left, right - menu.offsetWidth));
-  set("--row-menu-y", Math.max(top, Math.min((anchor.top + anchor.bottom - menu.offsetHeight) / 2, bottom - menu.offsetHeight)));
-}
-
-function scheduleRowMenuGeometry() {
-  if (!observedRowMenu || rowMenuGeometryFrame !== null) return;
-  rowMenuGeometryFrame = requestAnimationFrame(() => {
-    rowMenuGeometryFrame = null;
-    if (observedRowMenu?.isConnected && !observedRowMenu.inert) positionPhoneRowMenu(observedRowMenu);
-  });
-}
-
 function setRowMenuVisible(menu, visible) {
   const previous = rowMenuAnimations.get(menu);
   if (!visible && previous && menu.inert) return;
@@ -1474,23 +1463,9 @@ function setRowMenuVisible(menu, visible) {
   const from = visual ? { opacity: visual.opacity, transform: visual.transform } : null;
   previous?.cancel();
   rowMenuAnimations.delete(menu);
-  if (visible) {
-    menu.classList.remove("hidden");
-    positionPhoneRowMenu(menu);
-    observedRowMenu = menu;
-    rowMenuGeometryObserver?.disconnect();
-    if (typeof ResizeObserver === "function") {
-      if (!rowMenuGeometryObserver) rowMenuGeometryObserver = new ResizeObserver(scheduleRowMenuGeometry);
-      rowMenuGeometryObserver.observe(menu);
-      const card = menu.closest(".song-item, .history-item");
-      if (card) rowMenuGeometryObserver.observe(card);
-    }
-  } else if (observedRowMenu === menu) {
-    rowMenuGeometryObserver?.disconnect();
-    observedRowMenu = null;
-  }
-  const animate = globalThis.BilikaraHostLayout?.isPortrait?.()
-    && !hostWorkspaceReducedMotion() && typeof menu.animate === "function";
+  if (visible) menu.classList.remove("hidden");
+  window.BilikaraMediaList?.trackActions(menu, visible);
+  const animate = !hostWorkspaceReducedMotion() && typeof menu.animate === "function";
   if (!animate || (!visible && menu.classList.contains("hidden"))) {
     menu.classList.toggle("hidden", !visible);
     menu.inert = false;
@@ -7554,18 +7529,17 @@ function setDeveloperMode(enabled) {
   }
   document.body?.classList.toggle("developer-mode", state.developerMode);
   elements.appShell?.classList.toggle("developer-mode", state.developerMode);
-  elements.developerModeTrigger?.classList.toggle("active", state.developerMode);
-  elements.developerModeTrigger?.setAttribute("aria-pressed", String(state.developerMode));
+  syncDeveloperModeTrigger();
+}
+
+function syncDeveloperModeTrigger() {
+  if (!elements.developerModeTrigger) return;
+  elements.developerModeTrigger.hidden = selectedRequesterName() !== developerModeRequesterName;
+  elements.developerModeTrigger.disabled = state.developerMode;
 }
 
 function openBilikaraSecretModal() {
-  if (state.developerMode) {
-    return;
-  }
-  if (selectedRequesterName() !== developerModeRequesterName) {
-    openExternalUrl(projectUrl);
-    return;
-  }
+  if (state.developerMode || selectedRequesterName() !== developerModeRequesterName) return;
   if (elements.bilikaraSecretInput) {
     elements.bilikaraSecretInput.value = "";
   }
@@ -10361,7 +10335,17 @@ function setGatchaControlVisibility(control, visible) {
   control.setAttribute("aria-hidden", String(!visible));
 }
 
+// The shared pixel dice is presentation only; without it, draws complete as before.
+let gatchaDiceController;
+function gatchaDice() {
+  if (gatchaDiceController === undefined) {
+    gatchaDiceController = window.BilikaraGatchaDice?.create?.(elements.gatchaDice) || null;
+  }
+  return gatchaDiceController;
+}
+
 function renderGatchaWorkspace() {
+  gatchaDice();
   let view = normalizedGatchaView(state.gatchaView);
   if (state.gatchaDrawBusy) {
     view = "drawing";
@@ -10369,6 +10353,8 @@ function renderGatchaWorkspace() {
     view = state.gatchaDrawError ? "error" : "idle";
   }
   state.gatchaView = view;
+  gatchaDice()?.setResult(view === "candidate");
+  if (view === "idle") gatchaDice()?.reset();
 
   elements.gatchaStateViews?.forEach((panel) => {
     const visible = panel.dataset.gatchaView === view;
@@ -10481,23 +10467,38 @@ async function handleGatchaDraw(event = null) {
   const control = event?.currentTarget === elements.gatchaRetryButton
     ? elements.gatchaRetryButton
     : elements.gatchaButton;
-  const idleLabel = control?.textContent || "";
+  // Keyboard activation moves focus to the next action once the result is in.
+  const keyboardFocus = event?.detail === 0 && document.activeElement === control;
   const drawSequence = state.gatchaDrawSequence + 1;
   state.gatchaDrawSequence = drawSequence;
   state.gatchaDrawControlId = control?.id || "gatcha-button";
   state.gatchaDrawBusy = true;
   state.gatchaView = "drawing";
   state.gatchaDrawError = "";
-  setGatchaMessage(t("gatcha.drawing"));
+  // The busy button and the rolling die already show progress (AGENTS 5.7).
+  setGatchaMessage("");
   renderGatchaWorkspace();
-  try {
+  const request = (async () => {
     const response = await fetchHostApi(`/api/gatcha/candidate?${new URLSearchParams({ requester_name: selectedRequesterName() })}`, { headers: clientHeaders() });
     const payload = await response.json();
+    if (state.gatchaDrawSequence === drawSequence && (!response.ok || !payload.ok)) {
+      throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
+    }
+    return payload;
+  })();
+  const dice = gatchaDice();
+  try {
+    // One complete throw plays even for a fast response; a slow one loops.
+    if (dice) {
+      await dice.play(request, {
+        onSlow: () => {
+          if (state.gatchaDrawSequence === drawSequence) setGatchaMessage(t("gatcha.drawSlow"));
+        },
+      });
+    }
+    const payload = await request;
     if (state.gatchaDrawSequence !== drawSequence) {
       return false;
-    }
-    if (!response.ok || !payload.ok) {
-      throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
     }
 
     state.gatchaCandidate = payload.data;
@@ -10516,9 +10517,17 @@ async function handleGatchaDraw(event = null) {
   } finally {
     if (state.gatchaDrawSequence === drawSequence) {
       state.gatchaDrawBusy = false;
+      // renderGatchaWorkspace restores the localized idle label in the current language.
       renderGatchaWorkspace();
-      if (control) {
-        control.textContent = idleLabel;
+      if (state.gatchaView === "candidate") {
+        dice?.reveal(elements.gatchaResultView?.querySelector(".gatcha-result-copy"));
+      }
+      const next = state.gatchaView === "candidate" ? elements.gatchaConfirmButton : elements.gatchaRetryButton;
+      // Only take focus back if the user has not moved it elsewhere meanwhile.
+      const active = document.activeElement;
+      const focusIsLocal = !active || active === document.body || Boolean(elements.gatchaMainView?.contains(active));
+      if (keyboardFocus && focusIsLocal && state.activeHostWorkspace === "random" && next && !next.hidden) {
+        next.focus({ preventScroll: true });
       }
     }
   }
@@ -10886,6 +10895,7 @@ function render() {
   }
   renderListHeader(data.playlist, data.history || []);
   renderRequesterSelect(data.session_users || []);
+  syncDeveloperModeTrigger();
   renderCurrentRatingButton(currentItem);
   renderSessionUsers(data.session_users || []);
   renderPlaybackRepairControls(currentItem);
@@ -11688,7 +11698,11 @@ function renderListHeader(playlist, history) {
   setTextContent(elements.listTag, t("list.tag"));
   setTextContent(elements.listTitle, t("list.title"));
   setTextContent(elements.queueCount, t("list.count", { count: playlist.length }));
-  setTextContent(elements.historyCount, t("history.count", { count: history.length }));
+  // The Android phone History toolbar uses the compact count form (Japanese
+  // half-width brackets); every other layout keeps the ordinary count.
+  const compactHistoryCount = document.documentElement.dataset.hostPlatform === "android"
+    && document.documentElement.dataset.hostLayout === "portrait";
+  setTextContent(elements.historyCount, t(compactHistoryCount ? "history.countCompact" : "history.count", { count: history.length }));
   setClassToggle(elements.clearHistoryButton, "hidden", !history.length);
 }
 
@@ -12768,14 +12782,14 @@ function renderQueueCurrent(currentItem) {
   }
 
   const currentState = currentStatusForItem(currentItem);
-  const requesterText = requesterBadgeText(currentItem.requester_name);
   const cacheDetailText = queueCurrentCacheDetailForItem(currentItem, currentState.state);
   const signature = JSON.stringify({
     id: currentItem.id,
     state: currentState.state,
     label: currentState.label,
     title: currentItem.display_title,
-    requesterText,
+    requester: currentItem.requester_name,
+    cover: currentItem.cover_url,
     cacheDetailText,
     cacheProgress: currentItem.cache_progress,
     cacheSizeBytes: currentItem.cache_size_bytes,
@@ -12794,8 +12808,8 @@ function renderQueueCurrent(currentItem) {
     setTextContent(elements.queueCurrentTag, currentState.label);
     setTextContent(elements.queueCurrentTitle, currentItem.display_title);
     setElementTitle(elements.queueCurrentTitle, ownerTooltipForEntry(currentItem));
-    setTextContent(elements.queueCurrentRequester, requesterText);
-    setClassToggle(elements.queueCurrentRequester, "hidden", !requesterText);
+    renderListRequester(elements.queueCurrentRequester, currentItem.requester_name);
+    syncQueueCover(elements.queueCurrent, currentItem.cover_url);
     setTextContent(elements.queueCurrentCacheDetail, cacheDetailText);
     setClassToggle(elements.queueCurrentCacheDetail, "hidden", !cacheDetailText);
     setElementTitle(elements.queueCurrentCacheDetail, cacheDetailText);
@@ -15505,6 +15519,8 @@ function createSplitPlaybackStartOverlay(video, audio) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "split-playback-start-button";
+  // The label has no busy variant; a runtime language change localizes it in place.
+  button.dataset.i18n = "player.startPlayback";
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -19157,12 +19173,12 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
     const badgeState = badgeStateForItem(item, index, currentItem, cachePolicy);
     const sizeText = cacheSizeLabelForItem(item);
     const ownerTooltip = ownerTooltipForEntry(item);
-    const requesterText = requesterBadgeText(item.requester_name);
     const noteText = noteForItem(item);
     const staticSignature = JSON.stringify({
       title: item.display_title,
       ownerTooltip,
-      requesterText,
+      requester: item.requester_name,
+      cover: item.cover_url,
       language: state.language,
     });
     if (node.dataset.staticSignature !== staticSignature) {
@@ -19170,8 +19186,8 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
       setTextContent(titleNode, item.display_title);
       setElementTitle(node, "");
       setElementTitle(titleNode, ownerTooltip);
-      setTextContent(requesterNode, requesterText);
-      setClassToggle(requesterNode, "hidden", !requesterText);
+      renderListRequester(requesterNode, item.requester_name);
+      syncQueueCover(node, item.cover_url);
       node.querySelectorAll("button").forEach((button) => {
         if (button.dataset.id !== item.id) {
           button.dataset.id = item.id;
@@ -19475,9 +19491,7 @@ function renderHistory(history) {
     const ownerTooltip = ownerTooltipForEntry(entry);
     node.title = "";
     title.title = ownerTooltip;
-    const requesterText = requesterBadgeText(entry.requester_name);
-    requester.textContent = requesterText;
-    requester.classList.toggle("hidden", !requesterText);
+    renderListRequester(requester, entry.requester_name);
     node.querySelector(".history-time").textContent = formatHistoryTime(entry.requested_at);
     node.querySelector(".history-count").textContent = t("history.requestCount", { count: entry.request_count });
     node.querySelectorAll("button[data-action]").forEach((button) => {
@@ -20154,6 +20168,10 @@ function renderConfirmPopover() {
     }
   }
   elements.confirmOk.textContent = isExport ? t("history.exportImage") : intent.primaryLabel || t("common.confirm");
+  const clearsData = intent.type === "reset-data";
+  elements.confirmOk.classList.toggle("next-button", !isExport && !clearsData);
+  elements.confirmOk.classList.toggle("toolbar-button", isExport || clearsData);
+  elements.confirmOk.classList.toggle("action-destructive", clearsData);
   if (elements.confirmSecondary) {
     elements.confirmSecondary.textContent = isExport ? t("history.exportCsv") : intent.secondaryLabel || "";
     elements.confirmSecondary.classList.toggle("hidden", !hasSecondaryAction);
@@ -22236,6 +22254,8 @@ function renderEarMonitorHostSetting() {
   const toggle = document.getElementById("ear-monitor-host-toggle");
   if (!group || !toggle) return;
   group.hidden = state.data?.capabilities?.native_host !== true;
+  const tools = document.getElementById("settings-device-tools");
+  if (tools) tools.hidden = group.hidden && document.getElementById("purek-settings")?.hidden !== false;
   if (!group.hidden && !earMonitorHostBoundControls.has(toggle)) {
     toggle.addEventListener("change", setEarMonitorHostEnabled);
     toggle.addEventListener("keydown", handleEarMonitorHostKeydown);
@@ -23108,11 +23128,25 @@ elements.dismissBackupButton.addEventListener("blur", () => {
 let contributorSettingsOpen = false;
 let contributorRequest = 0;
 let contributorSaving = false;
+let contributorConfigured = false;
 
 function contributorStatus(label) {
   const status = document.getElementById("pool-contributor-status");
   status.dataset.i18n = label;
+  status.classList.toggle("is-error", label === "poolContributor.failed");
   status.textContent = t(label);
+}
+
+function syncContributorControls() {
+  const input = document.getElementById("pool-contributor-key");
+  document.getElementById("pool-contributor-save").disabled = contributorSaving || !input.value.trim();
+  document.getElementById("pool-contributor-clear").disabled = contributorSaving || !contributorConfigured;
+}
+
+function applyContributorStatus(configured) {
+  contributorConfigured = configured;
+  contributorStatus(configured ? "poolContributor.set" : "poolContributor.unset");
+  syncContributorControls();
 }
 
 async function syncContributorSettings(workspaceVisible) {
@@ -23123,7 +23157,9 @@ async function syncContributorSettings(workspaceVisible) {
   if (contributorSettingsOpen === open) return;
   contributorSettingsOpen = open;
   if (!open) {
+    ++contributorRequest;
     document.getElementById("pool-contributor-key").value = "";
+    syncContributorControls();
     return;
   }
   if (contributorSaving) return;
@@ -23133,14 +23169,14 @@ async function syncContributorSettings(workspaceVisible) {
     const response = await fetchHostApi(url, {headers: clientHeaders()});
     const result = await parseApiResponse(response, url);
     if (!response.ok || !result.ok) throw Error();
-    if (sequence === contributorRequest) contributorStatus(result.data.configured ? "poolContributor.set" : "poolContributor.unset");
+    if (sequence === contributorRequest) applyContributorStatus(result.data.configured);
   } catch {
     if (sequence === contributorRequest) contributorStatus("poolContributor.failed");
   }
 }
 
 async function saveContributorKey(clear) {
-  if (contributorSaving) return;
+  if (contributorSaving || (clear && !contributorConfigured)) return;
   const input = document.getElementById("pool-contributor-key");
   const key = clear ? "" : input.value.trim();
   if (!clear && !key) { input.focus(); return; }
@@ -23151,22 +23187,22 @@ async function saveContributorKey(clear) {
   const button = clear ? remove : save;
   input.disabled = save.disabled = remove.disabled = true;
   button.setAttribute("aria-busy", "true");
-  button.textContent = t("remoteIdentity.saving");
   try {
     const result = await apiPost("/api/catalog/contributor-key", {key});
     input.value = "";
-    contributorStatus(result.configured ? "poolContributor.set" : "poolContributor.unset");
+    applyContributorStatus(result.configured);
   } catch {
     contributorStatus("poolContributor.failed");
   } finally {
     contributorSaving = false;
-    input.disabled = save.disabled = remove.disabled = false;
+    input.disabled = false;
+    syncContributorControls();
     button.removeAttribute("aria-busy");
-    button.textContent = t(button.dataset.i18n);
   }
 }
 
 function bindContributorSettings() {
+  document.getElementById("pool-contributor-key")?.addEventListener("input", syncContributorControls);
   document.getElementById("pool-contributor-form")?.addEventListener("submit", event => {
     event.preventDefault();
     void saveContributorKey(false);
@@ -23174,6 +23210,18 @@ function bindContributorSettings() {
   document.getElementById("pool-contributor-clear")?.addEventListener("click", () => void saveContributorKey(true));
 }
 
+document.getElementById("runtime-playback-preferences")?.addEventListener("click", () => {
+  state.cacheSettingsOpen = false;
+  syncCachePanelVisibility();
+  activateHostWorkspace("settings");
+  requestAnimationFrame(() => {
+    const heading = document.getElementById("settings-playback-title");
+    if (heading?.getClientRects().length) {
+      heading.scrollIntoView({ block: "start" });
+      heading.focus({ preventScroll: true });
+    }
+  });
+});
 elements.cacheSettingsToggle.addEventListener("click", () => {
   state.cacheSettingsOpen = !state.cacheSettingsOpen;
   if (state.cacheSettingsOpen) {
@@ -24531,17 +24579,13 @@ elements.poolConfigModalSave?.addEventListener("click", async () => {
   await submitPoolConfigModal();
 });
 
-elements.developerModeTrigger?.addEventListener("click", () => {
-  openBilikaraSecretModal();
-});
-
-elements.developerModeTrigger?.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" && event.key !== " ") {
-    return;
-  }
+document.getElementById("project-link")?.addEventListener("click", event => {
+  if (!window.__TAURI__?.core?.invoke || !globalThis.BilikaraDesktopPlatform || event.button !== 0
+    || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  openBilikaraSecretModal();
+  openExternalUrl(event.currentTarget.href);
 });
+elements.developerModeTrigger?.addEventListener("click", openBilikaraSecretModal);
 
 elements.bilikaraSecretForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -24868,11 +24912,11 @@ document.addEventListener("keydown", (event) => {
     event.stopImmediatePropagation();
     return;
   }
-  if (!isPlayerPanelFullscreen() && closeHostWorkspaceOverlay()) {
+  if (closeOpenMenus({ restoreFocus: true })) {
     event.preventDefault();
     return;
   }
-  if (closeOpenMenus({ restoreFocus: true })) {
+  if (!isPlayerPanelFullscreen() && closeHostWorkspaceOverlay()) {
     event.preventDefault();
     return;
   }
@@ -25754,7 +25798,7 @@ elements.gatchaPoolConfigToggle?.addEventListener("click", async () => {
 
 async function confirmGatchaCandidate(event = null) {
   event?.stopPropagation?.();
-  if (!state.gatchaCandidate || state.gatchaRequestBusy) {
+  if (!state.gatchaCandidate || state.gatchaRequestBusy || state.gatchaDrawBusy) {
     return false;
   }
 
@@ -26073,11 +26117,7 @@ async function restartHostPlaybackAfterPageRestore() {
 window.visualViewport?.addEventListener?.("resize", scheduleConfirmPopoverPositionSync);
 window.visualViewport?.addEventListener?.("scroll", scheduleConfirmPopoverPositionSync);
 document.fonts?.addEventListener?.("loadingdone", scheduleConfirmPopoverPositionSync);
-window.visualViewport?.addEventListener?.("resize", scheduleRowMenuGeometry);
-window.visualViewport?.addEventListener?.("scroll", scheduleRowMenuGeometry);
-document.fonts?.addEventListener?.("loadingdone", scheduleRowMenuGeometry);
 window.addEventListener("resize", () => {
-  scheduleRowMenuGeometry();
   scheduleConfirmPopoverPositionSync();
   renderHostWorkspaceSelection();
   schedulePersistentStageMeasurement();
@@ -26086,7 +26126,6 @@ window.addEventListener("resize", () => {
   syncAudioVariantOverflow();
 });
 window.addEventListener("scroll", () => {
-  scheduleRowMenuGeometry();
   scheduleConfirmPopoverPositionSync();
   schedulePlaybackContextualTooltipPositionSync();
 }, true);

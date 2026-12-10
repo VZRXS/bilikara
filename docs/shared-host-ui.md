@@ -1,5 +1,7 @@
 # Shared native Host UI
 
+The [v0.9 UI rules](v0.9-ui-design-audit.md#action-roles-and-appearance) define action emphasis, the Host wordmark and Settings form spacing. This document describes how shared Host surfaces and navigation are mounted.
+
 The desktop and Android Hosts serve the same `static/index.html`, `app.js`,
 controls, song cards, dialogs and translations. Both consume the authoritative
 Rust Host state. Remote remains a controller with its own page and permissions;
@@ -18,6 +20,13 @@ Continuing keeps the saved session; dismissing the banner or letting its
 10-second countdown finish starts a new session through the same Rust command.
 Hover, keyboard focus and a hidden page pause the countdown. A failed command
 leaves the banner available for retry without retrying automatically.
+The desktop Settings rail and phone My → Settings lead to one ordered set of
+settings groups. The device groups and long-term playback fields stay mounted
+with their existing bindings while the workspace is hidden. Quality and Hi-Res
+apply on the next download and automatic AV-delay reset applies at song changes.
+Runtime keeps the original engine and downloader selectors for live recovery
+and the existing account/login path. See the [design audit](v0.9-ui-design-audit.md#host-settings-and-tools)
+for navigation and feedback rules.
 The shared Host song controls expose the existing rating dialog for the selected
 session requester. Host and Remote submissions retain their playback identity
 across layout changes, release failed submissions for retry, and check HTTP and
@@ -208,10 +217,14 @@ accent color and bold text for the selected category, without a glow.
 Mobile Host song details use a page-wide backdrop, dialog semantics and a
 contained keyboard focus cycle; desktop details retain their contextual
 workspace surface. The same detail node survives reopening and layout changes.
-Phone queue action menus use equal 12px gaps between visible controls, wrapping
-when translated labels need more room. Their compact 32px visuals retain 44px
-touch targets. Shared Host/Remote toasts fit their content up to 75% of viewport
-width, retaining at least 16px at each viewport edge; short notices stay compact.
+Host queue and history action popovers stay horizontal when their commands fit.
+They use the shared row-action spacing, with wrapping for narrow localized
+groups. Compact icon and text actions on touch retain 44px hit regions. The
+popover tracks its trigger within the visible list and above the dock.
+See [Media lists and contextual actions](v0.9-ui-design-audit.md#media-lists-and-contextual-actions)
+for appearance and action roles. Shared Host/Remote toasts fit their content up
+to 75% of viewport width with at least 16px at each viewport edge. Short notices
+stay compact.
 Remote keeps its playback dock visible without a song: it opens a localized
 empty sheet with disabled transport/seek/rating controls. New snapshots and
 reconnections reuse that sheet; a missing item cannot submit playback commands.

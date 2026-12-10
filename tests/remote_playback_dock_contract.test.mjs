@@ -45,7 +45,7 @@ assert.ok(!contains(interactive, dock));
 assert.ok(!contains("data-control-action", dock));
 assert.ok(!contains("chevron", dock.toLowerCase()));
 assert.ok(!contains("grabber", dock.toLowerCase()));
-assert.deepEqual(countOccurrences(dock, "class=\"playback-dock-marquee-text\""), 2);
+assert.deepEqual(Array.from(dock.matchAll(/class="playback-dock-marquee-text(?: |")/g)).length, 2);
 },
 async test_sheet_header_and_content_order_match_the_product_contract() {
 let collapse, header, marker, panel, panel_id, panel_start, positions, sequence, settings, sheet;

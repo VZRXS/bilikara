@@ -108,7 +108,8 @@ assert.ok(contains("overflow-y: auto", confirm_rule));
 },
 async test_narrow_request_mode_tabs_do_not_reserve_a_status_message_column() {
 let media, mode_head, mode_tabs;
-media = this.styles.slice(sourceIndex(this.styles, "@media (max-width: 699px)"), sourceIndex(this.styles, "@media (pointer: coarse)"));
+const narrow = sourceIndex(this.styles, "@media (max-width: 699px)");
+media = this.styles.slice(narrow, sourceIndex(this.styles, "@media (pointer: coarse)", narrow));
 mode_head = media.match(new RegExp("\\.request-mode-head\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("display: flex", mode_head));
 assert.ok(!contains("grid-template-columns", mode_head));
@@ -382,8 +383,14 @@ gatcha_rail = this.markup.match(new RegExp("id=\"work-rail-random\"(?<body>.*?)<
 assert.ok(contains("<rect", gatcha_rail));
 assert.ok(countOccurrences(gatcha_rail, "<circle") >= 5);
 idle_view = this.markup.match(new RegExp("id=\"gatcha-init-view\"(?<body>.*?)</section>","s")).groups["body"];
-assert.ok(contains("<div class=\"gatcha-icon\" aria-hidden=\"true\">🎲</div>", idle_view));
+// The shared pixel dice stage replaced the per-view glyph; it keeps the dice
+// glyph as its fallback, stays decorative and precedes the idle view.
+const dice_stage = this.markup.match(new RegExp("<div id=\"gatcha-dice\" class=\"gatcha-dice\" aria-hidden=\"true\">(?<body>.*?)</div>","s")).groups["body"];
+assert.ok(contains("<span class=\"gatcha-dice-fallback\">🎲</span>", dice_stage));
+assert.ok(sourceIndex(this.markup, "id=\"gatcha-dice\"") < sourceIndex(this.markup, "id=\"gatcha-init-view\""));
+assert.ok(!contains("gatcha-icon", idle_view));
 assert.ok(!contains("<svg", idle_view));
+assert.ok(!contains("<svg", dice_stage));
 },
 async test_empty_player_uses_one_i18n_key_before_and_after_runtime_render() {
 let empty_renderer, expected;
@@ -691,9 +698,9 @@ assert.ok(contains("@keyframes host-current-title-marquee", this.styles));
 assert.match(this.styles, new RegExp("\\.audio-variant-button\\s*\\{[^}]*white-space:\\s*nowrap",""));
 },
 async test_advanced_service_copy_uses_info_buttons_and_local_update_badge() {
-let appearance, badge, cleanup, cleanup_heading, narrow_settings, restart, settings_row, update_heading, update_upper;
+let appearance, badge, cleanup, cleanup_heading, narrow_settings, restart, settings_row, update_heading;
 restart = this.markup.match(new RegExp("id=\"application-restart-row\".*?</div>\\s*</div>","s"))[0];
-cleanup_heading = lastSourceIndex(this.markup, "<div class=\"cache-advanced-label-row", 0, sourceIndex(this.markup, "data-i18n=\"service.dataCleanup\""));
+cleanup_heading = lastSourceIndex(this.markup, "<div class=\"cache-advanced-label-row", 0, sourceIndex(this.markup, "data-i18n=\"service.clearDataShort\""));
 cleanup = this.markup.slice(cleanup_heading, sourceIndex(this.markup, "id=\"data-reset-button\""));
 assert.ok(contains("cache-contextual-info-region", restart));
 assert.ok(contains("data-i18n=\"service.restartApplicationHint\"", restart));
@@ -701,8 +708,9 @@ assert.ok(!contains("<p class=\"cache-panel-hint\"", restart));
 assert.ok(sourceIndex(this.markup, "data-i18n=\"service.playbackRepair\"") < sourceIndex(this.markup, "id=\"application-restart-row\""));
 settings_row = this.styles.match(new RegExp("\\.settings-section-card > \\.cache-panel-row\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("align-items: center", settings_row));
-update_upper = this.styles.match(new RegExp("\\.cache-update-upper-field\\s*\\{([^}]*)\\}",""))[1];
-assert.ok(contains("align-self: center", update_upper));
+for (const id of ["update-preview-checkbox", "update-automatic-checkbox"]) {
+  assert.ok(this.markup.includes(`class="cache-preview-field settings-switch-row" for="${id}"`));
+}
 assert.ok(contains("cache-contextual-info-region", cleanup));
 assert.ok(contains("data-i18n=\"service.dataCleanupScope\"", cleanup));
 assert.ok(!contains("cache-data-cleanup-scope", cleanup));

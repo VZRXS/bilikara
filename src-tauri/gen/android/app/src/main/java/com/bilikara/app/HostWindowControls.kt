@@ -2,9 +2,11 @@ package com.bilikara.app
 
 import android.content.pm.ActivityInfo
 import android.content.Context
+import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -32,6 +34,8 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
   }
   private val layoutModes = setOf("auto", "desktop", "phone")
   private val orientationModes = setOf("system", "landscape", "portrait")
+  // Page background and icon contrast for the edge-to-edge system bars.
+  private val systemBarsMessage = Regex("system-bars:(#[0-9A-Fa-f]{6}):(light|dark)")
 
   private fun requestedDirection(mode: String): Int = when (mode) {
     "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -103,6 +107,10 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
         announcementOpen = raw == "announcements-open"
         return@addWebMessageListener
       }
+      systemBarsMessage.matchEntire(raw)?.let { match ->
+        applySystemBars(Color.parseColor(match.groupValues[1]), match.groupValues[2] == "light")
+        return@addWebMessageListener
+      }
       if (raw in listOf("enter", "exit")) {
         val enabled = raw == "enter"
         setFullscreen(enabled)
@@ -144,6 +152,14 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
     activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     installed = true
     return true
+  }
+
+  /** The padded native root shows through the transparent system bars. */
+  private fun applySystemBars(background: Int, light: Boolean) {
+    activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(background)
+    val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+    controller.isAppearanceLightStatusBars = light
+    controller.isAppearanceLightNavigationBars = light
   }
 
   internal fun setLayoutDirection(mode: String) {

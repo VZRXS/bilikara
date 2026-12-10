@@ -17,9 +17,42 @@ html[data-native-host="true"][data-host-platform="ios"] .player-panel:is(:fullsc
   color: var(--ink);
 }
 
-html[data-host-layout="portrait"] body.is-presentation-control-host #player-frame {
-  aspect-ratio: 16 / 9;
+/* Under external/network output the ordinary (not fullscreen) phone stage
+   carries only the next-song list. Size the stage to that list, capped at the
+   former 16:9 stage, so the inline controls receive the reclaimed height. When
+   the stage is flexed smaller, the list shrinks with it and scrolls within
+   itself rather than being clipped. Its container units still resolve against
+   the 16:9 cap, so the list typography is unchanged. Fullscreen keeps its own
+   layout. */
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame {
+  --portrait-stage-block-size: calc((100vw - 28px - var(--ios-safe-left, 0px) - var(--ios-safe-right, 0px)) * 9 / 16);
+  aspect-ratio: auto;
   height: auto;
+  max-height: var(--portrait-stage-block-size);
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame > .presentation-host-announcement {
+  --legacy-cqh: calc(var(--portrait-stage-block-size) / 100);
+  position: relative;
+  inset: auto;
+  flex: 0 1 auto;
+  width: 100%;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  container-type: inline-size;
+}
+/* The retained (transparent, inert) media nodes stay mounted but no longer
+   size the list-only stage. */
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame > :is(video, iframe, .empty-state) {
+  position: absolute;
+  inset: 0;
+}
+html[data-host-layout="portrait"] body.is-presentation-control-host .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > #player-frame .presentation-host-next-song-overlay {
+  position: relative;
+  inset: auto;
 }
 html[data-host-layout="portrait"] body.is-presentation-control-host .presentation-host-transport-row {
   grid-template-columns: auto minmax(0, 1fr) var(--playback-song-actions-width, 44px);
@@ -125,7 +158,7 @@ html[data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar :is(.
   display: none;
 }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { display: block; min-width: 0; margin: 0; font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-html[data-host-layout="portrait"] .host-brand { display: block; align-self: center; }
+html[data-host-layout="portrait"] .host-brand { align-self: center; }
 html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: 27px; line-height: 1.2; }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { grid-row: 2; }
 html[data-host-layout="portrait"] .android-page-heading h2 { grid-row: 1; }
@@ -343,16 +376,6 @@ html[data-host-layout="portrait"] .queue-current-title { grid-column: 2 / 4; gri
 html[data-host-layout="portrait"] :is(.queue-current-requester, .song-requester) {
   grid-column: 2;
   grid-row: 2;
-  font-size: 12px;
-  height: 28px;
-  min-height: 28px;
-  max-width: 100%;
-  padding: 0 10px;
-  display: block;
-  line-height: 28px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 html[data-host-layout="portrait"] .queue-current-next {
   position: relative;
@@ -376,20 +399,6 @@ html[data-host-layout="portrait"] .queue-current-next::before {
   inset: -8px 0;
 }
 
-/* Fixed positioning keeps both row menus out of list clipping without moving
-   their DOM nodes or changing delegated actions. Geometry follows the trigger. */
-html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-content {
-  position: fixed;
-  inset: var(--row-menu-y, 0px) auto auto var(--row-menu-x, 0px);
-  width: max-content;
-  max-width: var(--row-menu-max-width, calc(100vw - 24px));
-  max-height: var(--row-menu-max-height, calc(100dvh - var(--mobile-dock-height) - 24px));
-  box-sizing: border-box;
-  display: flex;
-  flex-wrap: wrap;
-  overflow: auto;
-  transform: none;
-}
 html[data-host-layout="portrait"] .menu-toggle {
   position: relative;
   width: 28px; min-width: 28px; max-width: 28px;
@@ -509,6 +518,37 @@ html[data-host-layout="portrait"] .android-page-heading .queue-toolbar button {
   min-height: 44px;
   white-space: nowrap;
 }
+/* Android phone page-toolbar actions yield only inline padding, so the page
+   title keeps room beside its complete count. Height, the 44px target, shape
+   and translated labels are unchanged. */
+html[data-host-platform="android"][data-host-layout="portrait"] {
+  --phone-page-action-padding-inline: 10px;
+}
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .queue-toolbar button {
+  padding-inline: var(--phone-page-action-padding-inline);
+}
+/* A page action may carry a shorter phone label; desktop, tablet and Remote
+   keep the full label. The button's accessible name comes from its aria-label. */
+.page-action-short-label { display: none; }
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .page-action-full-label { display: none; }
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .page-action-short-label { display: inline; }
+/* Too narrow for one whole glyph plus the ellipsis: show the ellipsis alone.
+   The title text stays in place (unpainted), so layout and the accessible
+   name are unchanged; the mark itself is presentational. */
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .queue-card-heading h2 > [data-heading-fit="ellipsis"] {
+  position: relative;
+  overflow: visible;
+  text-overflow: clip;
+  -webkit-text-fill-color: transparent;
+}
+html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .queue-card-heading h2 > [data-heading-fit="ellipsis"]::after {
+  content: "\2026";
+  content: "\2026" / "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  -webkit-text-fill-color: currentColor;
+}
 html[data-host-layout="portrait"] .android-page-heading > .android-settings-back { grid-area: 1 / 1; justify-self: start; }
 html[data-host-layout="portrait"] .android-page-heading[hidden] { display: none; }
 /* My/Settings move their original heading nodes and divider with the body.
@@ -525,6 +565,12 @@ html[data-host-layout="portrait"] .android-settings-back[hidden] { display: none
 
 html[data-host-layout="portrait"] .android-host-dock {
   grid-row: 4;
+  /* The Playback page (its positioned content region and panel) continues
+     behind the dock even though its scroll owner ends above it. Keep the dock
+     surface, divider and targets above that page and below every header,
+     modal, tooltip and fullscreen layer. */
+  position: relative;
+  z-index: 20;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: stretch;
@@ -695,10 +741,8 @@ html[data-host-layout="portrait"] #android-settings-slot #cache-panel {
 html[data-host-layout="portrait"] #android-settings-slot .cache-panel-row { flex-wrap: wrap; gap: 12px; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-slider-row { min-width: 0; width: 100%; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-quality-select { max-width: 100%; }
-html[data-host-layout="portrait"] #android-settings-slot #cache-quality-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-/* Keep the original pair until the measured labels and controls no longer fit. */
-html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; letter-spacing: normal; text-transform: none; white-space: nowrap; }
-html[data-host-layout="portrait"] #android-settings-slot #cache-source-row[data-layout="stacked"] .cache-panel-label { white-space: normal; }
+html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; letter-spacing: normal; text-transform: none; }
+html[data-host-layout="portrait"] #runtime-playback-preferences { display: none; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-panel-row { flex-direction: row; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-limit-slider { width: 100%; min-height: 32px; }
 /* The range already supplies touch height; avoid stacking its desktop margins
@@ -1252,12 +1296,18 @@ html[data-host-layout="portrait"] .settings-workspace { grid-template-rows: minm
 /* On phone, the section owns the whole group surface, including its heading.
    Desktop retains the separate heading and inner control card. */
 html[data-host-layout="portrait"] .settings-workspace-body { --settings-section-gap: 12px; }
-html[data-host-layout="portrait"] .settings-workspace-body > .settings-section {
+html[data-host-layout="portrait"] .settings-workspace-body .settings-section {
   gap: 12px;
-  padding: 14px;
+  padding: var(--settings-card-inset);
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--settings-group-bg);
+}
+@media (pointer: coarse) {
+  html[data-host-layout="portrait"] .settings-workspace-body
+    :is(button.settings-tool-button, button.cache-retry-current-button, button.cache-update-button, button.cache-data-reset-button) {
+    --cache-control-height: 44px;
+  }
 }
 html[data-host-layout="portrait"] .settings-section > .settings-section-card {
   padding: 0;
@@ -1268,6 +1318,10 @@ html[data-host-layout="portrait"] .settings-section > .settings-section-card {
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row { padding-block: 12px; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:first-child { padding-top: 0; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:last-child { padding-bottom: 0; }
+/* Diagnostic subrows end the maintenance group even when a later desktop-only
+   subrow stays hidden; two visible subrows keep the ordinary 12px spacing. */
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.cache-panel-subrow { padding-bottom: 0; }
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-subrow:not([hidden]) ~ .cache-panel-subrow { padding-top: 12px; }
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
   margin: 0;
   padding: 14px;

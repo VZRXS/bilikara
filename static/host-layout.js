@@ -4,45 +4,6 @@
   "use strict";
   const root = document.documentElement;
   let edgeBack = null, backTransition = null;
-  // Runtime settings share content-based wrapping on every Host platform.
-  const sourceRow = document.getElementById?.("cache-source-row");
-  let sourceRowFrame = null;
-  function scheduleSourceRowLayout() {
-    if (sourceRowFrame !== null || !sourceRow?.clientWidth) return;
-    sourceRowFrame = window.requestAnimationFrame(() => {
-      sourceRowFrame = null;
-      if (!sourceRow?.clientWidth) return;
-      const style = getComputedStyle(sourceRow);
-      const labels = Array.from(sourceRow.querySelectorAll(".cache-panel-label"));
-      const widths = labels.map(label => {
-        // Measure the full translated label even while the narrow layout wraps it.
-        const measure = label.cloneNode(true);
-        measure.removeAttribute("data-i18n");
-        measure.setAttribute("aria-hidden", "true");
-        measure.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;width:max-content;max-width:none;pointer-events:none";
-        label.after(measure);
-        const width = measure.getBoundingClientRect().width;
-        measure.remove();
-        return width;
-      });
-      const required = Math.max(widths[0], parseFloat(style.getPropertyValue("--cache-source-control-width")))
-        + Math.max(widths[1], sourceRow.querySelector(".cache-hires-switch").getBoundingClientRect().width)
-        + parseFloat(style.getPropertyValue("--cache-source-inline-gap"));
-      const layout = Math.ceil(required) > sourceRow.clientWidth ? "stacked" : "inline";
-      if (sourceRow.dataset.layout !== layout) sourceRow.dataset.layout = layout;
-    });
-  }
-
-  if (sourceRow && typeof ResizeObserver === "function") {
-    const observer = new ResizeObserver(scheduleSourceRowLayout);
-    observer.observe(sourceRow);
-    sourceRow.querySelectorAll(".cache-panel-label").forEach(label => observer.observe(label));
-  }
-  document.addEventListener("bilikara:i18n", scheduleSourceRowLayout);
-  document.fonts?.ready.then(scheduleSourceRowLayout);
-  document.fonts?.addEventListener?.("loadingdone", scheduleSourceRowLayout);
-  window.addEventListener("resize", scheduleSourceRowLayout);
-  scheduleSourceRowLayout();
   if (root.dataset.nativeHost !== "true") return;
   const mobileLabel = document.querySelector('.native-alpha-notice > [data-mobile-build-label]');
   if (mobileLabel && ['android', 'ios'].includes(root.dataset.hostPlatform)) {
@@ -420,7 +381,6 @@
     const workspace = page === "queue" ? queueView : page === "request" ? requestView : defaultWorkspaces.get(page);
     if (workspace) activateHostWorkspace(workspace, {inputOrigin: "host-navigation"});
     syncVisibility();
-    scheduleSourceRowLayout();
     schedulePersistentStageMeasurement();
     if (remember && changed) saveRoute();
     const restoreFocus = () => {
@@ -495,6 +455,54 @@
     navigate(target, {openSettings: target === "my"});
   }
 
+  // Android phone page titles: when the space beside the actions and complete
+  // count cannot hold one whole glyph plus the ellipsis, the native ellipsis
+  // would paint a cut glyph. Only a state attribute changes; CSS then shows the
+  // ellipsis alone while the full title text stays in the DOM. Measured on
+  // content, size and font changes, coalesced into one frame.
+  const headingTitleFit = (() => {
+    let resize = null, mutation = null, frame = 0, canvas = null;
+    // The titles move into the phone page toolbar on navigation; observe them by
+    // identity so that move (a size change) is measured too.
+    const titles = () => [...document.querySelectorAll("#workspace-queue-heading > [data-i18n], #workspace-history-heading > [data-i18n]")];
+    const measure = () => {
+      frame = 0;
+      canvas = canvas || document.createElement("canvas").getContext("2d");
+      for (const title of titles()) {
+        const first = Array.from(title.textContent.trim())[0] || "";
+        const style = getComputedStyle(title);
+        canvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        // The first glyph's advance plus the ellipsis' painted extent: its
+        // trailing side bearing may be clipped without cutting a glyph.
+        const needed = canvas.measureText(first).width + canvas.measureText("…").actualBoundingBoxRight;
+        const crowded = title.scrollWidth > title.clientWidth + 0.5 && title.clientWidth + 0.5 < needed;
+        if (crowded) title.dataset.headingFit = "ellipsis";
+        else delete title.dataset.headingFit;
+      }
+    };
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure); };
+    return {
+      sync(active) {
+        resize?.disconnect(); mutation?.disconnect(); resize = mutation = null;
+        if (frame) window.cancelAnimationFrame(frame);
+        frame = 0;
+        document.fonts?.removeEventListener?.("loadingdone", schedule);
+        if (!active || typeof ResizeObserver !== "function" || typeof MutationObserver !== "function") {
+          for (const title of titles()) delete title.dataset.headingFit;
+          return;
+        }
+        resize = new ResizeObserver(schedule);
+        mutation = new MutationObserver(schedule);
+        for (const title of titles()) {
+          resize.observe(title);
+          mutation.observe(title, {characterData: true, childList: true, subtree: true});
+        }
+        document.fonts?.addEventListener?.("loadingdone", schedule);
+        schedule();
+      },
+    };
+  })();
+
   const android = root.dataset.hostPlatform === "android";
   const inPagePlayerFullscreen = () => Boolean(document.body?.classList.contains("is-tauri-fullscreen-active")
     || (android && typeof isPlayerPanelFullscreen === "function" && isPlayerPanelFullscreen()));
@@ -538,6 +546,9 @@
     }
     portrait = next;
     root.dataset.hostLayout = portrait ? "portrait" : "landscape";
+    // The History count form follows the layout (compact on the phone toolbar).
+    if (state.data && typeof renderListHeader === "function") renderListHeader(state.data.playlist || [], state.data.history || []);
+    headingTitleFit.sync(portrait && root.dataset.hostPlatform === "android");
     dock.hidden = !portrait;
     state.hostWorkspaceTransition = null;
     if (state.hostWorkspaceTransitionTimer) clearTimeout(state.hostWorkspaceTransitionTimer);
@@ -818,7 +829,6 @@
     edgeBack=null;endEdgeBack(false, true);
     finishSettingsTransition?.();
     updateOrientation();
-    if (typeof ResizeObserver !== "function") scheduleSourceRowLayout();
   });
 
   window.addEventListener("pagehide", () => {endEdgeBack(false, true); finishSettingsTransition?.({restoreFocus: false});});

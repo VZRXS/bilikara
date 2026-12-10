@@ -5,7 +5,6 @@
   const byId=id=>document.getElementById(id), section=byId("purek-settings"),modal=byId("purek-modal");
   if(!section||!modal)return;
   const discoverButton=byId("cast-discover");
-  const anchor=document.createComment("desktop room settings position");section.before(anchor);
   let snapshot=null, assistance={devices:[],session:null},pending=false,opened=false,previousFocus=null,inert=[];
   const retiredEpochs=new Set();
   // R1 T6 (695e9917, retained through b49e1ae): keyed receiver rows,
@@ -419,13 +418,6 @@
       return prepared;
     }finally{localPrepare=false;paint();}
   }
-  function position(){
-    const phone=["android","ios"].includes(document.documentElement.dataset.hostPlatform)&&document.documentElement.dataset.hostLayout==="portrait";
-    const destination=phone?byId("android-my-scroll"):anchor.parentElement;
-    if(phone&&section.parentElement!==destination)destination.append(section);
-    else if(!phone&&anchor.nextSibling!==section)anchor.after(section);
-    section.classList.toggle("android-my-card",phone);
-  }
   function stale(value){return retiredEpochs.has(value?.state_epoch)||(value?.state_epoch===snapshot?.state_epoch&&Number.isSafeInteger(value?.revision)&&value.revision<snapshot?.revision);}
   function apply(value){
     if(stale(value))return;
@@ -440,19 +432,38 @@
   }
   const active=()=>["pending","approval_pending","accepted","authorization_pending","connecting","error"].includes(assistance.session?.status);
   const candidateKey=()=>assistance.candidate_owned===true&&assistance.authorization_link_available===true&&assistance.session?`${assistance.host_epoch}:${assistance.session.request_id}`:"";
-  // Decision 2: next's pipeline test result also reports R1's receiver-free
-  // mux -> loopback -> sample B check (cast.pipeline_result, Rust-owned).
+  // Bind feedback to the program and receiver associated with the run. The
+  // Rust result is retained in diagnostics even after its on-page context changes.
+  let pipelineContext="", pipelineResultKey="", pipelineWasRunning=false;
   function paintPipelineCheck(){
     const button=document.querySelector('[data-media-output="settings"] .media-output-pipeline-test');
     if(!button)return;
     let line=button.parentElement.querySelector(".media-output-pipeline-check");
     if(!line){line=document.createElement("p");line.className="media-output-pipeline-check";line.setAttribute("role","status");button.after(line);}
     const running=cast().pipeline_running===true,result=cast().pipeline_result;
+    const data=state.data,item=data?.current_item;
+    const context=JSON.stringify([data?.state_epoch,item?.id,item?.item_incarnation_id,
+      data?.playback_generation,cast().selected,data?.media_output?.authorized]);
+    if(running&&!pipelineWasRunning || !running&&!result){
+      pipelineContext=context;
+      pipelineResultKey="";
+    }else if(pipelineContext!==context)pipelineContext="";
+    pipelineWasRunning=running;
     let value="";
+    let failure=false;
     if(running)value=t("mediaOutput.pipelineCheck.running");
-    else if(result?.ok===true)value=t(result.sample_b==="verified"?"mediaOutput.pipelineCheck.passed":"mediaOutput.pipelineCheck.passedNoSample");
-    // Stopping the pipeline test early cancels the check; that is not a failure.
-    else if(result&&result.ok===false&&result.code!=="cast_cancelled")value=t("mediaOutput.pipelineCheck.failed",{reason:castError(result.code)});
+    else if(result&&pipelineContext===context){
+      if(result.ok===true){
+        const key=JSON.stringify(result);
+        if(key!==pipelineResultKey)setAppMessage(t(result.sample_b==="verified"?"mediaOutput.pipelineCheck.passed":"mediaOutput.pipelineCheck.passedNoSample"));
+        pipelineResultKey=key;
+      }else if(result.code==="cast_no_media")value=castError(result.code);
+      else if(result.code!=="cast_cancelled"){
+        failure=true;
+        value=t("mediaOutput.pipelineCheck.failed",{reason:castError(result.code)});
+      }
+    }
+    line.classList.toggle("is-error",failure);
     line.hidden=!value;text(line,value);
   }
   function paint(){
@@ -609,9 +620,11 @@
   byId("purek-output-manage").addEventListener("click",()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();show();});
   byId("purek-close").addEventListener("click",close);byId("purek-cancel").addEventListener("click",close);
   let backdrop=false;
-  modal.addEventListener("pointerdown",event=>{backdrop=event.target===modal;});
+  // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.
+  const awayTarget=target=>target===modal||target===byId("purek-modal-backdrop");
+  modal.addEventListener("pointerdown",event=>{backdrop=awayTarget(event.target);});
   modal.addEventListener("pointercancel",()=>{backdrop=false;});
-  modal.addEventListener("click",event=>{if(backdrop&&event.target===modal&&!pending&&assistance.session?.status!=="approval_pending"&&!(officialUrl&&!snapshot?.connected))close();backdrop=false;});
+  modal.addEventListener("click",event=>{if(backdrop&&awayTarget(event.target)&&!pending&&assistance.session?.status!=="approval_pending"&&!(officialUrl&&!snapshot?.connected))close();backdrop=false;});
   byId("ktv-host-load-authorization").addEventListener("click",()=>void action(byId("ktv-host-load-authorization"),async()=>{
     const owner=candidateKey(),ticket=localLife,s=assistance.session;
     if(!opened||!owner||!s)return;
@@ -750,7 +763,7 @@
     getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
     saveReport:()=>saveTauriBackendDownload("/api/cast/self-test/download"),
     copyReport:value=>window.BilikaraDiagnosticsCopy.copyText(value,{fallbackMessage:t("service.diagnosticsFailed")})});
-  document.addEventListener("bilikara:i18n",paint);new MutationObserver(position).observe(document.documentElement,{attributes:true,attributeFilter:["data-host-layout"]});position();
-  window.BilikaraPureK={close,syncPresentation,requestOutput,settleOutput,sync(value){paintPipelineCheck();if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
+  document.addEventListener("bilikara:i18n",paint);
+  window.BilikaraPureK={close,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
     applyAssistance(state.data?.ktv_assistance);paint();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
 })();

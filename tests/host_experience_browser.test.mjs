@@ -2148,32 +2148,32 @@ test('actual local-library HTTP search counts and renders unique videos across o
   assert.equal(await page.locator('#search-results .search-result-item').count(), 3);
 });
 
-for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop runtime source settings fit translated labels before wrapping into aligned rows`,{
+for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop runtime opens the shared playback preferences without replacing controls`,{
   skip:nativeLimit,timeout:60000,
 },async t=>{
   const {page}=await open(t,engine,'host',{},true);
+  await page.evaluate(()=>{window.originalQuality=document.getElementById('cache-quality-select');});
   for(const width of [700,1024]) {
     await page.setViewportSize({width,height:800});
-    for(const [language,layout] of [['en','stacked'],['zh','inline'],['ja','stacked']]) {
+    for(const language of ['en','zh','ja']) {
       await page.evaluate(language=>setLanguage(language),language);
-      if(await page.locator('#cache-settings-toggle').getAttribute('aria-expanded')!=='true')await page.locator('#cache-settings-toggle').click();
-      await page.waitForFunction(layout=>document.getElementById('cache-source-row').dataset.layout===layout,layout);
-      const bounds=await page.locator('#cache-source-row').evaluate(row=>{
-        const outer=row.getBoundingClientRect(),labels=[...row.children].map(n=>n.getBoundingClientRect()),
-          select=row.querySelector('select').getBoundingClientRect(),toggle=row.querySelector('.cache-hires-switch').getBoundingClientRect();
-        const text=[...row.querySelectorAll('.cache-panel-label')].map(n=>{
-          const range=document.createRange();range.selectNodeContents(n);return range.getBoundingClientRect();
-        });
-        return {inside:labels.every(r=>r.left>=outer.left-1&&r.right<=outer.right+1)
-          &&select.right<=outer.right+1&&toggle.right<=outer.right+1,
-          aligned:Math.abs(text[0].left-text[1].left)<1&&Math.abs(select.right-toggle.right)<1,
-          sameRow:Math.abs(labels[0].top-labels[1].top)<1,
-          separateRows:labels[1].top>=labels[0].bottom};
+      await page.locator('#cache-settings-toggle').click();
+      assert.equal(await page.locator('#cache-download-source-select').isVisible(),true);
+      assert.equal(await page.locator('#cache-panel #cache-quality-select').count(),0);
+      await page.locator('#runtime-playback-preferences').click();
+      const heading=page.locator('#settings-playback-title');
+      await heading.waitFor({state:'visible'});
+      await page.waitForFunction(()=>document.activeElement?.id==='settings-playback-title');
+      assert.equal(await page.locator('#cache-panel').isVisible(),false);
+      const geometry=await page.locator('#cache-quality-row').evaluate(row=>{
+        const select=row.querySelector('select');
+        const container=row.parentElement.getBoundingClientRect();
+        const quality=select.getBoundingClientRect(),reset=container.right-document.getElementById('reset-offset-checkbox').labels[0].getBoundingClientRect().right;
+        return {same:select===originalQuality,inside:quality.left>=container.left&&quality.right<=container.right+1,
+          align:Math.abs(container.right-quality.right-reset)<=1};
       });
-      assert.equal(bounds.inside,true,JSON.stringify({width,language,bounds}));
-      if(layout==='stacked')assert.ok(bounds.aligned&&bounds.separateRows,JSON.stringify({width,language,bounds}));
-      else assert.equal(bounds.sameRow,true);
-      await page.keyboard.press('Escape');
+      assert.deepEqual(geometry,{same:true,inside:true,align:true},JSON.stringify({width,language}));
+      if(width===700)await page.keyboard.press('Escape');
     }
   }
 });
@@ -2195,3 +2195,141 @@ for(const engine of [chromium,webkit])for(const role of ['host','remote'])test(`
   await page.evaluate(()=>setAppMessage('完成'));
   assert.ok((await toast.boundingBox()).width<150,'short notices retain their natural width');
 });
+
+for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) {
+  test(`${engine.name()} ${role} media-list appearance keeps requester identity, actions and row geometry`, {
+    timeout: 60000, skip: nativeLimit,
+  }, async t => {
+    const { page } = await open(t, engine, role, { reducedMotion: 'reduce' }, role === 'host');
+    const remote = role === 'remote';
+    await page.setViewportSize(remote ? { width: 360, height: 800 } : { width: 700, height: 700 });
+    await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+    await page.evaluate(remote => {
+      state.eventSource?.close();
+      fetchState = async () => false;
+      const song = (id, name, title) => ({
+        id, display_title: title, requester_name: name, item_incarnation_id: 'inc-' + id,
+        cache_status: 'ready', cover_url: 'https://example.test/cover.jpg',
+      });
+      const current = song('current', 'Aki é', '忘れられない夏の日 — The Long Way Home');
+      const queue = [
+        song('one', 'Aki e\u0301', '长标题示例：给仍在路上的每一个人'),
+        song('two', 'Mika & <Jun>', 'NIGHT WALK (Live at the Riverside)'),
+        song('three', ' ', '春の光と街角'),
+      ];
+      const history = [{
+        ...current, requested_at: 1700000000, request_count: 2,
+        original_url: 'https://www.bilibili.com/video/BV17x411w7KC',
+      }];
+      Object.assign(state.data, { current_item: current, playlist: queue, history });
+      window.paintMediaList = () => {
+        if (remote) {
+          renderCurrentItem(current, 'local');
+          renderQueue(state.data.playlist);
+        } else {
+          renderQueueCurrent(current);
+          renderPlaylist(state.data.playlist, current, state.data.cache_policy);
+          document.getElementById('open-rating-button').disabled = false;
+        }
+        renderHistory(history);
+      };
+      paintMediaList();
+    }, remote);
+    const rows = page.locator(remote ? '.queue-item' : '#playlist .song-item');
+    const first = rows.nth(0), second = rows.nth(1), third = rows.nth(2);
+    const names = first.locator('.requester-meta'), current = page.locator(remote ? '#current-requester' : '#queue-current-requester');
+    const historical = page.locator('#history-list .requester-meta').first();
+    assert.equal(await names.getAttribute('data-requester-tone'), await current.getAttribute('data-requester-tone'));
+    assert.equal(await historical.getAttribute('data-requester-tone'), await current.getAttribute('data-requester-tone'));
+    assert.equal(await third.locator('.requester-meta').isVisible(), false);
+    assert.equal(await second.locator('.requester-name').textContent(), 'Mika & <Jun>');
+    assert.equal(await second.locator('.requester-name').locator('*').count(), 0);
+    assert.match(await names.getAttribute('title'), /Aki/);
+    assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'identity');
+    assert.equal(await page.locator('html').getAttribute('data-requester-style'), 'badge');
+
+    if (!remote) {
+      const typography = node => node.evaluate(n => {
+        const css = getComputedStyle(n);
+        return [css.fontSize, css.fontWeight, css.lineHeight, css.color];
+      });
+      assert.deepEqual(await typography(page.locator('#queue-current-title')), await typography(first.locator('.song-title')));
+      assert.equal(await page.locator('#queue-current').evaluate(n => getComputedStyle(n).boxShadow), 'none');
+      assert.equal(await first.locator('.song-cover').isVisible(), true);
+    }
+    const toggle = second.locator('.menu-toggle');
+    const menu = second.locator('.media-row-actions');
+    const originalSize = (await second.boundingBox()).height;
+    for (const theme of ['light', 'dark', 'blue']) {
+      await page.evaluate(theme => applyTheme(theme), theme);
+      await toggle.focus();
+      await page.keyboard.press('Enter');
+      await menu.waitFor({ state: 'visible' });
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+      assert.equal((await second.boundingBox()).height, originalSize);
+      const commands = await menu.evaluate(panel => {
+        const box = panel.getBoundingClientRect();
+        const buttons = [...panel.querySelectorAll('button')];
+        const backgrounds = buttons.map(button => getComputedStyle(button).backgroundColor);
+        const positions = buttons.map(button => button.getBoundingClientRect().top);
+        const buttonPath = panel.querySelector('[data-action="remove"] path').getAttribute('d');
+        const button = buttons[0].getBoundingClientRect();
+        const hit = document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2);
+        const visible = panel.contains(hit);
+        return { visible, hit: hit?.className, top: box.top, position: getComputedStyle(panel).position, backgrounds, positions, buttonPath, left: box.left, right: box.right, width: innerWidth };
+      });
+      assert.ok(commands.visible && commands.left >= 0 && commands.right <= commands.width, JSON.stringify(commands));
+      assert.ok(Math.max(...commands.positions) - Math.min(...commands.positions) < 2, 'actions remain horizontal');
+      if (!remote) {
+        assert.equal(commands.backgrounds[0], commands.backgrounds[1], 'move up and down use the same fill');
+        assert.notEqual(commands.backgrounds[0], commands.backgrounds[2], 'play now has a distinct fill');
+      }
+      assert.equal(commands.buttonPath, await page.evaluate(() =>
+        new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
+      assert.equal(await toggle.evaluate(n => document.activeElement !== n), true, 'keyboard activation moves to an action');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+      assert.equal(await toggle.evaluate(n => document.activeElement === n), true, 'Escape returns to the trigger');
+    }
+
+    await first.evaluate(row => { window.mediaRow = row; window.mediaName = row.querySelector('.requester-name'); });
+    if (remote) {
+      await page.locator('#remote-menu-toggle').click();
+      await page.locator('#remote-settings-toggle').click();
+    } else await page.locator('#work-rail-settings').click();
+    const switchLabel = page.locator('label[for="requester-multicolor"]');
+    const selector = page.locator('#requester-display-style');
+    for (const color of ['identity', 'theme']) {
+      if (color === 'theme') await switchLabel.click();
+      for (const appearance of ['badge', 'text']) {
+        await selector.selectOption(appearance);
+        for (const theme of ['light', 'dark', 'blue']) {
+          const paints = await page.evaluate(theme => {
+            applyTheme(theme);
+            const read = node => {
+              const name = node.querySelector('.requester-name');
+              return {
+                fill: getComputedStyle(node).backgroundColor,
+                ink: getComputedStyle(name).color,
+                contextPosition: getComputedStyle(node.querySelector('.requester-context')).position,
+              };
+            };
+            const first = read(window.mediaRow.querySelector('.requester-meta'));
+            const second = read(window.mediaRow.nextElementSibling.querySelector('.requester-meta'));
+            return { first, second };
+          }, theme);
+          assert.equal(paints.first.ink === paints.second.ink, color === 'theme', `${theme} ${color}`);
+          assert.equal(paints.first.fill === 'rgba(0, 0, 0, 0)', appearance === 'text');
+          assert.equal(paints.first.contextPosition === 'absolute', appearance === 'badge');
+        }
+      }
+    }
+    await page.evaluate(() => paintMediaList());
+    assert.equal(await first.evaluate(row => row === window.mediaRow && row.querySelector('.requester-name') === window.mediaName), true);
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.requesterStyle === 'text');
+    assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'theme');
+    assert.equal(await page.locator('#requester-multicolor').isChecked(), false);
+    assert.equal(await selector.inputValue(), 'text');
+  });
+}

@@ -27,6 +27,13 @@
     const value = snapshot?.audio_supplements?.[item?.id];
     return value?.item_incarnation_id === item?.item_incarnation_id ? value : null;
   }
+  function requestInFlight(item) {
+    const prefix = `${item?.item_incarnation_id}:`;
+    return [...pending].some(key => key.startsWith(prefix));
+  }
+  function supplementInFlight(task) {
+    return task?.status === "queued" || task?.status === "downloading";
+  }
   function supplementVariants(snapshot, item) {
     return supplement(snapshot, item)?.ready?.audio_variants || [];
   }
@@ -41,16 +48,17 @@
       if (failureKey) reportError?.(failureMessage);
     }
     const requestKey = `${item?.item_incarnation_id}:`;
-    const requesting = [...pending].some(key => key.startsWith(requestKey));
-    const busy = requesting || ["queued", "downloading"].includes(task?.status);
+    const taskBusy = supplementInFlight(task);
+    const busy = taskBusy || requestInFlight(item);
     const output = snapshot?.media_output;
     const castTrack = output?.target === "purek" ? output.audio_track_switch : null;
     const cachedVariants = castTrack === "remux" ? new Set([...(item?.audio_variants || []), ...supplementVariants(snapshot, item)]
       .filter(variant => variant.audio_url).map(variant => variant.id)) : null;
     for (const root of roots) for (const button of root?.querySelectorAll(".audio-variant-button") || []) {
       if (button.dataset.itemId !== item?.id) continue;
-      const active = busy && (Number(button.dataset.page) === task?.page || pending.has(requestKey + button.dataset.page));
       const bound = button.dataset.bound === "true";
+      const active = !bound && (pending.has(requestKey + button.dataset.page)
+        || (taskBusy && Number(button.dataset.page) === task.page));
       const restriction = bound && (trackRestriction(castTrack)
         || (cachedVariants && !cachedVariants.has(button.dataset.variantId) ? "cast.error.cast_track_not_cached" : ""));
       button.disabled = bound ? locked || Boolean(restriction) : busy || item?.cache_status !== "ready";
@@ -59,7 +67,19 @@
       const pageFailed = !active && failed && Number(button.dataset.page) === task.page;
       button.dataset.audioCache = active ? "pending" : pageFailed ? "failed" : "";
       const label = button.querySelector(".audio-variant-button-text")?.textContent || "";
-      const description = pageFailed ? failureMessage : restriction ? t(restriction) : bound && cachedVariants ? t("cast.trackRemux") : "";
+      let description = pageFailed ? failureMessage : "";
+      if (bound) {
+        if (restriction) description = t(restriction);
+        else if (cachedVariants) description = t("cast.trackRemux");
+      } else if (active) {
+        description = t(taskBusy && Number(button.dataset.page) === task.page
+          ? (task.status === "queued" ? "player.partCacheQueued" : "player.partCacheDownloading")
+          : "player.partCacheRequested");
+      } else if (item?.cache_status !== "ready") {
+        description = t("player.partCacheNeedsCurrent");
+      } else if (busy) {
+        description = t("player.partCacheAnother");
+      }
       button.title = description ? `${label}: ${description}` : label;
       if (description) button.setAttribute("aria-description", description);
       else button.removeAttribute("aria-description");
@@ -87,7 +107,8 @@
   async function cacheAudio({item, page, snapshot, post, refresh, reportError}) {
     const key = `${item.item_incarnation_id}:${page}`;
     const task = supplement(snapshot, item);
-    if (!Number.isSafeInteger(page) || page < 1 || pending.has(key) || ["queued", "downloading"].includes(task?.status)) return;
+    if (!Number.isSafeInteger(page) || page < 1 || item.cache_status !== "ready"
+      || requestInFlight(item) || supplementInFlight(task)) return;
     pending.add(key);
     refresh();
     try {

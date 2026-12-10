@@ -20,7 +20,16 @@
     analyzing: 'automaticVolume.reason.analyzing', muted: 'automaticVolume.reason.muted',
     reference_volume: 'automaticVolume.reason.reference_volume', draft: 'automaticVolume.reason.draft',
   };
+  // Inline -/+ snap to the 10% grid: 53 -> 60 / 50, 60 -> 70 / 50.
+  function snapStep(percent, direction, limit = 500) {
+    const current = bounded(percent);
+    const next = direction > 0
+      ? Math.floor(current / 10) * 10 + 10
+      : Math.ceil(current / 10) * 10 - 10;
+    return Math.max(0, Math.min(Math.min(500, limit), next));
+  }
   const songResetHandlers = new WeakMap();
+  const inlineStepRenderers = new WeakMap();
   const automaticRenderers = new WeakMap();
   const availabilityRenderers = new WeakMap();
   const automaticEvents = [];
@@ -85,6 +94,7 @@
     slider.closest(".volume-control")?.classList.toggle("is-boosted", current > 100);
     setText(value, label + (status === "mediaOutput.volumeReconnecting" ? " ↻"
       : status === "mediaOutput.volumeReceiverUnconfirmed" ? "*" : ""));
+    inlineStepRenderers.get(slider)?.(percent);
   }
 
   function bind({ slider, value, mute, t, getValue, onInput, onCommit, getAutomatic, onAutomatic, bindInfo, closeInfo }) {
@@ -192,6 +202,51 @@
     const stepClass = isRemote ? "ghost-button remote-step-button" : "toolbar-button ghost av-sync-step-button";
     const resetClass = isRemote ? "ghost-button remote-reset-button" : "toolbar-button ghost av-sync-reset-button";
     const inputClass = isRemote ? "remote-input-wrap" : "av-sync-input-wrap";
+    // Host inline -/+ beside the slider. CSS shows them only in the Android
+    // phone layout; elsewhere they stay in the DOM but are not rendered.
+    // Each press commits through the shared setter, which updates the local
+    // value synchronously and merges queued writes, so rapid presses step
+    // from the latest value and persist only the final one. Mute follows the
+    // shared commit rule: a nonzero result unmutes, 0 keeps the mute state.
+    const inlineSteps = isRemote ? [] : [-1, 1].map((direction) => {
+      const button = document.createElement("button");
+      const key = direction < 0 ? "player.volumeDecrease" : "player.volumeIncrease";
+      button.type = "button";
+      button.className = "toolbar-button ghost av-sync-step-button volume-inline-step";
+      button.dataset.volumeInlineStep = String(direction);
+      button.dataset.i18nAriaLabel = key;
+      button.dataset.i18nTitle = key;
+      const label = t?.(key);
+      if (label && label !== key) {
+        button.setAttribute("aria-label", label);
+        button.title = label;
+      }
+      button.textContent = direction < 0 ? "−" : "+";
+      if (direction < 0) wrap.before(button);
+      else wrap.after(button);
+      button.addEventListener("click", () => {
+        const current = getValue();
+        if (unavailable || current === null) return;
+        const next = snapStep(current, direction, receiver ? 100 : 500);
+        if (next === bounded(current)) return;
+        gesture = null;
+        if (!receiver) render(slider, value, next);
+        Promise.resolve(onCommit(next)).catch(() => {
+          // The shared setter has rolled back and reported the error.
+        }).finally(() => renderInlineSteps(getValue()));
+        renderInlineSteps(getValue());
+      });
+      return button;
+    });
+    function renderInlineSteps(percent) {
+      const limit = receiver ? 100 : 500;
+      for (const button of inlineSteps) {
+        const current = percent === null || percent === undefined ? null : bounded(percent);
+        button.disabled = unavailable || current === null
+          || (Number(button.dataset.volumeInlineStep) < 0 ? current <= 0 : current >= limit);
+      }
+    }
+    inlineStepRenderers.set(slider, renderInlineSteps);
     dialog.innerHTML = `<form>
       <div class="volume-adjust-heading"><h2></h2><button type="button" class="rating-close" data-volume-close><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>
       <div class="volume-adjust-fields">
@@ -530,7 +585,7 @@
         networkHelp.dataset.i18n = volumeStatus || (receiverFailed ? faultHelp : "mediaOutput.volumeUnavailable");
         setText(networkHelp, t(networkHelp.dataset.i18n));
       }
-      for (const element of [slider, value, mute, ...manualControls].filter(Boolean)) {
+      for (const element of [slider, value, mute, ...inlineSteps, ...manualControls].filter(Boolean)) {
         element.disabled = unavailable || (unknown && element === mute) || (dialog.contains(element) && busy);
         if (!networkHelp) continue;
         const ids = new Set((element.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
@@ -540,6 +595,7 @@
         else element.removeAttribute("aria-describedby");
       }
       reset.disabled = busy || manualResetDisabled(bounded(getValue()));
+      renderInlineSteps(getValue());
       renderAutomatic();
       return newFailure && !dialog.open;
     });
@@ -618,7 +674,7 @@
 
   globalThis.BilikaraVolumeControl = {
     bind, render, renderAvailability, networkVolumeUnavailable, receiverMode, receiverLevel, receiverConnection,
-    receiverReconnecting,
+    receiverReconnecting, snapStep,
     resetForSong, refreshAutomatic, toPosition, toPercent,
     getDiagnostics: () => automaticEvents.map(event => ({ ...event })) };
 })();

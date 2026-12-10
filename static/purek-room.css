@@ -1,7 +1,20 @@
-/* One settings group owns its surface; dialog actions retain ordinary sizing. */
-.settings-section-card.purek-settings {padding-block:14px;}
+/* The section supplies the heading, the card supplies the controls. */
+.purek-settings-card {
+  display: grid;
+  gap: 12px;
+  padding-block: var(--settings-card-inset);
+}
 .purek-settings[hidden], #purek-modal [hidden] { display: none !important; }
-.purek-heading { justify-content: flex-start; gap: 6px; }
+.purek-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.purek-room-entry, .media-output-header.purek-settings-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.purek-room-entry-label { min-width: 0; }
+.media-output-header.purek-settings-controls { border-top: 1px solid var(--line); padding-top: 8px; }
 #cast-wifi-settings:not([hidden]) {
   display: flex;
   align-items: center;
@@ -10,19 +23,16 @@
 }
 #cast-wifi-settings > * + * { margin-inline-start: 6px; }
 #cast-empty-hint, #cast-detection-status, #cast-switch-status, #cast-switch-warning { text-align: center; }
-.purek-heading h3 { margin: 0; }
 .purek-scan-tool {position:relative;display:inline-flex;align-items:center;min-height:44px;margin-inline-start:auto;}
 #purek-open {position:relative;}
 /* The shared 30px settings pill has its own 44px hit region. Reserve that
    space in the wrapper so the target cannot overlap another control. */
 #purek-open::before {content:"";position:absolute;inset:auto 0;top:50%;height:44px;transform:translateY(-50%);}
 :root .purek-action { min-width: 0; height: 44px; min-height: 44px; padding: 0 16px; border-radius: var(--host-control-radius, 14px); font-size: 16px; line-height: 1; font-weight: 400; }
-:root .purek-primary:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+:root .purek-primary:not(:disabled) { background: var(--primary-action-bg); color: var(--primary-action-color); }
 :root .purek-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.purek-settings.android-my-card { margin-top: 18px; margin-bottom: 0; }
 .purek-assistance-actions {display:flex;gap:8px;flex-wrap:wrap;}
 .purek-assistance-actions > .purek-action {flex:1 1 auto;}
-.android-my-card.purek-settings h3 { margin: 0; }
 #purek-modal {
   --purek-top-inset: max(12px, env(safe-area-inset-top, 0px));
   --purek-bottom-inset: max(12px, calc(env(safe-area-inset-bottom, 0px) + 12px), calc(var(--mobile-dock-height, 0px) + 12px), calc(var(--mobile-ime-height, 0px) + 12px));
@@ -62,22 +72,13 @@
 .purek-output { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
 .purek-output[hidden] { display: none; }
 #purek-output-name { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
-.purek-settings .purek-heading {display:grid;grid-template-columns:auto auto auto minmax(0,1fr);align-items:center;gap:6px;margin:0;}
-.purek-settings .purek-heading h3 { margin: 0; }
 .ktv-host-devices {display:grid;gap:8px;margin:12px 0;}
 .ktv-host-devices:empty {display:none;}
 .ktv-host-devices .purek-action {height:auto;min-height:44px;padding-block:10px;white-space:normal;overflow-wrap:anywhere;text-align:start;}
 #ktv-host-session:empty {display:none;}
 #ktv-host-empty {display:grid;gap:12px;margin-block:12px;}
 #ktv-host-empty[hidden] {display:none;}
-#ktv-host-room-status {color:var(--muted);font-size:13px;line-height:1.45;}
-.purek-settings #ktv-host-room-status {min-width:0;text-align:end;justify-self:end;}
-.media-output-header.purek-settings-controls {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;}
-.purek-settings-controls > .purek-scan-tool {grid-column:1;grid-row:1;justify-self:start;margin-inline-start:0;}
-.purek-settings-controls .media-output-title {display:contents;}
 .purek-settings-controls :is(.media-output-heading,.experimental-label) {display:none;}
-.purek-settings-controls .media-output-targets {grid-column:2;grid-row:1;}
-.purek-settings-controls :is(.media-output-status,.media-output-retry) {grid-column:1/-1;}
 #purek-modal.is-actions-empty .purek-card {grid-template-rows:auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;margin-block:0 12px;}
 #ktv-host-qr-result:not([hidden]) {display:grid;gap:12px;margin-block:0 12px;}
@@ -145,7 +146,8 @@ dialog.cast-self-test:not([open]) {display:none;}
 }
 
 /* Decision 2: R1 receiver-free link check under the native pipeline test (Host only). */
-.media-output-pipeline-check{margin:0;color:var(--muted);font-size:13px;line-height:1.5}
+.media-output-pipeline-check{margin:0;color:var(--muted);font-size:14px;line-height:1.5}
+.media-output-pipeline-check.is-error { color: var(--danger-btn-color, var(--red)); }
 .media-output-pipeline-check[hidden]{display:none}
 /* The result belongs to the visible pipeline test action; hide it with the button. */
 .media-output-pipeline-test[hidden]+.media-output-pipeline-check{display:none}

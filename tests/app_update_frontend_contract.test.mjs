@@ -47,7 +47,7 @@ assert.ok(contains("id=\"update-version-badge\"", this.html));
 assert.ok(contains("id=\"app-update-status\"", this.html));
 assert.ok(contains("class=\"service-status-wrap\"", this.html));
 assert.ok(!contains("class=\"service-status-ring\"", this.html));
-assert.ok(contains("class=\"cache-preview-field cache-update-upper-field\"", this.html));
+assert.ok(contains("class=\"cache-preview-field settings-switch-row\"", this.html));
 assert.ok(sourceIndex(this.html, "for=\"update-preview-checkbox\"") < sourceIndex(this.html, "for=\"update-automatic-checkbox\""));
 assert.ok(!contains(".service-status-ring.has-update", this.css));
 assert.ok(contains(".work-rail-update-dot", this.css));

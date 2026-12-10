@@ -60,7 +60,9 @@
     }
     const enabled = Boolean(meta && meta.enabled);
     const label=tr(code);
+    if (status.dataset.syncStatus !== code) status.dataset.syncStatus = code;
     if (status.textContent !== label) status.textContent = label;
+    byId("user-sync-actions").hidden = !enabled && code !== "disabled";
     byId("user-sync-toggle").hidden = !enabled && code !== "disabled";
     const toggle=byId("user-sync-toggle").firstElementChild, action=tr(enabled ? "disable" : "enable");
     if (!busy && toggle.textContent !== action) toggle.textContent = action;

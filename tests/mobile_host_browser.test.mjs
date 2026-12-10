@@ -490,6 +490,9 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
     for(const theme of ['light','dark','blue']){
       await page.evaluate(theme=>applyTheme(theme),theme);
       for(const id of ids){
+        if(id==='cache-quality-select')await page.locator('#android-open-settings').click();
+        else await page.locator('#android-settings-back').click();
+        await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));
         const field=page.locator('#'+id);
         assert.equal(await field.isVisible(),true);
         assert.equal(await field.count(),1,'the original select is the only input for its setting');
@@ -538,6 +541,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
           });
         }
       });
+      await page.locator('#android-open-settings').click();
       const quality=page.locator('#cache-quality-select');
       const value=await quality.evaluate(node=>[...node.options].find(option=>!option.disabled&&option.value!==node.value)?.value);
       assert.ok(value,'the native quality select has a different enabled choice');
@@ -548,6 +552,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeEvents['cache-quality-select']),{input:1,change:1});
       // Re-select the downloader already in use; do not prepare another tool
       // just to exercise the original input/change event path.
+      await page.locator('#android-settings-back').click();
       await page.locator('#cache-download-source-select').selectOption(saved[1]);
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeEvents['cache-download-source-select']),{input:1,change:1});
       assert.equal((await host.api('/api/state')).cache_policy.download_source,saved[1]);
@@ -824,7 +829,10 @@ test('iOS shares mobile navigation across languages/rotation and retains live no
     assert.equal(await page.evaluate(()=>mobileSession===state.hostPlaybackSession),true);
   }
   await go(page,'my');
-  const scroll=80;
+  // The Settings entry follows My's groups (login, playback/download, output);
+  // save the furthest reachable offset, where the entry is in view.
+  const scroll=await page.locator('#android-my-scroll').evaluate(port=>Math.floor(port.scrollHeight-port.clientHeight));
+  assert.ok(scroll>0,'My scrolls on this viewport');
   const point=await page.locator('#android-open-settings').evaluate((button,offset)=>{
     const port=document.querySelector('#android-my-scroll');
     port.scrollTop=offset;
@@ -1631,6 +1639,7 @@ test('Host song detail opens at full size on the first reduced-motion frame', {s
 test('Host selection cards open at their final scale with reduced motion', {skip: unavailable}, async t => {
   const {page} = await open(t, 'android');
   await go(page, 'my');
+  await page.locator('#android-open-settings').click();
   const dialog = page.locator('#purek-modal');
   for (const reducedMotion of ['no-preference', 'reduce']) {
     await page.emulateMedia({reducedMotion});

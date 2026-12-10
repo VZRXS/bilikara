@@ -93,6 +93,13 @@ test('Host records committed geometry and keeps its video through freeze and tha
   await page.locator('label[for="performance-freeze"]').click();
   await page.waitForFunction(() => document.documentElement.dataset.hostColumns === 'two');
   assert.deepEqual(await read(),wide);
+  await page.evaluate(() => { window.retainedRecording = state.performanceRecording; });
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('#work-rail-queue').click();
+  await page.locator('#performance-record-button').waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => Boolean(state.performanceRecording) && state.performanceRecording === window.retainedRecording),true);
+  await page.locator('#work-rail-settings').click();
+  await page.locator('#performance-record-button').waitFor({state:'visible'});
   await page.locator('#performance-record-button').click();
   const record = await page.evaluate(() => diagnosticBrowserInfo().playback_performance);
   assert.equal(record.schema_version,1);

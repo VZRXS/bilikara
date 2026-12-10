@@ -23,6 +23,7 @@ on:
       - static/qr-decoder.README.md
       - static/internet-remote-transport.js
       - static/part-selector.js
+      - static/media-list.js
       - static/play-stats.css
       - static/play-stats.js
       - static/playback-restart.js
@@ -35,6 +36,8 @@ on:
       - static/remote-queue.js
       - static/remote-transport-client.js
       - static/remote-ear-monitor.js
+      - static/gatcha-dice.css
+      - static/gatcha-dice.js
       - static/media-output.js
       - static/media-output.css
       - static/remote.css
@@ -94,8 +97,10 @@ jobs:
           node --check static/internet-remote-transport.js
           node --check static/remote-transport-client.js
           node --check static/remote-ear-monitor.js
+          node --check static/gatcha-dice.js
           node --check static/media-output.js
           node --check static/part-selector.js
+          node --check static/media-list.js
           node --check static/play-stats.js
           node --check static/playback-restart.js
           node --check static/playback-sheet-gestures.js

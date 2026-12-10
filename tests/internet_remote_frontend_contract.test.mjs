@@ -953,7 +953,7 @@ assert.ok(contains("window.BilikaraRemoteTransport.disconnect()", source));
 },
 async test_worker_asset_sync_uses_the_product_remote_dependencies() {
 let asset;
-for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "remote.html", "remote.css", "remote.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css"])) {
+for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "remote.html", "remote.css", "remote.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css", "gatcha-dice.js", "gatcha-dice.css"])) {
 {
 assert.ok(contains(("\"" + String(asset) + "\""), this.asset_sync));
 }

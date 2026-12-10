@@ -141,7 +141,8 @@ for (const android of [false, true]) test(`pending native session keeps settings
     await shot('settings-pending');
     assert.deepEqual(report.controls.quality, snapshot.cache_policy.video_quality_choices.map(choice => typeof choice === 'string' ? choice : choice.value));
     assert.deepEqual(report.controls.sources, snapshot.cache_policy.download_source_choices.map(choice => typeof choice === 'string' ? choice : choice.value));
-    assert.ok(await page.locator('#cache-quality-select').isVisible(), 'Runtime settings are actually visible');
+    assert.ok(await page.locator('section[aria-labelledby="settings-playback-title"] #cache-quality-select').count());
+    assert.equal(await page.locator('#cache-quality-select').isVisible(),false, 'Quality remains in Playback & Cache while the runtime controls are open');
     assert.ok(await page.locator('#cache-download-source-select').isVisible());
     assert.deepEqual(report.logins, [], 'Pending choice must not start automatic Bilibili login');
 

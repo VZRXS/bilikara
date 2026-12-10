@@ -21,6 +21,7 @@
 .media-output-note {color:var(--muted);}
 .media-output-error {color:var(--danger-btn-color, var(--red));}
 .media-output-capabilities {display:block;margin-top:6px;white-space:pre-line;color:var(--muted);}
+.media-output-capabilities[hidden] {display:none;}
 .media-output-targets {min-height:44px;flex:none;margin-inline-start:auto;}
 .media-output-targets:is(:has(input:disabled), :where([data-legacy-has~="r28"])) {cursor:default;opacity:.55;}
 .media-output-card button:not(.media-output-help):not(.settings-tool-button) {
@@ -54,6 +55,22 @@
   [data-ui-client="host"] .media-output-card button:not(.media-output-help):not(.settings-tool-button):not(:disabled):active {transform:none;}
 }
 @media (prefers-reduced-motion:reduce) {.media-output-card button,.media-output-card select {transition:none;transform:none !important;}}
+
+:root .media-output-card button.media-output-pipeline-test {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  padding-block: 7px;
+  border-color: transparent;
+  background: var(--cache-retry-bg);
+  white-space: normal;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root .media-output-card button.media-output-pipeline-test:not(:disabled):hover {
+    background: var(--cache-retry-hover-bg);
+    border-color: transparent;
+  }
+}
 
 [data-media-output="console"] {grid-column:1 / -1;grid-row:3;justify-self:stretch;width:100%;padding:0;border:0;background:transparent;}
 [data-media-output="console"] .media-output-heading {display:none;}

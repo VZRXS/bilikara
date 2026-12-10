@@ -76,21 +76,6 @@
   -webkit-line-clamp: 2;
 }
 
-.queue-requester {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent-deep);
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-}
-
 .queue-note {
   margin-top: 0;
   font-size: 12px;
@@ -360,12 +345,6 @@
   line-height: 1.35;
 }
 
-.queue-requester {
-  min-height: 26px;
-  padding: 0 10px;
-  font-size: 12px;
-}
-
 .queue-note,
 .queue-note.hidden {
   display: none !important;
@@ -406,9 +385,6 @@
 
 .menu-content {
   position: absolute;
-  right: 44px;
-  top: 50%;
-  transform: translateY(-50%);
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 22px;
@@ -437,8 +413,8 @@
 }
 
 @keyframes menuIn {
-  from { opacity: 0; transform: translateY(-50%) translateX(10px) scale(0.95); }
-  to { opacity: 1; transform: translateY(-50%) translateX(0) scale(1); }
+  from { opacity: 0; transform: translateX(6px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 .menu-content.hidden {
@@ -493,18 +469,6 @@
 }
 
 .queue-requester,
-.history-requester {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.queue-requester {
-  line-height: 26px;
-}
-
 .menu-toggle svg {
   width: 18px;
   height: 18px;

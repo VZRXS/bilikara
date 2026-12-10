@@ -2,6 +2,7 @@
 import './frontend_static_contract.test.mjs';
 import './user_sync_frontend.test.mjs';
 import './request_expand_icon.test.mjs';
+import './gatcha_dice_contract.test.mjs';
 import './pending_review_layout.test.mjs';
 import './mobile_host_viewport.test.mjs';
 import './ios_playback.test.mjs';
