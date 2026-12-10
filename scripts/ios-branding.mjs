@@ -12,6 +12,8 @@ const iconDirectory = 'src-tauri/icons/ios';
 const assetDirectory = 'src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset';
 const sourceFile = 'static/pic/icon.png';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const sampleHash = '8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3';
+const castSampleFiles = ['sample-b.ts', 'SOURCE.md'];
 const requireBrand = (condition, code) => {if (!condition) throw Error(code);};
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 
@@ -81,6 +83,15 @@ export function prepareIosBranding(root = repository) {
   return {source: sourceFile, icons: expected.size};
 }
 
+export function verifyIosCastSamples(directory = path.join(repository, 'resources/cast-samples')) {
+  const sample = regular(path.join(directory, 'sample-b.ts'));
+  requireBrand(sample.length === 12_079_564 && hash(sample) === sampleHash, 'ios_cast_sample_integrity');
+  const provenance = regular(path.join(directory, 'SOURCE.md'));
+  requireBrand(provenance.length > 0 && provenance.length <= 65536
+    && provenance.toString('utf8').includes(sampleHash), 'ios_cast_sample_source');
+  return {sample_sha256: sampleHash, files: castSampleFiles.length};
+}
+
 export function configureIosAssetCompilation(root = repository, run = command, castFramework = null, signCastFramework = true) {
   const project = path.dirname(path.dirname(generatedDirectory(root)));
   regular(path.join(project, 'project.yml'));
@@ -92,6 +103,14 @@ export function configureIosAssetCompilation(root = repository, run = command, c
   const overrides = {include: ['project.yml'], settings: {base: {
     ASSETCATALOG_OTHER_FLAGS: '$(inherited) --standalone-icon-behavior all',
   }}};
+  const samples = path.join(root, 'resources/cast-samples');
+  verifyIosCastSamples(samples);
+  // Use exact resource files rather than a directory glob. These assets stay
+  // outside the embedded Web frontend and are copied before the app is sealed.
+  overrides.targets = {bilikara_iOS: {sources: castSampleFiles.map(name => ({
+    path: path.join(samples, name),
+    buildPhase: {copyFiles: {destination: 'resources', subpath: 'cast-samples'}},
+  }))}};
   if (castFramework) {
     requireBrand(path.isAbsolute(castFramework) && path.basename(castFramework) === 'BilikaraMedia.framework'
       && lstatSync(castFramework).isDirectory(), 'ios_cast_framework_path');
@@ -100,9 +119,9 @@ export function configureIosAssetCompilation(root = repository, run = command, c
     }
     // Tauri's generated application target is named after the Cargo package.
     // The embed-only dependency lets Rust discover and negotiate it at launch.
-    overrides.targets = {bilikara_iOS: {
-      dependencies: [{framework: castFramework, link: false, embed: true, codeSign: signCastFramework}],
-    }};
+    overrides.targets.bilikara_iOS.dependencies = [
+      {framework: castFramework, link: false, embed: true, codeSign: signCastFramework},
+    ];
   }
   writeFileSync(spec, JSON.stringify(overrides, null, 2) + '\n', 'utf8');
   run('xcodegen', ['generate', '--spec', spec]);
@@ -166,6 +185,9 @@ export function verifyAppInfo(info, identifier) {
   if (ipad) requireBrand(ipad.CFBundleIconName === 'AppIcon', 'ios_ipad_icon');
 }
 export function verifyPackagedBranding(app, root = repository) {
+  verifyIosCastSamples(path.join(app, 'cast-samples'));
+  requireBrand(regular(path.join(app, 'cast-samples/SOURCE.md')).equals(
+    regular(path.join(root, 'resources/cast-samples/SOURCE.md'))), 'ios_cast_sample_source_mismatch');
   requireBrand(process.platform === 'darwin', 'ios_branding_requires_macos');
   const images = verifyIconSources(root), config = json(path.join(root, 'src-tauri/tauri.conf.json'));
   const ios = json(path.join(root, 'src-tauri/tauri.ios.conf.json'));
