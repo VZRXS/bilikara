@@ -1548,9 +1548,11 @@ for(const [android,width] of [[false,700],[true,360],[true,320]])test(`${android
   }assert.deepEqual(errors,[]);completed.add(t);
 });
 
-test('Android source cards allow browse swipes while long press and editing retain the gesture',{skip:process.platform!=='linux',timeout:90000},async t=>{
+for (const reducedMotion of ['no-preference','reduce']) test(`Android source cards allow browse swipes while long press and editing retain the gesture (${reducedMotion})`,{skip:process.platform!=='linux',timeout:90000},async t=>{
   const {host,data}=await fixture(t,{android:true,size:40});
-  const {page,requests}=await browser(t,host,{android:true});await sources(page,true);
+  const {page,requests}=await browser(t,host,{android:true});
+  await page.emulateMedia({reducedMotion});
+  await sources(page,true);
   const grid=page.locator('#follow-up-grid'),frame=page.locator('#request-sources-uids'),pager=frame.locator('.source-frame-footer > .host-result-pager');
   const cdp=await page.context().newCDPSession(page);
   try{
@@ -1577,19 +1579,24 @@ test('Android source cards allow browse swipes while long press and editing reta
     const sx=bounds.x+bounds.width*.85,sy=selectedCard.y+selectedCard.height/2;
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:sx,y:sy}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:sx-25,y:sy+2}]});
-    const geometry=await page.evaluate(()=>{
-      const current=document.querySelector('#follow-up-grid .source-removal-card').getBoundingClientRect();
-      const next=document.querySelector('.result-page-preview .source-removal-card').getBoundingClientRect();
-      return {current:{top:current.top,height:current.height},next:{top:next.top,height:next.height}};
-    });
-    assert.ok(Math.abs(geometry.current.top-geometry.next.top)<1&&Math.abs(geometry.current.height-geometry.next.height)<1,JSON.stringify(geometry));
+    const current = await grid.locator('.source-removal-card').first().boundingBox();
+    const preview = frame.locator('.result-page-preview .source-removal-card').first();
+    if (reducedMotion === 'reduce') {
+      assert.equal(await preview.count(), 0);
+      assert.equal(await grid.evaluate(node => getComputedStyle(node).transform), 'none');
+    } else {
+      const next = await preview.boundingBox();
+      assert.ok(next, 'the adjacent page is visible during the drag');
+      assert.ok(Math.abs(current.y-next.y)<1 && Math.abs(current.height-next.height)<1,
+        JSON.stringify({current,next}));
+    }
     for(const distance of [65,125])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:sx-distance,y:sy+2}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await page.waitForFunction(()=>document.querySelector('#request-sources-uids > .source-frame-footer [data-page-input]').value==='3');
     await settleSourceFit(page);
     assert.deepEqual(await page.evaluate(()=>[...sourceRemovalEditors.get('uid').selected]),selected,'Paging in selection mode retains selections');
     const landed=await grid.locator('.source-removal-card').first().boundingBox();
-    assert.ok(Math.abs(landed.y-geometry.current.top)<1&&Math.abs(landed.height-geometry.current.height)<1,'Landing preserves the preview vertical geometry');
+    assert.ok(Math.abs(landed.y-current.y)<1&&Math.abs(landed.height-current.height)<1,'Landing preserves the preview vertical geometry');
     const held=await grid.locator('.follow-up-button').first().boundingBox();
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:held.x+22,y:held.y+22}]});
     await holdOrder(page);

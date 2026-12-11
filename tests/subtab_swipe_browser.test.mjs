@@ -237,7 +237,7 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   await page.evaluate(()=>{activateRequestSubview('sources');activateSourcesMode('favorites');});
   for(const target of ['#android-page-heading','#android-page-tools','#android-request-tabs > .request-mode-head',
     '#android-request-tabs [data-request-back]','[data-sources-mode="uids"]','[data-sources-mode="favorites"]',
-    '[data-sources-panel="favorites"] .source-action-row','#modal-favlist-uid-input']) await fixedSwipe(page,{target});
+    '#modal-favlist-uid-input']) await fixedSwipe(page,{target});
   await page.locator('[data-sources-mode="uids"]').tap();
   assert.equal(await page.evaluate(()=>BilikaraHostSubTabs.current()),'request.sources.uids');
   await page.evaluate(()=>activateRequestSubview('search'));
@@ -300,7 +300,7 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   assert.equal(await remote.evaluate(()=>state.remoteRequestView),'quick','a stationary Back tap retains its action');
   await remote.evaluate(()=>{activateRemoteRequestView('sources');activateRemoteSourcesMode('favorites');});
   for(const target of ['.remote-request-head','.remote-request-tabs-viewport','#remote-request-secondary-back',
-    '#remote-sources-uids-tab','#sources-favlist-pull-form','#sources-favlist-uid-input']) await fixedSwipe(remote,{remote:true,target});
+    '#remote-sources-uids-tab','#sources-favlist-uid-input']) await fixedSwipe(remote,{remote:true,target});
   await remote.evaluate(()=>activateRemoteRequestView('quick'));
   const remoteSequence=sequence.slice(0,-1);
   for(const expected of remoteSequence.slice(1)) assert.equal((await swipe(remote,{remote:true})).after,expected);
@@ -370,10 +370,8 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(`${name}: 
   await page.locator('#gatcha-pool-config-modal-close').click();
   await page.locator('#gatcha-pool-config-modal').waitFor({state: 'hidden'});
   await page.locator('[data-host-workspace="queue"]').click();
-  await fixedSwipe(page, {target: '#workspace-queue-heading'});
-  assert.equal((await swipe(page)).after, 'queue.history');
-  await fixedSwipe(page, {target: '#workspace-history-heading', direction: -1});
-  assert.equal((await swipe(page, {direction: -1})).after, 'queue.queue');
+  assert.equal((await swipe(page, {target: '#workspace-queue-heading'})).after, 'queue.history');
+  assert.equal((await swipe(page, {target: '#workspace-history-heading',direction:-1})).after, 'queue.queue');
   assert.deepEqual(errors, []);
 
   // Touch-capable layouts do not turn mouse text selection into navigation.
@@ -412,4 +410,60 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(`${name}: 
   assert.equal(fixedPointer.route, 'request.quick');
   await pointerSwipe('#request-quick-panel');
   assert.equal(await desktop.evaluate(() => BilikaraHostSubTabs.current()), 'request.search.shared');
+});
+
+for (const engine of [chromium,webkit]) test(engine.name()+' pager holds gesture ownership across loading, controls and cancellation',async t=>{
+  const browser=await engine.launch();t.after(()=>browser.close());
+  const page=await browser.newPage({hasTouch:true,viewport:{width:400,height:700}});
+  await page.goto('data:text/html,' + encodeURIComponent('<section><h3>Resource</h3><div id="cards"></div></section><dialog>Options</dialog>'));
+  for(const file of ['subtab-swipe.js','result-pagination.js']) await page.addScriptTag({path:path.join(root,'static',file)});
+  await page.addStyleTag({content:'.result-page-viewport{height:240px}#cards{display:grid;grid-template-columns:1fr 1fr;gap:10px}.card{height:40px}'});
+  const result=await page.evaluate(async()=>{
+    const panel=document.querySelector('section'),grid=document.querySelector('#cards'),title=panel.querySelector('h3');
+    let tabs=0, clicks=0;
+    const items=['one','two','three'];
+    const pager=BilikaraResultPager.create(grid,{translate:key=>key,reportError:message=>{throw Error(message);},
+      renderItems:(entries,_message,target=grid)=>target.replaceChildren(...entries.map(text=>{
+        const card=document.createElement('div');card.className='card';card.setAttribute('role','button');
+        card.append(text,document.createElement('button'),document.createElement('input'));card.onclick=()=>clicks++;return card;
+      }))});
+    BilikaraSubTabSwipe.bind(panel,{scope:()=>'request',current:()=>'one',tree:()=>[{id:'one'},{id:'two'}],commit:()=>tabs++});
+    const update=(loading, batch=items)=>pager.update({key:'songs',items:batch,pageSize:2,loading,hasMore:true});
+    update(false);
+    const viewport=grid.parentElement,card=grid.firstElementChild,button=card.querySelector('button');
+    function touch(target,type,x,y=100){
+      const p={identifier:3,clientX:x,clientY:y,target},e=new Event(type,{bubbles:true,cancelable:true});
+      Object.defineProperties(e,{touches:{value:type==='touchend'?[]:[p]},changedTouches:{value:[p]}});
+      target.dispatchEvent(e);return e.defaultPrevented;
+    }
+    const click=()=>card.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1}));
+    touch(card,'touchstart',140);touch(card,'touchmove',142);touch(card,'touchend',142);click();
+    touch(card,'touchstart',140);touch(card,'touchmove',123);touch(card,'touchend',123);
+    const dragClick=click();await Promise.allSettled(grid.getAnimations().map(a=>a.finished));
+    const controlMoves=[button,card.querySelector('input'),panel.querySelector('[data-page-input]')].map(n=>{
+      touch(n,'touchstart',140);const moved=touch(n,'touchmove',60);touch(n,'touchend',60);return moved;
+    });
+    update(true);
+    touch(viewport,'touchstart',180);
+    update(false, [...items]);
+    const busyOwned=touch(viewport,'touchmove',80);touch(viewport,'touchend',80);
+    const clean=[];
+    for(const reason of ['orientationchange','blur','modal','touchcancel']){
+      touch(viewport,'touchstart',180);touch(viewport,'touchmove',100);
+      const hadPreview=Boolean(grid.style.transform);
+      if(reason==='modal') document.querySelector('dialog').showModal();
+      else if(reason==='touchcancel') touch(viewport,'touchcancel',100);
+      else dispatchEvent(new Event(reason));
+      await Promise.resolve();
+      clean.push(hadPreview && !grid.style.transform && !viewport.querySelector('.result-page-preview'));
+      if(reason==='modal') document.querySelector('dialog').close();
+      touch(viewport,'touchend',100);
+    }
+    touch(viewport,'touchstart',180);const vertical=touch(viewport,'touchmove',178,180);touch(viewport,'touchend',178,180);
+    const pageBefore=panel.querySelector('.result-pager').dataset.page;
+    touch(title,'touchstart',180);touch(title,'touchmove',80);touch(title,'touchend',80);
+    return {clicks,dragClick,controlMoves,busyOwned,clean,vertical,pageBefore,tabs};
+  });
+  assert.deepEqual(result,{clicks:1,dragClick:false,controlMoves:[false,false,false],
+    busyOwned:true,clean:[true,true,true,true],vertical:false,pageBefore:'1',tabs:1});
 });

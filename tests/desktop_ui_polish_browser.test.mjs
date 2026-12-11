@@ -76,7 +76,7 @@ test('desktop fullscreen hides the stage heading and singer line on native and D
   assert.deepEqual(await headingState(page), { heading: 'grid', context: true });
 });
 
-test('desktop rating switch leads the dialog without meeting the close action in every language', { skip: nativeLimit, timeout: 90000 }, async t => {
+test('desktop rating keeps its title and close row before shared scope tabs in every language', { skip: nativeLimit, timeout: 90000 }, async t => {
   const page = await open(t);
   await page.locator('#work-rail-queue').click();
   await page.locator('#open-rating-button').waitFor({ state: 'visible' });
@@ -87,21 +87,29 @@ test('desktop rating switch leads the dialog without meeting the close action in
     const modal = page.locator('.rating-modal:not(.closing)');
     await modal.waitFor({ state: 'visible' });
     // Measure the settled header: wall time can advance before the compositor
-    // finishes its scale animation, making an exact 8px layout gap look smaller.
+    // finishes its scale animation, making the header/content gap look smaller.
     await modal.locator('.rating-card').evaluate(async card => {
       await Promise.all(card.getAnimations().map(animation => animation.finished));
     });
     const geometry = await modal.evaluate(node => {
       const box = element => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
       const tabs = node.querySelector('.rating-tabs'), close = node.querySelector('.rating-close'), card = node.querySelector('.rating-card');
-      return { first: node.querySelector('.rating-body').firstElementChild === tabs, tabs: box(tabs), close: box(close), card: box(card),
+      const header = node.querySelector('.rating-header'), title = header.querySelector('h2'), content = node.querySelector('[data-rating-content]');
+      return { headerFirst: node.querySelector('.rating-body').firstElementChild === header,
+        tabsSecond: header.nextElementSibling === tabs, closeInHeader: header.contains(close),
+        header: box(header), tabs: box(tabs), close: box(close), card: box(card), content: box(content),
+        labelled: card.getAttribute('aria-labelledby') === title.id && Boolean(title.textContent.trim()),
+        tabHeights: [...tabs.children].map(tab => tab.getBoundingClientRect().height),
         title: node.querySelector('.rating-song-title')?.textContent || '' };
     });
-    assert.equal(geometry.first, true, `${language}: switch leads DOM/focus order`);
+    assert.equal(geometry.headerFirst && geometry.tabsSecond && geometry.closeInHeader, true, `${language}: header, scope and content retain their DOM/focus order`);
+    assert.equal(geometry.labelled, true, `${language}: the stable heading names the dialog`);
     const overlaps = geometry.tabs.left < geometry.close.right && geometry.close.left < geometry.tabs.right
       && geometry.tabs.top < geometry.close.bottom && geometry.close.top < geometry.tabs.bottom;
     assert.equal(overlaps, false, `${language}: rating switch and close action overlap ${JSON.stringify(geometry)}`);
-    assert.ok(geometry.close.left - geometry.tabs.right >= 8, `${language}: at least an 8px gap before the close action`);
+    assert.ok(geometry.tabs.top - geometry.header.bottom >= 11.5, `${language}: header has the shared 12px content gap`);
+    assert.ok(geometry.content.top - geometry.tabs.bottom >= 11.5, `${language}: song details follow the scope tabs`);
+    assert.ok(geometry.tabHeights.every(height => Math.abs(height - 48) < 0.5), `${language}: rating uses shared segmented targets`);
     assert.ok(geometry.close.right <= geometry.card.right && geometry.close.top >= geometry.card.top, `${language}: close stays inside the card`);
     assert.ok(geometry.title.length > 0, `${language}: the dialog names its song`);
     await page.keyboard.press('Escape');

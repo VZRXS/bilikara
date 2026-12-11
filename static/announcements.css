@@ -14,7 +14,8 @@
 #announcements-status { margin: 0; color: var(--accent); font-size: 13px; font-weight: 500; line-height: 1.5; }
 #announcements-status:empty { display: none; }
 /* Native classic scrollbars reserve width only when this content overflows. */
-#announcements-content { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-gutter: auto; padding-right: 4px; outline-offset: -2px; }
+#announcements-content { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-gutter: auto; padding-right: 4px; }
+#announcements-content:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); box-shadow: var(--field-focus-shadow); }
 #announcements-content:empty { display: none; }
 .announcement-item { display: grid; gap: 12px; overflow-wrap: anywhere; }
 .announcement-heading { display: grid; gap: 6px; }

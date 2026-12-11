@@ -20,9 +20,10 @@
   --remote-segmented-control-active-bg: rgba(0, 210, 255, 0.18);
   --remote-segmented-control-active-color: var(--ink);
 }
+:root .rating-tabs { display: flex; min-width: 0; }
 :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
   .remote-request-secondary-nav, .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs,
-  .gatcha-scope-tabs) {
+  .gatcha-scope-tabs, .rating-tabs) {
   gap: 0;
   padding: 0 4px;
   border: 0;
@@ -30,7 +31,7 @@
   background: var(--remote-segmented-control-bg);
 }
 :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
-  .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs, .gatcha-scope-tabs) > button {
+  .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs, .gatcha-scope-tabs, .rating-tabs) > button {
   box-sizing: border-box;
   flex: 1 0 auto;
   min-width: max-content;
@@ -52,17 +53,25 @@
   cursor: pointer;
   transition: background 180ms ease, color 180ms ease;
 }
-:root .gatcha-scope-tabs > button:disabled { cursor: not-allowed; }
+:root :is(.gatcha-scope-tabs, .rating-tabs) > button:disabled { cursor: not-allowed; }
 :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
-  .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs, .gatcha-scope-tabs) > button[aria-selected="true"],
-:root .android-page-tabs > button[aria-pressed="true"] {
+  .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs, .gatcha-scope-tabs, .rating-tabs) > button[aria-selected="true"],
+:root .android-page-tabs > button[aria-pressed="true"],
+:root .rating-tabs > button.active {
   background-color: var(--remote-segmented-control-active-bg);
   color: var(--remote-segmented-control-active-color);
   box-shadow: var(--remote-segmented-control-active-shadow);
 }
-:root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .gatcha-scope-tabs) > button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+:root .rating-tabs > button:disabled {
+  color: var(--muted);
+  opacity: 0.48;
+}
+:root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
+  .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs,
+  .gatcha-scope-tabs, .rating-tabs) > button:focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 :root :is(.request-mode-back, .remote-request-secondary-back) {
   display: inline-flex;

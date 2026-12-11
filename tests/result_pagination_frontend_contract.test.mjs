@@ -475,7 +475,10 @@ const artist = remoteResultPaginationOptions('artist', items(0, 450), '');
 assert.deepEqual(artist.load(range), {kind: 'artist', letter: 'A', tag: 'Artist', locale: 'ja', query: 'song', ...range});
 assert.equal(artist.total, null);
 assert.equal(artist.readAhead, 2);
-assert.equal(uploader.readAhead, 0);
+for (const source of [uploader, favorite]) {
+  assert.equal(source.readAhead, 2);
+  assert.equal(source.prefetch, true);
+}
 mode.data = {};
 assert.equal(remoteResultPaginationOptions('artist', items(0, 450), '').limited, true);
 const shared = remoteResultPaginationOptions('shared', items(0, 80), '');
@@ -485,6 +488,7 @@ assert.deepEqual(shared.load(range), ['song', range]);
 const local = remoteResultPaginationOptions('local', items(0,18), '');
 assert.equal(local.total,612);
 assert.deepEqual(local.load(range), ['local song', range]);
+assert.equal(local.readAhead,2);
 canonicalBilikaraSearch.data = {has_more:true};
 assert.equal(remoteResultPaginationOptions('shared',items(0,80),'').total,null);
 canonicalBilikaraSearch.data = {};
@@ -492,6 +496,8 @@ const legacy = remoteResultPaginationOptions('shared',items(0,80),'');
 assert.equal(legacy.total,80);
 assert.equal(legacy.limited,true);
 assert.equal(legacy.load,null);
+assert.equal(legacy.readAhead,0);
+assert.equal(legacy.prefetch,false);
 `));
 }
 };

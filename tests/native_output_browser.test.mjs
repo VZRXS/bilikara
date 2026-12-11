@@ -1,3 +1,4 @@
+import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
 // Browser plugin is unavailable. Actual Rust Host + prepared L1 companion and
 // decoded MPEG-TS/HLS; only the OS window relay is a fixture. No device gate.
 import assert from 'node:assert/strict';
@@ -54,11 +55,10 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  const remote=new HttpClient(host.base);await remote.request('/remote');
  assert.equal((await remote.request('/api/player/output',{target:'native',experimental:true})).status,403);
  assert.equal((await host.request('/api/player/output',{target:'native'})).status,400);
- await page.locator('[data-android-page="my"]').click();
- await page.locator('#android-open-settings').click();
+ await openHostDeviceTools(page);
  // B5b (R8 §14.3, 4554dce): with no device connected the DLNA switch is off and disabled and never starts a
  // pipeline. The explicit standalone test starts from the output group's own action (7a6aaa8, AGENTS §5.3).
- // Output now lives under Settings → Tools & Devices, not in a separate My card.
+ // The original output group is reachable in My on the phone Host.
  const group=page.locator('[data-media-output="settings"]'),target=group.locator('.media-output-targets'),pipeline=group.locator('.media-output-pipeline-test');
  await group.waitFor({state:'visible'});
  await target.scrollIntoViewIfNeeded();

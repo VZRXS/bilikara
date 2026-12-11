@@ -302,27 +302,36 @@ for (const engine of engines) {
     await openSheet(page);
     await drive(page, {tracks: [{id: 'a', label: 'Original'}], selectedTrackId: 'a'});
     const toggle = page.locator('#ear-monitor-toggle');
-    assert.equal(await toggle.innerText(), await tr(page, 'earMonitor.enable'));
-    assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
-    // Pending enable: busy label, aria-busy, every control disabled, duplicate activation rejected.
+    const named = page.getByRole('switch',{name:await tr(page,'earMonitor.title'),exact:true});
+    assert.equal(await toggle.and(named).count(),1);
+    await page.locator('#ear-monitor-title').click();
+    const help = page.locator('[aria-describedby="ear-monitor-info"]');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'), 'true');
+    await help.click();
+    assert.deepEqual(await calls(page,'setEnabled'),[]);
+    assert.equal(await toggle.isChecked(), false);
+    // While enable is pending, keep the name stable and reject duplicate activation.
     await page.evaluate(() => { __ear.mode = 'hold'; });
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-busy'), 'true');
     assert.equal(await toggle.isDisabled(), true);
-    assert.equal(await toggle.innerText(), await tr(page, 'earMonitor.enabling'));
+    assert.equal(await named.isChecked(), false);
     for (const selector of ['[data-ear-lead-step="10"]', '#ear-monitor-lead', '#ear-monitor-track']) assert.equal(await page.locator(selector).isDisabled(), true, `${selector} disabled while busy`);
     await toggle.dispatchEvent('click'); await toggle.dispatchEvent('click');
     assert.deepEqual(await calls(page, 'setEnabled'), [[true]], 'one setEnabled while pending');
     await page.evaluate(() => __ear.pending());
     await page.waitForFunction(() => !document.getElementById('ear-monitor-toggle').hasAttribute('aria-busy'));
     assert.equal(await toggle.isEnabled(), true);
-    assert.equal(await toggle.innerText(), await tr(page, 'earMonitor.disable'));
-    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(await named.isChecked(), true);
     // Failure: visible error, controls restored; the next successful action clears the error.
     await page.evaluate(() => { __ear.mode = 'fail'; });
-    await page.locator('[data-ear-lead-step="10"]').click();
+    await toggle.press('Space');
     await page.locator('#ear-monitor-error').waitFor({state: 'visible'});
+    assert.equal(await named.isChecked(),true,'failed disable reconciles with the engine');
     assert.equal(await text(page, '#ear-monitor-error'), await tr(page, 'earMonitor.actionFailed'));
+    await page.locator('[data-ear-lead-step="10"]').click();
+    assert.equal(await page.locator('#ear-monitor-lead').inputValue(), '200');
     assert.equal(await page.locator('[data-ear-lead-step="10"]').isEnabled(), true);
     assert.equal(await page.locator('[data-ear-lead-step="10"]').getAttribute('aria-busy'), null);
     assert.equal(await toggle.isEnabled(), true);

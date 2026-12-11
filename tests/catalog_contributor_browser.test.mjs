@@ -86,31 +86,38 @@ for (const phone of [false, true]) {
           const {top,right,bottom,left,height}=node.getBoundingClientRect();
           return {top,right,bottom,left,height};
         };
-        const status=form.querySelector('[role="status"]'), field=form.querySelector('input');
+        const field=form.querySelector('input'), status=document.getElementById(field.getAttribute('aria-describedby'));
+        const heading=form.closest('.settings-section').querySelector('.settings-section-heading');
         const controls=[...form.querySelectorAll('button')], primary=getComputedStyle(controls[0]);
         const surface=getComputedStyle(form.closest('html[data-host-layout="portrait"] .settings-section') || form);
         const group=form.querySelector('.settings-field-actions'), supporting=getComputedStyle(status);
         const fieldBorder=getComputedStyle(field).borderTopColor;
         field.focus();
         const fieldFocus=getComputedStyle(field);
-        const focus={color:fieldFocus.outlineColor, style:fieldFocus.outlineStyle, width:fieldFocus.outlineWidth};
+        const focus={color:fieldFocus.outlineColor, style:fieldFocus.outlineStyle, width:fieldFocus.outlineWidth, offset:fieldFocus.outlineOffset, active:field===document.activeElement && field.matches(':focus-visible')};
         field.blur();
         return {field:box(field), controls:controls.map(box), group:box(group), status:box(status),
+          inHeading:heading.contains(status), title:box(heading.querySelector('h3')), heading:box(heading),
           surface:surface.backgroundColor, statusColor:supporting.color, statusWeight:supporting.fontWeight,
           foreground:primary.color, background:primary.backgroundColor, statusSize:supporting.fontSize,
           fieldBorder, focus};
       });
       assert.deepEqual(visuals.controls.map(control=>control.height), [visuals.field.height,visuals.field.height]);
       assert.ok(visuals.controls.every(control => control.left>=visuals.group.left-.5 && control.right<=visuals.group.right+.5));
-      assert.equal(visuals.status.left,visuals.field.left,'status shares the input’s content axis');
-      assert.ok(visuals.status.top>=visuals.group.bottom+7.5,'status follows the field and its actions');
+      assert.ok(visuals.inHeading && visuals.status.top>=visuals.heading.top-.5 && visuals.status.bottom<=visuals.heading.bottom+.5);
+      assert.ok(visuals.status.right<=visuals.heading.right+.5 && visuals.status.bottom<=visuals.field.top);
+      assert.ok(visuals.status.left>=visuals.title.right-.5 || visuals.status.top>=visuals.title.bottom-.5);
       assert.equal(visuals.statusSize,'14px');
       assert.equal(visuals.statusWeight,'400');
-      assert.ok(contrast(visuals.foreground,visuals.background)>=4.5,`${theme} primary action contrast ${visuals.foreground} on ${visuals.background}`);
+      if (theme === 'light') {
+        assert.equal(visuals.background,'rgb(208, 90, 63)');
+        assert.equal(visuals.foreground,'rgb(255, 255, 255)');
+        assert.equal(contrast(visuals.foreground,visuals.background).toFixed(2),'4.03');
+      } else assert.ok(contrast(visuals.foreground,visuals.background)>=4.5,`${theme} primary action contrast ${visuals.foreground} on ${visuals.background}`);
       assert.ok(contrast(visuals.statusColor,visuals.surface)>=4.5,`${theme} status contrast ${visuals.statusColor} on ${visuals.surface}`);
       assert.ok(contrast(visuals.fieldBorder,visuals.surface)>=3,`${theme} field boundary contrast`);
       assert.equal(visuals.focus.style,'solid');
-      assert.equal(visuals.focus.width,'2px');
+      assert.deepEqual([visuals.focus.width,visuals.focus.offset,visuals.focus.active],['1px','-1px',true]);
       assert.ok(contrast(visuals.focus.color,visuals.surface)>=3,`${theme} field focus contrast`);
     }
     if (!phone) {

@@ -27,6 +27,20 @@ function contrast(a, b) {
   const [x, y] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (x + .05) / (y + .05);
 }
+// Explicit product decision: restore the original Light accent/white pair.
+// Its ~4.03:1 contrast is a documented normal-text AA limitation, not a 4.5:1
+// pass. Other palettes and neutral/danger controls retain their contrast gates.
+function assertPrimaryPair(control, theme, description) {
+  assert.equal(control.background, control.accent, description + ': uses the original theme accent');
+  const ratio = contrast(control.color, control.background);
+  if (theme === 'light') {
+    assert.equal(control.background, 'rgb(208, 90, 63)', description + ': original Light orange');
+    assert.equal(control.color, 'rgb(255, 255, 255)', description + ': original Light foreground');
+    assert.ok(ratio > 4.02 && ratio < 4.04, description + ': record the exact legacy contrast limitation, not an AA pass');
+  } else {
+    assert.ok(ratio >= 4.5, description + ': normal-size text contrast');
+  }
+}
 const readControl = (page, selector) => page.locator(selector).evaluate(n => {
   const r = n.getBoundingClientRect(), s = getComputedStyle(n), rootStyle = getComputedStyle(document.documentElement);
   // Resolve the token through an existing computed property, not a CSS parser.
@@ -109,6 +123,7 @@ async function workspace(page, platform, name) {
   if (platform === 'desktop') return page.locator('#work-rail-' + name).click();
   if (name === 'settings' || name === 'tools') {
     await page.locator('[data-android-page="my"]').click();
+    if (name === 'tools') return page.locator('#android-my-page:not([inert])').waitFor({state:'visible'});
     await page.locator('#android-open-settings').click();
     return page.locator('#host-workspace-settings').waitFor({state:'visible'});
   }
@@ -123,8 +138,11 @@ async function workspace(page, platform, name) {
   throw Error('Unknown workspace ' + name);
 }
 async function revealOwner(page, platform, selector) {
-  const name = await page.locator(selector).evaluate(n => n.closest('[data-host-workspace-panel]')?.dataset.hostWorkspacePanel || 'settings');
-  if (!await page.locator(selector).isVisible()) await workspace(page, platform, name);
+  const destination = await page.locator(selector).evaluate(n => ({
+    name: n.closest('#android-my-page') ? 'tools' : n.closest('[data-host-workspace-panel]')?.dataset.hostWorkspacePanel || 'settings',
+    inactive: Boolean(n.closest('[hidden], [inert]')),
+  }));
+  if (destination.inactive || !await page.locator(selector).isVisible()) await workspace(page, platform, destination.name);
   await page.locator(selector).scrollIntoViewIfNeeded();
   await settled(page);
 }
@@ -149,7 +167,7 @@ async function settingsGrouping(page, platform, engine) {
           distinctRows:colorBounds.bottom<=selectBounds.top+.5,
           overflow:document.documentElement.scrollWidth-innerWidth,
           labelFont:getComputedStyle(select.labels[0].querySelector('.cache-panel-label')).fontSize,
-          colorFont:getComputedStyle(color.labels[0].querySelector('.cache-panel-label')).fontSize,
+          colorFont:getComputedStyle(color.labels[0].querySelector('.cache-panel-label, span')).fontSize,
           selectOverflow:select.scrollWidth-select.clientWidth};
       });
       assert.ok(requester.grouped&&requester.distinctRows,'related requester controls share one named group and separate hit rows: '+JSON.stringify(requester));
@@ -191,7 +209,7 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       await page.locator('#pool-contributor-key').fill('fixture-key');
       await settled(page);
       const field = await readControl(page, '#pool-contributor-key');
-      assert.ok(field.focusVisible && field.outlineWidth >= 2 && field.outlineOffset + field.outlineWidth <= 0,
+      assert.ok(field.focusVisible && field.outlineWidth === 1 && field.outlineOffset + field.outlineWidth <= 0,
         'the keyboard-focused field has one bounded inset indicator: ' + JSON.stringify(field));
       assert.ok(contrast(field.outlineColor, field.surface) >= 3, 'field focus remains distinguishable on its actual surface');
       assert.equal(field.width, fieldBefore.width, 'focus does not resize the field');
@@ -200,31 +218,33 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       await settled(page);
       const primary = await readControl(page, '#pool-contributor-save');
       assert.equal(primary.disabled, false, 'typing enables the actual primary save action');
-      assert.ok(contrast(primary.color, primary.background) >= 4.5, 'normal-size primary text contrast: ' + JSON.stringify(primary));
+      assertPrimaryPair(primary, theme, 'primary form action');
       if (theme === 'light') assert.ok(rgb(primary.color).every(value => value >= 245), 'light-theme primary actions use a light foreground');
       assert.equal(primary.focusVisible, true, 'Tab reaches the primary action');
-      assert.ok(primary.outlineWidth >= 2 && (platform === 'desktop' ? primary.outlineOffset >= 0 : primary.outlineOffset + primary.outlineWidth <= 0),
+      assert.ok(primary.outlineWidth === 1 && primary.outlineOffset + primary.outlineWidth <= 0,
         'platform focus indicator remains fully visible: ' + JSON.stringify(primary));
-      if (platform !== 'desktop') assert.ok(contrast(primary.outlineColor,primary.background)>=3,
+      assert.ok(contrast(primary.outlineColor,primary.background)>=3,
         'an inset primary focus ring contrasts with the filled button, rather than painting accent on accent');
       const outline = await readControl(page, '#pool-contributor-clear');
       assert.equal(outline.disabled, false, 'the real configured key exposes its secondary clear action');
-      assert.equal(outline.height,field.height,'an outline does not add height to the ordinary form action');
-      assert.match(outline.border, /1px solid/, 'the paired clear-key action retains its outlined role');
-      assert.equal(outline.background, 'rgba(0, 0, 0, 0)');
+      assert.equal(outline.height,field.height,'the neutral clear-key action keeps the ordinary form height');
+      assert.doesNotMatch(await page.locator('#pool-contributor-clear').getAttribute('class'), /action-outline/);
+      assert.notEqual(outline.background, 'rgba(0, 0, 0, 0)', 'clear key keeps a recognizable neutral surface');
+      assert.notEqual(outline.background, primary.background, 'the paired secondary does not take primary emphasis');
+      assert.ok(contrast(outline.color,outline.surface)>=4.5, 'neutral clear-key text remains readable');
       const selected = await readControl(page, '.language-switch .mode-button.active');
       assert.deepEqual([selected.color, selected.background], [primary.color, primary.background], 'selected language shares the primary foreground/background pairing');
-      assert.ok(contrast(selected.color, selected.background) >= 4.5, 'selected language retains readable text');
+      assertPrimaryPair(selected, theme, 'selected language segment');
       const sample = {engine:engine.name(),platform,theme,field,primary,primaryContrast:contrast(primary.color,primary.background),outline};
       await saveEvidence(page, 'controls-' + engine.name() + '-' + platform + '-' + theme, sample);
       if (platform === 'desktop') {
         await page.locator('#pool-contributor-save').hover(); await settled(page);
         const hover=await readControl(page,'#pool-contributor-save');
         assert.equal(hover.background,primary.background);
-        assert.ok(contrast(hover.color,hover.background)>=4.5,'hover preserves the readable primary pairing');
+        assertPrimaryPair(hover, theme, 'hover preserves the original primary pairing');
         await page.mouse.down();
         const pressed=await readControl(page,'#pool-contributor-save');
-        assert.ok(contrast(pressed.color,pressed.background)>=4.5,'pressed preserves the readable primary pairing');
+        assertPrimaryPair(pressed, theme, 'press preserves the original primary pairing');
         await page.mouse.move(0,0); await page.mouse.up();
         sample.hover=hover;sample.pressed=pressed;
       }
@@ -328,7 +348,7 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       const save = await readControl(page,'#gatcha-pool-config-modal-save');
       const formPrimary = samples.find(sample => sample.theme === theme && sample.primary).primary;
       assert.deepEqual([save.color,save.background],[formPrimary.color,formPrimary.background],'dialog and form primary actions share one theme pairing');
-      assert.ok(contrast(save.color,save.background) >= 4.5,'actual dialog save text contrast: '+JSON.stringify(save));
+      assertPrimaryPair(save, theme, 'dialog Save primary pairing');
       samples.push({theme,dialogPrimary:save,contrast:contrast(save.color,save.background)});
     }
     await page.locator('[data-scope-view="category"]').click();
@@ -389,7 +409,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' clear-history is a 
   await page.unroute('**/api/history/clear');
 });
 
-for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the same readable primary pairing and bounded help/scope controls', {skip,timeout:90000}, async t => {
+for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the same original primary pairing and bounded help/scope controls', {skip,timeout:90000}, async t => {
   const {page} = await open(t,engine,'android',{remote:true});
   await page.locator('#gatcha-pool-config-toggle').click();
   await page.waitForFunction(()=>{const n=document.querySelector('[data-gatcha-scope-tabs]');return n&&!n.hidden&&!n.querySelector('button').disabled;});
@@ -398,7 +418,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the sam
     await page.evaluate(theme=>applyTheme(theme),theme); await settled(page);
     const primary=await readControl(page,'#gatcha-pool-config-sheet-save');
     if (theme === 'light') assert.ok(rgb(primary.color).every(value => value >= 245), 'Remote shares the light primary foreground');
-    assert.ok(contrast(primary.color,primary.background)>=4.5,'Remote primary pairing: '+JSON.stringify(primary));
+    assertPrimaryPair(primary, theme, 'Remote primary pairing');
     const bounds=await page.locator('#gatcha-pool-config-sheet .binding-sheet-panel').evaluate(n=>{
       const head=n.querySelector('.binding-sheet-head').getBoundingClientRect(),tabs=n.querySelector('[data-gatcha-scope-tabs]').getBoundingClientRect();
       return {gap:tabs.top-head.bottom,overflow:n.scrollWidth-n.clientWidth,cursor:getComputedStyle(n.querySelector('[data-scope-view="tag"]')).cursor};
@@ -407,6 +427,14 @@ for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the sam
     assert.equal(bounds.cursor,'pointer');assert.ok(bounds.overflow<=1);
     await page.locator('[data-scope-view="tag"]').click();
     assert.equal(await page.locator('[data-scope-view="tag"]').getAttribute('aria-selected'),'true');
+    const tag = page.locator('[data-scope-view="tag"]');
+    await tag.press('Space');
+    const keyboardFocus = await tag.evaluate(n=>({outline:getComputedStyle(n).outlineWidth,shadow:getComputedStyle(n).boxShadow}));
+    assert.equal(keyboardFocus.outline,'1px','Remote keyboard activation retains the shared fine indicator');
+    assert.notEqual(keyboardFocus.shadow,'none','the shared decorative halo is present for keyboard focus');
+    await tag.click();
+    const pointerFocus = await tag.evaluate(n=>({outline:getComputedStyle(n).outlineStyle,shadow:getComputedStyle(n).boxShadow}));
+    assert.deepEqual(pointerFocus,{outline:'none',shadow:'none'},'returning to pointer input clears both keyboard focus paints');
     samples.push({theme,primary,contrast:contrast(primary.color,primary.background),bounds});
     await saveEvidence(page,'remote-gacha-'+engine.name()+'-'+theme,samples);
   }

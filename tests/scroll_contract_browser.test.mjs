@@ -204,7 +204,7 @@ function measureScroll() {
   const stage = document.getElementById('list-stage'), current = document.getElementById('queue-current');
   const queueFrame = stage && shown(stage) ? {bottom: stage.getBoundingClientRect().bottom, currentHidden: !current || !shown(current)} : null;
   return {owners, document: {scrolls: doc.scrollHeight > innerHeight + 1, overflow: doc.scrollHeight - innerHeight}, listReach, queueFrame,
-    dock, stableIdle, myGroups: groups('.android-my-scroll > .android-my-card, .android-my-scroll > .android-menu-row'),
+    dock, stableIdle, myGroups: groups('.android-my-scroll > .android-my-card, .android-my-scroll > .settings-section, .android-my-scroll > .android-menu-row'),
     settingsGroups: groups('#host-workspace-settings .settings-workspace-body > .settings-section'),
     layout: document.documentElement.dataset.hostLayout, platform: document.documentElement.dataset.hostPlatform};
 }

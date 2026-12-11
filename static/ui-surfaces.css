@@ -14,6 +14,24 @@
   --queue-ready-border-color: rgba(43, 123, 96, 0.4);
   --queue-ready-shadow: 0 0 0 3px rgba(43, 123, 96, 0.07);
 }
+/* Compact settings tools keep their client's neutral button interaction
+   states. Host phone layout and Remote supply the touch height. */
+:root :is(.toolbar-button, .next-button, .ghost-button).settings-tool-button {
+  --cache-control-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: var(--cache-control-height);
+  height: var(--cache-control-height);
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 999px;
+}
+:root[data-ui-client="remote"] .settings-tool-button { --cache-control-height: 44px; }
+:root :is(.toolbar-button, .next-button, .ghost-button).settings-tool-button[hidden] { display: none; }
 /* Desktop Host retains Preview 2 spacing; unmarked Web Hosts are desktop.
    Native Android/iOS, portrait Host and Remote keep the shared 8px/10px gaps. */
 :root:not([data-ui-client="remote"]):not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
@@ -53,13 +71,19 @@
   --queue-ready-border-color: rgba(52, 211, 153, 0.42);
   --queue-ready-shadow: 0 0 0 3px rgba(52, 211, 153, 0.1);
 }
-/* Mobile fields may sit flush against bounded scrollports. Paint focus inside
-   the field or its owning pill; keep desktop Host's existing outer halos. */
+/* One fine focus boundary follows the original delay field. The soft halo is
+   decorative; the solid line keeps keyboard focus distinguishable. */
+:root {
+  --control-focus-color: var(--accent);
+  --field-focus-outline: 1px solid var(--control-focus-color);
+  --field-focus-outline-offset: -1px;
+  --field-focus-shadow: 0 0 0 3px var(--accent-soft-hover);
+  --filled-action-focus-outline: 1px solid var(--primary-action-color);
+}
+/* Bounded phone/Remote scrollports keep the same thin line and soft paint
+   inside the control, without expanding its layout or hit rectangle. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) {
-  --field-focus-outline: 2px solid var(--accent);
-  --field-focus-outline-offset: -2px;
-  --field-focus-shadow: 0 0 0 0 transparent;
-  --filled-action-focus-outline: 2px solid var(--primary-action-color);
+  --field-focus-shadow: inset 0 0 0 3px var(--accent-soft-hover);
 }
 .queue-order {
   box-sizing: border-box;
@@ -299,14 +323,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root {
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-display: var(--font-sans);
-  /* The light action pair keeps the warm-orange hue with a small luminance
-     adjustment: white labels have 4.72:1 contrast. Brand accents stay separate. */
-  --primary-action-bg: #bf5139;
+  /* Restore the original shared accent. Its light-theme white-label contrast
+     is about 4.03:1; do not silently darken the product palette to change it. */
+  --primary-action-bg: var(--accent);
   --primary-action-color: #ffffff;
-  --action-focus-color: var(--accent-deep);
+  --action-focus-color: var(--control-focus-color);
   --outline-action-border: #94847a;
   --danger-action-border: rgba(177, 69, 69, 0.38);
-  --field-keyboard-focus-color: var(--accent);
+  --field-keyboard-focus-color: var(--control-focus-color);
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
@@ -377,16 +401,17 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background: var(--danger-btn-hover-bg);
   color: var(--danger-btn-color, var(--red));
 }
-:root .action-primary:not(:disabled):active { box-shadow: inset 0 0 0 2px currentColor; }
+:root .action-primary:not(:disabled):active { box-shadow: inset 0 0 0 1px currentColor; }
 :root :is(.action-primary, .action-outline, .action-destructive):focus-visible {
-  outline: var(--field-focus-outline, 2px solid var(--action-focus-color));
-  outline-offset: var(--field-focus-outline-offset, 2px);
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
-/* An inset accent outline disappears on an accent-filled action. Use its
-   paired foreground there, while desktop retains the existing outer ring. */
+/* The filled action keeps that same fine geometry in its paired foreground. */
 :root :is(.action-primary, .next-button, .primary-button):not(.action-destructive):focus-visible {
-  outline: var(--filled-action-focus-outline, 2px solid var(--action-focus-color));
-  outline-offset: var(--field-focus-outline-offset, 2px);
+  outline: var(--filled-action-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .action-outline:not(:disabled):hover {
@@ -483,8 +508,16 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 
 .cache-preview-field input:focus-visible+.cache-preview-switch,
 .cache-hires-field input:focus-visible+.cache-hires-switch {
-  box-shadow: var(--switch-focus-shadow, 0 0 0 2px var(--accent));
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
+/* The on track is tinted, so an accent-on-accent boundary would disappear. */
+:root :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
+  + :is(.cache-preview-switch, .cache-hires-switch) { outline-color: var(--ink); }
+:root:is([data-theme="dark"], [data-theme="blue"])
+  :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
+  + :is(.cache-preview-switch, .cache-hires-switch) { outline-color: var(--primary-action-color); }
 
 @media (hover: none), (pointer: coarse) {
   .cache-preview-field, .cache-hires-field,
@@ -508,6 +541,27 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   min-height: var(--panel-header-control-size);
   align-items: start;
 }
+/* Rating uses the same stable title/close row before its shared scope tabs. */
+:root .rating-header {
+  display: flex;
+  min-width: 0;
+  min-height: var(--panel-header-control-size);
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+:root .rating-header > .rating-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+}
+:root .rating-header > .rating-close {
+  position: static;
+  flex: 0 0 var(--panel-header-control-size);
+  margin-inline-end: var(--panel-header-control-offset);
+}
+:root .rating-header + .rating-tabs { margin-top: var(--panel-header-content-gap); }
+:root .rating-tabs + [data-rating-content] { margin-top: var(--panel-header-content-gap); }
 /* Absolute close controls must reserve the same title-row space as flex/grid
    headers. Extra title lines grow naturally. */
 :root :is(.song-detail-card > .song-detail-title, .rating-title, .remote-identity-card h2) {
@@ -714,9 +768,11 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   margin-inline-end: var(--panel-header-control-offset);
 }
 
-button:focus-visible {
-  outline: var(--field-focus-outline, var(--accent-focus-outline, 2px solid var(--accent)));
-  outline-offset: var(--field-focus-outline-offset, 2px);
+button:focus-visible,
+a[href]:focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 
 /* One closed-field chevron. The select still opens the platform picker. */
@@ -764,12 +820,11 @@ button:focus-visible {
   border-radius: 999px;
   overflow: hidden;
 }
-/* This shell owns focus when the platform select needs a clip. A single
-   inset line survives that clip and never changes the field's geometry. */
+/* This shell alone owns the native select's focus paint. */
 :root .runtime-settings-select-shell:focus-within {
-  outline: 2px solid var(--field-keyboard-focus-color);
-  outline-offset: -2px;
-  box-shadow: none;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 /* AppKit owns the popup and must be able to paint outside the closed pill. */
 :root[data-tauri-platform="macos"] .runtime-settings-select-shell { overflow: visible; }
@@ -933,8 +988,8 @@ button:focus-visible {
   line-height: 17px;
 }
 :root .gatcha-scope-card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
 }
 :root .gatcha-scope-tags {
   display: flex;
@@ -972,8 +1027,8 @@ button:focus-visible {
 :root[data-theme="blue"] .gatcha-scope-tag[aria-pressed="true"] { color: var(--accent); }
 :root .gatcha-scope-tag[aria-pressed="true"] .gatcha-scope-tag-count { color: inherit; }
 :root .gatcha-scope-tag:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
 }
 :root .gatcha-scope-summary {
   flex: 0 0 auto;
@@ -1055,30 +1110,19 @@ button:focus-visible {
   font-size: 16px;
   font-weight: 400;
 }
-:root :is(.host-text-input, .source-action-row input, .confirm-source,
-  .confirm-page-size, .history-export-source, .history-export-page-size,
-  .cache-quality-select, .runtime-settings-select):focus {
-  border-color: var(--focus-border-color, var(--field-keyboard-focus-color));
-  outline: none;
-  box-shadow: var(--focus-ring-shadow, var(--remote-focus-ring-shadow, none));
+:root :is(input:not([type]), input[type="text"], input[type="url"],
+  input[type="search"], input[type="email"], input[type="tel"],
+  input[type="password"], input[type="number"], textarea, select):focus {
+  border-color: var(--focus-border-color, var(--remote-focus-border-color, var(--control-focus-color)));
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
-/* Keyboard focus is one contrast-bearing line, not a border plus two halos. */
-:root :is(.host-text-input, .source-action-row input, .confirm-source,
-  .confirm-page-size, .history-export-source, .history-export-page-size,
-  .cache-quality-select, .runtime-settings-select):focus-visible {
-  border-color: var(--field-keyboard-focus-color);
-  outline: 2px solid var(--field-keyboard-focus-color);
-  outline-offset: -2px;
-  box-shadow: none;
-}
-:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
-  :is(.host-text-input, .source-action-row input, .confirm-source,
-  .confirm-page-size, .history-export-source, .history-export-page-size,
-  .cache-quality-select, .runtime-settings-select):focus {
-  box-shadow: none;
-}
-/* The owning shell, not its native select, paints the clipped focus indicator. */
-:root .runtime-settings-select-shell > select:is(:focus, :focus-visible) {
+/* Numeric/search/select shells already own the whole field. Do not introduce
+   a second focus rectangle around the native child or resize native controls. */
+:root :is(.av-sync-input-wrap, .remote-input-wrap,
+  .search-input-wrap, .browse-search-form, .runtime-settings-select-shell)
+  > :is(input, select):is(:focus, :focus-visible) {
   outline: none;
   box-shadow: none;
 }
@@ -1126,7 +1170,8 @@ button:focus-visible {
 :root :is(.selection-option, .binding-option) > input[type="radio"]:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='4' fill='white'/%3E%3C/svg%3E");
 }
-:root :is(.selection-option, .binding-option) > input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:root :is(.selection-option, .binding-option) > input:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
+:root :is(.selection-option, .binding-option) > input:checked:focus-visible { outline: var(--filled-action-focus-outline); }
 :root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: default; }
 :root .song-detail-card {
   padding: 20px;
@@ -1376,7 +1421,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Inline Next retains its existing feedback. Remote pointer use must not
    inherit a keyboard outline from modal focus restoration. */
 :root:not([data-remote-input-modality="pointer"]) .playback-restart-popover button:focus-visible,
-:root:not([data-remote-input-modality="pointer"]) .playback-song-actions.is-expanded .playback-restart-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+:root:not([data-remote-input-modality="pointer"]) .playback-song-actions.is-expanded .playback-restart-action:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 :root .playback-restart-popover svg,
 :root .playback-song-actions .playback-restart-action svg { width: 26px; height: 26px; }
 /* Action labels are not selectable prose. Keep real inputs, text, and links
@@ -1995,8 +2040,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   #favlist-browse-back, #sources-follow-back, #catalog-advanced-back):focus-visible,
 :root:not([data-ui-client="remote"]) :is(.av-sync-step-button, .av-sync-reset-button,
   .critical-banner-region .banner-action):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
 }
 :root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-tabs), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
 :root:not([data-ui-client="remote"]) .category-browser-tabs { padding-top: 2px; }
@@ -2010,8 +2055,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 .ktv-scan-capture svg {width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
 :root .ktv-scan-gallery {position:absolute;right:12px;bottom:12px;display:flex;align-items:center;justify-content:center;gap:0;width:44px;min-width:44px;max-width:44px;min-height:44px;height:44px;padding:0;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:16px;font-weight:400;line-height:1.2;box-shadow:none;}
 .ktv-scan-gallery svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;}
-.ktv-scan-view button:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
-.ktv-scan-view .ktv-scan-capture:focus-visible {outline-offset:-4px;}
+.ktv-scan-view button:focus-visible {outline: var(--field-focus-outline);outline-offset: var(--field-focus-outline-offset);}
+.ktv-scan-view .ktv-scan-capture:focus-visible {outline-offset: var(--field-focus-outline-offset);}
 .ktv-scan-view button:disabled {opacity:.5;}
 @media (max-height:480px) {.ktv-scan-view {min-height:140px;max-height:45vh;aspect-ratio:auto;}}
 
@@ -2109,6 +2154,30 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 @media (prefers-reduced-motion: reduce) {
   :root .playback-dock-requester.is-scrolling .requester-meta:not(.hidden) { max-width: 100%; }
 }
+:root .settings-requester-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+:root .settings-requester-heading {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+:root .settings-requester-group .cache-panel-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
 .requester-style-field {
   display: flex;
   width: 100%;
@@ -2117,18 +2186,32 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   justify-content: space-between;
   gap: 12px;
 }
+:root .settings-requester-heading > .requester-color-field {
+  flex: 0 1 auto;
+  width: auto;
+  min-height: 36px;
+  margin-inline-start: auto;
+}
+:root .requester-color-field .cache-panel-label {
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+:root .requester-display-field { min-height: 36px; }
 :root .requester-style-field > .runtime-settings-select {
   width: auto;
   max-width: 55%;
 }
-.requester-style-field.cache-preview-field { min-height: 44px; }
 /* Native phones remain touchable when a mouse is also connected. */
-:root:is([data-host-platform="android"], [data-host-platform="ios"])
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
   .requester-style-field > .runtime-settings-select {
   height: 44px;
   min-height: 44px;
 }
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
 @media (pointer: coarse) {
+  :root .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
   :root .requester-style-field > .runtime-settings-select {
     height: 44px;
     min-height: 44px;
@@ -2224,10 +2307,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--media-row-control-active-bg);
 }
 :root :is(.media-row-actions button, .menu-toggle):focus-visible {
-  outline: 2px solid var(--focus-border-color, var(--accent));
-  outline-offset: 2px;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
 }
-:root .media-row-actions.menu-content button:focus-visible { outline-offset: -2px; }
+:root .media-row-actions.menu-content button:focus-visible { outline-offset: var(--field-focus-outline-offset); }
 :root .media-row-actions.menu-content .primary-button:focus-visible {
   outline-color: var(--primary-action-color);
 }

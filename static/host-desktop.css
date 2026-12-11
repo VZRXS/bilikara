@@ -117,14 +117,14 @@
 /* ------------------------------------------------ idle stage invites scanning
    Reuses the local Remote QR; without an address the original hint remains. */
 .stage-invite { display: none; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .player-frame > .empty-state.is-idle {
+.player-frame > .empty-state.is-idle {
   align-self: stretch;
   justify-self: stretch;
   display: grid;
   place-items: center;
   border-radius: inherit;
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-invite[data-ready="true"] {
+.stage-invite[data-ready="true"] {
   display: grid;
   grid-template-columns: auto minmax(0, 320px);
   align-items: center;
@@ -132,7 +132,17 @@
   text-align: left;
   color: rgba(255, 244, 233, 0.92);
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-invite[data-ready="true"] ~ p { display: none; }
+.stage-invite[data-ready="true"] ~ p { display: none; }
+.stage-invite-remote {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.stage-invite-remote svg { flex: none; width: 22px; height: 22px; }
+.stage-invite-copy { display: grid; justify-items: start; }
+.stage-invite-copy > .stage-invite-url { margin-top: 8px; }
 .stage-invite-qr {
   display: grid;
   place-items: center;
@@ -155,6 +165,39 @@
   max-width: 100%;
   overflow-wrap: anywhere;
   color: #fff;
+}
+
+/* Phone Hosts reuse the same idle QR and menu; fit the 16:9 stage without
+   adding another media/QR lifecycle. Tablets retain the ordinary invitation. */
+:root[data-host-layout="portrait"] .player-frame > .empty-state.is-idle {
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  box-sizing: border-box;
+}
+:root[data-host-layout="portrait"] .stage-invite[data-ready="true"] {
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+}
+:root[data-host-layout="portrait"] .stage-invite-qr {
+  width: min(128px, 36vw);
+  height: min(128px, 36vw);
+  padding: 3px;
+  border-radius: 6px;
+  box-shadow: none;
+}
+:root[data-host-layout="portrait"] .stage-invite-copy {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  align-content: center;
+}
+:root[data-host-layout="portrait"] .stage-invite-copy > :is(h3, p) { display: none; }
+:root[data-host-layout="portrait"] .stage-invite-url {
+  margin-top: 0;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 /* ------------------------------------------- category covers: label on a scrim
@@ -233,32 +276,6 @@
   line-clamp: 2;
   padding-right: 0;
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .rating-body > .rating-tabs:first-child {
-  /* Share the header row with the close action (§5.6): reserve its 32px slot,
-     an 8px gap and the difference between the body and action insets. */
-  margin: 0 calc(var(--panel-header-control-size, 32px) + 8px - (20px - var(--panel-header-action-inset, 16px))) 14px 0;
-}
-
-
-/* Contributor key: field and its two actions on one row, status below. */
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: "input tools" "status status";
-  gap: 8px 10px;
-  align-items: center;
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-key { grid-area: input; margin: 0; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-form .user-sync-tools {
-  grid-area: tools;
-  flex-wrap: nowrap;
-  gap: 8px;
-  margin: 0;
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-form .user-sync-tools > * { margin: 0; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-status { grid-area: status; margin: 0; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #pool-contributor-status:empty { display: none; }
-
 /* ------------------------------------------------------ dark and blue themes
    Dark: deeper page, more solid panels and secondary controls that stay
    visible on settings groups. Blue: one cyan ramp instead of cyan + cobalt.

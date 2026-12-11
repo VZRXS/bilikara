@@ -93,11 +93,11 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     await host.evaluate(({language,theme})=>{setLanguage(language);applyTheme(theme);},{language,theme});
     await settleLayout(host,'#purek-settings');
     const scan=await host.locator('#purek-open').evaluate(toolStyle);
-    // Compare the same compact-tool role. Desktop diagnostics live in the
-    // Settings workspace; phone output and maintenance share Settings.
     if(platform==='desktop') await host.locator('#work-rail-settings').click();
+    else await host.locator('#android-open-settings').click();
+    await host.locator('#diagnostic-copy-button').scrollIntoViewIfNeeded();
     const reference=await host.locator('#diagnostic-copy-button').evaluate(toolStyle);
-    if(platform==='desktop') await openHostDeviceTools(host);
+    await openHostDeviceTools(host);
     const styles={scan,reference};
     // Compact pills keep 30px desktop visuals and 44px phone Settings
     // maintenance targets; their typography and semantic palette are shared.

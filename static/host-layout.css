@@ -654,7 +654,9 @@ html[data-host-layout="portrait"] .android-host-dock {
 .android-host-dock button:focus-visible,
 .android-menu-row:focus-visible,
 .android-page-tabs button:focus-visible,
-.android-settings-back:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.android-settings-back:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
+}
 
 html[data-host-layout="portrait"] .android-my-page {
   flex: 1;
@@ -1253,8 +1255,8 @@ html[data-host-layout="portrait"][data-host-page="playback"] .shell-body {
   grid-row: 3 / 5;
   padding-bottom: var(--mobile-ime-height, var(--android-ime-height, 0px));
 }
-/* My/Settings and Queue/History end at the dock's top track boundary.
-   The app backdrop continues underneath it. */
+/* Ordinary Web/Android docks retain bounded scrollports. Native iOS Glass
+   extends real continuous content below this boundary in its scoped rules. */
 html[data-host-layout="portrait"]:is([data-host-page="my"], [data-host-page="queue"]) .shell-body {
   grid-row: 3;
   padding-bottom: max(0px, calc(var(--mobile-ime-height, var(--android-ime-height, 0px)) - var(--mobile-dock-height)));
@@ -1311,7 +1313,7 @@ html[data-host-layout="portrait"] .settings-workspace { grid-template-rows: minm
 /* On phone, the section owns the whole group surface, including its heading.
    Desktop retains the separate heading and inner control card. */
 html[data-host-layout="portrait"] .settings-workspace-body { --settings-section-gap: 12px; }
-html[data-host-layout="portrait"] .settings-workspace-body > .settings-section {
+html[data-host-layout="portrait"] :is(.settings-workspace-body, .android-my-scroll) > .settings-section {
   gap: 12px;
   padding: var(--settings-card-inset);
   border: 1px solid var(--line);
@@ -1319,7 +1321,7 @@ html[data-host-layout="portrait"] .settings-workspace-body > .settings-section {
   background: var(--settings-group-bg);
 }
 @media (pointer: coarse) {
-  html[data-host-layout="portrait"] .settings-workspace-body
+  html[data-host-layout="portrait"] :is(.settings-workspace-body, .android-my-scroll > .settings-section)
     :is(button.settings-tool-button, button.cache-retry-current-button, button.cache-update-button, button.cache-data-reset-button) {
     --cache-control-height: 44px;
   }
@@ -1401,6 +1403,8 @@ html[data-host-layout="portrait"] .queue-card > .list-stage:not(:is(:has(> #queu
 
 html[data-host-layout="portrait"] .request-quick-view { padding: 0; }
 
+html[data-host-layout="portrait"] .android-my-scroll > .settings-section { margin-top: 12px; }
+html[data-host-layout="portrait"] .android-my-scroll > .settings-section .settings-section-heading h3 { margin: 0; }
 html[data-host-layout="portrait"] .android-my-scroll > .android-menu-row { margin-top: 12px; flex-shrink: 0; }
 
 /* The pager reserves the measured native/fallback dock track above; avoid a
@@ -1423,4 +1427,61 @@ html[data-host-layout="portrait"]:is([data-native-video-engine="ios"], [data-nat
 }
 html[data-host-layout="portrait"]:is([data-native-video-engine="ios"], [data-native-video-engine="android"]) .left-column {
   background-image: none;
+}
+
+/* UIKit Glass samples the actual scrolling content. Only these continuous
+   page owners extend beneath it; Request pagers and Users editing footers keep
+   their existing bounded tracks. A real in-flow tail makes the final control
+   reachable above the bar on WebKit as well as Chromium. */
+html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock="true"]:is([data-host-page="my"], [data-host-page="queue"]) .shell-body {
+  grid-row: 3 / 5;
+  padding-bottom: var(--mobile-ime-height, 0px);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock="true"][data-host-page="playback"] .app-shell[data-stage-controls-layout="inline"] #stage-control-tray {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  min-height: calc(var(--stage-controls-min-block-size, 0px) + var(--mobile-content-trailing-inset) + 14px);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock="true"] :is(
+  .android-my-scroll, #host-workspace-settings .settings-workspace-body,
+  .queue-card .playlist, .queue-card > .list-stage.is-whole-list-scrollable, .history-card .history-list,
+  .app-shell[data-stage-controls-layout="inline"] #stage-control-tray) {
+  scroll-padding-bottom: calc(var(--mobile-content-trailing-inset) + 14px);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock="true"] :is(
+  .android-my-scroll, #host-workspace-settings .settings-workspace-body,
+  .queue-card .playlist, .history-card .history-list,
+  .app-shell[data-stage-controls-layout="inline"] #stage-control-tray)::after {
+  content: "";
+  display: block;
+  flex: 0 0 auto;
+  height: calc(var(--mobile-content-trailing-inset) + 14px);
+}
+/* Web scroll indicators cannot have independent native dock insets. The iOS
+   adapter paints one noninteractive, idle-fading indicator in the intersection
+   of the active scrollport and the unobscured band. No input/scroll ownership
+   changes; other platforms and bounded result lists keep system indicators. */
+html[data-host-platform="ios"][data-ios-native-dock="true"] [data-ios-scroll-indicator] { scrollbar-width: none; }
+html[data-host-platform="ios"][data-ios-native-dock="true"] [data-ios-scroll-indicator]::-webkit-scrollbar { display: none; }
+.ios-page-scroll-indicator {
+  position: fixed;
+  width: 3px;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+.ios-page-scroll-indicator.is-scrolling { opacity: .6; }
+.ios-page-scroll-indicator::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: var(--ios-scroll-thumb-size);
+  transform: translateY(var(--ios-scroll-thumb-offset));
+  border-radius: 999px;
+  background: var(--ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ios-page-scroll-indicator { transition: none; }
 }

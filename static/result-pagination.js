@@ -428,11 +428,21 @@
     }
     const ignoresSwipe = target => typeof ignoreSwipe === "function"
       ? ignoreSwipe(target) : Boolean(ignoreSwipe && target.closest(ignoreSwipe));
-    // The blank space below a partly filled page is not result content: a
-    // gesture starting there belongs to the section swipe (subtab-swipe.js
-    // applies the same geometry). Decided once, at gesture start.
-    const belowResults = y => Number.isFinite(y) && container.childNodes.length > 0
-      && y > container.getBoundingClientRect().bottom;
+    function independentControl(target) {
+      if (ignoresSwipe(target) || target.closest('input,select,textarea,label,summary,audio,video,[contenteditable="true"],[role="slider"],[draggable="true"]')) return true;
+      const action = target.closest('button,a,[role="button"]');
+      // Song/tag cards can themselves be buttons or links. A source editor
+      // wraps its card button beside a separate selection checkbox.
+      if (action && action.parentElement !== container && !action.matches('.source-removal-card > .follow-up-button')) return true;
+      for (let node = target; node && node !== viewport; node = node.parentElement) {
+        if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return true;
+      }
+      return false;
+    }
+    function blockedDrag() {
+      return viewport.closest('[hidden],[inert],[aria-hidden="true"]') || !viewport.getClientRects().length
+        || window.BilikaraSubTabSwipe?.blockedByOverlay(viewport);
+    }
 
     function scheduleLayout() {
       if (layoutFrame !== null) return;
@@ -797,10 +807,14 @@
       container.classList.remove("is-page-dragging");
     }
 
-    function cancelNavigation() {
+    function cancelNavigation(keepGesture = false) {
       navigationVersion += 1;
       deferPaint = false;
-      drag = null;
+      // A replacement batch may invalidate the preview under a finger. Keep
+      // the start owner and its click guard until release, without turning
+      // a different page from the one on which the gesture began.
+      if (keepGesture && drag) drag.pageable = false;
+      else releaseDrag();
       settling = false;
       clearSwipe();
     }
@@ -808,6 +822,38 @@
     function pageStride() {
       const gap = parseFloat(getComputedStyle(viewport).getPropertyValue("--result-page-gap")) || 0;
       return container.clientWidth + gap;
+    }
+
+    function pendingPage(target, page) {
+      // Titles cannot precede the metadata, but a page turn must not leave the
+      // old songs on screen while that read finishes. The same cover/title/
+      // metadata tracks reserve the final geometry, without stale identities,
+      // clickable actions or a loading message that changes the grid height.
+      if (!container.classList.contains("search-results")) {
+        renderItems([], translate("search.browseLoading"), target);
+        return;
+      }
+      const remaining = model.total === null ? model.pageSize
+        : Math.max(1, Math.min(model.pageSize, model.total - (page - 1) * model.pageSize));
+      const cards = Array.from({length:remaining}, () => {
+        const card = document.createElement("div");
+        card.className = "search-result-item result-page-placeholder";
+        card.setAttribute("aria-hidden", "true");
+        const cover = document.createElement("div");
+        cover.className = "search-result-cover";
+        const body = document.createElement("div");
+        body.className = "search-result-meta search-result-body";
+        for (const name of ["search-result-title", "search-result-url"]) {
+          const line = document.createElement("div");
+          line.className = name;
+          const bar = document.createElement("span");
+          bar.className = "result-page-placeholder-line";
+          line.append(bar); body.append(line);
+        }
+        card.append(cover, body);
+        return card;
+      });
+      target.replaceChildren(...cards);
     }
 
     function dragPreview(direction, distance, next = model.page + direction) {
@@ -823,7 +869,14 @@
         const items = model.peek(next, {remember:retainPages});
         const cached = retainPages && items ? preparedPage(items, options.emptyText) : null;
         if (cached && cached !== livePaint) preview.replaceChildren(...cached.nodes);
-        else renderItems(items || [], items ? options.emptyText : translate("search.browseLoading"), preview);
+        else if (items) renderItems(items, options.emptyText, preview);
+        else pendingPage(preview, next);
+        // A scrolling viewport reserves 4px beside its real grid. Absolute
+        // width:100% included that inset, so preview cards shrank on commit.
+        // Keep the exact same content width and origin throughout the turn.
+        preview.style.width = getComputedStyle(container).width;
+        preview.style.left = `${container.offsetLeft}px`;
+        preview.style.top = `${container.offsetTop}px`;
         viewport.append(preview);
       }
       preview.style.transform = `translateX(${direction * pageStride() + distance}px)`;
@@ -851,6 +904,8 @@
       closeEditor();
       const ticket = ++navigationVersion;
       const direction = Math.sign(page - model.page);
+      const outgoing = livePaint;
+      let pending = false;
       if (distance !== null) showDots();
       else {
         clearTimeout(idleTimer);
@@ -863,6 +918,13 @@
         if (!retainPages && swipe && !await swipe) return;
         // Preserve document height on shorter pages, including the last page.
         if (!fit) viewport.style.minHeight = `${viewport.getBoundingClientRect().height}px`;
+        if (distance === null && retainPages && container.classList.contains("search-results")
+          && Number.isSafeInteger(page) && page >= 1 && page <= model.lastPage
+          && !model.peek(page) && typeof model.load === "function") {
+          pendingPage(container, page);
+          pending = true;
+          announcement.textContent = translate("search.browseLoading");
+        }
         if (await model.goTo(page) && ticket === navigationVersion) {
           if (retainPages && swipe) {
             const entry = preparedPage(model.items, options.emptyText);
@@ -884,6 +946,9 @@
         reportError(pageErrorMessage(error));
       } finally {
         if (ticket === navigationVersion) {
+          // A failed read restores the previous real nodes and their handlers;
+          // a successful read has already replaced livePaint with the target.
+          if (pending && livePaint === outgoing && outgoing) commitPaint(outgoing);
           deferPaint = false;
           clearSwipe();
           settling = false;
@@ -940,104 +1005,117 @@
       }
     }
 
-    function finishDrag(event, cancelled = false) {
-      if (!drag || drag.id !== event.pointerId) return;
-      const horizontal = drag.horizontal;
-      // Once the initial movement selected paging, later vertical drift must
-      // not reclassify this gesture as page scrolling or cancel the page turn.
-      const direction = cancelled || !horizontal ? 0 : swipeDirection(event.clientX - drag.x, event.clientY - drag.y, true);
-      const displacement = drag.displacement || 0;
+    function releaseDrag() {
+      if (!drag) return;
+      const {id, cleanup} = drag;
       drag = null;
-      if (typeof event.pointerId === "number" && viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
-      if (horizontal) rest();
-      if (!direction) {
-        if (horizontal) void restoreDrag(displacement);
-        else clearSwipe();
-        return;
-      }
-      suppressClick = true;
-      if ((direction > 0 && model.canNext) || (direction < 0 && model.page > 1)) navigate(model.page + direction, displacement);
-      else void restoreDrag(displacement);
+      cleanup();
+      if (typeof id === "number" && viewport.hasPointerCapture(id)) viewport.releasePointerCapture(id);
     }
-    viewport.addEventListener("pointerdown", event => {
-      if (ignoresSwipe(event.target)) return;
-      suppressClick = false;
-      if (belowResults(event.clientY)) return;
-      if (event.pointerType === "touch" || !event.isPrimary || model.loading || settling || (event.pointerType === "mouse" && event.button !== 0)) return;
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, horizontal: false };
-    }, { passive: true });
-    function moveDrag(event) {
+
+    function finishDrag(event) {
       if (!drag || drag.id !== event.pointerId) return;
-      // A source-card long press can enter editing after touchstart. Retire
-      // pagination before the editor acquires that gesture.
-      if (ignoresSwipe(event.target || container)) { cancelNavigation(); return; }
-      const dx = Math.abs(event.clientX - drag.x), dy = Math.abs(event.clientY - drag.y);
-      if (!drag.horizontal && dy >= 8 && dy > dx * 1.15) { drag = null; return; }
+      const {horizontal, pageable, x, y, displacement = 0} = drag;
+      releaseDrag();
+      if (!horizontal || !pageable) return;
+      const direction = swipeDirection(event.clientX - x, event.clientY - y, true);
+      if (direction && ((direction > 0 && model.canNext) || (direction < 0 && model.page > 1))) {
+        navigate(model.page + direction, displacement);
+      } else void restoreDrag(displacement);
+      rest();
+    }
+
+    function moveDrag(id, x, y) {
+      if (drag?.id !== id) return;
+      // The editor can claim a long press before horizontal intent locks.
+      if (ignoresSwipe(drag.target) || blockedDrag()) { cancelNavigation(); return; }
+      const dx = Math.abs(x - drag.x), dy = Math.abs(y - drag.y);
+      if (!drag.horizontal && dy >= 8 && dy > dx * 1.15) { releaseDrag(); return; }
       if (!drag.horizontal && dx >= 8 && dx > dy * 1.15) {
         drag.horizontal = true;
         suppressClick = true;
-        if (typeof event.pointerId === "number") viewport.setPointerCapture(event.pointerId);
-        showDots();
+        if (typeof id === "number") viewport.setPointerCapture(id);
+        if (drag.pageable) showDots();
       }
-      if (drag.horizontal) {
-        const distance = event.clientX - drag.x;
-        const canTurn = distance < 0 ? model.canNext : model.page > 1;
-        drag.displacement = canTurn ? Math.sign(distance) * Math.min(Math.abs(distance), pageStride()) : distance * .2;
-        container.classList.add("is-page-dragging");
-        container.style.transform = `translateX(${drag.displacement}px)`;
-        if (canTurn) dragPreview(distance < 0 ? 1 : -1, drag.displacement);
-        else { preview?.remove();preview=null; }
-      }
+      if (!drag.horizontal || !drag.pageable) return;
+      const distance = x - drag.x;
+      const canTurn = distance < 0 ? model.canNext : model.page > 1;
+      drag.displacement = canTurn ? Math.sign(distance) * Math.min(Math.abs(distance), pageStride()) : distance * .2;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      container.classList.add("is-page-dragging");
+      container.style.transform = `translateX(${drag.displacement}px)`;
+      if (canTurn) dragPreview(distance < 0 ? 1 : -1, drag.displacement);
+      else { preview?.remove(); preview = null; }
     }
-    viewport.addEventListener("pointermove", event => {
-      // Pointer motion arrives before the first touchmove's browser slop
-      // threshold. Remember that initial intent, without capturing touch.
-      moveDrag(event.pointerType === "touch"
-        ? {pointerId:"touch", clientX:event.clientX, clientY:event.clientY} : event);
-    }, { passive: true });
-    // Touch Events let us cancel native vertical panning only after a sideways
-    // intent is clear. Passive Pointer Events alone cannot stop Safari from
-    // taking a diagonal drag and issuing pointercancel partway through it.
-    viewport.addEventListener("touchstart", event => {
-      if (ignoresSwipe(event.target)) return;
-      if (event.touches.length !== 1) {
-        if (drag?.id === "touch") finishDrag({pointerId:"touch"}, true);
-        return;
-      }
+
+    const touchEvents = "ontouchstart" in window;
+    function startDrag(id, point, target, edgeNavigation) {
       suppressClick = false;
-      if (model.loading || settling) return;
-      const point = event.touches[0];
-      if (belowResults(point.clientY)) return;
-      drag = {id:"touch", touchId:point.identifier, x:point.clientX, y:point.clientY, horizontal:false};
-    }, {passive:true});
-    viewport.addEventListener("touchmove", event => {
-      if (drag?.id !== "touch" || event.touches.length !== 1) return;
-      if (!event.cancelable) {
-        finishDrag({pointerId:"touch"}, true);
-        return;
+      if (drag) { cancelNavigation(); return; }
+      if ((edgeNavigation && (point.clientX < 24 || point.clientX > innerWidth - 24))
+        || independentControl(target) || blockedDrag()) return;
+      const listeners = [];
+      const listen = (node, type, fn) => {
+        node.addEventListener(type, fn, {passive:true});
+        listeners.push(() => node.removeEventListener(type, fn));
+      };
+      const cancel = () => { if (drag) cancelNavigation(); };
+      const multiple = event => { if (event.touches.length > 1) cancel(); };
+      for (const type of ["resize","orientationchange","blur","pagehide","popstate","bilikara:ios-edge-back","bilikara:ime"]) listen(window, type, cancel);
+      for (const type of ["visibilitychange","fullscreenchange","compositionstart","bilikara:subtab-route"]) listen(document, type, cancel);
+      listen(document, "touchstart", multiple);
+      if (id !== "touch") {
+        listen(window, "pointermove", event => moveDrag(event.pointerId, event.clientX, event.clientY));
+        listen(window, "pointerup", finishDrag);
+        listen(window, "pointerdown", event => { if (!event.isPrimary) cancel(); });
+        listen(window, "pointercancel", event => { if (event.pointerId === id) cancel(); });
       }
-      const point = [...event.touches].find(point => point.identifier === drag.touchId);
-      if (!point) return;
-      moveDrag({pointerId:"touch", clientX:point.clientX, clientY:point.clientY});
-      if (drag?.horizontal) event.preventDefault();
-    }, {passive:false});
-    viewport.addEventListener("touchend", event => {
-      if (drag?.id !== "touch") return;
-      const point = [...event.changedTouches].find(point => point.identifier === drag.touchId);
-      if (point) finishDrag({pointerId:"touch", clientX:point.clientX, clientY:point.clientY});
+      const observer = new MutationObserver(() => { if (drag && (blockedDrag() || ignoresSwipe(target))) cancel(); });
+      observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:["class","hidden","inert","open","aria-hidden","aria-modal"]});
+      drag = {id, target, touchId:point.identifier, x:point.clientX, y:point.clientY, horizontal:false,
+        pageable:!model.loading && !settling && model.items.length > 0,
+        cleanup() { observer.disconnect(); listeners.forEach(remove => remove()); }};
+    }
+    viewport.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0 || (event.pointerType === "touch" && touchEvents)) return;
+      startDrag(event.pointerId, event, event.target, event.pointerType !== "mouse");
     }, {passive:true});
-    viewport.addEventListener("touchcancel", () => {
-      if (drag?.id === "touch") finishDrag({pointerId:"touch"}, true);
-    }, {passive:true});
-    viewport.addEventListener("pointercancel", event => finishDrag(
-      event.pointerType === "touch" ? {pointerId:"touch"} : event, true));
+    if (touchEvents) {
+      viewport.addEventListener("touchstart", event => {
+        if (event.touches.length === 1) startDrag("touch", event.touches[0], event.target, true);
+      }, {passive:true});
+      // Chromium exposes the first small movement before touchmove's slop
+      // threshold. Remember only the initial axis; Touch alone drives paging.
+      viewport.addEventListener("pointermove", event => {
+        if (event.pointerType !== "touch" || drag?.id !== "touch" || drag.axis || drag.horizontal) return;
+        const dx = Math.abs(event.clientX - drag.x), dy = Math.abs(event.clientY - drag.y);
+        if (dx >= 8 && dx > dy * 1.15) drag.axis = "x";
+        else if (dy >= 8 && dy > dx * 1.15) drag.axis = "y";
+      }, {passive:true});
+      viewport.addEventListener("touchmove", event => {
+        if (drag?.id !== "touch") return;
+        if (!event.cancelable || event.touches.length !== 1 || drag.axis === "y") { cancelNavigation(); return; }
+        const point = event.touches[0];
+        if (point.identifier !== drag.touchId) return;
+        if (drag.axis === "x" && !drag.horizontal) {
+          drag.horizontal = true;
+          suppressClick = true;
+          if (drag.pageable) showDots();
+        }
+        moveDrag("touch", point.clientX, point.clientY);
+        if (drag?.horizontal) event.preventDefault();
+      }, {passive:false});
+      viewport.addEventListener("touchend", event => {
+        if (drag?.id !== "touch") return;
+        const point = [...event.changedTouches].find(point => point.identifier === drag.touchId);
+        if (point) finishDrag({pointerId:"touch", clientX:point.clientX, clientY:point.clientY});
+      }, {passive:true});
+      viewport.addEventListener("touchcancel", () => { if (drag?.id === "touch") cancelNavigation(); }, {passive:true});
+    }
     viewport.addEventListener("lostpointercapture", event => {
-      // Touch starts with implicit capture on the card's child. Transferring
-      // it to the viewport emits a bubbling loss on that child, not a cancellation.
-      if (event.target === viewport && !viewport.hasPointerCapture(event.pointerId)) finishDrag(event, true);
+      if (event.target === viewport && drag?.id === event.pointerId) cancelNavigation();
     });
-    viewport.addEventListener("pointerup", event => finishDrag(event));
-    viewport.addEventListener("dragstart", event => event.preventDefault());
+    viewport.addEventListener("dragstart", event => { if (drag) event.preventDefault(); });
     viewport.addEventListener("click", event => {
       if (!suppressClick || event.detail === 0) return;
       suppressClick = false;
@@ -1047,7 +1125,7 @@
     return {
       update(value) {
         if (options.key !== value.key || options.items !== value.items) {
-          cancelNavigation();
+          cancelNavigation(options.key === value.key);
           if (retainPages) retirePaint(true);
           viewport.style.minHeight = "";
           (minimumFrame || viewport).style.removeProperty("--result-page-min-block-size");

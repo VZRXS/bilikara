@@ -1,3 +1,4 @@
+import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 // R1 T6 scenarios remounted in next's Manage dialog (decision 1).
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -130,8 +131,7 @@ test('iOS can reopen the camera from the scanner surface while the dialog entry 
   assert.equal(targets.galleryReachable,true,'the full scan target must preserve the separate image picker');
   await page.keyboard.press('Tab');await capture.focus();
   assert.equal(await capture.evaluate(node=>node.matches(':focus-visible')),true);
-  assert.deepEqual(await capture.evaluate(node=>({width:getComputedStyle(node).outlineWidth,offset:getComputedStyle(node).outlineOffset})),
-    {width:'2px',offset:'-4px'});
+  await assertFocusBoundary(capture);
   await scanner.tap({position:{x:30,y:30}});
   await page.locator('#ktv-host-camera-preview').waitFor({state:'visible'});
   assert.equal(await page.evaluate(()=>fixtureCameraCalls),2,'the tap away from the icon opens a fresh camera stream');

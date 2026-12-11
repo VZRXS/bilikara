@@ -507,7 +507,9 @@ test('desktop phone-access menu explains the Android Remote switch in all three 
       ['ja','アプリ間接続',/「再生」タブの上部.*「モバイル」.*QR コードを読み取.*確認.*Remote モード.*この Host に接続.*Android 端末の Host は停止/s],
     ]) {
       await page.evaluate(lang => setLanguage(lang), lang);
-      assert.equal(await button.innerText(), label);
+      assert.equal(await button.locator('[data-i18n="internetRemote.appConnection"]').innerText(), label);
+      assert.equal(await button.locator('.app-remote-help-mark').getAttribute('aria-hidden'),'true');
+      assert.equal(await button.and(page.getByRole('button',{name:label,exact:true})).count(),1);
       await button.click();
       await bubble.waitFor();
       assert.equal(await button.getAttribute('aria-expanded'), 'true');
@@ -2124,9 +2126,10 @@ test('Android Remote switch actions and My output group order', {timeout:90000,s
   for(const id of ['android-remote-force','android-remote-cancel','android-remote-enter'])
     assert.notEqual(await page.locator('#'+id).evaluate(n=>getComputedStyle(n).borderTopStyle),'outset',`${id} uses the shared button surface`);
   await go(page,'my');
-  const order=await page.evaluate(()=>{const output=document.getElementById('purek-settings'),entry=document.getElementById('android-open-settings');
-    return {home:output.parentElement===entry.parentElement,before:Boolean(output.compareDocumentPosition(entry)&Node.DOCUMENT_POSITION_FOLLOWING)};});
-  if(order.home)assert.ok(order.before,'the Settings entry stays after My\'s output group');
+  const order=await page.evaluate(()=>[...document.getElementById('android-my-scroll').children]
+    .filter(node=>node.matches('.android-my-card,.settings-section,#android-open-settings')).map(node=>node.id));
+  assert.deepEqual(order,['android-settings-slot','android-account-slot','purek-settings','ear-monitor-host-settings','android-open-settings'],
+    'My keeps runtime/account content before tools and its single-row Settings entry');
 });
 test('Android page title shows the ellipsis alone when one glyph and the ellipsis do not fit', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});

@@ -127,15 +127,15 @@
     head.before(anchor);
     return {head, anchor, view: head.parentElement.dataset.requestPanel};
   });
-  // One live set of device controls: desktop owns a Tools workspace, phone
-  // Settings hosts the same sections before the ordinary preferences.
+  // One live set of device controls: desktop owns a Tools workspace; phone
+  // My places the same sections after runtime controls and before Settings.
   const deviceSections = Array.from(byId("host-device-tools").children, section => {
     const anchor = document.createComment("desktop device section position");
     section.before(anchor);
     return { section, anchor };
   });
   const phoneToolsAnchor = document.createComment("phone device tools position");
-  byId("host-workspace-settings").querySelector(".settings-workspace-body").prepend(phoneToolsAnchor);
+  byId("android-open-settings").before(phoneToolsAnchor);
   const cacheSettings = byId("cache-settings");
   const cacheAnchor = document.createComment("desktop cache settings position");
   cacheSettings.before(cacheAnchor);
@@ -497,11 +497,11 @@
     if (target === "request") requestView = workspace;
     if (!portrait) {
       page = target;
-      settings = target === "my";
+      settings = target === "my" && workspace !== "tools";
       saveRoute(true);
       return;
     }
-    navigate(target, {openSettings: target === "my"});
+    navigate(target, {openSettings: target === "my" && workspace !== "tools"});
   }
 
   // Android phone page titles: when the space beside the actions and complete
@@ -685,7 +685,7 @@
       sharedRequestTabs.hidden = false;
       requestTabsAnchor.after(sharedRequestTabs);
       for (const entry of deviceSections) entry.anchor.after(entry.section);
-      // A focused device control moves from phone Settings back into Tools.
+      // A focused device control moves from phone My back into Tools.
       // Reveal its new parent before restoring focus; do not focus a hidden tree.
       if (focusedDeviceSection) activateHostWorkspace("tools", {inputOrigin: "host-navigation"});
       cacheAnchor.after(cacheSettings);

@@ -121,6 +121,38 @@ test('iOS viewport adapter leaves Android, desktop and ordinary pages alone', ()
   }
 });
 
+test('iOS native-dock indicator falls back to the layout viewport when visualViewport is unavailable', () => {
+  const styles = new Map([['--ios-native-dock-height','83px']]), frames = new Map(), attrs = new Set();
+  let sequence = 0, indicator;
+  const owner = {scrollTop:100,scrollHeight:1800,clientHeight:764,
+    closest:()=>null,getClientRects:()=>[{}],getBoundingClientRect:()=>({top:80,bottom:844,right:390}),
+    setAttribute:name=>attrs.add(name),removeAttribute:name=>attrs.delete(name)};
+  const root = {dataset:{nativeHost:'true',hostPlatform:'ios',hostLayout:'portrait',hostPage:'my',iosNativeDock:'true'},
+    style:{setProperty:(key,value)=>styles.set(key,value),getPropertyValue:key=>styles.get(key)||'',removeProperty:key=>styles.delete(key)}};
+  const context = events({innerHeight:844,innerWidth:390,CSS:{supports:()=>true},
+    getComputedStyle:()=>({visibility:'visible',getPropertyValue:key=>({'--ios-safe-top':'20px','--ios-safe-bottom':'34px'}[key]||'')}),
+    requestAnimationFrame(fn){frames.set(++sequence,fn);return sequence;},cancelAnimationFrame:id=>frames.delete(id),
+    document:events({documentElement:root,activeElement:null,
+      body:{classList:{contains:()=>false},append:node=>{indicator=node;}},
+      querySelectorAll:selector=>selector==='#android-my-scroll'?[owner]:[],
+      createElement:()=>({hidden:true,setAttribute(){},classList:{contains:()=>false},style:{setProperty(){}},remove(){}}),
+    }),
+  });
+  vm.runInNewContext(source,context);
+  const flush = () => {for(const [id,fn] of frames){frames.delete(id);fn();}};
+  assert.doesNotThrow(flush,'an acknowledged native dock must not require the optional visualViewport API');
+  assert.equal(context.BilikaraIOSHost.diagnostics().visual_viewport,false);
+  assert.equal(context.BilikaraIOSHost.diagnostics().keyboard_inset,0);
+  assert.equal(attrs.has('data-ios-scroll-indicator'),true);
+  assert.equal(indicator.hidden,false);
+  assert.equal(indicator.style.top,'80px');
+  assert.equal(indicator.style.height,'681px','indicator ends at layout viewport height minus the native dock');
+  context.innerHeight=744;context.emit('resize');flush();
+  assert.equal(indicator.style.height,'581px','layout viewport resizing still updates the visible band');
+  context.emit('pagehide');
+  assert.equal(attrs.has('data-ios-scroll-indicator'),false);
+});
+
 test('iOS dock watches content/font geometry once and releases observers across page retirement', () => {
   const styles=new Map(),frames=new Map(),resizes=[],mutations=[];
   let height=14,sequence=0;

@@ -205,7 +205,7 @@ test('CI shared selection retains every public suite test exactly once, includin
   assert.equal(plan.files.length, new Set(plan.files).size);
   for (const file of ['ios_playback', 'ios_playback_browser', 'media_output_transport', 'media_output_browser',
     'app_update_startup', 'app_update_startup_browser', 'internet_remote_deployment', 'internet_remote_provisioning',
-    'shared_host_layout_browser', 'mobile_host_browser', 'fullscreen_player_browser', 'shared_workspace_icon', 'native_desktop_media',
+    'shared_host_layout_browser', 'mobile_host_browser', 'mobile_idle_qr_browser', 'fullscreen_player_browser', 'shared_workspace_icon', 'native_desktop_media',
     'network_diagnostics', 'network_diagnostics_browser', 'user_sync_frontend', 'user_sync_browser',
     'native_transport', 'native_transport_browser', 'mobile_focus_browser', 'android_webview_admission', 'bilibili_video_link', 'bilibili_video_browser']) {
     assert.ok(plan.files.includes(`tests/${file}.test.mjs`), file);
@@ -220,14 +220,16 @@ test('CI shared selection retains every public suite test exactly once, includin
     }
   }
   assert.deepEqual(new Set(plan.files), expected);
-  assert.equal(plan.duplicates, 19, 'V7 playback/clock, P0/OEM, network diagnostics, the user-sync frontend contract, and the playback-sheet and built-in Remote contracts already in other suites retain their shared aggregate coverage');
+  assert.equal(plan.duplicates, 20, 'V7 playback/clock, P0/OEM, network diagnostics, user-sync, playback-sheet, built-in Remote and mobile idle QR retain their shared aggregate coverage');
   const fast = selectTests(groups.frontend, scripts);
-  assert.equal(fast.duplicates, 17, 'frontend includes the already selected user-sync frontend, playback-sheet and built-in Remote contracts');
+  assert.equal(fast.duplicates, 18, 'frontend includes the already selected user-sync, playback-sheet, built-in Remote and mobile idle QR contracts');
   assert.ok(!fast.files.includes('tests/native_desktop_media.test.mjs'));
   assert.ok(fast.files.includes('tests/ios_playback_browser.test.mjs'));
   for (const selection of [fast, plan]) {
     assert.equal(selection.entries.filter(file => file === 'tests/user_sync_browser.test.mjs').length, 1);
     assert.equal(selection.files.filter(file => file === 'tests/user_sync_frontend.test.mjs').length, 1);
+    assert.equal(selection.entries.filter(file => file === 'tests/mobile_idle_qr_browser.test.mjs').length, 1);
+    assert.equal(selection.files.filter(file => file === 'tests/mobile_idle_qr_browser.test.mjs').length, 1);
   }
 });
 

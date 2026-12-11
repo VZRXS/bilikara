@@ -64,8 +64,10 @@ action; it retains visible focus and pressed/busy feedback without a separate bu
 Long-press selection retains the page capacity and media nodes. See
 [source management](source-management.md) for its floating tools and gestures.
 
-My keeps Bilibili login and playback/download settings in separate rounded
-cards. The compact login status aligns with its heading. Queue, history,
+My presents desktop runtime controls and Bilibili login first, the original
+casting and LAN ear-monitor tools next, and one Settings entry last. These
+remain separate rounded groups; layout moves the original controls instead of
+creating mobile copies. The compact login status aligns with its heading. Queue, history,
 request, session-user and My pages place their shared bilingual heading outside
 the content card. Queue/history actions align with the top-right of the entire
 heading pair. Settings uses an external chevron Back action without a duplicate

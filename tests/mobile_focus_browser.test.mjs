@@ -145,7 +145,7 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
           assert.ok(sample.paint.inside>10 && sample.paint.clippedInside>10,'keyboard focus stays visible inside the component when clipped: '+JSON.stringify(sample));
           if(mobile){assert.equal(sample.paint.outside,0,'no field focus paint is lost outside the clipping boundary: '+JSON.stringify(sample));assert.equal(sample.paint.clippedOutside,0);}
         }
-        if(mobile){assert.ok(focused.width>=2&&focused.offset+focused.width<=0,'mobile field owner paints a complete inset focus indicator: '+JSON.stringify(sample));}
+        if(mobile){assert.ok(focused.width===1&&focused.offset+focused.width<=0,'mobile field owner paints a complete inset focus indicator: '+JSON.stringify(sample));}
       }
     }
   });
@@ -155,7 +155,7 @@ test('diagnostic export tools fit the phone and require Android bridge support i
   t.after(() => browser.close());
   const page = await browser.newPage();
   const html = readFileSync('static/index.html','utf8');
-  const row = html.slice(html.indexOf('<div class="cache-panel-row diagnostic-panel-row">'),html.indexOf('<div class="cache-panel-row" id="network-diagnostics-row"'));
+  const row = html.slice(html.indexOf('<div class="cache-panel-row diagnostic-panel-row">'),html.indexOf('<div class="cache-panel-row cache-panel-subrow" id="performance-diagnostics-row"'));
   const app = readFileSync('static/app.js','utf8');
   const setup = app.slice(app.indexOf('async function setupDiagnosticsButtons()'),app.indexOf('async function copyDiagnosticsMarkdown()'));
   const {languages} = JSON.parse(readFileSync('static/i18n.json','utf8'));
@@ -166,7 +166,7 @@ test('diagnostic export tools fit the phone and require Android bridge support i
       await page.setContent('<html data-native-host="true" data-host-platform="'+platform+'" data-host-layout="'+
         (platform === 'desktop' ? 'desktop' : 'portrait')+'"><body><main id="android-settings-slot">'+
         '<section class="settings-section-card">'+row+'</section></main></body></html>');
-      for (const stylesheet of ['styles.css','host-layout.css']) {
+      for (const stylesheet of ['styles.css','host-layout.css','ui-surfaces.css']) {
         await page.addStyleTag({path:path.resolve('static',prefix,stylesheet)});
       }
       await page.evaluate(({supported,strings}) => {

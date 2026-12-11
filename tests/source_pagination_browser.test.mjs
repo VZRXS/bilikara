@@ -251,7 +251,7 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
   `${engine.name()} ${client} cached result images survive turns and held covers do not block paging [IOS-09-11]`,
   {skip:process.platform!=='linux',timeout:90000},async t=>{
     const {page,host}=await open(t,client,engine),requests=[],pendingApi=[],pendingImages=[];
-    let hold=false,holdOffset=null;
+    let hold=false,holdOffset=null,failOffset=null;
     const svg='<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#587ba0"/></svg>';
     page.on('request',request=>{const url=new URL(request.url());if(url.origin===host.base&&['/api/gatcha/browse','/test-covers/'].some(prefix=>url.pathname.startsWith(prefix)))requests.push(url.pathname+url.search);});
     await page.context().route('**/test-covers/**',route=>{
@@ -262,7 +262,8 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
     const rows=posts.map((post,index)=>({...post,cover_url:`/test-covers/${index}.svg`,pic:`/test-covers/${index}.svg`}));
     await page.context().route('**/api/gatcha/browse*',route=>{
       const url=new URL(route.request().url()),selected=url.searchParams.get('uid')||'',offset=Number(url.searchParams.get('offset')||0),limit=Number(url.searchParams.get('limit')||100);
-      const send=()=>route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:rows.length}],selected_uid:selected,query:'',items:selected?rows.slice(offset,offset+limit):[],matched_count:selected?rows.length:0,offset,next_offset:offset+limit,has_more:Boolean(selected&&offset+limit<rows.length)}}});
+      const send=()=>offset===failOffset?route.fulfill({status:503,json:{ok:false,error:'test_browse_unavailable'}})
+        :route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:rows.length}],selected_uid:selected,query:'',items:selected?rows.slice(offset,offset+limit):[],matched_count:selected?rows.length:0,offset,next_offset:offset+limit,has_more:Boolean(selected&&offset+limit<rows.length)}}});
       if(hold&&selected&&offset===holdOffset)return new Promise(resolve=>pendingApi.push(async()=>{await send();resolve();}));
       return send();
     });
@@ -303,10 +304,15 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
     hold=true;holdOffset=39*Number(await pager.getAttribute('data-page-size'));
     const editor=pager.locator('input[data-page-input]');await editor.fill('40');await editor.press('Enter');
     await waitFor(()=>pendingApi.length,'held real HTTP browse read');
-    assert.equal(await results.evaluate(n=>n.firstElementChild===firstPaintRows[0]),true,'old page stays readable during the read');
+    assert.equal(await results.evaluate(n=>n.firstElementChild===firstPaintRows[0]),false,'a requested page does not leave stale song titles on screen');
+    assert.equal(await results.locator('.result-page-placeholder').count(),pageSize,'the missing metadata reserves a complete page of card placeholders immediately');
     assert.equal(await results.evaluate(n=>n.inert),true,'the pending data read retains its asynchronous guard');
+    const placeholderBox=await results.locator('.result-page-placeholder').first().boundingBox();
     await pendingApi.shift()();await waitFor(()=>pendingImages.length,'target cover requests');
     await waitFor(async()=>await pager.getAttribute('data-page')==='40','real records paint while covers are held');
+    const metadataBox=await results.locator('.search-result-item').first().boundingBox();
+    for(const key of ['width','height','y'])assert.ok(Math.abs(placeholderBox[key]-metadataBox[key])<=.5,
+      `metadata replaces reserved card geometry (${key}): ${JSON.stringify({placeholderBox,metadataBox})}`);
     const coversPending=()=>results.evaluate(n=>!n.inert&&[...n.querySelectorAll('img')].some(img=>!img.complete));
     assert.ok(await coversPending(),'page 40 exposes its cards while their images are in flight');
     assert.equal(await dragPageTarget(results.locator('img').first()),true);
@@ -321,6 +327,17 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
     });
     assert.ok(stats.resources.pages<=3);assert.equal(stats.resources.preparing,false);
     assert.equal(stats.frames.empty,0);assert.equal(stats.frames.dim,0);assert.equal(stats.animations,0);
+    // Placeholder publication is presentation only. Failure must restore the
+    // same real nodes, page number and usable action state without a new read.
+    await results.evaluate(n=>window.failedReadRows=[...n.children]);
+    hold=true;holdOffset=59*pageSize;failOffset=holdOffset;
+    await editor.fill('60');await editor.press('Enter');await waitFor(()=>pendingApi.length,'held failing metadata read');
+    assert.equal(await results.locator('.result-page-placeholder').count(),pageSize);
+    await pendingApi.shift()();
+    await waitFor(async()=>await pager.getAttribute('aria-busy')==='false','failed page restores usable controls');
+    assert.equal(await pager.getAttribute('data-page'),'41');
+    assert.equal(await results.evaluate(n=>!n.inert&&[...n.children].every((node,index)=>node===failedReadRows[index])),true);
+    failOffset=null;
     // Returning to the source list retires image work as well as provider reads.
     hold=true;holdOffset=69*Number(await pager.getAttribute('data-page-size'));await editor.fill('70');await editor.press('Enter');
     await waitFor(()=>pendingApi.length,'second held provider read');await pendingApi.shift()();
@@ -333,6 +350,73 @@ for(const engine of [chromium,webkit])for(const client of ['ios','remote'])test(
     const evidence=process.env.BILIKARA_PAGINATION_EVIDENCE;
     if(evidence){mkdirSync(evidence,{recursive:true});writeFileSync(path.join(evidence,`paint-${engine.name()}-${client}.json`),JSON.stringify({stats,requests,fixture:'Actual Rust Host and shipped app/pager; controlled provider HTTP and image responses, not physical WebKit compositor acceptance'},null,2),'utf8');await page.screenshot({path:path.join(evidence,`paint-${engine.name()}-${client}.png`)});}
   });
+
+// Exercise the preview itself, not only settled cards. The old 100% absolute
+// preview was wider than a scrolling grid's 4px inset, then shrank at commit.
+for(const engine of [chromium,webkit])for(const [client,width,height] of [
+  ['ios',393,600],['ios',1024,768],['android',393,600],['remote',393,844],
+])test(`${engine.name()} ${client} ${width} result previews and pending covers retain card geometry`,{
+  skip:process.platform!=='linux',timeout:90000,
+},async t=>{
+  const {page}=await open(t,client,engine),pendingImages=[];
+  let holdImages=true;
+  const image='<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#587ba0"/></svg>';
+  await page.context().route('**/stable-cover/**',route=>{
+    const send=()=>route.fulfill({body:image,contentType:'image/svg+xml'}).catch(()=>{});
+    if(holdImages)return new Promise(resolve=>pendingImages.push(async()=>{await send();resolve();}));
+    return send();
+  });
+  await page.context().route('**/api/gatcha/browse*',route=>{
+    const url=new URL(route.request().url()),params=url.searchParams,uid=params.get('uid')||'';
+    const offset=Number(params.get('offset')||0),limit=Number(params.get('limit')||100);
+    return route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:posts.length}],selected_uid:uid,
+      query:'',items:uid?posts.slice(offset,offset+limit).map((post,index)=>({...post,cover_url:`/stable-cover/${offset+index}.svg`,pic:`/stable-cover/${offset+index}.svg` })):[],
+      matched_count:uid?posts.length:0,offset,next_offset:offset+limit,has_more:Boolean(uid&&offset+limit<posts.length)}}});
+  });
+  const remote=client==='remote';
+  if(!remote)await page.locator('[data-android-page="request"]').click();
+  await page.locator(`[${remote?'data-remote-request-view':'data-request-view'}="sources"]`).click();
+  await page.locator(remote?'#sources-follow-grid [data-uid="42"]':'#follow-up-grid [data-uid="42"]').click();
+  const selector=remote?'#sources-follow-results':'#follow-song-results',results=page.locator(selector);
+  await results.locator('.search-result-title').first().waitFor();
+  await page.setViewportSize({width,height});
+  await settlePager(page);
+  const pager=results.locator('..').locator('..').locator('.result-pager').last();
+  await page.waitForFunction(selector=>!document.querySelector(selector).inert,selector);
+  await results.locator('.search-result-item').first().scrollIntoViewIfNeeded();
+  const before=await results.evaluate(n=>{
+    const viewport=n.parentElement,card=n.firstElementChild;
+    const bounds=node=>{const r=node.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};};
+    const outgoing=bounds(card),x=outgoing.x+outgoing.width*.8,y=outgoing.y+outgoing.height/2;
+    window.endGeometrySwipe=()=>{
+      const event=new Event('touchend',{bubbles:true,cancelable:true});
+      Object.defineProperties(event,{touches:{value:[]},changedTouches:{value:[{identifier:7,target:n,clientX:x-90,clientY:y+2}]}});n.dispatchEvent(event);
+    };
+    for(const [type,distance]of [['touchstart',0],['touchmove',-16],['touchmove',-90]]){
+      const points=[{identifier:7,target:n,clientX:x+distance,clientY:y+2}],event=new Event(type,{bubbles:true,cancelable:true});
+      Object.defineProperties(event,{touches:{value:points},changedTouches:{value:points}});n.dispatchEvent(event);
+    }
+    return{outgoing,preview:bounds(viewport.querySelector('.result-page-preview').firstElementChild),inset:viewport.classList.contains('has-scroll-inset')};
+  });
+  for(const key of ['width','height','y'])assert.ok(Math.abs(before.outgoing[key]-before.preview[key])<=.5,
+    `the preview must have its committed card geometry (${key}): ${JSON.stringify(before)}`);
+  if(width===393&&client!=='remote')assert.equal(before.inset,true,'short phones exercise the scrolling inset');
+  await page.evaluate(()=>endGeometrySwipe());
+  await waitFor(async()=>await pager.getAttribute('data-page')==='2'&&await pager.getAttribute('aria-busy')==='false','cached metadata commits with all cover responses held');
+  await settlePager(page);
+  const committed=await results.evaluate(n=>{const r=n.firstElementChild.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height,
+    title:n.querySelector('.search-result-title').textContent,pending:[...n.querySelectorAll('img')].some(image=>!image.complete)};});
+  assert.equal(committed.title,`Post ${Number(await pager.getAttribute('data-page-size'))+1}`);
+  assert.equal(committed.pending,true,'known song titles are usable before images load');
+  for(const key of ['width','height','y'])assert.ok(Math.abs(before.preview[key]-committed[key])<=.5,
+    `finishing the swipe must not shrink or lift a card (${key}): ${JSON.stringify({before,committed})}`);
+  holdImages=false;for(const send of pendingImages.splice(0))await send();
+  await page.waitForFunction(selector=>[...document.querySelector(selector).querySelectorAll('img')].every(image=>image.complete&&image.naturalWidth>0),selector);
+  const loaded=await results.locator('.search-result-item').first().boundingBox();
+  for(const key of ['width','height','y'])assert.ok(Math.abs(committed[key]-loaded[key])<=.5,'loading artwork must not change card geometry');
+  const evidence=process.env.BILIKARA_PAGINATION_EVIDENCE;
+  if(evidence){mkdirSync(evidence,{recursive:true});writeFileSync(path.join(evidence,`stable-${engine.name()}-${client}-${width}.json`),JSON.stringify({before,committed,loaded},null,2)+'\n');}
+});
 
 for(const engine of [chromium,webkit])test(`${engine.name()} iOS source pages and browse rows fit without replacing unchanged avatars`,{skip:process.platform!=='linux',timeout:90000},async t=>{
   const {page}=await open(t,'ios',engine);
@@ -548,10 +632,17 @@ for(const engine of [chromium,webkit])test(`${engine.name()} phone songs keep at
 
 async function open(t,client,engine=chromium,{nativeDock=false}={}) {
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-source-pager-'));
-  t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const host=await RunningHost.start(binary,home,[home,path.join(process.env.BILIKARA_FEEDBACK_REFERENCE_ROOT||root,'static')],isolatedEnvironment(home),true);
-  t.after(()=>host.close());await host.api('/api/session-users/add',{name:'Fixture singer'});
-  const browser=await engine.launch();t.after(()=>browser.close());
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally {
+      try { await host?.close(); }
+      finally { rmSync(home,{recursive:true,force:true}); }
+    }
+  });
+  host=await RunningHost.start(binary,home,[home,path.join(process.env.BILIKARA_FEEDBACK_REFERENCE_ROOT||root,'static')],isolatedEnvironment(home),true);
+  await host.api('/api/session-users/add',{name:'Fixture singer'});
+  browser=await engine.launch();
   const context=await browser.newContext({viewport:client==='desktop'?{width:1280,height:800}:{width:393,height:844},hasTouch:client!=='desktop'});
   await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
   await context.addInitScript(({mobile,nativeDock})=>{
@@ -860,4 +951,49 @@ for(const client of ['desktop','android','remote'])test(`${client} pool bulk too
   }
   if(evidence){mkdirSync(evidence,{recursive:true});await page.setViewportSize({width:client==='desktop'?1280:393,height:844});await page.evaluate(()=>setLanguage('zh'));
     await page.screenshot({path:path.join(evidence,`${client}-pool.png`)});}
+});
+
+for (const engine of [chromium,webkit]) test(engine.name()+' source detail reserves the entire short-page viewport for paging', {
+  skip:process.platform!=='linux',timeout:90000,
+}, async t=>{
+  const {page}=await open(t,'ios',engine);
+  await page.context().route(/\/api\/gatcha\/browse(?:\?|$)/, route=>{
+    const selected=new URL(route.request().url()).searchParams.get('uid') || '';
+    return route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:1}],
+      selected_uid:selected,items:selected?[posts[0]]:[],query:'',has_more:false,total:1}}});
+  });
+  await page.locator('[data-android-page="request"]').click();
+  await page.locator('[data-request-view="sources"]').click();
+  await page.locator('[data-sources-mode="uids"]').click();
+  await page.locator('#follow-up-grid [data-uid="42"]').click();
+  await page.locator('#follow-song-results .search-result-item').waitFor();
+  await settlePager(page);
+  const gesture=async (part,dx)=>page.evaluate(({part,dx})=>{
+    const grid=document.getElementById('follow-song-results'), viewport=grid.parentElement;
+    const bounds=viewport.getBoundingClientRect(), pager=viewport.closest('.android-result-frame').querySelector('.result-pager').getBoundingClientRect();
+    const title=document.getElementById('follow-browse-title').getBoundingClientRect();
+    const x=part==='title'?title.left+title.width/2:bounds.left+bounds.width/2;
+    const y=part==='title'?title.top+title.height/2:pager.top-12;
+    const start=document.elementFromPoint(x,y);
+    const sample={inside:viewport.contains(start),below:y>grid.lastElementChild.getBoundingClientRect().bottom,
+      start:start?.className,viewportEnd:bounds.bottom,footerTop:pager.top,route:BilikaraHostSubTabs.current()};
+    for(const [type,offset] of [['touchstart',0],['touchmove',dx],['touchend',dx]]){
+      const touch={identifier:1,target:start,clientX:x+offset,clientY:y};
+      const event=new Event(type,{bubbles:true,cancelable:true});
+      Object.defineProperties(event,{touches:{value:type==='touchend'?[]:[touch]},changedTouches:{value:[touch]}});
+      start.dispatchEvent(event);
+      if(type==='touchmove') sample.owned=event.defaultPrevented;
+    }
+    sample.after=BilikaraHostSubTabs.current();
+    return sample;
+  },{part,dx});
+  for(const dx of [-80,80]){
+    const result=await gesture('blank',dx);
+    assert.ok(result.inside && result.below && result.owned,JSON.stringify(result));
+    assert.equal(result.after,'request.sources.uids');
+    await settlePager(page);
+  }
+  const heading=await gesture('title',-100);
+  assert.equal(heading.inside,false);
+  assert.equal(heading.after,'request.sources.favorites',JSON.stringify(heading));
 });

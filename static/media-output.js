@@ -10,7 +10,7 @@
   function create(root, options) {
     root.classList.add("media-output-card");
     const heading = options.host?'<span class="media-output-heading"></span>':'<p class="media-output-heading panel-tag"></p>';
-    root.innerHTML = heading+'<span class="media-output-status" role="status"></span><p class="media-output-note"></p><label class="cache-preview-field media-output-targets"><span>DLNA</span><input type="checkbox" role="switch" class="media-output-toggle" /><span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span></label><button type="button" class="media-output-retry" hidden></button><label class="media-output-mode"><span></span><span class="runtime-settings-select-shell"><select class="runtime-settings-select"><option value="splice"></option><option value="gradual"></option></select></span></label><p class="media-output-error" role="alert" hidden></p>';
+    root.innerHTML = heading+'<span class="media-output-status" role="status"></span><p class="media-output-note"></p><label class="cache-preview-field media-output-targets"><span>DLNA</span><input type="checkbox" role="switch" class="media-output-toggle" /><span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span></label><button type="button" class="toolbar-button cache-retry-current-button settings-tool-button media-output-retry" hidden></button><label class="media-output-mode"><span></span><span class="runtime-settings-select-shell"><select class="runtime-settings-select"><option value="splice"></option><option value="gradual"></option></select></span></label><p class="media-output-error" role="alert" hidden></p>';
     const find = s => root.querySelector(s);
     const nodes = {heading:find(".media-output-heading"),status:find(".media-output-status"),note:find(".media-output-note"),targets:find(".media-output-targets"),toggle:find(".media-output-toggle"),retry:find(".media-output-retry"),mode:find(".media-output-mode"),select:find("select"),error:find(".media-output-error")};
     nodes.pipeline=document.createElement("button");nodes.pipeline.type="button";
@@ -155,21 +155,23 @@
         text(nodes.status,t(`cast.waiting.${output.waiting_reason}`));
       text(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"purek.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "purek.output.unverified" : "mediaOutput.chooseHint"));
       renderCapabilities(output, network, t);
-      const localTest=standalone();
+      const localTest=standalone(), nativePreview=output.target==="native";
       if(localTest && phase==="streaming")text(nodes.status,t("mediaOutput.pipelinePreview"));
+      if(nativePreview && phase==="error")text(nodes.status,t("mediaOutput.pipelineInterrupted"));
       nodes.pipeline.hidden=!host||(!localTest&&!canTestPipeline());
       nodes.pipeline.disabled=pending||output.busy;
       nodes.pipeline.title=t("mediaOutput.standaloneHint");
       text(nodes.pipeline,t(nodes.pipeline.hasAttribute("aria-busy")?"mediaOutput.working":localTest?"mediaOutput.pipelineStop":"mediaOutput.pipelineTest"));
       nodes.targets.hidden = !host;
-      nodes.toggle.checked=!localTest && (network || waiting);
+      // A local pipeline preview does not select DLNA, on any mirrored surface.
+      nodes.toggle.checked=!nativePreview && (network || waiting);
       nodes.toggle.setAttribute("aria-label",t("mediaOutput.dlna")+(!network&&noDevice?` · ${t("mediaOutput.status.notConnected")}`:""));
-      nodes.toggle.disabled=pending||output.busy||localTest||(!network&&noDevice);
-      nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":localTest?"mediaOutput.pipelineStop":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
+      nodes.toggle.disabled=pending||output.busy||nativePreview||(!network&&noDevice);
+      nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineStop":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
       const trackError = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output.last_error)
         ? `cast.error.${output.last_error}` : null;
       nodes.retry.hidden=!host||!network||!output.last_error||Boolean(trackError && phase!=="error");
-      text(nodes.retry,t(nodes.retry.hasAttribute("aria-busy")?"mediaOutput.working":"mediaOutput.retry"));
+      text(nodes.retry,t(nodes.retry.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineRetry":"mediaOutput.retry"));
       nodes.retry.disabled=pending||output.busy;
       nodes.mode.hidden = !network || root.dataset.mediaOutput === "console";
       text(nodes.mode.firstElementChild,t("mediaOutput.mode"));

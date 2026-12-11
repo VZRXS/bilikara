@@ -18,7 +18,11 @@
   const watched = new Set();
   let frame = null, attached = false, inset = 0;
   let nativeBusy = false, nativeDirty = false, nativeSignature = "", lifecycle = 0, dockSequence = 0;
-  const nativeChanges = scope.MutationObserver ? new scope.MutationObserver(schedule) : null;
+  const nativeChanges = scope.MutationObserver ? new scope.MutationObserver(records => {
+    // The indicator is output of this observer, never a native-dock input.
+    // Its fade/hidden writes must not schedule themselves again while idle.
+    if (records.some(record => !indicator?.contains(record.target))) schedule();
+  }) : null;
   function accentRGB() {
     const value = scope.getComputedStyle(root).getPropertyValue('--accent').trim();
     if (!scope.CSS.supports('color', value)) throw new Error('ios_dock_accent');
@@ -72,14 +76,17 @@
       if (result.native_back === true) root.dataset.iosNativeBack = "true";
       else delete root.dataset.iosNativeBack;
       const height = `${Math.ceil(result.height)}px`;
-      if (root.style.getPropertyValue("--ios-native-dock-height") !== height) root.style.setProperty("--ios-native-dock-height", height);
+      const changed = root.style.getPropertyValue("--ios-native-dock-height") !== height;
+      if (changed) { root.style.setProperty("--ios-native-dock-height", height); schedule(); }
       dock.setAttribute("aria-hidden", "true");
     } catch {
       if (generation === lifecycle) {
+        const wasNative = root.dataset.iosNativeDock === "true";
         delete root.dataset.iosNativeDock;
         delete root.dataset.iosNativeBack;
         root.style.removeProperty("--ios-native-dock-height");
         dock.removeAttribute("aria-hidden");
+        if (wasNative) schedule();
       }
     } finally {nativeBusy = false; if (nativeDirty && attached) schedule();}
   }
@@ -118,6 +125,7 @@
     // Focus and native viewport panning may change visibility without changing
     // the keyboard inset. Recheck on those events; reveal is a no-op if visible.
     if (inset > 0 && !focused.closest("[inert], [hidden]")) reveal(focused);
+    syncScrollIndicator();
   }
   const FOCUS_ROOM = 4; // Reveal margin; mobile focus paints inside the field/pill.
   function pixels(value) {
@@ -129,11 +137,13 @@
   // the bottom safe area, native dock or Web dock where they rise above it.
   function visibleBand() {
     const style = scope.getComputedStyle?.(root);
-    const top = viewport.offsetTop + pixels(style?.getPropertyValue("--ios-safe-top"));
-    let bottom = viewport.offsetTop + viewport.height;
+    const offsetTop = Number.isFinite(viewport?.offsetTop) ? viewport.offsetTop : 0;
+    const height = Number.isFinite(viewport?.height) && viewport.height > 0 ? viewport.height : scope.innerHeight;
+    const top = offsetTop + pixels(style?.getPropertyValue("--ios-safe-top"));
+    let bottom = offsetTop + height;
     const nativeDock = root.dataset.iosNativeDock === "true" ? pixels(root.style.getPropertyValue?.("--ios-native-dock-height")) : 0;
     const screenBottom = pixels(style?.getPropertyValue("--ios-safe-bottom"));
-    bottom = Math.min(bottom, viewport.offsetTop + scope.innerHeight - Math.max(nativeDock, screenBottom));
+    bottom = Math.min(bottom, offsetTop + scope.innerHeight - Math.max(nativeDock, screenBottom));
     // Only the portrait bottom dock occludes rows; other layouts place it aside.
     if (dock && !nativeDock && root.dataset.hostLayout === "portrait" && dock.getClientRects?.().length) {
       const dockTop = dock.getBoundingClientRect().top;
@@ -174,6 +184,83 @@
     if (owner) owner.scrollTop += Math.round(delta);
     else focused.scrollIntoView({block: "nearest", inline: "nearest"});
   }
+  // A native Glass dock overlays continuous Web content. Keep its scroll
+  // indicator in the genuinely unobscured band without cloning content or
+  // replacing scrolling, keyboard/VoiceOver semantics or the media tree.
+  let indicator = null, indicatorOwner = null, indicatorResize = null, indicatorIdle = null;
+  function resetScrollIndicator(remove = false) {
+    indicatorOwner?.removeAttribute("data-ios-scroll-indicator");
+    indicatorOwner = null;
+    indicatorResize?.disconnect();
+    if (indicatorIdle !== null) scope.clearTimeout(indicatorIdle);
+    indicatorIdle = null;
+    if (indicator) {
+      if (!indicator.hidden) indicator.hidden = true;
+      if (indicator.classList.contains("is-scrolling")) indicator.classList.remove("is-scrolling");
+    }
+    if (remove) { indicator?.remove(); indicator = null; }
+  }
+  function continuousScrollOwner() {
+    if (root.dataset.iosNativeDock !== "true" || !scope.CSS?.supports("scrollbar-width", "none") || root.dataset.hostLayout !== "portrait"
+      || root.dataset.hostNavigationTransition === "true" || root.dataset.hostSubtabMotion === "true"
+      || scope.document.fullscreenElement || scope.document.body.classList.contains("is-tauri-fullscreen-active")) return null;
+    const modals = scope.document.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden]):not(.hidden)');
+    if ([...modals].some(node => node.getClientRects().length && scope.getComputedStyle(node).visibility !== "hidden")) return null;
+    let selector;
+    if (root.dataset.hostPage === "my") selector = root.dataset.hostSettings === "true"
+      ? "#host-workspace-settings .settings-workspace-body" : "#android-my-scroll";
+    else if (root.dataset.hostPage === "queue") selector = [
+      "#host-workspace-queue .list-stage.is-whole-list-scrollable",
+      "#host-workspace-queue .list-stage:not(.is-whole-list-scrollable) > .playlist",
+      "#host-workspace-history .history-list",
+    ].join(",");
+    else if (root.dataset.hostPage === "playback") selector = '.app-shell[data-stage-controls-layout="inline"] #stage-control-tray';
+    else return null; // Resident pagers and editing footers retain bounded owners.
+    return [...scope.document.querySelectorAll(selector)].find(node => !node.closest("[hidden], [inert]")
+      && node.getClientRects().length && scope.getComputedStyle(node).visibility !== "hidden") || null;
+  }
+  function syncScrollIndicator() {
+    const owner = continuousScrollOwner();
+    if (!owner) { resetScrollIndicator(); return; }
+    if (owner !== indicatorOwner) {
+      resetScrollIndicator();
+      indicatorOwner = owner;
+      owner.setAttribute("data-ios-scroll-indicator", "");
+      if (!indicatorResize && scope.ResizeObserver) indicatorResize = new scope.ResizeObserver(schedule);
+      indicatorResize?.observe(owner);
+    }
+    if (!indicator) {
+      indicator = scope.document.createElement("div");
+      indicator.className = "ios-page-scroll-indicator";
+      indicator.setAttribute("aria-hidden", "true");
+      indicator.setAttribute("inert", "");
+      scope.document.body.append(indicator);
+    }
+    const rect = owner.getBoundingClientRect(), band = visibleBand();
+    const top = Math.max(rect.top, band.top), bottom = Math.min(rect.bottom, band.bottom);
+    const height = Math.max(0, bottom - top), range = Math.max(0, owner.scrollHeight - owner.clientHeight);
+    const hidden = height <= 0 || range <= 1;
+    if (indicator.hidden !== hidden) indicator.hidden = hidden;
+    if (hidden) return;
+    const thumb = Math.min(height, Math.max(24, height * height / (range + height)));
+    const progress = Math.max(0, Math.min(1, owner.scrollTop / range));
+    indicator.style.top = `${top}px`;
+    indicator.style.left = `${Math.min(rect.right, scope.innerWidth) - 5}px`;
+    indicator.style.height = `${height}px`;
+    indicator.style.setProperty("--ios-scroll-thumb-size", `${thumb}px`);
+    indicator.style.setProperty("--ios-scroll-thumb-offset", `${progress * (height - thumb)}px`);
+  }
+  function onScroll(event) {
+    if (event?.target === indicatorOwner && indicator) {
+      if (!indicator.classList.contains("is-scrolling")) indicator.classList.add("is-scrolling");
+      if (indicatorIdle !== null) scope.clearTimeout(indicatorIdle);
+      indicatorIdle = scope.setTimeout(() => {
+        indicatorIdle = null;
+        if (indicator?.classList.contains("is-scrolling")) indicator.classList.remove("is-scrolling");
+      }, 650);
+    }
+    schedule();
+  }
   function schedule() {
     if (attached && frame === null) frame = scope.requestAnimationFrame(update);
   }
@@ -181,7 +268,7 @@
     if (attached) return;
     attached = true; lifecycle++; nativeSignature = "";
     if (scope.BilikaraIosPlatform?.syncDock) {
-      nativeChanges?.observe(root, {attributes: true, attributeFilter: ["data-theme", "data-host-layout", "data-host-page", "data-host-settings"]});
+      nativeChanges?.observe(root, {attributes: true, attributeFilter: ["data-theme", "data-host-layout", "data-host-page", "data-host-settings", "data-host-navigation-transition", "data-host-subtab-motion"]});
       // Observe dynamic modals too. Attribute filters exclude style writes
       // from our own geometry measurement and avoid a self-triggered loop.
       nativeChanges?.observe(scope.document.body, {subtree: true, childList: true, characterData: true,
@@ -192,7 +279,7 @@
     scope.addEventListener("resize", schedule);
     scope.document.addEventListener("focusin", schedule);
     scope.document.addEventListener("focusout", schedule);
-    scope.document.addEventListener("scroll", schedule, true);
+    scope.document.addEventListener("scroll", onScroll, true);
     scope.document.addEventListener("bilikara:i18n", schedule);
     scope.document.fonts?.addEventListener?.("loadingdone", schedule);
     scope.document.fonts?.ready.then(schedule);
@@ -204,6 +291,7 @@
   }
   function stop() {
     attached = false; lifecycle++; nativeChanges?.disconnect();
+    resetScrollIndicator(true);
     delete root.dataset.iosNativeDock;
     delete root.dataset.iosNativeBack;
     root.style.removeProperty("--ios-native-dock-height");
@@ -213,7 +301,7 @@
     scope.removeEventListener("resize", schedule);
     scope.document.removeEventListener("focusin", schedule);
     scope.document.removeEventListener("focusout", schedule);
-    scope.document.removeEventListener("scroll", schedule, true);
+    scope.document.removeEventListener("scroll", onScroll, true);
     scope.document.removeEventListener("bilikara:i18n", schedule);
     scope.document.fonts?.removeEventListener?.("loadingdone", schedule);
     mutations?.disconnect(); resize?.disconnect(); watched.clear();
