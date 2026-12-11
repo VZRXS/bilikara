@@ -9,24 +9,8 @@
       !(major && Number(major[1]) <= 83) && typeof bridge?.postMessage === "function";
   }
 
-  function classify(raw, localUrls = [], now = Date.now()) {
-    if (typeof raw !== "string" || raw.length > 512 || /\s/.test(raw)) return {kind: "invalid"};
-    const room = /^https:\/\/rtc\.kevinx96\.icu\/remote(?:\.html)?#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=([1-9]\d{0,15})$/.exec(raw);
-    if (room && Number.isSafeInteger(Number(room[1]))) {
-      return Number(room[1]) > now ? {kind: "public", target: raw.replace("/remote.html#", "/remote#")} : {kind: "expired"};
-    }
-    const lan = /^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):([1-9]\d{0,4})\/remote(?:\/|\.html)?$/.exec(raw);
-    if (!lan || Number(lan[2]) > 65535) return {kind: "invalid"};
-    const parts = lan[1].split(".");
-    if (parts.some(s => String(Number(s)) !== s || Number(s) > 255)) return {kind: "invalid"};
-    const [a, b] = parts.map(Number);
-    if (a === 127 || localUrls.some(value => {
-      try { return new URL(value).hostname === lan[1]; } catch { return false; }
-    })) return {kind: "self"};
-    if (!(a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 ||
-      a === 169 && b === 254 || a === 100 && b >= 64 && b <= 127)) return {kind: "invalid"};
-    return {kind: "lan", target: `http://${lan[1]}:${lan[2]}/remote`};
-  }
+  const classify = (typeof module === "object" && module.exports
+    ? require("./ktv-scanner.js") : window.BilikaraKtvScanner).classifyRemoteTarget;
 
   function castIdle(cast) {
     return cast?.phase === "idle" && cast.busy === false && cast.connected === false &&

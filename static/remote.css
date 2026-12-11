@@ -607,7 +607,8 @@ h1 {
 
 .remote-reconnect-button[hidden] { display: none; }
 .remote-reconnect-button:disabled { cursor: wait; }
-#remote-issue-reconnect { margin-inline-start: 6px; pointer-events: auto; }
+#remote-issue-reconnect, #remote-issue-rescan { margin-inline-start: 6px; pointer-events: auto; }
+.internet-remote-join-card button[hidden] { display: none; }
 
 .remote-menu-status-info {
   flex: 0 0 auto;

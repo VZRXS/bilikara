@@ -162,6 +162,7 @@ const state = {
   remoteQrSectionOpen: false,
   remoteSettingsSectionOpen: false,
   remoteConnectionPhase: "connecting",
+  lanDisplaySuspended: document.hidden && window.BilikaraRemoteTransport?.mode !== "internet",
   remoteConnectionOfflineTimer: null,
   remoteConnectionFailureStartedAt: null,
   remoteIssueSignatures: new Set(),
@@ -1383,6 +1384,7 @@ function syncRemoteConnectionIndicator(phase) {
 }
 
 function renderRemoteConnectionStatus() {
+  if (state.lanDisplaySuspended) return;
   const phase = normalizeRemoteConnectionPhase(state.remoteConnectionPhase);
   const statusText = t(remoteConnectionStatusKey(phase));
   if (elements.menuReconnect) {
@@ -1395,11 +1397,12 @@ function renderRemoteConnectionStatus() {
       button.disabled = busy;
       if (busy) button.setAttribute("aria-busy", "true");
       else button.removeAttribute("aria-busy");
-      button.dataset.i18n = busy ? "remote.reconnecting" : "remote.reconnect";
+      button.dataset.i18n = busy ? "remote.reconnecting" : state.lanRecoveryFailed ? "remoteMode.retry" : "remote.reconnect";
       setTextContent(button, button.dataset.i18n);
     }
     if (state.toastOffersReconnect) {
       if (phase === "connected" && !busy) setAppMessage("");
+      else if (state.lanRecoveryFailed) setTextContent(elements.toastMessage, state.rescanErrorKey || "remote.resumeLanFailed");
       else if (state.remoteOfflineToast) setTextContent(elements.toastMessage, "remote.connectionOfflineToast");
     }
   }
@@ -1604,6 +1607,7 @@ window.addEventListener("remote-connection-ready", () => {
 
 async function reconnectRemote() {
   if (state.finishManualReconnect) return;
+  state.rescanErrorKey = "";
   const transport = window.BilikaraRemoteTransport;
   let timer;
   const completion = new Promise(resolve => {
@@ -1644,6 +1648,8 @@ function setFormMessage(message, isError = false) {
 }
 
 function setAppMessage(message, isError = false, offerReconnect = false) {
+  if (state.lanDisplaySuspended && (offerReconnect || (!message && state.toastOffersReconnect))) return;
+  if (state.lanRecoveryFailed && message === t("remote.connectionOfflineToast")) message = t("remote.resumeLanFailed");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
     return;
@@ -1659,6 +1665,8 @@ function setAppMessage(message, isError = false, offerReconnect = false) {
   state.toastOffersReconnect = Boolean(offerReconnect && (transport?.mode !== "internet" || transport.reconnectNow));
   state.remoteOfflineToast = state.toastOffersReconnect && message === t("remote.connectionOfflineToast");
   if (elements.issueReconnect) elements.issueReconnect.hidden = !state.toastOffersReconnect;
+  const rescan = document.getElementById("remote-issue-rescan");
+  if (rescan) rescan.hidden = !(state.lanRecoveryFailed && state.toastOffersReconnect);
   elements.appToast.classList.toggle("has-reconnect-action", state.toastOffersReconnect);
   elements.appToast.classList.toggle("is-error", Boolean(isError));
   elements.appToast.classList.toggle("hidden", !message);
@@ -1988,10 +1996,13 @@ async function fetchRemoteIdentity({ showExpired = false } = {}) {
   state.remoteIdentityChecking = true;
   state.remoteIdentityError = "";
   renderRemoteIdentity();
+  const controller = window.BilikaraRemoteTransport?.mode === "internet" ? null : new AbortController();
+  const deadline = controller && window.setTimeout(() => controller.abort(), 4000);
   try {
     const response = await fetch("/api/remote-identity", {
       cache: "no-store",
       credentials: "same-origin",
+      signal: controller?.signal,
       headers: clientHeaders(),
     });
     const payload = await response.json();
@@ -2000,15 +2011,18 @@ async function fetchRemoteIdentity({ showExpired = false } = {}) {
       throw new Error(localizedApiMessage(payload.error) || t("error.requestFailed"));
     }
     applyRemoteIdentity(payload.data);
+    state.retryIdentityOnConnect = false;
     if (showExpired && !state.remoteIdentity.registered) {
       state.remoteIdentityError = t("remoteIdentity.expired");
       renderRemoteIdentity();
     }
   } catch (error) {
-    state.remoteIdentity = normalizedRemoteIdentity(null);
+    state.retryIdentityOnConnect = true;
     state.remoteIdentityChecking = false;
     state.remoteIdentityError = error?.message || t("error.requestFailed");
     renderRemoteIdentity();
+  } finally {
+    if (controller) window.clearTimeout(deadline);
   }
 }
 
@@ -3127,8 +3141,18 @@ async function submitAddRequestWithDuplicateConfirm(url, position, requesterName
 
 async function fetchState(options = {}) {
   const { force = true } = options;
-  const response = await fetch("/api/state", { headers: clientHeaders() });
-  const payload = await response.json();
+  const controller = window.BilikaraRemoteTransport?.mode === "internet" ? null : new AbortController();
+  const reads = state.lanSnapshotReads || (state.lanSnapshotReads = new Set());
+  if (controller) reads.add(controller);
+  const timer = controller && window.setTimeout(() => controller.abort(), 4000);
+  let response, payload;
+  try {
+    response = await fetch("/api/state", { headers: clientHeaders(), signal: controller?.signal, cache:"no-store" });
+    payload = await response.json();
+    if (controller?.signal.aborted) throw new Error(t("error.stateFailed"));
+  } finally {
+    if (controller) { window.clearTimeout(timer); reads.delete(controller); }
+  }
   if (reenterExpiredLocalRemote(response, payload)) return;
   if (!response.ok || !payload.ok) {
     throw new Error(localizedApiMessage(payload.error) || t("error.stateFailed"));
@@ -3245,7 +3269,7 @@ function scheduleStateFallbackRefresh(delayMs = stateFallbackRefreshMs) {
 }
 
 async function refreshCacheStatusOnly() {
-  if (state.eventStreamHealthy || state.stateFallbackFetchInFlight) {
+  if (state.eventStreamHealthy || state.stateFallbackFetchInFlight || state.foregroundProbe) {
     return;
   }
   state.stateFallbackFetchInFlight = true;
@@ -3278,7 +3302,7 @@ function armRemoteConnectionOfflineGrace() {
   state.remoteConnectionOfflineTimer = window.setTimeout(() => {
     state.remoteConnectionOfflineTimer = null;
     if (
-      state.eventStreamHealthy
+      state.eventStreamHealthy || state.lanDisplaySuspended || state.foregroundProbe || state.foregroundWindow
       || state.remoteConnectionFailureStartedAt !== startedAt
     ) {
       return;
@@ -3541,11 +3565,16 @@ function reportNativeRemoteConnection(event, receivedRevision = null) {
 }
 
 function armNativeEventStreamWatchdog(source) {
-  if (!state.data?.capabilities?.event_heartbeat) return;
   state.eventStreamLastFrameAt = Date.now();
+  if (!state.data?.capabilities?.event_heartbeat) return;
   window.clearTimeout(state.eventStreamWatchdog);
   state.eventStreamWatchdog = window.setTimeout(() => {
     if (state.eventSource !== source) return;
+    if (state.foregroundProbe) return;
+    if (!document.hidden && Date.now() - state.eventStreamLastFrameAt > nativeEventStreamDeadlineMs + 5000) {
+      void recoverLanForeground();
+      return;
+    }
     reportNativeRemoteConnection("stale");
     // A silently stalled stream is lost like an erroring one.
     window.BilikaraKtvRemote?.away();
@@ -3579,7 +3608,7 @@ function scheduleEventStreamReconnect() {
   const delayMs = eventStreamReconnectDelayMs(baseDelayMs);
   state.eventStreamReconnectTimer = window.setTimeout(() => {
     state.eventStreamReconnectTimer = null;
-    connectStateStream();
+    if (!state.foregroundProbe) connectStateStream();
   }, delayMs);
   state.eventStreamRetryMs = Math.min(eventStreamMaxRetryMs, baseDelayMs * 2);
   return delayMs;
@@ -3609,6 +3638,17 @@ function remoteConnectionRecoveryPhase() {
     : "reconnecting";
 }
 
+function startLanRecoveryWindow() {
+  if (state.lanDisplaySuspended || state.foregroundWindow || state.lanRecoveryFailed) return;
+  state.foregroundWindow = window.setTimeout(() => {
+    state.foregroundWindow = null;
+    if (state.lanDisplaySuspended || state.eventStreamHealthy) return;
+    state.lanRecoveryFailed = true;
+    setRemoteConnectionPhase("offline");
+    setAppMessage(t("remote.resumeLanFailed"), true, true);
+  }, 30_000);
+}
+
 function connectStateStream() {
   const recoveryPhase = remoteConnectionRecoveryPhase();
   if (typeof window.EventSource !== "function") {
@@ -3628,6 +3668,13 @@ function connectStateStream() {
   const pageKey = state.clientId.startsWith("weak-") ? "" : state.clientId;
   const source = new window.EventSource(`/api/events?client_id=${encodeURIComponent(pageKey)}&ktv_seq=${ktvSeq}`);
   state.eventSource = source;
+  if (window.BilikaraRemoteTransport?.mode !== "internet") {
+    state.eventStreamWatchdog = window.setTimeout(() => {
+      if (state.eventSource !== source || state.eventStreamHealthy) return;
+      startLanRecoveryWindow();
+      streamLost();
+    }, 8000);
+  }
   source.addEventListener("ktv", event => {
     if (state.eventSource!==source) return;
     try {window.BilikaraKtvRemote?.presence(JSON.parse(event.data));} catch { /* malformed private frame */ }
@@ -3646,9 +3693,21 @@ function connectStateStream() {
         reportNativeRemoteConnection("out_of_order", Number(snapshot.state_revision));
         return;
       }
-      if (!state.eventStreamHealthy) reportNativeRemoteConnection("connected");
+      const firstFrame = !state.eventStreamHealthy;
+      if (firstFrame) reportNativeRemoteConnection("connected");
       state.eventStreamHealthy = true;
       if (window.BilikaraRemoteTransport?.mode !== "internet") {
+        if (firstFrame && state.retryIdentityOnConnect && !state.remoteIdentityChecking) {
+          void fetchRemoteIdentity();
+        }
+        window.clearTimeout(state.eventStreamWatchdog);
+        window.clearTimeout(state.foregroundWindow);
+        state.foregroundWindow = null;
+        if (state.lanRecoveryFailed) {
+          state.lanRecoveryFailed = false;
+          state.rescanErrorKey = "";
+          setAppMessage("");
+        }
         state.finishManualReconnect?.(true);
         state.remoteReconnectNeedsSnapshot = false;
       }
@@ -3676,7 +3735,7 @@ function connectStateStream() {
     } catch { /* Invalid heartbeats cannot extend the liveness deadline. */ }
   });
 
-  source.addEventListener("error", () => {
+  function streamLost() {
     if (state.eventSource !== source) {
       return;
     }
@@ -3691,7 +3750,8 @@ function connectStateStream() {
     }
     const reconnectDelayMs = scheduleEventStreamReconnect();
     scheduleStateFallbackRefresh(reconnectDelayMs + stateFallbackRefreshMs);
-  });
+  }
+  source.addEventListener("error", streamLost);
 }
 
 async function searchGatchaCache(query, {offset = 0, limit = 18} = {}) {
@@ -10033,6 +10093,80 @@ if (modeExit && typeof modeBridge?.postMessage === "function" &&
 
 elements.menuReconnect?.addEventListener("click", reconnectRemote);
 elements.issueReconnect?.addEventListener("click", reconnectRemote);
+const leaveRoomButton = document.getElementById("remote-menu-leave");
+if (window.BilikaraRemoteTransport?.leaveBrowserRoom && leaveRoomButton) {
+  leaveRoomButton.hidden = false;
+  leaveRoomButton.addEventListener("click", async () => {
+    if (leaveRoomButton.disabled) return;
+    leaveRoomButton.disabled = true;
+    leaveRoomButton.setAttribute("aria-busy", "true");
+    try {
+      await window.BilikaraRemoteTransport.leaveBrowserRoom();
+    } finally {
+      leaveRoomButton.disabled = false;
+      leaveRoomButton.removeAttribute("aria-busy");
+    }
+  });
+}
+const rescanPhoto = document.getElementById("remote-rescan-photo");
+const lanRescanButton = document.getElementById("remote-issue-rescan");
+if (!state.remoteModeExitAvailable && lanRescanButton) {
+  lanRescanButton.dataset.i18nAriaLabel = "remote.photoRescan";
+}
+let rescanButton;
+let scanningPhoto = false;
+function rescanRemote() {
+  if (state.remoteModeExitAvailable && modeBridge) {
+    modeBridge.postMessage(JSON.stringify({action:"rescan-remote-mode"}));
+    return;
+  }
+  rescanButton = document.querySelector(".internet-remote-join-overlay:not(.hidden) [data-browser-rescan]")
+    || lanRescanButton;
+  if (!scanningPhoto && !rescanButton.disabled) rescanPhoto.click();
+}
+window.addEventListener("remote-rescan", rescanRemote);
+lanRescanButton?.addEventListener("click", rescanRemote);
+rescanPhoto?.addEventListener("change", async () => {
+  const file = rescanPhoto.files[0], button = rescanButton;
+  if (!file || !button || button.disabled || scanningPhoto) return;
+  scanningPhoto = true;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.dataset.i18n = "remote.photoReading";
+  setTextContent(button, button.dataset.i18n);
+  try {
+    const scanner = window.BilikaraKtvScanner.create({onDecode(raw) {
+      const result = window.BilikaraKtvScanner.classifyRemoteTarget(raw);
+      if (!result.target) throw Object.assign(new Error(), {copyKey:`remoteMode.${result.kind}`});
+      window.BilikaraRemoteTransport?.forgetRoom?.();
+      // A new invitation on the same public path must start a new document.
+      if (new URL(result.target).pathname === location.pathname && new URL(result.target).origin === location.origin) {
+        history.replaceState(null, "", result.target);
+        location.reload();
+      } else location.assign(result.target);
+    }});
+    await scanner.file(file);
+  } catch (error) {
+    const key = error.copyKey || `ktv.error.${error.code || "qr_read"}`;
+    const form = button.closest("form");
+    if (form) {
+      const message = form.querySelector("[data-photo-error]");
+      message.dataset.i18n = key;
+      setTextContent(message, key);
+      message.hidden = false;
+    } else {
+      state.rescanErrorKey = key;
+      setAppMessage(t(key), true, true);
+    }
+  } finally {
+    scanningPhoto = false;
+    rescanPhoto.value = "";
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.dataset.i18n = "remoteMode.rescan";
+    setTextContent(button, button.dataset.i18n);
+  }
+});
 elements.remoteMenuToggle?.addEventListener("click", () => {
   setRemoteMenuOpen(!state.remoteMenuOpen);
 });
@@ -11023,19 +11157,44 @@ window.addEventListener("bilikara:requester-appearance", () => {
   if (playbackSheetIsOpen()) schedulePlaybackSheetAdaptiveLayout({ force: true });
 });
 
+async function recoverLanForeground() {
+  if (window.BilikaraRemoteTransport?.mode === "internet" || document.hidden || !state.lanStreamStarted ||
+      state.foregroundProbe || state.finishManualReconnect) return;
+  const now = Date.now();
+  const healthy = () => state.eventStreamHealthy && state.eventSource?.readyState === 1;
+  if ((healthy() && now - state.eventStreamLastFrameAt < 3000) || now - state.lastLanForeground < 1000) return;
+  state.lastLanForeground = now;
+  state.foregroundProbe = true;
+  state.lanSnapshotReads?.forEach(controller => controller.abort());
+  clearStateFallbackTimer();
+  clearEventStreamReconnectTimer();
+  try {
+    await fetchState({ force: false });
+    const maxAge = state.data?.capabilities?.event_heartbeat ? nativeEventStreamDeadlineMs : 15_000;
+    if (healthy() && Date.now() - state.eventStreamLastFrameAt < maxAge) return;
+  } catch { /* The old stream can look open even after a failed probe. */ }
+  finally { state.foregroundProbe = false; }
+  if (state.disconnectSent || state.remoteSessionReentering || state.finishManualReconnect) return;
+  startLanRecoveryWindow();
+  window.BilikaraKtvRemote?.away();
+  state.eventStreamRetryMs = eventStreamInitialRetryMs;
+  connectStateStream();
+}
+
 document.addEventListener("visibilitychange", () => {
+  if (window.BilikaraRemoteTransport?.mode !== "internet") {
+    state.lanDisplaySuspended = document.hidden;
+    if (document.hidden) {
+      window.clearTimeout(state.foregroundWindow);
+      state.foregroundWindow = null;
+    } else renderRemoteConnectionStatus();
+  }
   if (document.hidden) {
     clearViewportScaleResetTimers();
     blurActiveEditableElement();
     return;
   }
-  // Returning from another App: a stream lost in the background reconnects now
-  // instead of waiting out its backoff, so the KTV presence rebinds in its grace.
-  if (state.eventStreamReconnectTimer && (!state.eventSource || state.eventSource.readyState === 2)) {
-    clearEventStreamReconnectTimer();
-    state.eventStreamRetryMs = eventStreamInitialRetryMs;
-    connectStateStream();
-  }
+  void recoverLanForeground();
   scheduleViewportScaleReset();
 });
 
@@ -11048,10 +11207,9 @@ window.addEventListener("pageshow", event => {
     // Advance the KTV visibility sequence before the stream reconnects with it.
     void window.BilikaraKtvRemote?.restorePage();
     void fetchRemoteIdentity();
-    void fetchState().catch(error => setFormMessage(error.message, true));
-    if(!state.eventSource||state.eventSource.readyState===2)connectStateStream();
-    else{armNativeEventStreamWatchdog(state.eventSource);scheduleStateFallbackRefresh();}
+    if (window.BilikaraRemoteTransport?.mode === "internet" && !state.eventSource) connectStateStream();
   }
+  void recoverLanForeground();
   window.requestAnimationFrame(() => {
     blurActiveEditableElement();
   });
@@ -11059,8 +11217,12 @@ window.addEventListener("pageshow", event => {
 });
 
 window.addEventListener("focus", () => {
+  void recoverLanForeground();
   scheduleViewportScaleReset();
 });
+window.addEventListener("online", recoverLanForeground);
+window.addEventListener("remote-foreground", recoverLanForeground);
+document.addEventListener("resume", recoverLanForeground);
 
 if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", () => {
@@ -11079,8 +11241,6 @@ window.addEventListener("pagehide", event => {
     flushClientPendingRatings();
     clearStateFallbackTimer();
     clearEventStreamReconnectTimer();
-    window.clearTimeout(state.eventStreamWatchdog);
-    state.eventStreamWatchdog=null;
   }else disconnectClient();
 });
 
@@ -11351,6 +11511,7 @@ async function startRemoteSession() {
   } catch (error) {
     setFormMessage(error.message, true);
   }
+  state.lanStreamStarted = true;
   connectStateStream();
 }
 

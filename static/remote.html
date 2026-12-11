@@ -219,6 +219,7 @@
                 <p id="ktv-menu-guidance" data-i18n="ktv.remoteGuide">需要 Host 批准此次协助。照片只在本机识别。</p>
               </div>
             </section>
+            <button type="button" id="remote-menu-leave" class="ghost-button" data-i18n="remote.leaveRoom" hidden>离开房间</button>
           </div>
         </div>
       </header>
@@ -1185,6 +1186,8 @@
 
     <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"><span id="remote-toast-message"></span>
       <button type="button" id="remote-issue-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
+      <button type="button" id="remote-issue-rescan" class="remote-reconnect-button" hidden data-i18n="remoteMode.rescan">重新扫码</button>
+      <input id="remote-rescan-photo" type="file" accept="image/*" hidden>
     </div>
 
     <div id="remote-identity-modal" class="remote-identity-modal hidden" role="dialog" aria-modal="true" aria-labelledby="remote-identity-title">

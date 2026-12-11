@@ -62,8 +62,8 @@ internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: 
     val action = message.opt("action") as? String ?: return@addWebMessageListener
     // Interface path or handshake tag only: no address, room or identity.
     if (action == "fallback-host-page") android.util.Log.i("bilikara", "Remote fallback: ${RemoteBuiltin.reason(message.opt("reason"))}")
-    if (action == "hello" || action == "exit-remote-mode" || action == "fallback-host-page" ||
-        target.isPublic && action in setOf("rescan-remote-mode", "room-form", "room-left")) onAction(action)
+    if (action in setOf("hello", "exit-remote-mode", "rescan-remote-mode", "fallback-host-page") ||
+        target.isPublic && action in setOf("room-form", "room-left")) onAction(action)
   }
 }
 
@@ -114,10 +114,12 @@ class RemoteModeActivity : AppCompatActivity() {
   private var page: WebView? = null
   private var earPlayback: RemoteEarPlayback? = null
   private var resumed = false
+  private val recovery = RemoteDocumentRecovery(android.os.SystemClock::elapsedRealtime)
   private var attempt = 0
   private var checkingBack = false
   private val deadline = RemoteLoadDeadline({ task, ms -> frame.postDelayed(task, ms) }, { frame.removeCallbacks(it) })
   private var exiting = false
+  private var roomLeft = false
   private var leavingRoom: Runnable? = null
   private var cameraRequest: PermissionRequest? = null
   private var cameraPrompt = false
@@ -205,6 +207,15 @@ class RemoteModeActivity : AppCompatActivity() {
     super.onResume()
     resumed = true
     earPlayback?.foregrounded()
+    if (!::target.isInitialized || exiting) return
+    val view = page
+    if (view != null && target.allowsDocument(view.url.orEmpty())) {
+      view.evaluateJavascript("window.dispatchEvent(new Event('remote-foreground'))", null)
+    } else recoverMissingDocument()
+  }
+
+  private fun recoverMissingDocument() {
+    if (!exiting && !isFinishing && !isDestroyed && recovery.takeRetry(resumed)) connect(target)
   }
 
   override fun onPause() {
@@ -276,6 +287,7 @@ class RemoteModeActivity : AppCompatActivity() {
   }
 
   private fun connect(target: RemoteTarget) {
+    recovery.missing = false
     if (target.expires?.let { it <= System.currentTimeMillis() } == true) {
       showError(target, R.string.remote_mode_expired)
       return
@@ -408,7 +420,7 @@ class RemoteModeActivity : AppCompatActivity() {
         "exit-remote-mode" -> leave()
         "rescan-remote-mode" -> leave(true)
         "room-form" -> { roomFormReady = true; claimExit(); revealPublicRoom() }
-        "room-left" -> leavingRoom?.run()
+        "room-left" -> { roomLeft = exiting; leavingRoom?.run() }
         "fallback-host-page" -> fallBack(view)
       }
     }
@@ -471,7 +483,10 @@ class RemoteModeActivity : AppCompatActivity() {
         if (request.isForMainFrame && page === v) showError(target)
       }
       override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
-        if (page === v) showError(target)
+        if (page === v) {
+          showError(target)
+          recoverMissingDocument()
+        }
         return true
       }
     }
@@ -558,7 +573,7 @@ class RemoteModeActivity : AppCompatActivity() {
       leavingRoom = reload
       frame.postDelayed(reload, 3500)
       view.evaluateJavascript("""(()=>{const t=window.BilikaraRemoteTransport;
-        if(t?.leaveAndroidRoom){t.leaveAndroidRoom();return true}
+        if(t?.leaveAndroidRoom){t.leaveAndroidRoom(true);return true}
         t?.disconnect?.();return false})()""") { queued ->
         if (queued != "true" && leavingRoom === reload) reload.run()
       }
@@ -623,6 +638,7 @@ class RemoteModeActivity : AppCompatActivity() {
 
   private fun showError(target: RemoteTarget, reason: Int = R.string.remote_mode_error) {
     if (exiting) { leavingRoom?.run(); return }
+    recovery.missing = reason != R.string.remote_mode_expired
     discardPage()
     frame.removeAllViews()
     frame.addView(LinearLayout(this).apply {
@@ -648,6 +664,34 @@ class RemoteModeActivity : AppCompatActivity() {
     }, LinearLayout.LayoutParams(-1, -1))
   }
 
+  // The error page may have no renderer left to execute leaveAndroidRoom().
+  // Use an offline document at the same origin to remove just this room's key.
+  private fun forgetUnavailableRoom(done: () -> Unit) {
+    val room = target.entry.substringAfter("#room=").substringBefore('&')
+    val key = JSONObject.quote("bilikara.internetRemote.room.$room")
+    val cleanup = WebView(this)
+    page = cleanup
+    cleanup.settings.apply {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      blockNetworkLoads = true
+      allowFileAccess = false
+      allowContentAccess = false
+    }
+    val finish = Runnable { if (page === cleanup) { deadline.cancel(); done() } }
+    deadline.start { finish.run() }
+    cleanup.webViewClient = object : WebViewClient() {
+      override fun onPageFinished(view: WebView, url: String) {
+        if (page === cleanup) view.evaluateJavascript("localStorage.removeItem($key)") { finish.run() }
+      }
+      override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        finish.run()
+        return true
+      }
+    }
+    cleanup.loadDataWithBaseURL(target.origin, "<!doctype html><title></title>", "text/html", "UTF-8", null)
+  }
+
   private fun leave(rescan: Boolean = false) {
     if (exiting) return
     exiting = true
@@ -656,7 +700,12 @@ class RemoteModeActivity : AppCompatActivity() {
       leavingRoom?.let { frame.removeCallbacks(it) }
       leavingRoom = null
       if (target.isPublic) {
-        discardPage { if (!isDestroyed && !isFinishing) ModeRoute.openHost(this, rescan) }
+        fun returnToHost() = discardPage { if (!isDestroyed && !isFinishing) ModeRoute.openHost(this, rescan) }
+        if (roomLeft) returnToHost()
+        else {
+          discardPage()
+          forgetUnavailableRoom(::returnToHost)
+        }
       } else {
         discardPage()
         ModeRoute.openHost(this, rescan)

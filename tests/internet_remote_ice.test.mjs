@@ -11,7 +11,7 @@ const event = (type, values) => Object.assign(new Event(type), values);
 
 // Transport boundaries/UI use isolated fixtures. Load the production owners
 // verbatim; actual native dispatch and real RTC have a separate browser gate.
-function ownerFixture(role, { expires, now, random } = {}) {
+function ownerFixture(role, { expires, now, random, storage = new Map(), room = 'R'.repeat(27), android = false } = {}) {
   class Peer extends EventTarget {
     constructor() {
       super();
@@ -35,13 +35,14 @@ function ownerFixture(role, { expires, now, random } = {}) {
     send(value) { this.frames.push(JSON.parse(value)); }
     close() { this.readyState = 3; }
   }
-  const storage = new Map(), timers = [], events = new EventTarget();
+  const timers = [], events = new EventTarget();
   const sandbox = {
     console, crypto: webcrypto, TextEncoder, Event, CustomEvent, URLSearchParams, URL, Response, btoa, performance, AbortController,
     RTCPeerConnection: Peer, WebSocket: Socket,
     fetch: async () => { throw new Error('Unexpected HTTP request'); },
-    location: { hash: `#room=${'R'.repeat(27)}&join=${'J'.repeat(43)}${expires === undefined ? '' : `&expires=${expires}`}`, href: 'https://remote.example.test/remote.html', origin: 'https://remote.example.test', protocol: 'https:', hostname: 'remote.example.test' },
-    localStorage: { getItem: key => storage.get(key) || '', setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    location: { hash: `#room=${room}&join=${'J'.repeat(43)}${expires === undefined ? '' : `&expires=${expires}`}`, href: 'https://remote.example.test/remote.html', origin: android ? 'https://rtc.kevinx96.icu' : 'https://remote.example.test', protocol: 'https:', hostname: 'remote.example.test' },
+    localStorage: { get length(){return storage.size;}, key:i=>[...storage.keys()][i],
+      getItem: key => storage.get(key) || '', setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     navigator: { onLine: true }, addEventListener: events.addEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events),
     // Deterministically reach the production gathering deadline; no long timers
     // or authentication retries escape this isolated fixture.
@@ -54,6 +55,7 @@ function ownerFixture(role, { expires, now, random } = {}) {
     document: { readyState: 'loading', addEventListener() {}, documentElement: { dataset: {} } },
   };
   sandbox.window = sandbox;
+  if (android) { sandbox.BilikaraRemoteMode = {postMessage(){}}; sandbox.history = {replaceState(){}}; }
   if (now) sandbox.Date = class extends Date { static now() { return now(); } };
   if (random) sandbox.Math = Object.assign(Object.create(Math), {random});
   const context = vm.createContext(sandbox);
@@ -623,6 +625,45 @@ async function authorizeRemoteFixture(owner) {
   await tick();
   assert.equal(owner.state.sessionReady, true);
 }
+
+test('room credentials are isolated, capped and retired on rejection, terminal close, expiry and native exit', async () => {
+  const prefix='bilikara.internetRemote.room.', key=prefix+'R'.repeat(27);
+  for (const reason of ['wrong_password',4003,4004,'expiry','leave']) {
+    let time=1_000_000;
+    const storage=new Map([[prefix+'old',JSON.stringify({password:'old-password',expires:time-1})]]);
+    const options={storage,now:()=>time,expires:time+48*3600_000,android:reason==='leave'};
+    const {owner,sandbox,timers}=ownerFixture('remote',options);
+    await authorizeRemoteFixture(owner);
+    assert.equal(storage.has(prefix+'old'),false);
+    const saved=JSON.parse(storage.get(key));
+    assert.equal(saved.password,'test-only');
+    assert.equal(saved.expires,time+24*3600_000);
+    assert.equal(ownerFixture('remote',{...options,room:'S'.repeat(27)}).owner.state.password,'');
+    assert.equal(ownerFixture('remote',options).owner.state.password,'test-only');
+    if(reason==='wrong_password') owner.handleDataMessage({type:'auth.failed',reason});
+    else if(reason==='leave') await sandbox.BilikaraRemoteTransport.leaveAndroidRoom();
+    else if(reason==='expiry'){
+      time=saved.expires;
+      timers.findLast(task=>task.ms===24*3600_000&&!task.cancelled).fn();
+    } else owner.state.socket.dispatchEvent(event('close',{code:reason}));
+    assert.equal(storage.has(key),false,String(reason));
+  }
+});
+
+test('foreground events restart an exhausted recovery budget with one signaling attempt', async () => {
+  let time=1_000_000;
+  const {owner,sandbox}=ownerFixture('remote',{now:()=>time,expires:time+3600_000});
+  await authorizeRemoteFixture(owner);
+  owner.scheduleReconnect();
+  time+=16*60_000;
+  owner.state.reconnectTimer.fn();
+  assert.equal(owner.state.socket,null);
+  sandbox.dispatchEvent(new Event('online'));
+  const retry=owner.state.socket;
+  assert.ok(retry);
+  for(const type of ['pageshow','focus','remote-foreground']) sandbox.dispatchEvent(new Event(type));
+  assert.equal(owner.state.socket,retry);
+});
 
 test('one established Remote peer loss keeps one reconnect timer in any close order', async () => {
   for (const order of [['control','bulk','peer'], ['bulk','peer','control'], ['peer','control','bulk']]) {

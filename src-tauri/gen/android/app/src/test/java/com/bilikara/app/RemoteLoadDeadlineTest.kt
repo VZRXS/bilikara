@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteLoadDeadlineTest {
+  @Test fun rendererLossRetriesOnceOnReturnAndDoesNotLoopOnFailure() {
+    var now = 0L
+    val recovery = RemoteDocumentRecovery { now }
+    assertFalse(recovery.takeRetry(true))
+    recovery.missing = true
+    assertFalse(recovery.takeRetry(false))
+    assertTrue(recovery.takeRetry(true))
+    assertFalse(recovery.takeRetry(true))
+    recovery.missing = true
+    now = 59_999L
+    assertFalse(recovery.takeRetry(true))
+    now++
+    assertTrue(recovery.takeRetry(true))
+  }
   private class Clock {
     var now = 0L
     val tasks = mutableMapOf<Runnable, Long>()
