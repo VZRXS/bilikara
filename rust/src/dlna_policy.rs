@@ -603,6 +603,7 @@ pub enum SoapAction {
     Pause,
     Seek,
     GetTransportInfo,
+    GetMediaInfo,
     GetPositionInfo,
     SetNextAVTransportURI,
     GetVolume,
@@ -620,6 +621,7 @@ impl SoapAction {
             Self::Pause => "Pause",
             Self::Seek => "Seek",
             Self::GetTransportInfo => "GetTransportInfo",
+            Self::GetMediaInfo => "GetMediaInfo",
             Self::GetPositionInfo => "GetPositionInfo",
             Self::SetNextAVTransportURI => "SetNextAVTransportURI",
             Self::GetVolume => "GetVolume",
@@ -846,6 +848,15 @@ fn response_fields(source: &str, action: SoapAction) -> Result<Vec<(String, Stri
             )
         })
         .collect())
+}
+
+/// Raw receiver input for immediate comparison. Never include it in diagnostics.
+pub fn parse_current_uri(source: &str) -> Result<String, PolicyError> {
+    response_fields(source, SoapAction::GetMediaInfo)?
+        .into_iter()
+        .find(|(name, _)| name == "CurrentURI")
+        .map(|(_, value)| value)
+        .ok_or(PolicyError::InvalidSoap)
 }
 
 pub fn parse_sink_protocol_info(source: &str) -> Result<Vec<String>, PolicyError> {

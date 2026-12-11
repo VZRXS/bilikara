@@ -92,6 +92,11 @@ export async function fixture(options={}){
         if(!options.ignoreSeek)f.position=time[0]*3600+time[1]*60+time[2];
         return res.end(soap(action));
       }
+      if(action==='GetMediaInfo'){
+        if(f.unsupported){res.statusCode=500;return res.end(fault);}
+        const uri=f.uri.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+        return res.end(soap(action,`<CurrentURI>${uri}</CurrentURI>`));
+      }
       if(action==='GetTransportInfo'||action==='GetPositionInfo'){
         if(f.refuse){res.destroy();return;}
         if(f.unsupported){res.statusCode=500;return res.end(fault);}

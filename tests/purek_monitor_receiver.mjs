@@ -52,7 +52,11 @@ async function verifyStartupDelivery(){
     assert.equal(sets.length,2);
     assert.equal(f.bodies[start+sets[0]],f.bodies[start+sets[1]],'retry the same URI and metadata');
     for(const i of sets)assert.deepEqual(actions.slice(i-2,i+2),['Stop','GetTransportInfo','SetAVTransportURI','Play']);
-    assert.deepEqual(actions.slice(sets[0]+2,sets[1]-2),[],'pre-delivery STOPPED cannot enter the playback monitor');
+    const beforeRetry=actions.slice(sets[0]+2,sets[1]-2);
+    assert.equal(beforeRetry.filter(action=>action==='GetMediaInfo').length,1,'read back the new URI once');
+    assert.ok(beforeRetry.includes('GetTransportInfo'),'sample the handoff while waiting for GET');
+    assert.deepEqual(beforeRetry.filter(action=>!['GetMediaInfo','GetTransportInfo'].includes(action)),[],
+      'the receiver only gets read-only handoff observations before retry');
     assert.equal(state.current_item.id,before.current_item.id);
     assert.equal(state.playback_generation,before.playback_generation);
     return state;
@@ -65,6 +69,12 @@ async function verifyStartupDelivery(){
   const report=await f.client.api('/api/cast/report');
   assert.equal(report.diagnostics.cast.output.stage,'receiver_stalled');
   assert.equal(report.diagnostics.cast.output.code,'cast_receiver_stalled');
+  assert.deepEqual(report.diagnostics.cast.session_evidence.transport_polls,[],
+    'pre-delivery STOPPED cannot enter the playback monitor');
+  const handoff=report.diagnostics.cast.output.transition;
+  assert.equal(handoff.first_get_since_stop_ms,null);
+  assert.ok(handoff.states.some(sample=>sample.state==='stopped'));
+  assert.equal(handoff.uri_check.result,'equal');
   f.options.pullWhileStopped=true;
   const received=f.media.length;
   const exhausted=await waitForNetworkExpiry(stalled,'GET without playback cannot renew the reconnect budget');

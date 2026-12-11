@@ -53,6 +53,7 @@ pub(super) struct Output {
     pub transport_info_count: u64,
     pub transport_info_failed: u64,
     pub transport_baseline: Option<Transport>,
+    pub transition: Option<super::TransitionTrace>,
     pub transport_states: Vec<Transport>,
     pub dropped_transport_states: usize,
     pub position_advanced: Option<bool>,
@@ -101,6 +102,7 @@ impl Output {
             transport_info_count: 0,
             transport_info_failed: 0,
             transport_baseline: None,
+            transition: None,
             transport_states: vec![],
             dropped_transport_states: 0,
             position_advanced: None,
@@ -295,7 +297,7 @@ impl Output {
     // Compact history only carries typed, non-identifying media facts.
     pub fn summary(&self) -> Value {
         json!({"id": self.id, "started_ms": self.started_ms, "mode": self.mode,
-            "reason": self.reason, "preflight": self.preflight,
+            "reason": self.reason, "preflight": self.preflight, "transition": self.transition,
             "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")})
     }
 

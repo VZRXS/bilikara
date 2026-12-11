@@ -2602,7 +2602,7 @@ async fn play_show(
                     connection,
                     Some(output),
                     client
-                        .start_with_delivery(
+                        .start_observed(
                             StartRequest {
                                 uri: &published.uri,
                                 title: "bilikara",
@@ -2611,6 +2611,7 @@ async fn play_show(
                             },
                             cancel,
                             Some((endpoint, generation, DeliveryPolicy::RetryOnce)),
+                            trace.begin_transition(output),
                         )
                         .await,
                 );
@@ -3544,7 +3545,7 @@ async fn start_output_once(
         connection,
         Some(output_id),
         client
-            .start_with_delivery(
+            .start_observed(
                 StartRequest {
                     uri: &published.uri,
                     title: &item.display_title,
@@ -3556,6 +3557,7 @@ async fn start_output_once(
                 },
                 cancel,
                 Some((endpoint, generation, delivery)),
+                trace.begin_transition(output_id),
             )
             .await,
     );

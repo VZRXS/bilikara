@@ -735,6 +735,10 @@ fn automatic_live_retries_current_and_remembers_file_until_disconnect() {
         };
         assert_eq!(ids(&active), ids(&before));
         let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+        host.wait(|_| {
+            trace.report().diagnostics()["cast"]["output"]["transition"]["uri_check"]["result"]
+                == "equal"
+        });
         let report = trace.report();
         let rows = report.diagnostics()["cast"]["recent_outputs"]
             .as_array()
@@ -743,6 +747,30 @@ fn automatic_live_retries_current_and_remembers_file_until_disconnect() {
         assert_eq!(rows[0]["mode"], "live");
         assert_eq!(rows[0]["reason"], "auto_default_live");
         assert_eq!(rows[1]["reason"], expected);
+        let transition = &rows[1]["transition"];
+        assert_eq!(
+            transition["uri_check"],
+            json!({"result":"equal","host_kind":"same_host","path_kind":"cast_ts"})
+        );
+        let first_get = transition["first_get_since_stop_ms"].as_u64().unwrap();
+        let states = transition["states"].as_array().unwrap();
+        assert!(!states.is_empty());
+        assert!(
+            states
+                .iter()
+                .all(|s| s["since_stop_ms"].as_u64().unwrap() <= first_get)
+        );
+        if !reject {
+            let live = &rows[0]["transition"];
+            assert!(live["first_get_since_stop_ms"].is_null());
+            assert!(
+                live["states"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["state"] == "playing")
+            );
+        }
         for row in rows {
             let video = &row["preflight"];
             assert_eq!(video["video_codec"], "h264");
@@ -762,17 +790,30 @@ fn automatic_live_retries_current_and_remembers_file_until_disconnect() {
                 assert!(!row.to_string().contains(private));
             }
         }
+        receiver.state.lock().unwrap().reported_uri =
+            Some("http://private-room.invalid/secret-song?auth=hidden-key".into());
         host.command("next");
         let second = host.wait(|s| {
             s["cast"]["generation"].as_u64() > active["cast"]["generation"].as_u64()
                 && s["media_output"]["status"] == "streaming"
         });
         assert_eq!(second["current_item"]["id"], "song-two");
+        host.wait(|_| {
+            trace.report().diagnostics()["cast"]["output"]["transition"]["uri_check"]["result"]
+                == "different"
+        });
         let report = trace.report();
         let rows = report.diagnostics()["cast"]["recent_outputs"]
             .as_array()
             .unwrap();
         assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[2]["transition"]["uri_check"],
+            json!({"result":"different","host_kind":"other_host","path_kind":"other"})
+        );
+        for private in ["private-room", "secret-song", "hidden-key", "?auth="] {
+            assert!(!report.diagnostics().to_string().contains(private));
+        }
         assert_eq!(rows[2]["mode"], "file");
         assert_eq!(rows[2]["reason"], expected);
         host.post("/api/cast/disconnect", json!({})).unwrap();

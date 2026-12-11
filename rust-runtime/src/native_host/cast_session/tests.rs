@@ -90,6 +90,7 @@ struct ReceiverState {
     actions: Vec<String>,
     set_uris: Vec<String>,
     uri: Option<String>,
+    reported_uri: Option<String>,
     releases: usize,
     bytes: u64,
 }
@@ -146,6 +147,7 @@ impl Receiver {
             actions: Vec::new(),
             set_uris: Vec::new(),
             uri: None,
+            reported_uri: None,
             releases: 0,
             bytes: 0,
         }));
@@ -382,6 +384,15 @@ impl Receiver {
                         "GetTransportInfo" => format!(
                             "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
                             state.state
+                        ),
+                        "GetMediaInfo" => format!(
+                            "<CurrentURI>{}</CurrentURI>",
+                            state
+                                .reported_uri
+                                .as_ref()
+                                .or(state.uri.as_ref())
+                                .map(|s| s.replace('&', "&amp;"))
+                                .unwrap_or_default()
                         ),
                         "GetPositionInfo" => format!(
                             "<Track>1</Track><TrackDuration>{}</TrackDuration><RelTime>{}</RelTime>",

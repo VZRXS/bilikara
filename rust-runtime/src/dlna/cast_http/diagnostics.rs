@@ -81,6 +81,7 @@ struct Records {
     rejected: u64,
     first: bool,
     // Armed immediately before SetURI, including on a retry of the same URI.
+    transition: Option<crate::dlna::diagnostics::TransitionTrace>,
     pending_get: Option<(bool, oneshot::Sender<tokio::time::Instant>)>,
     complete: bool,
     // Merged half-open ranges. A tail probe or repeated Range GET alone
@@ -111,6 +112,7 @@ impl Diagnostics {
                 mismatches: 0,
                 rejected: 0,
                 first: false,
+                transition: None,
                 pending_get: None,
                 complete: false,
                 ranges: Vec::new(),
@@ -128,6 +130,7 @@ impl Diagnostics {
         r.generation = Some(generation);
         r.first = false;
         r.pending_get = None;
+        r.transition = None;
         r.complete = false;
         r.ranges.clear();
     }
@@ -173,8 +176,24 @@ impl Diagnostics {
         rx
     }
 
+    pub(super) fn observe_get(
+        &self,
+        generation: u64,
+        trace: crate::dlna::diagnostics::TransitionTrace,
+    ) {
+        let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if r.generation == Some(generation) {
+            r.transition = Some(trace);
+        }
+    }
+
     pub(super) fn accepted_get(&self, generation: u64) {
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if r.generation == Some(generation)
+            && let Some(trace) = r.transition.take()
+        {
+            trace.first_get();
+        }
         if r.generation == Some(generation)
             && matches!(r.pending_get, Some((false, _)))
             && let Some((_, tx)) = r.pending_get.take()

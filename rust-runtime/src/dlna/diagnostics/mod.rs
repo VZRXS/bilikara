@@ -14,6 +14,8 @@ mod identification;
 mod model;
 mod output;
 mod privacy;
+mod transition;
+pub(crate) use transition::{TransitionTrace, UriCheck};
 #[cfg(test)]
 mod tests;
 
@@ -767,6 +769,13 @@ impl SessionTrace {
             };
         }
     }
+    pub(crate) fn begin_transition(&self, output: u64) -> Option<TransitionTrace> {
+        let mut s = self.lock();
+        let o = s.outputs.iter_mut().find(|o| o.id == output)?;
+        let trace = TransitionTrace::default();
+        o.transition = Some(trace.clone());
+        Some(trace)
+    }
     pub fn output_preflight(&self, output: u64, facts: MediaPreflight) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.preflight = facts;
@@ -789,14 +798,7 @@ impl SessionTrace {
     }
     pub fn transport(&self, output: u64, state: TransportState, position_advanced: Option<bool>) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
-            let state = match state {
-                TransportState::Stopped => Transport::Stopped,
-                TransportState::Playing => Transport::Playing,
-                TransportState::Transitioning => Transport::Transitioning,
-                TransportState::Paused => Transport::PausedPlayback,
-                TransportState::NoMedia => Transport::NoMediaPresent,
-                TransportState::Unknown => Transport::Unknown,
-            };
+            let state = Transport::from(state);
             o.transport_baseline.get_or_insert(state);
             if o.transport_states.len() < 32 {
                 o.transport_states.push(state);
