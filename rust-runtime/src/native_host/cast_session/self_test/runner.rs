@@ -449,6 +449,7 @@ pub(super) async fn run(
             device,
             diag::OutputConfig {
                 cell: Some(cell),
+                reason: diag::DeliveryReason::SelfTest,
                 mode,
                 mime: if cell == Cell::FileMp4A {
                     diag::Mime::Mp4

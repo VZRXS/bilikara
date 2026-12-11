@@ -261,7 +261,27 @@ impl Baked {
     }
 }
 
+// bm_cast_preflight_v1 scans only the selected AVC video track. Its packets
+// are MP4 video samples and its byte count excludes audio and TS overhead.
+fn video_facts(facts: &CastSummary) -> diagnostics::MediaPreflight {
+    let duration = u64::try_from(facts.duration_us).unwrap_or(0);
+    let rate = |count: u64, scale: u64| count.checked_mul(scale)?.checked_div(duration);
+    diagnostics::MediaPreflight {
+        video_codec: Some(diagnostics::Codec::H264),
+        width: Some(facts.width),
+        height: Some(facts.height),
+        profile: (facts.profile >= 0).then_some(facts.profile),
+        level: (facts.level >= 0).then_some(facts.level),
+        fps_milli: rate(facts.packets, 1_000_000_000).and_then(|n| n.try_into().ok()),
+        video_bitrate_bps: rate(facts.bytes, 8_000_000),
+        has_b_frames: Some(facts.has_b_frames),
+        gop_us: facts.gop_us,
+        ..Default::default()
+    }
+}
+
 pub(super) struct Prepared {
+    pub preflight: diagnostics::MediaPreflight,
     pub file: CastFile,
     /// What the published file actually contains.
     pub baked: Baked,
@@ -303,6 +323,7 @@ pub(super) fn file(
                 )
                 .map_err(|e| prepare_error(e, "Cannot prepare cast media"))
         };
+        let facts = probe.cast_preflight(&input.video, &stop);
         let refusal = l1_refusal(&probe);
         if refusal.is_some()
             || (wanted.is_neutral() && wanted.track == item.selected_audio_variant_id)
@@ -312,8 +333,8 @@ pub(super) fn file(
             // position is on the source timeline.
             let start_us = if reconnect && position > 0.0 {
                 let target = (position * 1_000_000.0) as i64;
-                probe
-                    .cast_preflight(&input.video, &stop)
+                facts
+                    .as_ref()
                     .ok()
                     .filter(|facts| {
                         target < facts.source_start_us.saturating_add(facts.duration_us)
@@ -328,7 +349,19 @@ pub(super) fn file(
             } else {
                 0.0
             };
+            let preflight = facts.as_ref().map(video_facts).unwrap_or_else(|_| {
+                // Mux summaries include audio: only their video headers are usable here.
+                diagnostics::MediaPreflight {
+                    video_codec: Some(diagnostics::Codec::H264),
+                    width: Some(file.summary.width),
+                    height: Some(file.summary.height),
+                    profile: (file.summary.profile >= 0).then_some(file.summary.profile),
+                    level: (file.summary.level >= 0).then_some(file.summary.level),
+                    ..Default::default()
+                }
+            });
             return Ok(Prepared {
+                preflight,
                 file,
                 baked: Baked::neutral(&item),
                 refusal,
@@ -336,11 +369,10 @@ pub(super) fn file(
                 origin,
             });
         }
-        let facts = probe
-            .cast_preflight(&input.video, &stop)
-            .map_err(|e| prepare_error(e, "Cannot inspect cast media"))?;
+        let facts = facts.map_err(|e| prepare_error(e, "Cannot inspect cast media"))?;
         // The companion handle is thread-affine (Windows): the renderer
         // thread loads its own and keeps the input leases until it ends.
+        let preflight = video_facts(&facts);
         drop(probe);
         let (ready, declared) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -351,6 +383,7 @@ pub(super) fn file(
             .recv()
             .map_err(|_| ApiError::new(409, "cast_prepare_failed", "Cast render ended"))??;
         Ok(Prepared {
+            preflight,
             file,
             baked: Baked {
                 track: item.selected_audio_variant_id.clone(),
@@ -518,6 +551,7 @@ fn render_growing(
     }
 }
 pub(super) struct Live {
+    pub preflight: diagnostics::MediaPreflight,
     pub stream: Arc<LiveStream>,
     pub l1: bool,
     /// Track ids the L1 producer renders; empty for the raw T3 stream.
@@ -584,7 +618,10 @@ pub(super) async fn live(
             }
         };
         let tracks = input.tracks.iter().map(|(id, _)| id.clone()).collect();
-        if ready.send(Ok((refusal, tracks))).is_err() {
+        if ready
+            .send(Ok((refusal, tracks, video_facts(&facts))))
+            .is_err()
+        {
             producing.cancel();
             return Ok(());
         }
@@ -613,7 +650,7 @@ pub(super) async fn live(
             "Live producer failed",
         ))
     });
-    let (refusal, tracks) = match initialized {
+    let (refusal, tracks, preflight) = match initialized {
         Ok(prepared) => prepared,
         Err(e) => {
             stream.cancel();
@@ -622,6 +659,7 @@ pub(super) async fn live(
         }
     };
     let mut live = Live {
+        preflight,
         stream,
         l1: refusal.is_none(),
         tracks,

@@ -175,6 +175,8 @@ impl State {
             "busy":self.phase != Phase::WaitingNetwork && (self.reconnect.is_some() || self.room_busy || self.pending.is_some() || self.control_busy || self.self_test_owns_output()),
             "desired_playing":self.output_enabled && !self.paused,"position":self.position,"duration":self.duration,
             "transition_remaining_ms":0,"pipeline_level":self.pipeline_level(),
+            "delivery_mode":self.owns_playback.then_some(self.mode),
+            "delivery_reason":self.owns_playback.then(|| self.delivery_reason()),
             "volume_control":self.volume_control(),
             "receiver_volume":self.receiver_volume_connection()
                 .or_else(|| self.receiver_volume.reconnecting().then_some(self.operation))

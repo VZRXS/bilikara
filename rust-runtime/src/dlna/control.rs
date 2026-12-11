@@ -36,6 +36,8 @@ pub struct StartRequest<'a> {
 #[derive(Clone, Copy)]
 pub enum DeliveryPolicy {
     RetryOnce,
+    // Give an automatic live URI one uninterrupted receiver request window.
+    AutoLive,
     // The selected track is committed only after bytes reach the receiver.
     CandidateTrack,
     RestoreTrack,
@@ -343,20 +345,27 @@ impl ControlClient {
         };
         let protocol_info = choose_mpeg_ts_protocol_info(&entries);
         let metadata = build_didl(request.uri, request.title, &protocol_info, request.file);
+        let auto_live = matches!(delivery, Some((_, _, DeliveryPolicy::AutoLive)));
         for attempt in 1..=2 {
             let confirm_by = candidate_deadline
                 .filter(|_| attempt == 2)
                 .map(|deadline| deadline - RETRY_SET_PLAY_AND_BODY);
             self.stop_for_start(cancel, stages, confirm_by).await?;
             let receipt = delivery.map(|(endpoint, generation, policy)| {
-                endpoint.expect_get(generation, !matches!(policy, DeliveryPolicy::RetryOnce))
+                endpoint.expect_get(
+                    generation,
+                    matches!(
+                        policy,
+                        DeliveryPolicy::CandidateTrack | DeliveryPolicy::RestoreTrack
+                    ),
+                )
             });
             // A receiver can pull as soon as SetURI arrives, or wait for Play.
             // A slow SetURI acknowledgement must not consume the latter's window.
             let play_sent = self
                 .set_and_play(request.uri, &metadata, cancel, stages)
                 .await?;
-            let deadline = play_sent + Duration::from_secs(3);
+            let deadline = play_sent + Duration::from_secs(if auto_live { 10 } else { 3 });
             let Some(receipt) = receipt else { break };
             let late = match delivery {
                 Some((endpoint, generation, DeliveryPolicy::RetryOnce)) if attempt == 2 => {
@@ -388,7 +397,7 @@ impl ControlClient {
             let mut stage = StageResult::new(Stage::DeliveryConfirmation, since, None, &result)
                 .for_device(&self.renderer.context);
             stage.attempt = attempt;
-            if !accepted && attempt == 1 {
+            if !accepted && attempt == 1 && !auto_live {
                 stage.disposition = Disposition::Retrying;
                 stages.push(stage);
                 continue;

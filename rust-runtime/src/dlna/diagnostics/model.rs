@@ -65,6 +65,16 @@ choices!(Mode {
     Live,
     FileMp4
 });
+choices!(DeliveryReason {
+    Manual,
+    Learned,
+    AutoDefaultLive,
+    AutoFallbackRejected,
+    AutoFallbackNoRequest,
+    LiveUnavailable,
+    Composited,
+    SelfTest
+});
 choices!(VideoAnswer {
     Normal,
     Stuttering,
@@ -81,6 +91,7 @@ choices!(Answer {
 });
 choices!(Codec {
     H264,
+    Mpeg2,
     Hevc,
     Av1,
     Aac,
@@ -171,6 +182,7 @@ pub struct MediaPreflight {
     pub level: Option<i32>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub video_bitrate_bps: Option<u64>,
     pub fps_milli: Option<u32>,
     pub has_b_frames: Option<bool>,
     pub gop_us: Option<i64>,
@@ -218,6 +230,7 @@ pub struct SelfTestStep {
 pub struct OutputConfig {
     pub cell: Option<Cell>,
     pub mode: Mode,
+    pub reason: DeliveryReason,
     pub mime: Mime,
     pub preflight: MediaPreflight,
 }
