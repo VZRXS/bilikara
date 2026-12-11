@@ -263,12 +263,14 @@ reconnections reuse that sheet; a missing item cannot submit playback commands.
   labels sit at the lower left over a scrim, empty queue/history lists show an
   icon, the rating dialog names its song and leads with the previous/current
   switch. The lowercase wordmark remains single-color in the system display
-  face; its neutral repository link follows the same baseline. Shared action
+  face; its neutral repository icon/label group follows the wordmark's visual
+  center with a small upward optical correction, including the icon-only state. Shared action
   tokens own button colors rather than a desktop-only paired-button override.
 - `media-list.js` derives one stable tone (0–7) from a requester's normalized
   display name. Queue, now-playing, history, roster and stage names share that
   palette on Host and Remote. Appearance offers multicolor (default) or theme
-  color and badge (default) or text. Badges hide only the visible requester
+  color and badge (default) or text inside one named requester settings block,
+  with two compact internal rows and no nested card. Badges hide only the visible requester
   prefix; text keeps the context and makes the name semibold. These are viewer
   preferences in local storage, not session-user identity or command data.
   `ui-surfaces.css` owns their theme palettes and compact row-menu appearance.
@@ -323,19 +325,31 @@ reconnections reuse that sheet; a missing item cannot submit playback commands.
   renderer. A shared component change must reach the affected desktop, Android and iOS
   Hosts from that shared definition; a layout preference alone does not establish this.
 
-`ui-surfaces.css` owns the accent-background primary action with its theme-paired
-foreground, neutral/destructive roles and shared setting switches. Routine
+`ui-surfaces.css` owns the primary action's theme-paired background/foreground,
+neutral/destructive roles and shared setting switches. Light uses a locally
+calibrated warm orange with light text; Dark and Blue keep their own readable
+pairs. Solid selected language segments use that shared pair. Routine
 update checks and diagnostics remain secondary; an eligible update may use the
-primary role. Mobile field/action focus stays inset, and a filled primary uses
-its paired foreground for a visible inner outline. Desktop retains its outer
-focus treatment. Help opens from the actual named info button, not the surrounding
+primary role. Inputs/selects share their role's fill, boundary, typography and
+quiet focus treatment. Keyboard focus is visible without heavy stacked rings;
+mobile field/action focus stays inset, and a filled primary uses its paired
+foreground for a visible inner outline. Desktop fields may retain a faint outer
+halo. Help opens from the actual named info button, not the surrounding
 label or action row; its 32px desktop / 44px coarse-pointer slot occupies normal
 layout space. Switch labels retain their associated row target without overlapping
 neighbors, while the 48×30px visual track remains fixed. Normal ear-monitor
 On/Off text is redundant with the switch and stays hidden; saving/error feedback
 and the stable accessible name remain. Gacha's scope tabs start 12px below their
 dialog header and use a pointer cursor when enabled. Clearing history is a
-destructive action with a scope-specific confirmation, not a primary completion.
+destructive action with a scope-specific confirmation. Danger actions retain
+a tinted surface and visible boundary. Reset player uses this restrained warning
+role at entry and confirmation; its copy explains playback reload/defaults,
+100% volume and unmuting while keeping queue/history/cache.
+
+The desktop rail's bottom utility group contains Tools & Devices immediately
+above Settings, with flexible space before the group and reachable short-height
+overflow. Diagnostic report actions occupy their own row below the heading/help,
+including platform-specific format/save/share controls under their existing gates.
 
 Platform adapters stay narrow:
 

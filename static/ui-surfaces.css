@@ -299,12 +299,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root {
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-display: var(--font-sans);
-  --primary-action-bg: var(--accent);
-  /* Keep the existing light accent. Warm ink gives its ordinary-size labels
-     4.65:1 contrast; white on the same accent is only 4.03:1. */
-  --primary-action-color: #17110e;
+  /* The light action pair keeps the warm-orange hue with a small luminance
+     adjustment: white labels have 4.72:1 contrast. Brand accents stay separate. */
+  --primary-action-bg: #bf5139;
+  --primary-action-color: #ffffff;
   --action-focus-color: var(--accent-deep);
   --outline-action-border: #94847a;
+  --danger-action-border: rgba(177, 69, 69, 0.38);
+  --field-keyboard-focus-color: var(--accent);
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
@@ -326,6 +328,9 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --action-focus-color: var(--accent);
   --outline-action-border: #877a70;
   --danger-btn-color: #f38e91;
+  --danger-btn-bg: rgba(243, 142, 145, 0.10);
+  --danger-btn-hover-bg: rgba(243, 142, 145, 0.17);
+  --danger-action-border: rgba(243, 142, 145, 0.42);
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 30, 26, 23;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -338,6 +343,9 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --action-focus-color: var(--accent);
   --outline-action-border: #6b8196;
   --danger-btn-color: #fb7185;
+  --danger-btn-bg: rgba(251, 113, 133, 0.10);
+  --danger-btn-hover-bg: rgba(251, 113, 133, 0.17);
+  --danger-action-border: rgba(251, 113, 133, 0.44);
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 17, 25, 40;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -345,7 +353,9 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --rating-card-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
 }
 
-:root .action-primary {
+:root .action-primary,
+:root .action-primary:is(:focus-visible, :active),
+:root .mode-switch:not(.theme-switch) .mode-button.active {
   background: var(--primary-action-bg);
   color: var(--primary-action-color);
 }
@@ -355,13 +365,17 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   color: var(--ink);
 }
 :root .action-destructive {
-  border-color: transparent;
-  background: transparent;
+  border: 1px solid var(--danger-action-border);
+  background: var(--danger-btn-bg);
   color: var(--danger-btn-color, var(--red));
 }
-:root :is(.action-outline, .action-destructive):not(:disabled):active {
+:root .action-outline:not(:disabled):active {
   background: var(--btn-secondary-bg);
   background: var(--host-control-pressed-bg);
+}
+:root .action-destructive:is(:focus-visible, :active) {
+  background: var(--danger-btn-hover-bg);
+  color: var(--danger-btn-color, var(--red));
 }
 :root .action-primary:not(:disabled):active { box-shadow: inset 0 0 0 2px currentColor; }
 :root :is(.action-primary, .action-outline, .action-destructive):focus-visible {
@@ -370,14 +384,22 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 /* An inset accent outline disappears on an accent-filled action. Use its
    paired foreground there, while desktop retains the existing outer ring. */
-:root :is(.action-primary, .next-button, .primary-button):focus-visible {
+:root :is(.action-primary, .next-button, .primary-button):not(.action-destructive):focus-visible {
   outline: var(--filled-action-focus-outline, 2px solid var(--action-focus-color));
   outline-offset: var(--field-focus-outline-offset, 2px);
 }
 @media (hover: hover) and (pointer: fine) {
-  :root:not([data-ui-client="remote"]) :is(.action-outline, .action-destructive):not(:disabled):hover {
+  :root:not([data-ui-client="remote"]) .action-outline:not(:disabled):hover {
     background: var(--btn-secondary-bg);
     background: var(--host-control-pressed-bg);
+  }
+  :root:not([data-ui-client="remote"]) .action-primary:not(:disabled):hover {
+    background: var(--primary-action-bg);
+    color: var(--primary-action-color);
+  }
+  :root:not([data-ui-client="remote"]) .action-destructive:not(:disabled):hover {
+    background: var(--danger-btn-hover-bg);
+    color: var(--danger-btn-color, var(--red));
   }
 }
 
@@ -742,13 +764,12 @@ button:focus-visible {
   border-radius: 999px;
   overflow: hidden;
 }
-/* Same field focus as text inputs: desktop Host keeps their light outer halo
-   (the select's own halo is clipped by this shell), mobile and Remote paint
-   their inset outline on the owning pill. */
+/* This shell owns focus when the platform select needs a clip. A single
+   inset line survives that clip and never changes the field's geometry. */
 :root .runtime-settings-select-shell:focus-within {
-  outline: var(--field-focus-outline, none);
-  outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow: var(--field-focus-shadow, var(--focus-ring-shadow));
+  outline: 2px solid var(--field-keyboard-focus-color);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 /* AppKit owns the popup and must be able to paint outside the closed pill. */
 :root[data-tauri-platform="macos"] .runtime-settings-select-shell { overflow: visible; }
@@ -989,24 +1010,17 @@ button:focus-visible {
   height: 34px;
   min-height: 34px;
   min-width: 0;
-  border: 0;
+  border: 1px solid var(--line);
   border-radius: 999px;
   padding: 0 30px 0 12px;
-  background-color: var(--quality-select-bg, var(--input-bg));
+  background-color: var(--input-bg);
   color: var(--ink);
   font-family: inherit;
   font-size: 13px;
   font-weight: 700;
   line-height: normal;
-  box-shadow: var(--quality-select-shadow, inset 0 0 0 1px var(--line));
-  cursor: pointer;
-}
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) :is(.cache-quality-select, .runtime-settings-select) {
-  border: 1px solid var(--line);
   box-shadow: none;
-}
-:root .runtime-settings-select-shell > select:focus {
-  outline: none;
+  cursor: pointer;
 }
 /* iOS keeps the real select as its sole hit/focus/event owner. Paint the
    existing 34px closed pill on its shell, with a 44px native target extending
@@ -1015,7 +1029,7 @@ button:focus-visible {
 :root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell {
   position: relative;
   overflow: visible;
-  background: var(--quality-select-bg, var(--input-bg));
+  background: var(--input-bg);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 :root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell > select {
@@ -1027,6 +1041,45 @@ button:focus-visible {
   padding: 0 33px 0 13px;
   border: 0;
   background-color: transparent;
+  box-shadow: none;
+}
+
+/* Text inputs and native selects share one field surface and focus treatment.
+   Their existing ordinary-form and compact-preference geometry stays explicit. */
+:root :is(.host-text-input, .source-action-row input, .confirm-source,
+  .confirm-page-size, .history-export-source, .history-export-page-size) {
+  border: 1px solid var(--line);
+  background-color: var(--input-bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 400;
+}
+:root :is(.host-text-input, .source-action-row input, .confirm-source,
+  .confirm-page-size, .history-export-source, .history-export-page-size,
+  .cache-quality-select, .runtime-settings-select):focus {
+  border-color: var(--focus-border-color, var(--field-keyboard-focus-color));
+  outline: none;
+  box-shadow: var(--focus-ring-shadow, var(--remote-focus-ring-shadow, none));
+}
+/* Keyboard focus is one contrast-bearing line, not a border plus two halos. */
+:root :is(.host-text-input, .source-action-row input, .confirm-source,
+  .confirm-page-size, .history-export-source, .history-export-page-size,
+  .cache-quality-select, .runtime-settings-select):focus-visible {
+  border-color: var(--field-keyboard-focus-color);
+  outline: 2px solid var(--field-keyboard-focus-color);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  :is(.host-text-input, .source-action-row input, .confirm-source,
+  .confirm-page-size, .history-export-source, .history-export-page-size,
+  .cache-quality-select, .runtime-settings-select):focus {
+  box-shadow: none;
+}
+/* The owning shell, not its native select, paints the clipped focus indicator. */
+:root .runtime-settings-select-shell > select:is(:focus, :focus-visible) {
+  outline: none;
   box-shadow: none;
 }
 
@@ -2064,18 +2117,23 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   justify-content: space-between;
   gap: 12px;
 }
-.requester-style-field > select {
+:root .requester-style-field > .runtime-settings-select {
   width: auto;
   max-width: 55%;
-  min-height: 44px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  color: var(--ink);
-  background: var(--input-bg, var(--settings-group-bg));
-  font: inherit;
 }
 .requester-style-field.cache-preview-field { min-height: 44px; }
+/* Native phones remain touchable when a mouse is also connected. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"])
+  .requester-style-field > .runtime-settings-select {
+  height: 44px;
+  min-height: 44px;
+}
+@media (pointer: coarse) {
+  :root .requester-style-field > .runtime-settings-select {
+    height: 44px;
+    min-height: 44px;
+  }
+}
 
 /* One action group tracks its trigger inside the visible list and above the dock. */
 :root {
@@ -2165,11 +2223,11 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:is(:active, [aria-expanded="true"]) {
   background: var(--media-row-control-active-bg);
 }
-:root :is(.media-row-actions button, .menu-toggle, .requester-style-field select):focus-visible {
+:root :is(.media-row-actions button, .menu-toggle):focus-visible {
   outline: 2px solid var(--focus-border-color, var(--accent));
   outline-offset: 2px;
 }
-:root .media-row-actions button:focus-visible { outline-offset: -2px; }
+:root .media-row-actions.menu-content button:focus-visible { outline-offset: -2px; }
 :root .media-row-actions.menu-content .primary-button:focus-visible {
   outline-color: var(--primary-action-color);
 }

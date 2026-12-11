@@ -32,8 +32,20 @@ const readControl = (page, selector) => page.locator(selector).evaluate(n => {
   // Resolve the token through an existing computed property, not a CSS parser.
   const probe = document.createElement('span'); probe.style.color = rootStyle.getPropertyValue('--accent'); document.body.append(probe);
   const accent = getComputedStyle(probe).color; probe.remove();
+  const surface = node => {
+    const layers = [];
+    for (let current = node; current; current = current.parentElement) layers.unshift(getComputedStyle(current).backgroundColor);
+    const composed = layers.reduce((background, color) => {
+      const components = color.match(/[\d.]+/g)?.map(Number) || [0, 0, 0, 0];
+      const alpha = components.length > 3 ? components[3] : 1;
+      return background.map((value, index) => value * (1 - alpha) + components[index] * alpha);
+    }, [255, 255, 255]);
+    return `rgb(${composed.join(', ')})`;
+  };
   return {x:r.x, y:r.y, width:r.width, height:r.height, background:s.backgroundColor, color:s.color,
-    border:s.border, radius:s.borderRadius, fontSize:s.fontSize, fontWeight:s.fontWeight,
+    surface:surface(n), surroundingSurface:surface(n.parentElement),
+    border:s.border, borderColor:s.borderColor, borderWidth:parseFloat(s.borderWidth),
+    radius:s.borderRadius, fontSize:s.fontSize, fontWeight:s.fontWeight,
     outline:s.outlineStyle, outlineColor:s.outlineColor, outlineWidth:parseFloat(s.outlineWidth), outlineOffset:parseFloat(s.outlineOffset),
     focusVisible:n.matches(':focus-visible'), accent, disabled:n.disabled};
 });
@@ -116,6 +128,57 @@ async function revealOwner(page, platform, selector) {
   await page.locator(selector).scrollIntoViewIfNeeded();
   await settled(page);
 }
+async function settingsGrouping(page, platform, engine) {
+  const viewports = platform === 'desktop'
+    ? [{width:1280,height:800},{width:700,height:600}]
+    : [{width:393,height:844},{width:360,height:740}];
+  await page.evaluate(() => applyTheme('light'));
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    for (const language of ['zh','en','ja']) {
+      await page.evaluate(language => setLanguage(language), language);
+      await revealOwner(page,platform,'#requester-display-style');
+      const requester = await page.locator('#requester-display-style').evaluate(select => {
+        const color = document.getElementById('requester-multicolor');
+        const group = select.closest('[role="group"],fieldset');
+        const bounds = node => {const r=node.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+        const heading = group && document.getElementById(group.getAttribute('aria-labelledby'));
+        const selectBounds=bounds(select), colorBounds=bounds(color.closest('label'));
+        return {grouped:Boolean(group&&group.contains(color)&&heading&&heading.textContent.trim()),
+          group:group&&bounds(group),select:selectBounds,color:colorBounds,
+          distinctRows:colorBounds.bottom<=selectBounds.top+.5,
+          overflow:document.documentElement.scrollWidth-innerWidth,
+          labelFont:getComputedStyle(select.labels[0].querySelector('.cache-panel-label')).fontSize,
+          colorFont:getComputedStyle(color.labels[0].querySelector('.cache-panel-label')).fontSize,
+          selectOverflow:select.scrollWidth-select.clientWidth};
+      });
+      assert.ok(requester.grouped&&requester.distinctRows,'related requester controls share one named group and separate hit rows: '+JSON.stringify(requester));
+      assert.equal(requester.labelFont,requester.colorFont,'requester setting labels use the same text tier');
+      assert.ok(requester.overflow<=1&&requester.select.left>=requester.group.left&&requester.select.right<=requester.group.right+1,'requester controls fit narrow/localized groups: '+JSON.stringify(requester));
+      if (platform!=='desktop') assert.ok(requester.select.height>=44,'the compact mobile preference keeps its in-flow touch target');
+      await saveEvidence(page,`settings-requester-${engine}-${platform}-${viewport.width}-${language}`,requester);
+
+      await revealOwner(page,platform,'#diagnostic-copy-button');
+      const diagnostics = await page.locator('#diagnostic-copy-button').evaluate(copy => {
+        const group=copy.closest('.diagnostic-panel-row');
+        const heading=group.querySelector('.cache-advanced-label-row').getBoundingClientRect();
+        const actions=copy.parentElement.getBoundingClientRect();
+        const row=group.getBoundingClientRect();
+        const buttons=[...copy.parentElement.querySelectorAll('button,select')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
+        return {below:actions.top>=heading.bottom+4,
+          fits:buttons.every(n=>{const r=n.getBoundingClientRect();return r.left>=row.left-1&&r.right<=row.right+1&&n.scrollWidth<=n.clientWidth+1;}),
+          nonoverlap:buttons.every((n,i)=>buttons.slice(i+1).every(m=>{const a=n.getBoundingClientRect(),b=m.getBoundingClientRect();return a.right<=b.left+.5||b.right<=a.left+.5||a.bottom<=b.top+.5||b.bottom<=a.top+.5;})),
+          heading:{top:heading.top,bottom:heading.bottom},actions:{top:actions.top,bottom:actions.bottom},
+          overflow:document.documentElement.scrollWidth-innerWidth};
+      });
+      assert.ok(diagnostics.below&&diagnostics.fits&&diagnostics.nonoverlap&&diagnostics.overflow<=1,
+        'diagnostic output actions sit below their heading and remain bounded: '+JSON.stringify({platform,language,viewport,diagnostics}));
+      await saveEvidence(page,`settings-diagnostics-${engine}-${platform}-${viewport.width}-${language}`,diagnostics);
+    }
+  }
+  await page.setViewportSize(viewports[0]);
+  await page.evaluate(() => setLanguage('zh'));
+}
 for (const engine of [chromium,webkit]) for (const platform of ['desktop','android','ios']) {
   test(engine.name() + ' ' + platform + ' control roles, help targets and gacha header remain consistent in all themes', {skip,timeout:180000}, async t => {
     const {page} = await open(t, engine, platform);
@@ -124,17 +187,21 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
     for (const theme of ['light','dark','blue']) {
       await page.evaluate(theme => applyTheme(theme), theme);
       await revealOwner(page, platform, '#pool-contributor-key');
+      const fieldBefore = await readControl(page, '#pool-contributor-key');
       await page.locator('#pool-contributor-key').fill('fixture-key');
       await settled(page);
       const field = await readControl(page, '#pool-contributor-key');
-      assert.ok(field.focusVisible && field.outlineWidth >= 2 && (platform === 'desktop' ? field.outlineOffset >= 0 : field.outlineOffset + field.outlineWidth <= 0),
-        'the real settings field respects its platform focus owner: ' + JSON.stringify(field));
+      assert.ok(field.focusVisible && field.outlineWidth >= 2 && field.outlineOffset + field.outlineWidth <= 0,
+        'the keyboard-focused field has one bounded inset indicator: ' + JSON.stringify(field));
+      assert.ok(contrast(field.outlineColor, field.surface) >= 3, 'field focus remains distinguishable on its actual surface');
+      assert.equal(field.width, fieldBefore.width, 'focus does not resize the field');
+      assert.equal(field.height, fieldBefore.height, 'focus does not change the row height');
       await page.keyboard.press('Tab');
       await settled(page);
       const primary = await readControl(page, '#pool-contributor-save');
       assert.equal(primary.disabled, false, 'typing enables the actual primary save action');
-      assert.equal(primary.background, primary.accent, 'primary preserves the existing theme accent');
       assert.ok(contrast(primary.color, primary.background) >= 4.5, 'normal-size primary text contrast: ' + JSON.stringify(primary));
+      if (theme === 'light') assert.ok(rgb(primary.color).every(value => value >= 245), 'light-theme primary actions use a light foreground');
       assert.equal(primary.focusVisible, true, 'Tab reaches the primary action');
       assert.ok(primary.outlineWidth >= 2 && (platform === 'desktop' ? primary.outlineOffset >= 0 : primary.outlineOffset + primary.outlineWidth <= 0),
         'platform focus indicator remains fully visible: ' + JSON.stringify(primary));
@@ -146,7 +213,8 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       assert.match(outline.border, /1px solid/, 'the paired clear-key action retains its outlined role');
       assert.equal(outline.background, 'rgba(0, 0, 0, 0)');
       const selected = await readControl(page, '.language-switch .mode-button.active');
-      assert.ok(contrast(selected.color, selected.background) >= 4.5, 'selected language retains readable text without changing its accent');
+      assert.deepEqual([selected.color, selected.background], [primary.color, primary.background], 'selected language shares the primary foreground/background pairing');
+      assert.ok(contrast(selected.color, selected.background) >= 4.5, 'selected language retains readable text');
       const sample = {engine:engine.name(),platform,theme,field,primary,primaryContrast:contrast(primary.color,primary.background),outline};
       await saveEvidence(page, 'controls-' + engine.name() + '-' + platform + '-' + theme, sample);
       if (platform === 'desktop') {
@@ -169,11 +237,37 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       sample.secondary = secondary;
       await revealOwner(page, platform, '#data-reset-button');
       const destructive = await readControl(page, '#data-reset-button');
-      assert.equal(destructive.background, 'rgba(0, 0, 0, 0)', 'destructive maintenance action stays restrained');
+      assert.notEqual(destructive.surface, destructive.surroundingSurface, 'destructive maintenance actions retain a visible button surface');
+      assert.ok(destructive.borderWidth >= 1 && destructive.borderColor !== 'rgba(0, 0, 0, 0)', 'destructive actions retain a bounded outline');
+      assert.ok(contrast(destructive.color, destructive.surface) >= 4.5, 'danger text remains readable over its tinted surface');
       assert.notEqual(destructive.color, primary.color);
       sample.destructive = destructive;
       samples.push(sample);
     }
+    await settingsGrouping(page,platform,engine.name());
+    await revealOwner(page,platform,'#player-reset-button');
+    const reset = await readControl(page,'#player-reset-button');
+    assert.notEqual(reset.surface,reset.surroundingSurface,'reset player has a recognizable warning button surface');
+    assert.match(await page.locator('#player-reset-button').getAttribute('class'),/action-destructive/);
+    let resetRequests=0;
+    page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/player/reset')resetRequests++;});
+    for (const language of ['zh','en','ja']) {
+      await page.evaluate(language=>setLanguage(language),language);
+      await page.locator('#player-reset-button').click();
+      const confirmation=page.locator('#confirm-popover');
+      await confirmation.waitFor({state:'visible'});
+      const text=await confirmation.innerText();
+      assert.match(text,/100\s*%/,'reset confirmation discloses the full-volume consequence');
+      assert.match(text,language==='zh'?/取消静音/:language==='ja'?/ミュート.*解除/:/unmute|unmuted/i,'reset confirmation discloses unmuting');
+      assert.equal(await page.locator('#confirm-ok').innerText(),await page.evaluate(()=>t('service.resetPlayerAction')));
+      assert.match(await page.locator('#confirm-ok').getAttribute('class'),/action-destructive/);
+      assert.doesNotMatch(await page.locator('#confirm-ok').getAttribute('class'),/next-button/);
+      await saveEvidence(page,`reset-player-${engine.name()}-${platform}-${language}`,{text,control:await readControl(page,'#confirm-ok')});
+      await page.locator('#confirm-cancel').click();
+      await confirmation.waitFor({state:'hidden'});
+    }
+    assert.equal(resetRequests,0,'opening and cancelling the warning does not reset playback');
+    await page.evaluate(()=>setLanguage('zh'));
     const infoSelector = '[aria-describedby="cache-advanced-diagnostics-info"]';
     await revealOwner(page, platform, infoSelector);
     const help = page.locator(infoSelector);
@@ -232,7 +326,8 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
     for (const theme of ['light','dark','blue']) {
       await page.evaluate(theme=>applyTheme(theme),theme); await settled(page);
       const save = await readControl(page,'#gatcha-pool-config-modal-save');
-      assert.equal(save.background,save.accent,'dialog primary uses the same theme pairing');
+      const formPrimary = samples.find(sample => sample.theme === theme && sample.primary).primary;
+      assert.deepEqual([save.color,save.background],[formPrimary.color,formPrimary.background],'dialog and form primary actions share one theme pairing');
       assert.ok(contrast(save.color,save.background) >= 4.5,'actual dialog save text contrast: '+JSON.stringify(save));
       samples.push({theme,dialogPrimary:save,contrast:contrast(save.color,save.background)});
     }
@@ -302,7 +397,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the sam
   for (const theme of ['light','dark','blue']) {
     await page.evaluate(theme=>applyTheme(theme),theme); await settled(page);
     const primary=await readControl(page,'#gatcha-pool-config-sheet-save');
-    assert.equal(primary.background,primary.accent);
+    if (theme === 'light') assert.ok(rgb(primary.color).every(value => value >= 245), 'Remote shares the light primary foreground');
     assert.ok(contrast(primary.color,primary.background)>=4.5,'Remote primary pairing: '+JSON.stringify(primary));
     const bounds=await page.locator('#gatcha-pool-config-sheet .binding-sheet-panel').evaluate(n=>{
       const head=n.querySelector('.binding-sheet-head').getBoundingClientRect(),tabs=n.querySelector('[data-gatcha-scope-tabs]').getBoundingClientRect();

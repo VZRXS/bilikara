@@ -703,7 +703,7 @@ p {
   width: fit-content;
   min-width: 24px;
   padding-block: 6px;
-  align-items: baseline;
+  align-items: center;
   justify-content: center;
   gap: var(--project-link-gap, 6px);
   color: var(--muted);
@@ -719,7 +719,6 @@ p {
   height: 1.125em;
   flex: none;
   align-self: center;
-  transform: translateY(-1px);
   fill: currentColor;
 }
 
@@ -1886,9 +1885,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 
 .cache-panel-row.diagnostic-panel-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
 }
 
 .diagnostic-panel-actions {
@@ -9008,7 +9007,7 @@ body {
   --brand-lockup-gap: 8px;
   min-width: 142px;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--brand-lockup-gap);
 }
 
@@ -9026,6 +9025,9 @@ body {
   margin: 0;
   font-size: 12px;
   line-height: 1;
+  /* Align the repository icon and label as one optical unit with the wordmark. */
+  position: relative;
+  top: -1px;
 }
 
 .host-brand .developer-mode-trigger { flex: none; align-self: center; }
@@ -9670,6 +9672,9 @@ body[data-tauri-platform="linux"] .app-shell {
   background: var(--panel);
   box-shadow: none;
   backdrop-filter: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .work-rail-button {
@@ -11025,8 +11030,8 @@ body.is-tauri-fullscreen-active .left-column {
   min-height: 0;
 }
 
-/* Global preferences reuse the existing Host workspace system. */
-.work-rail-settings {
+/* Tools and Settings form the lower utility group without changing tab order. */
+#work-rail-tools {
   margin-top: auto;
 }
 
@@ -11134,11 +11139,6 @@ body.is-tauri-fullscreen-active .left-column {
   flex: 1 1 11rem;
   width: 100%;
   min-width: 0;
-  border-color: var(--outline-action-border);
-}
-.settings-field-actions > input:focus-visible {
-  outline: var(--field-focus-outline, 2px solid var(--action-focus-color));
-  outline-offset: var(--field-focus-outline-offset, 2px);
 }
 .settings-action-group > .toolbar-button {
   min-width: 0;
@@ -11170,7 +11170,7 @@ body.is-tauri-fullscreen-active .left-column {
 }
 
 .settings-section-card > .cache-panel-row.diagnostic-panel-row {
-  display: flex;
+  display: grid;
 }
 
 .settings-section-card .cache-advanced-label-row,
@@ -11262,6 +11262,40 @@ body.is-tauri-fullscreen-active .left-column {
 .settings-control-row .theme-switch .mode-button {
   min-height: var(--theme-switch-size);
   padding: 0;
+}
+
+/* One preference block owns both requester choices. Its inner rows have no
+   card-level divider and keep their original label/control associations. */
+.settings-section-card > .cache-panel-row.settings-requester-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.settings-subgroup-label {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.settings-requester-controls {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.settings-requester-controls .requester-style-field {
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+}
+.settings-requester-controls .cache-panel-label {
+  color: inherit;
+  font: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: normal;
 }
 
 @media (max-width: 560px) {
