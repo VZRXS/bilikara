@@ -136,6 +136,26 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
         assert.deepEqual({ ...geometry, overflow: 0 }, {
           overflow: 0, titleBeforeCard: true, cardInside: true, interactive: true, identity: true, duplicates: false,
         });
+        if (platform === 'desktop') {
+          await page.locator('#work-rail-settings').scrollIntoViewIfNeeded();
+          const chrome = await page.evaluate(() => {
+            const tools=document.getElementById('work-rail-tools'),settings=document.getElementById('work-rail-settings');
+            const rail=tools.parentElement, railBounds=rail.getBoundingClientRect();
+            const a=tools.getBoundingClientRect(),b=settings.getBoundingClientRect();
+            const gap=parseFloat(getComputedStyle(rail).rowGap)||0;
+            const link=document.getElementById('project-link'),logo=document.querySelector('.host-brand h1');
+            const c=link.getBoundingClientRect(),d=logo.getBoundingClientRect();
+            return {adjacent:Math.abs(b.top-a.bottom-gap)<1,ordered:Boolean(tools.compareDocumentPosition(settings)&Node.DOCUMENT_POSITION_FOLLOWING),
+              reachable:a.top>=railBounds.top-1&&b.bottom<=railBounds.bottom+1,
+              gap,toolsBottom:a.bottom,settingsTop:b.top,
+              linkCenterDelta:c.top+c.height/2-d.top-d.height/2,
+              linkFits:c.left>=0&&c.right<=innerWidth,
+              logoColor:getComputedStyle(logo).color,linkColor:getComputedStyle(link).color};
+          });
+          assert.ok(chrome.adjacent&&chrome.ordered&&chrome.reachable,'Tools and Settings form one reachable bottom rail group: '+JSON.stringify(chrome));
+          assert.ok(chrome.linkFits&&Math.abs(chrome.linkCenterDelta)<=3,'repository entry has an optically centered lockup: '+JSON.stringify(chrome));
+          assert.notEqual(chrome.logoColor,chrome.linkColor,'repository link retains secondary emphasis');
+        }
         await page.screenshot({ path: path.join(evidence, `${engine.name()}-${platform}-${viewport.width}-${theme}-tools.png`) });
       }
     }

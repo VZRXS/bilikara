@@ -1044,21 +1044,22 @@
                     </button>
                   </div>
                 </div>
-                <div class="cache-panel-row settings-control-row">
-                  <label class="requester-style-field cache-preview-field" for="requester-multicolor">
-                    <span class="cache-panel-label" data-i18n="settings.requesterMulticolor">多色点歌人</span>
-                    <input type="checkbox" id="requester-multicolor" role="switch" checked>
-                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
-                  </label>
-                </div>
-                <div class="cache-panel-row settings-control-row">
-                  <label class="requester-style-field" for="requester-display-style">
-                    <span class="cache-panel-label" data-i18n="settings.requesterStyle">点歌人显示</span>
-                    <select id="requester-display-style">
-                      <option value="badge" data-i18n="settings.requesterBadge">标签</option>
-                      <option value="text" data-i18n="settings.requesterText">文字</option>
-                    </select>
-                  </label>
+                <div class="cache-panel-row settings-requester-group" role="group" aria-labelledby="requester-settings-heading">
+                  <p class="settings-subgroup-label" id="requester-settings-heading" data-i18n="settings.requesterGroup">点歌人</p>
+                  <div class="settings-requester-controls">
+                    <label class="requester-style-field cache-preview-field" for="requester-multicolor">
+                      <span class="cache-panel-label" data-i18n="settings.requesterMulticolorLabel">多色显示</span>
+                      <input type="checkbox" id="requester-multicolor" role="switch" checked>
+                      <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                    </label>
+                    <label class="requester-style-field" for="requester-display-style">
+                      <span class="cache-panel-label" data-i18n="settings.requesterDisplayLabel">显示样式</span>
+                      <select id="requester-display-style" class="runtime-settings-select">
+                        <option value="badge" data-i18n="settings.requesterBadge">标签</option>
+                        <option value="text" data-i18n="settings.requesterText">文字</option>
+                      </select>
+                    </label>
+                  </div>
                 </div>
                 <div class="cache-panel-row settings-control-row playback-ambience-row">
                   <div>
@@ -1201,9 +1202,9 @@
                       disabled>
                       <span data-i18n="service.retryCache">重新缓存</span>
                     </button>
-                    <button type="button" class="toolbar-button cache-retry-current-button" id="player-reset-button"
+                    <button type="button" class="toolbar-button cache-retry-current-button action-destructive" id="player-reset-button"
                       title="重置播放器状态" data-i18n-title="service.resetPlayerTitle">
-                      <span data-i18n="common.reset">重置</span>
+                      <span data-i18n="service.resetPlayerAction">重置播放器</span>
                     </button>
                   </div>
                 </div>

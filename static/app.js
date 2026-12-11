@@ -20301,11 +20301,14 @@ function renderConfirmPopover() {
     }
   }
   elements.confirmOk.textContent = isExport ? t("history.exportImage")
-    : intent.type === "clear-history" ? t("history.clearAction") : intent.primaryLabel || t("common.confirm");
-  const clearsData = intent.type === "reset-data" || intent.type === "clear-history";
-  elements.confirmOk.classList.toggle("next-button", !isExport && !clearsData);
-  elements.confirmOk.classList.toggle("toolbar-button", isExport || clearsData);
-  elements.confirmOk.classList.toggle("action-destructive", clearsData);
+    : intent.type === "clear-history" ? t("history.clearAction")
+      : intent.type === "reset-player" ? t("service.resetPlayerAction") : intent.primaryLabel || t("common.confirm");
+  // Resetting the player discards custom playback settings and unmutes at full
+  // volume, so its confirmation shares the restrained destructive treatment.
+  const destructive = intent.type === "reset-data" || intent.type === "clear-history" || intent.type === "reset-player";
+  elements.confirmOk.classList.toggle("next-button", !isExport && !destructive);
+  elements.confirmOk.classList.toggle("toolbar-button", isExport || destructive);
+  elements.confirmOk.classList.toggle("action-destructive", destructive);
   if (elements.confirmSecondary) {
     elements.confirmSecondary.textContent = isExport ? t("history.exportCsv") : intent.secondaryLabel || "";
     elements.confirmSecondary.classList.toggle("hidden", !hasSecondaryAction);

@@ -127,21 +127,23 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
             const pixels=[];
             for(const data of images){const image=new Image();image.src='data:image/png;base64,'+data;await image.decode();const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);pixels.push(ctx.getImageData(0,0,canvas.width,canvas.height).data);}
             const [active,idle,clippedActive,clippedIdle]=pixels;
-            let inside=0,outside=0,clippedOutside=0;
+            let inside=0,clippedInside=0,outside=0,clippedOutside=0;
             for(let y=0;y<crop.height;y++)for(let x=0;x<crop.width;x++){
               const index=(y*crop.width+x)*4,px=x+crop.x+.5,py=y+crop.y+.5;
               const changed=(a,b)=>[0,1,2].some(c=>Math.abs(a[index+c]-b[index+c])>2);
-              if(px>bounds.x+1&&px<bounds.x+bounds.width-1&&py>bounds.y+1&&py<bounds.y+bounds.height-1){if(changed(active,idle))inside++;}
+              if(px>bounds.x+1&&px<bounds.x+bounds.width-1&&py>bounds.y+1&&py<bounds.y+bounds.height-1){
+                if(changed(active,idle))inside++;
+                if(changed(clippedActive,clippedIdle))clippedInside++;
+              }
               else if(px<bounds.x-1||px>bounds.x+bounds.width+1||py<bounds.y-1||py>bounds.y+bounds.height+1){if(changed(active,idle))outside++;if(changed(clippedActive,clippedIdle))clippedOutside++;}
             }
-            return {inside,outside,clippedOutside};
+            return {inside,clippedInside,outside,clippedOutside};
           },{images:[unclipFocused,unclipIdle,clipFocused,clipIdle].map(b=>b.toString('base64')),bounds:before,crop});
           if(evidence&&control.name==='text'&&theme==='light'){
             mkdirSync(evidence,{recursive:true});writeFileSync(path.join(evidence,`clipped-${engine.name()}-${client}.png`),clipFocused);writeFileSync(path.join(evidence,`unclipped-${engine.name()}-${client}.png`),unclipFocused);
           }
-          if(mobile)assert.ok(sample.paint.inside>10,'focus has visible paint inside the component: '+JSON.stringify(sample));
+          assert.ok(sample.paint.inside>10 && sample.paint.clippedInside>10,'keyboard focus stays visible inside the component when clipped: '+JSON.stringify(sample));
           if(mobile){assert.equal(sample.paint.outside,0,'no field focus paint is lost outside the clipping boundary: '+JSON.stringify(sample));assert.equal(sample.paint.clippedOutside,0);}
-          else assert.ok(sample.paint.outside>0,'desktop Host retains its external focus halo');
         }
         if(mobile){assert.ok(focused.width>=2&&focused.offset+focused.width<=0,'mobile field owner paints a complete inset focus indicator: '+JSON.stringify(sample));}
       }

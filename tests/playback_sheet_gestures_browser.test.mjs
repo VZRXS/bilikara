@@ -17,6 +17,7 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
   mkdirSync(evidence,{recursive:true});
   let browser,host,passed=false,identityReady=false,phase='setup';
   const errors=[],external=[],commands=[],httpFailures=[],warnings=[],geometry=[];
+  const failureDetails=[];
   try {
     const video=path.join(home,'video.mp4'),audio=path.join(home,'audio.m4a');
     if (process.env.BILIKARA_TEST_MEDIA_VIDEO || process.env.BILIKARA_TEST_MEDIA_AUDIO) {
@@ -54,8 +55,18 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     for(const p of [player,remote]) {
       p.setDefaultTimeout(12000);
       p.on('pageerror',error=>errors.push(error.message));
-      p.on('console',message=>{if(['error','warning'].includes(message.type()))warnings.push(message.text());});
-      p.on('response',response=>{if(response.status()>=400)httpFailures.push({path:new URL(response.url()).pathname,status:response.status(),beforeIdentity:!identityReady,phase});});
+      p.on('console',message=>{if(['error','warning'].includes(message.type()))warnings.push({text:message.text(),url:message.location().url});});
+      p.on('response',response=>{
+        if(response.status()<400)return;
+        const failure={path:new URL(response.url()).pathname,status:response.status(),beforeIdentity:!identityReady,phase};
+        httpFailures.push(failure);
+        if(p===player && response.status()===409 && failure.path==='/api/player/status' && response.request().method()==='POST'){
+          const report=response.request().postDataJSON();
+          failure.item=report.item_id;
+          failure.generation=report.playback_generation;
+          failureDetails.push(response.json().then(reply=>{failure.code=reply.code;}).catch(()=>{}));
+        }
+      });
       p.on('request',request=>{if(['/api/player/control','/api/player/next'].includes(new URL(request.url()).pathname))commands.push(request.postDataJSON());});
     }
     await player.goto(host.base);
@@ -250,10 +261,16 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     // Short content viewport: the entire overflowing body retains native scroll.
     await remote.setViewportSize({width:640,height:320});await openByClick();await idle();
     assert.equal(await body.evaluate(node=>node.scrollHeight>node.clientHeight+1),true);
+    await body.evaluate(node=>{
+      window.playbackSheetScrollEnded=false;
+      node.addEventListener('scrollend',()=>{window.playbackSheetScrollEnded=true;},{once:true});
+    });
     base=await body.boundingBox();baseX=base.x+3;baseY=base.y+Math.min(200,base.height-20);
     await touch('touchStart',baseX,baseY);
     for(const dy of [20,60,100,150]){await touch('touchMove',baseX,baseY-dy);await delay(30);}
-    await touch('touchEnd');await delay(150);
+    await touch('touchEnd');
+    // A tap during native momentum scrolling can stop the scroll without clicking.
+    await remote.waitForFunction(()=>window.playbackSheetScrollEnded);
     assert.ok(await body.evaluate(node=>node.scrollTop)>0,'Actual browser scroll wins over closing');
     assert.equal(await remote.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
     await screen('short-body-scroll-priority');await closeByClick();
@@ -409,21 +426,33 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     // Existing Next remains deliberate and usable during the passive preview.
     const nextPage=await hintContext.newPage(),explicitCommands=[];
     nextPage.on('pageerror',error=>errors.push(error.message));
-    nextPage.on('request',request=>{if(['/api/player/control','/api/player/next'].includes(new URL(request.url()).pathname))explicitCommands.push(new URL(request.url()).pathname);});
+    nextPage.on('request',request=>{
+      const pathname=new URL(request.url()).pathname;
+      if(['/api/player/control','/api/player/next'].includes(pathname))explicitCommands.push(pathname);
+    });
     await nextPage.goto(host.base+'/remote');
     await nextPage.locator('#remote-identity-modal').waitFor({state:'hidden'});
     await nextPage.locator('#playback-dock').tap();
     await nextPage.waitForFunction(()=>document.querySelector('.playback-restart-popover').classList.contains('is-hint-open'));
-    const original=await nextPage.evaluate(()=>state.data.current_item.id);
+    const original=await nextPage.evaluate(()=>({item:state.data.current_item.id,generation:state.data.playback_generation}));
+    const nextResponse=nextPage.waitForResponse(response=>response.url()===host.base+'/api/player/next' && response.request().method()==='POST');
+    phase='explicit-next';
     await nextPage.locator('[data-control-action="next-track"]').tap();
-    await nextPage.waitForFunction(id=>state.data.current_item.id!==id,original);
+    const advanced=await nextResponse;
+    assert.ok(advanced.ok(),`Next failed with HTTP ${advanced.status()}`);
+    await nextPage.waitForFunction(old=>state.data.current_item?.id && state.data.current_item.id!==old.item && state.data.playback_generation>old.generation,original);
     assert.deepEqual(explicitCommands,['/api/player/next']);await hintContext.close();
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-    assert.ok(httpFailures.every(f=>f.path==='/api/remote/connection-diagnostic'&&f.status===403&&f.beforeIdentity),JSON.stringify(httpFailures));
-    assert.ok(warnings.every(w=>w==='Failed to load resource: the server responded with a status of 403 (Forbidden)'),JSON.stringify(warnings));
+    await Promise.all(failureDetails);
+    // Next can retire an in-flight Host observation before it reaches Rust.
+    const retired=f=>f.phase==='explicit-next' && f.path==='/api/player/status' && f.status===409
+      && f.code==='stale_player' && f.item===original.item && f.generation===original.generation;
+    assert.ok(httpFailures.every(f=>retired(f)||(f.path==='/api/remote/connection-diagnostic'&&f.status===403&&f.beforeIdentity)),JSON.stringify(httpFailures));
+    assert.ok(warnings.every(w=>httpFailures.some(f=>w.url===host.base+f.path &&
+      w.text==='Failed to load resource: the server responded with a status of '+(f.status===403?'403 (Forbidden)':'409 (Conflict)'))),JSON.stringify(warnings));
     writeFileSync(path.join(evidence,'result.json'),JSON.stringify({passed:true,variant,geometry,commands,explicitCommands,errors,external,warnings,httpFailures},null,2)+'\n','utf8');passed=true;
   } catch(error) {
-    writeFileSync(path.join(evidence,'failure.json'),JSON.stringify({phase,error:String(error.stack),errors,external,commands,httpFailures,geometry},null,2)+'\n','utf8');
+    writeFileSync(path.join(evidence,'failure.json'),JSON.stringify({phase,error:String(error.stack),errors,external,commands,httpFailures,warnings,geometry},null,2)+'\n','utf8');
     for (const [i,page] of (browser?.contexts().flatMap(c=>c.pages())||[]).entries())try{await page.screenshot({path:path.join(evidence,`failure-${i}.png`)});}catch{}
     throw error;
   } finally {await browser?.close();await host?.close();if(passed)rmSync(home,{recursive:true,force:true});}
