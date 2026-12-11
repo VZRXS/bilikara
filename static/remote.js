@@ -2522,10 +2522,6 @@ function renderRatingPromptContent() {
   }
   const copy = document.createElement("div");
   copy.className = "song-detail-facts";
-  const title = document.createElement("h2");
-  title.className = "song-detail-title rating-title";
-  title.dataset.i18n = "rating.title";
-  title.textContent = t("rating.title");
   const owner = document.createElement("p");
   owner.className = "rating-owner";
   window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
@@ -2545,7 +2541,7 @@ function renderRatingPromptContent() {
   score.append(root.querySelector(".rating-stars"));
   copy.appendChild(score);
   media.appendChild(copy);
-  content.replaceChildren(title, media);
+  content.replaceChildren(media);
   const addUpButton = root.querySelector("[data-rating-add-up]");
   if (addUpButton) {
     const ownerUid = ratingOwnerUid(activeItem);
@@ -2693,6 +2689,14 @@ function openRatingPrompt(item, { manual = false } = {}) {
   closeButton.setAttribute("aria-label", t("rating.closeLabel"));
   closeButton.innerHTML = '<svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg>';
 
+  const header = document.createElement("div");
+  header.className = "rating-header";
+  const title = document.createElement("h2");
+  title.className = "song-detail-title rating-title";
+  title.dataset.i18n = "rating.title";
+  title.textContent = t("rating.title");
+  header.append(title, closeButton);
+
   const content = document.createElement("div");
   content.dataset.ratingContent = "";
 
@@ -2751,8 +2755,8 @@ function openRatingPrompt(item, { manual = false } = {}) {
   message.dataset.ratingMessage = "";
   const body = document.createElement("div");
   body.className = "rating-body";
-  body.append(content, stars, actions, tabs, message);
-  card.append(closeButton, body);
+  body.append(header, tabs, content, stars, actions, message);
+  card.append(body);
   root.append(backdrop, card);
   document.body.appendChild(root);
   state.ratingPromptElement = root;
@@ -4271,7 +4275,7 @@ function remoteResultPaginationOptions(container, items, emptyText) {
   const limited = !load;
   const total = !limited && Number.isSafeInteger(data.matched_count) && data.matched_count >= 0
     ? data.matched_count : (limited || data.has_more === false ? items.length : null);
-  const readAhead = ["name", "artist", "categories", "shared"].includes(owner) ? 2 : 0;
+  const readAhead = load ? 2 : 0;
   const readSize = ["shared", "local"].includes(owner) ? 72 : undefined;
   return { key, positionKey, items, total, hasMore: Boolean(data.has_more), limited, load, loading, readAhead, readSize,
     emptyText, language: state.language, prefetch: readAhead > 0 };
@@ -5795,7 +5799,6 @@ const remoteEarMonitorRoot = document.getElementById("remote-ear-monitor");
 let remoteEarMonitorController = null;
 let remoteEarMonitorBound = false;
 let remoteEarMonitorBusy = false;
-let remoteEarMonitorBusyKey = "";
 let remoteEarMonitorActionFailed = false;
 let remoteEarMonitorTracksSignature = "";
 let remoteEarMonitorModel = {
@@ -5906,11 +5909,7 @@ function renderRemoteEarMonitor() {
   const setText = (node, value) => {
     if (node.textContent !== value) node.textContent = value;
   };
-  const toggleKey = busy && toggle.hasAttribute("aria-busy") ? remoteEarMonitorBusyKey
-    : model.enabled ? "earMonitor.disable" : "earMonitor.enable";
-  toggle.dataset.i18n = toggleKey;
-  setText(toggle, t(toggleKey));
-  toggle.setAttribute("aria-pressed", String(Boolean(model.enabled)));
+  toggle.checked = Boolean(model.enabled);
   toggle.disabled = busy || !remoteEarMonitorController;
   const settings = root.querySelector("#ear-monitor-settings");
   // Keep the device's values and nodes resident while the monitor is off.
@@ -5972,14 +5971,15 @@ function renderRemoteEarMonitor() {
   const keyShiftNotice = root.querySelector("#ear-monitor-key-shift");
   keyShiftNotice.hidden = !model.enabled || !Number.isFinite(keyShift) || keyShift === 0;
   setText(keyShiftNotice, t("earMonitor.keyShift", { key: keyShift > 0 ? `+${keyShift}` : keyShift }));
+  root.querySelector("#ear-monitor-notices").hidden = [fallback, selectionFallback, backgroundNotice, keyShiftNotice]
+    .every(notice => notice.hidden);
   root.querySelector("#ear-monitor-error").hidden = !remoteEarMonitorActionFailed;
 }
 
-async function runRemoteEarMonitorAction(button, operation, busyKey = "") {
+async function runRemoteEarMonitorAction(button, operation) {
   if (remoteEarMonitorBusy || button.disabled || !remoteEarMonitorAvailable()) return;
   const wasDisabled = button.disabled;
   remoteEarMonitorBusy = true;
-  remoteEarMonitorBusyKey = busyKey;
   remoteEarMonitorActionFailed = false;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
@@ -6002,10 +6002,10 @@ function bindRemoteEarMonitor() {
   remoteEarMonitorBound = true;
   const root = remoteEarMonitorRoot;
   const toggle = root.querySelector("#ear-monitor-toggle");
-  toggle.addEventListener("click", () => {
-    const enable = !remoteEarMonitorModel.enabled;
-    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(enable),
-      enable ? "earMonitor.enabling" : "earMonitor.disabling");
+  toggle.addEventListener("change", () => {
+    const requested = toggle.checked;
+    toggle.checked = Boolean(remoteEarMonitorModel.enabled);
+    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(requested));
   });
   const resume = root.querySelector("#ear-monitor-resume");
   resume.addEventListener("click", () => runRemoteEarMonitorAction(resume, () => remoteEarMonitorController.resume()));
@@ -11364,9 +11364,7 @@ if (window.BilikaraSubTabSwipe) {
   };
   const panel = () => [...elements.remoteRequestViewPanels].find(node => !node.hidden);
   window.BilikaraSubTabSwipe.bind(document.querySelector('.request-panel'),{scope:()=>'request',tree,current,panel,
-    // Match Host ownership: fixed navigation and entire query/tool rows
-    // exclude their blank space as well as their interactive controls.
-    fixedZones:()=>[...document.querySelectorAll('.remote-request-head,.remote-request-tabs-viewport,.remote-request-secondary-home,.browse-search-bar,.request-panel form')],
+    fixedZones:()=>[...document.querySelectorAll('.remote-request-tabs-viewport,.remote-request-secondary-home,[role="tablist"]')],
     commit:([,view,child])=>{
       if(view==='search') state.remoteSearchMode=child;
       if(view==='discover') state.remoteDiscoverMode=child;

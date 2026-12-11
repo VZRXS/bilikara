@@ -27,38 +27,36 @@
     return locked === "x" && (Math.abs(dx) >= Math.max(64, Math.min(96, width * .22))
       || (Math.abs(dx) >= 32 && Math.abs(dx) / Math.max(1, elapsed) >= .55));
   }
-  const owners = 'button,input,textarea,select,a,summary,audio,video,[role="button"],[role="tab"],[role="tablist"],'
+  const owners = 'button,input,textarea,select,label,a,summary,audio,video,[role="button"],[role="tab"],[role="tablist"],'
     + '[contenteditable="true"],[draggable="true"],[role="slider"],[role="combobox"],[role="textbox"],'
     + '[hidden],[inert],.result-page-viewport,.result-pager,.source-frame-footer,'
     + '.android-host-dock,.work-rail,[data-subtab-swipe-owner]';
-  // Result viewports own swipes over their cards, but the blank space below a
-  // partly filled page is not result content (result-pagination.js leaves it
-  // too). Decided once from the start point.
-  function freeResultSpace(owner, y) {
-    if (!owner.matches('.result-page-viewport') || owner.parentElement?.closest(owners)) return false;
-    const results = owner.querySelector(':scope > .has-result-pages');
-    return Boolean(results && results.childNodes.length) && y > results.getBoundingClientRect().bottom;
-  }
-  function owned(target, root, y) {
-    if (!(target instanceof Element)) return true;
-    const owner = target.closest(owners);
-    if (owner && !freeResultSpace(owner, y)) return true;
+  function owned(target, root) {
+    if (!(target instanceof Element) || target.closest(owners)) return true;
     for (let node = target; node && node !== root; node = node.parentElement) {
       const style = getComputedStyle(node);
       if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(style.overflowX)) return true;
     }
     return false;
   }
-  function blocked(root) {
+  let composingDocument = false;
+  if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("compositionstart", () => { composingDocument = true; }, true);
+    document.addEventListener("compositionend", () => { composingDocument = false; }, true);
+    window.addEventListener("blur", () => { composingDocument = false; });
+  }
+  function blockedByOverlay(root) {
     return Boolean(document.fullscreenElement || document.querySelector('.is-tauri-fullscreen'))
-      || document.hidden
-      || [...document.querySelectorAll(':is(dialog[open],[role="dialog"])[aria-modal="true"]')].some(node =>
-        !node.contains(root) && node.getClientRects().length && !node.closest('[hidden],[inert]') && getComputedStyle(node).visibility !== 'hidden')
-      || Boolean(document.querySelector('[data-source-editing="true"],.source-editor.is-editing'));
+      || document.hidden || composingDocument
+      || [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')].some(node =>
+        !node.contains(root) && node.getClientRects().length && !node.closest('[hidden],[inert]') && getComputedStyle(node).visibility !== 'hidden');
+  }
+  function blocked(root) {
+    return blockedByOverlay(root) || Boolean(document.querySelector('[data-source-editing="true"],.source-editor.is-editing'));
   }
   function bind(root, {scope, tree, current, commit, panel = () => root, fixedZones = () => [], motion = () => null, allowed = () => true}) {
     if (!root) return {cancel() {}, destroy() {}};
-    let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null, finishMotion = null, composing = false;
+    let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null, finishMotion = null;
     const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const signature = () => JSON.stringify([scope(), current(), flatten(tree()).map(leaf => leaf.key)]);
     function stopAnimation() { animation?.cancel(); animation = null; finishMotion?.(); finishMotion = null; }
@@ -73,8 +71,8 @@
       cancel();
       // Fixed chrome is an exclusion, never an alternate content origin.
       // Reject it before creating a candidate, preview or click guard.
-      if (fixedZones().some(node => node?.contains(target)) || composing || x < 24 || x > innerWidth - 24
-        || blocked(root) || !allowed() || owned(target, root, y)) return;
+      if (fixedZones().some(node => node?.contains(target)) || x < 24 || x > innerWidth - 24
+        || blocked(root) || !allowed() || owned(target, root)) return;
       const leaves = flatten(tree()), key = current();
       if (leaves.length < 2 || !leaves.some(leaf => leaf.key === key)) return;
       const node = panel();
@@ -136,8 +134,7 @@
     }
     const listeners = [];
     const on = (node, type, handler, options) => {node.addEventListener(type, handler, options);listeners.push(() => node.removeEventListener(type, handler, options));};
-    on(root,'compositionstart',()=>{composing=true;cancel();});
-    on(root,'compositionend',()=>{composing=false;});
+    on(root,'compositionstart',cancel);
     // Pick one input family. Never process both Touch and Pointer for a drag.
     if ('ontouchstart' in window) {
       on(root, 'touchstart', event => {
@@ -173,7 +170,7 @@
     observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['class','hidden','inert','open','disabled','aria-disabled','aria-hidden','aria-selected','aria-modal']});
     return {cancel, destroy() {cancel();observer.disconnect();listeners.forEach(remove=>remove());}};
   }
-  const api = {flatten, neighbor, descendant, intent, completed, bind};
+  const api = {flatten, neighbor, descendant, intent, completed, blockedByOverlay, bind};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.BilikaraSubTabSwipe = api;
 })();

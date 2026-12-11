@@ -44,14 +44,14 @@
 }
 .media-output-card button:disabled,.media-output-card select:disabled {opacity:.55;cursor:default;}
 .media-output-card button:not(.media-output-help):not(.settings-tool-button):active {background:var(--host-control-pressed-bg, var(--btn-secondary-bg));transform:none;}
-.media-output-card :is(button:not(.media-output-help):not(.settings-tool-button),input):focus-visible {outline:var(--field-focus-outline, 2px solid var(--accent));outline-offset:var(--field-focus-outline-offset, 2px);}
-.media-output-card .media-output-retry {background:var(--primary-action-bg);color:var(--primary-action-color);}
-:root .media-output-card .media-output-retry:focus-visible {outline:var(--filled-action-focus-outline, 2px solid var(--accent));}
-.media-output-card .media-output-retry:not(:disabled):active {background:var(--primary-action-bg);box-shadow:inset 0 0 0 2px currentColor;transform:none;}
+.media-output-card :is(button:not(.media-output-help):not(.settings-tool-button),input):focus-visible {outline: var(--field-focus-outline, 1px solid var(--accent));outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
+}
 /* Keep the pipeline test a compact tool. The shared settings-tool owner gives
    it 30px desktop / 44px phone geometry; the grid must not stretch its width. */
-.media-output-pipeline-test {justify-self:start;max-width:100%;white-space:normal;line-height:1.2;}
+.media-output-pipeline-test,.media-output-retry {justify-self:start;max-width:100%;white-space:normal;line-height:1.2;}
 .media-output-mode {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;min-width:0;}
+.media-output-mode > span:first-child {color:var(--muted);font-size:12px;line-height:1.4;}
 .media-output-mode select {width:100%;}
 [data-media-output-latency] {font-size:13px;line-height:1.45;}
 @media (hover:hover) and (pointer:fine) {

@@ -20,11 +20,12 @@ test('Remote ear details start hidden after all ordinary settings, with the togg
   assert.match(section, /id="ear-monitor-error"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.match(css, /#remote-ear-monitor\[hidden\],\s*#remote-ear-monitor \[hidden\]\s*{\s*display: none;/);
   assert.match(css, /\.ear-monitor-settings\s*{\s*display: grid;\s*min-width: 0;\s*gap: 10px;/);
-  assert.match(css, /#remote-ear-monitor button\.primary-button,[\s\S]*?width: 100%;/);
+  assert.match(section, /<input type="checkbox" role="switch" id="ear-monitor-toggle" aria-labelledby="ear-monitor-title"/);
+  assert.match(section, /class="cache-preview-field ear-monitor-switch"[\s\S]*?class="cache-preview-switch-thumb"/);
 });
 
 test('headphone delay help uses the shared focusable info button and complete translations [D2]', () => {
-  const header = html.match(/<div class="remote-setting-header remote-contextual-info-region">\s*<label for="ear-monitor-lead"[\s\S]*?<\/div>/)[0];
+  const header = html.match(/<div class="remote-setting-header remote-contextual-info-region">\s*<label[^>]*for="ear-monitor-lead"[\s\S]*?<\/div>/)[0];
   const button = header.match(/<button\b[^>]*id="ear-monitor-delay-info-button"[^>]*>/)[0];
   assert.match(button, /type="button"/);
   assert.match(button, /class="remote-info-button"/);
@@ -47,7 +48,7 @@ test('headphone delay help uses the shared focusable info button and complete tr
 function ui() {
   const document = {activeElement: null, createElement: () => ({})};
   const nodes = new Map();
-  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'fallback', 'selection-fallback', 'background-blocked', 'key-shift', 'error']) {
+  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'notices', 'fallback', 'selection-fallback', 'background-blocked', 'key-shift', 'error']) {
     nodes.set(`#ear-monitor-${id}`, {
       hidden: false, disabled: false, textContent: '', value: '', dataset: {}, attributes: new Map(),
       hasAttribute(name) { return this.attributes.has(name); },
@@ -76,13 +77,14 @@ test('Remote toggles only detail visibility, retaining compensation, track nodes
     context.state.language = language;
     paint();
     assert.equal(settings.hidden, true);
+    assert.equal(nodes.get('#ear-monitor-notices').hidden, true, 'no empty notice row is reserved');
     assert.equal(toggle.hidden, false);
     assert.equal(toggle.disabled, false);
-    assert.equal(toggle.textContent, `${language}:earMonitor.enable`);
+    assert.equal(toggle.checked, false);
     const option = select.options[0];
     model.enabled = true; model.status = 'aligned'; paint();
     assert.equal(settings.hidden, false);
-    assert.equal(toggle.attributes.get('aria-pressed'), 'true');
+    assert.equal(toggle.checked, true);
     model.enabled = false; model.status = 'off'; paint();
     assert.equal(settings.hidden, true);
     assert.equal(lead.value, '470');
@@ -109,6 +111,7 @@ test('Remote renders a translated unavailable-selection notice independently of 
     context.state.language = language;
     Object.assign(model, {enabled: true, selectionFallback: true}); paint();
     assert.equal(notice.hidden, false);
+    assert.equal(nodes.get('#ear-monitor-notices').hidden, false, 'fallback messages remain discoverable');
     assert.equal(notice.textContent, `${language}:earMonitor.selectionFallback:Instrumental`);
     model.tracks[0].delivery = 'original_fallback'; paint();
     assert.equal(delivery.hidden, false, 'both reasons may be reported at the same time');
@@ -116,6 +119,7 @@ test('Remote renders a translated unavailable-selection notice independently of 
     assert.equal(notice.hidden, true); assert.equal(delivery.hidden, false);
     model.enabled = false; paint();
     assert.equal(notice.hidden, true); assert.equal(delivery.hidden, true);
+    assert.equal(nodes.get('#ear-monitor-notices').hidden, true);
     Object.assign(model, {enabled: true, selectionFallback: true, selectedTrackId: ''}); paint();
     assert.equal(notice.hidden, true, 'no track uses the existing no-tracks status instead');
     model.selectedTrackId = 'inst';

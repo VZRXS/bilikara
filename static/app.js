@@ -817,6 +817,7 @@ const elements = {
   stageInviteQrImage: document.getElementById("stage-invite-qr-image"),
   stageInviteQrPlaceholder: document.getElementById("stage-invite-qr-placeholder"),
   stageInviteUrl: document.getElementById("stage-invite-url"),
+  stageInviteRemoteButton: document.getElementById("stage-invite-remote"),
   remotePopoverUrlLink: document.getElementById("remote-popover-url-link"),
   remotePopoverUrlHint: document.getElementById("remote-popover-url-hint"),
   remotePopoverCopyLink: document.getElementById("remote-popover-copy-link"),
@@ -3830,6 +3831,7 @@ function renderPlayerFullscreenButton() {
   if (!button) {
     return;
   }
+  syncStageInviteRemoteButton();
   const active = isPlayerPanelFullscreen();
   const enabled = canTogglePlayerFullscreen();
   const label = active ? t("player.fullscreenExit") : t("player.fullscreen");
@@ -3858,13 +3860,54 @@ function renderPlayerFullscreenButton() {
   }
 }
 
+let stageInviteMenu = null;
+let phoneAccessEmphasis = null;
+
+function clearPhoneAccessEmphasis() {
+  phoneAccessEmphasis?.cancel();
+  phoneAccessEmphasis = null;
+}
+
+function visiblePhoneAccessControl(node) {
+  return node && !node.disabled && !node.closest("[inert], [hidden]")
+    && node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+}
+
+function emphasizePhoneAccessControl(target) {
+  clearPhoneAccessEmphasis();
+  if (!visiblePhoneAccessControl(target)) return;
+  const feedback = { backgroundColor: "var(--accent-soft-hover)" };
+  const resting = { backgroundColor: getComputedStyle(target).backgroundColor };
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const animation = target.animate(reduced ? [feedback, feedback] : [resting, feedback, resting],
+    { id: "phone-access-emphasis", duration: 700, easing: "ease-in-out" });
+  phoneAccessEmphasis = animation;
+  animation.onfinish = () => { if (phoneAccessEmphasis === animation) phoneAccessEmphasis = null; };
+}
+
+function closeStageInviteMenu(menu) {
+  if (stageInviteMenu !== menu) return;
+  stageInviteMenu = null;
+  clearPhoneAccessEmphasis();
+}
+
 function setPlayerFullscreenRemotePinned(pinned) {
   state.playerFullscreenRemotePinned = Boolean(pinned) && isPlayerPanelFullscreen();
+  if (!state.playerFullscreenRemotePinned) closeStageInviteMenu(elements.playerFullscreenRemotePopover);
   elements.androidFullscreenRemoteButton?.setAttribute("aria-expanded", String(state.playerFullscreenRemotePinned));
   elements.playerFullscreenControl?.classList.toggle(
     "is-qr-pinned",
     state.playerFullscreenRemotePinned,
   );
+  syncStageInviteRemoteButton();
+}
+
+function syncStageInviteRemoteButton() {
+  const fullscreen = isPlayerPanelFullscreen();
+  setElementAttribute(elements.stageInviteRemoteButton, "aria-controls",
+    fullscreen ? "player-fullscreen-remote-popover" : "remote-mini-popover");
+  setElementAttribute(elements.stageInviteRemoteButton, "aria-expanded",
+    String(fullscreen ? state.playerFullscreenRemotePinned : state.remoteQrPinned));
 }
 
 function requestElementFullscreen(element) {
@@ -5556,13 +5599,17 @@ function closeOrdinaryPopoverForEscape() {
     return true;
   }
   if (state.playerFullscreenRemotePinned) {
+    const origin = stageInviteMenu === elements.playerFullscreenRemotePopover && visiblePhoneAccessControl(elements.stageInviteRemoteButton)
+      ? elements.stageInviteRemoteButton : elements.playerFullscreenButton;
     setPlayerFullscreenRemotePinned(false);
-    elements.playerFullscreenButton?.focus({ preventScroll: true });
+    origin?.focus({ preventScroll: true });
     return true;
   }
   if (state.remoteQrPinned) {
+    const origin = stageInviteMenu === elements.remoteMiniPopover && visiblePhoneAccessControl(elements.stageInviteRemoteButton)
+      ? elements.stageInviteRemoteButton : elements.remoteMiniTrigger;
     setRemoteQrPinned(false, { dismissTransient: true });
-    elements.remoteMiniTrigger?.focus({ preventScroll: true });
+    origin?.focus({ preventScroll: true });
     elements.remoteMiniControl?.classList.add("is-qr-dismissed");
     return true;
   }
@@ -6886,10 +6933,6 @@ function renderRatingPromptContent() {
   songTitle.className = "song-detail-title rating-song-title";
   songTitle.textContent = String(activeItem.display_title || activeItem.title || "");
   copy.appendChild(songTitle);
-  const title = document.createElement("h2");
-  title.className = "song-detail-title rating-title";
-  title.dataset.i18n = "rating.title";
-  title.textContent = t("rating.title");
   const owner = document.createElement("p");
   owner.className = "rating-owner";
   window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
@@ -6909,7 +6952,7 @@ function renderRatingPromptContent() {
   score.append(root.querySelector(".rating-stars"));
   copy.appendChild(score);
   media.appendChild(copy);
-  content.replaceChildren(title, media);
+  content.replaceChildren(media);
   const addUpButton = root.querySelector("[data-rating-add-up]");
   if (addUpButton) {
     const ownerUid = ratingOwnerUid(activeItem);
@@ -7021,6 +7064,16 @@ function openRatingPrompt(item, { manual = false } = {}) {
   closeButton.setAttribute("aria-label", t("rating.closeLabel"));
   closeButton.innerHTML = '<svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg>';
 
+  const header = document.createElement("div");
+  header.className = "rating-header";
+  const title = document.createElement("h2");
+  title.id = "rating-dialog-title";
+  title.className = "song-detail-title rating-title";
+  title.dataset.i18n = "rating.title";
+  title.textContent = t("rating.title");
+  card.setAttribute("aria-labelledby", title.id);
+  header.append(title, closeButton);
+
   const content = document.createElement("div");
   content.dataset.ratingContent = "";
 
@@ -7079,12 +7132,8 @@ function openRatingPrompt(item, { manual = false } = {}) {
   message.dataset.ratingMessage = "";
   const body = document.createElement("div");
   body.className = "rating-body";
-  // Desktop Host puts the previous/current switch first, in DOM and focus order.
-  const desktopLayout = !["android", "ios"].includes(document.documentElement.dataset.hostPlatform)
-    && document.documentElement.dataset.hostLayout !== "portrait";
-  if (desktopLayout) body.append(tabs, content, stars, actions, message);
-  else body.append(content, stars, actions, tabs, message);
-  card.append(closeButton, body);
+  body.append(header, tabs, content, stars, actions, message);
+  card.append(body);
   root.append(backdrop, card);
   document.body.appendChild(root);
   state.ratingPromptElement = root;
@@ -11077,6 +11126,7 @@ function syncHostAccountPresentation() {
 function setRemoteQrPinned(pinned, { dismissTransient = false } = {}) {
   const nextPinned = Boolean(pinned);
   const wasPinned = state.remoteQrPinned;
+  if (!nextPinned) closeStageInviteMenu(elements.remoteMiniPopover);
   const popup = elements.remoteMiniPopover;
   const control = elements.remoteMiniControl;
   if (wasPinned !== nextPinned) {
@@ -11104,6 +11154,7 @@ function setRemoteQrPinned(pinned, { dismissTransient = false } = {}) {
     !state.remoteQrPinned && Boolean(dismissTransient || wasPinned),
   );
   elements.remoteMiniTrigger?.setAttribute("aria-expanded", String(state.remoteQrPinned));
+  syncStageInviteRemoteButton();
   syncRemoteQrPreviewLayer();
   if (changed) {
     document.dispatchEvent(new CustomEvent("bilikara:remote-access-menu", {
@@ -17392,7 +17443,9 @@ function renderEmptyHostPlaybackState() {
   const text = document.createElement("p");
   text.textContent = t("player.empty");
   // The scan invitation node persists across renders so its QR is not reloaded.
-  if (elements.stageInvite) empty.appendChild(elements.stageInvite);
+  if (elements.stageInvite && !state.data?.current_item && !state.data?.playlist?.length) {
+    empty.appendChild(elements.stageInvite);
+  }
   empty.appendChild(text);
   replaceHostPlayerView(empty);
 }
@@ -23589,6 +23642,24 @@ elements.remoteMiniControl?.addEventListener("focusout", () => {
 elements.remoteMiniTrigger?.addEventListener("click", () => {
   const wasPinned = state.remoteQrPinned;
   setRemoteQrPinned(!wasPinned, { dismissTransient: wasPinned });
+});
+
+window.addEventListener("resize", clearPhoneAccessEmphasis);
+document.addEventListener("fullscreenchange", clearPhoneAccessEmphasis);
+elements.stageInviteRemoteButton?.addEventListener("click", (event) => {
+  // This is a second entry to the existing menu, not another QR/controller.
+  // Do not let the document's outside-click dismiss the opening action.
+  event.stopPropagation();
+  const fullscreen = isPlayerPanelFullscreen();
+  const popup = fullscreen ? elements.playerFullscreenRemotePopover : elements.remoteMiniPopover;
+  const trigger = fullscreen
+    ? [elements.androidFullscreenRemoteButton, elements.playerFullscreenButton].find(visiblePhoneAccessControl)
+    : elements.remoteMiniTrigger;
+  if (fullscreen) setPlayerFullscreenRemotePinned(true);
+  else setRemoteQrPinned(true);
+  stageInviteMenu = popup;
+  if (!popup.contains(document.activeElement)) popup.focus({ preventScroll: true });
+  emphasizePhoneAccessControl(trigger);
 });
 
 elements.presentationSettingsToggle?.addEventListener("click", async () => {

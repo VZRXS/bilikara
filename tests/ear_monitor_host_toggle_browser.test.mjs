@@ -1,3 +1,4 @@
+import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
 // Host LAN ear-monitor permission (E2, plan Q5) against a real Rust Host: the Settings switch
 // #ear-monitor-host-toggle defaults on, persists, drives capabilities.ear_monitor and closes the ear-monitor API
 // (403 ear_monitor_disabled) while off. Desktop and Android Host layouts, Chromium and WebKit.
@@ -86,14 +87,7 @@ async function open(t, browser, host, platform, viewport) {
 }
 
 async function openSettings(page, platform) {
-  if (platform === 'desktop') {
-    const workspace = await page.locator(toggle).evaluate(n => n.closest('[data-host-workspace-panel]').dataset.hostWorkspacePanel);
-    if (!await page.locator(toggleField).isVisible()) await page.locator('#work-rail-' + workspace).click();
-  } else {
-    await page.locator('[data-android-page="my"]').click();
-    await page.locator('#android-open-settings').click();
-    await page.locator('#host-workspace-settings').waitFor({state: 'visible'});
-  }
+  await openHostDeviceTools(page);
   await page.locator(toggleField).waitFor({state: 'visible', timeout: 10000});
   await page.locator(toggleField).scrollIntoViewIfNeeded();
   await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
@@ -110,7 +104,7 @@ async function focusSwitchByKeyboard(page) {
   // Enter through the preceding real, visible control in the active workspace.
   // The diagnostic tools may now belong to a different workspace.
   await page.locator(toggle).evaluate(n => {
-    const controls = [...n.closest('[data-host-workspace-panel]').querySelectorAll('button,input,select,textarea,a[href],[tabindex]')]
+    const controls = [...n.closest('[data-host-workspace-panel],#android-my-page').querySelectorAll('button,input,select,textarea,a[href],[tabindex]')]
       .filter(control => control.tabIndex >= 0 && !control.disabled && !control.closest('[inert]')
         && control.getClientRects().length && getComputedStyle(control).visibility !== 'hidden');
     const previous = controls[controls.indexOf(n) - 1];

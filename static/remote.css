@@ -121,7 +121,7 @@
   --remote-playback-thumb-border: 1px solid rgba(255, 255, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 12px rgba(160, 68, 44, 0.24);
   --playback-thumb-shadow: 0 2px 6px rgba(160, 68, 44, 0.24);
-  --remote-slider-thumb-focus-shadow: 0 4px 12px rgba(160, 68, 44, 0.24), 0 0 0 5px rgba(208, 90, 63, 0.16);
+  --remote-slider-thumb-focus-shadow: 0 4px 12px rgba(160, 68, 44, 0.24), 0 0 0 3px var(--accent-soft-hover);
   --remote-muted-border-color: rgba(163, 54, 33, 0.38);
   --player-pending-shadow: 0 0 0 3px rgba(202, 91, 60, 0.14);
   --player-playing-bg: linear-gradient(180deg, #c95839 0%, #b94b30 100%);
@@ -388,9 +388,9 @@ h1 {
 }
 
 :root:not([data-remote-input-modality="pointer"]) .remote-menu-toggle:focus-visible {
-  outline: 2px solid var(--remote-focus-border-color);
-  outline-offset: 2px;
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .remote-menu-toggle:active:not(:disabled) {
@@ -664,8 +664,9 @@ h1 {
 }
 
 .remote-menu-section-toggle:focus-visible {
-  outline: 2px solid var(--remote-focus-border-color);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .remote-menu-section-toggle-label {
@@ -1621,9 +1622,9 @@ h1 {
 
 
 :root:not([data-remote-input-modality="pointer"]) #remote-av-sync-panel .remote-lock-button:focus-visible {
-  outline: var(--av-lock-focus-outline);
-  outline-offset: 2px;
-  box-shadow: var(--av-lock-focus-shadow);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 #remote-av-sync-panel .remote-lock-button:not(:disabled):active {
@@ -1872,15 +1873,11 @@ h1 {
 .player-progress-range:is(:focus, :active, .is-engaged):not(:disabled)::-moz-range-thumb { opacity: 1; }
 
 .player-progress-range:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -3px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
-@supports (color: color-mix(in srgb, black, white)) {
-  .player-progress-range:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
-  }
-}
 
 .player-progress-range:disabled {
   cursor: default;
@@ -2608,8 +2605,9 @@ select:disabled {
 .remote-sources-mode-tab:focus-visible,
 .toggle-button:focus-visible,
 .remote-request-tabs-viewport:focus-visible {
-  outline: 2px solid var(--remote-focus-border-color);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .history-export-row {
@@ -3910,38 +3908,6 @@ body.remote-identity-modal-open {
 }
 
 
-.rating-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin: 12px 0 0;
-  padding: 4px;
-  border: var(--rating-tab-border);
-  border-radius: 12px;
-  background: var(--rating-tab-bg);
-}
-
-.rating-tabs button {
-  min-height: 36px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--rating-tab-color);
-  font-weight: 700;
-}
-
-.rating-tabs button.active {
-  background: var(--rating-tab-active-bg);
-  color: var(--rating-tab-active-color);
-}
-
-.rating-tabs button:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
-  pointer-events: none;
-  color: var(--muted);
-}
-
 .rating-cover {
   width: 100%;
   aspect-ratio: 16 / 10;
@@ -4060,8 +4026,9 @@ body.remote-identity-modal-open {
 }
 
 .remote-info-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 .remote-info-button:focus-visible,
 .info-trigger-wrap.is-visible .remote-info-button {
@@ -4204,15 +4171,11 @@ body.remote-identity-modal-open {
 }
 
 .playback-dock:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 3px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
-@supports (color: color-mix(in srgb, black, white)) {
-  .playback-dock:focus-visible {
-    outline: 3px solid color-mix(in srgb, var(--accent) 62%, transparent);
-  }
-}
 
 .playback-dock-progress {
   position: absolute;
@@ -4497,9 +4460,9 @@ body.remote-identity-modal-open {
 .playback-sheet-status-actions { position: relative; z-index: 1; }
 
 :root:not([data-remote-input-modality="pointer"]) .playback-sheet-collapse:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  background: var(--accent-soft);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .playback-sheet-status-actions {
@@ -4628,8 +4591,9 @@ body.remote-identity-modal-open {
 }
 
 .playback-metadata-field.is-disclosable:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .playback-metadata-popover[hidden] {
@@ -4805,8 +4769,8 @@ body.remote-identity-modal-open {
 
 .playback-sheet-secondary .remote-setting-panel {
   margin: 0;
-  gap: 10px;
-  padding: 12px 0 14px;
+  gap: 4px;
+  padding: 4px 0 10px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -4845,6 +4809,27 @@ body.remote-identity-modal-open {
   font-size: 16px;
 }
 
+.ear-monitor-delay > .remote-setting-header {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+
+.ear-monitor-track-field > .panel-tag {
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.ear-monitor-header-status {
+  flex: 1 1 7rem;
+  min-width: 0;
+  margin: 0 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 .ear-monitor-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(44px, 1fr));
@@ -4858,7 +4843,7 @@ body.remote-identity-modal-open {
 
 #remote-ear-monitor button:not(.remote-info-button),
 #remote-ear-monitor select,
-#remote-ear-monitor input,
+#remote-ear-monitor input[type="number"],
 #remote-ear-monitor .runtime-settings-select-shell,
 #remote-ear-monitor .ear-monitor-lead-wrap {
   box-sizing: border-box;
@@ -4869,12 +4854,28 @@ body.remote-identity-modal-open {
   font-size: 16px;
 }
 
-#remote-ear-monitor button.primary-button,
+#remote-ear-monitor #ear-monitor-resume,
 #remote-ear-monitor .runtime-settings-select-shell,
 #remote-ear-monitor select {
   width: 100%;
-  border-radius: 14px;
+  border-radius: 999px;
 }
+
+.ear-monitor-switch {
+  flex: none;
+  min-height: 44px;
+  margin-inline-start: auto;
+}
+/* The native switch occupies only its own slot beside the independent help button. */
+.cache-preview-field.ear-monitor-switch input {
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.ear-monitor-switch input:disabled { cursor: default; }
+.ear-monitor-switch input:disabled + .cache-preview-switch { opacity: .55; }
 
 #remote-ear-monitor select {
   /* The native picker and option DOM retain the complete track label. */
@@ -5437,7 +5438,7 @@ html.remote-modal-scroll-locked {
   --remote-playback-thumb-border: 1px solid rgba(224, 247, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 16px rgba(56, 189, 248, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(2, 8, 23, 0.34), 0 0 8px rgba(56, 189, 248, 0.2);
-  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 0 5px rgba(56, 189, 248, 0.18);
+  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 0 3px var(--accent-soft-hover);
   --remote-muted-border-color: rgba(56, 189, 248, 0.42);
   --player-pending-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
   --player-playing-bg: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%);
@@ -5555,7 +5556,7 @@ html.remote-modal-scroll-locked {
   --remote-playback-thumb-border: 1px solid rgba(240, 244, 248, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 16px rgba(0, 210, 255, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(0, 0, 0, 0.34), 0 0 8px rgba(0, 210, 255, 0.2);
-  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 0 5px rgba(0, 210, 255, 0.18);
+  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 0 3px var(--accent-soft-hover);
   --remote-muted-border-color: rgba(0, 210, 255, 0.42);
   --player-pending-shadow: 0 0 0 3px rgba(0, 210, 255, 0.16);
   --player-playing-bg: linear-gradient(180deg, #00d2ff 0%, #3a7bd5 100%);
@@ -5763,21 +5764,17 @@ html.remote-modal-scroll-locked {
 
 .binding-sheet-close:focus-visible,
 .rating-close:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
-@supports (color: color-mix(in srgb, black, white)) {
-  .binding-sheet-close:focus-visible,
-  .rating-close:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
-  }
-}
 
 /* Pointer/touch actions must not inherit a keyboard ring through modal autofocus.
    Keep actual borders (notably the header menu) and keyboard focus cues intact. */
 :root[data-remote-input-modality="pointer"] body :is(button, [role="button"]):is(:focus, :focus-visible) {
   outline: none;
+  box-shadow: none;
 }
 
 /* Disabled and busy controls transform neutralization */
@@ -5920,6 +5917,7 @@ button:active { transform: none !important; }
 /* Touching a range after keyboard use must clear the keyboard-only outline. */
 :root[data-remote-input-modality="pointer"] input[type="range"]:focus {
   outline: none;
+  box-shadow: none;
 }
 
 .request-panel :is(.message, .search-message, .tag-browser-message, .gatcha-message) { display: none; }

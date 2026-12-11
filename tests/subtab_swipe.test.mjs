@@ -99,7 +99,7 @@ function gestureFixture(family) {
 for (const family of ['touch', 'pointer']) {
   test(`${family}: fixed chrome, controls, pagers and outside-panel space never create a candidate or click guard`, () => {
     const origins = [
-      ['fixed heading', f => f.fixed], ['fixed toolbar blank', f => f.nestedFixed],
+      ['navigation bar', f => f.fixed], ['segmented navigation gap', f => f.nestedFixed],
       ['fixed text', f => f.child([], f.fixed)], ['fixed Back', f => f.child(['button'], f.fixed)],
       ['fixed tab', f => f.child(['[role="tab"]'], f.nestedFixed)],
       ...['button', 'input', 'textarea', 'select', 'a', 'summary', 'audio', 'video', '[role="button"]',
@@ -119,7 +119,7 @@ for (const family of ['touch', 'pointer']) {
       f.binding.destroy();
     }
   });
-  test(`${family}: result cards keep pager ownership, the blank space below a partly filled page switches sub-tabs`, () => {
+  test(`${family}: result cards keep pager ownership, the remaining viewport below a partly filled page keeps pager ownership`, () => {
     const results = f => {
       const viewport = f.child(['.result-page-viewport']);
       viewport.results = f.child(['.has-result-pages'], viewport);
@@ -136,9 +136,9 @@ for (const family of ['touch', 'pointer']) {
     const below = gestureFixture(family), partial = results(below);
     partial.results.bottom = 60;
     below.start(partial);
-    assert.equal(below.move(below.content).defaultPrevented, true, 'blank space below the cards is content space');
+    assert.equal(below.move(below.content).defaultPrevented, false, 'crossing into content cannot transfer pager ownership');
     below.finish();
-    assert.equal(below.snapshot().key, 'request.search');
+    assert.equal(below.snapshot().key, 'request.quick');
     below.binding.destroy();
   });
   test(`${family}: a content-origin drag keeps ownership when crossing fixed chrome and commits one adjacent leaf`, () => {

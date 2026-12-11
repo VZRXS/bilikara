@@ -1,3 +1,4 @@
+import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Browser presentation evidence over an actual isolated Rust Host. The iOS
 // HTML marker is a transport fixture; this does not run UIKit or WKWebView.
@@ -520,11 +521,10 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
         const focus=await field.evaluate(node=>{
           const shell=node.parentElement,b=shell.getBoundingClientRect(),r=node.getBoundingClientRect();
           return {active:document.activeElement===node,label:node.labels?.[0]?.htmlFor,
-            outline:getComputedStyle(shell).outlineWidth,
             edges:[b.top-4,b.bottom+4].map(y=>document.elementFromPoint(r.x+r.width/2,y)===node)};
         });
         assert.equal(focus.active,true,'focus belongs to the native select');assert.equal(focus.label,id);
-        assert.equal(focus.outline,'2px','native select focus retains the shared shell ring');
+        await assertFocusBoundary(field, true);
         if(platform==='ios') assert.deepEqual(focus.edges,[true,true],'the real select owns the 44px hit region around the 34px pill');
       }
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeSelects.map(node=>node.value)),saved,'themes do not reset native values');
@@ -1071,7 +1071,8 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
       const end=last.getBoundingClientRect();
       return {bottom:r.bottom,dockTop:dock.top,dockBottom:dock.bottom,scroll:n.scrollTop,lastBottom:end.bottom,overflow:n.scrollHeight-n.clientHeight};
     },name);
-    assert.ok(Math.abs(result.bottom-result.dockTop)<=1,'the scrollport stops at the dock top: '+JSON.stringify(result));
+    assert.ok(Math.abs(result.bottom-(platform==='ios'?result.dockBottom:result.dockTop))<=1,
+      'native Glass keeps actual content behind the bar; ordinary docks retain bounded scrollports: '+JSON.stringify(result));
     if(name==='playback'){
       const frameAfter=await page.locator('#player-frame').boundingBox();
       assert.deepEqual(frameAfter,frameBefore,'control scrolling keeps the stage fixed');
@@ -1083,10 +1084,11 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
       for(const theme of ['light','dark','blue']){
         await page.evaluate(theme=>applyTheme(theme),theme);
         const groups=await page.locator('.android-my-scroll > .android-my-card').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>{const s=getComputedStyle(n);return {id:n.id,height:n.getBoundingClientRect().height,border:s.borderTopWidth,bg:s.backgroundColor,radius:s.borderRadius,padding:s.padding,inline:s.paddingLeft+' '+s.paddingRight,margin:s.marginBottom};}));
-        assert.deepEqual(groups.map(group=>group.id),['android-account-slot','android-settings-slot'],'My retains account and quick playback cards');
+        assert.deepEqual(groups.map(group=>group.id),['android-settings-slot','android-account-slot'],'My retains runtime quick controls before account');
         for(const id of ['purek-settings','ear-monitor-host-settings']){
-          assert.equal(await page.locator('#'+id).evaluate(node=>node.closest('[data-host-workspace-panel]')?.id),'host-workspace-settings',id+' belongs to phone Settings');
-          assert.equal(await page.locator('#'+id).isVisible(),false,id+' is not duplicated on My');
+          assert.equal(await page.locator('#'+id).evaluate(node=>node.closest('#android-my-page')?.id),'android-my-page',id+' belongs to resident My');
+          assert.equal(await page.locator('#'+id).isVisible(),true,id+' remains reachable before Settings');
+          assert.equal(await page.locator('#'+id).count(),1,id+' keeps its single controller-bound node');
         }
         // B3 D4: the collapsed one-row login card is 44px with 14px inline insets; other groups keep 14px on every side.
         assert.ok(groups.every(g=>g.border==='1px'&&g.bg!=='rgba(0, 0, 0, 0)'&&g.radius==='14px'&&g.margin==='0px'
@@ -1140,7 +1142,8 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         assert.equal(sample.glowVisible,false,'mobile inline playback has no residual glow');
         assert.ok(Math.abs(sample.scroller.right-width)<=1&&Math.abs(sample.scroller.left)<=1,'the scrollbar viewport reaches the outer page edge: '+JSON.stringify(sample));
         assert.ok(Math.abs(sample.controls.left-14)<=1&&Math.abs(width-sample.controls.right-14)<=1,'the white controls keep equal 14px outer gutters: '+JSON.stringify(sample));
-        assert.ok(Math.abs(sample.scroller.bottom-sample.dock.top)<1,'the scrolling region ends at the dock: '+JSON.stringify(sample));
+        assert.ok(Math.abs(sample.scroller.bottom-sample.dock[nativeDock?'bottom':'top'])<1,
+          'only native Glass extends the real continuous scrollport beneath the bar: '+JSON.stringify(sample));
         assert.ok(sample.last.top>=sample.scroller.top-1&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>r.top>=sample.scroller.top-1&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
         assert.deepEqual(sample.outerScroll,[0,0]);
         assert.deepEqual(await page.locator('#player-frame').boundingBox(),stageBefore,'only the lower control region scrolls');
@@ -1218,7 +1221,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const required=sample.current.height+sample.currentToPending+sample.firstTwo[0].height+sample.gap+sample.firstTwo[1].height;
       if(sample.dock.top-sample.stage.top>=required)assert.ok(sample.complete>=3,JSON.stringify(sample));
       else assert.ok(height<=667,'only physically constrained phones may require scrolling for the third row');
-      const dockBoundary='top';
+      const dockBoundary=nativeDock?'bottom':'top';
       assert.ok(Math.abs(sample.port.bottom-sample.dock[dockBoundary])<1,
         `queue scrollport reaches the dock ${dockBoundary}: `+JSON.stringify(sample));
       assert.ok(Math.abs(sample.port.left)<1&&Math.abs(sample.port.right-width)<1,'queue scrollbar belongs at the page edge: '+JSON.stringify(sample));
@@ -1256,7 +1259,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     await page.locator('[data-android-workspace="history"]').click();
     await page.locator('#history-list').evaluate(n=>{n.scrollTop=n.scrollHeight;});
     assert.equal(await page.locator('#history-list').evaluate(n=>{const r=n.getBoundingClientRect(),last=n.lastElementChild.getBoundingClientRect(),dock=document.getElementById('android-host-dock').getBoundingClientRect();return Math.abs(r.left)<1&&Math.abs(r.right-innerWidth)<1&&last.top>=r.top-.5&&last.bottom<=Math.min(r.bottom,dock.top)+.5;}),true,'History shares the outer scrollbar and fully reachable last row');
-    const dockBoundary='top';
+    const dockBoundary=nativeDock?'bottom':'top';
     assert.ok(await page.locator('#history-list').evaluate((n,boundary)=>{
       const dock=document.getElementById('android-host-dock').getBoundingClientRect();
       return Math.abs(n.getBoundingClientRect().bottom-dock[boundary])<=1;
@@ -1280,7 +1283,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const rect=id=>{const n=document.getElementById(id),r=n.getBoundingClientRect();return {x:r.x,contentX:r.x+parseFloat(getComputedStyle(n).paddingLeft),y:r.y,width:r.width,height:r.height,visible:r.height>0&&getComputedStyle(n).visibility!=='hidden'&&!n.closest('[hidden]')};};
       return {my:rect('android-my-page'),settings:rect('host-workspace-region'),title:rect('android-my-title'),back:rect('android-settings-back'),dock:rect('android-host-dock')};
     });
-    // Preserve nonzero scroll restoration after the device tools moved out of My.
+    // Preserve nonzero scroll restoration with resident runtime and device controls.
     await page.setViewportSize({width:393,height:520});
     await page.waitForFunction(()=>state.hostPlaybackSession?.readyCommitted);
     await page.evaluate(async()=>{
@@ -1437,11 +1440,10 @@ for(const client of ['android','ios','remote'])test(`${client} Quick Request ret
         await field.scrollIntoViewIfNeeded();await field.evaluate(n=>n.blur());await settle();
         const before=await geometry(),header=await heading.boundingBox();
         await field.evaluate(n=>n.focus({preventScroll:true}));await settle();
-        const focused=await field.evaluate(n=>{const s=getComputedStyle(n);return{width:parseFloat(s.outlineWidth),style:s.outlineStyle,offset:parseFloat(s.outlineOffset),value:n.value};});
-        assert.ok(focused.style!=='none'&&focused.width>=2&&focused.offset+focused.width<=0,JSON.stringify({client,width,theme,focused}));
+        await assertFocusBoundary(field);
         assert.deepEqual(await heading.boundingBox(),header,'focusing a visible field does not move the header');
         assert.deepEqual((await geometry()).field,before.field,'focus does not change field dimensions or position');
-        assert.equal(focused.value,'Unsubmitted focus draft');
+        assert.equal(await field.inputValue(),'Unsubmitted focus draft');
         if(client==='ios'){
           await page.evaluate(()=>{visualViewport.offsetTop=0;visualViewport.height=innerHeight-220;visualViewport.dispatchEvent(new Event('resize'));});
           await page.waitForFunction(()=>BilikaraIOSHost.diagnostics().keyboard_inset===220);await settle();
@@ -1800,4 +1802,127 @@ test('Selected phone Request tab stays fully visible when labels or viewport dim
   await host.api('/api/session-users/add', {name: 'Tab geometry observer'});
   await page.waitForFunction(() => state.data.session_users.includes('Tab geometry observer'));
   assert.equal(await strip.evaluate(node => node.scrollLeft), 0);
+});
+
+
+test('iOS native dock keeps continuous content and a bounded overlay indicator', {skip:unavailable,timeout:90000}, async t => {
+  const {page} = await open(t,'ios',{nativeDock:true,media:true,keyboard:true});
+  await page.waitForFunction(()=>document.documentElement.dataset.iosNativeDock==='true' && state.hostPlaybackSession?.readyCommitted);
+  await page.evaluate(()=>{fetchState=async()=>{};state.eventSource?.close();});
+  await page.waitForFunction(()=>!state.statePollInFlight);
+  await page.evaluate(()=>{
+    const session=state.hostPlaybackSession;setSplitPlaybackIntent(session.video,session.audio,false);
+    window.glassMedia={session,video:session.video,audio:session.audio};
+    state.data.playlist=Array.from({length:12},(_,i)=>({id:`glass-${i}`,display_title:`Song ${i+1} with a stable natural two-line title`,requester_name:'Fixture singer',cache_status:'pending'}));
+    state.data.history=Array.from({length:12},(_,i)=>({display_title:`History song ${i}`,requested_at:1700000000+i,request_count:1,requester_name:'Fixture singer',original_url:`https://www.bilibili.com/video/BV17x411w7KC?p=${i+1}`}));
+    render();
+  });
+  const visit=async index=>{
+    await page.evaluate(index=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index}})),index);
+    await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));
+  };
+  const inspect=async selector=>{
+    await page.waitForFunction(selector=>document.querySelector(selector)?.hasAttribute('data-ios-scroll-indicator'),selector);
+    await page.locator(selector).evaluate(n=>{n.scrollTop=40;});
+    await page.waitForFunction(()=>document.querySelector('.ios-page-scroll-indicator.is-scrolling:not([hidden])'));
+    const geometry=await page.locator(selector).evaluate(n=>{
+      const rect=x=>{const r=x.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,height:r.height};};
+      const indicator=document.querySelector('.ios-page-scroll-indicator'),dock=document.getElementById('android-host-dock');
+      return {owner:rect(n),indicator:rect(indicator),dock:rect(dock),height:innerHeight,scrollbar:getComputedStyle(n).scrollbarWidth,
+        count:document.querySelectorAll('[data-ios-scroll-indicator]').length,passive:getComputedStyle(indicator).pointerEvents,
+        hidden:indicator.getAttribute('aria-hidden'),scrollTop:n.scrollTop,range:n.scrollHeight-n.clientHeight};
+    });
+    assert.ok(Math.abs(geometry.owner.bottom-geometry.height)<1,'real content reaches the viewport bottom: '+JSON.stringify(geometry));
+    assert.ok(geometry.scrollTop>0&&geometry.range>0,'the fixture must exercise scrolling');
+    assert.ok(geometry.indicator.top>=geometry.owner.top-.5&&geometry.indicator.bottom<=geometry.dock.top+.5,
+      'indicator is confined to scrollport intersected with the area above the dock: '+JSON.stringify(geometry));
+    assert.equal(geometry.scrollbar,'none','the native indicator cannot duplicate the inset one');
+    assert.equal(geometry.count,1,'only the active scroll owner is adapted');
+    assert.equal(geometry.passive,'none');assert.equal(geometry.hidden,'true');
+    await page.waitForFunction(()=>!document.querySelector('.ios-page-scroll-indicator')?.classList.contains('is-scrolling'));
+    return geometry;
+  };
+  await page.setViewportSize({width:393,height:600});
+  await inspect('#stage-control-tray');
+  await visit(4);
+  await inspect('#android-my-scroll');
+  const order=await page.locator('#android-my-scroll').evaluate(n=>[...n.children].filter(n=>!n.hidden&&n.getClientRects().length).map(n=>n.id));
+  assert.deepEqual(order,['android-settings-slot','android-account-slot','purek-settings','ear-monitor-host-settings','android-open-settings'],
+    'My presents runtime controls, account, the original tools, then the one Settings entry');
+  const tools=await page.locator('#android-my-scroll > .settings-section button.settings-tool-button').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>({id:n.id||n.className,height:n.getBoundingClientRect().height})));
+  assert.ok(tools.length>0&&tools.every(n=>n.height>=44),'moving tools to My retains the phone visual/target baseline: '+JSON.stringify(tools));
+  await page.locator('#android-open-settings').evaluate(n=>n.scrollIntoView({block:'end'}));
+  await page.locator('#android-open-settings').click();
+  await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));
+  await inspect('#host-workspace-settings .settings-workspace-body');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await page.locator('.ios-page-scroll-indicator').evaluate(n=>getComputedStyle(n).transitionDuration),'0s');
+  for(const theme of ['light','dark','blue']){
+    await page.evaluate(theme=>applyTheme(theme),theme);
+    assert.equal(await page.locator('.ios-page-scroll-indicator').evaluate(n=>getComputedStyle(n,'::before').backgroundColor),
+      await page.locator('body').evaluate(n=>getComputedStyle(n).color),'indicator follows the theme ink');
+  }
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await visit(1);
+  await inspect('#playlist');
+  await page.setViewportSize({width:320,height:430});
+  await page.evaluate(()=>{document.documentElement.style.fontSize='24px';});
+  await page.waitForFunction(()=>document.getElementById('list-stage').classList.contains('is-whole-list-scrollable'));
+  await inspect('#list-stage');
+  await page.evaluate(()=>{document.documentElement.style.fontSize='16px';});
+  await page.setViewportSize({width:393,height:600});
+  await page.locator('[data-android-workspace="history"]').click();
+  await inspect('#history-list');
+  await visit(2);
+  await page.waitForFunction(()=>!document.querySelector('[data-ios-scroll-indicator]'));
+  assert.equal(await page.locator('.ios-page-scroll-indicator').isVisible(),false,'bounded Request retains its own footer and system indicator');
+  await visit(0);
+  await page.evaluate(()=>document.body.classList.add('is-tauri-fullscreen-active'));
+  await page.waitForFunction(()=>!document.querySelector('[data-ios-scroll-indicator]'));
+  await page.evaluate(()=>document.body.classList.remove('is-tauri-fullscreen-active'));
+  await page.waitForFunction(()=>document.getElementById('stage-control-tray').hasAttribute('data-ios-scroll-indicator'));
+  assert.equal(await page.evaluate(()=>glassMedia.session===state.hostPlaybackSession&&glassMedia.video===state.hostPlaybackSession.video&&glassMedia.audio===state.hostPlaybackSession.audio),true,
+    'page motion and dock underlap preserve the mounted media pair');
+});
+
+
+test('iOS native dock viewport work settles with empty content, inactive pages and unavailable bridges', {skip:unavailable,timeout:60000}, async t => {
+  for (const nativeDock of [true,'unavailable']) {
+    await t.test(String(nativeDock), async t => {
+      const {page}=await open(t,'ios',{nativeDock});
+      await page.waitForFunction(()=>nativeDockRequests.length>0);
+      await page.evaluate(()=>{
+        const raf=window.requestAnimationFrame.bind(window);
+        window.iosViewportFrameCount=0;
+        window.requestAnimationFrame=callback=>{
+          if(callback.name==='update')window.iosViewportFrameCount++;
+          return raf(callback);
+        };
+      });
+      const settled=async()=>{
+        await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,700)));
+        const before=await page.evaluate(()=>({frames:iosViewportFrameCount,requests:nativeDockRequests.length}));
+        await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,500)));
+        const after=await page.evaluate(()=>({frames:iosViewportFrameCount,requests:nativeDockRequests.length}));
+        assert.ok(after.frames-before.frames<=1,'idle adapter must not schedule frames from its own hidden/class mutations: '+JSON.stringify({before,after}));
+        assert.ok(after.requests-before.requests<=1,'an unavailable bridge must not be retried every frame: '+JSON.stringify({before,after}));
+      };
+      if(nativeDock===true){
+        await page.setViewportSize({width:393,height:2400});
+        await page.evaluate(()=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index:4}})));
+        await page.waitForFunction(()=>document.getElementById('android-my-scroll').hasAttribute('data-ios-scroll-indicator'));
+        assert.equal(await page.locator('.ios-page-scroll-indicator').isVisible(),false,'a fitting page has no scroll indicator');
+        await settled();
+        await page.evaluate(()=>dispatchEvent(new CustomEvent('bilikara:ios-dock-select',{detail:{index:2}})));
+        await page.waitForFunction(()=>!document.querySelector('[data-ios-scroll-indicator]'));
+        await settled();
+        await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pagehide')));
+        assert.equal(await page.locator('.ios-page-scroll-indicator').count(),0,'retirement releases the indicator and owner');
+      }else{
+        assert.equal(await page.locator('#android-host-dock').isVisible(),true);
+        assert.equal(await page.locator('[data-ios-scroll-indicator]').count(),0,'fallback keeps system scroll indicators');
+        await settled();
+      }
+    });
+  }
 });

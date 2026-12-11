@@ -70,7 +70,6 @@ async function openTools(page, platform) {
   if (platform === 'desktop') await page.locator('#work-rail-tools').click();
   else {
     await page.locator('[data-android-page="my"]').click();
-    await page.locator('#android-open-settings').click();
   }
   await page.locator('#ear-monitor-host-toggle').waitFor({ state: 'visible' });
   await settle(page);
@@ -99,16 +98,17 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
     await openTools(page, platform);
     assert.equal(await page.locator('#ktv-host-room-status').innerText(), await page.evaluate(() => t('mediaOutput.status.notConnected')));
     assert.equal(await page.locator('[data-media-output="settings"] .media-output-status').isVisible(), false, 'the heading owns the ordinary disconnected summary');
-    const home = platform === 'desktop' ? 'host-workspace-tools' : 'host-workspace-settings';
+    const home = platform === 'desktop' ? 'host-workspace-tools' : 'android-my-page';
     assert.deepEqual(await page.evaluate(() => ['purek-settings', 'ear-monitor-host-settings'].map(id =>
-      document.getElementById(id).closest('[data-host-workspace-panel]').id)), [home, home]);
+      document.getElementById(id).closest('[data-host-workspace-panel], #android-my-page').id)), [home, home]);
     if (platform !== 'desktop') {
       assert.equal(await page.locator('#android-host-dock [data-android-page]').count(), 5);
       assert.equal(await page.evaluate(() => {
-        const body = document.querySelector('#host-workspace-settings > .settings-workspace-body');
-        return [...body.children].filter(node => node.classList.contains('settings-section')).slice(0, 2)
+        const body = document.getElementById('android-my-scroll');
+        return [...body.children].filter(node => node.matches('.android-my-card, .settings-section, #android-open-settings'))
           .map(node => node.id).join(',');
-      }), 'purek-settings,ear-monitor-host-settings', 'device tools lead phone Settings');
+      }), 'android-settings-slot,android-account-slot,purek-settings,ear-monitor-host-settings,android-open-settings',
+      'phone My orders runtime/account content, tools, then one Settings entry');
     }
     const layouts = platform === 'desktop'
       ? [{ width: 1440, height: 900 }, { width: 700, height: 600 }]
@@ -124,7 +124,7 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
           const section = document.getElementById('purek-settings');
           const heading = section.querySelector('.settings-section-heading').getBoundingClientRect();
           const card = section.querySelector('.settings-section-card').getBoundingClientRect();
-          const panel = section.closest('[data-host-workspace-panel]');
+          const panel = section.closest('[data-host-workspace-panel], #android-my-page');
           return { overflow: document.documentElement.scrollWidth - innerWidth,
             titleBeforeCard: heading.bottom <= card.top + 1,
             cardInside: card.left >= 0 && card.right <= innerWidth + 1,
@@ -233,7 +233,7 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
       await page.locator('#ear-monitor-host-toggle').focus();
       await page.setViewportSize({ width: 393, height: 844 });
       await page.waitForFunction(() => BilikaraHostLayout.isPortrait());
-      await page.locator('#host-workspace-settings #ear-monitor-host-toggle').waitFor({ state: 'visible' });
+      await page.locator('#android-my-page #ear-monitor-host-toggle').waitFor({ state: 'visible' });
       assert.equal(await page.evaluate(() => navigationNodes.every(node => node === document.getElementById(node.id))), true);
       assert.equal(await page.locator('#android-host-dock [aria-current="page"]').getAttribute('data-android-page'), 'my');
       assert.equal(await page.evaluate(() => document.activeElement.id), 'ear-monitor-host-toggle');

@@ -1,6 +1,6 @@
 name: CI And Bundles
 
-run-name: Native playback ${{ inputs.task }} · ${{ github.ref_name }}
+run-name: UI refinement ${{ inputs.task }} · ${{ github.ref_name }}
 on:
   workflow_dispatch:
     inputs:

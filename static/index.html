@@ -72,7 +72,7 @@
               </span>
             </span>
           </button>
-          <div class="remote-mini-popover remote-access-popover" id="remote-mini-popover" role="dialog"
+          <div class="remote-mini-popover remote-access-popover" id="remote-mini-popover" role="dialog" tabindex="-1"
             data-i18n-aria-label="remote.openInBrowser" aria-label="手机浏览器打开">
             <div class="remote-card remote-mini-popover-card remote-access-card">
               <section class="remote-access-entry remote-access-entry--local">
@@ -114,18 +114,20 @@
                   <p id="remote-popover-url-hint" class="internet-remote-share-meta remote-access-meta"
                     data-i18n="internetRemote.localSameNetwork">访问设备需与 Host 在同一网络</p>
                   <div class="internet-remote-share-actions">
-                    <button type="button" class="toolbar-button ghost settings-tool-button" id="remote-popover-copy-link" disabled
-                      data-i18n="internetRemote.copyLink">复制链接</button>
-                    <span class="cache-contextual-info-region" id="host-network-tools" hidden>
-                      <button type="button" class="toolbar-button ghost settings-tool-button" id="host-network-refresh" data-i18n="network.refresh">刷新网络</button>
-                      <span class="cache-advanced-info">
-                        <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="host-network-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                        <span class="cache-advanced-tooltip" id="host-network-help" role="tooltip" data-i18n="network.refreshHelp"></span>
+                    <div class="internet-remote-primary-actions">
+                      <button type="button" class="toolbar-button ghost settings-tool-button" id="remote-popover-copy-link" disabled
+                        data-i18n="internetRemote.copyLink">复制链接</button>
+                      <span id="host-network-tools" hidden>
+                        <button type="button" class="toolbar-button ghost settings-tool-button" id="host-network-refresh"
+                          data-i18n="network.refresh" data-i18n-title="network.refreshHelp">刷新网络</button>
                       </span>
-                    </span>
+                    </div>
                     <span class="cache-contextual-info-region cache-advanced-info" id="app-remote-hint">
-                      <button type="button" class="toolbar-button ghost settings-tool-button cache-advanced-info-button"
-                        aria-expanded="false" aria-describedby="app-remote-help" data-i18n="internetRemote.appConnection">App 间连接</button>
+                      <button type="button" class="toolbar-button ghost settings-tool-button cache-advanced-info-button app-remote-help-button"
+                        aria-expanded="false" aria-describedby="app-remote-help">
+                        <span data-i18n="internetRemote.appConnection">App 间连接</span>
+                        <span class="app-remote-help-mark" aria-hidden="true"><span class="contextual-info-glyph">i</span></span>
+                      </button>
                       <span class="cache-advanced-tooltip" id="app-remote-help" role="tooltip">
                         <span class="app-remote-help-content">
                           <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#android-remote-mode-icon"/></svg>
@@ -449,7 +451,7 @@
                 </span>
               </label>
             </div>
-            <div class="cache-panel-row cache-policy-row">
+            <div class="cache-panel-row cache-policy-row runtime-settings-link-row runtime-track-preferences-row">
               <label class="cache-quality-field" for="default-audio-track">
                 <span class="cache-panel-label" data-i18n="service.defaultAudioTrack">新点歌曲默认音轨</span>
                 <span class="runtime-settings-select-shell"><select id="default-audio-track" class="cache-quality-select" disabled>
@@ -458,8 +460,6 @@
                   <option value="prefer_on_vocal" data-i18n="service.audioTrackOn">优先原唱</option>
                 </select></span>
               </label>
-            </div>
-            <div class="cache-panel-row runtime-settings-link-row">
               <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button"
                 id="runtime-playback-preferences" data-i18n="settings.advancedPlaybackPreferences">播放与下载设置</button>
             </div>
@@ -582,13 +582,13 @@
                 <h2 id="android-my-title" data-i18n="mobile.me">我的</h2>
               </div>
             </header>
+            <section class="android-my-card" id="android-settings-slot" aria-labelledby="android-download-settings-title">
+                <h3 id="android-download-settings-title" data-i18n="mobile.downloadSettings">播放与下载</h3>
+            </section>
             <section class="android-my-card" id="android-account-slot" aria-labelledby="android-account-title">
                 <div class="android-my-section-heading" id="android-account-heading">
                   <h3 id="android-account-title" data-i18n="service.bbdownLogin">Bilibili 登录</h3>
                 </div>
-            </section>
-            <section class="android-my-card" id="android-settings-slot" aria-labelledby="android-download-settings-title">
-                <h3 id="android-download-settings-title" data-i18n="mobile.downloadSettings">播放与下载</h3>
             </section>
             <button type="button" class="android-menu-row" id="android-open-settings">
               <span data-i18n="shell.settings">设置</span>
@@ -637,7 +637,7 @@
                     <span class="fullscreen-exit-hover-label" data-i18n="player.fullscreenExit">退出全屏</span>
                   </span>
                 </button>
-                <div class="fullscreen-remote-popover remote-access-popover" id="player-fullscreen-remote-popover" role="region"
+                <div class="fullscreen-remote-popover remote-access-popover" id="player-fullscreen-remote-popover" role="region" tabindex="-1"
                   aria-label="手机浏览器打开" data-i18n-aria-label="remote.openInBrowser">
                   <div class="remote-card remote-mini-popover-card fullscreen-remote-popover-card remote-access-card">
                     <section class="fullscreen-remote-entry remote-access-entry remote-access-entry--local" id="player-fullscreen-local-entry">
@@ -724,6 +724,13 @@
                 <div class="stage-invite-copy">
                   <h3 data-i18n="player.idleInviteTitle">扫码点歌</h3>
                   <p data-i18n="player.idleInviteHint">用手机选歌，缓存好后会在这里开始播放。</p>
+                  <button type="button" class="toolbar-button stage-invite-remote" id="stage-invite-remote"
+                    aria-expanded="false" aria-haspopup="dialog" aria-controls="remote-mini-popover">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="7" y="2.5" width="10" height="19" rx="2"></rect><rect x="10.4" y="4.5" width="3.2" height="1.4" rx="0.7" fill="currentColor" stroke="none"></rect><path d="M10 19h4" stroke-width="1"></path>
+                    </svg>
+                    <span data-i18n="top.mobileRemote">手机点歌</span>
+                  </button>
                   <a class="stage-invite-url remote-access-link" id="stage-invite-url" aria-disabled="true" tabindex="-1" target="_blank" rel="noreferrer"></a>
                 </div>
               </div>
@@ -1045,21 +1052,21 @@
                   </div>
                 </div>
                 <div class="cache-panel-row settings-requester-group" role="group" aria-labelledby="requester-settings-heading">
-                  <p class="settings-subgroup-label" id="requester-settings-heading" data-i18n="settings.requesterGroup">点歌人</p>
-                  <div class="settings-requester-controls">
-                    <label class="requester-style-field cache-preview-field" for="requester-multicolor">
+                  <div class="settings-requester-heading">
+                    <p class="cache-panel-label" id="requester-settings-heading" data-i18n="settings.requesterGroup">点歌人</p>
+                    <label class="requester-style-field cache-preview-field requester-color-field" for="requester-multicolor">
                       <span class="cache-panel-label" data-i18n="settings.requesterMulticolorLabel">多色显示</span>
                       <input type="checkbox" id="requester-multicolor" role="switch" checked>
                       <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                     </label>
-                    <label class="requester-style-field" for="requester-display-style">
-                      <span class="cache-panel-label" data-i18n="settings.requesterDisplayLabel">显示样式</span>
-                      <select id="requester-display-style" class="runtime-settings-select">
-                        <option value="badge" data-i18n="settings.requesterBadge">标签</option>
-                        <option value="text" data-i18n="settings.requesterText">文字</option>
-                      </select>
-                    </label>
                   </div>
+                  <label class="requester-style-field requester-display-field" for="requester-display-style">
+                    <span class="cache-panel-label" data-i18n="settings.requesterDisplayLabel">显示样式</span>
+                    <select id="requester-display-style" class="runtime-settings-select">
+                      <option value="badge" data-i18n="settings.requesterBadge">标签</option>
+                      <option value="text" data-i18n="settings.requesterText">文字</option>
+                    </select>
+                  </label>
                 </div>
                 <div class="cache-panel-row settings-control-row playback-ambience-row">
                   <div>
@@ -1111,7 +1118,10 @@
             </section>
 
             <section class="settings-section" id="pool-contributor-settings" hidden aria-labelledby="pool-contributor-title">
-              <div class="settings-section-heading"><h3 id="pool-contributor-title"><label for="pool-contributor-key" data-i18n="poolContributor.title">曲库贡献密钥</label></h3></div>
+              <div class="settings-section-heading settings-section-heading-with-status">
+                <h3 id="pool-contributor-title"><label for="pool-contributor-key" data-i18n="poolContributor.title">曲库贡献密钥</label></h3>
+                <p class="settings-supporting-text settings-section-status" role="status" id="pool-contributor-status"></p>
+              </div>
               <form class="settings-section-card settings-form-card" id="pool-contributor-form">
                 <div class="settings-field-actions">
                   <input id="pool-contributor-key" class="host-text-input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="none" aria-describedby="pool-contributor-status">
@@ -1119,12 +1129,11 @@
                     <button class="toolbar-button action-primary settings-field-button" type="submit" id="pool-contributor-save" disabled>
                       <span data-i18n="poolContributor.save">保存密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
                     </button>
-                    <button class="toolbar-button action-outline settings-field-button" type="button" id="pool-contributor-clear" disabled>
+                    <button class="toolbar-button settings-field-button" type="button" id="pool-contributor-clear" disabled>
                       <span data-i18n="poolContributor.clear">清除密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
                     </button>
                   </div>
                 </div>
-                <p class="settings-supporting-text" role="status" id="pool-contributor-status"></p>
               </form>
             </section>
             <section class="settings-section" id="user-sync-settings" aria-labelledby="user-sync-heading">
@@ -1257,7 +1266,15 @@
                       </span>
                     </div>
                   </div>
-                  <div class="cache-panel-actions diagnostic-panel-actions">
+                  <div class="diagnostic-panel-controls">
+                    <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
+                      <label class="cache-preview-field" for="network-diagnostics-toggle">
+                        <span data-i18n="network.title">网络诊断</span>
+                        <input type="checkbox" id="network-diagnostics-toggle">
+                        <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                      </label>
+                    </div>
+                    <div class="cache-panel-actions diagnostic-panel-actions">
                     <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="webview-diagnostics-button" hidden>
                       <span data-i18n="service.webviewDiagnostics">WebView 兼容性自检</span>
                     </button>
@@ -1279,14 +1296,8 @@
                     <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-share-button" hidden>
                       <span data-i18n="service.shareDiagnostics">分享文件</span>
                     </button>
+                    </div>
                   </div>
-                </div>
-                <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
-                  <label class="cache-preview-field" for="network-diagnostics-toggle">
-                    <span data-i18n="network.title">网络诊断</span>
-                    <input type="checkbox" id="network-diagnostics-toggle">
-                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
-                  </label>
                 </div>
                 <div class="cache-panel-row cache-panel-subrow" id="performance-diagnostics-row" hidden>
                   <label class="cache-preview-field" for="performance-freeze">

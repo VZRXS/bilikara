@@ -1,20 +1,21 @@
 // Exercise the public navigation route, never expose a hidden panel by editing
-// its DOM state. Desktop uses Tools; native phone layouts retain Settings.
+// its DOM state. Desktop uses Tools; native phone layouts keep the controls on My.
 export async function openHostDeviceTools(page) {
   const phone = await page.evaluate(() => document.documentElement.dataset.hostLayout === 'portrait'
     && ['android', 'ios'].includes(document.documentElement.dataset.hostPlatform));
   if (phone) {
-    if (!await page.locator('#host-workspace-settings').isVisible()) {
+    if (await page.locator('#android-settings-back').isVisible()) await page.locator('#android-settings-back').click();
+    if (!await page.locator('#android-my-page').isVisible()) {
       await page.locator('[data-android-page="my"]').click();
-      await page.locator('#android-open-settings').click();
     }
   } else if (await page.locator('#work-rail-tools').getAttribute('aria-selected') !== 'true'
       || !await page.locator('#host-workspace-tools').isVisible()) {
     await page.locator('#work-rail-tools').click();
   }
   await page.waitForFunction(() => {
-    const panel = document.getElementById('purek-settings').closest('[data-host-workspace-panel]');
-    return panel && !panel.hidden && !panel.inert && panel.getAttribute('aria-hidden') !== 'true';
+    const panel = document.getElementById('purek-settings').closest('[data-host-workspace-panel], #android-my-page');
+    const action = document.getElementById('purek-open');
+    return panel && !action.closest('[hidden], [inert], [aria-hidden="true"]') && action.getClientRects().length && action.tabIndex >= 0;
   });
   await page.locator('#purek-settings').waitFor({ state: 'visible' });
   await page.evaluate(() => Promise.allSettled(document.getAnimations()

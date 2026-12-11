@@ -256,37 +256,44 @@ for (const [role, platform, width, height] of [['host', 'android', 360, 734], ['
   });
 }
 
-// WCAG AA (4.5:1) for the selected tag label and the category check mark in
+// Measure selected tag text and the selected category’s SVG stroke separately in
 // every theme, measured on the rendered colors over the dialog surface.
 for (const role of ['host', 'remote']) {
   test(`${role} selected tag and category check stay legible in every theme`, {skip, timeout: 120000}, async t => {
     const {page} = await open(t, role);
-    await tab(page, 'category').click();
-    await option(page, 'category:fantasy').click();
-    await tab(page, 'tag').click();
-    await option(page, 'tag:偶像').click();
     for (const theme of ['light', 'dark', 'blue']) {
       await page.evaluate(theme => applyTheme(theme), theme);
-      await page.waitForTimeout(300);
-      const ratios = await page.evaluate(() => {
-        const parse = value => {
-          const m = value.match(/[\d.]+/g).map(Number), k = value.startsWith('color(srgb') ? 255 : 1;
-          return {r: m[0] * k, g: m[1] * k, b: m[2] * k, a: m.length > 3 ? m[3] : 1};
-        };
-        const over = (top, base) => ({r: top.r * top.a + base.r * (1 - top.a), g: top.g * top.a + base.g * (1 - top.a), b: top.b * top.a + base.b * (1 - top.a), a: 1});
-        const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
-        const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-        const surface = parse('rgb(' + getComputedStyle(document.documentElement).getPropertyValue('--modal-surface-rgb') + ')');
-        const pill = document.querySelector('.gatcha-scope-tag[aria-pressed="true"]'), ps = getComputedStyle(pill);
-        // The mark keeps one color pairing whether or not its card is chosen.
-        const check = document.querySelector('.gatcha-scope-check'), cs = getComputedStyle(check);
-        const pillBg = over(parse(ps.backgroundColor), surface);
-        return {tag: ratio(parse(ps.color), pillBg), check: ratio(parse(cs.color), over(parse(cs.backgroundColor), surface)),
-          tagColors: [ps.color, ps.backgroundColor], checkColors: [cs.color, cs.backgroundColor]};
-      });
-      t.diagnostic(`${theme}: tag ${ratios.tag.toFixed(2)}:1, check ${ratios.check.toFixed(2)}:1`);
-      assert.ok(ratios.tag >= 4.5, theme + ' selected tag ' + JSON.stringify(ratios));
-      assert.ok(ratios.check >= 4.5, theme + ' category check ' + JSON.stringify(ratios));
+      const measure = async (kind, value) => {
+        await tab(page, kind).click();
+        const selected = option(page, value);
+        await selected.click();
+        assert.equal(await selected.getAttribute('aria-pressed'), 'true');
+        const mark = kind === 'category' ? selected.locator('.gatcha-scope-check') : selected;
+        await mark.scrollIntoViewIfNeeded();
+        return mark.evaluate(async (node, kind) => {
+          await Promise.all(node.getAnimations().map(animation => animation.finished));
+          const svg = node.querySelector('svg');
+          const style = getComputedStyle(node);
+          const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+          const paint = color => { ctx.fillStyle=color; ctx.fillRect(0,0,1,1); };
+          const lum = () => {
+            const rgb=[...ctx.getImageData(0,0,1,1).data].slice(0,3).map(n=>n/255)
+              .map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);
+            return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;
+          };
+          paint('rgb('+getComputedStyle(document.documentElement).getPropertyValue('--modal-surface-rgb')+')');
+          paint(style.backgroundColor);
+          const bg=lum();
+          paint(kind==='category' ? getComputedStyle(svg).stroke : style.color);
+          const fg=lum();
+          return {ratio:(Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05),
+            visible:node.getBoundingClientRect().width>0 && style.visibility==='visible' && +style.opacity===1
+              && (kind!=='category' || svg.getBBox().width>0 && parseFloat(getComputedStyle(svg).strokeWidth)>0)};
+        },kind);
+      };
+      const tag=await measure('tag','tag:偶像'), check=await measure('category','category:fantasy');
+      assert.ok(tag.visible && tag.ratio>=4.5,theme+' selected text '+JSON.stringify(tag));
+      assert.ok(check.visible && check.ratio>=3,theme+' selected graphic '+JSON.stringify(check));
     }
   });
 

@@ -1,3 +1,4 @@
+import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Actual isolated Rust Host + Linux browser. Native iOS markers/IPC replies
 // are fixtures, never physical AirPlay/Scene/receiver acceptance.
@@ -40,7 +41,17 @@ async function open(t,engine,platform){
     }return r.continue();
   });
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(host.base);await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing'&&window.BilikaraPureK);
+  await page.goto(host.base);
+  try {
+    await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing'&&window.BilikaraPureK);
+  } catch (error) {
+    const startup=await page.evaluate(()=>({
+      phase:state.hostPlaybackSession?.phase, intent:state.hostPlaybackSession?.desiredPlaying,
+      visibility:document.visibilityState, ready:state.hasValidStateResponse,
+      media:[...document.querySelectorAll('#player-frame video,#player-frame audio')].map(n=>({ready:n.readyState,paused:n.paused,error:n.error?.code}))
+    }));
+    throw new Error('Playback prerequisite: '+JSON.stringify({startup,errors}),{cause:error});
+  }
   await page.evaluate(()=>{window.pair={video:state.hostPlaybackSession.video,audio:state.hostPlaybackSession.audio};});
   // Diagnostics only (stabilization item 2): record who changes the play intent
   // of the session under test, so an intermittent final-state failure names its path.
@@ -66,6 +77,19 @@ const settle=page=>page.evaluate(async()=>{
   await new Promise(resolve=>requestAnimationFrame(resolve));
 });
 
+// Locator activation waits for an enabled switch. Exercise the disabled
+// label with a physical-coordinate click after checking its actual hit target.
+async function clickDisabledSwitchLabel(page, label) {
+  await label.scrollIntoViewIfNeeded();
+  const point = await label.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    return {x, y, hit:node.contains(document.elementFromPoint(x, y)), disabled:node.control.disabled};
+  });
+  assert.ok(point.hit && point.disabled, JSON.stringify(point));
+  await page.mouse.click(point.x, point.y);
+}
+
 // The receiver can become authorized while Rust still owns the temporary cast
 // output. Wait for local handback as well as connection before testing the switch.
 const connectedLocal=()=>{
@@ -89,9 +113,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // B5b (R8 §14.3, user decision): with no device connected the switch stays off and disabled. It neither opens
     // acquisition nor starts the standalone pipeline; the separate add-device entry (#purek-open) owns scanning.
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.isChecked(),false);
-    // Tap the label itself: Playwright otherwise waits for its intentionally
-    // disabled associated input to become enabled before sending any input.
-    await targets.click({force:true});
+    await clickDisabledSwitchLabel(page, targets);
     assert.equal(await page.locator('#purek-modal').isVisible(),false,'DLNA only changes output; it never opens acquisition');
     assert.deepEqual(outputPosts,[],'the disabled switch sends no output request');
     await page.locator('#purek-open').click();
@@ -232,7 +254,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     }
     await page.evaluate(()=>setLanguage('zh'));await settle(page);
     // The switch never opens Scan/Manage and sends nothing while disconnected.
-    await targets.click({force:true});
+    await clickDisabledSwitchLabel(page, targets);
     assert.equal(await page.locator('#purek-modal').isVisible(),false);assert.deepEqual(outputPosts,[]);
     // The entry opens the existing acquisition dialog: local scan (mobile) or Remote request (desktop), plus plain DLNA.
     await entry.click();await page.locator('#purek-modal').waitFor({state:'visible'});
@@ -406,7 +428,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         paint.push(hit.paint);
         await select.focus();
         assert.equal(await select.evaluate(n=>document.activeElement===n),true,'keyboard focus reaches the native control');
-        assert.equal(await select.evaluate(n=>getComputedStyle(n.parentElement).outlineWidth),'2px','the shell keeps a visible focus ring');
+        await assertFocusBoundary(select, true);
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('.runtime-select-trigger,.runtime-select-menu,.runtime-select-option').count(),0,
           'keyboard/cancellation never constructs a CSS Picker');

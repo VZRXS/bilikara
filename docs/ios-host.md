@@ -748,14 +748,27 @@ additional WebView or page state. UIKit supplies the system material and
 accessibility behavior; visual Liquid Glass acceptance still requires a device.
 Older systems and a failed bridge retain the Web dock. The native bar's measured
 height reserves bounded-list content space once, including the safe area.
-Playback reserves the dock track so only its inline controls scroll above the
-bar, while its stage and track selector stay fixed. My/Settings scroll behind
-the bar with final-control and keyboard padding. Fullscreen hides
+Playback keeps its stage and track selector fixed. With the native bar active,
+its inline controls and My/Settings/Queue/History content scroll behind the
+bar, with final-control and keyboard clearance. Their transient indicators
+remain above the bar. Paged results and editing tools retain bounded tracks;
+the Web-dock fallback keeps bounded scrollports. Fullscreen hides
 the native bar; ordinary dialogs keep its geometry and visual presence while
 blocking interaction and covering/dimming its surface. Document retirement
 removes it. Remote and audience windows never install this control. Shared
 routing owns page selection; native tint must use the final semantic accent,
 not a transitioning button's computed color.
+
+The underlapping DOM scrollports use one narrow, noninteractive indicator in
+`ios-host.js`, shown during scrolling and hidden when idle. It has no separate
+scroll state and does not capture touch, pointer or keyboard input. Admission
+requires the active native dock and support for `scrollbar-width: none`; otherwise
+retain the system indicator. This standard property is supported by
+[WebKit since Safari 18.2](https://webkit.org/blog/16301/webkit-features-in-safari-18-2/),
+before the native dock's iOS 26 floor. Native UIKit scroll-indicator insets do not
+provide a documented DOM-overflow-element selector. Keep observers scoped,
+ignore the indicator's own mutations, and release it on route/modal/retirement
+changes. Do not retry an unsupported dock bridge on every animation frame.
 
 The CI iOS toolchain is pinned to Xcode 27.1 so the binary links the iOS 27.1 SDK;
 SDK-derived Cargo cache identities keep the former Xcode 16.4 artifacts separate.
@@ -957,8 +970,10 @@ single-choice fields share the downward chevron across platforms.
 
 Playback keeps its media stage and track selector fixed and scrolls only the
 inline controls. The stage background extends beneath the floating dock.
-Scrollports start below fixed headings and end above any resident footer and
-the dock or keyboard. The Request pager and Users tools occupy their own
+Scrollports start below fixed headings. Request/Users owners end above their
+resident footer and the dock or keyboard. Other phone scrollports extend under
+the native bar only while the native dock is active; final-item padding keeps
+controls reachable above it. The Request pager and Users tools occupy their own
 tracks. Phone playback statistics cover the dock through dialog exit, including
 the native UIKit tab bar.
 The connected decoder/DSP nodes are preserved. My and Settings move across
@@ -968,10 +983,15 @@ keyboard. Bounded Request and Users lists retain resident
 pagination/editing tools at the available bottom edge. History rows keep their
 natural height; short Queue layouts use intrinsic content tracks and put scroll
 padding on their actual whole-list scroll owner. The Web dock occupies the
-same grid column as the stage/background beneath it; this does not extend
-My, Settings or Queue scrollports behind the dock.
+same grid column as the stage/background beneath it. The Web fallback does
+not extend My, Settings or Queue scrollports; native-dock underlap does. Only
+these underlapping native-dock owners use the scoped transient indicator
+managed by `ios-host.js`, with its track clipped to the scrollport/usable-band
+intersection. It has no input target or independent scrolling state.
 
-My uses independent 14px rounded settings groups, shared theme-aware fill,
+My orders the desktop runtime controls and account group, the original casting
+and LAN ear-monitor sections, then its single-row Settings entry. It uses
+independent 14px rounded settings groups, shared theme-aware fill,
 14px inner insets and 12px gaps. Visible functional rows within a group use
 inset 1px dividers, without redundant lines between group cards. Settings
 retains the same grouped layout. Both page frames remain transparent, exposing the continuous viewport
@@ -1060,8 +1080,12 @@ frames and physical AirPlay audio separately from software context tests.
 
 Song-result pagination retains at most three rendered pages for the current
 dataset. A cache hit reuses the actual card/image nodes and their handlers.
-For an uncached page, the current cards and page metadata remain together until
-the new data and image decode attempts finish; the node/page commit is atomic.
+For an uncached metadata page, immediately show inert card placeholders in the
+same fitted grid. Commit real card/title data as soon as it is available, with
+cover placeholders retained while image requests/decode run in the background.
+A failed metadata request restores the previous page. Preview and committed
+grid widths use the same measured scrollbar inset, preserving card size and
+vertical anchors when the turn finishes.
 Leaving the view cancels pending publication and retires detached image loads.
 Source-editor drag registries retain their separate existing ownership.
 
@@ -1236,15 +1260,16 @@ Cancellation and document retirement remain independent; no POST is replayed.
 Background recovery requires separate physical iOS qualification.
 
 Phone Request sub-tab motion uses the complete measured page width with
-14px inner content gutters and temporary ancestor clip release. Only
-noninteractive space inside the active content panel can start a sub-tab
-gesture. Fixed headings, navigation, query and tool rows exclude all their
-descendants and blank space, with no preview, animation or click suppression.
-Controls, pagers, overflowing strips and active composition retain ownership. Primary
+14px inner content gutters and temporary ancestor clip release. The allocated
+pagination viewport owns the gesture through release, including gaps, unfilled
+rows, loading and page boundaries. Noninteractive resource headings, counts and
+space elsewhere in the active panel can switch its leaf tab. Back and segmented
+navigation, individual controls, overflowing strips and active composition
+retain their own input. Primary
 sections still require direct activation. Song grids fit at least three rows
 per page, scrolling those rows on shorter screens. Fit samples persist across
-page changes and update on real size/font changes. Local catalog pages prefetch
-two pages; API batch caching is retained. The pager's dock track comes from
+page changes and update on real size/font changes. Loadable Host and Remote catalog sources prefetch the next two pages; API
+batch caching and the bounded 12-data-page / three-rendered-page caches remain. The pager's dock track comes from
 measured native/fallback geometry, without a second bottom gutter.
 Landscape iPads retain the shared Host shell and the same section-local touch
 routes from content space; fixed Random toolbar controls remain excluded. Mouse drags preserve ordinary

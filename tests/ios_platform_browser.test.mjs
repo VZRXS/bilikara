@@ -1,3 +1,4 @@
+import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 // Real shared Host UI/HTTP in Linux WebKit/Chromium. The WK->UIKit operation
 // is a transport fixture; this cannot qualify iPhone Safari/Universal Links.
 import assert from 'node:assert/strict';
@@ -160,8 +161,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
       for(const id of ['diagnostic-format-select','diagnostic-package-button','diagnostic-share-button']){
         await page.keyboard.press('Tab');
         assert.equal(await page.evaluate(()=>document.activeElement.id),id,'the visible native format/save/share controls keep their DOM keyboard order');
-        const focus=await page.locator('#'+id).evaluate(n=>{const s=getComputedStyle(n);return {visible:n.matches(':focus-visible'),width:parseFloat(s.outlineWidth),style:s.outlineStyle};});
-        assert.ok(focus.visible&&focus.width>=2&&focus.style!=='none','keyboard focus remains painted: '+JSON.stringify({id,...scenario,focus}));
+        await assertFocusBoundary(page.locator('#'+id));
       }
       if(process.env.BILIKARA_IOS_UI_EVIDENCE){
         mkdirSync(process.env.BILIKARA_IOS_UI_EVIDENCE,{recursive:true});

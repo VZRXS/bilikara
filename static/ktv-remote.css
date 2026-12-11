@@ -1,8 +1,9 @@
 /* Reuse the shared menu, controls, floating dialog surface and modal backdrop. */
+.ktv-menu-content .settings-tool-button { justify-self:start; }
 .ktv-menu-content { display:grid;gap:10px;padding:4px 0 12px;min-width:0; }
 .ktv-menu-content.hidden, .ktv-dialog [hidden] { display:none!important; }
 .ktv-menu-content p, .ktv-dialog p {margin:0;color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere;}
-:root .ktv-menu-content button, :root .ktv-dialog .ktv-actions button, :root #ktv-submit-url {min-height:44px;height:auto;font-size:16px;font-weight:400;border-radius:14px;padding:10px 14px;white-space:normal;}
+:root .ktv-menu-content button:not(.settings-tool-button), :root .ktv-dialog .ktv-actions button:not(.settings-tool-button), :root #ktv-submit-url {min-height:44px;height:auto;font-size:16px;font-weight:400;border-radius:14px;padding:10px 14px;white-space:normal;}
 .ktv-dialog {width:min(440px,calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));box-sizing:border-box;}
 .ktv-dialog[open] {display:grid;gap:14px;}
 #ktv-session-status:empty {display:none;}

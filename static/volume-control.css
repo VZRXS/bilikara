@@ -67,7 +67,7 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
 }
 
 .volume-control.is-boosted .volume-value-button { color: var(--accent); text-shadow: 0 0 12px var(--accent-soft); }
-.volume-value-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.volume-value-button:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 
 .volume-adjust-popover {
   position: fixed;

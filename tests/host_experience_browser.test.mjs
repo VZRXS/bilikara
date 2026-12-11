@@ -1,3 +1,4 @@
+import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -2333,10 +2334,10 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
         assert.equal(await menu.evaluate(n => document.activeElement === n.querySelector('button:not(:disabled)')), true);
         await skip.evaluate((n, value) => { n.disabled = value; }, wasDisabled);
         await menu.locator('.primary-button').focus();
+        await assertFocusBoundary(menu.locator('.primary-button'));
         assert.equal(await menu.locator('.primary-button').evaluate(n => {
           const css = getComputedStyle(n);
-          return css.outlineWidth === '2px' && css.outlineOffset === '-2px'
-            && css.outlineColor === css.color && css.outlineColor !== css.backgroundColor;
+          return css.outlineColor === css.color && css.outlineColor !== css.backgroundColor;
         }), true, 'a filled primary action retains a contrasting inner focus ring');
         if (evidence) await page.screenshot({ path: path.join(evidence, `queue-${role}-${width}-${theme}-${engine.name()}.png`) });
         await page.keyboard.press('Escape');

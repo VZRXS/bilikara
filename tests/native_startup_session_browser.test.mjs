@@ -1,3 +1,4 @@
+import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -205,7 +206,7 @@ for (const android of [false, true]) test(`pending native session keeps settings
         await shot(`${theme}-controls`);
       }
       await page.keyboard.press('Tab'); await accept.focus();
-      assert.equal((await appearance(accept)).outline, '2px');
+      await assertFocusBoundary(accept);
     }
     await page.emulateMedia({ reducedMotion: 'reduce' });
     assert.equal((await appearance(accept)).transition, '0s');

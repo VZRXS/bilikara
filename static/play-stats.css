@@ -73,7 +73,7 @@
   color: var(--remote-segmented-control-idle-color); transition: background 160ms, color 160ms; white-space: nowrap; padding: 0 8px;
 }
 #play-stats .seg button[aria-pressed="true"] { background: var(--remote-segmented-control-active-bg); color: var(--remote-segmented-control-active-color); font-weight: 700; }
-#play-stats .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#play-stats .seg button:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 
 
 #play-stats .stats-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-width: 0; position: relative; }
@@ -94,14 +94,14 @@
 #play-stats .progress button { display: grid; align-items: center; height: 44px; border: 0; padding: 0; background: transparent; cursor: pointer; }
 #play-stats .progress button::before { content: ""; display: block; height: 4px; border-radius: 2px; background: var(--line); transition: background var(--stats-dur-deck); }
 #play-stats .progress button.done::before, #play-stats .progress button[aria-current="true"]::before { background: var(--accent); }
-#play-stats .progress button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-radius: 4px; }
+#play-stats .progress button:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); border-radius: 4px; }
 #play-stats .deck {
   display: flex; gap: 10px; overflow-x: auto; overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory; scroll-padding-inline: 20px; padding: 8px 20px 12px;
   scrollbar-width: none; min-height: 0; outline: none;
 }
 #play-stats .deck::-webkit-scrollbar { display: none; }
-#play-stats .deck:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 12px; }
+#play-stats .deck:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); box-shadow: var(--field-focus-shadow); border-radius: 12px; }
 #play-stats .deck > .sc { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; }
 #play-stats .deck > .sc { transition: transform var(--stats-dur-deck) var(--stats-ease-out), opacity var(--stats-dur-deck) var(--stats-ease-out); transform: scale(.94); opacity: .55; }
 #play-stats .deck > .sc.is-active { transform: none; opacity: 1; }
@@ -232,6 +232,7 @@
 #play-stats .sum-stats span { font-size: 12px; color: var(--muted); }
 #play-stats .btn44 { height: 44px; border-radius: 14px; padding: 0 16px; font: inherit; font-size: 16px; cursor: pointer; border: var(--top-control-border); background: var(--btn-secondary-bg); color: var(--ink); justify-self: center; }
 #play-stats .btn44.primary { background: var(--primary-action-bg); color: var(--primary-action-color); border-color: transparent; }
+#play-stats .btn44.primary:focus-visible { outline: var(--filled-action-focus-outline); }
 
 
 #play-stats .sc--empty .sc-inner { justify-items: center; text-align: center; align-content: center; min-height: 100%; }

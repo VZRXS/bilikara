@@ -736,9 +736,10 @@ p {
 
 .project-link:focus-visible {
   color: var(--project-link-active-color, var(--accent-deep));
-  outline: 2px solid currentColor;
-  outline-offset: 3px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
   border-radius: 6px;
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .backup-text {
@@ -858,14 +859,9 @@ p {
 }
 
 .banner-close:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .banner-close:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
-  }
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 #dismiss-backup-button {
@@ -1015,7 +1011,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-status-chip { z-index: 68; }
 .internet-remote-public-row { display: grid; width: 100%; min-width: 0; min-height: 32px; grid-template-columns: auto auto minmax(0, 1fr) 18px; align-items: center; gap: 7px; padding: 2px 0; box-sizing: border-box; cursor: pointer; }
 .internet-remote-disclosure { min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; line-height: 1; text-align: left; cursor: pointer; }
-.internet-remote-disclosure:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.internet-remote-disclosure:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
+}
 .internet-remote-disclosure-meta { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--remote-access-meta-font-size, 12px); font-weight: 700; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .internet-remote-disclosure-meta.is-active { color: var(--green); font-weight: 700; }
 .internet-remote-disclosure-meta.is-error { color: var(--danger-btn-color, var(--red)); }
@@ -1031,7 +1029,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 #remote-mini-popover .internet-remote-password-row input,
 .internet-remote-duration-input { min-width: 0; height: var(--host-control-height, 44px); box-sizing: border-box; padding: 0 13px; border: 1px solid var(--line); border-radius: var(--host-control-radius, 14px); color: var(--ink); background: var(--input-bg, rgba(255, 255, 255, 0.7)); font-family: var(--font-sans); font-size: var(--host-control-font-size, 14px); line-height: 1; }
 #remote-mini-popover .internet-remote-password-row input:focus,
-.internet-remote-duration-input:focus { border-color: var(--focus-border-color); outline: var(--field-focus-outline, none); outline-offset: var(--field-focus-outline-offset, 0px); box-shadow: var(--field-focus-shadow, var(--focus-ring-shadow)); }
+.internet-remote-duration-input:focus { border-color: var(--focus-border-color); outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px); box-shadow: var(--field-focus-shadow, none); }
 .internet-remote-password-row .icon-button { width: var(--host-control-height, 44px); height: var(--host-control-height, 44px); border: var(--btn-secondary-border); border-radius: 50%; background: var(--btn-secondary-bg); color: var(--ink); }
 .internet-remote-password-row .icon-button svg { width: 18px; height: 18px; }
 .internet-remote-duration-control { position: relative; min-width: 0; }
@@ -1057,9 +1055,15 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-current-password { display: flex; max-width: 100%; flex-wrap: wrap; gap: 4px 7px; }
 .internet-remote-current-password strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 .internet-remote-share-actions { display: flex; max-width: 100%; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+.internet-remote-local-content .internet-remote-share-actions { display: grid; gap: 8px; }
+.internet-remote-primary-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.internet-remote-primary-actions > [hidden] { display: none; }
 :root:not([data-host-platform="desktop"]) #app-remote-hint { display: none; }
 :root[data-host-platform="desktop"] #host-network-tools { max-width: 100%; }
 #app-remote-hint button { width: auto; margin: 0; opacity: 1; }
+#app-remote-hint { justify-self: start; }
+.app-remote-help-button { display: inline-flex; align-items: center; gap: 6px; }
+.app-remote-help-mark { display: inline-flex; align-items: center; color: var(--muted); }
 .app-remote-help-content { display: flex; align-items: center; gap: 8px; }
 .app-remote-help-content svg { flex: none; }
 .internet-remote-share-actions .toolbar-button { min-height: 36px; padding: 0 10px; border-radius: 12px; font-family: var(--font-sans); font-size: 12px; font-weight: 700; }
@@ -1516,8 +1520,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 .cache-advanced-info-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .cache-advanced-info-button:focus-visible,
@@ -1854,8 +1859,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .cache-mode-toggle,
 .cache-retry-current-button,
 .cache-update-button,
-.cache-data-reset-button,
-:root :is(.toolbar-button, .next-button).settings-tool-button {
+.cache-data-reset-button {
   --cache-control-height: 30px;
   display: inline-flex;
   align-items: center;
@@ -1868,11 +1872,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   font-weight: 700;
   line-height: 1;
   border-radius: 999px;
-}
-
-/* The shared display above must not reveal a compact tool hidden by attribute. */
-:root :is(.toolbar-button, .next-button).settings-tool-button[hidden] {
-  display: none;
 }
 
 .cache-panel-actions {
@@ -1894,6 +1893,17 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   width: auto;
   justify-content: flex-end;
 }
+
+.diagnostic-panel-controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.diagnostic-panel-controls > .cache-panel-row { margin: 0; padding: 0; }
+.diagnostic-panel-controls > .diagnostic-panel-actions { margin-inline-start: auto; }
 
 /* The native Files/share format is an inline maintenance choice. Keep its
    real select as the complete focus/hit owner and match the adjacent tools. */
@@ -2093,6 +2103,19 @@ html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-action
 
 .cache-policy-row {
   align-items: center;
+}
+
+/* Share one quick-preference row until the translated controls need to wrap. */
+:root .cache-panel-row.runtime-track-preferences-row {
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+:root .runtime-track-preferences-row > .cache-quality-field { flex: 1 1 11rem; }
+:root .runtime-track-preferences-row > .settings-tool-button {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  margin-block-end: 2px;
 }
 
 /* The full-width engine select keeps its translated name visible; its status
@@ -2413,6 +2436,7 @@ html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-action
   visibility: visible;
   opacity: 1;
   transform: translateY(0);
+  transition-property: opacity, transform;
   transition-delay: 0s;
   pointer-events: auto;
 }
@@ -3238,11 +3262,9 @@ body.is-tauri-fullscreen-active {
 
 .av-sync-input-wrap:focus-within {
   border-color: var(--sync-focus-border);
-  outline: var(--field-focus-outline, none);
-  outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow:
-    var(--field-focus-shadow, 0 0 0 3px var(--sync-focus-ring)),
-    var(--sync-input-shadow);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .av-sync-step-button,
@@ -3286,9 +3308,9 @@ body.is-tauri-fullscreen-active {
 }
 
 .av-sync-lock-button:focus-visible {
-  outline: var(--av-lock-focus-outline);
-  outline-offset: 2px;
-  box-shadow: var(--av-lock-focus-shadow);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .av-sync-lock-button:not(:disabled):active {
@@ -3562,9 +3584,9 @@ input[type="password"]:focus,
 textarea:focus,
 select:focus {
   border-color: var(--focus-border-color);
-  outline: var(--field-focus-outline, none);
-  outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow: var(--field-focus-shadow, var(--focus-ring-shadow));
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 select:disabled {
@@ -4033,7 +4055,9 @@ button.queue-current-drag-handle.cache-advanced-info-button {
 button.queue-current-drag-handle:disabled { cursor: default; }
 button.queue-current-drag-handle[aria-busy="true"] { cursor: progress; }
 button.queue-current-drag-handle:active { cursor: grabbing; }
-button.queue-current-drag-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
+}
 .queue-current.defer-dragging { opacity: 0.52; }
 
 /* 状态：未缓存/待缓存/缓存中 (灰色) */
@@ -6232,9 +6256,9 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 .bilikara-secret-form .input-group input:focus {
   border-color: var(--focus-border-color);
-  outline: var(--field-focus-outline, none);
-  outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow: var(--field-focus-shadow, var(--focus-ring-shadow));
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .bilikara-secret-form input::placeholder {
@@ -7014,45 +7038,9 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 }
 
 .rating-close:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .rating-close:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
-  }
-}
-
-.rating-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin: 12px 0 0;
-  padding: 4px;
-  border: var(--rating-tab-border);
-  border-radius: 10px;
-  background: var(--rating-tab-bg);
-}
-
-.rating-tabs button {
-  min-height: 34px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--rating-tab-color);
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.rating-tabs button.active {
-  background: var(--rating-tab-active-bg);
-  color: var(--rating-tab-active-color);
-}
-
-.rating-tabs button:disabled {
-  cursor: not-allowed;
-  opacity: 0.42;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .rating-cover {
@@ -8165,8 +8153,9 @@ body {
 }
 
 .work-rail-button:focus-visible {
-  outline: var(--accent-focus-outline);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .layout,
@@ -8417,8 +8406,9 @@ body {
 
 .request-subview-tabs button:focus-visible,
 .request-mode-tabs button:focus-visible {
-  outline: 3px solid rgba(208, 90, 63, 0.36);
-  outline-offset: 1px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .request-workspace-body,
@@ -9025,9 +9015,9 @@ body {
   margin: 0;
   font-size: 12px;
   line-height: 1;
-  /* Align the repository icon and label as one optical unit with the wordmark. */
+  /* The small repository lockup sits on the wordmark's lower optical axis. */
   position: relative;
-  top: -1px;
+  top: 3px;
 }
 
 .host-brand .developer-mode-trigger { flex: none; align-self: center; }
@@ -9093,8 +9083,9 @@ body[data-tauri-platform="windows"] .window-drag-region {
   border-color: var(--sync-focus-border);
 }
 .topbar :is(.remote-mini-trigger, .status-chip-toggle):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 @media (prefers-reduced-motion: reduce) {
   .topbar :is(.mode-control, .status-chip) { transition: none; }
@@ -9335,14 +9326,9 @@ body[data-tauri-platform="linux"] .app-shell {
 }
 
 .stage-controls-toggle:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 3px;
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .stage-controls-toggle:focus-visible {
-    outline: 3px solid color-mix(in srgb, var(--accent) 42%, transparent);
-  }
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .stage-control-backdrop {
@@ -10412,9 +10398,9 @@ body.is-presentation-stage-only .left-column {
 .host-text-input:focus,
 .source-action-row input:focus {
   border-color: var(--focus-border-color);
-  outline: var(--field-focus-outline, none);
-  outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow: var(--field-focus-shadow, var(--focus-ring-shadow));
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .source-action-row button {
@@ -11101,6 +11087,16 @@ body.is-tauri-fullscreen-active .left-column {
   line-height: 24px;
 }
 
+.settings-section-heading-with-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.settings-section-heading-with-status > h3 { min-width: 0; }
+.settings-section-status { margin-inline-start: auto; text-align: end; }
+
 .settings-section-card {
   width: 100%;
   min-width: 0;
@@ -11264,40 +11260,6 @@ body.is-tauri-fullscreen-active .left-column {
   padding: 0;
 }
 
-/* One preference block owns both requester choices. Its inner rows have no
-   card-level divider and keep their original label/control associations. */
-.settings-section-card > .cache-panel-row.settings-requester-group {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-.settings-subgroup-label {
-  margin: 0;
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
-}
-.settings-requester-controls {
-  display: grid;
-  min-width: 0;
-  gap: 4px;
-}
-.settings-requester-controls .requester-style-field {
-  min-height: 44px;
-  color: var(--muted);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 20px;
-}
-.settings-requester-controls .cache-panel-label {
-  color: inherit;
-  font: inherit;
-  letter-spacing: normal;
-  text-transform: none;
-  white-space: normal;
-}
-
 @media (max-width: 560px) {
   .settings-workspace-body {
     --settings-section-gap: 14px;
@@ -11393,10 +11355,6 @@ body.is-tauri-fullscreen-active .left-column {
   font-weight: 500;
 }
 .ear-monitor-host-state[hidden] { display: none; }
-
-.ear-monitor-host-field input:focus-visible + .cache-preview-switch {
-  box-shadow: var(--switch-focus-shadow, inset 0 0 0 1px var(--switch-focus-border), 0 0 0 4px var(--switch-focus-ring));
-}
 
 .ear-monitor-host-field input:disabled + .cache-preview-switch {
   opacity: 0.62;
@@ -11926,14 +11884,9 @@ body.is-presentation-control-host .presentation-host-controls {
 }
 
 .presentation-host-progress:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -3px;
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .presentation-host-progress:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
-  }
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .presentation-host-progress:disabled {
@@ -11973,14 +11926,9 @@ body.is-presentation-control-host .presentation-host-controls {
 }
 
 .presentation-host-controls button:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .presentation-host-controls button:focus-visible {
-    outline: 3px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  }
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .presentation-host-controls button:disabled {
@@ -12333,7 +12281,9 @@ html .volume-adjust-popover::backdrop {
 .session-user-tools svg, .source-tools svg { display: block; width: 20px; height: 20px; margin: auto; }
 .session-user-tools [data-mode][aria-pressed="true"], .source-tools .source-select-mode[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-deep); }
 .session-user-trash-slot { width: 52px; height: 52px; display: grid; place-items: center; flex: 0 0 52px; }
-.session-user-trash-slot:focus-visible { outline: 2px solid var(--focus-border-color); outline-offset: 2px; border-radius: 50%; }
+.session-user-trash-slot:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px); border-radius: 50%;
+  box-shadow: var(--field-focus-shadow, none);
+}
 .session-user-tools .session-user-trash, .source-tools .source-remove-selected { color: var(--danger-btn-color, var(--red)); background: var(--danger-icon-bg, rgba(177,69,69,.12)); }
 .session-user-tools .session-user-trash::before { content: none; }
 .session-user-tools .session-user-trash.drag-over, .source-tools .source-remove-selected.drag-over { transform: scale(1.15); background: var(--red); color: white; }
@@ -12390,7 +12340,9 @@ html .volume-adjust-popover::backdrop {
 
 /* QR on the left; guidance and the browser action share the right column. */
 .bbdown-login-qr-code { display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: var(--qr-frame-padding); border: 0; border-radius: 0; background: white; color: var(--ink); box-shadow: none; cursor: pointer; }
-.bbdown-login-qr-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bbdown-login-qr-code:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
+}
 .bbdown-login-qr-code:active:not(:disabled) { opacity: .8; }
 .bbdown-login-qr-code:disabled { cursor: wait; opacity: .55; }
 .bbdown-login-qr-code .bbdown-login-qr-image { width: 100%; }
