@@ -1618,6 +1618,8 @@ pub struct RemoteAudioVariantV1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteCacheDownloadTrackV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_extraction_page: Option<u32>,
     pub key: String,
     pub label: String,
     pub current_bytes: u64,
@@ -1646,6 +1648,9 @@ pub struct RemotePlaylistItemV1 {
     pub owner_name: String,
     pub requester_name: String,
     pub cache_status: RemoteCacheStatusV1,
+    /// Only the page and an allowlisted durl failure code, never Host diagnostics.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cache_message: String,
     pub cache_progress: f32,
     #[serde(default)]
     pub cache_activity_at: f64,
@@ -2699,6 +2704,7 @@ mod tests {
                 owner_name: "Singer".into(),
                 requester_name: "Guest".into(),
                 cache_status: RemoteCacheStatusV1::Ready,
+                cache_message: String::new(),
                 cache_progress: 1.0,
                 cache_activity_at: 0.0,
                 cache_download_current_bytes: 0,

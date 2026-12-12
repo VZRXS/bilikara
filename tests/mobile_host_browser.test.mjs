@@ -1031,7 +1031,7 @@ for (const platform of ['desktop','android','ios']) test(`${platform} part selec
     let requests=0;
     await page.route('**/api/playlist/add',async route=>{
       requests++;
-      return route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({ok:false,error:'Select parts',code:'manual_binding_required',binding:{preferred_page:1,pages:[{page:1,part:'Video'},{page:2,part:'Instrumental'}]}})});
+      return route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({ok:false,error:'Select parts',code:'manual_binding_required',binding:{preferred_page:1,pages:[{page:1,part:'Video',audio_source:'dash'},{page:2,part:'Instrumental',audio_source:'durl'}]}})});
     });
     await page.evaluate(()=>{
       document.getElementById('search-query').value='preserved search draft';
@@ -1043,6 +1043,10 @@ for (const platform of ['desktop','android','ios']) test(`${platform} part selec
       await page.locator('#binding-modal .selection-modal-card').evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
       const hit=await page.locator('#binding-modal-cancel').evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
       assert.equal(hit,true,'part dialog must receive input above its still-open detail dialog');
+      const hints=page.locator('#binding-modal .part-audio-hint');
+      assert.equal(await hints.count(),1);
+      assert.equal(await hints.evaluate(n=>n.closest('label').querySelector('input').value),'2');
+      assert.equal(await hints.textContent(),await page.evaluate(()=>t('binding.durl')));
       await page.locator('#binding-audio-options input[value="2"]').check();
       await page.locator('#binding-modal-cancel').click();
       assert.equal(await detail.isVisible(),true);

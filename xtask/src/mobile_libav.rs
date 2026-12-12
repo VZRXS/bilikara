@@ -18,7 +18,7 @@ pub(crate) const CAST_CONFIGURE: &[&str] = &[
     "--disable-everything",
     "--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus",
     "--enable-encoder=aac",
-    "--enable-demuxer=mov,flac,mpegts",
+    "--enable-demuxer=mov,flac,mpegts,flv",
     "--enable-muxer=mp4,flac,mpegts,adts",
     "--enable-parser=aac,flac,h264,eac3,ac3,mpegaudio,opus",
     "--enable-protocol=fd,file",

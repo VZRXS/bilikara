@@ -37,6 +37,7 @@ struct Attempt {
 #[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct Track {
+    audio_extraction_page: Option<u32>,
     key: String,
     label: String,
     order: usize,
@@ -439,6 +440,7 @@ fn progress(attempt: &Attempt, previous: f64) -> CacheEvent {
             _ => {}
         }
         download_tracks.push(CacheDownloadTrack {
+            audio_extraction_page: t.audio_extraction_page,
             key: t.key.clone(),
             label: label.clone(),
             current_bytes: if t.target_bytes > 0 {
@@ -916,7 +918,7 @@ pub(crate) mod tests {
                 (9, 40, "ready", 17.0, 17.0),
             ] {
                 let payload = json!({"source":source,"track":{
-                    "key":"a","label":"音轨P2","order":1,"current_bytes":current,"target_bytes":100,
+                    "key":"a","label":"音轨P2","order":1,"audio_extraction_page":2,"current_bytes":current,"target_bytes":100,
                     "phase":phase,"attempt":1,"max_attempts":10
                 }});
                 let result = service.apply(
@@ -934,6 +936,7 @@ pub(crate) mod tests {
                 assert!(song.cache_message.contains("视频P1：80 B / 100 B"));
                 assert!(song.cache_message.contains("音轨P2"));
                 assert_eq!(song.cache_download_tracks[1].phase, phase);
+                assert_eq!(song.cache_download_tracks[1].audio_extraction_page, Some(2));
                 assert_eq!(song.cache_activity_at, last_activity);
                 assert_eq!(
                     result.activity_item_ids.contains(&"song".to_owned()),

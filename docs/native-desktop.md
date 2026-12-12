@@ -1430,6 +1430,21 @@ discoverable). Compatible independent H.264/AAC tracks use the existing media
 normalizer and player; input and service limitations are in the
 [quick guide](quick-start.md#youtube-可以怎样点歌).
 
+### Bilibili parts without separate audio
+
+When manual binding is required, Rust checks up to four parts before showing
+the picker. It stops starting checks after 1.8 seconds. Unknown results leave
+selection available. Host and Remote show a conditional note on selection
+and use the actual cache result for progress and failures.
+
+The cache resolver keeps DASH selection for parts with separate audio. For
+a combined file it prefers a single MP4, then a single FLV, with the smaller
+file preferred within a format. Consecutive pieces are unsupported. The
+native HTTP downloader and [companion](../media-libav/COPY_REMUX.md) stage
+the requested AAC or AVC track before normal validation and atomic publication.
+A missing companion or unusable track fails the group with the part number.
+Existing offsets between parts are preserved.
+
 ### Queue ordering rules
 
 The current program is separate from the waiting queue. Queue ordering is owned

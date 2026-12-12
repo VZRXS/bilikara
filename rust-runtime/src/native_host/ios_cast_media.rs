@@ -37,7 +37,7 @@ pub fn configure_ios_cast_media(bundle: &Path) {
 }
 
 #[cfg(target_os = "ios")]
-pub(super) fn companion() -> Result<&'static Path, &'static str> {
+pub(crate) fn companion() -> Result<&'static Path, &'static str> {
     COMPANION
         .get()
         .ok_or("companion_not_available")?

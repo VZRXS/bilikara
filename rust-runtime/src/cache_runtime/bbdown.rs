@@ -350,7 +350,13 @@ pub(super) fn run_track(
     // BBDown owns the transfer. In particular reject non-DASH segmented input
     // before BBDown's legacy segment merger can try a media CLI.
     emit_track_progress(shared, job, track, "resolving", 1, (0, 0));
-    resolve_track_stream(&job.spec, track)?;
+    let resolved = resolve_track_stream_controlled(&job.spec, track, cancel)?;
+    if resolved.extraction.is_some() {
+        // A complete durl must never reach BBDown's legacy segment merger.
+        let mut native = job.clone();
+        native.spec.executor = Executor::Native;
+        return run_download_track(shared, &native, track, cancel, Some(resolved));
+    }
     let directory = job
         .spec
         .cache_root

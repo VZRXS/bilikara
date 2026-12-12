@@ -593,6 +593,17 @@ fn public_history_identity(key: &str) -> (String, u32) {
     (identity.to_owned(), page)
 }
 
+fn public_cache_failure(item: &PlaylistItem) -> String {
+    if item.cache_status != "failed" {
+        return String::new();
+    }
+    static CODE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| regex::Regex::new(
+        r"P[1-9][0-9]{0,9} \[durl_(?:unavailable|segmented|missing|stream|format|codec|timing|io|invalid|normalize|download)\]"
+    ).expect("cache failure code")).find(&item.cache_message)
+        .map_or_else(String::new, |m| m.as_str().to_owned())
+}
+
 fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
     let (selected_pages, selected_durations, selected_parts) = project_parts(
         &item.selected_pages,
@@ -620,6 +631,7 @@ fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
         owner_name: item.owner_name.clone(),
         requester_name: item.requester_name.clone(),
         cache_status: cache_status(&item.cache_status),
+        cache_message: public_cache_failure(item),
         cache_progress: item.cache_progress.clamp(0.0, 100.0) as f32,
         cache_activity_at: item.cache_activity_at,
         cache_download_current_bytes: item.cache_download_current_bytes,
@@ -628,6 +640,7 @@ fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
             .cache_download_tracks
             .iter()
             .map(|track| bilikara_rust::RemoteCacheDownloadTrackV1 {
+                audio_extraction_page: track.audio_extraction_page,
                 key: track.key.clone(),
                 label: track.label.clone(),
                 current_bytes: track.current_bytes,
@@ -1041,6 +1054,13 @@ mod tests {
         };
 
         let projected = project_item(&item);
+        assert!(projected.cache_message.is_empty());
+        let mut failed = item.clone();
+        failed.cache_status = "failed".into();
+        failed.cache_message = "缓存失败: P2 [durl_codec] private/path?token=secret".into();
+        assert_eq!(project_item(&failed).cache_message, "P2 [durl_codec]");
+        failed.cache_message = "P2 [durl_private] secret".into();
+        assert!(project_item(&failed).cache_message.is_empty());
         assert_eq!(projected.cache_download_current_bytes, 120);
         assert_eq!(projected.cache_download_total_bytes, 200);
         assert_eq!(projected.cache_download_tracks[0].key, "audio-p2");
@@ -1073,8 +1093,13 @@ mod tests {
         validating.cache_status = "downloading".into();
         validating.cache_activity_at = 19.0;
         validating.cache_download_tracks[0].phase = "validating".into();
+        validating.cache_download_tracks[0].audio_extraction_page = Some(2);
         let projected = project_item(&validating);
         assert_eq!(projected.cache_activity_at, 19.0);
         assert_eq!(projected.cache_download_tracks[0].phase, "validating");
+        assert_eq!(
+            projected.cache_download_tracks[0].audio_extraction_page,
+            Some(2)
+        );
     }
 }

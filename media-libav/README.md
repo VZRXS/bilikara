@@ -79,7 +79,9 @@ binaries, reports and per-run signature/dependency evidence stay outside Git.
   checks the opened descriptor is a regular file. URLs, relative paths, devices,
   directories and FIFOs are rejected. The C shim uses libav's existing `fd`
   protocol, which duplicates that descriptor; there is no custom read/seek I/O.
-- Only the MOV/MP4 and raw FLAC demuxers can be opened. Detection of another
+- Ordinary metadata and normalization admit only MOV/MP4 and raw FLAC.
+  The separate [durl profile](COPY_REMUX.md) admits MOV/MP4 and FLV for extraction.
+  Detection of another
   demuxer reports `UnsupportedFormat`, without certifying validity. Unknown
   bytes remain an error. The fd deliberately provides no extension/MIME hint:
   the pinned HLS detector consequently rejects the network playlist fixture as

@@ -155,6 +155,18 @@ fn capability(config: &Configuration) -> Result<&Path, Reason> {
     config.companion.as_deref().ok_or(Reason::NotProvisioned)
 }
 
+/// Like cast, use only the registered same-build companion. iOS registers
+/// its signed framework separately from the default cache normalizer.
+pub(crate) fn durl_companion() -> Option<crate::experimental_libav::LibavMetadataProbe> {
+    #[cfg(all(target_os = "ios", feature = "native-host"))]
+    let path = crate::native_host::ios_media_companion().ok()?;
+    #[cfg(not(all(target_os = "ios", feature = "native-host")))]
+    let path = capability(CONFIGURATION.get()?).ok()?;
+    // SAFETY: never accept a path from a cache job, client or media payload.
+    let lib = unsafe { crate::experimental_libav::LibavMetadataProbe::load(path) }.ok()?;
+    lib.copy_profile_available(CopyProfile::Durl).then_some(lib)
+}
+
 fn diagnostic(operation: &'static str, backend: Backend, reason: Option<Reason>) -> Diagnostic {
     Diagnostic {
         operation,

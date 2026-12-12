@@ -15,17 +15,20 @@ pub struct CopyRemuxRequest<'a> {
 pub enum CopyProfile {
     Mp4,
     Flac,
+    /// Select the sole AAC or AVC stream from a complete Bilibili file.
+    Durl,
 }
 impl CopyProfile {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Durl => "durl_single_h264_or_aac_faststart_v1",
             Self::Mp4 => "mp4_single_h264_or_aac_faststart_v1",
             Self::Flac => "mp4_single_flac_to_native_flac_v1",
         }
     }
     pub fn extension(self) -> &'static str {
         match self {
-            Self::Mp4 => "mp4",
+            Self::Mp4 | Self::Durl => "mp4",
             Self::Flac => "flac",
         }
     }
@@ -210,6 +213,7 @@ use std::{
 ))]
 pub(super) struct Capability {
     remux: wire::Remux,
+    durl: Result<(wire::Probe, wire::Remux), ProbeError>,
     flac: Result<wire::Remux, ProbeError>,
     release: wire::RemuxRelease,
 }
@@ -224,6 +228,7 @@ impl Capability {
     fn function(&self, profile: CopyProfile) -> Result<wire::Remux, ProbeError> {
         match profile {
             CopyProfile::Mp4 => Ok(self.remux),
+            CopyProfile::Durl => self.durl.clone().map(|(_, copy)| copy),
             CopyProfile::Flac => self.flac.clone(),
         }
     }
@@ -246,6 +251,17 @@ impl Capability {
                 return Err(backend_error("incompatible remux schema/layout"));
             }
             Ok(Self {
+                // Both optional symbols reuse the negotiated probe and remux layouts.
+                durl: (|| {
+                    Ok((
+                        transmute::<*mut std::ffi::c_void, wire::Probe>(
+                            library.symbol(c"bm_probe_durl_v1")?,
+                        ),
+                        transmute::<*mut std::ffi::c_void, wire::Remux>(
+                            library.symbol(c"bm_copy_durl_v1")?,
+                        ),
+                    ))
+                })(),
                 // Same M5 layout, independently advertised optional profile.
                 // An older companion keeps MP4/probe/scan without FLAC.
                 flac: (|| -> Result<wire::Remux, ProbeError> {
@@ -487,15 +503,17 @@ fn contract(
     kind: ExpectedMediaKind,
     profile: CopyProfile,
     output: bool,
-) -> Result<(), ProbeError> {
+) -> Result<u32, ProbeError> {
     use super::StreamType;
     let flac = profile == CopyProfile::Flac;
-    if metadata.container
-        != if flac && output {
-            "flac"
-        } else {
-            "mov,mp4,m4a,3gp,3g2,mj2"
-        }
+    let extract = profile == CopyProfile::Durl && !output;
+    if !(extract && metadata.container == "flv")
+        && metadata.container
+            != if flac && output {
+                "flac"
+            } else {
+                "mov,mp4,m4a,3gp,3g2,mj2"
+            }
     {
         return Err(ProbeError::UnsupportedFormat(
             "copy-remux requires MP4-family input".into(),
@@ -505,8 +523,18 @@ fn contract(
         ExpectedMediaKind::Audio => (StreamType::Audio, if flac { "flac" } else { "aac" }),
         ExpectedMediaKind::Video => (StreamType::Video, "h264"),
     };
-    if metadata.streams.len() != 1
-        || metadata.streams[0].media_type != ty
+    let mut matches = metadata
+        .streams
+        .iter()
+        .filter(|stream| stream.media_type == ty);
+    let selected = matches.next().ok_or_else(|| {
+        media_error(
+            MediaErrorKind::MediaContractViolation,
+            "no stream of the expected kind",
+        )
+    })?;
+    if (!extract && metadata.streams.len() != 1)
+        || matches.next().is_some()
         || (flac && kind != ExpectedMediaKind::Audio)
     {
         return Err(media_error(
@@ -514,13 +542,13 @@ fn contract(
             "copy-remux requires exactly one stream of the expected kind",
         ));
     }
-    if metadata.streams[0].codec_name.as_deref() != Some(codec) {
+    if selected.codec_name.as_deref() != Some(codec) {
         return Err(media_error(
             MediaErrorKind::UnsupportedCodec,
             "codec is outside the requested copy profile",
         ));
     }
-    Ok(())
+    Ok(selected.index)
 }
 
 #[cfg(any(
@@ -620,9 +648,15 @@ impl LibavMetadataProbe {
             Err(e) => return Err(io_error(e)),
         }
         let mut input_file = super::open_input(q.source)?;
-        let metadata = self.probe_with_callback(q.source, callback)?;
-        contract(&metadata, q.expected_kind, profile, false)?;
-        layout(&mut input_file, false, callback.flag)?;
+        let metadata = if profile == CopyProfile::Durl {
+            self.probe_using(q.source, callback, capability.durl.clone()?.0)?
+        } else {
+            self.probe_with_callback(q.source, callback)?
+        };
+        let stream_index = contract(&metadata, q.expected_kind, profile, false)?;
+        if metadata.container != "flv" {
+            layout(&mut input_file, false, callback.flag)?;
+        }
         let scratch = Scratch::new(q.destination.parent().unwrap())?;
         #[cfg(unix)]
         let path = CString::new(scratch.file.as_os_str().as_bytes())
@@ -687,7 +721,7 @@ impl LibavMetadataProbe {
             ));
         }
         let selection = super::ScanSelection {
-            stream_index: metadata.streams[0].index,
+            stream_index,
             expected_kind: q.expected_kind,
         };
         let input = super::scan::convert(&raw.input_scan, selection)?;
@@ -699,7 +733,9 @@ impl LibavMetadataProbe {
         check_cancel()?;
         let mut output_file = super::open_input(&scratch.file)?;
         let (leading_moov, flac_streaminfo) = match profile {
-            CopyProfile::Mp4 => (layout(&mut output_file, true, callback.flag)?, None),
+            CopyProfile::Mp4 | CopyProfile::Durl => {
+                (layout(&mut output_file, true, callback.flag)?, None)
+            }
             CopyProfile::Flac => (
                 false,
                 Some(
@@ -731,7 +767,7 @@ impl LibavMetadataProbe {
         let b = output_scan.selected.as_ref().unwrap();
         if a.payload_bytes != b.payload_bytes
             || a.codec_name != b.codec_name
-            || (profile == CopyProfile::Mp4
+            || (profile != CopyProfile::Flac
                 && (a.packet_count != b.packet_count || !same_bounds(a, b)))
         {
             return Err(backend_error(
@@ -751,7 +787,7 @@ impl LibavMetadataProbe {
         let mut result = CopyRemuxResult {
             operation: "copy_remux",
             profile: profile.name(),
-            checking_depth: if profile == CopyProfile::Mp4 {
+            checking_depth: if profile != CopyProfile::Flac {
                 "streamcopy; exact decoder config, packet traversal, PTS/DTS bounds within 200 ms, single-stream reopen, moov/mdat envelope; no full decode, playback certificate or cache-ready authority"
             } else {
                 "streamcopy; decoder parameters preserved, known STREAMINFO count corrected within 200 ms; demux-visible continuous untrimmed sequence; packet traversal/payload length/reopen/header; no full decode, exhaustive edit-list or codec-corruption validation, playback certificate or cache-ready authority"

@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub(crate) mod aria2;
 pub(crate) mod bbdown;
 mod child;
+pub(crate) mod durl;
 
 pub(crate) mod orchestration;
 
@@ -330,6 +331,7 @@ enum WorkerKind {
 
 #[derive(Clone)]
 struct TrackSpec {
+    audio_extraction_page: Option<u32>,
     key: String,
     label: String,
     order: usize,
@@ -1818,13 +1820,27 @@ fn run_track(
     {
         return Err(CacheRuntimeError::new("authentication", message));
     }
+    run_download_track(shared, job, track, cancel, None)
+}
+
+fn run_download_track(
+    shared: &Arc<SharedRuntime>,
+    job: &QueuedJob,
+    track: &TrackSpec,
+    cancel: &Arc<AtomicBool>,
+    mut initial: Option<ResolvedTrack>,
+) -> Result<TrackResult, CacheRuntimeError> {
     let mut last_error = CacheRuntimeError::new("download", "track download failed");
     for attempt in 1..=TRACK_ATTEMPTS {
         if cancel.load(Ordering::Acquire) {
             return Err(CacheRuntimeError::new("cancelled", "cache cancelled"));
         }
         emit_track_progress(shared, job, track, "resolving", attempt, (0, 0));
-        let stream = match resolve_track_stream_controlled(&job.spec, track, cancel) {
+        let ResolvedTrack { stream, extraction } = match initial
+            .take()
+            .map(Ok)
+            .unwrap_or_else(|| resolve_track_stream_controlled(&job.spec, track, cancel))
+        {
             Ok(stream) => stream,
             Err(error) => {
                 last_error = error;
@@ -1837,6 +1853,14 @@ fn run_track(
                 }
                 continue;
             }
+        };
+        let mut extracting;
+        let track = if extraction.is_some() && track.kind == ExpectedMediaKind::Audio {
+            extracting = track.clone();
+            extracting.audio_extraction_page = Some(track.page.page);
+            &extracting
+        } else {
+            track
         };
         let extension = match track.kind {
             ExpectedMediaKind::Video => "mp4",
@@ -1864,7 +1888,9 @@ fn run_track(
         let raw_path = attempt_dir.join(format!(".{final_name}.raw"));
         let normalized_path = attempt_dir.join(&final_name);
         emit_track_progress(shared, job, track, "downloading", attempt, (0, 0));
-        let download = if let Executor::Downkyi { executable, .. } = &job.spec.executor {
+        let download = if extraction.is_none()
+            && let Executor::Downkyi { executable, .. } = &job.spec.executor
+        {
             aria2::download(executable, &job.spec, &stream, &raw_path, cancel, |bytes| {
                 emit_track_progress(shared, job, track, "downloading", attempt, bytes);
             })
@@ -1897,6 +1923,10 @@ fn run_track(
             .map(|_| ())
             .map_err(|error| {
                 let mut error = cache_download_error(track, error);
+                if extraction.is_some() && error.kind != "cancelled" {
+                    append_log(&job.spec.log_file, &error.message);
+                    error.message = format!("P{} [durl_download] 整段视频下载失败 ({})", track.page.page, error.kind);
+                }
                 if !job.spec.media_source.is_bilibili() {
                     // Do not suggest Bilibili login or copy signed media URLs
                     // into the queue/diagnostic message for a YouTube transfer.
@@ -1928,20 +1958,29 @@ fn run_track(
             continue;
         }
         emit_track_progress(shared, job, track, "validating", attempt, (0, 0));
-        let normalized =
-            if bbdown::default_passthrough(&job.spec, track.kind, stream.codec_name.as_deref()) {
-                bbdown::validate_default_track(&job.spec, track, &raw_path, cancel).and_then(
-                    |metadata| {
-                        fs::rename(&raw_path, &normalized_path).map_err(|_| {
-                            CacheRuntimeError::new("storage", "Cannot stage validated media")
-                        })?;
-                        Ok(TrackValidation::Inspected(metadata))
-                    },
-                )
-            } else {
-                normalize_track(&job.spec, track, &raw_path, &normalized_path, cancel)
-                    .map(TrackValidation::Normalized)
-            };
+        let normalized = if let Some(companion) = extraction {
+            durl::extract_and_normalize(
+                &companion,
+                &job.spec,
+                track,
+                &raw_path,
+                &normalized_path,
+                cancel,
+            )
+            .map(TrackValidation::Normalized)
+        } else if bbdown::default_passthrough(&job.spec, track.kind, stream.codec_name.as_deref()) {
+            bbdown::validate_default_track(&job.spec, track, &raw_path, cancel).and_then(
+                |metadata| {
+                    fs::rename(&raw_path, &normalized_path).map_err(|_| {
+                        CacheRuntimeError::new("storage", "Cannot stage validated media")
+                    })?;
+                    Ok(TrackValidation::Inspected(metadata))
+                },
+            )
+        } else {
+            normalize_track(&job.spec, track, &raw_path, &normalized_path, cancel)
+                .map(TrackValidation::Normalized)
+        };
         let _ = fs::remove_file(&raw_path);
         match normalized {
             Ok(probe) => {
@@ -2087,7 +2126,7 @@ fn media_error_kind(kind: crate::MediaErrorKind) -> &'static str {
 }
 
 fn is_terminal_track_error(error: &CacheRuntimeError) -> bool {
-    if error.kind.starts_with("youtube_") {
+    if error.kind.starts_with("youtube_") || error.kind.starts_with("durl_") {
         return true;
     }
     if matches!(
@@ -2128,18 +2167,25 @@ fn wait_for_retry(cancel: &AtomicBool, attempt: u32) -> bool {
     true
 }
 
-fn resolve_track_stream(
-    job: &CacheJobSpec,
-    track: &TrackSpec,
-) -> Result<BilibiliStream, CacheRuntimeError> {
-    resolve_track_stream_controlled(job, track, &Arc::new(AtomicBool::new(false)))
+struct ResolvedTrack {
+    stream: BilibiliStream,
+    extraction: Option<Box<crate::experimental_libav::LibavMetadataProbe>>,
+}
+
+impl ResolvedTrack {
+    fn direct(stream: BilibiliStream) -> Self {
+        Self {
+            stream,
+            extraction: None,
+        }
+    }
 }
 
 fn resolve_track_stream_controlled(
     job: &CacheJobSpec,
     track: &TrackSpec,
     cancel: &Arc<AtomicBool>,
-) -> Result<BilibiliStream, CacheRuntimeError> {
+) -> Result<ResolvedTrack, CacheRuntimeError> {
     if let bilikara_rust::media_source::MediaSource::YouTube { video_id } = &job.media_source {
         // Both track workers share exactly one resolution; no duplicate player
         // fetch/JS execution, and no signed URLs written to persistent state.
@@ -2156,7 +2202,7 @@ fn resolve_track_stream_controlled(
             .as_ref()
             .map_err(|e| CacheRuntimeError::new(e.code, e.message))?;
         let video = track.kind == ExpectedMediaKind::Video;
-        return Ok(BilibiliStream {
+        return Ok(ResolvedTrack::direct(BilibiliStream {
             // Existing transport descriptor only; source routing above never
             // invokes the Bilibili API or derives a BV/CID for this stream.
             url: if video {
@@ -2175,13 +2221,17 @@ fn resolve_track_stream_controlled(
             quality_id: None,
             bandwidth: None,
             order: None,
-        });
+        }));
     }
     #[cfg(test)]
     if let Some(stream) = tests::ACQUIRED_STREAM.with(|s| s.borrow().clone()) {
-        return Ok(stream);
+        return Ok(ResolvedTrack::direct(stream));
     }
-    let dash = fetch_dash_playurl(&BilibiliDashRequest {
+    #[cfg(test)]
+    if let Some(dash) = tests::ACQUIRED_PLAYURL.with(|s| s.borrow().clone()) {
+        return resolve_bilibili(job, track, dash, cancel, || Ok(None));
+    }
+    let mut request = BilibiliDashRequest {
         schema_version: 1,
         bvid: job.bvid.clone(),
         cid: track.page.cid,
@@ -2192,13 +2242,38 @@ fn resolve_track_stream_controlled(
         user_agent: job.user_agent.clone(),
         referer: job.referer.clone(),
         timeout_ms: job.timeout_ms,
-    })
-    .map_err(|error| CacheRuntimeError {
+    };
+    let dash = fetch_dash_playurl(&request).map_err(|error| CacheRuntimeError {
         kind: error.kind,
         message: error.message,
         status_code: error.status_code,
         api_code: error.api_code,
     })?;
+    resolve_bilibili(job, track, dash, cancel, || {
+        request.fnval = 0;
+        match fetch_dash_playurl(&request) {
+            Ok(response) => Ok(response.durl),
+            Err(error) if error.kind == "unsupported" => Ok(None),
+            Err(error) => Err(CacheRuntimeError {
+                kind: error.kind,
+                message: format!("P{} [durl_download] 获取整段视频地址失败", track.page.page),
+                status_code: error.status_code,
+                api_code: error.api_code,
+            }),
+        }
+    })
+}
+
+fn resolve_bilibili(
+    job: &CacheJobSpec,
+    track: &TrackSpec,
+    dash: crate::bilibili_service::BilibiliDashResult,
+    cancel: &AtomicBool,
+    alternative: impl FnOnce() -> Result<Option<crate::bilibili_service::Durl>, CacheRuntimeError>,
+) -> Result<ResolvedTrack, CacheRuntimeError> {
+    if durl::needs_extraction(&dash, track.kind) {
+        return durl::resolve(track, dash.durl, cancel, alternative);
+    }
     match track.kind {
         ExpectedMediaKind::Video => select_video(&dash.video, job),
         ExpectedMediaKind::Audio if matches!(job.executor, Executor::Bbdown { .. }) => {
@@ -2209,6 +2284,7 @@ fn resolve_track_stream_controlled(
         }
         ExpectedMediaKind::Audio => select_audio(&dash.audio, dash.flac.as_ref(), job.audio_hires),
     }
+    .map(ResolvedTrack::direct)
 }
 
 fn select_video(
@@ -2720,6 +2796,7 @@ fn emit_track_progress(
                 "order": track.order,
                 "page": track.page.page,
                 "stream_kind": match track.kind { ExpectedMediaKind::Video => "video", ExpectedMediaKind::Audio => "audio" },
+                "audio_extraction_page": track.audio_extraction_page,
                 "phase": phase,
                 "attempt": attempt,
                 "max_attempts": job.spec.executor.attempts(),
@@ -2769,6 +2846,7 @@ fn track_specs(job: &CacheJobSpec) -> Result<Vec<TrackSpec>, CacheRuntimeError> 
             )
         })?;
     let mut tracks = vec![TrackSpec {
+        audio_extraction_page: None,
         key: format!("video-p{}", video_page.page),
         label: format!("视频轨P{}", video_page.page),
         order: 0,
@@ -2776,6 +2854,7 @@ fn track_specs(job: &CacheJobSpec) -> Result<Vec<TrackSpec>, CacheRuntimeError> 
         kind: ExpectedMediaKind::Video,
     }];
     tracks.extend(job.pages.iter().enumerate().map(|(index, page)| TrackSpec {
+        audio_extraction_page: None,
         key: format!("audio-p{}", page.page),
         label: format!("音轨P{}", page.page),
         order: index + 1,
@@ -3072,6 +3151,7 @@ mod tests {
     thread_local! {
         // Test-only Bilibili acquisition adapter. HTTP transfer, run_track,
         // media I/O, attempt paths and publication checks are real.
+        pub(super) static ACQUIRED_PLAYURL: std::cell::RefCell<Option<crate::bilibili_service::BilibiliDashResult>> = const { std::cell::RefCell::new(None) };
         pub(super) static ACQUIRED_STREAM: std::cell::RefCell<Option<BilibiliStream>> = const { std::cell::RefCell::new(None) };
     }
 
@@ -3134,6 +3214,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             })
         });
         let track = TrackSpec {
+            audio_extraction_page: None,
             key: "video".into(),
             label: "video".into(),
             order: 0,
@@ -3228,6 +3309,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
                 })
             });
             let track = TrackSpec {
+                audio_extraction_page: None,
                 key: codec.into(),
                 label: "synthetic".into(),
                 order: 0,
@@ -3289,6 +3371,203 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         assert_eq!(error.kind, "cache_attempt_superseded");
         assert_eq!(fs::read(newer).unwrap(), b"newer competitor");
         assert!(!root.join(&reservation.artifact_relative_directory).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Run alone because the same-build companion registration is process-wide.
+    /// ffmpeg here only creates synthetic inputs. Product extraction uses the ABI.
+    #[test]
+    #[ignore = "requires BILIKARA_TEST_LIBAV_COMPANION and a fixture ffmpeg"]
+    fn durl_two_page_cache_retries_extracts_and_decodes_both_tracks() {
+        use crate::app_state::AppStateRequest;
+        use crate::bilibili_service::parse_playurl_payload;
+        use std::net::TcpListener;
+        let companion = std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").unwrap();
+        crate::media_routing::configure(crate::media_routing::Configuration {
+            mode: crate::media_routing::Mode::Default,
+            companion: Some(companion.into()),
+        })
+        .unwrap();
+        let lib = crate::media_routing::durl_companion().unwrap();
+        let root = publication_root("durl");
+        fs::create_dir_all(&root).unwrap();
+        let fixture = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("ffmpeg")
+                    .current_dir(&root)
+                    .args(["-nostdin", "-v", "error", "-y"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        fixture(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:r=10:d=2",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "video.mp4",
+        ]);
+        fixture(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:a",
+            "aac",
+            "original.m4a",
+        ]);
+        fixture(&[
+            "-i",
+            "video.mp4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=2",
+            "-af",
+            "volume=0.25",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "off.mp4",
+        ]);
+        fixture(&["-i", "off.mp4", "-c", "copy", "off.flv"]);
+        let cancelled_path = root.join("cancelled.m4a");
+        let cancelled = lib.copy_profile(
+            &crate::experimental_libav::CopyRemuxRequest {
+                source: &root.join("off.flv"),
+                destination: &cancelled_path,
+                expected_kind: ExpectedMediaKind::Audio,
+            },
+            crate::experimental_libav::CopyProfile::Durl,
+            &AtomicBool::new(true),
+        );
+        assert!(matches!(
+            cancelled,
+            Err(crate::experimental_libav::ProbeError::Cancelled)
+        ));
+        assert!(!cancelled_path.exists());
+        let runtime =
+            CacheRuntime::new_without_workers(Arc::new(|_, _| panic!("already reserved")));
+        for (index, container) in ["mp4", "flv"].into_iter().enumerate() {
+            let (mut app, reserved) = crate::cache_application::tests::fixture();
+            let reservation: CacheAttemptReservation = serde_json::from_value(reserved).unwrap();
+            let mut spec = job(&root);
+            spec.item_id.clone_from(&reservation.item_id);
+            spec.item_incarnation_id
+                .clone_from(&reservation.item_incarnation_id);
+            spec.pages[0].label = "original".into();
+            spec.pages[0].duration_seconds = Some(2.0);
+            spec.pages.push(CachePageSpec {
+                page: 2,
+                cid: 3,
+                label: "off".into(),
+                duration_seconds: Some(2.0),
+            });
+            let queued = QueuedJob {
+                generation: 1,
+                cache_attempt_token: reservation.cache_attempt_token,
+                reservation: reservation.clone(),
+                spec,
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut results = Vec::new();
+            for track in track_specs(&queued.spec).unwrap() {
+                let server = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/media", server.local_addr().unwrap());
+                let data = if track.page.page == 2 {
+                    json!({"format":container,"durl":[{"url":url}]})
+                } else {
+                    json!({"dash":{"video":[{"baseUrl":url,"id":64,"codecid":7}],"audio":[{"baseUrl":url,"id":30280}]}})
+                };
+                let parsed = parse_playurl_payload(&json!({"code":0,"data":data})).unwrap();
+                ACQUIRED_PLAYURL.with(|s| *s.borrow_mut() = Some(parsed));
+                let name = [
+                    "video.mp4".into(),
+                    "original.m4a".into(),
+                    format!("off.{container}"),
+                ][track.order]
+                    .clone();
+                let bytes = fs::read(root.join(name)).unwrap();
+                let retry = track.page.page == 2 && index == 0;
+                let transfer = thread::spawn(move || {
+                    for attempt in 0..=usize::from(retry) {
+                        let (mut socket, _) = server.accept().unwrap();
+                        let mut buf = [0; 4096];
+                        assert!(socket.read(&mut buf).unwrap() > 0);
+                        if retry && attempt == 0 {
+                            write!(socket,"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                            continue;
+                        }
+                        write!(
+                            socket,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        )
+                        .unwrap();
+                        socket.write_all(&bytes).unwrap();
+                    }
+                });
+                let result = run_track(&runtime.shared, &queued, &track, &cancel).unwrap();
+                ACQUIRED_PLAYURL.with(|s| *s.borrow_mut() = None);
+                transfer.join().unwrap();
+                assert!(matches!(result.probe, TrackValidation::Normalized(_)));
+                results.push(result);
+            }
+            let ready =
+                publish_tracks_with_authorizer(&queued.spec, &reservation, results, |_, _| Ok(()))
+                    .unwrap();
+            assert!(completed_artifacts_ready(&root, &ready));
+            assert_eq!(ready.audio_variants.len(), 2);
+            assert_eq!(ready.selected_audio_variant_id, ready.audio_variants[0].id);
+            let mut event = json!(&ready);
+            event["kind"] = json!("ready");
+            event["message"] = json!("ready");
+            let applied = app.execute(AppStateRequest::ApplyCacheEvent {
+                schema_version: 1,
+                item_id: queued.spec.item_id.clone(),
+                cache_attempt_token: reservation.cache_attempt_token,
+                event: serde_json::from_value(event).unwrap(),
+                now: 2.0,
+            });
+            assert!(applied.error().is_none(), "{applied:?}");
+            let mut generation = applied.snapshot().unwrap().playback_generation;
+            let mut levels = Vec::new();
+            for (step, index) in [0, 1, 0].into_iter().enumerate() {
+                let variant = &ready.audio_variants[index];
+                if step > 0 {
+                    let switched = app.execute(AppStateRequest::SetAudioVariant {
+                        schema_version: 1,
+                        item_id: queued.spec.item_id.clone(),
+                        expected_item_incarnation_id: reservation.item_incarnation_id.clone(),
+                        variant_id: variant.id.clone(),
+                        now: 3.0 + step as f64,
+                    });
+                    assert!(switched.error().is_none(), "{switched:?}");
+                    let snapshot = switched.snapshot().unwrap();
+                    generation += 1;
+                    assert_eq!(snapshot.playback_generation, generation);
+                    let program = snapshot.playback_program.as_ref().unwrap();
+                    assert_eq!(program.selected_audio_variant_id, variant.id);
+                    assert_eq!(
+                        program.artifact_set_id.as_ref(),
+                        Some(&reservation.artifact_set_id)
+                    );
+                }
+                let path = root.join(variant.audio_url.strip_prefix("/media/").unwrap());
+                let measured = lib.integrated_loudness(&path, &cancel).unwrap();
+                assert!((measured.duration_seconds - 2.0).abs() < 0.1);
+                levels.push(measured.integrated_lufs);
+            }
+            assert!(levels[0] - levels[1] > 9.0, "{levels:?}");
+            assert_eq!(levels[0], levels[2]);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -4578,6 +4857,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
     #[test]
     fn download_storage_failure_stops_track_retries() {
         let track = TrackSpec {
+            audio_extraction_page: None,
             key: "audio-p1".to_owned(),
             label: "audio P1".to_owned(),
             order: 0,
@@ -4617,6 +4897,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
     #[test]
     fn terminal_track_errors_are_distinct_from_transient_failures() {
         let track = TrackSpec {
+            audio_extraction_page: None,
             key: "video-p1".to_owned(),
             label: "video P1".to_owned(),
             order: 0,
@@ -5350,7 +5631,7 @@ mod youtube_tests {
             let stream = resolve_track_stream_controlled(&spec, &track, &cancel).unwrap();
             let raw = root.join(format!("{:?}.raw", track.kind));
             let output = root.join(format!("{:?}.mp4", track.kind));
-            let request = download_request(&spec, &stream, raw.clone()).unwrap();
+            let request = download_request(&spec, &stream.stream, raw.clone()).unwrap();
             let result = download_to_path(&request, |_| true).unwrap();
             let probe = normalize_track(&spec, &track, &raw, &output, &cancel).unwrap();
             assert!(probe.duration_seconds > 590.0);

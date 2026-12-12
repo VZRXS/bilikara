@@ -3,6 +3,40 @@
   const pending = new Set();
   const paints = new WeakMap();
   let reportedFailure = "";
+  let reportedExtraction = "";
+  function bindingHint(copy, input, source) {
+    if (!["durl", "unavailable", "unknown"].includes(source)) return;
+    const hint = document.createElement("div");
+    hint.className = "part-audio-hint";
+    hint.dataset.i18n = "binding." + source;
+    hint.textContent = t(hint.dataset.i18n);
+    if (source === "unknown") {
+      hint.hidden = !input.checked;
+      input.addEventListener("change", () => { hint.hidden = !input.checked; });
+    }
+    copy.append(hint);
+  }
+  function extractionMessage(raw) {
+    const match = String(raw || "").match(/P(\d+) \[(durl_[a-z]+)\]/);
+    if (!match) return "";
+    const key = "cache." + match[2];
+    const message = t(key, { page: match[1] });
+    return message === key ? "" : message;
+  }
+  function notifyExtraction(snapshot, previous, show) {
+    for (const item of [snapshot.current_item, ...(snapshot.playlist || [])]) {
+      if (!item || item.cache_status !== "downloading") continue;
+      for (const track of item.cache_download_tracks || []) {
+        const page = track.audio_extraction_page;
+        if (!page) continue;
+        const before = [previous?.current_item, ...(previous?.playlist || [])]
+          .find(entry => entry?.item_incarnation_id === item.item_incarnation_id);
+        if (!before?.cache_download_tracks?.some(old => old.audio_extraction_page === page)) {
+          show(t("cache.durl_extract", { page }));
+        }
+      }
+    }
+  }
   function trackRestriction(mode) {
     if (mode === "switching") return "cast.trackSwitching";
     return ["pending", "file_required"].includes(mode) ? `cast.error.cast_track_${mode}` : "";
@@ -41,7 +75,13 @@
     const task = supplement(snapshot, item);
     const failed = task?.status === "failed" && ![...(item?.audio_variants || []), ...supplementVariants(snapshot, item)]
       .some(variant => Number(variant.page) === task.page);
-    const failureMessage = failed ? String(task.message || "").trim() || t("cache.failed") : "";
+    const extracting = supplementInFlight(task) && extractionMessage(task.message);
+    const extractionKey = extracting ? item.item_incarnation_id + ":" + task.cache_attempt_token : "";
+    if (reportedExtraction !== extractionKey) {
+      reportedExtraction = extractionKey;
+      if (extracting) reportError?.(extracting, false);
+    }
+    const failureMessage = failed ? extractionMessage(task.message) || String(task.message || "").trim() || t("cache.failed") : "";
     const failureKey = failed ? `${item.item_incarnation_id}:${task.cache_attempt_token}:${task.page}:${failureMessage}` : "";
     if (failureKey !== reportedFailure) {
       reportedFailure = failureKey;
@@ -72,7 +112,7 @@
         if (restriction) description = t(restriction);
         else if (cachedVariants) description = t("cast.trackRemux");
       } else if (active) {
-        description = t(taskBusy && Number(button.dataset.page) === task.page
+        description = extracting || t(taskBusy && Number(button.dataset.page) === task.page
           ? (task.status === "queued" ? "player.partCacheQueued" : "player.partCacheDownloading")
           : "player.partCacheRequested");
       } else if (item?.cache_status !== "ready") {
@@ -130,5 +170,5 @@
       label.style.setProperty("--part-scroll-duration", `${Math.max(6, distance / 30 + 3)}s`);
     });
   }
-  window.BilikaraPartSelector = Object.freeze({ syncLabels, supplementVariants, paintProgress, cacheAudio, renderCastStatus, selectionError });
+  window.BilikaraPartSelector = Object.freeze({ bindingHint, extractionMessage, notifyExtraction, syncLabels, supplementVariants, paintProgress, cacheAudio, renderCastStatus, selectionError });
 })();

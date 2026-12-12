@@ -1278,11 +1278,12 @@ mod tests {
         assert_ne!(key, cache_key(arm, b"new compiler").unwrap());
         assert_eq!(
             key,
-            "android-libav-v1-arm64-v8a-0216ccd7a98650e549d8ee8b98ba057b79f9f8e4a0ab09d091ef08a776191413"
+            "android-libav-v1-arm64-v8a-b81645ef0af3b4123ae315a45ab7023938f928c52eb06c39cd083d7317cb7058"
         );
         assert_eq!(library_names(false).len(), 5);
         assert_eq!(library_names(true).len(), 6);
         assert!(abi("armeabi-v7a").is_err());
+        assert!(configure().contains(&"--enable-demuxer=mov,flac,mpegts,flv"));
         assert!(configure().contains(&"--enable-parser=aac,flac,h264,eac3,ac3,mpegaudio,opus"));
         assert!(
             !configure()

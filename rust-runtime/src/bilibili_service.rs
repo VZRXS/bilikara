@@ -84,8 +84,22 @@ pub struct BilibiliStream {
     pub order: Option<i64>,
 }
 
+/// Entries in a durl array are consecutive pieces, never format alternatives.
+/// Keep this Rust-only discriminator out of the legacy playurl projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Durl {
+    Single {
+        stream: Box<BilibiliStream>,
+        mp4: bool,
+        bytes: Option<u64>,
+    },
+    Segmented,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BilibiliDashResult {
+    #[serde(skip)]
+    pub(crate) durl: Option<Durl>,
     pub video: Vec<BilibiliStream>,
     pub audio: Vec<BilibiliStream>,
     pub flac: Option<BilibiliStream>,
@@ -577,12 +591,41 @@ fn playurl_error(mut error: BilibiliServiceError) -> BilibiliServiceError {
     error
 }
 
-fn parse_playurl_payload(payload: &Value) -> Result<BilibiliDashResult, BilibiliServiceError> {
+pub(crate) fn parse_playurl_payload(
+    payload: &Value,
+) -> Result<BilibiliDashResult, BilibiliServiceError> {
     ensure_api_success(payload, "获取播放地址失败").map_err(playurl_error)?;
     let data = payload
         .get("data")
         .and_then(Value::as_object)
         .ok_or_else(|| service_error("invalid_response", "播放地址响应格式异常", None))?;
+    let durl = data
+        .get("durl")
+        .and_then(Value::as_array)
+        .and_then(|items| match items.as_slice() {
+            [] => None,
+            [item] => {
+                let stream = parse_durl_stream(item)?;
+                if stream.order.is_some_and(|order| order > 1) {
+                    return Some(Durl::Segmented);
+                }
+                let mp4 = data
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.contains("mp4"))
+                    || stream
+                        .url
+                        .split('?')
+                        .next()
+                        .is_some_and(|path| path.ends_with(".mp4"));
+                Some(Durl::Single {
+                    stream: Box::new(stream),
+                    mp4,
+                    bytes: item["size"].as_u64().filter(|n| *n > 0),
+                })
+            }
+            _ => Some(Durl::Segmented),
+        });
     let Some(dash) = data.get("dash").and_then(Value::as_object) else {
         let video: Vec<BilibiliStream> = data
             .get("durl")
@@ -597,6 +640,7 @@ fn parse_playurl_payload(payload: &Value) -> Result<BilibiliDashResult, Bilibili
             ));
         }
         return Ok(BilibiliDashResult {
+            durl,
             video,
             audio: Vec::new(),
             flac: None,
@@ -629,6 +673,7 @@ fn parse_playurl_payload(payload: &Value) -> Result<BilibiliDashResult, Bilibili
                 .find_map(|value| parse_special_audio(value, 30250, "ec-3", "audio/mp4", "eac3"))
         });
     Ok(BilibiliDashResult {
+        durl,
         video,
         audio,
         flac,

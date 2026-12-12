@@ -155,6 +155,9 @@ typedef struct {
     BmScanResult input_scan;
 } BmRemuxResult;
 BM_EXPORT uint32_t bm_remux_info_v1(uint32_t size, BmRemuxInfo *info);
+/* Optional durl profile uses the same negotiated probe/remux layouts. */
+BM_EXPORT uint32_t bm_probe_durl_v1(const BmRequest *request, BmResult **result);
+BM_EXPORT uint32_t bm_copy_durl_v1(const BmRemuxRequest *request, BmRemuxResult **result);
 BM_EXPORT uint32_t bm_copy_remux_mp4_v1(const BmRemuxRequest *request, BmRemuxResult **result);
 /* Additive profile capability: same negotiated layout/ownership, distinct
  * exports so an accepted MP4-only companion cannot select a different muxer. */

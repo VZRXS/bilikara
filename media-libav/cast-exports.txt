@@ -1,6 +1,8 @@
 bm_abi_version
 bm_get_info
 bm_probe_metadata
+bm_probe_durl_v1
+bm_copy_durl_v1
 bm_release
 bm_cast_info_v1
 bm_cast_preflight_v1

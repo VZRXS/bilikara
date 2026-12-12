@@ -10,6 +10,57 @@ const root=path.resolve(import.meta.dirname,'..');
 const source=name=>readFileSync(path.join(root,'static',name),'utf8');
 const slice=(s,start,end)=>{const a=s.indexOf(start),b=s.indexOf(end,a);assert.ok(a>=0&&b>a);return s.slice(a,b);};
 
+for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} binding shows localized durl status beside the right part`,
+  {skip:process.platform !== 'linux', timeout:30000}, async t => {
+    const browser = await chromium.launch({args:['--disable-gpu']});
+    t.after(() => browser.close());
+    const page = await browser.newPage({viewport:{width:360,height:800},hasTouch:true,reducedMotion:'reduce'});
+    const html = source(remote ? 'remote.html' : 'index.html');
+    const id = remote ? 'binding-sheet' : 'binding-modal';
+    await page.setContent('<!doctype html><html data-host-layout="portrait" data-host-platform="android"><body></body></html>');
+    await page.evaluate(({html,id}) => {
+      const dialog = new DOMParser().parseFromString(html, 'text/html').getElementById(id);
+      document.body.append(dialog);
+      dialog.classList.remove('hidden');
+      dialog.classList.add('is-open');
+      dialog.setAttribute('aria-hidden','false');
+      document.querySelector('#binding-sheet-audio-options-wrap')?.classList.remove('hidden');
+    },{html,id});
+    for (const name of ['accent-palette.css',remote?'remote.css':'styles.css',...(remote?[]:['host-layout.css']),'ui-surfaces.css']) {
+      await page.addStyleTag({content:source(name).replace(/@import[^;]+;/g,'')});
+    }
+    await page.addScriptTag({content:source('part-selector.js')});
+    await page.addScriptTag({content:slice(source(remote?'remote.js':'app.js'),'function renderBindingOption(',remote?'function currentBindingSelection(':'function openBindingModal(')});
+    const {languages} = JSON.parse(source('i18n.json'));
+    for (const strings of Object.values(languages)) {
+      const result = await page.evaluate(strings => {
+        window.t = (key,values) => (strings[key] || key).replace('{page}', values?.page);
+        const root = document.querySelector('#binding-audio-options, #binding-sheet-audio-options');
+        root.replaceChildren(...['dash','durl','unavailable','unknown'].map((audio_source,i) =>
+          renderBindingOption('checkbox','binding-audio-page',{page:i+1,part:'Karaoke',duration:100,audio_source},false)));
+        const [dash,off,blocked,unknown] = root.children;
+        const hint = off.querySelector('.part-audio-hint');
+        const pending = unknown.querySelector('.part-audio-hint');
+        const hidden = pending.hidden;
+        unknown.querySelector('input').click();
+        const notice = [];
+        const state = {current_item:{item_incarnation_id:'test',cache_status:'downloading',
+          cache_download_tracks:[{key:'audio-p2',label:'音轨P2',audio_extraction_page:2}]}};
+        BilikaraPartSelector.notifyExtraction(state,null,text=>notice.push(text));
+        BilikaraPartSelector.notifyExtraction(state,state,text=>notice.push(text));
+        return {dash:!!dash.querySelector('.part-audio-hint'),part:off.textContent.includes('P2'),
+          notice, hint:hint.textContent,blocked:blocked.querySelector('.part-audio-hint').textContent,
+          conditional:hidden && !pending.hidden,
+          failure:BilikaraPartSelector.extractionMessage('缓存失败: P2 [durl_segmented]'),
+          fits:[hint,pending,blocked,off].every(n => n.clientWidth>0 && n.scrollWidth<=n.clientWidth+1
+            && n.getBoundingClientRect().left>=0 && n.getBoundingClientRect().right<=360)};
+      },strings);
+      assert.deepEqual(result,{dash:false,part:true,notice:[strings['cache.durl_extract'].replace('{page}','2')],
+        hint:strings['binding.durl'],blocked:strings['binding.unavailable'],conditional:true,
+        failure:strings['cache.durl_segmented'].replace('{page}','2'),fits:true});
+    }
+  });
+
 for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',1000],['android',393],['ios',393],['remote',393],['internet',393]])test(`${engine.name()} ${platform} part cache keeps labels and nodes until verified ready`,{timeout:30000,skip:process.platform!=='linux'&&!(platform==='internet'&&process.platform==='win32'&&engine===chromium)},async t=>{
   const remote=platform==='remote'||platform==='internet',code=source(remote?'remote.js':'app.js');
   const browser=await engine.launch(engine===chromium?{args:['--disable-gpu']}:{});t.after(()=>browser.close());
@@ -100,6 +151,16 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   assert.equal(await page.evaluate(()=>document.querySelector('#bar [data-page="2"]')===savedPart),true);
   assert.equal(await button.textContent(),'P2 伴奏');assert.equal(await button.isEnabled(),false);
   assert.equal(await button.getAttribute('aria-description'), 'player.partCacheDownloading');
+  await page.evaluate(() => {
+    const previous = window.t;
+    window.t = (key, args) => key === 'cache.durl_extract' ? 'Extract P' + args.page : previous(key);
+    state.data.audio_supplements.song.message = 'P2 [durl_extract]';
+    render(); render();
+    window.t = previous;
+  });
+  assert.equal(await button.getAttribute('aria-description'), 'Extract P2');
+  assert.deepEqual(await page.evaluate(() => messages.filter(m => m.message === 'Extract P2')), [{message:'Extract P2', error:false}]);
+  assert.equal(await button.getAttribute('aria-busy'), 'true');
   const fill=await button.locator('.audio-part-progress').boundingBox(),bounds=await button.boundingBox();
   assert.ok(fill.width>bounds.width*.50&&fill.width<bounds.width*.60,'the fill reflects the actual 55 percent progress');
   assert.equal(await button.evaluate(n=>getComputedStyle(n).overflow),'hidden','progress stays inside the rounded pill');

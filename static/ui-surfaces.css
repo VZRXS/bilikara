@@ -1180,6 +1180,13 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 
 /* Native inputs retain keyboard/label semantics without text-field sizing or
    platform-specific radio/checkbox painting (notably iOS Safari). */
+.part-audio-hint {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 :root :is(.selection-option, .binding-option) > input:is([type="radio"], [type="checkbox"]) {
   appearance: none;
   -webkit-appearance: none;

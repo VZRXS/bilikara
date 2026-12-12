@@ -658,6 +658,14 @@ real frame/clock progress or actual output completion. Native input EOF does not
 prevent that progress check: the captured output clock and decoded video frames
 can qualify a resumed tail while its source element is already ended.
 
+## Combined Bilibili parts
+
+The cache service uses the same bundle-validated framework for the optional
+[durl copy profile](../media-libav/COPY_REMUX.md). Single-file FLV and MP4
+extraction requires the new exports and demuxers. Missing capability reports
+the affected part as unavailable. The extracted single track still goes
+through the existing iOS cache normalizer.
+
 ## Offline loudness analysis
 
 The iOS Runtime enables `portable-loudness`: Symphonia 0.6.1 decodes local

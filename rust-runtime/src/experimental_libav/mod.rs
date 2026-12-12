@@ -338,6 +338,22 @@ impl LibavMetadataProbe {
         source: &Path,
         callback: &Callback<'_>,
     ) -> Result<Metadata, ProbeError> {
+        self.probe_using(source, callback, self.probe)
+    }
+
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
+    fn probe_using(
+        &self,
+        source: &Path,
+        callback: &Callback<'_>,
+        probe: wire::Probe,
+    ) -> Result<Metadata, ProbeError> {
         if callback.is_cancelled() {
             return Err(ProbeError::Cancelled);
         }
@@ -351,7 +367,7 @@ impl LibavMetadataProbe {
         let mut pointer = std::ptr::null_mut();
         // SAFETY: fd, callback context and handle stay live until the synchronous
         // C call and result release complete. The C side duplicates this fd.
-        let status = unsafe { (self.probe)(&request, &mut pointer) };
+        let status = unsafe { probe(&request, &mut pointer) };
         let owned = OwnedResult {
             pointer,
             owner: self,

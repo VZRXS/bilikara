@@ -90,6 +90,8 @@ fn default_playback_mode() -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CacheDownloadTrack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_extraction_page: Option<u32>,
     pub key: String,
     pub label: String,
     pub current_bytes: u64,

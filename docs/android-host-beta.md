@@ -56,6 +56,9 @@ The APK bundles the shared libav/Signalsmith companion, built with NDK
 27.0.12077973 for the selected 64-bit ABI. Startup admits only the installed
 `ApplicationInfo.nativeLibraryDir` companion and validates L0/L1 capability
 before starting Host workers; missing or incompatible libraries fail explicitly.
+The [durl copy profile](../media-libav/COPY_REMUX.md) uses this same installed
+companion for single-file FLV and MP4 extraction. An older companion without
+the profile reports extraction unavailable for that part.
 Local playback continues in WebView. A composited cast (TV picture
 *Composited*) decodes, overlays and encodes on the GPU and the platform H.264
 encoder (`HostCastCompositor`, MediaCodec with GLES surfaces), including the

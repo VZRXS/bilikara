@@ -147,6 +147,10 @@ BBDown. Do not move these business rules back into Python. Frontend DOM/input/re
 in `static/`; native lifecycle, menus, windows and platform UI stay in the shell.
 Packaged FFmpeg/ffprobe executables remain retired; test fixture generators do
 not authorize a product fallback to those tools.
+For Bilibili parts without separate DASH audio, only the explicit
+[durl copy profile](media-libav/COPY_REMUX.md) may extract a track from a
+single FLV/MP4. Keep the ordinary single-stream contract, timestamps, cache
+attempt ownership and whole-group publication checks intact.
 
 The established playlist-export exception releases only the former
 `deprecated/bilikara/playlist_export.py` subsystem freeze (the logical import

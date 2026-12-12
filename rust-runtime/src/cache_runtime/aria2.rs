@@ -522,6 +522,7 @@ mod tests {
     #[test]
     fn preferred_audio_preserves_first_regular_flac_dolby_order() {
         let dash = crate::bilibili_service::BilibiliDashResult {
+            durl: None,
             video: vec![],
             audio: vec![stream("first"), stream("second")],
             flac: Some(stream("flac")),

@@ -17,6 +17,8 @@ pub use android_media::{android_media_unavailable, configure_android_media};
 #[cfg(any(target_os = "ios", all(test, unix)))]
 mod ios_cast_media;
 #[cfg(target_os = "ios")]
+pub(crate) use ios_cast_media::companion as ios_media_companion;
+#[cfg(target_os = "ios")]
 pub use ios_cast_media::configure_ios_cast_media;
 #[cfg(any(target_os = "ios", all(test, unix)))]
 mod ios_cast_samples;

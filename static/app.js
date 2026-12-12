@@ -10727,6 +10727,8 @@ function localizedCacheMessage(message, cacheStatus = "") {
   if (raw.includes("\n")) {
     raw = raw.split("\n")[0].trim();
   }
+  const extraction = globalThis.BilikaraPartSelector?.extractionMessage?.(raw);
+  if (extraction) return extraction;
   const loginRequired = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);
   if (loginRequired) return t("cache.downloadLoginRequired", { source: loginRequired[1] });
   const status = String(cacheStatus || "").trim();
@@ -12792,13 +12794,15 @@ function acceptHostStateSnapshot(snapshot) {
       return false;
     }
   }
-  const loginFailure = [snapshot.current_item, ...(snapshot.playlist || [])].find((item) => {
-    if (!item || item.cache_status !== "failed" || !String(item.cache_message).includes("下载需要登录 Bilibili")) return false;
+  globalThis.BilikaraPartSelector?.notifyExtraction?.(snapshot, state.data, message => setAppMessage(message));
+  const cacheFailure = [snapshot.current_item, ...(snapshot.playlist || [])].find((item) => {
+    if (!item || item.cache_status !== "failed" || (!String(item.cache_message).includes("下载需要登录 Bilibili")
+      && !globalThis.BilikaraPartSelector?.extractionMessage?.(item.cache_message))) return false;
     const previous = [state.data?.current_item, ...(state.data?.playlist || [])]
       .find((entry) => entry?.item_incarnation_id === item.item_incarnation_id);
     return !previous || previous.cache_status !== "failed" || previous.cache_message !== item.cache_message;
   });
-  if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
+  if (cacheFailure) setAppMessage(localizedCacheMessage(cacheFailure.cache_message, "failed"), true);
   globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
   globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
@@ -13103,7 +13107,8 @@ function cacheTrackDetailTextForItem(item) {
       : `${formatBytes(totalCurrent)} / ${t("cache.estimating")}`}`,
   ];
   tracks.forEach((track, index) => {
-    const label = String(track.label || `Track ${index + 1}`).trim() || `Track ${index + 1}`;
+    const label = track.audio_extraction_page ? t("cache.durl_extract", {page: track.audio_extraction_page})
+      : String(track.label || `Track ${index + 1}`).trim() || `Track ${index + 1}`;
     lines.push(`${label}：${cacheProgressBytesLabel(track.current_bytes, track.target_bytes)}`);
   });
   return lines.join("\n");
@@ -17093,7 +17098,7 @@ function renderAudioVariantBar(currentItem, playbackMode) {
   const buttonsDisabled = audioVariantSwitchLocked();
   const paintCache = () => window.BilikaraPartSelector?.paintProgress(
     [elements.audioVariantBar, elements.audioVariantPopover], state.data, currentItem, buttonsDisabled,
-    message => setAppMessage(message, true),
+    (message, error = true) => setAppMessage(message, error),
   );
   paintCache();
 
@@ -20663,6 +20668,7 @@ function renderBindingOption(inputType, name, entry, checked) {
   meta.dataset.durationSeconds = String(entry.duration || 0);
   meta.textContent = entry.duration > 0 ? t("player.durationSeconds", { seconds: entry.duration }) : t("player.durationUnknown");
   copy.append(title, meta);
+  if (name === "binding-audio-page") globalThis.BilikaraPartSelector?.bindingHint?.(copy, input, entry.audio_source);
 
   label.append(input, copy);
   return label;

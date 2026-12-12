@@ -458,7 +458,71 @@ pub fn fetch_native_video(
         Err(message) => return Err(NativeVideoError::invalid(message)),
         _ => {}
     }
-    fetch_native_video_with(request, cookie, |client, url| client.get_video_json(url))
+    let mut aid = None;
+    let mut result = fetch_native_video_with(request, cookie, |client, url| {
+        let response = client.get_video_json(url)?;
+        aid = response["data"]["aid"].as_u64();
+        Ok(response)
+    });
+    if let Err(error) = &mut result
+        && let Some(binding) = &mut error.binding
+        && let Some(avid) = aid
+    {
+        annotate_audio_sources(
+            binding,
+            || crate::media_routing::durl_companion().is_some(),
+            |cid| {
+                crate::bilibili_service::fetch_dash_playurl(
+                    &crate::bilibili_service::BilibiliDashRequest {
+                        schema_version: 1,
+                        bvid: String::new(),
+                        avid,
+                        cid,
+                        qn: 127,
+                        fnval: 4048,
+                        cookie: cookie.to_owned(),
+                        user_agent: USER_AGENT.into(),
+                        referer: "https://www.bilibili.com/".into(),
+                        timeout_ms: 1200,
+                    },
+                )
+                .ok()
+            },
+        );
+    }
+    result
+}
+
+// Manual picker only. Never fan out over a whole anthology or fail a request
+// because a preview timed out. The cache resolver always takes a fresh decision.
+fn annotate_audio_sources(
+    binding: &mut Value,
+    can_extract: impl Fn() -> bool,
+    mut lookup: impl FnMut(u64) -> Option<crate::bilibili_service::BilibiliDashResult>,
+) {
+    let Some(pages) = binding["pages"].as_array_mut() else {
+        return;
+    };
+    let start = std::time::Instant::now();
+    let available = OnceLock::new();
+    for (index, page) in pages.iter_mut().enumerate() {
+        page["audio_source"] = json!("unknown");
+        if index >= 4 || start.elapsed().as_millis() >= 1800 {
+            continue;
+        }
+        let Some(dash) = page["cid"].as_u64().and_then(&mut lookup) else {
+            continue;
+        };
+        if !crate::cache_runtime::durl::needs_extraction(&dash, crate::ExpectedMediaKind::Audio) {
+            page["audio_source"] = json!("dash");
+        } else if dash.durl.is_some() {
+            page["audio_source"] = json!(if *available.get_or_init(&can_extract) {
+                "durl"
+            } else {
+                "unavailable"
+            });
+        }
+    }
 }
 
 fn youtube_item(metadata: crate::youtube::Metadata) -> Result<PlaylistItem, NativeVideoError> {
@@ -899,6 +963,35 @@ mod tests {
         assert_eq!(item.cover_url, "https://example.invalid/pic");
         assert!(item.embed_url.contains("cid=2&page=2"));
         assert_eq!(item.id.len(), 12);
+    }
+
+    #[test]
+    fn manual_durl_preview_keeps_urls_private_and_unknown_distinct() {
+        for enabled in [true, false] {
+            let mut binding = json!({"pages":[{"cid":1},{"cid":2},{"cid":3}]});
+            annotate_audio_sources(
+                &mut binding,
+                || enabled,
+                |cid| {
+                    let data = match cid {
+                        1 => json!({"dash":{"audio":[{"baseUrl":"https://private/dash"}]}}),
+                        2 => json!({"durl":[{"url":"https://private/full.mp4"}]}),
+                        _ => return None,
+                    };
+                    Some(
+                        crate::bilibili_service::parse_playurl_payload(&json!({"data":data}))
+                            .unwrap(),
+                    )
+                },
+            );
+            assert_eq!(binding["pages"][0]["audio_source"], "dash");
+            assert_eq!(
+                binding["pages"][1]["audio_source"],
+                if enabled { "durl" } else { "unavailable" }
+            );
+            assert_eq!(binding["pages"][2]["audio_source"], "unknown");
+            assert!(!binding.to_string().contains("private"));
+        }
     }
 
     #[test]

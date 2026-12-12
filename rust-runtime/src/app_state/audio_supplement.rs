@@ -185,6 +185,9 @@ pub(super) fn apply_event(
                 .as_ref()
                 .and_then(|d| d.tracks.iter().find(|t| t.key == format!("audio-p{page}")))
                 .and_then(|t| {
+                    if t.audio_extraction_page == Some(page) {
+                        supplement.message = format!("P{page} [durl_extract]");
+                    }
                     if t.done {
                         Some(99.0)
                     } else if t.target_bytes > 0 {
