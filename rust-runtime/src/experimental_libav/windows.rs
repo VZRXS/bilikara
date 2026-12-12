@@ -120,6 +120,30 @@ pub(in crate::experimental_libav) struct Descriptor<'a> {
     close: CloseFd,
     _owner: &'a Library,
 }
+impl Descriptor<'_> {
+    /// Transfer the descriptor to a long-lived C stream.
+    /// # Safety
+    /// The caller must close the returned descriptor before its Library is dropped.
+    pub(in crate::experimental_libav) unsafe fn into_owned(self) -> OwnedDescriptor {
+        let owned = OwnedDescriptor {
+            fd: self.fd,
+            close: self.close,
+        };
+        std::mem::forget(self);
+        owned
+    }
+}
+
+pub(in crate::experimental_libav) struct OwnedDescriptor {
+    pub fd: i32,
+    close: CloseFd,
+}
+impl Drop for OwnedDescriptor {
+    fn drop(&mut self) {
+        unsafe { (self.close)(self.fd) }
+    }
+}
+
 impl Drop for Descriptor<'_> {
     fn drop(&mut self) {
         unsafe { (self.close)(self.fd) };

@@ -1,6 +1,12 @@
 /* Shared panel surfaces; Remote modal backgrounds provide extra separation. */
 /* Remote queue numbering and presentation previews share one badge surface. */
 :root {
+  color-scheme: light;
+  /* Controls retain app pressed/focus feedback instead of WebKit's tap tint. */
+  -webkit-tap-highlight-color: transparent;
+  --request-song-grid-gap: 8px;
+  --request-compact-grid-gap: 10px;
+  --settings-group-bg: #ffffff;
   --queue-order-bg: rgba(255, 255, 255, 0.96);
   --queue-order-border: 1.4px solid rgba(109, 98, 88, 0.18);
   --queue-order-color: rgba(91, 78, 69, 0.92);
@@ -8,7 +14,46 @@
   --queue-ready-border-color: rgba(43, 123, 96, 0.4);
   --queue-ready-shadow: 0 0 0 3px rgba(43, 123, 96, 0.07);
 }
+/* Compact settings tools keep their client's neutral button interaction
+   states. Host phone layout and Remote supply the touch height. */
+:root :is(.toolbar-button, .next-button, .ghost-button).settings-tool-button {
+  --cache-control-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: var(--cache-control-height);
+  height: var(--cache-control-height);
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 999px;
+}
+:root[data-ui-client="remote"] .settings-tool-button { --cache-control-height: 44px; }
+:root :is(.toolbar-button, .next-button, .ghost-button).settings-tool-button[hidden] { display: none; }
+/* Desktop Host retains Preview 2 spacing; unmarked Web Hosts are desktop.
+   Native Android/iOS, portrait Host and Remote keep the shared 8px/10px gaps. */
+:root:not([data-ui-client="remote"]):not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
+  --request-song-grid-gap: 10px;
+}
+:root:not([data-ui-client="remote"]):not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-grid {
+  --request-song-grid-gap: 16px;
+}
+@media (max-width: 760px) {
+  :root:not([data-ui-client="remote"]):not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-grid {
+    --request-song-grid-gap: 12px;
+  }
+}
+:root:not([data-ui-client="remote"]):not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .tag-browser-tags {
+  --request-compact-grid-gap: 12px;
+}
+:root:not([data-ui-client="remote"]):not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #host-workspace-request .tag-browser-tags {
+  --request-compact-grid-gap: 10px;
+}
 :root[data-theme="dark"] {
+  color-scheme: dark;
+  --settings-group-bg: #302925;
   --queue-order-bg: rgba(30, 26, 23, 0.96);
   --queue-order-border: 1.4px solid rgba(246, 241, 235, 0.15);
   --queue-order-color: var(--ink);
@@ -17,12 +62,28 @@
   --queue-ready-shadow: 0 0 0 3px rgba(45, 212, 191, 0.1);
 }
 :root[data-theme="blue"] {
+  color-scheme: dark;
+  --settings-group-bg: #1e293b;
   --queue-order-bg: rgba(8, 18, 32, 0.96);
   --queue-order-border: 1.4px solid rgba(148, 202, 233, 0.18);
   --queue-order-color: var(--ink);
   --queue-order-shadow: 0 8px 18px rgba(2, 8, 23, 0.28);
   --queue-ready-border-color: rgba(52, 211, 153, 0.42);
   --queue-ready-shadow: 0 0 0 3px rgba(52, 211, 153, 0.1);
+}
+/* One fine focus boundary follows the original delay field. The soft halo is
+   decorative; the solid line keeps keyboard focus distinguishable. */
+:root {
+  --control-focus-color: var(--accent);
+  --field-focus-outline: 1px solid var(--control-focus-color);
+  --field-focus-outline-offset: -1px;
+  --field-focus-shadow: 0 0 0 3px var(--accent-soft-hover);
+  --filled-action-focus-outline: 1px solid var(--primary-action-color);
+}
+/* Bounded phone/Remote scrollports keep the same thin line and soft paint
+   inside the control, without expanding its layout or hit rectangle. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) {
+  --field-focus-shadow: inset 0 0 0 3px var(--accent-soft-hover);
 }
 .queue-order {
   box-sizing: border-box;
@@ -67,6 +128,26 @@
 .queue-order.is-empty { visibility: hidden; }
 
 .request-workspace-actions { flex: 0 0 auto; }
+.request-workspace-navigation {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  gap: 12px;
+  margin-inline-start: auto;
+}
+.request-workspace-navigation > .request-subview-tabs { min-width: 0; }
+#request-workspace-expand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--host-control-height, 44px);
+  min-width: var(--host-control-height, 44px);
+  max-width: var(--host-control-height, 44px);
+  height: var(--host-control-height, 44px);
+  padding: 0;
+}
 html[data-host-layout="portrait"] .developer-mode .request-workspace-head { display: flex; }
 .request-workspace-actions > [hidden] { display: none !important; }
 .request-workspace-modal { z-index: calc(var(--host-layer-modal) - 1); }
@@ -89,6 +170,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   padding: 20px;
   align-items: start;
 }
+:root .request-workspace-modal .request-workspace-navigation { display: contents; }
 :root .request-workspace-modal .request-workspace-head > .host-peer-heading {
   display: block;
   grid-area: 1 / 1;
@@ -100,7 +182,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   line-height: var(--panel-title-line-height);
   min-height: var(--panel-header-control-size);
 }
-:root .request-workspace-modal .request-workspace-head > .request-subview-tabs {
+:root .request-workspace-modal .request-workspace-head .request-subview-tabs {
   grid-area: 2 / 1 / 3 / -1;
   margin-inline-start: 0;
   max-width: 100%;
@@ -124,6 +206,78 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   transform: none;
 }
 :root .request-workspace-modal .pending-review-actions { gap: 8px; flex-wrap: wrap; }
+/* Advanced tools share one scrolling body and an independent footer. */
+:root #host-workspace-request.has-catalog-tool #request-discover-panel {
+  display: flex;
+  flex-direction: column;
+}
+:root #host-workspace-request.has-catalog-tool #request-discover-panel > :not(.catalog-advanced-view) {
+  flex: 0 0 auto;
+}
+:root[data-host-columns="compact"] .app-shell[data-active-workspace="request"] .host-workspace-region.has-catalog-tool {
+  height: 100%;
+}
+:root .catalog-advanced-view.has-catalog-tool {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+:root .catalog-advanced-view.has-catalog-tool > #catalog-advanced-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+:root .catalog-tool-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  gap: 12px;
+  overflow: hidden;
+}
+:root .catalog-tool-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: auto;
+}
+:root .catalog-tool-scroll > :not(.android-result-frame) { flex: 0 0 auto; }
+:root .catalog-tool-scroll > .catalog-advanced-back {
+  align-self: flex-start;
+  position: static;
+  margin-bottom: 0;
+}
+:root #catalog-advanced-content .catalog-tool-scroll > .search-results {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+:root .catalog-tool-scroll > .android-result-frame {
+  flex: 1 0 0;
+  height: auto;
+  min-height: var(--result-page-min-block-size, 1px);
+  overflow: hidden;
+}
+:root #catalog-advanced-content .android-result-frame > .result-page-viewport {
+  min-height: 0;
+  overflow-y: hidden;
+}
+:root .catalog-tool-footer {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 12px;
+}
+:root .catalog-tool-footer .pending-review-actions { gap: 8px; flex-wrap: wrap; }
 @media (max-width: 600px) {
   .request-workspace-modal { padding: 12px; }
   :root .request-workspace-modal > .selection-modal-card {
@@ -169,6 +323,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root {
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-display: var(--font-sans);
+  /* Restore the original shared accent. Its light-theme white-label contrast
+     is about 4.03:1; do not silently darken the product palette to change it. */
+  --primary-action-bg: var(--accent);
+  --primary-action-color: #ffffff;
+  --action-focus-color: var(--control-focus-color);
+  --outline-action-border: #94847a;
+  --danger-action-border: rgba(177, 69, 69, 0.38);
+  --field-keyboard-focus-color: var(--control-focus-color);
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
@@ -179,11 +341,20 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --panel-header-control-size: 32px;
   --panel-header-control-offset: calc((var(--panel-title-line-height) - var(--panel-header-control-size)) / 2);
   --panel-header-action-inset: calc(20px + var(--panel-header-control-offset));
+  --panel-header-content-gap: 12px;
   --host-control-hover-bg: rgba(255, 255, 255, 0.95);
   --host-control-pressed-bg: color-mix(in srgb, var(--sync-btn-bg, var(--btn-secondary-bg)), var(--ink) 6%);
   --rating-card-shadow: 0 18px 48px rgba(35, 26, 20, 0.24);
 }
 :root[data-theme="dark"] {
+  --primary-action-bg: var(--accent-deep);
+  --primary-action-color: #ffffff;
+  --action-focus-color: var(--accent);
+  --outline-action-border: #877a70;
+  --danger-btn-color: #f38e91;
+  --danger-btn-bg: rgba(243, 142, 145, 0.10);
+  --danger-btn-hover-bg: rgba(243, 142, 145, 0.17);
+  --danger-action-border: rgba(243, 142, 145, 0.42);
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 30, 26, 23;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -191,11 +362,166 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --rating-card-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
 }
 :root[data-theme="blue"] {
+  --primary-action-bg: var(--accent);
+  --primary-action-color: #071c2a;
+  --action-focus-color: var(--accent);
+  --outline-action-border: #6b8196;
+  --danger-btn-color: #fb7185;
+  --danger-btn-bg: rgba(251, 113, 133, 0.10);
+  --danger-btn-hover-bg: rgba(251, 113, 133, 0.17);
+  --danger-action-border: rgba(251, 113, 133, 0.44);
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 17, 25, 40;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
   --rating-card-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
+}
+
+:root .action-primary,
+:root .action-primary:is(:focus-visible, :active),
+:root .mode-switch:not(.theme-switch) .mode-button.active {
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
+}
+:root .action-outline {
+  border: 1px solid var(--outline-action-border);
+  background: transparent;
+  color: var(--ink);
+}
+:root .action-destructive {
+  border: 1px solid var(--danger-action-border);
+  background: var(--danger-btn-bg);
+  color: var(--danger-btn-color, var(--red));
+}
+:root .action-outline:not(:disabled):active {
+  background: var(--btn-secondary-bg);
+  background: var(--host-control-pressed-bg);
+}
+:root .action-destructive:is(:focus-visible, :active) {
+  background: var(--danger-btn-hover-bg);
+  color: var(--danger-btn-color, var(--red));
+}
+:root .action-primary:not(:disabled):active { box-shadow: inset 0 0 0 1px currentColor; }
+:root :is(.action-primary, .action-outline, .action-destructive):focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
+}
+/* The filled action keeps that same fine geometry in its paired foreground. */
+:root :is(.action-primary, .next-button, .primary-button):not(.action-destructive):focus-visible {
+  outline: var(--filled-action-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
+}
+@media (hover: hover) and (pointer: fine) {
+  :root:not([data-ui-client="remote"]) .action-outline:not(:disabled):hover {
+    background: var(--btn-secondary-bg);
+    background: var(--host-control-pressed-bg);
+  }
+  :root:not([data-ui-client="remote"]) .action-primary:not(:disabled):hover {
+    background: var(--primary-action-bg);
+    color: var(--primary-action-color);
+  }
+  :root:not([data-ui-client="remote"]) .action-destructive:not(:disabled):hover {
+    background: var(--danger-btn-hover-bg);
+    color: var(--danger-btn-color, var(--red));
+  }
+}
+
+/* Shared setting switches: the associated label owns its row-sized target;
+   the visual track never stretches or creates an overlapping hit overlay. */
+.cache-update-preferences .cache-preview-field {
+  min-height: 36px;
+}
+
+.cache-preview-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cache-preview-field input {
+  /* Stay inside the switch label: an escaped input makes focus scrolling move an
+     overflow-hidden ancestor that the user cannot scroll back. */
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cache-preview-switch,
+.cache-hires-switch {
+  --cache-switch-width: 48px;
+  --cache-switch-height: 30px;
+  --cache-switch-thumb: 24px;
+  --cache-switch-travel: 18px;
+  box-sizing: border-box;
+  flex: 0 0 var(--cache-switch-width);
+  width: var(--cache-switch-width);
+  height: var(--cache-switch-height);
+  padding: 3px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  background: rgba(109, 98, 88, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(87, 63, 43, 0.08);
+  transition:
+    background 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.cache-preview-switch-thumb,
+.cache-hires-switch-thumb {
+  width: var(--cache-switch-thumb);
+  height: var(--cache-switch-thumb);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 6px 14px rgba(88, 56, 30, 0.14);
+  transform: translateX(0);
+  transition: transform 180ms ease, background 180ms ease, box-shadow 180ms ease;
+}
+
+.cache-preview-field input:checked+.cache-preview-switch,
+.cache-hires-field input:checked+.cache-hires-switch {
+  background: var(--switch-checked-bg, var(--accent));
+  box-shadow: var(--switch-checked-shadow, none);
+}
+
+.cache-preview-field input:checked+.cache-preview-switch .cache-preview-switch-thumb,
+.cache-hires-field input:checked+.cache-hires-switch .cache-hires-switch-thumb {
+  transform: translateX(var(--cache-switch-travel));
+}
+
+.cache-preview-field input:focus-visible+.cache-preview-switch,
+.cache-hires-field input:focus-visible+.cache-hires-switch {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
+}
+/* The on track is tinted, so an accent-on-accent boundary would disappear. */
+:root :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
+  + :is(.cache-preview-switch, .cache-hires-switch) { outline-color: var(--ink); }
+:root:is([data-theme="dark"], [data-theme="blue"])
+  :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
+  + :is(.cache-preview-switch, .cache-hires-switch) { outline-color: var(--primary-action-color); }
+
+@media (hover: none), (pointer: coarse) {
+  .cache-preview-field, .cache-hires-field,
+  .cache-update-preferences .cache-preview-field { min-height: 44px; }
 }
 
 /* Every dialog title starts at the same inset, independent of action height. */
@@ -215,6 +541,27 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   min-height: var(--panel-header-control-size);
   align-items: start;
 }
+/* Rating uses the same stable title/close row before its shared scope tabs. */
+:root .rating-header {
+  display: flex;
+  min-width: 0;
+  min-height: var(--panel-header-control-size);
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+:root .rating-header > .rating-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+}
+:root .rating-header > .rating-close {
+  position: static;
+  flex: 0 0 var(--panel-header-control-size);
+  margin-inline-end: var(--panel-header-control-offset);
+}
+:root .rating-header + .rating-tabs { margin-top: var(--panel-header-content-gap); }
+:root .rating-tabs + [data-rating-content] { margin-top: var(--panel-header-content-gap); }
 /* Absolute close controls must reserve the same title-row space as flex/grid
    headers. Extra title lines grow naturally. */
 :root :is(.song-detail-card > .song-detail-title, .rating-title, .remote-identity-card h2) {
@@ -222,6 +569,131 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root .selection-modal-head.host-peer-head > :not(.host-peer-heading) { align-self: start; }
 :root .pool-config-head-actions { align-items: start; }
+/* Source bulk selection is a compact settings tool on every client. Keep
+   titles readable; wrap the action group as a unit when translation needs it. */
+:root .pool-config-list-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root .pool-config-list-head > h3 {
+  flex: 1 1 100px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+:root .pool-config-bulk-actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  margin-inline-start: auto;
+}
+:root .pool-config-bulk-actions > :is(.toolbar-button, .ghost-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+:root .pool-config-list-head + :is(.selection-option-list, .pool-config-option-list) { margin-top: 0; }
+.pool-config-option :is(.selection-option-title, .binding-option-title) {
+  overflow-wrap: anywhere;
+}
+.pool-config-option :is(.selection-option-meta, .binding-option-meta) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (max-width: 600px) {
+  :root .selection-modal-grid.pool-config-source-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+/* Respect the modal container's gutters instead of overflowing its grid track. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal {
+  grid-template-columns: minmax(0, 1fr);
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Only the source list gives up space when the Host dialog reaches its height limit. */
+:root .gatcha-pool-config-card {
+  display: flex;
+  flex-direction: column;
+}
+:root .gatcha-pool-config-card > :not(.pool-config-source-list) {
+  flex: 0 0 auto;
+}
+:root [data-gatcha-personal-pool][hidden],
+:root #gatcha-pool-config-message:empty { display: none; }
+
+/* Mobile Host uses Remote's unframed pool sections. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-weight-row { margin-top: 18px; }
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  margin-top: 18px;
+  padding-right: 0;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-column {
+  grid-template-rows: auto auto;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) {
+  max-height: clamp(130px, 22vh, 230px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  /* Rows keep their content height inside the capped scroller. Implicit auto
+     rows sized from the 44px coarse-pointer minimum stopped growing once the
+     list reached its cap (WebKit), so a two-line row overflowed its card. */
+  grid-auto-rows: max-content;
+}
+/* The two pool sections are sized by content as well, never squeezed into
+   overlapping rows by the shrinkable source list. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list {
+  grid-auto-rows: max-content;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-option {
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(67, 53, 41, 0.08);
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]):is([data-theme="dark"], [data-theme="blue"]) .pool-config-option {
+  background: var(--dark-control-bg);
+  border-color: var(--dark-surface-border-color);
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-option .selection-option-title {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.35;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card .selection-modal-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 14px;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card .selection-modal-actions > button {
+  height: 44px;
+  min-height: 44px;
+  font-size: 16px;
+}
+
 /* Header pills and close controls reuse ordinary secondary-button colors.
    Center 32px controls on the title's 24px first line, while
    preserving the header's flow height and its horizontal insets. */
@@ -296,10 +768,31 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   margin-inline-end: var(--panel-header-control-offset);
 }
 
-/* Explicit form geometry avoids Safari's compact native select rendering. */
-:root :is(.confirm-source, .confirm-page-size, .history-export-source, .history-export-page-size) {
+button:focus-visible,
+a[href]:focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
+}
+
+/* One closed-field chevron. The select still opens the platform picker. */
+:root {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%2388817b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+:root:is([data-theme="dark"], [data-theme="blue"]) {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23aab8c8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+:root select:not([multiple]):not([size]) {
   appearance: none;
   -webkit-appearance: none;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-inline-end: 33px;
+}
+
+/* Explicit form geometry avoids Safari's compact native select rendering. */
+:root :is(.confirm-source, .confirm-page-size, .history-export-source, .history-export-page-size) {
   width: 100%;
   height: 44px;
   min-height: 44px;
@@ -307,9 +800,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border: 1px solid var(--line);
   border-radius: 14px;
   background-color: var(--input-bg);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%2388817b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 12px center;
   color: var(--ink);
   font-size: 16px;
   font-weight: 400;
@@ -322,8 +812,326 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   font-size: 16px;
 }
 
+/* Native WebKit painting needs an outer clip to retain the runtime pill. */
+:root .runtime-settings-select-shell {
+  display: block;
+  min-width: 0;
+  height: 34px;
+  border-radius: 999px;
+  overflow: hidden;
+}
+/* This shell alone owns the native select's focus paint. */
+:root .runtime-settings-select-shell:focus-within {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
+}
+/* AppKit owns the popup and must be able to paint outside the closed pill. */
+:root[data-tauri-platform="macos"] .runtime-settings-select-shell { overflow: visible; }
+/* Keep the two runtime settings on one row when their translated labels fit.
+   host-layout.js measures content, size and font changes for every Host. */
+:root #cache-source-row {
+  --cache-source-control-width: 160px;
+  --cache-source-inline-gap: 12px;
+  display: grid;
+  grid-template-columns: minmax(var(--cache-source-control-width), 1fr) max-content;
+  gap: var(--cache-source-inline-gap);
+  align-items: start;
+}
+:root #cache-source-row > label { min-width: 0; width: 100%; grid-template-rows: auto 34px; align-items: center; }
+:root #cache-source-row .cache-panel-label { white-space: nowrap; }
+:root #cache-source-row[data-layout="stacked"] { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+:root #cache-source-row[data-layout="stacked"] > label {
+  display: grid;
+  /* Reserve the translated label's word width; the native pill may shrink
+     below its preferred width without obscuring either text or hit targets. */
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, auto);
+  grid-template-rows: auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+:root #cache-source-row[data-layout="stacked"] .cache-panel-label { white-space: normal; justify-self: start; text-align: start; }
+:root #cache-source-row[data-layout="stacked"] .runtime-settings-select-shell { width: var(--cache-source-control-width); max-width: 100%; }
+/* Gacha scope picker: one shared definition for the Host dialog and Remote
+   sheet. Segments use the request segmented surface; categories reuse each
+   client's Discover cover card; tags reuse the initial-letter button colors. */
+:root .gatcha-scope-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  margin: var(--panel-header-content-gap) 0 12px;
+}
+/* The visible scope list is the dialog's shrinking scroll owner; it keeps a
+   2px paint inset for selection rings and Host hover lift. */
+:root .gatcha-scope-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+  margin: -2px;
+}
+:root .gatcha-pool-config-card > .gatcha-scope-panel { flex: 1 1 auto; }
+:root .gatcha-scope-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--request-song-grid-gap);
+}
+@media (max-width: 600px) {
+  :root .gatcha-scope-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+:root .gatcha-scope-card {
+  position: relative;
+  width: 100%;
+  font: inherit;
+}
+:root .gatcha-scope-card .category-browser-card-media img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: center;
+}
+/* Selection ring and check sit above the cover without changing geometry. */
+:root .gatcha-scope-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 3px solid transparent;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: border-color 120ms ease;
+}
+:root .gatcha-scope-card[aria-pressed="true"]::after { border-color: var(--accent); }
+:root .gatcha-scope-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  /* The primary action pairing keeps the mark legible in every theme. */
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+:root .gatcha-scope-check svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+:root .gatcha-scope-card[aria-pressed="true"] .gatcha-scope-check { opacity: 1; transform: none; }
+/* Titles sit in a bottom safe band, clear of the 28px check area at the top
+   right, in at most two lines (full text stays in the DOM). Discover's own
+   category cards are unchanged. Plain px sizes keep WebView 83 support. */
+:root .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name {
+  z-index: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-height: none;
+  font-size: 14px;
+  line-height: 18px;
+}
+@media (min-width: 601px) {
+  :root .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name { font-size: 15px; line-height: 19px; }
+}
+/* Host: plain title over a light bottom shade, as in the approved design. */
+:root:not([data-ui-client="remote"]) .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name {
+  position: absolute;
+  inset: auto 8px 6px 8px;
+  padding: 0;
+  color: #ffffff;
+  font-weight: 700;
+  text-align: start;
+  -webkit-text-stroke: 0;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+:root:not([data-ui-client="remote"]) .gatcha-scope-card .category-browser-card-media::after {
+  content: "";
+  position: absolute;
+  inset: 40% 0 0;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.62));
+  pointer-events: none;
+}
+/* Remote: its title pill stays, anchored to the bottom edge. */
+:root[data-ui-client="remote"] .gatcha-scope-card {
+  place-items: end center;
+  padding-bottom: 6px;
+}
+:root[data-ui-client="remote"] .gatcha-scope-grid .gatcha-scope-card .category-browser-card-name {
+  max-width: calc(100% - 16px);
+  /* Vertical inset as a transparent border: overflow clips at the padding
+     edge, so padding would expose the top of a clamped third line. */
+  padding: 0 9px;
+  border: solid transparent;
+  border-width: 3px 0;
+  font-size: 13px;
+  line-height: 17px;
+}
+:root .gatcha-scope-card:focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+}
+:root .gatcha-scope-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root .gatcha-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--btn-secondary-bg);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 400;
+  box-shadow: none;
+  cursor: pointer;
+}
+:root .gatcha-scope-tag-count { color: var(--muted); font-size: 13px; }
+:root .gatcha-scope-tag[aria-pressed="true"] {
+  color: var(--accent-deep);
+  border-color: var(--accent);
+  /* WebView 83 keeps the plain accent tint; newer engines mix it opaque. */
+  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 15%, var(--btn-secondary-bg));
+  font-weight: 700;
+}
+/* Deep accent text is only legible on the light surface (at least 4.5:1). */
+:root[data-theme="dark"] .gatcha-scope-tag[aria-pressed="true"] { color: var(--ink); }
+:root[data-theme="blue"] .gatcha-scope-tag[aria-pressed="true"] { color: var(--accent); }
+:root .gatcha-scope-tag[aria-pressed="true"] .gatcha-scope-tag-count { color: inherit; }
+:root .gatcha-scope-tag:focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+}
+:root .gatcha-scope-summary {
+  flex: 0 0 auto;
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+:root .gatcha-scope-summary strong { color: var(--ink); font-weight: 700; }
+:root :is(.gatcha-scope-tabs, .gatcha-scope-panel, .gatcha-scope-grid, .gatcha-scope-tags, .gatcha-scope-summary)[hidden] { display: none; }
+/* Host only: fine-pointer hover feedback. Remote keeps press/focus states. */
+:root:not([data-ui-client="remote"]) .gatcha-scope-card {
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root:not([data-ui-client="remote"]) .gatcha-scope-card:hover:not(:disabled) {
+    transform: translateY(-1px);
+    border-color: var(--sync-button-hover-border);
+  }
+}
+:root:not([data-ui-client="remote"]) .gatcha-scope-card:active:not(:disabled) { transform: none; }
+:root[data-ui-client="remote"] .gatcha-scope-tag:active:not(:disabled) { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) {
+  :root .gatcha-scope-card,
+  :root .gatcha-scope-card::after,
+  :root .gatcha-scope-check,
+  :root .gatcha-scope-tag { transition: none; }
+}
+
+/* Inline runtime choices retain the Preview 2 native dropdown treatment. */
+:root :is(.cache-quality-select, .runtime-settings-select) {
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 30px 0 12px;
+  background-color: var(--input-bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: normal;
+  box-shadow: none;
+  cursor: pointer;
+}
+/* iOS keeps the real select as its sole hit/focus/event owner. Paint the
+   existing 34px closed pill on its shell, with a 44px native target extending
+   5px at each edge. Appearance changes only the closed field, not the system
+   picker. No overlaid button, duplicate input or custom popup is involved. */
+:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell {
+  position: relative;
+  overflow: visible;
+  background: var(--input-bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell > select {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 33px 0 13px;
+  border: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+/* Text inputs and native selects share one field surface and focus treatment.
+   Their existing ordinary-form and compact-preference geometry stays explicit. */
+:root :is(.host-text-input, .source-action-row input, .confirm-source,
+  .confirm-page-size, .history-export-source, .history-export-page-size) {
+  border: 1px solid var(--line);
+  background-color: var(--input-bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 400;
+}
+:root :is(input:not([type]), input[type="text"], input[type="url"],
+  input[type="search"], input[type="email"], input[type="tel"],
+  input[type="password"], input[type="number"], textarea, select):focus {
+  border-color: var(--focus-border-color, var(--remote-focus-border-color, var(--control-focus-color)));
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
+}
+/* Numeric/search/select shells already own the whole field. Do not introduce
+   a second focus rectangle around the native child or resize native controls. */
+:root :is(.av-sync-input-wrap, .remote-input-wrap,
+  .search-input-wrap, .browse-search-form, .runtime-settings-select-shell)
+  > :is(input, select):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+/* Experimental markers share one quiet inline label on both clients. */
+:root .experimental-label { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.2; white-space: nowrap; }
+
 /* Small playback setting headings share one quiet label treatment. */
-:root :is(.av-sync-copy .section-tag, .volume-copy .section-tag,
+:root :is(.media-output-heading, .av-sync-copy .section-tag, .volume-copy .section-tag,
   .remote-setting-header .panel-tag, .automatic-volume-row [data-auto-label]) {
   color: var(--muted);
   font-size: 12px;
@@ -362,7 +1170,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root :is(.selection-option, .binding-option) > input[type="radio"]:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='4' fill='white'/%3E%3C/svg%3E");
 }
-:root :is(.selection-option, .binding-option) > input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:root :is(.selection-option, .binding-option) > input:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
+:root :is(.selection-option, .binding-option) > input:checked:focus-visible { outline: var(--filled-action-focus-outline); }
 :root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: default; }
 :root .song-detail-card {
   padding: 20px;
@@ -424,19 +1233,81 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root .settings-workspace-body .cache-panel-footer { border-top-color: transparent; }
 
 :root .playback-restart-popover::before,
-:root :is(.app-shell[data-narrow-tool-layout="overlay"] .host-workspace-region,
-  .session-user-rename-panel, .confirm-popover, .selection-modal-card, .app-shell .song-detail-card,
+:root[data-host-columns="compact"] .app-shell[data-narrow-tool-layout="overlay"] .host-workspace-region,
+:root :is(.session-user-rename-panel, .confirm-popover, .selection-modal-card, .app-shell .song-detail-card,
   .song-detail-card, .rating-card, .volume-adjust-popover, .audio-variant-popover,
   .remote-access-card, .remote-identity-card, .binding-sheet-panel, .history-export-dialog,
-  .playback-sheet-panel, .remote-menu-panel, .menu-content, .topbar .cache-panel,
-  .presentation-feedback-card,
+  .playback-sheet-panel, .remote-menu-panel, .topbar .cache-panel,
+  .presentation-feedback-card, .user-sync-dialog,
   .app-shell[data-stage-controls-layout="popup"] .stage-control-tray) {
   background: var(--modal-card-bg);
   border: var(--modal-card-border);
   border-radius: var(--floating-panel-radius, 18px);
   box-shadow: var(--rating-card-shadow);
-  backdrop-filter: blur(var(--modal-surface-blur));
   -webkit-backdrop-filter: blur(var(--modal-surface-blur));
+  backdrop-filter: blur(var(--modal-surface-blur));
+}
+
+/* A native stage has no WebView video controls (on iOS no AVPlayer, so no
+   system overlay either). With a desktop or iOS engine, in single-screen
+   fullscreen its transport overlays the stage like those controls: absent on
+   entry, shown after deliberate input (a tap on touch) and hidden when idle. Only
+   keyboard focus keeps it shown; a clicked button must not pin it. app.js marks
+   that focus (is-native-transport-focused) instead of a relational focus-visible
+   selector, which the legacy WebView adapter cannot mirror. */
+:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  left: 24px;
+  z-index: 20;
+  box-sizing: border-box;
+  width: auto;
+  padding: 10px 16px;
+  background: var(--modal-card-bg);
+  border: var(--modal-card-border);
+  border-radius: var(--floating-panel-radius, 18px);
+  box-shadow: var(--rating-card-shadow);
+  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
+  backdrop-filter: blur(var(--modal-surface-blur));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen.is-native-transport-revealed:not(.is-player-cursor-hidden) .presentation-host-controls:not([hidden]),
+:root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen.is-native-transport-focused .presentation-host-controls:not([hidden]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* The inline and fullscreen iOS native stage share one tap-controlled row. */
+html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-frame {
+  touch-action: pan-y;
+}
+html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-panel:not(.is-tauri-fullscreen) .presentation-host-controls:not([hidden]) {
+  position: absolute;
+  inset: auto 8px var(--ios-native-transport-bottom, 8px);
+  z-index: 20;
+  width: auto;
+  padding: 6px 8px;
+  background: var(--modal-card-bg);
+  border: var(--modal-card-border);
+  border-radius: 14px;
+}
+html[data-host-platform="ios"][data-native-video-engine="ios"] .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* iOS fullscreen keeps the overlay clear of the notch and home indicator. */
+html[data-host-platform="ios"]:root[data-native-video="active"][data-native-video-engine="ios"] .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+  right: max(24px, var(--ios-safe-right, 0px));
+  bottom: max(24px, var(--ios-safe-bottom, 0px));
+  left: max(24px, var(--ios-safe-left, 0px));
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-native-video="active"]:is([data-native-video-engine="gstreamer"], [data-native-video-engine="macos"], [data-native-video-engine="windows"], [data-native-video-engine="ios"]) .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
+    transition: none;
+  }
 }
 
 /* Only the collapsed popup is a floating capsule. Desktop Host and landscape
@@ -468,7 +1339,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   gap: 4px;
 }
 :root .playback-restart-popover {
-  position: absolute;
+  position: fixed;
   inset: auto;
   margin: 0;
   z-index: 1;
@@ -550,11 +1421,16 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 /* Inline Next retains its existing feedback. Remote pointer use must not
    inherit a keyboard outline from modal focus restoration. */
 :root:not([data-remote-input-modality="pointer"]) .playback-restart-popover button:focus-visible,
-:root:not([data-remote-input-modality="pointer"]) .playback-song-actions.is-expanded .playback-restart-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+:root:not([data-remote-input-modality="pointer"]) .playback-song-actions.is-expanded .playback-restart-action:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 :root .playback-restart-popover svg,
 :root .playback-song-actions .playback-restart-action svg { width: 26px; height: 26px; }
-/* Playback gestures must not select button labels or SVG text. Keep editable
-   fields outside this rule so numbers and ranges retain their native behavior. */
+/* Action labels are not selectable prose. Keep real inputs, text, and links
+   outside this rule so editing/copying retains its native behavior. */
+:root :is(button, button *, .session-user-badge, .session-user-name,
+  .source-frame-footer, .source-tools, .source-tools *,
+  .session-user-tools, .session-user-tools *,
+  .session-user-order-number, .session-user-number, .result-pager-count, .result-pager-dot,
+  .result-pager-total, .result-pager-total *, .result-pager-items-total, .result-pager-items-total *),
 :root :is(
   .playback-sheet,
   .presentation-host-controls,
@@ -568,6 +1444,12 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+}
+/* The source footer also contains an editable page number. */
+:root .result-pager input {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
 :root .playback-restart-popover.is-hint {
   pointer-events: auto;
@@ -670,13 +1552,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-/* Host and small anchored controls keep invisible click-away targets. */
+/* Desktop Host and small anchored controls keep invisible click-away targets. */
 :root, :root[data-theme] { --modal-backdrop-bg: transparent; }
 :root :is(.selection-modal-backdrop, .rating-modal-backdrop, .binding-sheet-backdrop,
   .remote-identity-backdrop, .song-detail-backdrop, .playback-sheet-backdrop,
   .stage-control-backdrop, .audio-variant-backdrop, .host-workspace-backdrop,
   .song-detail-view),
 :root .history-export-dialog::backdrop,
+:root .user-sync-dialog::backdrop,
 :root .volume-adjust-popover::backdrop {
   background: transparent;
   backdrop-filter: none;
@@ -686,17 +1569,17 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 .song-detail-surface { position: relative; z-index: 1; pointer-events: none; }
 .song-detail-card { pointer-events: auto; }
 
-/* Dim the stacked Remote page behind large panels; anchored controls keep shadow only. */
-:root[data-ui-client="remote"] {
-  --remote-modal-backdrop-bg: rgba(29, 26, 24, 0.24);
+/* Remote and Android share dimming behind large panels and the panel shadow above. */
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) {
+  --modal-dim-bg: rgba(29, 26, 24, 0.24);
 }
-:root[data-ui-client="remote"][data-theme="blue"] {
-  --remote-modal-backdrop-bg: rgba(2, 6, 23, 0.38);
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"])[data-theme="blue"] {
+  --modal-dim-bg: rgba(2, 6, 23, 0.38);
 }
-:root[data-ui-client="remote"] :is(.remote-identity-backdrop, .song-detail-backdrop,
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop,
   .rating-modal-backdrop, .binding-sheet-backdrop, .playback-sheet-backdrop),
-:root[data-ui-client="remote"] .history-export-dialog::backdrop {
-  background: var(--remote-modal-backdrop-bg);
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog)::backdrop {
+  background: var(--modal-dim-bg);
 }
 @media (orientation: portrait) and (max-width: 699px) {
   :root[data-ui-client="remote"] .playback-sheet .playback-sheet-panel {
@@ -704,8 +1587,13 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   }
 }
 
-/* Fade the Remote backdrop independently of panel motion.
-   Host backgrounds stay transparent. */
+.confirm-export-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--host-layer-confirm) - 1);
+}
+
+/* Fade mobile backdrops independently of panel motion. */
 @keyframes remote-backdrop-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -714,25 +1602,27 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   from { opacity: 1; }
   to { opacity: 0; }
 }
-:root[data-ui-client="remote"] :is(.remote-identity-backdrop, .song-detail-backdrop, .rating-modal-backdrop),
-:root[data-ui-client="remote"] .history-export-dialog[open]::backdrop {
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop, .rating-modal-backdrop),
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog)[open]::backdrop {
   animation: remote-backdrop-in 200ms ease-out both;
 }
-:root[data-ui-client="remote"] .closing :is(.remote-identity-backdrop, .song-detail-backdrop, .rating-modal-backdrop),
-:root[data-ui-client="remote"] .history-export-dialog.closing::backdrop {
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) .confirm-export-backdrop.closing,
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) .closing :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop, .rating-modal-backdrop),
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog).closing::backdrop {
   animation: remote-backdrop-out 200ms ease-out forwards;
 }
-:root[data-ui-client="remote"] .song-detail-view { animation: none; }
+:root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) .song-detail-view { animation: none; }
 :root[data-ui-client="remote"] :is(.binding-sheet-backdrop, .playback-sheet-backdrop) {
   transition-property: opacity;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root[data-ui-client="remote"] :is(.remote-identity-backdrop, .song-detail-backdrop,
+  :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.selection-modal-backdrop, .remote-identity-backdrop, .song-detail-backdrop,
     .rating-modal-backdrop, .binding-sheet-backdrop, .playback-sheet-backdrop),
-  :root[data-ui-client="remote"] .history-export-dialog::backdrop {
+  :root:is([data-ui-client="remote"], [data-host-platform="android"], [data-host-platform="ios"]) :is(.history-export-dialog, .cast-self-test, .user-sync-dialog)::backdrop {
     animation-duration: 1ms !important;
     transition-duration: 1ms !important;
   }
+  :root .rating-modal .rating-modal-backdrop { animation-duration: 0s !important; }
 }
 
 /* Info bubbles share Remote's shape/copy and Host's short fade/slide motion.
@@ -929,6 +1819,18 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   padding-bottom: 10px;
 }
 :root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
+  .search-result-cover {
+  flex: 0 0 auto;
+}
+/* Owner badges, missing owners and font fallback share one metadata track.
+   Title text keeps its existing two-line box and overflow behavior. */
+:root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
+  .search-result-url {
+  height: 16px;
+  min-height: 16px;
+  line-height: 16px;
+}
+:root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
   .search-result-meta {
   padding-inline: 10px;
   gap: 6px;
@@ -998,8 +1900,10 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 
 /* Large overflow moves left continuously; small overflow keeps its existing
-   back-and-forth motion. The second copy is visual only, never announced. */
+   back-and-forth motion. The second copy is visual only, never announced.
+   The explicit Host target preserves specificity in the legacy :any adapter. */
 :root .is-text-marquee-loop { position: relative; }
+:root #current-title.is-text-marquee-loop > .text-marquee-loop-track,
 :root :is(#current-title, .playback-dock-title, .playback-dock-requester, .playback-metadata-field, .request-card-title-remainder).is-text-marquee-loop > .text-marquee-loop-track {
   animation: text-marquee-loop var(--text-marquee-loop-duration) linear infinite;
   animation-play-state: var(--text-marquee-play-state, running);
@@ -1017,6 +1921,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   to { transform: translateX(calc(-1 * var(--text-marquee-loop-distance))); }
 }
 @media (prefers-reduced-motion: reduce) {
+  :root #current-title.is-text-marquee-loop > .text-marquee-loop-track,
   :root :is(#current-title, .playback-dock-title, .playback-dock-requester, .playback-metadata-field, .request-card-title-remainder).is-text-marquee-loop > .text-marquee-loop-track { animation: none; }
   :root .is-text-marquee-loop > .text-marquee-copy { display: none; }
 }
@@ -1045,7 +1950,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 15%, var(--btn-secondary-bg));
 }
-:root[data-theme] :is(.tag-browser, .category-browser, .follow-browser, .favlist-browser) .search-empty {
+:root[data-theme] [data-search-panel] > .search-message:not(:empty):not(.is-error),
+:root[data-theme] :is([data-remote-search-panel], .tag-browser, .category-browser, .follow-browser, .favlist-browser) .search-empty {
   grid-column: 1 / -1;
   align-self: start;
   margin: 0;
@@ -1095,14 +2001,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   line-height: 1;
   box-shadow: none;
 }
-:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
   #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
   .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
   .critical-banner-region .banner-action) {
   transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
 }
 @media (hover: hover) and (pointer: fine) {
-  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
     #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
     .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
     .critical-banner-region .banner-action):hover:not(:disabled) {
@@ -1114,7 +2020,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     transform: translateY(-2px);
   }
 }
-:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+:root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
   #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
   .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
   .critical-banner-region .banner-action):active:not(:disabled) {
@@ -1123,7 +2029,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border-color: var(--sync-focus-border);
 }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .tag-browser-back, .android-settings-back,
+  :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
     #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
     .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
     .critical-banner-region .banner-action) {
@@ -1134,8 +2040,404 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   #favlist-browse-back, #sources-follow-back, #catalog-advanced-back):focus-visible,
 :root:not([data-ui-client="remote"]) :is(.av-sync-step-button, .av-sync-reset-button,
   .critical-banner-region .banner-action):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
 }
 :root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-tabs), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
 :root:not([data-ui-client="remote"]) .category-browser-tabs { padding-top: 2px; }
+
+/* Shared QR acquisition stage. The gallery belongs to the scanner itself. */
+.ktv-scan-view {position:relative;isolation:isolate;box-sizing:border-box;width:100%;min-width:0;min-height:160px;aspect-ratio:1;overflow:hidden;border-radius:var(--ktv-scanner-radius,14px);background:#171717;color:#fff;}
+.ktv-scan-view [hidden] {display:none!important;}
+.ktv-scan-view video {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;transition:none;transform:none;}
+:root .ktv-scan-capture {position:absolute;inset:0;display:grid;place-items:center;width:100%;height:100%;padding:10px;border:0;border-radius:inherit;background:transparent;color:#fff;}
+.ktv-scan-view video:not([hidden]) ~ .ktv-scan-capture {display:none;}
+.ktv-scan-capture svg {width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
+:root .ktv-scan-gallery {position:absolute;right:12px;bottom:12px;display:flex;align-items:center;justify-content:center;gap:0;width:44px;min-width:44px;max-width:44px;min-height:44px;height:44px;padding:0;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:16px;font-weight:400;line-height:1.2;box-shadow:none;}
+.ktv-scan-gallery svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;}
+.ktv-scan-view button:focus-visible {outline: var(--field-focus-outline);outline-offset: var(--field-focus-outline-offset);}
+.ktv-scan-view .ktv-scan-capture:focus-visible {outline-offset: var(--field-focus-outline-offset);}
+.ktv-scan-view button:disabled {opacity:.5;}
+@media (max-height:480px) {.ktv-scan-view {min-height:140px;max-height:45vh;aspect-ratio:auto;}}
+
+/* A part-selection dialog is a child of the still-open song detail modal. */
+:root #binding-modal { z-index: var(--host-layer-modal-content); }
+
+/* Mobile Host detail views escape workspace clipping; desktop stays contextual. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .song-detail-view.is-page-modal {
+  position:fixed;inset:0;z-index:var(--host-layer-modal, 1000);box-sizing:border-box;
+  padding:max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  overscroll-behavior:contain;
+}
+:root {--anchored-menu-shadow:0 4px 12px rgba(35,26,20,.16);}
+:root:is([data-theme="dark"], [data-theme="blue"]) {--anchored-menu-shadow:0 4px 12px rgba(0,0,0,.3);}
+/* Requester names are metadata on both clients. The prefix stays available to assistive technology. */
+:root {
+  --media-row-control-bg: #eee7e2;
+  --media-row-control-active-bg: #e6dcd4;
+  --media-row-danger-bg: rgba(177, 69, 69, .12);
+  --requester-theme-ink: var(--accent-deep);
+  --requester-theme-fill: #f7e7de;
+  --requester-identity-ink-lightness: 28%;
+  --requester-identity-fill-lightness: 91%;
+  --requester-ink: var(--requester-theme-ink);
+  --requester-fill: var(--requester-theme-fill);
+}
+:root[data-theme="dark"] {
+  --media-row-control-bg: #453a33;
+  --media-row-control-active-bg: #51443c;
+  --requester-theme-ink: #ffab97;
+  --requester-theme-fill: #55362e;
+  --requester-identity-ink-lightness: 80%;
+  --requester-identity-fill-lightness: 24%;
+}
+:root[data-theme="blue"] {
+  --media-row-control-bg: #2e4159;
+  --media-row-control-active-bg: #3b5069;
+  --requester-theme-ink: var(--accent);
+  --requester-theme-fill: #203b51;
+  --requester-identity-ink-lightness: 83%;
+  --requester-identity-fill-lightness: 25%;
+}
+[data-requester-tone="0"] { --requester-hue: 20; }
+[data-requester-tone="1"] { --requester-hue: 205; }
+[data-requester-tone="2"] { --requester-hue: 262; }
+[data-requester-tone="3"] { --requester-hue: 325; }
+[data-requester-tone="4"] { --requester-hue: 40; }
+[data-requester-tone="5"] { --requester-hue: 183; }
+[data-requester-tone="6"] { --requester-hue: 228; }
+[data-requester-tone="7"] { --requester-hue: 292; }
+
+:root .requester-meta:not(.hidden) {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 8px;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  box-shadow: none;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--requester-fill);
+  color: var(--requester-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: var(--requester-line-height, 26px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-host-layout="portrait"] { --requester-line-height: 28px; }
+:root[data-requester-colors="identity"] [data-requester-tone] {
+  --requester-ink: hsl(var(--requester-hue), 63%, var(--requester-identity-ink-lightness));
+  --requester-fill: hsl(var(--requester-hue), 38%, var(--requester-identity-fill-lightness));
+}
+:root[data-requester-style="badge"] .requester-context {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.requester-name { color: var(--requester-ink); }
+:root[data-requester-style="text"] .requester-meta:not(.hidden) {
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+}
+:root[data-requester-style="text"] .requester-name { font-weight: 600; }
+:root .playback-dock-requester .requester-meta:not(.hidden) { --requester-line-height: 18px; }
+:root .playback-dock-requester.is-scrolling .requester-meta:not(.hidden) { max-width: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root .playback-dock-requester.is-scrolling .requester-meta:not(.hidden) { max-width: 100%; }
+}
+:root .settings-requester-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+:root .settings-requester-heading {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+:root .settings-requester-group .cache-panel-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.requester-style-field {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+:root .settings-requester-heading > .requester-color-field {
+  flex: 0 1 auto;
+  width: auto;
+  min-height: 36px;
+  margin-inline-start: auto;
+}
+:root .requester-color-field .cache-panel-label {
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+:root .requester-display-field { min-height: 36px; }
+:root .requester-style-field > .runtime-settings-select-shell {
+  display: grid;
+  align-items: center;
+  width: max-content;
+  max-width: 55%;
+}
+/* Keep the native select's intrinsic text width and 44px activation box.
+   The shell owns the compact surface, including its single focus line. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  .requester-style-field > .runtime-settings-select-shell {
+  overflow: visible;
+  background: var(--input-bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  grid-template-rows: 34px;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  .requester-style-field .runtime-settings-select {
+  height: 44px;
+  min-height: 44px;
+  background-color: transparent;
+  border-color: transparent;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
+@media (pointer: coarse) {
+  :root .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
+  :root .requester-style-field > .runtime-settings-select-shell {
+    overflow: visible;
+    background: var(--input-bg);
+    box-shadow: inset 0 0 0 1px var(--line);
+    grid-template-rows: 34px;
+  }
+  :root .requester-style-field .runtime-settings-select {
+    background-color: transparent;
+    border-color: transparent;
+    height: 44px;
+    min-height: 44px;
+  }
+}
+
+/* One action group tracks its trigger inside the visible list and above the dock. */
+:root {
+  --row-menu-gap: 8px;
+  --row-menu-padding: 6px;
+  --row-menu-action-size: 36px;
+  --row-menu-font-size: 13px;
+  --row-menu-anchor-gap: 8px;
+  --row-menu-inset: 12px;
+}
+:root .media-row-actions.menu-content {
+  gap: var(--row-menu-gap);
+  padding: var(--row-menu-padding);
+  border: 1px solid var(--line);
+  border-radius: var(--floating-panel-radius, 18px);
+  display: flex;
+  flex-direction: row;
+  width: max-content;
+  z-index: 100;
+  background: var(--settings-group-bg);
+  box-shadow: var(--anchored-menu-shadow);
+  position: absolute;
+  right: auto;
+  bottom: auto;
+  animation: none;
+  top: var(--row-menu-y, 0px);
+  left: var(--row-menu-x, 0px);
+  max-width: var(--row-menu-max-width, calc(100vw - 24px));
+  max-height: var(--row-menu-max-height, calc(100vh - 24px));
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  overflow: auto;
+  transform: none;
+}
+/* Host owns its row-menu motion through setRowMenuVisible. Remote opens the
+   same measured surface through CSS; its coordinates already include centering. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-ui-client="remote"] .media-row-actions.menu-content {
+    animation: media-row-menu-in 160ms ease-out;
+  }
+}
+@keyframes media-row-menu-in {
+  from { opacity: 0; transform: translateX(6px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+:root .media-row-actions.menu-content button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  flex: 0 0 auto;
+  min-width: 44px;
+  height: var(--row-menu-action-size);
+  min-height: var(--row-menu-action-size);
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: var(--row-menu-font-size);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root .media-row-actions.menu-content .icon-button {
+  width: var(--row-menu-action-size);
+  min-width: var(--row-menu-action-size);
+  max-width: var(--row-menu-action-size);
+  padding: 0;
+}
+:root .media-row-actions.menu-content .icon-button svg {
+  width: 16px;
+  height: 16px;
+}
+:root .media-row-actions.menu-content .primary-button {
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
+}
+:root .media-row-actions.menu-content .secondary-button,
+:root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle {
+  background: var(--media-row-control-bg);
+  color: var(--ink);
+}
+:root .media-row-actions.menu-content .danger-button {
+  background: var(--media-row-danger-bg);
+  color: var(--red);
+}
+:root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:is(:active, [aria-expanded="true"]) {
+  background: var(--media-row-control-active-bg);
+}
+:root :is(.media-row-actions button, .menu-toggle):focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+}
+:root .media-row-actions.menu-content button:focus-visible { outline-offset: var(--field-focus-outline-offset); }
+:root .media-row-actions.menu-content .primary-button:focus-visible {
+  outline-color: var(--primary-action-color);
+}
+:root .media-row-actions button:not(:disabled):active { filter: brightness(.92); }
+@media (hover: hover) and (pointer: fine) {
+  :root:not([data-ui-client="remote"]) .media-row-actions.menu-content .secondary-button:not(:disabled):hover,
+  :root:not([data-ui-client="remote"]) :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:hover {
+    background: var(--media-row-control-active-bg);
+  }
+}
+@media (pointer: coarse) {
+  :root .media-row-actions.menu-content button::before { content: ""; position: absolute; inset: -4px 0; }
+  :root .media-row-actions.menu-content .icon-button::before { inset: -4px; }
+  :root[data-ui-client="remote"] :is(.queue-actions-wrap, .history-actions-wrap) > .menu-toggle {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .media-row-actions.menu-content { animation: none; }
+}
+
+/* Host and Remote toast text may grow to three quarters of the viewport. */
+/* Shared toast appearance; client sheets own only their stacking-layer role. */
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  padding: 11px 16px;
+  border-radius: 999px;
+  background: var(--toast-bg);
+  border: var(--toast-border);
+  box-shadow: var(--toast-shadow);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  backdrop-filter: blur(14px);
+}
+.app-toast.is-error {
+  color: var(--red);
+  border-color: var(--toast-error-border, rgba(177, 69, 69, 0.22));
+}
+:root .app-toast {box-sizing:border-box;width:max-content;max-width:min(75vw, calc(100vw - 32px));overflow-wrap:anywhere;}
+
+/* Preserve each part label; progress is an independent paint layer. */
+:root .audio-variant-button {position:relative;isolation:isolate;overflow:hidden;}
+:root .audio-variant-button[data-bound="true"] {border:1px solid var(--line);}
+:root .audio-variant-button.active[data-bound="true"] {border-color:var(--accent);}
+:root .audio-variant-button-label {position:relative;z-index:1;}
+.audio-part-progress {display:none;position:absolute;inset:0 auto 0 0;width:var(--audio-cache-progress,0%);background:var(--accent);opacity:.22;pointer-events:none;transition:width 1s linear;}
+:root .audio-variant-button:disabled {cursor:not-allowed;}
+:root .audio-variant-button[aria-busy="true"]:disabled {opacity:1;cursor:progress;}
+[data-audio-cache="pending"] > .audio-part-progress {display:block;}
+:root .audio-variant-button[data-audio-cache="failed"] {border-color:var(--danger-btn-color, var(--red));}
+:root .audio-variant-button[data-audio-cache="failed"]::after {
+  content:"!";display:inline-grid;place-items:center;box-sizing:border-box;
+  width:16px;height:16px;margin-left:6px;border:1px solid currentColor;border-radius:999px;
+  color:var(--danger-btn-color, var(--red));font-size:12px;font-weight:700;
+}
+.is-cache-indeterminate > .audio-part-progress {width:35%;animation:audio-part-cache-sweep 1.4s ease-in-out infinite;}
+@keyframes audio-part-cache-sweep {from{transform:translateX(-100%);}to{transform:translateX(300%);}}
+@media (prefers-reduced-motion:reduce) {.audio-part-progress {transition:none;}.is-cache-indeterminate > .audio-part-progress {animation:none;opacity:.65;}}
+
+/* Hidden source controls must not be restored by the action row's grid rule. */
+:root .source-action-row.hidden {display:none;}
+html[data-host-layout="portrait"] .category-browser-tab {
+  height:44px;border-radius:14px;box-shadow:none;background:var(--btn-secondary-bg);
+}
+html[data-host-layout="portrait"] .category-browser-tab-name {font-size:16px;font-weight:400;}
+html[data-host-layout="portrait"] .category-browser-tab.active {box-shadow:none;}
+html[data-host-layout="portrait"] .category-browser-tab.active .category-browser-tab-name {font-weight:700;}
+html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mode-panel:is(:has(.android-result-frame:not([hidden]) .host-result-pager:not([hidden])), :where([data-legacy-has~="r29"])) {
+  padding-bottom: var(--request-pager-edge-inset, 4px);
+}
+
+/* Fixed labels in the owned mobile document are not selectable prose.
+   Declare descendants too: WebKit's auto value does not inherit this property. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) body,
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) body * {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) body :is(
+  a[href], a[href] *, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]), textarea,
+  [contenteditable="true"], [contenteditable="true"] *, [data-copyable], [data-copyable] *,
+  .copyable-text, .copyable-text *, .diagnostic-details, .diagnostic-details *, .error-details, .error-details *,
+  .song-title, .song-title *, .queue-current-title, .queue-current-title *, .history-title, .history-title *,
+  .search-result-title, .search-result-title *, .song-detail-title, .song-detail-title *, .song-detail-bvid) {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* V7 fixed UI chrome is not document prose. Copyable data keeps native editing. */
+:root :is([role="tab"], [role="button"], .host-peer-heading, .section-tag,
+  .cache-panel-label, .volume-copy, .av-sync-copy, .runtime-settings-label,
+  .native-alpha-notice > [data-mobile-build-label], .status-badge, .fixed-ui-text) {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+:root :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]), textarea, [contenteditable="true"], [data-copyable], .copyable-text,
+  .diagnostic-details, .error-details) {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}

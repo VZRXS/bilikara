@@ -1,0 +1,48 @@
+#user-sync-dialog, #remote-names-prompt {
+  box-sizing: border-box; width: min(38rem, calc(100% - 28px));
+  max-height: calc(var(--legacy-vh, 1vh) * 86); overflow-y: auto;
+  color: var(--ink); padding: 20px;
+}
+.user-sync-row, .user-sync-tools { display:flex; flex-wrap:wrap; align-items:center; }
+.user-sync-tools { gap:8px; }
+.user-sync-row { border-bottom:1px solid var(--line); padding:8px 0; }
+.user-sync-row span, .user-sync-row label { flex:1 1 9rem; overflow-wrap:anywhere; }
+.user-sync-row > button { margin: 3px; }
+#user-sync-dialog input { width:100%; box-sizing:border-box; }
+#user-sync-dialog select, #user-sync-dialog .toolbar-button { min-height:44px; }
+#user-sync-settings .user-sync-tools > button {
+  display:inline-flex; align-items:center; min-height:44px; padding:0;
+  background:transparent; border:0; border-radius:999px; cursor:pointer;
+}
+#user-sync-settings .user-sync-tools > button:disabled { opacity:.55; cursor:not-allowed; }
+#user-sync-settings .user-sync-tools > button:not(:disabled):active > span { background:var(--cache-retry-hover-bg); }
+@media (hover: hover) and (pointer: fine) {
+  #user-sync-settings .user-sync-tools > button:not(:disabled):hover > span { background:var(--cache-retry-hover-bg); }
+}
+#remote-names-prompt .selection-modal-head { align-items:flex-start; gap:8px; }
+#remote-names-question { min-width:0; overflow-wrap:anywhere; }
+#remote-names-prompt label[for="remote-names-suppress"] {
+  display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer;
+}
+#remote-names-suppress {
+  -webkit-appearance:checkbox; appearance:auto; box-sizing:border-box;
+  flex:0 0 18px; width:18px; height:18px; min-height:18px; margin:0; padding:0;
+  accent-color:var(--accent); cursor:pointer;
+}
+#remote-names-suppress:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#remote-names-error:empty { display:none; }
+#user-sync-member { width:100%; }
+#user-sync-category { width:100%; margin:12px 0; }
+#user-sync-status:is([data-sync-status="signedOut"], [data-sync-status="conflict"]) {
+  color:var(--ink); font-size:16px; line-height:1.5; font-weight:600;
+}
+#user-sync-settings .user-sync-tools[hidden] { display:none; }
+#user-sync-dialog .toolbar-button { font:inherit; }
+#user-sync-list { margin:8px 0 14px; }
+#user-sync-message:empty, #user-sync-feedback:empty { display:none; }
+#user-sync-dialog [hidden], #user-sync-settings [hidden] {display:none;}
+#user-sync-settings .user-sync-tools > button[hidden] { display:none; }
+/* Routine capacity status below a "previously used names" action. */
+:is(#user-sync-pick-capacity, #user-sync-roster-capacity) {
+  margin:6px 0 0; color:var(--muted); font-size:13px; line-height:1.45;
+}

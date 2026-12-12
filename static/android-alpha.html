@@ -3,20 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>bilikara beta · 启动检查</title>
+  <title data-i18n="startup.android.title">bilikara beta · 启动检查</title>
   <link rel="stylesheet" href="/android-alpha.css" />
+  <script src="/startup-i18n.js" defer></script>
   <script src="/android-alpha.js" defer></script>
 </head>
 <body>
   <main>
-    <p>bilikara BETA · Android 原生 Host</p>
-    <h1>原生启动检查</h1>
-    <p id="bootstrap-status" role="status" aria-live="polite">正在检查 Rust 运行时…</p>
+    <p data-i18n="startup.android.brand">bilikara beta · Android 原生 Host</p>
+    <h1 data-i18n="startup.android.heading">原生启动检查</h1>
+    <p id="bootstrap-status" role="status" aria-live="polite" data-i18n="startup.android.checking">正在检查 Rust 运行时…</p>
     <pre id="bootstrap-details" hidden></pre>
-    <button type="button" id="webview-diagnostics">WebView 兼容性自检</button>
-    <p>启动成功后会打开与桌面共用的 Host 页面。支持 BV 点歌、分 P 绑定、原唱/伴奏切换，以及局域网手机点歌。</p>
-    <p>应用会在自己的私有目录保存和恢复队列、设置与历史。恢复后不会自动续播。如遇存档错误，请先保留应用数据，再排查。</p>
-    <p>Android 测试版。请保持应用在前台播放；支持的外接屏可在“双屏显示”中选择。</p>
+    <button type="button" id="webview-diagnostics" data-i18n="startup.android.diagnostics">WebView 兼容性自检</button>
+    <p data-i18n="startup.android.features">启动成功后会打开与桌面共用的 Host 页面。支持 BV 点歌、分 P 绑定、原唱/伴奏切换，以及局域网手机点歌。</p>
+    <p data-i18n="startup.android.storage">应用会在自己的私有目录保存和恢复队列、设置与历史。恢复后不会自动续播。如遇存档错误，请先保留应用数据，再排查。</p>
+    <p data-i18n="startup.android.foreground">Android 测试版。请保持应用在前台播放；支持的外接屏可在“双屏显示”中选择。</p>
   </main>
 </body>
 </html>

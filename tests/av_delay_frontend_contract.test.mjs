@@ -52,7 +52,8 @@ assert.ok(contains("#remote-av-sync-panel .remote-input-wrap input[type=\"number
 },
 async test_host_and_remote_contextual_info_markup_is_accessible_and_audited() {
 let advanced, metadata_popover, playback_controls, playback_sheet, volume_panel;
-advanced = this.host_html.slice(sourceIndex(this.host_html, "id=\"cache-advanced-inline-view\""), sourceIndex(this.host_html, "class=\"cache-panel-footer\""));
+const advancedStart = sourceIndex(this.host_html, "id=\"cache-advanced-inline-view\"");
+advanced = this.host_html.slice(advancedStart, this.host_html.indexOf("</section>", advancedStart));
 assert.deepEqual(countOccurrences(advanced, "class=\"cache-advanced-info-button\""), 4);
 assert.deepEqual(countOccurrences(advanced, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 4);
 assert.deepEqual(countOccurrences(advanced, "data-i18n-aria-label=\"common.moreInfo\""), 4);
@@ -67,11 +68,27 @@ assert.ok(contains("data-i18n=\"service.dataCleanupScope\"", advanced));
 assert.ok(contains("data-i18n=\"service.diagnosticsHint\"", advanced));
 assert.ok(!contains("class=\"cache-panel-hint cache-data-cleanup-scope\"", advanced));
 playback_sheet = this.remote_html.slice(sourceIndex(this.remote_html, "id=\"playback-sheet\""), sourceIndex(this.remote_html, "id=\"remote-identity-modal\""));
-assert.deepEqual(countOccurrences(playback_sheet, "class=\"remote-info-button\""), 3);
-assert.deepEqual(countOccurrences(playback_sheet, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 3);
-assert.deepEqual(countOccurrences(playback_sheet, "data-i18n-aria-label=\"common.moreInfo\""), 3);
+assert.deepEqual(countOccurrences(playback_sheet, "class=\"remote-info-button\""), 5);
+assert.deepEqual(countOccurrences(playback_sheet, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 5);
+assert.deepEqual(countOccurrences(playback_sheet, "data-i18n-aria-label=\"common.moreInfo\""), 5);
 assert.deepEqual(countOccurrences(playback_sheet, "aria-describedby=\"remote-"), 3);
-assert.deepEqual(countOccurrences(playback_sheet, "role=\"tooltip\""), 4);
+assert.deepEqual(countOccurrences(playback_sheet, "role=\"tooltip\""), 6);
+// Ear monitor reuses the same accessible, click/focus-only info bubble owner.
+const earStart = sourceIndex(playback_sheet, 'id="remote-ear-monitor"');
+const earPanel = playback_sheet.slice(earStart, playback_sheet.indexOf('</section>', earStart));
+for (const markup of ['remote-contextual-info-region', 'class="info-trigger-wrap"', 'class="remote-info-button"',
+  'aria-expanded="false"', 'aria-describedby="ear-monitor-info"', 'data-i18n-aria-label="common.moreInfo"',
+  'class="contextual-info-glyph" aria-hidden="true">i</span>',
+  'id="ear-monitor-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.help"',
+  'aria-describedby="ear-monitor-delay-info"',
+  'id="ear-monitor-delay-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.delayHelp"']) {
+  assert.ok(contains(markup, earPanel), markup);
+}
+const infoBubbleRules = splitOnce(this.remote_css.slice(sourceIndex(this.remote_css, '\n.remote-tooltip-bubble {')), '}')[0];
+assert.ok(contains('max-width: min(320px, calc(100vw - 48px));', infoBubbleRules));
+assert.ok(contains('font-size: 13px;', infoBubbleRules));
+assert.ok(contains('line-height: 1.45;', infoBubbleRules));
+assert.ok(contains('border-radius: 12px;', infoBubbleRules));
 assert.deepEqual(countOccurrences(playback_sheet, "id=\"playback-metadata-popover\""), 1);
 metadata_popover = playback_sheet.slice(sourceIndex(playback_sheet, "id=\"playback-metadata-popover\""), undefined);
 assert.ok(!contains("aria-modal=\"true\"", metadata_popover));
@@ -79,7 +96,7 @@ volume_panel = playback_sheet.slice(sourceIndex(playback_sheet, "id=\"remote-vol
 assert.ok(contains("remote-info-button", volume_panel));
 assert.ok(contains("aria-describedby=\"remote-volume-info\"", volume_panel));
 assert.ok(contains("data-i18n=\"player.volumeBoostHelp\"", volume_panel));
-playback_controls = this.host_html.slice(sourceIndex(this.host_html, "id=\"av-sync-panel\""), sourceIndex(this.host_html, "id=\"host-workspace-settings\""));
+playback_controls = this.host_html.slice(sourceIndex(this.host_html, "id=\"av-sync-panel\""), sourceIndex(this.host_html, "id=\"host-workspace-region\""));
 assert.deepEqual(countOccurrences(playback_controls, "class=\"playback-contextual-info-button"), 3);
 assert.deepEqual(countOccurrences(playback_controls, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 3);
 assert.ok(!contains("aria-hidden=\"true\">?</span>", playback_controls));
@@ -134,6 +151,9 @@ cases = [[false, false, false], [false, true, true], [true, false, true], [true,
 for (const fixture of iterableValues(fixtures)) {
 [source, start_marker, end_marker, lock_key, reset_key, input_key, panel_key, busy_key, offset_helper, call] = fixture;
 function_source = source.slice(sourceIndex(source, start_marker), sourceIndex(source, end_marker, sourceIndex(source, start_marker)));
+if (source === this.host_js) {
+  function_source = source.slice(sourceIndex(source, "function networkDspUnavailable"), sourceIndex(source, "function renderKeyShiftControls")) + function_source;
+}
 for (const [locked, has_local, enabled] of iterableValues(cases)) {
 script = (`
 const currentSettings = { av_delay: { effective_delay_ms: 0, locked: ` + String(String(locked).toLowerCase()) + `,
@@ -147,7 +167,7 @@ function element() { return { disabled: false, value: '', textContent: '', title
   classList: { toggle() {} }, querySelectorAll(selector) { return selector === "[data-av-lock-icon]" ? icons : []; } }; }
 const elements = { ` + String(lock_key) + ": element(), " + String(reset_key) + ": element(), " + String(input_key) + ": element(), " + String(panel_key) + `: element() };
 const state = { ` + String(busy_key) + `: false };
-const document = { activeElement: null };
+const document = { activeElement: null, getElementById() { return null; } };
 function t(key) { return key; }
 ` + String(offset_helper) + `
 ` + String(function_source) + `
@@ -157,7 +177,9 @@ console.log(JSON.stringify({ disabled: elements.` + String(lock_key) + `.disable
   pressed: elements.` + String(lock_key) + `.attributes['aria-pressed'],
   hasLocal: elements.` + String(lock_key) + `.dataset.hasLocal }));
 `);
-completed = (await runNative("node", ["-e", script], process.env, 5 * 1000, root));
+// The expanded production UI can exceed Windows' command-line limit; keep the
+// exact fixture and assertions, but supply its CommonJS source through stdin.
+completed = (await runNative("node", ["-"], process.env, 5 * 1000, root, 'utf8', script));
 assert.deepEqual(completed.status, 0, completed.stderr);
 result = JSON.parse(completed.stdout);
 assert.deepEqual(result["disabled"], (!enabled));
@@ -181,7 +203,7 @@ async test_api_post_aborts_a_stalled_av_delay_request() {
 let api_post_source, childResult, end, end_marker, fixtures, script, source, start;
 fixtures = [[this.host_js, "function submitSongRating"], [this.remote_js, "function normalizedRemoteIdentity"]];
 for (const [source, end_marker] of iterableValues(fixtures)) {
-start = sourceIndex(source, "async function apiPost");
+start = sourceIndex(source, source === this.host_js ? "async function fetchHostApi" : "async function apiPost");
 end = sourceIndex(source, end_marker, start);
 api_post_source = source.slice(start, end);
 script = (`

@@ -1,3 +1,5 @@
+import {assertFocusBoundary} from './browser/focus_boundary.mjs';
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -10,28 +12,44 @@ import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
 const require = createRequire(import.meta.url);
 const ratingDialog = require('./browser/remote_rating_dialog.cjs');
-let alpha, desktop;
+let alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY, desktop;
 before(async () => {
   if (process.platform !== 'linux') return;
-  alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  mkdirSync(path.join(root, '.tmp'), { recursive: true });
+  alpha ||= await buildNativeAlpha();
   desktop = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
 }, { timeout: 300000 });
 
-async function open(t, engine, role = 'host', input = {}, desktopEntry = false) {
+async function open(t, engine, role = 'host', input = {}, desktopEntry = false, hostPlatform = 'desktop') {
+  mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Host experience 中文 & '));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const host = await RunningHost.start(desktopEntry ? desktop : alpha, home, desktopEntry
+  let host, browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      try { await host?.close(); }
+      finally { rmSync(home, {recursive: true, force: true}); }
+    }
+  });
+  host = await RunningHost.start(desktopEntry ? desktop : alpha, home, desktopEntry
     ? ['--data-dir', path.join(home, 'data'), '--static-dir', path.join(root, 'static')]
     : [home, path.join(root, 'static')], isolatedEnvironment(home), !desktopEntry);
-  t.after(() => host.close());
   await host.api('/api/session-users/add', { name: 'Alice' });
-  const browser = await engine.launch({ headless: true });
-  t.after(() => browser.close());
+  browser = await engine.launch({ headless: true });
   const context = await browser.newContext({ ...input, viewport: role === 'host'
     ? { width: 1920, height: 1080 } : { width: 440, height: 956 } });
   if (role === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
-  await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+  await context.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== host.base) return route.abort();
+    if (role === 'host' && !desktopEntry && ['/', '/index.html'].includes(url.pathname)) {
+      const response = await route.fetch();
+      return route.fulfill({response, body:(await response.text()).replace('data-host-platform="android"', `data-host-platform="${hostPlatform}"`)});
+    }
+    return route.continue();
+  });
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(host.base + (role === 'remote' ? '/remote' : ''));
@@ -40,13 +58,891 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false) 
     await page.waitForFunction(() => !state.remoteIdentityChecking);
     await page.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', { name: 'Alice', claim: true })));
     await page.locator('#remote-identity-modal').waitFor({ state: 'hidden' });
-  } else if (!desktopEntry) await page.evaluate(() => { document.documentElement.dataset.hostPlatform = 'desktop'; });
+  }
   t.after(() => assert.deepEqual(errors, []));
   return { page, home, host };
 }
 
+// Shared contrast helpers (from the UI line test helpers; no aesthetic assertions).
+async function controlContrast(action, backdrop = null) {
+  return action.evaluate(async (button, backdrop) => {
+    await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
+    const css = getComputedStyle(button), box = button.getBoundingClientRect();
+    const luminance = color => {
+      const [r, g, b] = color.match(/\d+/g).map(Number).map(v => v / 255)
+        .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const values = [luminance(css.color), luminance(backdrop || css.backgroundColor)].sort((a, b) => a - b);
+    return {
+      ratio: (values[1] + 0.05) / (values[0] + 0.05), color: css.color, fill: css.backgroundColor,
+      size: css.fontSize, width: box.width, height: box.height,
+      accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase(),
+    };
+  }, backdrop);
+}
+
+async function paintedBackdrop(label, {sampleParentGap = false} = {}) {
+  await label.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
+  const surface = sampleParentGap ? label.locator('..') : label;
+  const point = sampleParentGap && await label.evaluate(node => {
+    const row = node.parentElement.getBoundingClientRect(), box = node.getBoundingClientRect();
+    // Sample the gap beside the readout, clear of both the digits and the slider track.
+    return {x: Math.floor(box.left - row.left) - 2, y: Math.floor(box.top - row.top + box.height / 2)};
+  });
+  const png = await surface.screenshot(sampleParentGap ? {scale: 'css'} : {});
+  return label.page().evaluate(async ({encoded, point}) => {
+    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    if (point) {
+      const [r, g, b, alpha] = context.getImageData(point.x, point.y, 1, 1).data;
+      if (alpha !== 255) throw new Error('Expected an opaque pixel in the volume control gap');
+      return `rgb(${r}, ${g}, ${b})`;
+    }
+    // The most frequent interior pixel samples the surface around a label or icon.
+    // Ignore the border, rounded corners and antialiased strokes.
+    const insetX = Math.floor(canvas.width / 5), insetY = Math.floor(canvas.height / 5);
+    const pixels = context.getImageData(insetX, insetY, canvas.width - 2 * insetX, canvas.height - 2 * insetY).data;
+    const counts = new Map();
+    let mostFrequent = '', maximum = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const rgb = `rgb(${pixels[i]}, ${pixels[i + 1]}, ${pixels[i + 2]})`;
+      const count = (counts.get(rgb) || 0) + 1;
+      counts.set(rgb, count);
+      if (count > maximum) { maximum = count; mostFrequent = rgb; }
+    }
+    return mostFrequent;
+  }, {encoded: png.toString('base64'), point});
+}
+
 const nativeLimit = process.platform !== 'linux'
   && 'Linux Chromium/WebKit interaction fixtures; Windows/macOS native WebViews remain separate';
+
+for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} Remote restores keyboard focus after closing scan assistance [UR-029]`, {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const { page } = await open(t, engine, 'remote');
+    await page.setViewportSize({ width: 320, height: 568 });
+    const menu = page.locator('#remote-menu-toggle');
+    await menu.click();
+    await page.locator('#ktv-menu-toggle').click();
+    const scan = page.locator('#ktv-menu-scan');
+    await page.waitForFunction(() => !document.querySelector('#ktv-menu-scan').disabled);
+    await scan.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#ktv-remote-modal');
+    await dialog.waitFor({ state: 'visible' });
+    await page.locator('#ktv-remote-close').focus();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#remote-menu-toggle'),
+      undefined, { timeout: 2500 });
+    const box = await menu.boundingBox();
+    assert.ok(box && box.width > 0 && box.height > 0);
+    assert.equal(await menu.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), true);
+    await page.keyboard.press('Enter');
+    assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+  });
+}
+
+test('Remote scan assistance opens without a transparent reduced-motion frame [UR-037]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    await page.locator('#remote-menu-toggle').click();
+    const scan = page.locator('#ktv-menu-scan');
+    if (!await scan.isVisible()) await page.locator('#ktv-menu-toggle').click();
+    await page.waitForFunction(() => !document.getElementById('ktv-menu-scan').disabled);
+    const first = await scan.evaluate(button => new Promise(resolve => {
+      const dialog = document.getElementById('ktv-remote-modal');
+      const observer = new MutationObserver(() => {
+        if (!dialog.open) return;
+        observer.disconnect();
+        resolve({
+          opacity: Number(getComputedStyle(dialog).opacity),
+          width: dialog.getBoundingClientRect().width, layout: dialog.offsetWidth,
+          durations: dialog.getAnimations().map(a => a.effect.getTiming().duration),
+        });
+      });
+      observer.observe(dialog, { attributes: true, attributeFilter: ['open'] });
+      button.click();
+    }));
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.opacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1);
+    } else {
+      assert.ok(first.durations.some(duration => duration > 1));
+    }
+    await page.locator('#ktv-remote-close').click();
+    await page.locator('#ktv-remote-modal').waitFor({ state: 'hidden' });
+  }
+});
+
+test('Remote rating card and backdrop honor reduced motion on their first frame [UR-038]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#playback-dock').click();
+  await page.waitForFunction(() => !playbackSheetGesture.active);
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    const first = await page.evaluate(() => {
+      const item = {id: 'rating-motion', bvid: 'BV0000000001', display_title: 'Fixture song'};
+      state.data.current_item = item;
+      renderCurrentItem(item);
+      renderCurrentRatingButton(item);
+      elements.openRatingButton.click();
+      const root = document.querySelector('.rating-modal:not(.closing)');
+      const card = root.querySelector('.rating-card');
+      const backdrop = root.querySelector('.rating-modal-backdrop');
+      const duration = node => node.getAnimations().map(a => a.effect.getTiming().duration);
+      return {
+        cardOpacity: Number(getComputedStyle(card).opacity), backdropOpacity: Number(getComputedStyle(backdrop).opacity),
+        width: card.getBoundingClientRect().width, layout: card.offsetWidth,
+        cardMotion: duration(card), backdropMotion: duration(backdrop),
+      };
+    });
+    if (reducedMotion === 'reduce') {
+      assert.equal(first.cardOpacity, 1);
+      assert.ok(Math.abs(first.width - first.layout) < 1);
+      assert.equal(first.backdropOpacity, 1);
+    } else {
+      assert.ok(first.cardMotion.some(ms => ms > 1));
+      assert.ok(first.backdropMotion.some(ms => ms > 1));
+    }
+    await page.locator('.rating-modal .rating-close').click();
+    await page.locator('.rating-modal').waitFor({ state: 'hidden' });
+  }
+});
+
+test('Remote song detail duration stays readable with a single outer blur [UR-022]', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#remote-request-search-tab').click();
+  await page.evaluate(() => renderSharedSearchResults([{
+    title: 'Fixture song', bvid: 'BV0000000001', url: 'https://www.bilibili.com/video/BV0000000001', duration: 95,
+  }]));
+  await page.locator('#shared-search-results .search-result-cover').click();
+  const chip = page.locator('.song-detail-duration:visible');
+  assert.equal(await chip.innerText(), '1:35');
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    const filters = await chip.evaluate(n => [n.closest('.song-detail-card'), n].map(e => getComputedStyle(e).backdropFilter));
+    assert.match(filters[0], /blur\(/);
+    assert.equal(filters[1], 'none');
+    const paint = await controlContrast(chip, await paintedBackdrop(chip));
+    assert.ok(paint.ratio >= 4.5, theme + ' duration contrast ' + paint.ratio.toFixed(2));
+  }
+});
+
+test('Remote dock and queue menus blur only the outer surface [UR-017]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.evaluate(() => {
+    state.eventSource?.close();
+    const song = {id: 'blur-fixture', display_title: 'Fixture song', requester_name: 'Alice'};
+    state.data.playlist = [song];
+    renderQueue([song]);
+  });
+  await page.locator('.queue-item .menu-toggle').click();
+  for (const theme of ['light', 'dark', 'blue']) {
+    await page.evaluate(value => applyTheme(value), theme);
+    for (const [panel, child] of [
+      ['#playback-dock', '.playback-dock-cover'],
+      ['.queue-panel', '.queue-item .menu-content'],
+    ]) {
+      const surface = page.locator(panel), inner = surface.locator(child);
+      assert.ok(await inner.isVisible());
+      assert.match(await surface.evaluate(n => getComputedStyle(n).backdropFilter), /blur\(/);
+      assert.equal(await inner.evaluate(n => getComputedStyle(n).backdropFilter), 'none', theme + ' ' + child);
+    }
+  }
+});
+
+test('Remote pool opens at full size on the first reduced-motion frame [UR-036]', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.setViewportSize({ width: 360, height: 740 });
+  const dialog = page.locator('#gatcha-pool-config-sheet');
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    const sample = await page.locator('#gatcha-pool-config-toggle').evaluate(async button => {
+      button.click();
+      const sheet = document.getElementById('gatcha-pool-config-sheet');
+      const panel = sheet.querySelector('.binding-sheet-panel');
+      const backdrop = sheet.querySelector('.binding-sheet-backdrop');
+      const first = {
+        opacity: Number(getComputedStyle(panel).opacity),
+        backdrop: Number(getComputedStyle(backdrop).opacity),
+        width: panel.getBoundingClientRect().width, layout: panel.offsetWidth,
+      };
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const transforms = panel.getAnimations().filter(a => a.transitionProperty === 'transform');
+      return { first, transforms: transforms.map(a => a.effect.getTiming().duration) };
+    });
+    if (reducedMotion === 'reduce') {
+      assert.equal(sample.first.opacity, 1);
+      assert.equal(sample.first.backdrop, 1);
+      assert.ok(Math.abs(sample.first.width - sample.first.layout) < 1);
+      assert.deepEqual(sample.transforms, []);
+    } else {
+      assert.ok(sample.transforms.some(duration => duration > 1), JSON.stringify(sample));
+    }
+    await page.locator('#gatcha-pool-config-sheet-close').click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+});
+
+test('karaoke stats discards late replies and queued refreshes after close', {
+  skip: nativeLimit, timeout: 45000,
+}, async t => {
+  const {page} = await open(t, chromium, 'host', {}, true);
+  await page.locator('#work-rail-history').click();
+  for (const reducedMotion of ['reduce', 'no-preference']) {
+    await page.emulateMedia({reducedMotion});
+    for (const fails of [false, true]) {
+      const result = await page.evaluate(async fails => {
+        const originalFetch = window.fetch;
+        const signals = [];
+        let release;
+        const delayed = new Promise(resolve => { release = resolve; });
+        window.fetch = (url, options) => {
+          if (!String(url).startsWith('/api/stats/summary?')) return originalFetch(url, options);
+          signals.push(options.signal);
+          return delayed.then(() => {
+            if (fails) throw new Error('late stats failure');
+            return Response.json({ok:true, data:{scope:'device', range:'all', totals:{plays:0}}});
+          });
+        };
+        try {
+          document.querySelector('#history-stats-button').click();
+          const panel = document.querySelector('#play-stats');
+          const body = panel.querySelector('.stats-body');
+          BilikaraPlayStats.sync({session_played:[]}, {session_played:[{item_id:'new'}]});
+          const closed = new Promise(resolve => panel.addEventListener('close', resolve, {once:true}));
+          panel.querySelector('[data-act=close]').click();
+          await closed;
+          release();
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          return {aborted:signals[0].aborted, requests:signals.length, attached:panel.isConnected, children:body.childNodes.length};
+        } finally {
+          window.fetch = originalFetch;
+        }
+      }, fails);
+      assert.deepEqual(result, {aborted:true, requests:1, attached:false, children:0}, JSON.stringify({reducedMotion, fails}));
+    }
+  }
+});
+
+// The scope picker replaces the former dropdown: a view tab, then a cover or tag.
+async function chooseScope(page, value) {
+  const view = value === 'pool' ? 'pool' : value.slice(0, value.indexOf(':'));
+  await page.locator(`[data-scope-view="${view}"]`).click();
+  if (view !== 'pool') await page.locator(`[data-scope-value="${value}"]`).click();
+}
+
+for (const scale of [1, 1.25, 1.5]) {
+  test(`desktop Gacha pool geometry at ${scale * 100}% display scaling`, {skip: nativeLimit, timeout: 120000}, async t => {
+    const {page} = await open(t, chromium, 'host', {deviceScaleFactor: scale}, true);
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    const owners = Array.from({length: 24}, (_, i) => ({uid: String(100 + i), name: 'Music library ' + i, count: 50}));
+    owners[0].name = 'MusicLibrary'.repeat(12);
+    await page.route('**/api/gatcha/pool-config*', route => route.fulfill({json: {ok: true, data: {
+      scope: 'pool', uid_options: owners, favlist_folder_options: [{id: '546', title: 'Favorites', count: 8}],
+    }}}));
+    await page.setViewportSize({width: 700, height: 600});
+    await page.locator('#work-rail-random').click();
+    await page.waitForSelector('.host-tool-sheet-open');
+    const layouts = new Set();
+    for (const [width, height] of [[700,600], [1024,768], [1280,800], [1920,1080]]) {
+      await page.setViewportSize({width, height});
+      for (const lang of ['zh', 'en', 'ja']) {
+        await page.evaluate(lang => setLanguage(lang), lang);
+        await page.locator('#gatcha-pool-config-toggle').click();
+        await page.waitForFunction(() => !elements.poolConfigScope.disabled && !state.poolConfigLoading);
+        for (const theme of ['light', 'dark', 'blue']) {
+          await page.evaluate(theme => applyTheme(theme), theme);
+          const bounds = await page.evaluate(() => {
+            const card = document.querySelector('.gatcha-pool-config-card');
+            const box = node => {
+              const {left, top, right, bottom, height} = node.getBoundingClientRect();
+              return {left, top, right, bottom, height};
+            };
+            const one = selector => box(card.querySelector(selector));
+            return {
+              layout: document.documentElement.dataset.hostColumns, dpr: devicePixelRatio,
+              card: box(card), header: one('.selection-modal-head'), scope: one('[data-gatcha-scope-tabs]'),
+              weight: one('#gatcha-pool-weight-label'), slider: one('#gatcha-pool-weight-slider'),
+              list: one('.pool-config-source-list'), actions: one('.selection-modal-actions'),
+              overflowingOption: [...card.querySelectorAll('.pool-config-option')].some(node => node.scrollWidth > node.clientWidth + 1),
+              headings: [...card.querySelectorAll('.pool-config-list-head')].map(head => ({
+                title: box(head.querySelector('h3')), tools: box(head.querySelector('.pool-config-bulk-actions')),
+                button: box(head.querySelector('button')),
+              })),
+            };
+          });
+          layouts.add(bounds.layout);
+          const detail = JSON.stringify({width, lang, theme, ...bounds});
+          assert.equal(bounds.dpr, scale);
+          assert.equal(bounds.scope.height, 48, detail);
+          assert.equal(bounds.overflowingOption, false, detail);
+          for (const {title, tools, button} of bounds.headings) {
+            assert.ok(bounds.slider.bottom <= Math.min(title.top, tools.top) + 0.5, detail);
+            assert.ok(title.right <= tools.left + 0.5 || title.bottom <= tools.top + 0.5, detail);
+            assert.equal(button.height, 30, detail);
+          }
+          for (const [upper, lower] of [[bounds.header,bounds.scope], [bounds.scope,bounds.weight],
+            [bounds.weight,bounds.slider], [bounds.slider,bounds.list], [bounds.list,bounds.actions]]) {
+            assert.ok(upper.bottom <= lower.top + 0.5, detail);
+          }
+          assert.ok(bounds.card.left >= 0 && bounds.card.right <= width && bounds.card.top >= 0
+            && bounds.actions.bottom <= height && bounds.list.height > 0, detail);
+          await chooseScope(page, 'tag:宝可梦系列');
+          assert.equal(await page.locator('#gatcha-pool-weight-slider').boundingBox(), null);
+          assert.equal(await page.locator('#gatcha-pool-source-list').boundingBox(), null);
+          // Tags replace the personal pool in the same scroll owner; no empty
+          // band is left between the list, its summary and the actions.
+          const picked = await page.locator('.gatcha-pool-config-card').evaluate(node => {
+            const box = selector => node.querySelector(selector).getBoundingClientRect();
+            const panel = box('[data-gatcha-scope-panel]'), summary = box('[data-gatcha-scope-summary]'), actions = box('.selection-modal-actions');
+            return {card: node.getBoundingClientRect().bottom, panel: panel.height, listGap: summary.top - panel.bottom,
+              actionGap: actions.top - summary.bottom, actions: actions.bottom};
+          });
+          assert.ok(picked.panel > 0 && picked.listGap >= 0 && picked.listGap <= 16
+            && picked.actionGap >= 0 && picked.actionGap <= 16 && picked.actions <= height, JSON.stringify(picked));
+          await chooseScope(page, 'pool');
+        }
+        await page.locator('#gatcha-pool-config-modal-cancel').click();
+      }
+    }
+    assert.deepEqual(layouts, new Set(['compact', 'two']));
+  });
+}
+
+for (const role of ['host', 'remote']) {
+  test(role + ' karaoke stats keeps history, stage geometry, periods and accessible slides', {
+    skip: nativeLimit, timeout: 90000,
+  }, async t => {
+    const {page} = await open(t, chromium, role, {reducedMotion:'reduce',hasTouch:true}, role === 'host');
+    let plays = 2, sparse = false, release;
+    let pending = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/stats/summary?*', async route => {
+      await pending;
+      const range = new URL(route.request().url()).searchParams.get('range');
+      const song = {bvid:'BV1234567890',title:'Karaoke '.repeat(20),count:2,top_singer:'Mika',owner_name:'Test',cover_url:''};
+      const king = {singer:'Mika',favorite_song:song,count:2,share:1};
+      await route.fulfill({json:{ok:true,data:{range,scope:'device',from:1700000000,to:1702000000,timezone:'Asia/Tokyo',
+        totals:{plays,distinct_songs:1,sessions:1,distinct_singers:1,unnamed_plays:1},
+        top_songs:[song],karaoke_king:sparse?[]:[king],top_tags:sparse?[]:[{tag:'Rock',count:2,share:1}],
+        tag_unavailable:sparse, night_owl:sparse?null:{singer:'Mika',latest_at:1700000000,latest_local_time:'04:59',night_minutes:1439,late_night_count:2,song},
+      }}});
+    });
+    if(role==='remote') await page.setViewportSize({width:360,height:760});
+    await page.locator(role==='host'?'#work-rail-history':'#history-view-button').click();
+    const entry=page.locator('#history-stats-button'),panel=page.locator('#play-stats');
+    if (role === 'remote') {
+      await page.evaluate(() => {
+        state.eventSource?.close();
+        delete state.data.capabilities.stats;
+        renderListHeader(state.data.playlist, state.data.history);
+      });
+      assert.equal(await entry.isVisible(), false);
+      for (const supported of [true, false, true]) {
+        await page.evaluate(supported => {
+          state.data.capabilities.stats = supported;
+          renderListHeader(state.data.playlist, state.data.history);
+        }, supported);
+        assert.equal(await entry.isVisible(), supported);
+      }
+    }
+    await entry.click();
+    await panel.locator('.stats-skeleton[aria-busy=true]').waitFor();
+    release();
+    await panel.locator('[data-card=intro]').waitFor();
+    assert.equal(await panel.locator('.sc').count(),6);
+    assert.equal(await panel.locator('.chip-few').count(),6);
+    assert.equal(await panel.locator('.scope-chip').evaluate(n=>n.tagName),'SPAN');
+    assert.equal(await panel.locator('.anon').evaluate(el=>getComputedStyle(el).fontStyle),'italic');
+    assert.equal(await panel.locator('.deck-nav, .deck-count').count(),0);
+    if(role==='host') {
+      const stage=await page.locator('.left-column').boundingBox(), rect=await panel.boundingBox();
+      assert.ok(rect.x >= stage.x+stage.width-1);
+      assert.equal(await panel.evaluate(el=>el.matches(':modal')),false);
+      assert.equal(await panel.locator('.desk-scroll').evaluate(el=>getComputedStyle(el).overflowY),'auto');
+      assert.equal(await panel.locator('.deck-hint, .deck, .progress').count(),0);
+      assert.ok(rect.height>240);
+      assert.ok(await panel.locator('.sc--song .sc-inner').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length===2));
+      const moon = await panel.locator('.night-moon').boundingBox(), clock = await panel.locator('.night-clock').boundingBox();
+      assert.ok(moon.x + moon.width <= clock.x || moon.y + moon.height <= clock.y);
+      assert.ok(await panel.locator('.sc--intro').evaluate(card => {
+        const eyebrow = card.querySelector('.sc-eb').getBoundingClientRect();
+        const star = card.querySelectorAll('.twinkle')[1].getBoundingClientRect();
+        return star.bottom <= eyebrow.top || star.top >= eyebrow.bottom;
+      }));
+      await page.setViewportSize({width:700,height:760});
+      await page.waitForSelector('.app-shell[data-narrow-tool-layout=overlay] #play-stats');
+      for (const theme of ['light','dark','blue']) {
+        await page.evaluate(theme=>applyTheme(theme),theme);
+        const surface = await panel.evaluate(el=>{
+          const style = getComputedStyle(el);
+          return {filter:style.backdropFilter, color:style.backgroundColor, rgb:style.getPropertyValue('--modal-surface-rgb').trim()};
+        });
+        assert.equal(surface.filter,'none',theme);
+        assert.equal(surface.color,`rgb(${surface.rgb})`,theme);
+      }
+    } else {
+      assert.equal(await panel.evaluate(el=>el.matches(':modal')),true);
+      const hint = panel.locator('.deck-hint');
+      const liveCount = panel.locator('.sr-only[aria-live=polite]');
+      const shown = async () => {
+        await panel.locator('.deck-hint.is-visible').waitFor();
+        await page.waitForFunction(()=>getComputedStyle(document.querySelector('#play-stats .deck-hint')).opacity==='1');
+      };
+      const faded = () => page.waitForFunction(()=>getComputedStyle(document.querySelector('#play-stats .deck-hint')).opacity==='0');
+      const staysHidden = async () => {
+        await hint.evaluate(n=>new Promise((resolve,reject)=>setTimeout(()=>{
+          if (n.classList.contains('is-visible')) reject(new Error('The hint appeared again'));
+          else resolve();
+        },500)));
+        assert.equal(await hint.evaluate(n=>getComputedStyle(n).opacity),'0');
+      };
+      // Open in desktop mode and reach the final poster without navigating a phone deck.
+      await panel.locator('[data-act=close]').click();
+      await page.setViewportSize({width:701,height:360});
+      await entry.click();
+      const desktopList = panel.locator('.desk-scroll');
+      await desktopList.locator('.sc--summary').waitFor({state:'attached'});
+      assert.equal(await hint.count(),0);
+      await desktopList.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+      await desktopList.locator('.sc--summary.play').waitFor();
+      await page.setViewportSize({width:360,height:760});
+      await panel.locator('.sc--summary.is-active').waitFor();
+      assert.equal(await liveCount.textContent(),'6 / 6');
+      await staysHidden();
+      await panel.locator('[data-act=close]').click();
+      await entry.click();
+
+      assert.equal(await liveCount.textContent(),'1 / 6');
+      assert.deepEqual(await liveCount.evaluate(el=>[el.offsetWidth,el.offsetHeight]),[1,1]);
+      await shown();
+      const geometry = await hint.evaluate(el=>{
+        const chip=el.getBoundingClientRect(), card=el.parentElement.querySelector('.is-active').getBoundingClientRect();
+        const x=chip.left+chip.width/2, y=chip.top+chip.height/2;
+        return {size:[chip.width,chip.height], offset:[x-card.right,y-(card.top+card.height/2)],
+          bottom:el.parentElement.getBoundingClientRect().bottom-card.bottom,
+          hit:!!document.elementFromPoint(x,y)?.closest('.deck'), pointer:getComputedStyle(el).pointerEvents,
+          motion:[...el.querySelectorAll('path')].map(path=>getComputedStyle(path).animationName),
+          fade:getComputedStyle(el).transitionDuration};
+      });
+      assert.deepEqual(geometry,{size:[32,32],offset:[0,0],bottom:20,hit:true,pointer:'none',motion:['none','none'],fade:'0.12s'});
+      assert.equal(await hint.getAttribute('aria-hidden'),'true');
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await shown();
+      await panel.locator('[data-range=all]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await shown();
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      await panel.evaluate(el=>el.getAnimations().find(animation=>animation.animationName==='stats-panel-in')?.finished);
+      const motion = await hint.evaluate(async el=>{
+        const chevron=el.querySelector('.hint-chevron'), style=getComputedStyle(chevron);
+        const hop=chevron.getAnimations()[0];
+        hop.pause();
+        await hop.ready;
+        const position = time => {
+          hop.currentTime=240+time;
+          return chevron.getBoundingClientRect().x;
+        };
+        const start=position(0);
+        const offsets=[240,440,600,700,1300].map(time=>Number((position(time)-start).toFixed(2)));
+        hop.play();
+        return {name:style.animationName, duration:style.animationDuration, ease:style.animationTimingFunction,
+          fade:getComputedStyle(el).transitionDuration, offsets};
+      });
+      assert.deepEqual(motion,{name:'stats-hint-hop',duration:'2s',ease:'cubic-bezier(0.3, 0.7, 0.4, 1)',fade:'0.24s',offsets:[6,0,3,0,0]});
+      const track=panel.locator('.deck'), box=await track.boundingBox();
+      const x=box.x+box.width*.8,y=box.y+box.height*.5;
+      await page.mouse.click(x,y);
+      assert.equal(await hint.evaluate(el=>getComputedStyle(el).opacity),'1');
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x-8,y);
+      assert.equal(await hint.evaluate(el=>el.classList.contains('is-visible')),true);
+      await page.mouse.move(x-9,y);
+      assert.deepEqual(await hint.evaluate(el=>[el.classList.contains('is-visible'),getComputedStyle(el).transitionDuration]),[false,'0.16s']);
+      await faded();
+      await page.mouse.up();
+      assert.equal(await liveCount.textContent(),'1 / 6');
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await staysHidden();
+      await page.emulateMedia({reducedMotion:'reduce'});
+      await panel.locator('[data-act=close]').click();
+      await entry.click();
+      await shown();
+      const firstCard = await panel.locator('.sc--intro').elementHandle();
+      const cdp=await page.context().newCDPSession(page);
+      const swipe = async (x,y,dx) => {
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+        for(let step=1;step<=6;step++) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*step/6,y}]});
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      };
+      const chip=await hint.boundingBox();
+      await swipe(chip.x+chip.width/2,chip.y+chip.height/2,-box.width*.60);
+      await panel.locator('.sc--song.is-active').waitFor();
+      await faded();
+      await track.press('Home');
+      await panel.locator('.sc--intro.is-active').waitFor();
+      const secondProgress = panel.locator('[data-go="1"]');
+      assert.equal(await secondProgress.evaluate(el=>el.offsetHeight),44);
+      await secondProgress.click();
+      await panel.locator('.sc--song.is-active').waitFor();
+      await faded();
+      assert.equal(await liveCount.textContent(),'2 / 6');
+      assert.equal(await firstCard.evaluate(el=>el.isConnected),true);
+      assert.deepEqual(await panel.locator('.progress .done').evaluateAll(nodes=>nodes.map(n=>n.dataset.go)),['0']);
+      await swipe(x,y,-box.width*.60);
+      await panel.locator('.sc--tag.is-active').waitFor();
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','poster gestures stay in the deck');
+      const header=await panel.locator('.stats-head').boundingBox();
+      await swipe(header.x+header.width-32,header.y+header.height-5,-100);
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','the fixed header excludes range gestures');
+      const bottom=await panel.locator('.deck-wrap').boundingBox();
+      await swipe(bottom.x+bottom.width-34,bottom.y+bottom.height-10,-100);
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','the bottom gutter excludes range gestures');
+      await panel.locator('.sc--tag.is-active').waitFor();
+      await track.press('End');
+      await panel.locator('.sc--summary.is-active').waitFor();
+      assert.equal(await liveCount.textContent(),'6 / 6');
+      assert.equal(await hint.evaluate(el=>getComputedStyle(el).opacity),'0');
+      await panel.locator('[data-act=replay]').click();
+      await panel.locator('.sc--intro.is-active').waitFor();
+      await staysHidden();
+      await track.press('ArrowRight');
+      await panel.locator('.sc--song.is-active').waitFor();
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--song.is-active').waitFor();
+      assert.equal(await liveCount.textContent(),'2 / 6','switching range retains the current poster');
+      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true','the segmented control switches range');
+      await staysHidden();
+      await track.press('ArrowLeft');
+      await panel.locator('.sc--intro.is-active').waitFor();
+      for(const width of [360,700]) {
+        await page.setViewportSize({width,height:760});
+        for(const lang of ['zh','en','ja']) {
+          await page.evaluate(lang=>setLanguage(lang),lang);
+          const colors = new Set();
+          for(const theme of ['light','dark','blue']) {
+            await page.evaluate(theme=>applyTheme(theme),theme);
+            const measure=await panel.evaluate(el=>{
+              const cover=el.querySelector('.sc--intro'), number=cover.querySelector('[data-to]');
+              return {width:el.clientWidth,scroll:el.scrollWidth,
+                gradient:getComputedStyle(cover).backgroundImage, value:number.textContent,
+                duration:getComputedStyle(el.querySelector('.is-active .rise')).animationDuration,
+                overflowing:[...el.querySelectorAll('.sc-inner')].some(n=>n.scrollWidth>n.clientWidth+1)};
+            });
+            assert.ok(measure.scroll<=measure.width+1 && !measure.overflowing,JSON.stringify({lang,width,theme,measure}));
+            assert.ok(measure.gradient.includes('gradient')); colors.add(measure.gradient);
+            assert.equal(measure.value,'2'); assert.equal(measure.duration,'0.12s');
+          }
+          assert.equal(colors.size,3);
+          const nightText = await panel.locator('.sc--night .sc-p').textContent();
+          assert.ok(nightText.includes({zh:'唱了《Karaoke',en:'sang “Karaoke',ja:'「Karaoke'}[lang]));
+          assert.ok(!nightText.includes('2023'));
+          assert.equal(await panel.locator('.scope-chip').textContent(),{zh:'本机',en:'This device',ja:'この端末'}[lang]);
+        }
+      }
+      const intro = await panel.locator('.sc--intro').elementHandle();
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.setViewportSize({width:701,height:760});
+      assert.equal(await intro.evaluate(el=>el.closest('.deck')!==null),true,'the drag retains the deck across a breakpoint');
+      await page.mouse.up();
+      await panel.locator('.desk-scroll').waitFor();
+      assert.equal(await panel.locator('.deck-hint, .deck, .progress').count(),0);
+      assert.equal(await intro.evaluate(el=>el===document.querySelector('#play-stats .sc--intro')),true);
+      await page.setViewportSize({width:700,height:760});
+      await track.waitFor();
+      assert.equal(await intro.evaluate(el=>el===document.querySelector('#play-stats .sc--intro')),true);
+      await staysHidden();
+      sparse=true;
+      await panel.locator('[data-range=all]').click();
+      await panel.locator('[data-card=summary]').waitFor({state:'attached'});
+      assert.equal(await panel.locator('.sc').count(),3);
+      plays=0;
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('[data-card=empty]').waitFor();
+      assert.equal(await panel.locator('.deck-nav, .deck-hint, .progress:not([hidden])').count(),0);
+      assert.equal(await panel.locator('[data-act=to-all]').isVisible(),true);
+
+      // Reopen from a scrolled deck while the next reply is pending, then empty.
+      plays=2;
+      await panel.locator('[data-act=to-all]').click();
+      await secondProgress.click();
+      await panel.locator('.sc--song.is-active').waitFor();
+      const oldTrack = await panel.locator('.deck').elementHandle();
+      plays=0;
+      pending = new Promise(resolve => { release = resolve; });
+      await panel.locator('[data-act=close]').click();
+      assert.equal(await panel.count(),0);
+      await entry.click();
+      await panel.locator('.stats-skeleton').waitFor();
+      await oldTrack.evaluate(async n=>{
+        n.dispatchEvent(new Event('scroll'));
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      });
+      release();
+      await panel.locator('.sc--empty.is-active').waitFor();
+      assert.equal(await liveCount.textContent(),'1 / 1');
+
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      const exit = await panel.evaluate(el=>{
+        el.querySelector('[data-act=close]').click();
+        const style=getComputedStyle(el);
+        const result=[el.open,!!el.querySelector('.deck'),style.animationName,style.animationDuration];
+        document.getElementById('history-stats-button').click();
+        return result;
+      });
+      assert.deepEqual(exit,[true,true,'stats-panel-out','0.16s']);
+      await panel.locator('.sc--empty.is-active').waitFor();
+      await panel.evaluate(()=>new Promise(r=>setTimeout(r,200)));
+      assert.equal(await entry.getAttribute('aria-expanded'),'true');
+      await panel.locator('[data-act=close]').click();
+      await panel.waitFor({state:'detached'});
+      await page.emulateMedia({reducedMotion:'reduce'});
+      await entry.click();
+      await panel.locator('.sc--empty.is-active').waitFor();
+      const emptyBox=await track.boundingBox();
+      await swipe(emptyBox.x+emptyBox.width*.8,emptyBox.y+emptyBox.height-24,-110);
+      assert.equal(await panel.locator('[data-range="all"]').getAttribute('aria-pressed'),'true','a single poster also excludes range gestures');
+      await panel.locator('[data-range="30d"]').click();
+      await panel.locator('.sc--empty.is-active').waitFor();
+      assert.equal(await panel.locator('[data-range="30d"]').getAttribute('aria-pressed'),'true');
+      await cdp.detach();
+    }
+    await panel.locator('[data-act=close]').click();
+    assert.equal(await entry.getAttribute('aria-expanded'),'false');
+    assert.equal(await entry.evaluate(n=>n===document.activeElement),true);
+  });
+  test(role + ' Gacha scope selector saves a category or tag and draws once', {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const {page} = await open(t, chromium, role);
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    if (role === 'host') await page.locator('#work-rail-random').click();
+    else await page.setViewportSize({width: 360, height: 740});
+    let saved = {scope: 'pool', uid_weight: 50, excluded_uids: [], excluded_favlist_folders: []}, draws = 0;
+    await page.route('**/api/gatcha/pool-config*', route => {
+      if (route.request().method() === 'POST') saved = route.request().postDataJSON();
+      return route.fulfill({json: {ok: true, data: {...saved, uid_options: [{uid:'123', name:'Fixture UP', count:4}],
+        favlist_folder_options: [{id:'456', title:'Fixture folder', count:2}]}}});
+    });
+    const choices = {'category:vocaloid': 'VOCALOID fixture', 'tag:偶像': 'Idol fixture'};
+    let drawGate;
+    await page.route('**/api/gatcha/candidate*', async route => {
+      draws++;
+      await drawGate;
+      await route.fulfill({json: {ok: true, data: {bvid: 'BV1234567890', title: choices[saved.scope],
+        catalog_stale: true, catalog_reason: draws === 1 ? 'shrink_rejected' : 'shrink_accepted_after_confirm',
+        source: 'sheets', url: 'https://www.bilibili.com/video/BV1234567890'}}});
+    });
+    // This fixture exercises an already logged-in client, including its existing draw guard.
+    // The real Host's poll reports a logged-out account. Drain any response
+    // already in flight before installing the fixture's account state.
+    if (role === 'host') {
+      await page.evaluate(() => { fetchState = async () => false; });
+      await page.waitForFunction(() => !state.statePollInFlight);
+    }
+    await page.evaluate(() => {
+      state.eventSource?.close();
+      state.data.bbdown = {logged_in: true};
+      if (typeof renderGatchaWorkspace === 'function') renderGatchaWorkspace();
+      else renderGatchaView();
+    });
+    // Adding and refreshing sources lives in the separate Sources workspace.
+    const sourceInput = page.locator(role === 'host' ? '#modal-follow-uid-input' : '#sources-follow-uid-input');
+    const originalSourceInput = await sourceInput.elementHandle();
+    await sourceInput.evaluate(input => { input.value = '123456'; });
+    for (const [choice, title] of Object.entries(choices)) {
+      await page.locator('#gatcha-pool-config-toggle').click();
+      const select = page.locator('#gatcha-pool-scope');
+      const tabs = page.locator('[data-gatcha-scope-tabs]');
+      await tabs.waitFor({state: 'visible'});
+      assert.equal(await select.inputValue(), saved.scope);
+      const geometry = await tabs.evaluate(node => {
+        const r = node.getBoundingClientRect();
+        return {height: r.height, inside: [...node.children].every(tab => {
+          const b = tab.getBoundingClientRect();
+          return b.left >= r.left && b.right <= r.right + 1 && b.height === 48;
+        })};
+      });
+      assert.ok(geometry.inside && Math.abs(geometry.height - 48) < 0.5, JSON.stringify(geometry));
+      const sections = page.locator('[data-gatcha-personal-pool]');
+      const visibleSections = page.locator('[data-gatcha-personal-pool]:visible');
+      const weight = page.locator('#gatcha-pool-weight-slider');
+      const uid = page.locator('input[name="gatcha-pool-uid"]');
+      const folder = page.locator('input[name="gatcha-pool-favlist"]');
+      if (saved.scope === 'pool') {
+        await weight.focus();
+        await weight.press('Home');
+        await weight.press('ArrowRight');
+        await uid.uncheck();
+        await folder.uncheck();
+      } else {
+        assert.equal(await visibleSections.count(), 0);
+      }
+      const originalUid = await uid.elementHandle();
+      await chooseScope(page, choice);
+      assert.ok(await sections.count() >= 2);
+      assert.equal(await visibleSections.count(), 0);
+      assert.ok(await sections.evaluateAll(nodes => nodes.every(node => node.getClientRects().length === 0)));
+      await chooseScope(page, 'pool');
+      assert.equal(await visibleSections.count(), await sections.count());
+      assert.equal(await sourceInput.inputValue(), '123456');
+      assert.equal(await sourceInput.evaluate((node, original) => node === original, originalSourceInput), true);
+      assert.equal(await uid.evaluate((node, original) => node === original, originalUid), true);
+      assert.equal(await weight.inputValue(), '1');
+      assert.equal(await uid.isChecked(), false);
+      assert.equal(await folder.isChecked(), false);
+      await chooseScope(page, choice);
+      await page.locator(role === 'host' ? '#gatcha-pool-config-modal-reset' : '#gatcha-pool-config-sheet-reset').click();
+      assert.equal(await select.inputValue(), 'pool');
+      assert.equal(await weight.inputValue(), '1');
+      assert.equal(await uid.isChecked(), false);
+      assert.equal(await folder.isChecked(), false);
+      assert.equal(await uid.evaluate((node, original) => node === original, originalUid), true);
+      await originalUid.dispose();
+      await chooseScope(page, choice);
+      const save = page.locator(role === 'host' ? '#gatcha-pool-config-modal-save' : '#gatcha-pool-config-sheet-save');
+      await save.click();
+      await tabs.waitFor({state: 'hidden'});
+      assert.equal(saved.scope, choice);
+      assert.equal(saved.uid_weight, 1);
+      assert.deepEqual(saved.excluded_uids, ['123']);
+      assert.deepEqual(saved.excluded_favlist_folders, ['456']);
+      const button = page.locator(draws ? '#gatcha-retry-button' : '#gatcha-button');
+      const previous = draws;
+      let releaseDraw;
+      drawGate = new Promise(resolve => { releaseDraw = resolve; });
+      const requested = page.waitForRequest(req => new URL(req.url()).pathname === '/api/gatcha/candidate');
+      await button.evaluate(node => { node.click(); node.click(); });
+      await requested;
+      assert.equal(await button.getAttribute('aria-busy'), 'true');
+      assert.equal(await button.isDisabled(), true);
+      releaseDraw();
+      await page.waitForFunction(title => !state.gatchaDrawBusy && state.gatchaCandidate?.title === title, title);
+      const notice = await page.evaluate(role => {
+        const output = role === 'host' ? elements.gatchaMessage : (elements.toastMessage || elements.appToast);
+        return {text: output.textContent, translated: t('gatcha.' + state.gatchaCandidate.catalog_reason)};
+      }, role);
+      assert.equal(notice.text, notice.translated);
+      assert.ok(notice.text && !notice.text.startsWith('gatcha.'));
+      assert.equal(draws, previous + 1);
+      assert.equal(await button.getAttribute('aria-busy'), null);
+    }
+    await originalSourceInput.dispose();
+  });
+
+  test(role + ' history row menu honors reduced motion at its first painted frame', {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const { page } = await open(t, chromium, role, {}, role === 'host');
+    await page.locator(role === 'host' ? '#work-rail-history' : '#history-view-button').click();
+    await page.evaluate(() => {
+      state.eventSource?.close();
+      fetchState = async () => {};
+      const entries = [{
+        title: 'History fixture', requester_name: 'Alice', request_count: 1,
+        original_url: 'https://www.bilibili.com/video/BV0000000001', requested_at: 1700000000,
+      }];
+      state.data.history = entries;
+      renderHistory(entries);
+    });
+    const row = page.locator('#history-list .history-item').first();
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await page.emulateMedia({ reducedMotion });
+      const sample = await row.evaluate(node => {
+        const toggle = node.querySelector('.menu-toggle');
+        const menu = node.querySelector('.menu-content');
+        toggle.click();
+        const rect = menu.getBoundingClientRect();
+        const opacity = Number(getComputedStyle(menu).opacity);
+        const animations = menu.getAnimations().map(a => a.effect.getTiming().duration);
+        return { visible: rect.width > 0 && rect.height > 0, animations, opacity };
+      });
+      assert.equal(sample.visible, true);
+      if (reducedMotion === 'reduce') {
+        assert.deepEqual(sample.animations, []);
+        assert.equal(sample.opacity, 1);
+      } else {
+        assert.ok(sample.animations.some(duration => duration > 0), 'ordinary opening animation runs');
+      }
+      await row.locator('.menu-toggle').click();
+      await row.locator('.menu-content').waitFor({state: 'hidden'});
+    }
+  });
+}
+
+test('narrow Host Escape cancels a roster rename before closing the workspace', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, chromium, 'host', {}, true);
+  const usersTab = page.locator('#work-rail-users');
+  for (const viewport of [{width: 700, height: 600}, {width: 900, height: 700}]) {
+    await page.setViewportSize(viewport);
+    await usersTab.click();
+    await page.locator('.session-user-mode-button[data-mode="rename"]').click();
+    const anchor = page.locator('.session-user-name').filter({hasText: /^Alice$/});
+    await anchor.press('Enter');
+    const input = page.locator('#session-user-rename-input');
+    await input.fill('Unsaved');
+    await input.press('Escape');
+    await page.locator('.session-user-rename-panel').waitFor({state: 'hidden'});
+    assert.ok(await anchor.isVisible(), 'the roster must remain visible after cancelling a rename');
+    assert.ok(await anchor.evaluate(node => node === document.activeElement));
+    assert.equal(await anchor.innerText(), 'Alice');
+    await page.keyboard.press('Escape');
+    assert.equal(await anchor.isVisible(), false);
+    assert.ok(await usersTab.evaluate(node => node === document.activeElement));
+  }
+});
+
+test('Remote queue keeps retry hidden during normalization while a stalled track can retry', {
+  skip: nativeLimit && !alpha, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, chromium, 'remote');
+  await page.evaluate(() => {
+    state.eventSource?.close();
+    fetchState = async () => {};
+    const item = {display_title: 'Cache fixture', cache_status: 'downloading', cache_activity_at: 10,
+      cache_progress: 98, cache_download_current_bytes: 100, cache_download_total_bytes: 100};
+    const queueItem = (id, phase) => ({...item, id, item_incarnation_id: 'i-' + id,
+      cache_download_tracks: [{key: 'video', phase}, {key: 'audio', phase: 'ready'}]});
+    applyStateSnapshot({...state.data, state_revision: currentStateRevision() + 1,
+      playlist: [queueItem('validating', 'validating'), queueItem('stalled', 'downloading')]});
+  });
+  const validating = page.locator('.queue-item[data-id="validating"]');
+  const stalled = page.locator('.queue-item[data-id="stalled"] .queue-retry-button');
+  await validating.waitFor({state: 'visible'});
+  assert.equal(await stalled.isVisible(), false);
+  await stalled.waitFor({state: 'visible', timeout: 15000});
+  assert.equal(await validating.locator('.queue-retry-button').isVisible(), false);
+});
 
 test('native layout fixture publishes readable media after Host artifact recovery', {
   skip: nativeLimit, timeout: 60000,
@@ -220,6 +1116,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await page.screenshot({ path: path.join(screenshots, `${name}-feedback-detail.png`), clip });
     }
     await page.evaluate(() => setLocalPlayerVolumeAndMuted(.85, false));
+    // Reopening an expired category becomes visible on the next animation frame.
+    await page.waitForFunction(() => document.querySelector('#presentation-feedback [data-feedback-category="volume"].is-visible .presentation-feedback-value')?.textContent === '85%', null, { timeout: 1500 });
     assert.deepEqual(await popup.locator('.presentation-feedback-card.is-visible').evaluateAll(nodes => nodes.map(node => ({
       category: node.dataset.feedbackCategory, top: node.getBoundingClientRect().top,
     })).sort((a, b) => a.top - b.top).map(card => card.category)), ['volume', 'delay'],
@@ -253,7 +1151,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.equal(await popup.locator('[data-feedback-category^=user]').count(), 0);
     assert.equal(await page.evaluate(() => state.presentationActionFeedback.key), renamed, 'User edits remain Host toast operations');
     await page.waitForFunction(() => document.querySelector('#presentation-feedback').classList.contains('hidden'), null, { timeout: 4000 });
-    const localizedLabels = { zh: '音画延迟锁定', en: 'Audio/video delay lock', ja: '音声・映像の遅延ロック' };
+    const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '音声・映像の遅延ロック' };
     const compactGeometry = [];
     for (const [language, label] of Object.entries(localizedLabels)) {
       for (const [index, theme] of ['light', 'dark', 'blue'].entries()) {
@@ -612,17 +1510,18 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         const [first, second] = editor.list.querySelectorAll('.session-user-badge');
         if (mode === 'select') { editor.selected.add(second.dataset.userId); editor.sync(); }
         const rect = first.getBoundingClientRect(), bounds = editor.list.getBoundingClientRect();
+        const hitHeight = Number.parseFloat(getComputedStyle(first, '::before').height);
         let prevent = false;
         if (mode === 'rename') editor.dragStart({target: second, preventDefault() { prevent = true; }});
         else { editor.beginDrag(second); editor.chooseDrop(rect.left, rect.top + rect.height / 2); }
         const after = first.getBoundingClientRect(), marker = getComputedStyle(first, '::before');
-        const result = { coarse: editor.coarse, height: rect.height, inset: rect.left - bounds.left,
+        const result = { coarse: editor.coarse, height: rect.height, hitHeight, inset: rect.left - bounds.left,
           same: rect.width === after.width && rect.height === after.height,
           marked: first.classList.contains('drop-before') && rect.left + Number.parseFloat(marker.left) >= bounds.left,
           renameRejected: prevent, drag: Boolean(editor.drag) };
         editor.finishDrag(); return result;
       }, mode);
-      assert.equal(result.coarse, true); assert.equal(result.height, 44);
+      assert.equal(result.coarse, true); assert.equal(result.height, 36); assert.equal(result.hitHeight, 44);
       assert.ok(result.inset >= 7 && result.same, JSON.stringify(result));
       if (mode === 'rename') assert.ok(result.renameRejected && !result.drag, 'Rename retains its deliberate exclusion of reordering');
       else assert.equal(result.marked, true);
@@ -733,7 +1632,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       if (role === 'host') setRemoteQrPinned(true);
       else { setRemoteMenuOpen(true); setRemoteSettingsSectionOpen(true); }
     }, role);
-    const id = role === 'host' ? 'internet-remote-mode-description' : 'remote-menu-language-info';
+    const id = role === 'host' ? 'internet-remote-mode-description' : 'remote-connection-status-text';
     const bubble = page.locator(`#${id}`), button = page.locator(`button[aria-describedby="${id}"]`);
     for (const theme of ['light', 'dark', 'blue']) {
       await page.evaluate(theme => applyTheme(theme), theme);
@@ -775,6 +1674,10 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         await button.click();
         await bubble.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
         const bounds = await bubble.boundingBox();
+        assert.ok(bounds, JSON.stringify({role,language,width,height, help:await bubble.evaluate(node => ({
+          open:node.matches(':popover-open'), class:node.parentElement.className,
+          expanded:node.parentElement.querySelector('button')?.getAttribute('aria-expanded'),
+          focused:document.activeElement?.id, visibility:getComputedStyle(node).visibility}))}));
         assert.ok(bounds.x >= 7 && bounds.y >= 7 && bounds.x + bounds.width <= width - 7
           && bounds.y + bounds.height <= height - 7, `${role} ${language} ${width}x${height}: ${JSON.stringify(bounds)}`);
         await page.keyboard.press('Escape');
@@ -849,9 +1752,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.querySelector('.remote-tooltip-bubble.is-visible, .remote-tooltip-bubble.is-closing'));
     }
-    for (const id of ['remote-connection-status-text', 'remote-menu-language-info', 'remote-menu-theme-info']) {
-      await entry(page.locator(`button[aria-describedby="${id}"]`));
-    }
+    assert.equal(await page.locator('#remote-settings-content .remote-info-button').count(), 0);
+    await entry(page.locator('button[aria-describedby="remote-connection-status-text"]'));
     await page.evaluate(() => {
       setRemoteMenuOpen(false);
       state.data.current_item = { id: 'help-song', play_id: 'help-song', display_title: '歌曲', requester_name: 'Alice', cache_status: 'ready' };
@@ -873,7 +1775,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       renderQueue(state.data.playlist);
     });
     await entry(page.locator('.queue-drag-handle').first());
-    assert.equal(await page.evaluate(() => window.helpEntryFrames.length), 10);
+    assert.equal(await page.evaluate(() => window.helpEntryFrames.length), 8);
     if (fallback) return;
     await page.evaluate(() => {
       window.captureHelpEntry = false;
@@ -1229,7 +2131,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     });
     assert.equal(await transition.locator('.queue-badge-play').evaluate(node => getComputedStyle(node).display), 'none');
     assert.equal(await transition.locator('.player-delay-play-icon .queue-badge-error').evaluate(node => getComputedStyle(node).display), 'block');
-    for (const [language, heading] of [['zh', '后续点歌列表'], ['en', 'Following Request List'], ['ja', '後続の予約リスト']]) {
+    for (const [language, heading] of [['zh', '后续点歌列表'], ['en', 'Following request list'], ['ja', '後続の予約リスト']]) {
       await page.evaluate(language => { setLanguage(language); renderPresentationHostSurface(); }, language);
       assert.equal(await page.locator('#presentation-host-announcement .player-delay-heading').innerText(), heading);
       assert.equal(await page.locator('#presentation-host-announcement .player-delay-section-title').isVisible(), false);
@@ -1281,7 +2183,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
           const search = document.createElement('div'); search.className = 'search-result-owner owner-badge-label'; search.style.fontSize = '12px';
           renderOwnerBadgeLabel(search, 'UP 主 gypqj');
           const detail = document.createElement('div');
-          window.BilikaraSongDetail.renderOwnerLabel(detail, {}, 'UP 主 gypqj');
+          window.BilikaraSongDetail.renderOwnerLabel(detail, {}, 'UP 主 gypqj', [], t);
           area.append(search, detail); document.body.appendChild(area);
           const rows = [search, detail];
           if (document.documentElement.dataset.uiClient === 'remote') {
@@ -1388,3 +2290,323 @@ test('actual local-library HTTP search counts and renders unique videos across o
   assert.deepEqual(await page.evaluate(() => state.searchModeState.local.items.map(item => item.bvid)), ['BV1xx411c7mD', 'BV1z84y1p7oS', 'BV0000000001']);
   assert.equal(await page.locator('#search-results .search-result-item').count(), 3);
 });
+
+for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop Settings source options fit translated labels in their visible layout`,{
+  skip:nativeLimit,timeout:60000,
+},async t=>{
+  const {page}=await open(t,engine,'host',{},true);
+  for(const width of [700,1024]) {
+    await page.setViewportSize({width,height:800});
+    for(const language of ['en','zh','ja']) {
+      await page.evaluate(language=>setLanguage(language),language);
+      await openHostSettingControl(page,'cache-download-source-select');
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const layout=await page.locator('#cache-source-row').getAttribute('data-layout');
+      assert.ok(['inline','stacked'].includes(layout));
+      const bounds=await page.locator('#cache-source-row').evaluate(row=>{
+        const outer=row.getBoundingClientRect(),labels=[...row.children].map(n=>n.getBoundingClientRect()),
+          select=row.querySelector('select').getBoundingClientRect(),toggle=row.querySelector('.cache-hires-switch').getBoundingClientRect();
+        const text=[...row.querySelectorAll('.cache-panel-label')].map(n=>{
+          const range=document.createRange();range.selectNodeContents(n);return range.getBoundingClientRect();
+        });
+        return {inside:outer.width>0&&labels.every(r=>r.width>0&&r.left>=outer.left-1&&r.right<=outer.right+1)
+          &&select.right<=outer.right+1&&toggle.right<=outer.right+1,
+          aligned:Math.abs(text[0].left-text[1].left)<1&&Math.abs(select.right-toggle.right)<1,
+          sameRow:Math.abs(labels[0].top-labels[1].top)<1,
+          separateRows:labels[1].top>=labels[0].bottom};
+      });
+      assert.equal(bounds.inside,true,JSON.stringify({width,language,bounds}));
+      if(layout==='stacked')assert.ok(bounds.aligned&&bounds.separateRows,JSON.stringify({width,language,bounds}));
+      else assert.equal(bounds.sameRow,true);
+      await page.keyboard.press('Escape');
+    }
+  }
+});
+
+for(const engine of [chromium,webkit])for(const role of ['host','remote'])test(`${engine.name()} ${role} toast grows to 75 percent without overflowing`,{skip:nativeLimit,timeout:90000},async t=>{
+  const {page}=await open(t,engine,role,{},role==='host');
+  const toast=page.locator('#app-toast');
+  for(const width of role==='host'?[700,1920]:[320,393,1100])for(const language of ['zh','en','ja']){
+    await page.setViewportSize({width,height:900});await page.evaluate(language=>{setLanguage(language);setAppMessage(t('common.back').repeat(200));},language);
+    await toast.waitFor({state:'visible'});
+    const geometry=await toast.boundingBox();
+    assert.ok(geometry.width>=width*.74&&geometry.width<=width*.75+1,JSON.stringify(geometry));
+    assert.ok(geometry.x>=0&&geometry.x+geometry.width<=width,JSON.stringify(geometry));
+  }
+  const evidence=process.env.BILIKARA_UI_BATCH_EVIDENCE;
+  if(evidence){mkdirSync(evidence,{recursive:true});await page.setViewportSize({width:role==='host'?700:393,height:900});
+    await page.evaluate(()=>{setLanguage('zh');setAppMessage('这是一条用于检查提示宽度的测试消息。较长内容会自然换行，并且不会遮住全部页面。');});
+    await page.screenshot({path:path.join(evidence,`toast-${role}-${engine.name()}.png`)});}
+  await page.evaluate(()=>setAppMessage('完成'));
+  assert.ok((await toast.boundingBox()).width<150,'short notices retain their natural width');
+});
+
+for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) {
+  test(`${engine.name()} ${role} media-list appearance keeps requester identity, actions and row geometry`, {
+    timeout: 60000, skip: nativeLimit,
+  }, async t => {
+    const { page } = await open(t, engine, role, { reducedMotion: 'reduce' }, role === 'host');
+    const remote = role === 'remote';
+    await page.route('https://i0.hdslb.com/bfs/archive/ui-media-list-fixture.svg', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="#667b86"/><path d="M0 90L60 28l42 40 28-26 30 48" fill="#a4b4b5"/><circle cx="120" cy="23" r="9" fill="#e0d5bd"/></svg>',
+    }));
+    await page.setViewportSize(remote ? { width: 360, height: 800 } : { width: 700, height: 700 });
+    await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+    const paintFixture = page => page.evaluate(remote => {
+      state.eventSource?.close();
+      fetchState = async () => false;
+      const song = (id, name, title) => ({
+        id, display_title: title, requester_name: name, item_incarnation_id: 'inc-' + id,
+        cache_status: 'ready', cover_url: 'https://i0.hdslb.com/bfs/archive/ui-media-list-fixture.svg',
+      });
+      const current = song('current', 'Aki é', '忘れられない夏の日 — The Long Way Home');
+      const queue = [
+        song('one', 'Aki e\u0301', '长标题示例：给仍在路上的每一个人'),
+        song('two', 'Mika & <Jun>', 'NIGHT WALK (Live at the Riverside)'),
+        song('three', ' ', '春の光と街角'),
+      ];
+      const history = [{
+        ...current, requested_at: 1700000000, request_count: 2,
+        original_url: 'https://www.bilibili.com/video/BV17x411w7KC',
+      }];
+      Object.assign(state.data, { current_item: current, playlist: queue, history });
+      window.paintMediaList = () => {
+        if (remote) {
+          renderCurrentItem(current, 'local');
+          renderQueue(state.data.playlist);
+        } else {
+          renderQueueCurrent(current);
+          renderPlaylist(state.data.playlist, current, state.data.cache_policy);
+          document.getElementById('open-rating-button').disabled = false;
+        }
+        renderHistory(history);
+      };
+      paintMediaList();
+    }, remote);
+    await paintFixture(page);
+    const rows = page.locator(remote ? '.queue-item' : '#playlist .song-item');
+    const first = rows.nth(0), second = rows.nth(1), third = rows.nth(2);
+    const names = first.locator('.requester-meta'), current = page.locator(remote ? '#current-requester' : '#queue-current-requester');
+    const historical = page.locator('#history-list .requester-meta').first();
+    assert.equal(await names.getAttribute('data-requester-tone'), await current.getAttribute('data-requester-tone'));
+    assert.equal(await historical.getAttribute('data-requester-tone'), await current.getAttribute('data-requester-tone'));
+    assert.equal(await third.locator('.requester-meta').isVisible(), false);
+    assert.equal(await second.locator('.requester-name').textContent(), 'Mika & <Jun>');
+    assert.equal(await second.locator('.requester-name').locator('*').count(), 0);
+    assert.match(await names.getAttribute('title'), /Aki/);
+    assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'identity');
+    assert.equal(await page.locator('html').getAttribute('data-requester-style'), 'badge');
+
+    if (!remote) {
+      const typography = node => node.evaluate(n => {
+        const css = getComputedStyle(n);
+        return [css.fontSize, css.fontWeight, css.lineHeight, css.color];
+      });
+      assert.deepEqual(await typography(page.locator('#queue-current-title')), await typography(first.locator('.song-title')));
+      assert.deepEqual(await typography(page.locator('#queue-current-requester')), await typography(names));
+      assert.equal(await page.locator('#queue-current').evaluate(n => getComputedStyle(n).boxShadow), 'none');
+      assert.equal(await first.locator('.song-cover').isVisible(), true);
+      await first.locator('.song-cover img').evaluate(image => image.decode());
+    }
+    const toggle = second.locator('.menu-toggle');
+    const menu = second.locator('.media-row-actions');
+    const measurements = [];
+    const evidence = process.env.BILIKARA_MEDIA_LIST_EVIDENCE;
+    if (evidence) mkdirSync(evidence, { recursive: true });
+    for (const width of remote ? [360, 1024] : [700, 1440]) {
+      await page.setViewportSize({ width, height: remote ? 800 : 700 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (!await toggle.isVisible()) await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+      const originalSize = (await second.boundingBox()).height;
+      for (const theme of ['light', 'dark', 'blue']) {
+        await page.evaluate(theme => applyTheme(theme), theme);
+        await toggle.focus();
+        await page.keyboard.press('Enter');
+        await menu.waitFor({ state: 'visible' });
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        assert.equal((await second.boundingBox()).height, originalSize);
+        const commands = await menu.evaluate(panel => {
+          const box = panel.getBoundingClientRect();
+          const buttons = [...panel.querySelectorAll('button')];
+          const backgrounds = buttons.map(button => getComputedStyle(button).backgroundColor);
+          const positions = buttons.map(button => button.getBoundingClientRect().top);
+          const buttonPath = panel.querySelector('[data-action="remove"] path').getAttribute('d');
+          const button = buttons[0].getBoundingClientRect();
+          const hit = document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2);
+          const visible = panel.contains(hit);
+          return { visible, hit: hit?.className, top: box.top, position: getComputedStyle(panel).position, backgrounds, positions, buttonPath, left: box.left, right: box.right, width: innerWidth };
+        });
+        assert.ok(commands.visible && commands.left >= 0 && commands.right <= commands.width, JSON.stringify(commands));
+        assert.ok(Math.max(...commands.positions) - Math.min(...commands.positions) < 2, 'actions remain horizontal');
+        if (!remote) {
+          assert.equal(commands.backgrounds[0], commands.backgrounds[1], 'move up and down use the same fill');
+          assert.notEqual(commands.backgrounds[0], commands.backgrounds[2], 'play now has a distinct fill');
+        }
+        assert.equal(commands.buttonPath, await page.evaluate(() =>
+          new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
+        assert.equal(await toggle.evaluate(n => document.activeElement !== n), true, 'keyboard activation moves to an action');
+        const menuContrast = await controlContrast(toggle);
+        assert.ok(menuContrast.ratio >= 3, `${role} ${width} ${theme} ellipsis contrast: ${JSON.stringify(menuContrast)}`);
+        const requesterContrast = await controlContrast(names.locator('.requester-name'), await paintedBackdrop(names));
+        assert.ok(requesterContrast.ratio >= 4.5, `${role} ${theme} requester contrast: ${JSON.stringify(requesterContrast)}`);
+        measurements.push({ role, width, theme, ellipsis: menuContrast, requester: requesterContrast });
+        const skip = menu.locator('[data-action="move-next"]');
+        const wasDisabled = await skip.isDisabled();
+        await skip.evaluate(n => { n.disabled = true; });
+        await page.keyboard.press('End');
+        assert.equal(await menu.evaluate(n => document.activeElement === [...n.querySelectorAll('button:not(:disabled)')].at(-1)), true);
+        await page.keyboard.press('ArrowLeft');
+        assert.equal(await skip.evaluate(n => document.activeElement === n), false, 'horizontal navigation skips disabled actions');
+        await page.keyboard.press('Home');
+        assert.equal(await menu.evaluate(n => document.activeElement === n.querySelector('button:not(:disabled)')), true);
+        await skip.evaluate((n, value) => { n.disabled = value; }, wasDisabled);
+        await menu.locator('.primary-button').focus();
+        await assertFocusBoundary(menu.locator('.primary-button'));
+        assert.equal(await menu.locator('.primary-button').evaluate(n => {
+          const css = getComputedStyle(n);
+          return css.outlineColor === css.color && css.outlineColor !== css.backgroundColor;
+        }), true, 'a filled primary action retains a contrasting inner focus ring');
+        if (evidence) await page.screenshot({ path: path.join(evidence, `queue-${role}-${width}-${theme}-${engine.name()}.png`) });
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'hidden' });
+        assert.equal(await toggle.evaluate(n => document.activeElement === n), true, 'Escape returns to the trigger');
+      }
+    }
+
+    await page.locator(remote ? '#history-view-button' : '#work-rail-history').click();
+    const historyToggle = page.locator('#history-list .menu-toggle').first();
+    const historyMenu = page.locator('#history-list .media-row-actions').first();
+    await historyToggle.focus();
+    await page.keyboard.press('Enter');
+    await historyMenu.waitFor({ state: 'visible' });
+    assert.equal(await historyToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await historyMenu.locator('[data-action="history-remove"]').count(), remote ? 0 : 1);
+    if (!remote) assert.equal(await historyMenu.locator('[data-action="history-remove"] path').getAttribute('d'),
+      await page.evaluate(() => new DOMParser().parseFromString(BilikaraMediaList.trashIcon, 'image/svg+xml').querySelector('path').getAttribute('d')));
+    await page.keyboard.press('Escape');
+    await historyMenu.waitFor({ state: 'hidden' });
+    assert.equal(await historyToggle.evaluate(n => document.activeElement === n), true);
+    await page.locator(remote ? '#queue-view-button' : '#work-rail-queue').click();
+
+    await first.evaluate(row => { window.mediaRow = row; window.mediaName = row.querySelector('.requester-name'); });
+    if (remote) {
+      await page.locator('#remote-menu-toggle').click();
+      await page.locator('#remote-settings-toggle').click();
+    } else await page.locator('#work-rail-settings').click();
+    const switchLabel = page.locator('label[for="requester-multicolor"]');
+    const selector = page.locator('#requester-display-style');
+    for (const color of ['identity', 'theme']) {
+      if (color === 'theme') await switchLabel.click();
+      for (const appearance of ['badge', 'text']) {
+        await selector.selectOption(appearance);
+        if (!remote) await page.locator('#work-rail-queue').click();
+        for (const theme of ['light', 'dark', 'blue']) {
+          await page.evaluate(theme => applyTheme(theme), theme);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          const paints = await page.evaluate(() => {
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--settings-group-bg)';
+            document.body.append(probe);
+            const background = getComputedStyle(probe).color;
+            probe.remove();
+            const luminance = color => {
+              const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(Number).map(v => v / 255)
+                .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+              return .2126 * r + .7152 * g + .0722 * b;
+            };
+            const read = node => {
+              const name = node.querySelector('.requester-name');
+              const fill = getComputedStyle(node).backgroundColor, ink = getComputedStyle(name).color;
+              const values = [luminance(ink), luminance(fill === 'rgba(0, 0, 0, 0)' ? background : fill)].sort((a, b) => a - b);
+              return {
+                fill, ink, contrast: (values[1] + .05) / (values[0] + .05),
+                weight: getComputedStyle(name).fontWeight,
+                contextPosition: getComputedStyle(node.querySelector('.requester-context')).position,
+              };
+            };
+            const first = read(window.mediaRow.querySelector('.requester-meta'));
+            const second = read(window.mediaRow.nextElementSibling.querySelector('.requester-meta'));
+            return { first, second };
+          });
+          assert.equal(paints.first.ink === paints.second.ink, color === 'theme', `${theme} ${color}`);
+          assert.equal(paints.first.fill === 'rgba(0, 0, 0, 0)', appearance === 'text');
+          assert.equal(paints.first.contextPosition === 'absolute', appearance === 'badge');
+          for (const paint of [paints.first, paints.second]) {
+            assert.ok(paint.contrast >= 4.5, `${theme} ${color} ${appearance}: ${JSON.stringify(paint)}`);
+            if (appearance === 'text') assert.equal(paint.weight, '600');
+          }
+        }
+        if (!remote) await page.locator('#work-rail-settings').click();
+      }
+    }
+    if (evidence) writeFileSync(path.join(evidence, `contrast-${role}-${engine.name()}.json`), JSON.stringify(measurements, null, 2));
+    await page.evaluate(() => paintMediaList());
+    assert.equal(await first.evaluate(row => row === window.mediaRow && row.querySelector('.requester-name') === window.mediaName), true);
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.requesterStyle === 'text');
+    assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'theme');
+    assert.equal(await page.locator('#requester-multicolor').isChecked(), false);
+    assert.equal(await selector.inputValue(), 'text');
+
+    // Desktop's later stylesheet used to hide a shared current-row shadow
+    // regression. Exercise the actual mobile Host documents and layout owner,
+    // including landscape tablets, with the same queue fixture and assertions.
+    if (!remote) for (const platform of ['android', 'ios']) {
+      const { page: mobile } = await open(t, engine, 'host', { hasTouch: true, reducedMotion: 'reduce' }, false, platform);
+      await paintFixture(mobile);
+      const samples = [];
+      for (const viewport of [{ width: 393, height: 844 }, { width: 1440, height: 900 }]) {
+        await mobile.setViewportSize(viewport);
+        const layout = viewport.width === 393 ? 'portrait' : 'landscape';
+        await mobile.waitForFunction(layout => document.documentElement.dataset.hostLayout === layout, layout);
+        await mobile.locator(layout === 'portrait' ? '[data-android-page="queue"]' : '#work-rail-queue').click();
+        await mobile.locator('#queue-current').waitFor({ state: 'visible' });
+        for (const theme of ['light', 'dark', 'blue']) {
+          await mobile.evaluate(theme => applyTheme(theme), theme);
+          const appearance = await mobile.evaluate(() => {
+            const current = document.getElementById('queue-current');
+            const pending = document.querySelector('#playlist .song-item');
+            const typography = node => {
+              const css = getComputedStyle(node);
+              return [css.fontSize, css.fontWeight, css.lineHeight, css.color];
+            };
+            const ring = (node, column) => {
+              const css = getComputedStyle(node), border = getComputedStyle(node, '::before');
+              return { width: css.width, height: css.height, radius: css.borderRadius,
+                column: getComputedStyle(column).width, inset: border.top,
+                ringWidth: css.getPropertyValue('--queue-badge-ring-width').trim() };
+            };
+            return {
+              platform: document.documentElement.dataset.hostPlatform,
+              layout: document.documentElement.dataset.hostLayout,
+              theme: document.documentElement.dataset.theme,
+              shadow: getComputedStyle(current).boxShadow,
+              currentTitle: typography(current.querySelector('.queue-current-title')),
+              pendingTitle: typography(pending.querySelector('.song-title')),
+              currentRequester: typography(current.querySelector('.requester-meta')),
+              pendingRequester: typography(pending.querySelector('.requester-meta')),
+              currentRing: ring(current.querySelector('.queue-current-progress-badge'), current.querySelector('.queue-current-side')),
+              pendingRing: ring(pending.querySelector('.song-progress-badge'), pending.querySelector('.song-badge-column')),
+              number: pending.querySelector('.song-index-label').textContent,
+            };
+          });
+          samples.push({ viewport, ...appearance });
+          if (evidence) writeFileSync(path.join(evidence, `current-row-${platform}-${engine.name()}.json`), JSON.stringify(samples, null, 2));
+          assert.equal(appearance.platform, platform);
+          assert.equal(appearance.layout, layout);
+          assert.deepEqual(appearance.currentTitle, appearance.pendingTitle, `${platform} ${layout} ${theme}: one title role`);
+          assert.deepEqual(appearance.currentRequester, appearance.pendingRequester, `${platform} ${layout} ${theme}: one requester role`);
+          const originalRing = { width: '48px', height: '48px', radius: '50%', column: '54px', inset: '4px', ringWidth: '1.8px' };
+          assert.deepEqual(appearance.currentRing, originalRing, 'current cache ring keeps its existing geometry');
+          assert.deepEqual(appearance.pendingRing, originalRing, 'pending number ring keeps its existing geometry');
+          assert.equal(appearance.number, '1', 'the existing pending numbering is unchanged');
+          assert.equal(appearance.shadow, 'none', `${platform} ${layout} ${theme}: the current row has no elevation`);
+          if (evidence && platform === 'ios' && engine.name() === 'webkit' && layout === 'portrait' && theme === 'light') {
+            await mobile.screenshot({ path: path.join(evidence, 'current-row-ios-marked-webkit-light-393.png') });
+          }
+        }
+      }
+    }
+  });
+}

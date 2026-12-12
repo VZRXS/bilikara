@@ -37,13 +37,13 @@ rule = palette.match(new RegExp(concatenate(RegExp.escape(selector), "\\s*\\{([^
 assert.ok(contains(("--accent: " + String(accent) + ";"), rule));
 }
 },
-async test_right_dock_has_six_direct_icon_and_label_destinations() {
+async test_right_dock_has_seven_direct_icon_and_label_destinations() {
 let expected, rail;
-expected = ["queue", "history", "request", "random", "users", "settings"];
+expected = ["queue", "history", "request", "random", "users", "tools", "settings"];
 assert.deepEqual(Array.from(this.markup.matchAll(new RegExp("data-host-workspace=\"([^\"]+)\"","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1)), expected);
 rail = this.markup.match(new RegExp("<nav class=\"work-rail\".*?</nav>","s"))[0];
 assert.ok(contains("class=\"work-rail-icon\"", rail));
-assert.deepEqual(countOccurrences(rail, "<svg"), 6);
+assert.deepEqual(countOccurrences(rail, "<svg"), 7);
 assert.match(this.markup, new RegExp("id=\"host-workspace-history\".*?</aside>\\s*</section>\\s*</section>\\s*<nav class=\"work-rail\"","s"));
 assert.ok(contains(".layout > .work-rail", this.styles));
 },
@@ -108,7 +108,8 @@ assert.ok(contains("overflow-y: auto", confirm_rule));
 },
 async test_narrow_request_mode_tabs_do_not_reserve_a_status_message_column() {
 let media, mode_head, mode_tabs;
-media = this.styles.slice(sourceIndex(this.styles, "@media (max-width: 699px)"), sourceIndex(this.styles, "@media (pointer: coarse)"));
+const narrow = sourceIndex(this.styles, "@media (max-width: 699px)");
+media = this.styles.slice(narrow, sourceIndex(this.styles, "@media (pointer: coarse)", narrow));
 mode_head = media.match(new RegExp("\\.request-mode-head\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("display: flex", mode_head));
 assert.ok(!contains("grid-template-columns", mode_head));
@@ -172,7 +173,7 @@ assert.ok(contains("role=\"dialog\"", dialog));
 assert.ok(contains("aria-modal=\"true\"", dialog));
 }
 close_buttons = Array.from(this.remote_markup.matchAll(new RegExp("<button[^>]+class=\"binding-sheet-close\"[^>]*><svg class=\"close-icon\"[^>]*><path[^>]+/></svg></button>","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
-assert.deepEqual(close_buttons.length, 5);
+assert.deepEqual(close_buttons.length, 6);
 assert.ok(hasContent(Array.from(Array.from(iterableValues(close_buttons))).map((button) => (contains("data-i18n-aria-label=\"common.close\"", button))).every(Boolean)));
 sheet_rule = this.remote_styles.match(new RegExp("\\.binding-sheet\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("display: grid", sheet_rule));
@@ -221,7 +222,7 @@ assert.ok(contains("function positionRemoteContextualTooltip(wrap)", this.remote
 languages = this.translations["languages"];
 assert.deepEqual(languages["zh"]["binding.help"], "选择一个分 P 作为视频画面，再选择至少一个分 P 作为可切换的音频。");
 assert.deepEqual(languages["en"]["binding.help"], "Choose one part for the video and at least one part for the audio. You can switch between the selected audio tracks during playback.");
-assert.deepEqual(languages["ja"]["binding.help"], "映像に使うパートを1つ、音声に使うパートを1つ以上選んでください。選んだ音声は再生中に切り替えられます。");
+assert.deepEqual(languages["ja"]["binding.help"], "映像に使うパートを 1 つ、音声に使うパートを 1 つ以上選んでください。選んだ音声は再生中に切り替えられます。");
 },
 async test_queue_and_history_are_direct_and_next_is_queue_current_owned() {
 let current, history, player, queue;
@@ -247,12 +248,12 @@ let inline_rules, player_frame_rule;
 assert.doesNotMatch(this.styles, new RegExp("\\[data-active-workspace=\"(?:queue|history|request|random|users)\"\\]\\s*\\{[^}]*--host-",""));
 assert.ok(!contains("data-request-subview", this.styles));
 assert.ok(contains("--host-tool-card-width", this.styles));
-assert.ok(contains("--host-tool-card-width: minmax(380px, 1fr)", this.styles));
+assert.ok(contains("--host-tool-card-width: minmax(calc(var(--host-workspace-min-rem) * 1rem), 1fr)", this.styles));
 assert.ok(contains("grid-template-columns: minmax(0, 1.82fr) var(--host-tool-card-width)", this.styles));
 assert.ok(!contains("--host-tool-dock-width", this.styles));
 assert.ok(contains("\"compact\"", this.script));
 assert.ok(contains("\"narrow\"", this.script));
-assert.ok(contains("data-stage-controls-layout=\"inline\"", this.styles));
+assert.ok(contains("data-stage-controls-layout^=\"inline\"", this.styles));
 assert.ok(contains("id=\"stage-controls-toggle\"", this.markup));
 assert.ok(contains("id=\"stage-control-backdrop\"", this.markup));
 assert.ok(contains("id=\"stage-control-tray\"", this.markup));
@@ -269,7 +270,7 @@ assert.ok(contains("--stage-frame-inline-size", player_frame_rule));
 assert.ok(contains("data-i18n=\"player.controls\"", this.markup));
 assert.ok(contains("stageControlTrayDirection", this.script));
 assert.ok(contains("spaceBelow", this.script));
-inline_rules = this.styles.slice(sourceIndex(this.styles, ".app-shell[data-stage-controls-layout=\"inline\"] .left-column > .player-panel"), sourceIndex(this.styles, ".host-workspace-region {", sourceIndex(this.styles, ".app-shell[data-stage-controls-layout=\"inline\"] .left-column > .player-panel")));
+inline_rules = this.styles.slice(sourceIndex(this.styles, ".app-shell[data-stage-controls-layout^=\"inline\"] .left-column > .player-panel"), sourceIndex(this.styles, ".host-workspace-region {", sourceIndex(this.styles, ".app-shell[data-stage-controls-layout^=\"inline\"] .left-column > .player-panel")));
 assert.ok(contains(".stage-controls-toggle", inline_rules));
 assert.ok(contains(".stage-control-tray-head", inline_rules));
 assert.ok(contains("display: none", inline_rules));
@@ -278,7 +279,7 @@ assert.ok(contains("state.stageControlInlineCollapsed = false", this.script));
 },
 async test_narrow_tool_card_uses_measured_resident_or_bottom_overlay_geometry() {
 let narrow_rules;
-narrow_rules = this.styles.slice(lastSourceIndex(this.styles, "@media (max-width: 1179px)"), undefined);
+narrow_rules = this.styles.slice(lastSourceIndex(this.styles, "/* CSS and stage fitting use the same measured Desktop/Tablet admission. */"), undefined);
 assert.ok(contains("grid-template-rows: minmax(0, 1fr)", narrow_rules));
 assert.ok(contains("position: absolute", narrow_rules));
 assert.ok(contains("inset: auto 0 0", narrow_rules));
@@ -376,14 +377,20 @@ assert.ok(contains("border: 0", control_rows));
 aligned_controls = this.styles.match(new RegExp("\\.stage-extended-controls \\.av-sync-controls,\\s*\\.stage-extended-controls \\.volume-controls\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("width: max-content", aligned_controls));
 assert.ok(contains("justify-self: end", aligned_controls));
-inline_tray = this.styles.match(new RegExp("\\.app-shell\\[data-stage-controls-layout=\"inline\"\\] \\.stage-control-tray\\s*\\{([^}]*)\\}",""))[1];
+inline_tray = this.styles.match(new RegExp("\\.app-shell\\[data-stage-controls-layout\\^=\"inline\"\\] \\.stage-control-tray\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("z-index: 7", inline_tray));
 gatcha_rail = this.markup.match(new RegExp("id=\"work-rail-random\"(?<body>.*?)</button>","s")).groups["body"];
 assert.ok(contains("<rect", gatcha_rail));
 assert.ok(countOccurrences(gatcha_rail, "<circle") >= 5);
 idle_view = this.markup.match(new RegExp("id=\"gatcha-init-view\"(?<body>.*?)</section>","s")).groups["body"];
-assert.ok(contains("<div class=\"gatcha-icon\" aria-hidden=\"true\">🎲</div>", idle_view));
+// The shared pixel dice stage replaced the per-view glyph; it keeps the dice
+// glyph as its fallback, stays decorative and precedes the idle view.
+const dice_stage = this.markup.match(new RegExp("<div id=\"gatcha-dice\" class=\"gatcha-dice\" aria-hidden=\"true\">(?<body>.*?)</div>","s")).groups["body"];
+assert.ok(contains("<span class=\"gatcha-dice-fallback\">🎲</span>", dice_stage));
+assert.ok(sourceIndex(this.markup, "id=\"gatcha-dice\"") < sourceIndex(this.markup, "id=\"gatcha-init-view\""));
+assert.ok(!contains("gatcha-icon", idle_view));
 assert.ok(!contains("<svg", idle_view));
+assert.ok(!contains("<svg", dice_stage));
 },
 async test_empty_player_uses_one_i18n_key_before_and_after_runtime_render() {
 let empty_renderer, expected;
@@ -458,14 +465,18 @@ for (const declaration of iterableValues(["position: fixed;", "inset: 0;", "padd
 assert.ok(contains(declaration, fullscreen_rule));
 }
 },
-async test_fullscreen_exit_combines_remote_qr_and_touch_safe_exit() {
+async test_fullscreen_exit_and_phone_qr_have_separate_actions() {
 let declaration, fullscreen_popover, fullscreen_popover_end, fullscreen_popover_start, links, marker;
 for (const marker of iterableValues(["id=\"player-fullscreen-control\"", "id=\"player-fullscreen-remote-popover\"", "id=\"player-fullscreen-remote-qr-image\"", "id=\"player-fullscreen-public-meta\"", "id=\"player-fullscreen-public-qr-image\"", "id=\"player-fullscreen-public-password\"", "class=\"fullscreen-enter-icon\"", "class=\"fullscreen-phone-icon\"", "class=\"fullscreen-exit-icon\""])) {
 assert.ok(contains(marker, this.markup));
 }
-for (const marker of iterableValues(["function setPlayerFullscreenRemotePinned", "function playerFullscreenActivationUsesTouch", "function syncPlayerFullscreenExpandedWidth", "setPlayerFullscreenRemotePinned(true)", "playerFullscreenPublicMeta"])) {
+for (const marker of iterableValues(["function setPlayerFullscreenRemotePinned", "function syncPlayerFullscreenExpandedWidth", "playerFullscreenPublicMeta"])) {
 assert.ok(contains(marker, this.script));
 }
+const exitHandler = this.script.slice(sourceIndex(this.script, 'elements.playerFullscreenButton?.addEventListener("click"'), sourceIndex(this.script, 'elements.remoteUrlLink,', sourceIndex(this.script, 'elements.playerFullscreenButton?.addEventListener("click"')));
+assert.ok(contains("await togglePlayerFullscreen()", exitHandler));
+assert.ok(contains("setPlayerFullscreenRemotePinned(false)", exitHandler));
+assert.ok(!contains("setPlayerFullscreenRemotePinned(true)", exitHandler));
 fullscreen_popover_start = sourceIndex(this.markup, "<div class=\"fullscreen-remote-popover remote-access-popover\"");
 fullscreen_popover_end = sourceIndex(this.markup, "<div class=\"player-frame\"", fullscreen_popover_start);
 fullscreen_popover = this.markup.slice(fullscreen_popover_start, fullscreen_popover_end);
@@ -569,7 +580,7 @@ for (const permission of iterableValues(["core:window:allow-close", "core:window
 assert.ok(contains(permission, main_capability["permissions"]));
 }
 macos = JSON.parse(readFileSync(path.join(path.join(ROOT, "src-tauri"), "tauri.macos.conf.json"), "utf8"))["app"]["windows"][0];
-assert.deepEqual(macos["titleBarStyle"], "Overlay");
+assert.deepEqual(macos["titleBarStyle"], "Transparent");
 assert.ok(hasContent(macos["hiddenTitle"]));
 assert.ok(contains("id=\"window-controls\"", this.markup));
 assert.ok(contains("initializeWindowChrome", this.script));
@@ -577,7 +588,8 @@ assert.ok(contains("initializeWindowChrome", this.script));
 async test_integrated_titlebar_and_followed_sources_use_peer_sizing() {
 let brand_rule, eyebrow_rule, request_follow_grids, request_follow_name, rule, shell_rule, title_rule, topbar_rule, transition_out_rule, transition_styles, value, values, window_controls;
 shell_rule = Array.from(this.styles.matchAll(new RegExp("^\\.app-shell\\s*\\{([^}]*)\\}","gm")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1)).at((-1));
-assert.ok(contains("padding: 0 var(--host-shell-padding-inline) 12px", shell_rule));
+assert.ok(contains("padding: 0 var(--host-shell-padding-inline) var(--host-shell-padding-bottom)", shell_rule));
+assert.ok(contains("--host-shell-padding-bottom: 12px", this.styles));
 brand_rule = Array.from(this.styles.matchAll(new RegExp("^\\.host-brand\\s*\\{([^}]*)\\}","gm")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1)).at((-1));
 assert.ok(contains("min-width: 142px", brand_rule));
 assert.ok(contains("display: flex", brand_rule));
@@ -606,7 +618,7 @@ assert.ok(!contains("translateY", transition_styles));
 assert.ok(contains("background-color 150ms ease-out", this.styles));
 assert.ok(!contains("syncHostWorkspaceRailHighlight", this.script));
 assert.ok(contains("renderHostWorkspaceSelection({ measureNarrowLayout: false })", this.script));
-assert.ok(contains("const inlineControls = narrowShell", this.script));
+assert.ok(contains("const inlineControls = scrollableControlsFit || (narrowShell", this.script));
 request_follow_grids = Array.from(this.styles.matchAll(new RegExp("#host-workspace-request \\.follow-up-grid,\\s*\\.request-workspace \\.follow-up-grid\\s*\\{([^}]*)\\}","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
 assert.ok(hasContent(Array.from(Array.from(iterableValues(request_follow_grids))).map((rule) => (contains("min(100%, 112px)", rule))).some(Boolean)));
 request_follow_name = this.styles.match(new RegExp("#host-workspace-request \\.follow-up-name,\\s*\\.request-workspace \\.follow-up-name\\s*\\{([^}]*)\\}",""))[1];
@@ -629,6 +641,12 @@ assert.ok(contains('background: transparent', drag)); assert.ok(contains('box-sh
 const slot = this.styles.match(/\.session-user-trash-slot\s*\{([^}]*)\}/)[1];
 assert.ok(contains('width: 52px', slot)); assert.ok(contains('height: 52px', slot));
 assert.ok(52 >= 44 * 1.15); assert.ok(contains('grid-template-rows: minmax(0, 1fr) 52px', this.styles));
+const sources = readFileSync(path.join(ROOT, 'static/source-removal.css'), 'utf8');
+const sourceSlot = sources.match(/\.source-trash-slot\s*\{([^}]*)\}/)[1];
+assert.ok(contains('width: 52px', sourceSlot)); assert.ok(contains('height: 52px', sourceSlot));
+assert.match(sources,/\.source-tools \.source-remove-selected\.drag-over\s*\{\s*transform: scale\(1\.15\)/);
+assert.match(sources,/\.source-frame-footer\s*\{[^}]*gap: 0;/);
+assert.doesNotMatch(sources,/\.source-frame-footer[^{}]*\{[^}]*gap: 4px/);
 assert.ok(contains('this.drag?.image?.remove()', editor));
 },
 async test_audio_variants_are_persistent_and_expand_as_one_popup() {
@@ -702,7 +720,7 @@ assert.deepEqual(this.translations["languages"]["zh"]["settings.workspaceTag"], 
 assert.deepEqual(this.translations["languages"]["en"]["settings.workspaceTag"], "设置");
 assert.deepEqual(this.translations["languages"]["ja"]["settings.workspaceTag"], "Settings");
 assert.deepEqual(this.translations["languages"]["zh"]["service.bbdownLogin"], "Bilibili 登录");
-assert.deepEqual(this.translations["languages"]["ja"]["common.resetShort"], "Reset");
+assert.deepEqual(this.translations["languages"]["ja"]["common.resetShort"], "戻す");
 narrow_settings = this.styles.slice(lastSourceIndex(this.styles, "/* Settings keeps the wide layout's"), sourceIndex(this.styles, ".request-quick-view #requester-select[hidden]"));
 assert.ok(contains("flex-direction: row", narrow_settings));
 assert.ok(contains("justify-content: space-between", narrow_settings));
@@ -725,7 +743,7 @@ assert.ok(contains("closest(\"[data-tauri-drag-region]\")", chrome));
 assert.ok(contains("appWindow.toggleMaximize()", chrome));
 },
 async test_request_feedback_uses_persistent_prerequisite_and_action_toasts() {
-let discover_controls, lark_search, local_search, message_surfaces, notice, session_empty, source_messages, source_panel, values;
+let discover_controls, shared_search, local_search, message_surfaces, notice, session_empty, source_messages, source_panel, values;
 assert.ok(contains("id=\"request-session-user-notice\"", this.markup));
 assert.ok(contains("data-i18n=\"session.empty\"", this.markup));
 notice = this.styles.match(new RegExp("^\\.request-session-user-notice\\s*\\{([^}]*)\\}","m"))[1];
@@ -763,14 +781,16 @@ assert.ok(contains("display: flex", source_panel));
 assert.ok(contains("flex-direction: column", source_panel));
 source_messages = this.script.slice(sourceIndex(this.script, "function setMessageForSource"), sourceIndex(this.script, "function setAppMessage"));
 assert.ok(contains("setAppMessage(message, true)", source_messages));
-lark_search = this.script.slice(sourceIndex(this.script, "async function handleLarkSearchSubmit"), sourceIndex(this.script, "elements.larkSearchForm?.addEventListener"));
-assert.ok(contains("hideLarkSearchResults()", lark_search));
-assert.ok(!contains("t(\"search.larkNoResultsLong\")", lark_search));
+shared_search = this.script.slice(sourceIndex(this.script, "async function handleSharedSearchSubmit"), sourceIndex(this.script, "elements.sharedSearchForm?.addEventListener"));
+assert.ok(contains("hideSharedSearchResults()", shared_search));
+assert.ok(!contains("t(\"search.sharedNoResultsLong\")", shared_search));
 local_search = this.script.slice(sourceIndex(this.script, "elements.searchForm?.addEventListener(\"submit\""), sourceIndex(this.script, "elements.searchQuery?.addEventListener(\"input\""));
 assert.ok(contains("hideSearchResults()", local_search));
 for (const values of iterableValues(Object.values(this.translations["languages"]))) {
-assert.ok(hasContent(values["search.larkNoResults"]));
-assert.notDeepEqual(values["search.larkPartialNoResults"], values["search.larkNoResults"]);
+assert.ok(hasContent(values["search.sharedNoResults"]));
+assert.equal(Object.hasOwn(values, "search.sharedPartialNoResults"), false);
+assert.equal(Object.hasOwn(values, "search.larkPartialNoResults"), false);
+assert.ok(hasContent(values["search.sharedSearching"]));
 }
 discover_controls = this.styles.match(new RegExp("\\.request-discover-view \\.tag-browser-search input,\\s*\\.request-discover-view \\.tag-browser-search button\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("height: var(--host-control-height)", discover_controls));
@@ -878,7 +898,7 @@ assert.ok(contains(phrase, this.design));
 test("HostBuildReviewRepairTest.test_progress_revisions_do_not_invalidate_workspace_rendering", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_progress_revisions_do_not_invalidate_workspace_rendering(); });
 test("HostBuildReviewRepairTest.test_runtime_settings_account_and_media_status_presentation", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_runtime_settings_account_and_media_status_presentation(); });
 test("HostBuildReviewRepairTest.test_host_and_remote_share_one_theme_accent_palette", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_host_and_remote_share_one_theme_accent_palette(); });
-test("HostBuildReviewRepairTest.test_right_dock_has_six_direct_icon_and_label_destinations", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_right_dock_has_six_direct_icon_and_label_destinations(); });
+test("HostBuildReviewRepairTest.test_right_dock_has_seven_direct_icon_and_label_destinations", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_right_dock_has_seven_direct_icon_and_label_destinations(); });
 test("HostBuildReviewRepairTest.test_restore_banner_floats_without_reserving_a_shell_row", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_restore_banner_floats_without_reserving_a_shell_row(); });
 test("HostBuildReviewRepairTest.test_host_global_viewport_layers_are_semantic_and_ordered", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_host_global_viewport_layers_are_semantic_and_ordered(); });
 test("HostBuildReviewRepairTest.test_request_actions_use_toasts_and_duplicate_confirm_measures_real_height", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_request_actions_use_toasts_and_duplicate_confirm_measures_real_height(); });
@@ -899,7 +919,7 @@ test("HostBuildReviewRepairTest.test_sources_and_pool_use_direct_compact_respons
 test("HostBuildReviewRepairTest.test_discover_hierarchy_uses_one_local_scroll_owner_per_level", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_discover_hierarchy_uses_one_local_scroll_owner_per_level(); });
 test("HostBuildReviewRepairTest.test_follow_owner_detail_assigns_scrolling_to_cards_only", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_follow_owner_detail_assigns_scrolling_to_cards_only(); });
 test("HostBuildReviewRepairTest.test_player_fullscreen_overrides_persistent_card_and_webkit_insets", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_player_fullscreen_overrides_persistent_card_and_webkit_insets(); });
-test("HostBuildReviewRepairTest.test_fullscreen_exit_combines_remote_qr_and_touch_safe_exit", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_fullscreen_exit_combines_remote_qr_and_touch_safe_exit(); });
+test("HostBuildReviewRepairTest.test_fullscreen_exit_and_phone_qr_have_separate_actions", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_fullscreen_exit_and_phone_qr_have_separate_actions(); });
 test("HostBuildReviewRepairTest.test_fullscreen_address_updates_disable_stale_links_and_use_external_open", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_fullscreen_address_updates_disable_stale_links_and_use_external_open(); });
 test("HostBuildReviewRepairTest.test_stage_density_prefers_full_frame_and_checks_group_overflow", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_stage_density_prefers_full_frame_and_checks_group_overflow(); });
 test("HostBuildReviewRepairTest.test_platform_specific_tauri_chrome_is_explicit", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_platform_specific_tauri_chrome_is_explicit(); });

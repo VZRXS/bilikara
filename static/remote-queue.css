@@ -76,20 +76,6 @@
   -webkit-line-clamp: 2;
 }
 
-.queue-requester {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent-deep);
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-}
 
 .queue-note {
   margin-top: 0;
@@ -162,7 +148,7 @@
   display: block;
 }
 
-.queue-drag-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.queue-drag-handle:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 
 .queue-state {
   grid-area: 2 / 1;
@@ -360,11 +346,6 @@
   line-height: 1.35;
 }
 
-.queue-requester {
-  min-height: 26px;
-  padding: 0 10px;
-  font-size: 12px;
-}
 
 .queue-note,
 .queue-note.hidden {
@@ -414,7 +395,6 @@
   border-radius: 22px;
   padding: 6px;
   box-shadow: var(--queue-menu-shadow);
-  backdrop-filter: blur(12px);
   z-index: 100;
   display: flex;
   flex-wrap: nowrap;
@@ -425,6 +405,12 @@
 
 .menu-content.no-animate {
   animation: none !important;
+}
+
+/* The queue panel already blurs the page behind these nested menus. */
+#remote-shell .queue-panel .menu-content {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .menu-content button {
@@ -487,18 +473,7 @@
   display: contents;
 }
 
-.queue-requester,
-.history-requester {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
-.queue-requester {
-  line-height: 26px;
-}
 
 .menu-toggle svg {
   width: 18px;

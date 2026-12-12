@@ -18,7 +18,7 @@
 </table>
 
 > [!NOTE]
-> 自 v0.8.0 系列起提供 Android Host 测试版 APK。后续计划推出 Android 正式版及 iOS 版，具体版本与时间待定。
+> 自 v0.8.0 系列起提供 Android Host 测试版 APK。当前源码也已包含独立的 iOS Host 和 Actions 的 IPA 构建入口；未签名 IPA 需自行完成签名与安装。构建通过不等于真机、投屏或后台播放验收，版本与能力边界见 [Android Host](docs/android-host-beta.md) 和 [iOS Host](docs/ios-host.md)。
 > Android 版要求 WebView 111 及以上，Android 14 及以上系统通常满足要求；兼容模式最低适配 WebView 83（Android 11 初始版本）。实际兼容性取决于设备的 WebView。
 
 > [!IMPORTANT]
@@ -28,7 +28,7 @@
 
 1. 桌面端从 [Releases](https://github.com/VZRXS/bilikara/releases) 下载并解压对应平台的完整包，Windows 打开 `bilikara-desktop.exe`，macOS 打开 `bilikara-desktop.app`；Android 端安装与设备架构匹配的测试版 APK。
 2. 在「本场用户」添加参与者，选择点歌人，再粘贴 Bilibili / YouTube 视频链接或 BV / av 号；也可搜索和浏览曲库。缓存完成后开始播放。
-3. 手机与电脑连接同一网络，打开电脑右上角「手机点歌」并扫码。异地使用时，先创建公网房间，再通过公网入口和房间密码连接。
+3. 点歌手机与 Host 连接同一网络，打开 Host 的「手机点歌」并扫码。Host 可以运行在电脑或移动设备上；Remote 是点歌与控制页面，投屏房间是接收设备。异地使用时，先创建公网房间，再通过公网入口和房间密码连接。
 
 > [!NOTE]
 > **macOS 首次打开被系统拦截时**，先尝试打开 App，再前往「系统设置 → 隐私与安全性 → 安全性」，找到 bilikara 并点击「仍要打开」，按系统提示确认。完成一次授权后即可正常启动。
@@ -112,14 +112,16 @@
 
 ## 设置与维护
 
-「运行设置」可扫码登录 Bilibili、选择清晰度与下载器、调整缓存数量和切歌延迟；「设置」可切换中英日语言、三种主题，以及检查更新、查看公告和导出诊断信息。
+桌面「运行设置」保留 Bilibili 登录、缓存占用与数量、切歌延迟、清晰度、优先 Hi-Res 和新点歌曲默认音轨；手机 Host 在「我的」使用同一组快调。播放引擎、下载器和自动重置音画延迟位于「设置 → 播放与下载」，快调中的「播放与下载设置」可直接进入该分组。
 
-原生 Host 会保留自动检查与预览版选择；开启自动检查后，每次启动检查一次，已有更新操作时等待结束后补查。详见[升级与更新说明](docs/upgrading.md)。
+桌面右侧栏的「工具设备」独立管理投屏设备和局域网耳返；手机底部仍保留五个入口，这两个工具放在「我的 → 设置」最上方。设置中的「高级与系统维护」卡片保留应用更新、播放恢复、诊断和数据管理子组。「设置 → 外观」还可选择点歌人的多色／主题色与标签／文字显示，默认使用多色标签。
+
+开启自动检查后，每次启动检查一次，已有更新操作时等待结束后补查。桌面和 Android 在应用私有设置中保留自动检查与预览版选择；iOS 当前仍使用网页来源存储，并只提供版本检查和前往 GitHub Release，不负责 IPA 下载、签名或安装。详见[升级与更新说明](docs/upgrading.md)。
 
 <table>
   <tr>
     <td width="35%" align="center" valign="top">
-      <img src="images/server_settings.png" alt="运行设置菜单：下载、缓存和 Bilibili 扫码登录" width="100%"><br>
+      <img src="images/server_settings.png" alt="运行设置菜单示例：缓存快调和 Bilibili 扫码登录" width="100%"><br>
       <sub>运行设置与扫码登录</sub>
     </td>
     <td width="65%" align="center" valign="top">
@@ -130,18 +132,20 @@
 </table>
 
 - 歌曲会提前缓存，失败后可重试；退出后清理播放缓存，歌单和播放器设置会保留。
-- 默认使用内置 Rust Native，也可选择 BBDown 或 DownKyi / aria2c。Bilibili 登录二维码过期后自动刷新，凭据保存在本机，请勿分享登录凭据或完整数据目录。
+- 默认使用内置 Rust Native，也可选择 DownKyi / aria2c。BBDown 自 v0.9 起已弃用，不再随应用提供；旧版保存的 BBDown 下载源会显示为不可用，需要手动改选。Bilibili 登录二维码过期后自动刷新，凭据保存在本机，请勿分享登录凭据或完整数据目录。
 - Hi-Res 与清晰度都在新建下载任务时生效，不会中断正在下载的任务或自动重下已缓存歌曲。[自动音量（实验性功能）](docs/automatic-volume.md)默认关闭，须由 Host 明确设定基准。
 - 遇到播放或启动问题，可在设置中导出诊断包。Windows 数据位于应用旁的 `runtime/data/`；macOS 位于 `~/Library/Application Support/bilikara/data/`。
 
 ## 开发
 
-桌面版使用 Rust 后端与 Tauri 窗口，Host / Remote 共用网页界面。构建步骤、依赖和运行参数集中在以下文档：
+当前桌面、Android 和 iOS Host 共用 Rust 后端与网页组件，Rust AppState 是业务状态的唯一权威；Tauri 与平台适配器处理窗口、设备、权限和生命周期。移动端在应用进程内运行 Host。开发入口、验证范围和目录职责见 [AGENTS.md](AGENTS.md)，具体指南如下：
 
 - [原生桌面与本地构建](docs/native-desktop.md) · [macOS 开发包验收](docs/macos_testing.md)
-- [媒体依赖与打包](media-libav/PACKAGING.md) · [构建工作流](.github/workflows/ci-bundle.yml)
+- [Android Host](docs/android-host-beta.md) · [iOS Host](docs/ios-host.md)
+- [媒体依赖与打包](media-libav/PACKAGING.md) · [CI、Bundle 与平台验证](docs/ci.md)
+- [共享 UI 规范](docs/v0.9-ui-design-audit.md) · [组件所有权](docs/ui/component-ownership.md)
 - [版本路线图](docs/version-roadmap.md) · [共享曲库](docs/shared-catalog.md)
-- [Source 开发与兼容边界](docs/source-compatibility.md)
+- [deprecated 旧 Python Host 与兼容测试](docs/source-compatibility.md)
 
 ## 致谢
 

@@ -31,7 +31,7 @@ async test_developer_mode_exposes_maintenance_workflow_triggers() {
 let frontend, html, server;
 html = readFileSync(path.join(path.join(ROOT, "static"), "index.html"), "utf8");
 frontend = readFileSync(path.join(path.join(ROOT, "static"), "app.js"), "utf8");
-server = readFileSync(path.join(path.join(ROOT, "bilikara"), "server.py"), "utf8");
+server = readFileSync(path.join(path.join(ROOT, "deprecated", "bilikara"), "server.py"), "utf8");
 assert.deepEqual(countOccurrences(html, "data-catalog-tool=\"maintenance\""), 1);
 assert.ok(!contains("data-target=\"maintenance\"", html));
 assert.deepEqual(countOccurrences(html, "data-catalog-tool=\"review\""), 1);

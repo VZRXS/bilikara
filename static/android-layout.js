@@ -37,6 +37,8 @@
       load: () => call("get-preferences"),
       saveLayout: mode => layouts.includes(mode) ? call("set-layout", mode) : Promise.reject(new Error("invalid_layout")),
       saveOrientation: mode => orientations.includes(mode) ? call("set-orientation", mode) : Promise.reject(new Error("invalid_orientation")),
+      setLayoutDirection: mode => mode === "system" || mode === "portrait"
+        ? call("set-layout-direction", mode) : Promise.reject(new Error("invalid_orientation")),
       close() {
         closed = true;
         for (const request of pending.values()) {

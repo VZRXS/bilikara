@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
 const {once} = require("node:events");
+const {releaseAll} = require("./release_all.cjs");
 const {createInterface} = require("node:readline");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -250,10 +251,22 @@ async function capture(name, target) {
   await page.evaluate(()=>downloadHistoryExport("csv","history",50));
   assert.ok((await download).suggestedFilename().endsWith(".csv"));
   await capture("desktop-queue.png",page);
-  // Real history records through the metadata/add route, enough to exercise ZIP.
+  // Real played records through metadata/add and browser playback, enough for ZIP.
+  // Merely making a downloading song current must not create a played record.
   for(let n=0;n<51;n++) await okay("/api/playlist/add",{url:`https://www.bilibili.com/video/BV1xx411c7${String(n).padStart(2,"0")}`,requester_name:"Desktop Fixture"});
   let queue=await okay("/api/state");
-  for(let n=0;n<51;n++) queue=await okay("/api/player/next",{playback_generation:queue.playback_generation});
+  const advanceDelay=queue.player_settings.song_advance_delay_seconds;
+  // The bulk export setup needs real starts, not 51 ordinary inter-song waits.
+  await okay("/api/player/advance-delay",{delay_seconds:0});
+  for(let n=0;n<51;n++) {
+    await page.waitForFunction(id=>state.data?.current_item?.id===id
+      && state.data.current_item_started
+      && state.data.session_played.some(entry=>entry.item_id===id)
+      && document.querySelector("video")?.currentTime>0.1,queue.current_item.id,{timeout:25000});
+    queue=await okay("/api/player/next",{playback_generation:queue.playback_generation});
+  }
+  await okay("/api/player/advance-delay",{delay_seconds:advanceDelay});
+  assert.ok(queue.session_played.length>=51);
   const zip=await host.request.get(ready.baseUrl+"/api/playlist/export?format=image&source=played&page_size=50");
   assert.equal(zip.status(),200);assert.equal(zip.headers()["content-type"],"application/zip");
   const zipBytes=await zip.body();assert.equal(zipBytes.subarray(0,4).toString("hex"),"504b0304");
@@ -305,4 +318,4 @@ async function capture(name, target) {
   assert.deepEqual(errors,[]);
   await fs.writeFile(path.join(evidence,"browser-summary.json"),JSON.stringify({passed:true,entry:"bilikara-desktop-host",pythonBackend:false,desktop:[1440,1000],remote:[375,812],login:true,binding:["automatic","manual"],nativeCache:true,playback:true,seek:true,trackSwitch:true,next:true,staleNext:true,metadataConcurrency:true,exports:["csv","png","zip"],lanHttp:true,internetProtocolSimulation:true,realDataChannel:false,physicalCrossNetwork:false,restartRestore:true,inFlightLoginCancellation:true,fifoHeadAck:true,pitchOutputRecovery:true,consoleErrors:errors},null,2));
   console.log("Desktop Rust entry/browser core loop passed (synthetic offline fixtures).");
-})().catch(async e=>{console.error((e.stack || e.message).replace(/https?:\/\/\S+/g,"[URL]"));if(page){console.error(await page.evaluate(()=>({video:(()=>{const v=document.querySelector("video");return v?{time:v.currentTime,ready:v.readyState,paused:v.paused,error:v.error?.message}:null})(),audio:(()=>{const v=document.querySelector("audio");return v?{time:v.currentTime,ready:v.readyState,paused:v.paused,error:v.error?.message}:null})(),session:state.hostPlaybackSession?{phase:state.hostPlaybackSession.phase,ready:state.hostPlaybackSession.readyCommitted,claim:state.hostPlaybackSession.ownershipClaimed,intent:state.hostPlaybackSession.logicalPlayIntent}:null,start:state.localPlaybackStartState,diagnostics:state.data?.diagnostics,message:state.data?.current_item?.cache_message,toast:document.querySelector("#app-toast")?.textContent})).catch(()=>({})));await capture("failure.png",page).catch(()=>{});}console.error(errors,stderr);process.exitCode=1;}).finally(async()=>{releaseClaim?.();releaseAcks?.();if(page&&!page.isClosed())await page.unrouteAll({behavior:"wait"});if(browser)await browser.close();if(server?.exitCode===null){server.kill("SIGTERM");await once(server,"exit");}});
+})().catch(async e=>{console.error((e.stack || e.message).replace(/https?:\/\/\S+/g,"[URL]"));if(page){console.error(await page.evaluate(()=>({video:(()=>{const v=document.querySelector("video");return v?{time:v.currentTime,ready:v.readyState,paused:v.paused,error:v.error?.message}:null})(),audio:(()=>{const v=document.querySelector("audio");return v?{time:v.currentTime,ready:v.readyState,paused:v.paused,error:v.error?.message}:null})(),session:state.hostPlaybackSession?{phase:state.hostPlaybackSession.phase,ready:state.hostPlaybackSession.readyCommitted,claim:state.hostPlaybackSession.ownershipClaimed,intent:state.hostPlaybackSession.logicalPlayIntent}:null,start:state.localPlaybackStartState,diagnostics:state.data?.diagnostics,message:state.data?.current_item?.cache_message,toast:document.querySelector("#app-toast")?.textContent})).catch(()=>({})));await capture("failure.png",page).catch(()=>{});}console.error(errors,stderr);process.exitCode=1;}).finally(()=>releaseAll([()=>releaseClaim?.(),()=>releaseAcks?.(),()=>page&&!page.isClosed()&&page.unrouteAll({behavior:"wait"}),()=>browser?.close(),async()=>{if(server?.exitCode===null){server.kill("SIGTERM");await once(server,"exit");}}]));

@@ -20,28 +20,92 @@
     analyzing: 'automaticVolume.reason.analyzing', muted: 'automaticVolume.reason.muted',
     reference_volume: 'automaticVolume.reason.reference_volume', draft: 'automaticVolume.reason.draft',
   };
+  // Inline -/+ snap to the 10% grid: 53 -> 60 / 50, 60 -> 70 / 50.
+  function snapStep(percent, direction, limit = 500) {
+    const current = bounded(percent);
+    const next = direction > 0
+      ? Math.floor(current / 10) * 10 + 10
+      : Math.ceil(current / 10) * 10 - 10;
+    return Math.max(0, Math.min(Math.min(500, limit), next));
+  }
   const songResetHandlers = new WeakMap();
+  const inlineStepRenderers = new WeakMap();
   const automaticRenderers = new WeakMap();
+  const availabilityRenderers = new WeakMap();
+  const automaticEvents = [];
   function refreshAutomatic(slider) { automaticRenderers.get(slider)?.(); }
+  function renderAvailability(slider, unavailable, output) {
+    return availabilityRenderers.get(slider)?.(unavailable, output);
+  }
+
+  function networkVolumeUnavailable(output) {
+    return receiverReconnecting(output)
+      || (output?.target === "purek" && !["host_gain", "receiver"].includes(output.volume_control));
+  }
+
+  function receiverMode(output) {
+    return output?.target === "purek" && output.volume_control === "receiver";
+  }
+
+  function receiverLevel(output) {
+    const volume = output?.receiver_volume;
+    if (receiverReconnecting(output)) return volume.level ?? volume.requested_level ?? null;
+    return receiverMode(output) ? volume?.requested_level ?? volume?.level ?? null : null;
+  }
+
+  function receiverReconnecting(output) {
+    return output?.receiver_volume?.reconnecting === true;
+  }
+
+  function receiverStatus(output, percent) {
+    if (receiverReconnecting(output)) return "mediaOutput.volumeReconnecting";
+    if (receiverMode(output) && output.receiver_volume?.unconfirmed) {
+      return percent === null ? "mediaOutput.volumeReceiverUnknown" : "mediaOutput.volumeReceiverUnconfirmed";
+    }
+    return "";
+  }
+
+  function receiverConnection(output) {
+    return output?.receiver_volume?.connection ?? null;
+  }
+
+  function setText(node, text) {
+    if (node.textContent === text) return;
+    // WebKit can cancel a press if its hit text node is removed before release.
+    // Keep that node through live snapshots, including actual value changes.
+    const child = node.firstChild;
+    if (child?.nodeType === 3 && !child.nextSibling) child.nodeValue = text;
+    else node.textContent = text;
+  }
 
   function resetForSong(slider, percent) {
     if (slider) songResetHandlers.get(slider)?.(bounded(percent));
   }
 
-  function render(slider, value, percent) {
+  function render(slider, value, percent, output, t) {
     if (!slider || !value) return;
     const current = bounded(percent);
     slider.value = String(toPosition(current));
     slider.style.setProperty("--range-fill-percent", `${toPosition(current)}%`);
     slider.setAttribute("aria-valuenow", String(toPosition(current)));
-    slider.setAttribute("aria-valuetext", `${current}%`);
+    const label = percent === null ? "—" : `${current}%`;
+    const status = receiverStatus(output, percent);
+    slider.setAttribute("aria-valuetext", status && t ? `${label} · ${t(status)}` : label);
     slider.closest(".volume-control")?.classList.toggle("is-boosted", current > 100);
-    value.textContent = `${current}%`;
+    setText(value, label + (status === "mediaOutput.volumeReconnecting" ? " ↻"
+      : status === "mediaOutput.volumeReceiverUnconfirmed" ? "*" : ""));
+    inlineStepRenderers.get(slider)?.(percent);
   }
 
-  function bind({ slider, value, t, getValue, onInput, onCommit, getAutomatic, onAutomatic, bindInfo, closeInfo }) {
+  function bind({ slider, value, mute, t, getValue, onInput, onCommit, onStep, getAutomatic, onAutomatic, bindInfo, closeInfo }) {
     if (!slider || !value) return;
     const control = slider.parentElement;
+    const panel = mute?.closest("#volume-panel, #remote-volume-panel");
+    const defaultHelp = panel?.querySelector("[data-volume-default-help]");
+    const networkHelp = panel?.querySelector("[data-volume-network-help]");
+    let unavailable = false;
+    let receiver = false;
+    let receiverFailed = false;
     control.classList.add("volume-control");
     const wrap = document.createElement("div");
     wrap.className = "volume-range-wrap";
@@ -60,7 +124,8 @@
     value.setAttribute("data-i18n-aria-label", "player.volumeAdjust");
 
     function change(percent) {
-      render(slider, value, percent);
+      if (unavailable) return;
+      if (!receiver) render(slider, value, percent);
       onInput(percent);
     }
     slider.addEventListener("input", () => change(toPercent(slider.value)));
@@ -68,6 +133,7 @@
     // on the end thumb while the existing setting is exactly 100%.
     let gesture = null;
     function beginGesture(x, y) {
+      if (receiver || unavailable) return;
       const box = slider.getBoundingClientRect();
       gesture = bounded(getValue()) === 100 && x >= box.right - 24
         ? { x, y, ready: false } : null;
@@ -115,7 +181,8 @@
     window.addEventListener("blur", () => { gesture = null; });
     slider.addEventListener("keydown", (event) => {
       const step = event.shiftKey ? 10 : 1;
-      const current = toPosition(getValue());
+      const percent = getValue();
+      const current = toPosition(percent);
       const next = {
         ArrowLeft: current - step, ArrowDown: current - step,
         ArrowRight: current + step, ArrowUp: current + step,
@@ -123,6 +190,7 @@
       }[event.key];
       if (next === undefined) return;
       event.preventDefault();
+      if (percent === null && event.key !== "Home" && event.key !== "End") return;
       change(toPercent(next));
     });
 
@@ -134,6 +202,54 @@
     const stepClass = isRemote ? "ghost-button remote-step-button" : "toolbar-button ghost av-sync-step-button";
     const resetClass = isRemote ? "ghost-button remote-reset-button" : "toolbar-button ghost av-sync-reset-button";
     const inputClass = isRemote ? "remote-input-wrap" : "av-sync-input-wrap";
+    // Inline -/+ beside the slider. CSS shows them in the Android phone Host
+    // layout and on every Remote; elsewhere they stay in the DOM unrendered.
+    // Each press commits through the client's shared setter (onStep, or
+    // onCommit), which updates the local value synchronously and merges
+    // queued writes, so rapid presses step from the latest value and persist
+    // only the final one. Mute follows the shared commit rule: a nonzero
+    // result unmutes, 0 keeps the mute state.
+    const inlineSteps = [-1, 1].map((direction) => {
+      const button = document.createElement("button");
+      const key = direction < 0 ? "player.volumeDecrease" : "player.volumeIncrease";
+      button.type = "button";
+      button.className = isRemote
+        ? "ghost-button remote-step-button volume-inline-step"
+        : "toolbar-button ghost av-sync-step-button volume-inline-step";
+      button.dataset.volumeInlineStep = String(direction);
+      button.dataset.i18nAriaLabel = key;
+      button.dataset.i18nTitle = key;
+      const label = t?.(key);
+      if (label && label !== key) {
+        button.setAttribute("aria-label", label);
+        button.title = label;
+      }
+      button.textContent = direction < 0 ? "−" : "+";
+      if (direction < 0) wrap.before(button);
+      else wrap.after(button);
+      button.addEventListener("click", () => {
+        const current = getValue();
+        if (unavailable || current === null) return;
+        const next = snapStep(current, direction, receiver ? 100 : 500);
+        if (next === bounded(current)) return;
+        gesture = null;
+        if (!receiver) render(slider, value, next);
+        Promise.resolve((onStep || onCommit)(next)).catch(() => {
+          // The shared setter has rolled back and reported the error.
+        }).finally(() => renderInlineSteps(getValue()));
+        renderInlineSteps(getValue());
+      });
+      return button;
+    });
+    function renderInlineSteps(percent) {
+      const limit = receiver ? 100 : 500;
+      for (const button of inlineSteps) {
+        const current = percent === null || percent === undefined ? null : bounded(percent);
+        button.disabled = unavailable || current === null
+          || (Number(button.dataset.volumeInlineStep) < 0 ? current <= 0 : current >= limit);
+      }
+    }
+    inlineStepRenderers.set(slider, renderInlineSteps);
     dialog.innerHTML = `<form>
       <div class="volume-adjust-heading"><h2></h2><button type="button" class="rating-close" data-volume-close><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>
       <div class="volume-adjust-fields">
@@ -157,15 +273,18 @@
         </div>
         <button type="button" class="${resetClass}" data-auto-reference hidden></button>
         <button type="button" class="${resetClass}" data-auto-resume hidden></button>
+        <button type="button" class="${resetClass}" data-auto-cancel hidden></button>
       </section>
       <p class="volume-adjust-error" role="alert" hidden></p>
     </form>`;
     document.body.append(dialog);
     const form = dialog.querySelector("form");
     const input = dialog.querySelector("input");
+    const steps = [...dialog.querySelectorAll("[data-volume-step]")];
     const heading = dialog.querySelector("h2");
     const close = dialog.querySelector("[data-volume-close]");
     const reset = dialog.querySelector("[data-volume-reset]");
+    const manualControls = [input, ...steps, reset];
     dialog.dataset.i18nAriaLabel = "player.volumeAdjust";
     dialog.querySelector("h2").dataset.i18n = "player.volumeAdjust";
     dialog.querySelector("input").dataset.i18nAriaLabel = "player.volumeTag";
@@ -173,10 +292,12 @@
     reset.dataset.i18n = "common.resetShort";
     if (isRemote) close.autofocus = true;
     const errorMessage = dialog.querySelector(".volume-adjust-error");
+    const automaticSection = dialog.querySelector('.automatic-volume-section');
     const autoSwitch = dialog.querySelector('[data-auto-switch]');
     const autoToggle = dialog.querySelector('.automatic-volume-toggle');
     const reference = dialog.querySelector('[data-auto-reference]');
     const resume = dialog.querySelector('[data-auto-resume]');
+    const cancelAnalysis = dialog.querySelector('[data-auto-cancel]');
     const autoStatus = dialog.querySelector('[data-auto-status]');
     const autoHelp = dialog.querySelector('[role="tooltip"]');
     const autoInfo = dialog.querySelector('[data-auto-info]');
@@ -186,6 +307,25 @@
     let draftDirty = false;
     let closing = false;
     let songEpoch = 0;
+    let uiLease = 0;
+    let cancelBusy = false;
+    let openingPosition = 0;
+    let volumeStatus = "";
+    let unknown = false;
+    const inputValue = () => getValue() === null ? "" : String(bounded(getValue()));
+    function recordAutomatic(event) {
+      const automatic = getAutomatic?.();
+      automaticEvents.push({
+        at: Date.now(), event, remote: isRemote, checked: autoSwitch.checked,
+        disabled: autoSwitch.disabled, busy: busy || autoBusy,
+        enabled: automatic?.enabled === true,
+        scanner_available: automatic?.scanner_available === true,
+      });
+      if (automaticEvents.length > 24) automaticEvents.shift();
+    }
+    dialog.addEventListener('pointerdown', event => {
+      if (autoToggle.contains(event.target)) recordAutomatic('pointerdown');
+    }, true);
     songResetHandlers.set(slider, (percent) => {
       songEpoch += 1;
       gesture = null;
@@ -205,7 +345,7 @@
       const left = viewport?.offsetLeft || 0;
       const top = viewport?.offsetTop || 0;
       const box = { width: dialog.offsetWidth, height: dialog.offsetHeight };
-      const thumbX = anchor.left + 10 + Math.max(0, anchor.width - 20) * toPosition(getValue()) / 100;
+      const thumbX = anchor.left + 10 + Math.max(0, anchor.width - 20) * openingPosition / 100;
       const x = (isRemote ? thumbX + 20 : anchor.right) - box.width;
       let y = anchor.top - box.height - 8;
       if (isRemote && y < top + 12 && anchor.bottom + box.height + 8 <= top + height - 12) {
@@ -215,7 +355,8 @@
       dialog.style.top = `${Math.max(top + 12, Math.min(y, top + height - box.height - 12))}px`;
     };
     function dismiss() {
-      if (busy || autoBusy || closing || !dialog.open) return;
+      if (busy || closing || !dialog.open) return;
+      uiLease += 1;
       closeInfo?.();
       closing = true;
       dialog.classList.add("closing");
@@ -227,14 +368,19 @@
       });
     }
     function openDialog() {
-      if (dialog.open) return;
-      heading.textContent = t("player.volumeAdjust");
+      if (dialog.open || unavailable) return;
+      uiLease += 1;
+      openingPosition = toPosition(getValue());
+      const phoneHost = ["android", "ios"].includes(document.documentElement.dataset.hostPlatform)
+        && document.documentElement.dataset.hostLayout === "portrait";
+      close.autofocus = isRemote || phoneHost;
+      setText(heading, t("player.volumeAdjust"));
       dialog.setAttribute("aria-label", t("player.volumeAdjust"));
       input.setAttribute("aria-label", t("player.volumeTag"));
       close.setAttribute("aria-label", t("common.close"));
-      reset.textContent = t("common.resetShort");
+      setText(reset, t("common.resetShort"));
       errorMessage.hidden = true;
-      input.value = String(bounded(getValue()));
+      input.value = inputValue();
       draftDirty = false;
       reset.disabled = manualResetDisabled(bounded(getValue()));
       renderAutomatic();
@@ -247,7 +393,7 @@
       position();
       for (const [element, top, left] of scrollers) element.scrollTo({top, left, behavior: "instant"});
       // Opening the mobile editor should not immediately summon its keyboard.
-      if (isRemote) close.focus({ preventScroll: true });
+      if (isRemote || phoneHost) close.focus({ preventScroll: true });
       else {
         input.focus({ preventScroll: true });
         input.select();
@@ -255,8 +401,8 @@
     }
     value.addEventListener("click", openDialog);
     close.addEventListener("click", async () => {
-      if (busy || autoBusy || closing) return;
-      if (input.validity.valid && bounded(input.value) !== bounded(getValue())) {
+      if (busy || closing) return;
+      if (!unavailable && input.validity.valid && (getValue() === null || bounded(input.value) !== bounded(getValue()))) {
         await applyValue(bounded(input.value), close);
         if (!errorMessage.hidden) return;
       }
@@ -275,7 +421,7 @@
       }
     });
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); dismiss(); });
-    dialog.addEventListener("close", () => value.setAttribute("aria-expanded", "false"));
+    dialog.addEventListener("close", () => { uiLease += 1; value.setAttribute("aria-expanded", "false"); });
     let backdropPressed = false;
     const trackBackdropPress = (event) => { backdropPressed = event.target === dialog; };
     dialog.addEventListener("mousedown", trackBackdropPress);
@@ -291,7 +437,7 @@
     form.addEventListener("pointerdown", (event) => {
       if ((isRemote || document.activeElement === input) && event.target.closest("button")) event.preventDefault();
     });
-    dialog.querySelectorAll("[data-volume-step]").forEach((button) => {
+    steps.forEach((button) => {
       button.addEventListener("click", () => {
         if (button.disabled || busy || closing) return;
         const current = input.validity.valid ? Number(input.value) : bounded(getValue());
@@ -304,7 +450,8 @@
     input.addEventListener("input", () => {
       draftDirty = true;
       renderAutomatic();
-      if (!busy && !autoBusy) reset.disabled = input.validity.valid && Number(input.value) === 100 && manualResetDisabled(bounded(getValue()));
+      if (!busy && !autoBusy) reset.disabled = unavailable || unknown
+        || (input.validity.valid && Number(input.value) === 100 && manualResetDisabled(bounded(getValue())));
     });
     function applyInput() {
       if (!busy && !closing && form.reportValidity()) applyValue(bounded(input.value), input);
@@ -312,10 +459,11 @@
     input.addEventListener("change", applyInput);
     form.addEventListener("submit", (event) => { event.preventDefault(); applyInput(); });
     async function applyValue(percent, activeControl) {
-      if (busy || autoBusy || closing) return;
+      if (unavailable || busy || closing) return;
+      if (receiver) percent = Math.min(100, percent);
       input.value = String(percent);
       errorMessage.hidden = true;
-      if (percent === bounded(getValue()) && !(getAutomatic?.()?.enabled && getAutomatic?.()?.calibrated)) {
+      if (getValue() !== null && percent === bounded(getValue()) && (receiver || !(getAutomatic?.()?.enabled && getAutomatic?.()?.calibrated))) {
         reset.disabled = manualResetDisabled(percent);
         return;
       }
@@ -341,10 +489,12 @@
           errorMessage.hidden = false;
         }
       } finally {
-        controls.forEach((element, index) => { element.disabled = disabled[index]; });
+        controls.forEach((element, index) => {
+          element.disabled = disabled[index] || (unavailable && manualControls.includes(element));
+        });
         activeControl.removeAttribute("aria-busy");
         busy = false;
-        input.value = String(bounded(getValue()));
+        input.value = inputValue();
         draftDirty = false;
         renderAutomatic();
         reset.disabled = manualResetDisabled(bounded(getValue()));
@@ -356,45 +506,102 @@
     }
     function manualResetDisabled(percent) {
       const automatic = getAutomatic?.();
-      return percent === 100 && !(automatic?.enabled && automatic?.calibrated);
+      return unavailable || (receiver && getValue() === null)
+        || (percent === 100 && (receiver || !(automatic?.enabled && automatic?.calibrated)));
     }
     function renderAutomatic() {
-      if (dialog.open && !busy && !draftDirty) input.value = String(bounded(getValue()));
+      if (dialog.open && !busy && !draftDirty) input.value = inputValue();
+      if (!busy) {
+        for (const step of steps) step.disabled = unavailable || unknown;
+      }
+      automaticSection.hidden = receiver;
       const automatic = getAutomatic?.() || { status: 'off', enabled: false, scanner_available: false };
       const host = automatic.host_controls === true && typeof onAutomatic === 'function';
-      dialog.querySelector('[data-auto-label]').textContent = t('automaticVolume.title');
+      setText(dialog.querySelector('[data-auto-label]'), t('automaticVolume.title'));
       autoInfo.setAttribute('aria-label', t('automaticVolume.helpLabel'));
-      const helpKey = isRemote ? ({off:'automaticVolume.remoteHelpOff', waiting_baseline:'automaticVolume.remoteHelpWaiting', unavailable:'automaticVolume.remoteHelpUnavailable'}[automatic.status] || 'automaticVolume.remoteHelp') : (!automatic.scanner_available ? 'automaticVolume.hostHelpUnavailable' : 'automaticVolume.hostHelp');
-      autoHelp.textContent = t(helpKey);
+      const helpKey = isRemote ? ({off:'automaticVolume.remoteHelpOff', waiting_baseline:'automaticVolume.remoteHelpWaiting', unavailable:'automaticVolume.remoteHelpUnavailable'}[automatic.status] || 'automaticVolume.remoteHelp') : (!automatic.scanner_available ? (automatic.scanner_probe_available ? 'automaticVolume.hostHelpVerify' : 'automaticVolume.hostHelpUnavailable') : 'automaticVolume.hostHelp');
+      setText(autoHelp, t(helpKey));
       autoToggle.hidden = !host;
       autoSwitch.checked = automatic.enabled === true;
-      autoSwitch.disabled = busy || autoBusy || (!automatic.scanner_available && !automatic.enabled);
+      autoSwitch.disabled = unavailable || busy || autoBusy || automatic.scanner_verifying === true
+        || (!automatic.scanner_available && !(automatic.scanner_probe_available && automatic.context) && !automatic.enabled);
       autoSwitch.setAttribute('aria-label', t('automaticVolume.title'));
       const status = automatic.status || 'off';
       autoStatus.dataset.status = status;
       autoStatus.hidden = false;
       reference.hidden = !host || !automatic.enabled;
-      reference.textContent = t(automatic.calibrated ? 'automaticVolume.update' : 'automaticVolume.reference');
+      setText(reference, t(automatic.calibrated ? 'automaticVolume.update' : 'automaticVolume.reference'));
       const draft = dialog.open && draftDirty && input.value !== String(bounded(getValue()));
-      reference.disabled = busy || autoBusy || !automatic.can_reference || draft;
+      reference.disabled = unavailable || busy || autoBusy || !automatic.can_reference || draft;
       const reason = draft ? "draft" : automatic.reference_reason;
       const explanation = reason ? t(reasonKeys[reason] || reasonKeys.unavailable) : '';
       const labels = isRemote ? compactStatusKeys : statusKeys;
-      autoStatus.textContent = t(labels[status] || labels.off);
+      const statusText = t(labels[status] || labels.off);
       reference.title = explanation || t(automatic.calibrated ? 'automaticVolume.updateHint' : 'automaticVolume.referenceHint');
       reference.setAttribute('aria-label', `${reference.textContent} · ${reference.title}`);
       autoStatus.id = `${isRemote ? 'remote' : 'host'}-automatic-volume-status`;
       reference.setAttribute('aria-describedby', autoStatus.id);
       // The Host's existing row carries actionable state; no permanent
       // message block below its actions. Remote retains only its one-line tag.
-      if (host && automatic.enabled && explanation) autoStatus.textContent = explanation;
+      setText(autoStatus, host && automatic.enabled && explanation ? explanation : statusText);
       resume.hidden = !host || !automatic.enabled || !automatic.manual_override || !automatic.calibrated;
-      resume.textContent = t('automaticVolume.resume');
-      resume.disabled = busy || autoBusy || !automatic.can_resume;
+      setText(resume, t('automaticVolume.resume'));
+      resume.disabled = unavailable || busy || autoBusy || !automatic.can_resume;
+      cancelAnalysis.hidden = !host || !(automatic.scanner_verifying || (automatic.enabled && status === 'analyzing'));
+      setText(cancelAnalysis, t('common.cancel'));
+      cancelAnalysis.disabled = unavailable || busy || cancelBusy || !automatic.context;
       if (!busy && !autoBusy) reset.disabled = manualResetDisabled(bounded(getValue()));
       if (dialog.open) position();
     }
     automaticRenderers.set(slider, renderAutomatic);
+    availabilityRenderers.set(slider, (nextUnavailable, output) => {
+      const nextReceiver = receiverMode(output) || receiverReconnecting(output);
+      const nextFailed = output?.volume_error === "cast_receiver_volume_failed";
+      const nextUnknown = nextReceiver && getValue() === null;
+      const nextStatus = receiverStatus(output, getValue());
+      if (unavailable === nextUnavailable && receiver === nextReceiver && receiverFailed === nextFailed
+        && volumeStatus === nextStatus && unknown === nextUnknown) return;
+      const newFailure = nextFailed && !receiverFailed;
+      const faultHelp = "mediaOutput.volumeReceiverFailed";
+      if (newFailure && dialog.open) {
+        errorMessage.dataset.i18n = faultHelp;
+        setText(errorMessage, t(faultHelp));
+        errorMessage.hidden = false;
+      } else if (!nextFailed && errorMessage.dataset.i18n === faultHelp) {
+        errorMessage.hidden = true;
+        delete errorMessage.dataset.i18n;
+      }
+      unavailable = nextUnavailable;
+      receiver = nextReceiver;
+      receiverFailed = nextFailed;
+      unknown = nextUnknown;
+      volumeStatus = nextStatus;
+      input.max = receiver ? "100" : "500";
+      gesture = null;
+      if (defaultHelp) {
+        defaultHelp.hidden = unavailable || Boolean(volumeStatus);
+        defaultHelp.dataset.i18n = receiver ? "mediaOutput.volumeReceiverHelp" : "player.volumeBoostHelp";
+        setText(defaultHelp, t(defaultHelp.dataset.i18n));
+      }
+      if (networkHelp) {
+        networkHelp.hidden = !unavailable && !volumeStatus;
+        networkHelp.dataset.i18n = volumeStatus || (receiverFailed ? faultHelp : "mediaOutput.volumeUnavailable");
+        setText(networkHelp, t(networkHelp.dataset.i18n));
+      }
+      for (const element of [slider, value, mute, ...inlineSteps, ...manualControls].filter(Boolean)) {
+        element.disabled = unavailable || (unknown && element === mute) || (dialog.contains(element) && busy);
+        if (!networkHelp) continue;
+        const ids = new Set((element.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+        if (unavailable || volumeStatus) ids.add(networkHelp.id);
+        else ids.delete(networkHelp.id);
+        if (ids.size) element.setAttribute("aria-describedby", [...ids].join(" "));
+        else element.removeAttribute("aria-describedby");
+      }
+      reset.disabled = busy || manualResetDisabled(bounded(getValue()));
+      renderInlineSteps(getValue());
+      renderAutomatic();
+      return newFailure && !dialog.open;
+    });
     async function automaticAction(action, control) {
       if (autoBusy || busy || closing || control.disabled) return;
       const automatic = getAutomatic?.();
@@ -402,27 +609,62 @@
       const payload = action === 'enable'
         ? { action, enabled: autoSwitch.checked }
         : { action, context: automatic.context };
+      if (action === 'enable') recordAutomatic('request');
       autoBusy = true;
+      const lease = uiLease;
+      const epoch = songEpoch;
       errorMessage.hidden = true;
-      const controls = [...form.querySelectorAll('button, input')];
-      const disabled = controls.map(element => element.disabled);
-      controls.forEach(element => { element.disabled = true; });
+      control.disabled = true;
       control.setAttribute('aria-busy', 'true');
-      dialog.focus({preventScroll:true});
+      renderAutomatic();
       try {
         await onAutomatic(payload);
+        if (action === 'enable') recordAutomatic('success');
       } catch (error) {
-        errorMessage.textContent = error?.message || t('player.volumeSaveFailed');
-        errorMessage.hidden = false;
+        if (action === 'enable') recordAutomatic('failure');
+        const reason = error?.payload?.analysis_reason;
+        const diagnostic = ['missing_artifact', 'unsupported_container', 'unsupported_codec_profile',
+          'packet_timeline', 'duration_mismatch', 'decoder_failure', 'analysis_timeout', 'silent_signal', 'cancelled'].includes(reason)
+          ? t(`automaticVolume.analysis.${reason}`) : '';
+        if (dialog.open && !closing && lease === uiLease && epoch === songEpoch) {
+          errorMessage.textContent = diagnostic || error?.message || t('player.volumeSaveFailed');
+          errorMessage.hidden = false;
+        }
       } finally {
-        controls.forEach((element, i) => { element.disabled = disabled[i]; });
         control.removeAttribute('aria-busy');
         autoBusy = false;
         renderAutomatic();
-        control.focus({preventScroll:true});
+        if (dialog.open && !closing && lease === uiLease && epoch === songEpoch
+          && (document.activeElement === dialog || document.activeElement === control)) {
+          (control.disabled ? close : control).focus({preventScroll:true});
+        }
       }
     }
-    autoSwitch.addEventListener('change', () => automaticAction('enable', autoSwitch));
+    cancelAnalysis.addEventListener('click', async () => {
+      const automatic = getAutomatic?.();
+      if (cancelAnalysis.disabled || cancelBusy || busy || closing || !onAutomatic || !automatic?.context) return;
+      const lease = ++uiLease;
+      cancelBusy = true;
+      cancelAnalysis.disabled = true;
+      cancelAnalysis.setAttribute('aria-busy', 'true');
+      errorMessage.hidden = true;
+      try {
+        await onAutomatic({action: 'cancel', context: automatic.context, analysis_epoch: automatic.analysis_epoch});
+      } catch (error) {
+        if (dialog.open && !closing && lease === uiLease) {
+          errorMessage.textContent = error?.message || t('player.volumeSaveFailed');
+          errorMessage.hidden = false;
+        }
+      } finally {
+        cancelBusy = false;
+        cancelAnalysis.removeAttribute('aria-busy');
+        renderAutomatic();
+      }
+    });
+    autoSwitch.addEventListener('change', () => {
+      recordAutomatic('change');
+      automaticAction('enable', autoSwitch);
+    });
     reference.addEventListener('click', () => automaticAction('reference', reference));
     resume.addEventListener('click', () => automaticAction('resume', resume));
     renderAutomatic();
@@ -433,5 +675,9 @@
     render(slider, value, getValue());
   }
 
-  globalThis.BilikaraVolumeControl = { bind, render, resetForSong, refreshAutomatic, toPosition, toPercent };
+  globalThis.BilikaraVolumeControl = {
+    bind, render, renderAvailability, networkVolumeUnavailable, receiverMode, receiverLevel, receiverConnection,
+    receiverReconnecting, snapStep,
+    resetForSong, refreshAutomatic, toPosition, toPercent,
+    getDiagnostics: () => automaticEvents.map(event => ({ ...event })) };
 })();

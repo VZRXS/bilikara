@@ -23,6 +23,8 @@ def response(*, effect=None, accepted=True, stale=False, revision=7):
 
 
 class FakeStore:
+    default_audio_track = "prefer_off_vocal"
+
     def __init__(self, dispatch_response, completion_response=None):
         self.dispatch_response = dispatch_response
         self.completion_response = completion_response
@@ -414,6 +416,7 @@ class InternetRemoteAdapterTest(unittest.TestCase):
 
         fetch.assert_called_once_with(
             "BV1ab411c7mD",
+            default_audio_track="prefer_off_vocal",
             selected_video_page=None,
             selected_audio_pages=[],
         )
@@ -442,6 +445,7 @@ class InternetRemoteAdapterTest(unittest.TestCase):
 
         fetch.assert_called_once_with(
             "BV1ab411c7mD",
+            default_audio_track="prefer_off_vocal",
             selected_video_page=2,
             selected_audio_pages=[1, 3],
         )

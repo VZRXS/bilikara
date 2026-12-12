@@ -32,6 +32,8 @@ const renderSignatureForSnapshot = JSON.stringify;
 let renders = 0;
 function scheduleRender() { renders++; }
 function renderCacheStatusOnly() {}
+// The extracted snapshot handler calls the resident ear-monitor UI boundary.
+function syncRemoteEarMonitor() {}
 function clearRemoteVolumeCommitTimer() {}
 function currentPlayerStatus() { return null; }
 function clearCurrentPlaybackClock() {}

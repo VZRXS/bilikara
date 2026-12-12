@@ -5,10 +5,18 @@ mod artifact_service;
 mod bilibili_service;
 mod cache_application;
 mod cache_runtime;
+#[cfg(feature = "native-host")]
+pub mod cast_compositor;
+#[cfg(feature = "native-host")]
+pub mod cast_platform;
+#[cfg(feature = "native-host")]
+pub mod cast_samples;
 pub mod catalog_maintenance;
 mod cloudflare_service;
 mod desktop_login;
 mod diagnostics;
+#[cfg(feature = "native-host")]
+pub mod dlna;
 pub mod experimental_libav;
 mod ffi;
 mod file_publication;
@@ -20,14 +28,19 @@ mod http_downloader;
 mod internet_remote;
 mod json_http;
 mod login_service;
+mod loudness;
 mod media_backend;
 mod media_routing;
 #[cfg(feature = "native-host")]
 pub mod native_host;
 mod native_host_storage;
 mod native_video;
+#[cfg(feature = "native-host")]
+pub mod network_platform;
 mod networking;
 pub mod playlist_export;
+#[cfg(feature = "portable-loudness")]
+pub mod portable_loudness;
 mod qr_image;
 pub mod shared_catalog;
 mod status_service;
@@ -70,6 +83,8 @@ pub use native_video::{
     NativeVideoError, NativeVideoRequest, VideoOperation, VideoServiceError, VideoServiceRequest,
     execute_video, fetch_native_video,
 };
+#[cfg(feature = "native-host")]
+pub use networking::local_transport_addresses;
 pub use networking::{
     InterfaceAddress, NetworkAddressRequest, NetworkAddressResult, detect_lan_ipv4_addresses,
     local_lan_ipv4_addresses, rank_lan_ipv4_candidates,

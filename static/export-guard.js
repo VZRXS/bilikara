@@ -55,5 +55,28 @@
     };
   }
 
-  return { createExportGuard };
+  // Native dialog backdrop events target the dialog itself. Require a
+  // stationary primary pointer that both began and ended outside its box.
+  function bindBackdropDismiss(dialog, canDismiss) {
+    let start = null;
+    const outside = event => {
+      const r = dialog.getBoundingClientRect();
+      return event.target === dialog && (event.clientX < r.left || event.clientX > r.right
+        || event.clientY < r.top || event.clientY > r.bottom);
+    };
+    const reset = () => { start = null; };
+    dialog.addEventListener("pointerdown", event => {
+      start = event.isPrimary && event.button === 0 && outside(event) && canDismiss() ? event : null;
+    });
+    dialog.addEventListener("pointercancel", reset);
+    dialog.addEventListener("close", reset);
+    dialog.addEventListener("click", event => {
+      const down = start;
+      reset();
+      if (down && outside(event) && canDismiss()
+          && Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < 8) dialog.close();
+    });
+  }
+
+  return { createExportGuard, bindBackdropDismiss };
 }));

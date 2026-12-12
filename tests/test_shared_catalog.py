@@ -332,8 +332,9 @@ class CatalogFixtureTest(unittest.TestCase):
             if path=="/admin/review/snapshot":
                 return 200,{"success":True,"data":records}
             self.assertEqual(path,"/admin/review/records")
-            self.assertEqual(len(body["keys"]),20)
-            self.assertEqual(body["keys"][0],first["bvid"])
+            if len(self.calls) == 2:
+                self.assertEqual(len(body["keys"]),20)
+                self.assertEqual(body["keys"][0],first["bvid"])
             # D1 IN is not ordered; the service must restore snapshot ordering.
             rows={r["bvid"]:r for r in records[:31]}
             return 200,{"success":True,"data":[rows[key] for key in reversed(body["keys"])]}
@@ -343,6 +344,10 @@ class CatalogFixtureTest(unittest.TestCase):
         self.assertEqual(result["total_pending"],31)
         self.assertEqual(result["export_count"],34)
         self.assertEqual([r["bvid"] for r in result["items"]],[self.item["bvid"]]+[f"BV{index:010d}" for index in range(19)])
+
+        page=catalog.pending_cloudflare_review_items("fixture-secret",keys=result["remaining_keys"])
+        self.assertEqual([r["bvid"] for r in page["items"]],result["remaining_keys"])
+        self.assertEqual([c[1] for c in self.calls],["/admin/review/snapshot","/admin/review/records","/admin/review/records"])
 
     def test_review_refresh_failure_preserves_committed_approval(self):
         self.reply=lambda method,path,body,headers: (200,{"success":True,"approved_bvids":[self.item["bvid"]]}) if path=="/admin/review/approve" else (503,{"error":"unavailable"})
@@ -469,8 +474,11 @@ class CatalogFixtureTest(unittest.TestCase):
         self.assertEqual(len(self.calls),1)
 
     def test_no_direct_feishu_implementation_or_credentials_remain(self):
-        self.assertFalse(Path("bilikara/lark_pool_client.py").exists())
-        for path in [*Path("bilikara").glob("*.py"),*Path("rust-runtime/src/shared_catalog").glob("*.rs")]:
+        root = Path(__file__).resolve().parents[1]
+        source_package = root / "deprecated" / "bilikara"
+        self.assertTrue((source_package / "shared_catalog.py").is_file())
+        self.assertFalse((source_package / "lark_pool_client.py").exists())
+        for path in [*source_package.glob("*.py"),*(root / "rust-runtime/src/shared_catalog").glob("*.rs")]:
             source=path.read_text(encoding="utf-8")
             for retired in ["open.feishu.cn", "BILIKARA_LARK_APP_SECRET", "tenant_access_token/internal"]:
                 self.assertNotIn(retired,source,path)

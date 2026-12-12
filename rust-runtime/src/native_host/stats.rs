@@ -1,0 +1,94 @@
+use super::*;
+use crate::{app_state::play_stats, shared_catalog::gatcha};
+use chrono::{Local, TimeZone};
+use std::sync::Mutex;
+
+#[derive(PartialEq)]
+struct Key {
+    revision: u64,
+    index: Option<(String, u64)>,
+    day: chrono::NaiveDate,
+    timezone: String,
+    offset: i32,
+}
+pub(super) struct Cached {
+    key: Key,
+    created: f64,
+    expires_after: f64,
+    value: Value,
+}
+// One entry per period, owned by this Host lifetime.
+pub(super) type Cache = Mutex<[Option<Cached>; 2]>;
+
+pub(super) fn read(context: &HostContext, query: &str) -> Result<Value, ApiError> {
+    let mut monthly = None;
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if name != "range" || monthly.is_some() {
+            return Err(ApiError::invalid("Invalid stats query"));
+        }
+        monthly = Some(match value.as_ref() {
+            "all" => false,
+            "30d" => true,
+            _ => return Err(ApiError::invalid("Invalid stats range")),
+        });
+    }
+    let monthly = monthly.unwrap_or(false);
+    let mut cache = context.stats.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = &mut cache[usize::from(monthly)];
+    let clock = Local::now();
+    let now = clock.timestamp_micros() as f64 / 1_000_000.0;
+    let catalog = gatcha::local_snapshot();
+    let offset = clock.offset().local_minus_utc();
+    let timezone = iana_time_zone::get_timezone().unwrap_or_else(|_| clock.offset().to_string());
+    let (key, events) = with_app(|app| {
+        let key = Key {
+            revision: app.stats_revision()?,
+            day: clock.date_naive(),
+            timezone,
+            offset,
+            index: catalog.as_ref().map(|s| {
+                let (name, v) = s.version();
+                (name.to_owned(), v)
+            }),
+        };
+        let hit = slot
+            .as_ref()
+            .is_some_and(|v| v.key == key && now >= v.created && now <= v.expires_after);
+        Ok((key, (!hit).then(|| app.stats_events())))
+    })?;
+    let Some(mut events) = events else {
+        return Ok(slot.as_ref().unwrap().value.clone());
+    };
+    for e in &mut events {
+        e.singer_key = play_stats::singer_key(&e.singer_name);
+    }
+    let summary = play_stats::summarize(
+        &events,
+        now,
+        monthly,
+        |at| {
+            Local
+                .timestamp_opt(at.floor() as i64, 0)
+                .single()
+                .map_or(offset, |d| d.offset().local_minus_utc())
+        },
+        catalog.is_some(),
+        |id| catalog.as_ref()?.tags(id),
+    );
+    let mut value = json!(summary);
+    value["scope"] = json!("device");
+    value["range"] = json!(if monthly { "30d" } else { "all" });
+    value["to"] = json!(now);
+    value["generated_at"] = json!(now);
+    value["timezone"] = json!(key.timezone);
+    value["utc_offset_minutes"] = json!(offset / 60);
+    value["counting"] =
+        json!({"threshold_only":true,"merge_pages":true,"day_boundary_local":"05:00"});
+    *slot = Some(Cached {
+        key,
+        created: now,
+        expires_after: summary.expires_after,
+        value: value.clone(),
+    });
+    Ok(value)
+}

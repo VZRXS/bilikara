@@ -9,7 +9,62 @@ import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
 const executable=process.env.BILIKARA_TEST_CHROMIUM83;
 test('WebView 83 generated syntax/layout assets are reproducible; pinned vendor DSP is unchanged', async()=>{
-  for(const [name,output] of await artifacts()) assert.equal(readFileSync(new URL('../static/'+name,import.meta.url),'utf8'),output,name);
+  for(const [name,output] of await artifacts()) assert.equal(readFileSync(new URL('../static/'+name,import.meta.url),'utf8').replace(/\r\n|\r/g,'\n'),output,name);
+});
+// WebView 83 drops declarations it cannot parse (color-mix(), container query
+// units). Each must sit inside a matching @supports block or follow a
+// same-property fallback in its rule; cq* may appear only as the fallback of
+// var(--legacy-cq*, …). Gaps already present at a1b82b8a are listed by selector.
+function unguardedLegacyFeatures(css) {
+  css = css.replace(/\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, ' '));
+  const problems = [];
+  const walk = (text, preludes) => {
+    let index = 0, start = 0; const seen = [];
+    while (index < text.length) {
+      const char = text[index];
+      if (char === '{') {
+        const prelude = text.slice(start, index).trim();
+        let depth = 1, end = index + 1;
+        while (end < text.length && depth) { if (text[end] === '{') depth++; else if (text[end] === '}') depth--; end++; }
+        walk(text.slice(index + 1, end - 1), [...preludes, prelude]);
+        index = end; start = index; continue;
+      }
+      if (char === ';' || index === text.length - 1) {
+        const declaration = text.slice(start, char === ';' ? index : index + 1).trim(), colon = declaration.indexOf(':');
+        if (colon > 0 && !declaration.startsWith('@')) {
+          const property = declaration.slice(0, colon).trim(), value = declaration.slice(colon + 1);
+          const mix = /color-mix\(/.test(value);
+          const container = /(?<![\w-])\d*\.?\d+cq(?:w|h|i|b|min|max)\b/.test(value.replace(/var\(--legacy-cq[a-z]+,\s*\d*\.?\d+cq[a-z]+\)/g, ''));
+          const guarded = preludes.some(prelude => prelude.startsWith('@supports') && (mix ? /color-mix/.test(prelude) : /cq|container/.test(prelude)));
+          const fallback = seen.some(entry => entry.property === property && !entry.unsupported);
+          if ((mix || container) && !guarded && !fallback) problems.push(`${preludes.filter(prelude => !prelude.startsWith('@')).at(-1)} | ${property}`);
+          seen.push({ property, unsupported: mix || container });
+        }
+        start = index + 1;
+      }
+      index++;
+    }
+  };
+  walk(css, []);
+  return problems;
+}
+const legacyFeatureBaseline = new Set([
+  'styles.css :: .category-browser-card-name | padding',
+  'styles.css :: .category-browser-card-name | font-size',
+  'ui-surfaces.css :: :root | --host-control-pressed-bg',
+  'ui-surfaces.css :: :root:not([data-ui-client="remote"]) :-webkit-any(.banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close):hover:not(:disabled) | background-color',
+  'ui-surfaces.css :: :root:not([data-ui-client="remote"]) :is(.banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close):hover:not(:disabled) | background-color',
+  'ui-surfaces.css :: :root .tag-letter-button.active | background',
+]);
+test('WebView 83 stylesheets guard color-mix() and container units with fallbacks', async () => {
+  const problems = [];
+  for (const [name, output] of await artifacts()) {
+    if (!name.endsWith('.css')) continue;
+    for (const problem of unguardedLegacyFeatures(output)) problems.push(`${name.slice('compat83/'.length)} :: ${problem}`);
+  }
+  assert.deepEqual(problems.filter(problem => !legacyFeatureBaseline.has(problem)), [], 'new WebView 83 gaps');
+  assert.deepEqual(unguardedLegacyFeatures('a{color:red;color:color-mix(in srgb,red,blue)}@supports (color:color-mix(in srgb,red,blue)){b{color:color-mix(in srgb,red,blue)}}c{width:calc(var(--legacy-cqw, 1cqw) * 4)}'), []);
+  assert.deepEqual(unguardedLegacyFeatures('a{box-shadow:0 0 0 1px color-mix(in srgb,red,blue)}b{width:4cqw}'), ['a | box-shadow', 'b | width']);
 });
 test('WebView 83 generation has an explicit portable LF/CRLF text boundary', async t => {
   const directory=mkdtempSync(path.join(tmpdir(),'bilikara-webview83-crlf-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
@@ -69,6 +124,36 @@ test('actual Chromium 83 loads the authenticated shared Host, missing APIs, layo
   for (const language of ['zh','en','ja']) {
     await evaluate('setLanguage('+JSON.stringify(language)+')');await evaluate('document.fonts.ready');
     await wait(`(function(){var rows=Array.from(document.querySelectorAll('.android-host-dock>button')).map(function(n){return n.getBoundingClientRect()});return rows.length===5&&rows.every(function(r){return r.width>0&&r.height>=44&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&Math.abs(r.y-rows[0].y)<1})})()`);
+  }
+  await evaluate(`setLanguage('zh');document.querySelector('[data-android-page="playback"]').click();state.eventSource?.close();fetchState=async()=>{}`);
+  await wait('document.documentElement.dataset.hostPage==="playback"');
+  await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+  assert.equal(await evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches'),false);
+  const titleModes=await evaluate(`(function(){
+    var n=elements.currentTitle,track=elements.currentTitleText;
+    track.textContent='短标题';measurePersistentStage();
+    var s=getComputedStyle(track),c=document.createElement('canvas').getContext('2d');
+    c.font=s.fontWeight+' '+s.fontSize+' '+s.fontFamily;
+    var w=n.clientWidth,word='W'.repeat(Math.max(1,Math.floor(w*.58/c.measureText('W').width)));
+    return ['春'.repeat(Math.floor(w*1.35/c.measureText('春').width)),[word,word,word].join(' '),'很长的歌曲标题 gypqj '.repeat(40)].map(function(text){
+      track.textContent=text;measurePersistentStage();
+      return {two:n.classList.contains('is-two-line'),loop:n.classList.contains('is-text-marquee-loop'),animation:getComputedStyle(track).animationName};
+    });
+  })()`);
+  assert.deepEqual(titleModes,[{two:true,loop:false,animation:'none'},
+    {two:false,loop:false,animation:'host-current-title-marquee'},
+    {two:false,loop:true,animation:'text-marquee-loop'}]);
+  const positionBefore=await evaluate('getComputedStyle(elements.currentTitleText).transform');
+  await evaluate('new Promise(function(resolve){setTimeout(resolve,180)})');
+  assert.notEqual(await evaluate('getComputedStyle(elements.currentTitleText).transform'),positionBefore,'The genuine old engine actually advances the title animation');
+  await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.equal(await evaluate('getComputedStyle(elements.currentTitleText).animationName'),'none');
+  await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+  assert.deepEqual(await evaluate(`(function(){var n=document.getElementById('player-fullscreen-button'),r=n.getBoundingClientRect();return [r.width,r.height,getComputedStyle(n).borderRadius,getComputedStyle(document.getElementById('player-fullscreen-label')).display]})()`),[44,44,'14px','none']);
+  if(process.env.BILIKARA_ANDROID_UI_SCREENSHOTS){
+    const {data}=await send('Page.captureScreenshot',{format:'png'});
+    const output=path.resolve(process.env.BILIKARA_ANDROID_UI_SCREENSHOTS);mkdirSync(output,{recursive:true});
+    writeFileSync(path.join(output,'android-chromium83-long.png'),Buffer.from(data,'base64'));
   }
   await evaluate('cover.remove()');
   await wait('fixtureResizeObservers.every(function(targets){return !targets.has(cover)})');

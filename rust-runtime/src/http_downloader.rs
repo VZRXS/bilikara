@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use transport::{Client, Response};
 
 const DOWNLOAD_SCHEMA_VERSION: u32 = 1;
@@ -20,6 +20,8 @@ const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
 const MULTIPART_SEGMENT_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_MULTIPART_WORKERS: usize = 16;
+const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
+const SEGMENT_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 const PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(250);
 const BILIBILI_UPOS_MIRROR_HOST: &str = "upos-sz-mirrorcoso1.bilivideo.com";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -130,6 +132,9 @@ pub struct DownloadProgress {
     pub total_bytes: Option<u64>,
 }
 
+// The optional retry description is built only from transfer metadata, never URLs or headers.
+type TransferCallback<'a> = dyn FnMut(DownloadProgress, Option<&str>) -> bool + 'a;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DownloadResult {
     pub destination: PathBuf,
@@ -165,59 +170,76 @@ fn media_redirects() -> reqwest::redirect::Policy {
 
 pub fn download_to_path<F>(
     request: &DownloadRequest,
-    continue_download: F,
+    mut continue_download: F,
 ) -> Result<DownloadResult, DownloadError>
 where
     F: FnMut(DownloadProgress) -> bool,
 {
     download_with_redirects(
         request,
-        None,
+        TransferPurpose::Other {
+            maximum_bytes: None,
+        },
         media_redirects(),
         &AtomicBool::new(false),
-        continue_download,
+        Some(MEDIA_IDLE_TIMEOUT),
+        &mut |progress, _| continue_download(progress),
     )
 }
 
 pub(crate) fn download_to_path_cancellable<F>(
     request: &DownloadRequest,
     cancel: &AtomicBool,
-    continue_download: F,
+    mut continue_download: F,
 ) -> Result<DownloadResult, DownloadError>
 where
-    F: FnMut(DownloadProgress) -> bool,
+    F: FnMut(DownloadProgress, Option<&str>) -> bool,
 {
-    download_with_redirects(request, None, media_redirects(), cancel, continue_download)
+    download_with_redirects(
+        request,
+        TransferPurpose::Cache,
+        media_redirects(),
+        cancel,
+        Some(MEDIA_IDLE_TIMEOUT),
+        &mut continue_download,
+    )
 }
 
 #[cfg(feature = "native-host")]
 pub(crate) fn download_release_to_path<F>(
     request: &DownloadRequest,
     maximum_bytes: u64,
-    continue_download: F,
+    mut continue_download: F,
 ) -> Result<DownloadResult, DownloadError>
 where
     F: FnMut(DownloadProgress) -> bool,
 {
     download_with_redirects(
         request,
-        Some(maximum_bytes),
+        TransferPurpose::Other {
+            maximum_bytes: Some(maximum_bytes),
+        },
         crate::http_client::release_redirects(),
         &AtomicBool::new(false),
-        continue_download,
+        None,
+        &mut |progress, _| continue_download(progress),
     )
 }
 
-fn download_with_redirects<F>(
+#[derive(Clone, Copy)]
+enum TransferPurpose {
+    Cache,
+    Other { maximum_bytes: Option<u64> },
+}
+
+fn download_with_redirects(
     request: &DownloadRequest,
-    maximum_bytes: Option<u64>,
+    purpose: TransferPurpose,
     redirects: reqwest::redirect::Policy,
     cancel: &AtomicBool,
-    mut continue_download: F,
-) -> Result<DownloadResult, DownloadError>
-where
-    F: FnMut(DownloadProgress) -> bool,
-{
+    idle_timeout: Option<Duration>,
+    continue_download: &mut TransferCallback<'_>,
+) -> Result<DownloadResult, DownloadError> {
     validate_request(request)?;
     if request.destination.exists() {
         return Err(DownloadError::new(
@@ -226,7 +248,11 @@ where
         ));
     }
 
-    let client = Client::new(request, redirects, cancel)?;
+    let maximum_bytes = match purpose {
+        TransferPurpose::Cache => None,
+        TransferPurpose::Other { maximum_bytes } => maximum_bytes,
+    };
+    let client = Client::new(request, redirects, cancel, idle_timeout, purpose)?;
 
     let mut last_error =
         DownloadError::new(DownloadErrorKind::Network, "all download candidates failed");
@@ -242,10 +268,34 @@ where
         variants.push((candidate.url.trim().to_string(), false));
         for (url, host_rewritten) in variants {
             for attempt in 1..=request.attempts_per_candidate {
-                if !continue_download(DownloadProgress {
-                    downloaded_bytes: 0,
-                    total_bytes: None,
-                }) {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(DownloadError::new(
+                        DownloadErrorKind::Cancelled,
+                        "download cancelled",
+                    )
+                    .for_candidate(candidate_index));
+                }
+                if client.expired() {
+                    return Err(DownloadError::new(
+                        DownloadErrorKind::Network,
+                        "download deadline exceeded",
+                    )
+                    .for_candidate(candidate_index));
+                }
+                let retry = last_error.candidate_index.map(|previous| {
+                    let reason = last_error.http_status.map_or_else(
+                        || format!("{:?}", last_error.kind), |status| format!("HTTP {status}"),
+                    );
+                    format!("candidate {} failed ({reason}); trying candidate {} (mirror={host_rewritten}, attempt={attempt})",
+                        previous + 1, candidate_index + 1)
+                });
+                if !continue_download(
+                    DownloadProgress {
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                    },
+                    retry.as_deref(),
+                ) {
                     return Err(DownloadError::new(
                         DownloadErrorKind::Cancelled,
                         "download cancelled",
@@ -262,7 +312,7 @@ where
                     attempt,
                     host_rewritten,
                     maximum_bytes,
-                    &mut continue_download,
+                    continue_download,
                 );
                 if cancel.load(Ordering::Acquire) {
                     return Err(DownloadError::new(
@@ -385,7 +435,7 @@ fn candidate_headers(candidate: &DownloadCandidate) -> Result<HeaderMap, String>
 }
 
 #[allow(clippy::too_many_arguments)]
-fn download_candidate<F>(
+fn download_candidate(
     client: &Client,
     url: &str,
     headers: HeaderMap,
@@ -394,11 +444,8 @@ fn download_candidate<F>(
     attempt: u32,
     host_rewritten: bool,
     maximum_bytes: Option<u64>,
-    continue_download: &mut F,
-) -> Result<DownloadResult, DownloadError>
-where
-    F: FnMut(DownloadProgress) -> bool,
-{
+    continue_download: &mut TransferCallback<'_>,
+) -> Result<DownloadResult, DownloadError> {
     let started = std::time::Instant::now();
     let parsed_url = reqwest::Url::parse(url).map_err(|_| {
         DownloadError::new(
@@ -477,6 +524,11 @@ where
                     )
                 }
             }
+            Err(MultipartError::Idle) => Err(DownloadError::new(
+                DownloadErrorKind::Network,
+                "HTTP range idle timeout after segment retries",
+            )
+            .for_candidate(candidate_index)),
             Err(MultipartError::Download(error)) => Err(error),
             Ok(result) => Ok(result),
         }
@@ -512,7 +564,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stream_response<F>(
+fn stream_response(
     mut response: Response,
     temp_path: &Path,
     destination: &Path,
@@ -520,11 +572,8 @@ fn stream_response<F>(
     attempt: u32,
     host_rewritten: bool,
     maximum_bytes: Option<u64>,
-    continue_download: &mut F,
-) -> Result<DownloadResult, DownloadError>
-where
-    F: FnMut(DownloadProgress) -> bool,
-{
+    continue_download: &mut TransferCallback<'_>,
+) -> Result<DownloadResult, DownloadError> {
     let content_length = response.content_length();
     if maximum_bytes.is_some_and(|limit| content_length.is_some_and(|size| size > limit)) {
         return Err(DownloadError::new(
@@ -559,10 +608,13 @@ where
         })?;
         downloaded_bytes = downloaded_bytes.saturating_add(count as u64);
         if last_progress_notification.elapsed() >= PROGRESS_NOTIFY_INTERVAL {
-            if !continue_download(DownloadProgress {
-                downloaded_bytes,
-                total_bytes: content_length,
-            }) {
+            if !continue_download(
+                DownloadProgress {
+                    downloaded_bytes,
+                    total_bytes: content_length,
+                },
+                None,
+            ) {
                 return Err(
                     DownloadError::new(DownloadErrorKind::Cancelled, "download cancelled")
                         .for_candidate(candidate_index),
@@ -590,10 +642,13 @@ where
         .for_candidate(candidate_index));
     }
     if last_reported_bytes != downloaded_bytes
-        && !continue_download(DownloadProgress {
-            downloaded_bytes,
-            total_bytes: content_length,
-        })
+        && !continue_download(
+            DownloadProgress {
+                downloaded_bytes,
+                total_bytes: content_length,
+            },
+            None,
+        )
     {
         return Err(
             DownloadError::new(DownloadErrorKind::Cancelled, "download cancelled")
@@ -616,17 +671,42 @@ where
 
 #[derive(Debug)]
 enum MultipartError {
+    Idle,
     RangeUnsupported,
     Download(DownloadError),
 }
 
 enum SegmentMessage {
+    Retrying { segment: usize, retry: usize },
     Failed(MultipartError),
     Finished,
 }
 
+fn retry_idle_segment(
+    client: &Client,
+    mut transfer: impl FnMut() -> Result<(), MultipartError>,
+    mut notify: impl FnMut(usize),
+) -> Result<(), MultipartError> {
+    for (index, delay) in SEGMENT_BACKOFF.iter().enumerate() {
+        match transfer() {
+            Err(MultipartError::Idle) if !client.cancelled() && !client.expired() => {}
+            result => return result,
+        }
+        notify(index + 1);
+        let resume = Instant::now() + *delay;
+        while !client.cancelled() && !client.expired() && Instant::now() < resume {
+            thread::sleep(
+                resume
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50)),
+            );
+        }
+    }
+    transfer()
+}
+
 #[allow(clippy::too_many_arguments)]
-fn stream_multipart<F>(
+fn stream_multipart(
     client: &Client,
     url: &str,
     headers: HeaderMap,
@@ -637,11 +717,8 @@ fn stream_multipart<F>(
     attempt: u32,
     host_rewritten: bool,
     (segment_bytes, max_workers): (u64, usize),
-    continue_download: &mut F,
-) -> Result<DownloadResult, MultipartError>
-where
-    F: FnMut(DownloadProgress) -> bool,
-{
+    continue_download: &mut TransferCallback<'_>,
+) -> Result<DownloadResult, MultipartError> {
     let output = create_temp_file(temp_path, candidate_index).map_err(MultipartError::Download)?;
     output.set_len(content_length).map_err(|_| {
         MultipartError::Download(
@@ -688,19 +765,32 @@ where
                     let Some(&(start, end)) = segments.get(index) else {
                         break;
                     };
-                    if let Err(error) = download_segment(
+                    let mut next_byte = start;
+                    let result = retry_idle_segment(
                         &client,
-                        &url,
-                        headers.clone(),
-                        &temp_path,
-                        start,
-                        end,
-                        content_length,
-                        candidate_index,
-                        &downloaded_bytes,
-                    ) {
-                        stopped.store(true, Ordering::Release);
+                        || {
+                            download_segment(
+                                &client,
+                                &url,
+                                headers.clone(),
+                                &temp_path,
+                                &mut next_byte,
+                                end,
+                                content_length,
+                                candidate_index,
+                                &downloaded_bytes,
+                            )
+                        },
+                        |retry| {
+                            let _ = sender.send(SegmentMessage::Retrying {
+                                segment: index,
+                                retry,
+                            });
+                        },
+                    );
+                    if let Err(error) = result {
                         let _ = sender.send(SegmentMessage::Failed(error));
+                        stopped.store(true, Ordering::Release);
                         break;
                     }
                 }
@@ -711,7 +801,13 @@ where
 
         let mut finished = 0_usize;
         while finished < worker_count {
-            match receiver.recv_timeout(PROGRESS_NOTIFY_INTERVAL) {
+            let retry = match receiver.recv_timeout(PROGRESS_NOTIFY_INTERVAL) {
+                Ok(SegmentMessage::Retrying { segment, retry }) => Some(format!(
+                    "candidate {} (mirror={host_rewritten}) segment {} idle; retry {retry}/{}",
+                    candidate_index + 1,
+                    segment + 1,
+                    SEGMENT_BACKOFF.len()
+                )),
                 Ok(SegmentMessage::Failed(error)) => {
                     if matches!(error, MultipartError::RangeUnsupported) {
                         range_unsupported = true;
@@ -719,23 +815,29 @@ where
                     if first_error.is_none() {
                         first_error = Some(error);
                     }
+                    continue;
                 }
-                Ok(SegmentMessage::Finished) => finished += 1,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if first_error.is_none()
-                        && !continue_download(DownloadProgress {
-                            downloaded_bytes: downloaded_bytes.load(Ordering::Relaxed),
-                            total_bytes: Some(content_length),
-                        })
-                    {
-                        stopped.store(true, Ordering::Release);
-                        first_error = Some(MultipartError::Download(
-                            DownloadError::new(DownloadErrorKind::Cancelled, "download cancelled")
-                                .for_candidate(candidate_index),
-                        ));
-                    }
+                Ok(SegmentMessage::Finished) => {
+                    finished += 1;
+                    continue;
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            if first_error.is_none()
+                && !continue_download(
+                    DownloadProgress {
+                        downloaded_bytes: downloaded_bytes.load(Ordering::Relaxed),
+                        total_bytes: Some(content_length),
+                    },
+                    retry.as_deref(),
+                )
+            {
+                stopped.store(true, Ordering::Release);
+                first_error = Some(MultipartError::Download(
+                    DownloadError::new(DownloadErrorKind::Cancelled, "download cancelled")
+                        .for_candidate(candidate_index),
+                ));
             }
         }
     });
@@ -756,10 +858,13 @@ where
             .for_candidate(candidate_index),
         ));
     }
-    if !continue_download(DownloadProgress {
-        downloaded_bytes,
-        total_bytes: Some(content_length),
-    }) {
+    if !continue_download(
+        DownloadProgress {
+            downloaded_bytes,
+            total_bytes: Some(content_length),
+        },
+        None,
+    ) {
         return Err(MultipartError::Download(
             DownloadError::new(DownloadErrorKind::Cancelled, "download cancelled")
                 .for_candidate(candidate_index),
@@ -787,17 +892,21 @@ fn download_segment(
     url: &str,
     mut headers: HeaderMap,
     temp_path: &Path,
-    start: u64,
+    next_byte: &mut u64,
     end: u64,
     total: u64,
     candidate_index: usize,
     downloaded_bytes: &AtomicU64,
 ) -> Result<(), MultipartError> {
+    let start = *next_byte;
     headers.insert(
         RANGE,
         HeaderValue::from_str(&format!("bytes={start}-{end}")).expect("numeric range header"),
     );
-    let mut response = client.get(url, headers).map_err(|_| {
+    let mut response = client.get(url, headers).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            return MultipartError::Idle;
+        }
         MultipartError::Download(
             DownloadError::new(DownloadErrorKind::Network, "HTTP range request failed")
                 .for_candidate(candidate_index),
@@ -872,7 +981,10 @@ fn download_segment(
     while written < expected_length {
         let remaining = expected_length - written;
         let limit = remaining.min(buffer.len() as u64) as usize;
-        let count = response.read(&mut buffer[..limit]).map_err(|_| {
+        let count = response.read(&mut buffer[..limit]).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                return MultipartError::Idle;
+            }
             MultipartError::Download(
                 DownloadError::new(
                     DownloadErrorKind::Network,
@@ -900,6 +1012,7 @@ fn download_segment(
             )
         })?;
         written += count as u64;
+        *next_byte += count as u64;
         downloaded_bytes.fetch_add(count as u64, Ordering::Relaxed);
     }
     Ok(())
@@ -1014,6 +1127,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const TEST_MULTIPART_BYTES: usize = 20 * 1024 * 1024 * 2 + 17;
+    const IDLE_FIXTURE_BYTES: usize = MULTIPART_SEGMENT_BYTES as usize + 17;
 
     fn test_dir(label: &str) -> PathBuf {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -1094,13 +1208,43 @@ mod tests {
         assert_eq!(multipart_shape(&unrelated), (5 * 1024 * 1024, 16));
     }
 
+    #[derive(Clone, Copy)]
+    enum FirstRangeStall {
+        Headers,
+        Body(usize),
+    }
+
+    fn write_range_response(stream: &mut std::net::TcpStream, bytes: &[u8]) -> bool {
+        use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+        match stream.write_all(bytes) {
+            Ok(()) => true,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    BrokenPipe | ConnectionAborted | ConnectionReset
+                ) =>
+            {
+                false
+            }
+            Err(error) => panic!("write range response: {error}"),
+        }
+    }
+
     #[allow(clippy::type_complexity)]
-    fn serve_range_file() -> (
+    fn serve_range_file(
+        stall: Option<(FirstRangeStall, usize)>,
+    ) -> (
         String,
         Arc<Mutex<Vec<(u64, u64)>>>,
         Arc<AtomicUsize>,
+        std::sync::mpsc::Sender<()>,
         thread::JoinHandle<()>,
     ) {
+        let file_bytes = if stall.is_some() {
+            IDLE_FIXTURE_BYTES
+        } else {
+            TEST_MULTIPART_BYTES
+        };
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind range test server");
         listener
             .set_nonblocking(true)
@@ -1110,58 +1254,90 @@ mod tests {
         let maximum_active = Arc::new(AtomicUsize::new(0));
         let captured_ranges = Arc::clone(&ranges);
         let captured_maximum = Arc::clone(&maximum_active);
+        let (stop, stopping) = std::sync::mpsc::channel();
         let handle = thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
             let mut handlers = Vec::new();
-            let mut last_request = Instant::now();
             loop {
+                if !matches!(
+                    stopping.try_recv(),
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                ) {
+                    break;
+                }
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         stream
                             .set_nonblocking(false)
                             .expect("make range stream blocking");
-                        last_request = Instant::now();
                         let ranges = Arc::clone(&captured_ranges);
                         let active = Arc::clone(&active);
                         let maximum = Arc::clone(&captured_maximum);
                         handlers.push(thread::spawn(move || {
-                            let mut request = vec![0_u8; 16 * 1024];
-                            let count = stream.read(&mut request).expect("read range request");
-                            let request = String::from_utf8_lossy(&request[..count]);
+                            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                            let mut request = Vec::new();
+                            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                                let mut chunk = [0_u8; 4096];
+                                let count = stream.read(&mut chunk).expect("read range request");
+                                if stall.is_some() && request.is_empty() && count == 0 {
+                                    // The client can cancel an accepted socket before sending a request.
+                                    return;
+                                }
+                                assert_ne!(count, 0, "range request headers must complete");
+                                request.extend_from_slice(&chunk[..count]);
+                                assert!(request.len() <= 16 * 1024);
+                            }
+                            let request = String::from_utf8(request).unwrap();
                             let range = request.lines().find_map(|line| {
                                 let value = line.strip_prefix("range: bytes=")?;
                                 let (start, end) = value.split_once('-')?;
                                 Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
                             });
                             if let Some((start, end)) = range {
-                                ranges.lock().expect("capture range").push((start, end));
+                                let stall_response = {
+                                    let mut captured = ranges.lock().expect("capture range");
+                                    let previous = captured.iter().filter(|&&range| range == (start, end)).count();
+                                    captured.push((start, end));
+                                    stall.filter(|(_, count)| start == 0 && previous < *count)
+                                };
                                 let current = active.fetch_add(1, AtomicOrdering::SeqCst) + 1;
                                 maximum.fetch_max(current, AtomicOrdering::SeqCst);
                                 thread::sleep(Duration::from_millis(75));
                                 let length = end - start + 1;
                                 let headers = format!(
-                                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{TEST_MULTIPART_BYTES}\r\nConnection: close\r\n\r\n"
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{file_bytes}\r\nConnection: close\r\n\r\n"
                                 );
-                                stream
-                                    .write_all(headers.as_bytes())
-                                    .expect("write range response headers");
+                                if let Some((stall, _)) = stall_response {
+                                    if let FirstRangeStall::Body(prefix) = stall
+                                        && (!write_range_response(&mut stream, headers.as_bytes())
+                                            || !write_range_response(&mut stream, &vec![b'x'; prefix])) {
+                                        active.fetch_sub(1, AtomicOrdering::SeqCst);
+                                        return;
+                                    }
+                                    let mut byte = [0];
+                                    match stream.read(&mut byte) {
+                                        Ok(0) => {}
+                                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                                        result => panic!("idle socket was not closed: {result:?}"),
+                                    }
+                                    active.fetch_sub(1, AtomicOrdering::SeqCst);
+                                    return;
+                                }
                                 let block = vec![b'x'; 256 * 1024];
-                                let mut remaining = length;
+                                let mut remaining = if write_range_response(&mut stream, headers.as_bytes()) { length } else { 0 };
                                 while remaining > 0 {
                                     let count = remaining.min(block.len() as u64) as usize;
-                                    stream
-                                        .write_all(&block[..count])
-                                        .expect("write range response body");
+                                    if !write_range_response(&mut stream, &block[..count]) { break; }
                                     remaining -= count as u64;
                                 }
                                 active.fetch_sub(1, AtomicOrdering::SeqCst);
                             } else {
                                 let headers = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Length: {TEST_MULTIPART_BYTES}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {file_bytes}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
                                 );
                                 let _ = stream.write_all(headers.as_bytes());
                                 let block = vec![b'x'; 256 * 1024];
-                                let mut remaining = TEST_MULTIPART_BYTES;
+                                let mut remaining = file_bytes;
                                 while remaining > 0 {
                                     let count = remaining.min(block.len());
                                     if stream.write_all(&block[..count]).is_err() {
@@ -1173,9 +1349,6 @@ mod tests {
                         }));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        if last_request.elapsed() >= Duration::from_secs(1) {
-                            break;
-                        }
                         thread::sleep(Duration::from_millis(10));
                     }
                     Err(error) => panic!("accept range request: {error}"),
@@ -1185,7 +1358,13 @@ mod tests {
                 handler.join().expect("range handler joins");
             }
         });
-        (format!("http://{address}"), ranges, maximum_active, handle)
+        (
+            format!("http://{address}"),
+            ranges,
+            maximum_active,
+            stop,
+            handle,
+        )
     }
 
     #[test]
@@ -1196,20 +1375,28 @@ mod tests {
         ]);
         let root = test_dir("fallback");
         let destination = root.join("track.m4s");
-        let result = download_to_path(
+        let mut retries = Vec::new();
+        let result = download_to_path_cancellable(
             &request(
                 destination.clone(),
                 vec![
                     candidate(format!("{base}/primary")),
-                    candidate(format!("{base}/backup")),
+                    candidate(format!("{base}/backup?sig=private")),
                 ],
             ),
-            |_| true,
+            &AtomicBool::new(false),
+            |_, retry| {
+                retries.extend(retry.map(str::to_owned));
+                true
+            },
         )
         .expect("fallback download succeeds");
         server.join().expect("server joins");
 
         assert_eq!(result.candidate_index, 1);
+        assert_eq!(retries.len(), 1);
+        assert!(retries[0].contains("trying candidate 2"));
+        assert!(!retries[0].contains("private"));
         assert_eq!(result.bytes_written, 5);
         assert_eq!(fs::read(&destination).expect("read output"), b"video");
         assert_eq!(fs::read_dir(&root).expect("read output dir").count(), 1);
@@ -1238,8 +1425,121 @@ mod tests {
     }
 
     #[test]
+    fn idle_range_retries_only_its_unwritten_bytes_and_publishes_once() {
+        for stall in [
+            FirstRangeStall::Headers,
+            FirstRangeStall::Body(0),
+            FirstRangeStall::Body(8192),
+        ] {
+            let (base, ranges, _, stop, server) = serve_range_file(Some((stall, 1)));
+            let root = test_dir("idle-range");
+            let input = request(
+                root.join("track"),
+                vec![candidate(format!("{base}/media?sig=private"))],
+            );
+            let mut retries = Vec::new();
+            let mut previous = 0;
+            let result = download_with_redirects(
+                &input,
+                TransferPurpose::Cache,
+                media_redirects(),
+                &AtomicBool::new(false),
+                Some(Duration::from_millis(750)),
+                &mut |progress, retry| {
+                    assert!(progress.downloaded_bytes >= previous);
+                    previous = progress.downloaded_bytes;
+                    retries.extend(retry.map(str::to_owned));
+                    true
+                },
+            );
+            stop.send(()).unwrap();
+            server.join().unwrap();
+            let result = result.unwrap();
+            let resume = match stall {
+                FirstRangeStall::Headers => 0,
+                FirstRangeStall::Body(prefix) => prefix as u64,
+            };
+            let expected = [
+                (0, MULTIPART_SEGMENT_BYTES - 1),
+                (resume, MULTIPART_SEGMENT_BYTES - 1),
+                (MULTIPART_SEGMENT_BYTES, IDLE_FIXTURE_BYTES as u64 - 1),
+            ];
+            let mut captured = ranges.lock().unwrap().clone();
+            captured.sort_unstable();
+            assert_eq!(captured, expected);
+            assert_eq!(
+                retries,
+                ["candidate 1 (mirror=false) segment 1 idle; retry 1/2"]
+            );
+            assert_eq!(previous, IDLE_FIXTURE_BYTES as u64);
+            assert_eq!(
+                fs::read(result.destination).unwrap(),
+                vec![b'x'; IDLE_FIXTURE_BYTES]
+            );
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn persistent_idle_is_bounded_by_retries_deadline_and_cancellation() {
+        for (budget_ms, cancel_on_retry, expected_retries) in
+            [(15_000, false, 2), (900, false, 0), (15_000, true, 0)]
+        {
+            let (base, ranges, _, stop, server) =
+                serve_range_file(Some((FirstRangeStall::Headers, usize::MAX)));
+            let root = test_dir("idle-budget");
+            let mut input = request(root.join("track"), vec![candidate(base)]);
+            input.request_timeout_ms = budget_ms;
+            let cancel = AtomicBool::new(false);
+            let mut notices = 0;
+            let result = download_with_redirects(
+                &input,
+                TransferPurpose::Cache,
+                media_redirects(),
+                &cancel,
+                Some(Duration::from_millis(400)),
+                &mut |_, retry| {
+                    if retry.is_some_and(|notice| notice.contains("segment 1 idle")) {
+                        notices += 1;
+                        cancel.store(cancel_on_retry, Ordering::Release);
+                    }
+                    !cancel.load(Ordering::Acquire)
+                },
+            );
+            stop.send(()).unwrap();
+            server.join().unwrap();
+            assert_eq!(
+                result.unwrap_err().kind,
+                if cancel_on_retry {
+                    DownloadErrorKind::Cancelled
+                } else {
+                    DownloadErrorKind::Network
+                }
+            );
+            assert_eq!(
+                ranges
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|range| range.0 == 0)
+                    .count(),
+                1 + expected_retries
+            );
+            if budget_ms == 900 {
+                // The total deadline can expire before the first segment idle notice.
+                assert!(notices <= 1, "{notices} segment 1 idle notices");
+            } else {
+                assert_eq!(notices, expected_retries.max(1));
+            }
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn large_range_capable_response_uses_concurrent_segments() {
-        let (base, ranges, maximum_active, server) = serve_range_file();
+        let (base, ranges, maximum_active, stop, server) = serve_range_file(None);
         let root = test_dir("multipart");
         let destination = root.join("track.m4s");
         let mut progress_updates = Vec::new();
@@ -1253,6 +1553,9 @@ mod tests {
                 true
             },
         );
+        // The fixture belongs to this operation, not to a quiet-period timer:
+        // a loaded runner may spend over a second preparing a range request.
+        stop.send(()).expect("stop range fixture after download");
         server.join().expect("range server joins");
         let result = result.expect("multipart download succeeds");
 
@@ -1392,7 +1695,7 @@ mod tests {
             let cancel = AtomicBool::new(false);
             thread::scope(|scope| {
                 let download =
-                    scope.spawn(|| download_to_path_cancellable(&input, &cancel, |_| true));
+                    scope.spawn(|| download_to_path_cancellable(&input, &cancel, |_, _| true));
                 for _ in 0..if stage == "ranges" { 2 } else { 1 } {
                     ready.recv_timeout(Duration::from_secs(3)).unwrap();
                 }

@@ -19,6 +19,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -53,6 +54,8 @@ internal class HostPresentation(private val activity: AppCompatActivity) : Displ
   private var lastMasterAt = 0L
   private var telemetry = JSONObject()
   private val events = ArrayDeque<JSONObject>()
+  /** Paints the Host's native picture into the Audience; set by the Activity. */
+  var localPlayback: HostLocalPlayback? = null
 
   fun install(view: WebView, hostOrigin: String): Boolean {
     if (host != null) return true
@@ -107,7 +110,7 @@ internal class HostPresentation(private val activity: AppCompatActivity) : Displ
       val response = JSONObject().put("id", id)
       try {
         val common = setOf("get_presentation_session", "deactivate_local_presentation")
-        val allowed = if (stage) common + "mark_presentation_controller_ready" else common + setOf(
+        val allowed = if (stage) common + setOf("mark_presentation_controller_ready", "set_media_engine_surface") else common + setOf(
           "get_presentation_displays", "activate_local_presentation", "mark_presentation_host_ready",
           "get_playback_restart_hint_seen", "mark_playback_restart_hint_seen",
           "publish_presentation_playback_state", "show_presentation_display_identifiers",
@@ -156,6 +159,14 @@ internal class HostPresentation(private val activity: AppCompatActivity) : Displ
             }
             if (stage && foreground) master?.let { emit(output, "master-state", it) }
             session()
+          }
+          // The Audience reports only its stage rectangle; the Host keeps
+          // every engine command, the decoder and the audio sink.
+          "set_media_engine_surface" -> {
+            require(phase in listOf("activating", "active")) { "stale_generation" }
+            val surface = args.optJSONObject("surface") ?: error("invalid_surface")
+            require(localPlayback?.audienceSurface(windowGeneration, surface) == true) { "native_unavailable" }
+            JSONObject.NULL
           }
           "publish_presentation_playback_state" -> {
             require(args.optLong("generation", -1) == generation) { "stale_generation" }
@@ -261,7 +272,11 @@ internal class HostPresentation(private val activity: AppCompatActivity) : Displ
           return true
         }
       }
-      dialog.setContentView(view)
+      // The frame holds the Host's native picture beneath this WebView.
+      val frame = FrameLayout(dialog.context).apply { setBackgroundColor(Color.BLACK) }
+      frame.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+      localPlayback?.attachAudience(lease, frame, view)
+      dialog.setContentView(frame)
       dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
         WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
       dialog.setOnDismissListener { if (presentation === dialog) stop("displayDisconnected") }
@@ -289,6 +304,8 @@ internal class HostPresentation(private val activity: AppCompatActivity) : Displ
     outputReady = false
     master = null
     reason = why
+    // Return the picture to the Host before the Audience surface goes away.
+    if (oldView != null) localPlayback?.detachAudience()
     oldDialog?.setOnDismissListener(null)
     oldDialog?.dismiss()
     oldView?.stopLoading()

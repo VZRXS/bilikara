@@ -3,6 +3,7 @@
 //! desktop Host uses the same decisions with a native package installer.
 //! Trusted launch facts and a private shell activation boundary own replacement.
 mod desktop_install;
+mod ios_check;
 use super::*;
 use bilikara_rust::{
     ReleaseCandidate, ReleaseSelection, ReleaseSelectionRequest, UpdateAction,
@@ -67,7 +68,11 @@ pub(crate) struct UpdateState {
 impl Default for UpdateState {
     fn default() -> Self {
         Self {
-            status: json!({"state":"idle","supported":true,"message":"可检查 Android 更新","updated_at":0}),
+            status: if super::mobile::platform() == "ios" {
+                ios_check::idle()
+            } else {
+                json!({"state":"idle","supported":true,"message":"可检查 Android 更新","updated_at":0})
+            },
             package: None,
             operation: 0,
             desktop: None,
@@ -629,6 +634,9 @@ pub(super) fn route(
     // platform reaches the other's operations.
     if context.desktop {
         return desktop_route(context, path, body);
+    }
+    if super::mobile::platform() == "ios" {
+        return ios_check::route(context, path, body);
     }
     match path {
         "/api/app/update/check" => {

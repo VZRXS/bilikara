@@ -200,6 +200,15 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         "probe.c",
         "remux.c",
         "pcm.c",
+        "live_ts.c",
+        "live_audio.c",
+        "composite.c",
+        "cast_mux.c",
+        "cast_audio.c",
+        "ear_audio.c",
+        "EAR_AUDIO.md",
+        "CAST_MUX.md",
+        "stretch.cpp",
         "test_shim.c",
         "windows_io.h",
         "xtask.sh",
@@ -221,6 +230,11 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
             &sources.join("media-libav").join(name),
         )?;
     }
+    files::tree(
+        &config.root.join("media-libav/signalsmith"),
+        &sources.join("media-libav/signalsmith"),
+        false,
+    )?;
     // The migrated wrappers need this independent tool in the source kit.
     // Include its locked sources, never a compiled tool or application Runtime.
     for name in ["Cargo.toml", "Cargo.lock"] {
@@ -235,6 +249,8 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         false,
     )?;
     files::copy(&config.root.join("LICENSE"), &sources.join("xtask/LICENSE"))?;
+    // The copied xtask source retains the deprecated prepare-bbdown tool, so
+    // its license input stays with the rebuild kit.
     for name in ["BBDown-LICENSE.txt", "ebur128-LICENSE.txt"] {
         files::copy(
             &config.root.join("third_party").join(name),

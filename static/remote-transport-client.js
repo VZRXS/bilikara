@@ -10,9 +10,38 @@
   const iceProvisioning = lowLevel?.createIceProvisioning();
   const identityStorageKey = "bilikara.internetRemote.identity.v1";
   const identityUserStorageKey = `${identityStorageKey}.${roomId}.userId`;
-  const endpointStorageKey = "bilikara.internetRemote.endpoint.v1";
   const heartbeatIntervalMs = 2_000;
   const heartbeatTimeoutMs = 8_000;
+  const FIRST_JOIN_RETRY_LIMIT = 3;
+  const RECOVERY_LIMIT_MS = 15 * 60_000;
+  const expiresAt = Number(fragment.get("expires"));
+  const roomDeadline = Number.isFinite(expiresAt) && fragment.has("expires") ? expiresAt : Infinity;
+  const roomPrefix = "bilikara.internetRemote.room.";
+  const roomKey = roomPrefix + roomId;
+  const maxRoomAge = 24 * 60 * 60_000;
+  let savedRoom = null;
+  let credentialTimer;
+  // Sweep even when the URL has no invitation. A discarded document cannot run its expiry timer.
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(roomPrefix)) continue;
+    let entry;
+    try { entry = JSON.parse(localStorage.getItem(key)); } catch { /* retire malformed records */ }
+    if (!(entry?.expires > Date.now() && entry.expires <= Date.now() + maxRoomAge)
+      || typeof entry.password !== "string" || entry.password.length < 4 || entry.password.length > 32) {
+      localStorage.removeItem(key);
+    } else if (key === roomKey && roomDeadline > Date.now()) {
+      savedRoom = entry;
+    }
+  }
+  // Unlike peerRecovering (duplicate close events for one peer), this budget spans offers and sockets.
+  let recoveryStartedAt = null;
+  let hasBeenReady = false;
+  let autoRetryStopped = false;
+  let retryOnForeground = false;
+  let lastForeground = -Infinity;
+  let foregroundDeadline = null;
+  let foregroundPing = null;
   const playlistAddRequestTimeoutMs = 60_000;
 
   function jsonResponse(payload, status = 200) {
@@ -40,6 +69,11 @@
 
   const listeners = new Set();
   const peerId = loadPeerId();
+  // Independent of the signaling peer id and the user's shared identity.
+  // Only an authenticated control channel ever carries this document's proof.
+  const ktvPageKey = lowLevel?.randomBase64Url(32);
+  let ktvConnection = null, ktvSequence = 0, ktvBound = false;
+  let pendingKtvFrame = null, ktvBinding = null;
   const state = {
     socket: null,
     peer: null,
@@ -55,9 +89,10 @@
     remoteState: null,
     identity: localStorage.getItem(identityStorageKey) || "",
     identityUserId: localStorage.getItem(identityUserStorageKey) || "",
-    password: "",
+    password: savedRoom?.password || "",
     authorized: false,
     sessionReady: false,
+    peerRecovering: false,
     authSent: false,
     handshakeTimer: null,
     signalingCloseTimer: null,
@@ -82,13 +117,100 @@
     connectionMessage: "",
     connectionIsError: false,
   };
+  const androidRoom = global.location.origin === "https://rtc.kevinx96.icu"
+    && typeof global.BilikaraRemoteMode?.postMessage === "function"
+    && document.documentElement.dataset.webviewMode !== "legacy"
+    && !/(?:Chrome|Chromium)\/83\./.test(navigator.userAgent);
+  const notifyAndroid = action => global.BilikaraRemoteMode.postMessage(JSON.stringify({action}));
+  if (androidRoom) global.history.replaceState(global.history.state, "", global.location.pathname);
+  const turnBridge = androidRoom && typeof global.BilikaraRoomTurn?.postMessage === "function" && global.BilikaraRoomTurn;
+  let turnId = 0, turnInUse = false, turnReply = null;
+  if (turnBridge) turnBridge.onmessage = event => {
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message.id === turnId && turnReply) turnReply(message.ok === true);
+  };
+  function releaseTurn() {
+    if (!turnInUse) return;
+    turnReply?.(false);
+    turnInUse = false;
+    turnBridge.postMessage(JSON.stringify({room:roomId, id:++turnId, urls:[]}));
+  }
+  function prepareTurn(configuration) {
+    if (!turnBridge) return null;
+    // configuration() is a defensive copy from the current authenticated
+    // service socket. Never send credentials, candidates or peer messages.
+    const urls = configuration.iceServers.flatMap(server => [].concat(server.urls))
+      .filter(url => url.startsWith("turns:") || url.startsWith("turn:") && url.endsWith("?transport=tcp"));
+    if (!urls.length) return null;
+    turnInUse = true;
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => turnReply?.(false), 8000);
+      turnReply = ok => { clearTimeout(timeout); turnReply = null; resolve(ok); };
+      turnBridge.postMessage(JSON.stringify({room:roomId, id:++turnId, urls}));
+    });
+  }
+  let joinDeadline = null;
+  let joining = false;
+  function armJoinDeadline() {
+    if (!joining || recoveryStartedAt !== null || (androidRoom && document.hidden) || joinDeadline !== null) return;
+    const timer = setTimeout(() => {
+      if (joinDeadline === timer && withinBudget()) {
+        fail(Object.assign(new Error("设备连接超时。网络可能限制直连，请联系房间管理员检查中继配置。"), {code:"transport_timeout"}));
+      }
+    }, Math.min(65_000, remainingBudget()));
+    joinDeadline = timer;
+  }
+  let leavingRoom = false;
+
+  function forgetRoom() {
+    clearTimeout(credentialTimer);
+    savedRoom = null;
+    localStorage.removeItem(roomKey);
+  }
+
+  function expireRoom() {
+    forgetRoom();
+    state.password = "";
+    if (state.passwordInput) state.passwordInput.value = "";
+    if (!state.sessionReady) fail(Object.assign(new Error("房间已过期，请向 Host 获取新链接。"), {code:"room_expired"}));
+  }
+
+  function armCredentialExpiry() {
+    clearTimeout(credentialTimer);
+    const record = savedRoom;
+    if (record) credentialTimer = setTimeout(() => {
+      if (savedRoom === record) expireRoom();
+    }, Math.max(0, record.expires - Date.now()));
+  }
+
+  function rememberRoom() {
+    if (!Number.isFinite(roomDeadline) || !state.password) return;
+    const expires = Math.min(roomDeadline, savedRoom?.expires ?? Date.now() + maxRoomAge);
+    savedRoom = {password:state.password, expires, generation:state.remoteState?.session_generation ?? 0};
+    localStorage.setItem(roomKey, JSON.stringify(savedRoom));
+    clearTimeout(credentialTimer);
+    if (!state.invitationExpiryTimer || expires < roomDeadline) {
+      armCredentialExpiry();
+    }
+  }
+
+  function clearForegroundWindow() {
+    clearTimeout(foregroundDeadline);
+    foregroundDeadline = null;
+  }
+
+  function startForegroundWindow() {
+    if (foregroundDeadline !== null) return;
+    foregroundDeadline = setTimeout(() => {
+      if (!state.sessionReady) fail(Object.assign(new Error("Host 不在线。"), {code:"host_offline"}));
+    }, 30_000);
+  }
 
   function loadPeerId() {
-    const existing = localStorage.getItem(endpointStorageKey) || "";
-    if (/^[A-Za-z0-9_-]{22}$/u.test(existing)) return existing;
-    const created = lowLevel?.randomBase64Url(16) || "";
-    if (created) localStorage.setItem(endpointStorageKey, created);
-    return created;
+    // Each document/tab is a separate authenticated transport endpoint.
+    // Shared username storage must never cause two tabs to replace one peer.
+    return lowLevel?.randomBase64Url(16) || "";
   }
 
   function ensureReadyPromise() {
@@ -105,6 +227,7 @@
     "请输入用户名和 4–32 位房间密码。": "internetRemote.joinRequired",
     "当前浏览器不支持此公网连接。": "internetRemote.unavailable",
     "房间链接无效，请重新扫描 Host 二维码。": "internetRemote.invalidLink",
+    "房间不存在或已关闭，请向 Host 获取新码。": "remoteMode.missingRoom",
     "正在连接…": "remote.connectionConnecting",
     "正在重新连接…": "remote.connectionReconnecting",
     "等待 Host…": "internetRemote.waitingForHost",
@@ -122,6 +245,7 @@
     "正在认证…": "internetRemote.authenticating",
     "尝试过多，请一分钟后再试。": "internetRemote.tooManyAttempts",
     "房间密码错误。": "internetRemote.wrongPassword",
+    "Host 已开始新的场次，请重新扫码。": "remote.resumeNewSession",
     "连接失败": "internetRemote.connectionFailed",
     "无法自动恢复连接，请重新连接。": "internetRemote.reconnectFailed",
     "Host 响应超时": "internetRemote.hostTimeout",
@@ -185,14 +309,41 @@
 
   function renderConnectionCopy() {
     const raw = state.connectionMessage;
-    const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : null;
-    const message = key ? translatedCopy(key, raw) : raw;
+    const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : lowLevel?.errorCopyKey?.(raw);
+    const message = raw === "remote.waitingHost" ? translatedCopy(raw, "正在等待 Host 恢复…（已等待 {n} 分钟）")
+      .replace("{n}", String(Math.floor((Date.now() - recoveryStartedAt) / 60_000))) : key ? translatedCopy(key, raw) : raw;
+    const reason = state.overlay?.querySelector?.("[data-room-error]");
+    if (reason) {
+      reason.hidden = !state.connectionIsError;
+      reason.textContent = state.connectionIsError ? message : "";
+      const description = state.overlay.querySelector(".remote-identity-description");
+      if (description) description.hidden = state.connectionIsError || hasBeenReady || Boolean(savedRoom);
+      if (!androidRoom) {
+        const rescan = state.overlay.querySelector("[data-browser-rescan]");
+        if (state.connectionIsError && !rescan) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "ghost-button";
+          button.dataset.browserRescan = "";
+          button.dataset.i18n = "remoteMode.rescan";
+          button.dataset.i18nAriaLabel = "remote.photoRescan";
+          button.setAttribute("aria-label", translatedCopy("remote.photoRescan", "从照片重新扫码"));
+          button.textContent = translatedCopy("remoteMode.rescan", "重新扫码");
+          button.addEventListener("click", () => global.dispatchEvent(new Event("remote-rescan")));
+          state.connectButton.parentElement.appendChild(button);
+        } else if (!state.connectionIsError) {
+          rescan?.remove();
+          state.overlay.querySelector("[data-photo-error]").hidden = true;
+        }
+      }
+    }
     if (message) global.dispatchEvent(new CustomEvent("remote-connection-message", {
-      detail: { message, isError: state.connectionIsError },
+      detail: { message, isError: state.connectionIsError, recovering: recoveryStartedAt !== null || autoRetryStopped },
     }));
     if (state.connectButton) {
       const busy = state.connectButton.hasAttribute("aria-busy") && !state.connectionIsError;
-      state.connectButton.dataset.i18n = busy ? "remote.connectionConnecting" : "internetRemote.connect";
+      state.connectButton.dataset.i18n = busy ? "remote.connectionConnecting"
+        : state.connectionIsError && (androidRoom || hasBeenReady) ? "remoteMode.retry" : "internetRemote.connect";
       state.connectButton.textContent = translatedCopy(state.connectButton.dataset.i18n, busy ? "正在连接" : "连接");
     }
   }
@@ -224,6 +375,7 @@
         <form class="remote-identity-form">
           <input id="internet-join-identity" name="identity" type="text" maxlength="24" autocomplete="nickname" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" required>
           <input id="internet-join-password" name="password" type="password" minlength="4" maxlength="32" autocomplete="current-password" aria-label="房间密码" data-i18n-aria-label="internetRemote.password" data-i18n-placeholder="internetRemote.passwordPlaceholder" placeholder="输入房间密码" required>
+          <p data-photo-error role="status" hidden></p>
           <div class="remote-identity-actions"><button type="submit" class="primary-button" data-i18n="internetRemote.connect">连接</button></div>
         </form>
       </div>`;
@@ -232,6 +384,26 @@
     state.identityInput = overlay.querySelector('input[name="identity"]');
     state.passwordInput = overlay.querySelector('input[name="password"]');
     state.connectButton = overlay.querySelector('button[type="submit"]');
+    const error = document.createElement("p");
+    error.dataset.roomError = "";
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    const actions = state.connectButton.parentElement;
+    actions.classList.add("android-room-actions");
+    actions.before(error);
+    if (androidRoom) {
+      for (const [key, label, action] of [["remoteMode.rescan", "重新扫码", "rescan-remote-mode"],
+        ["remoteMode.exit", "返回 Host", "exit-remote-mode"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost-button";
+        button.dataset.i18n = key;
+        button.textContent = translatedCopy(key, label);
+        button.addEventListener("click", () => notifyAndroid(action));
+        actions.appendChild(button);
+      }
+      notifyAndroid("room-form");
+    }
     state.identityInput.value = state.identity;
     state.translateRoot?.(overlay);
     overlay.querySelector("form").addEventListener("submit", (event) => {
@@ -245,9 +417,12 @@
       }
       if (identity !== state.identity) { state.identityUserId = ""; localStorage.removeItem(identityUserStorageKey); }
       state.identity = identity;
+      if (savedRoom && password !== savedRoom.password) forgetRoom();
       state.password = password;
       localStorage.setItem(identityStorageKey, identity);
       state.reconnectAttempts = 0;
+      autoRetryStopped = false;
+      recoveryStartedAt = null;
       state.connectButton.disabled = true;
       state.connectButton.setAttribute("aria-busy", "true");
       connectSignaling();
@@ -264,6 +439,12 @@
   }
 
   function resetPeer({ preserveDiagnostic = false } = {}) {
+    releaseTurn();
+    if (ktvConnection) global.BilikaraKtvRemote?.transportAway?.();
+    else global.dispatchEvent(new Event("bilikara:ktv-disconnected"));
+    ktvBound = false;
+    ktvBinding = null;
+    pendingKtvFrame = null;
     const wasAuthorized = state.authorized;
     clearTimeout(state.disconnectedTimer);
     state.disconnectedTimer = null;
@@ -275,6 +456,7 @@
     stopHeartbeat();
     state.authorized = false;
     state.sessionReady = false;
+    state.peerRecovering = false;
     state.authSent = false;
     global.dispatchEvent(new Event("remote-invitation-changed"));
     // A first join can fail while fetching an oversized initial snapshot. Keep
@@ -304,24 +486,50 @@
     state.decoders = { control: new lowLevel.Decoder(), bulk: new lowLevel.Decoder() };
     for (const pending of state.pending.values()) {
       clearTimeout(pending.timeout);
+      pending.abortCleanup?.();
       pending.reject(new Error("连接已重置"));
     }
     state.pending.clear();
+  }
+
+  function remainingBudget() {
+    return Math.min(roomDeadline, recoveryStartedAt === null ? Infinity : recoveryStartedAt + RECOVERY_LIMIT_MS) - Date.now();
+  }
+
+  function withinBudget() {
+    if (remainingBudget() > 0) return true;
+    const expired = Date.now() >= roomDeadline;
+    fail(Object.assign(new Error(expired ? "房间已过期，请向 Host 获取新链接。" : "Host 不在线。"),
+      {code: expired ? "room_expired" : "host_offline"}));
+    return false;
+  }
+
+  function retryAbsentHost() {
+    const socket = state.socket;
+    state.socket = null;
+    resetPeer();
+    socket?.close(1000, "Retry signaling");
+    scheduleReconnect();
   }
 
   function stageDeadline(stage, timeoutMs, message, code) {
     clearTimeout(state.handshakeTimer);
     state.diagnostic?.stage(stage);
     const epoch = state.epoch;
-    state.handshakeTimer = setTimeout(() => {
-      if (state.epoch === epoch && !state.sessionReady) fail(Object.assign(new Error(message), { code }));
-    }, timeoutMs);
+    const timer = setTimeout(() => {
+      if (state.handshakeTimer !== timer || state.epoch !== epoch || state.sessionReady || !withinBudget()) return;
+      if (recoveryStartedAt !== null && (stage === "signaling" || stage === "waiting_offer")) retryAbsentHost();
+      else fail(Object.assign(new Error(message), { code }));
+    }, Math.min(timeoutMs, remainingBudget()));
+    state.handshakeTimer = timer;
   }
 
   function connectSignaling() {
+    if (leavingRoom || autoRetryStopped || !withinBudget()) return;
     if (!lowLevel || typeof RTCPeerConnection !== "function") {
       setConnectionStatus("当前浏览器不支持此公网连接。", true);
-      state.connectButton.disabled = true;
+      state.connectButton.disabled = !androidRoom;
+      if (androidRoom) state.connectButton.removeAttribute("aria-busy");
       return;
     }
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(joinToken)) {
@@ -329,6 +537,8 @@
       state.connectButton.disabled = true;
       return;
     }
+    joining = true;
+    armJoinDeadline();
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = null;
     const previousSocket = state.socket;
@@ -338,13 +548,20 @@
     iceProvisioning.reset();
     state.diagnostic = lowLevel.createConnectionDiagnostics();
     state.diagnostic.stage("signaling");
-    setConnectionStatus(state.reconnectAttempts ? "正在重新连接…" : "正在连接…");
-    const socket = new WebSocket(signalingUrl(), ["bilikara-v1", `remote.${joinToken}.${peerId}`]);
+    setConnectionStatus(recoveryStartedAt !== null ? "remote.waitingHost" : "正在连接…");
+    let socket;
+    try {
+      socket = new WebSocket(signalingUrl(), ["bilikara-v1", `remote.${joinToken}.${peerId}`]);
+    } catch (error) {
+      if (recoveryStartedAt !== null) retryAbsentHost();
+      else fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
+      return;
+    }
     state.socket = socket;
     stageDeadline("signaling", 20_000, "信令暂时不可用。", "signaling_timeout");
     socket.addEventListener("open", () => {
       if (state.socket !== socket) return;
-      setConnectionStatus("等待 Host…");
+      setConnectionStatus(recoveryStartedAt !== null ? "remote.waitingHost" : "等待 Host…");
       stageDeadline("waiting_offer", 20_000, "Host 不在线。", "host_offline");
     });
     socket.addEventListener("message", (event) => {
@@ -355,6 +572,11 @@
       if (message.type === "ice.config" && !Object.hasOwn(message, "from")) {
         try { iceProvisioning.accept(message.payload); } catch (error) { fail(error); }
       }
+      else if (message.type === "host.join" && !Object.hasOwn(message, "from")
+        && recoveryStartedAt !== null && !state.sessionReady && (!state.peer || state.peerRecovering) && navigator.onLine) {
+        // The Worker announces existing Remotes to a returning Host only when they rejoin.
+        connectSignaling();
+      }
       else if (message.type === "offer" && message.from) {
         const operation = acceptOffer(message.payload);
         const epoch = state.epoch;
@@ -364,27 +586,49 @@
         const ice = state.ice;
         ice.addCandidate(message.payload).catch((error) => { if (state.ice === ice) fail(error); });
       }
-      else if (message.type === "host.leave" && !state.sessionReady) fail(Object.assign(new Error("Host 不在线。"), { code: "host_offline" }));
+      else if (message.type === "host.leave" && !state.sessionReady && !state.peerRecovering) {
+        if (recoveryStartedAt !== null) retryAbsentHost();
+        else fail(Object.assign(new Error("Host 不在线。"), { code: "host_offline" }));
+      }
     });
     socket.addEventListener("close", (event) => {
       if (state.socket !== socket) return;
       state.socket = null;
+      if (event.code === 4002) {
+        fail(Object.assign(new Error("连接失败"), {code:"protocol_error"}));
+        return;
+      }
       if ([4003, 4004].includes(event.code)) {
-        fail(Object.assign(new Error(event.code === 4003 ? "房间已过期，请向 Host 获取新链接。" : "房间链接无效，请重新扫描 Host 二维码。"),
+        forgetRoom();
+        fail(Object.assign(new Error(event.code === 4003 ? "房间已过期，请向 Host 获取新链接。" :
+          androidRoom ? "房间不存在或已关闭，请向 Host 获取新码。" : "房间链接无效，请重新扫描 Host 二维码。"),
           { code: event.code === 4003 ? "room_expired" : "protocol_error" }));
         return;
       }
-      if (!state.authorized && state.password) scheduleReconnect();
+      if (state.authorized || !state.password || !withinBudget()) return;
+      if (recoveryStartedAt !== null) {
+        retryAbsentHost();
+      } else if (state.reconnectAttempts >= FIRST_JOIN_RETRY_LIMIT) {
+        fail(Object.assign(new Error("信令暂时不可用。"), {code:"signaling_timeout"}));
+      } else {
+        resetPeer({preserveDiagnostic:true});
+        setConnectionStatus("正在重新连接…");
+        if (navigator.onLine) scheduleSignalingRetry(state.reconnectAttempts, retryFirstJoinNow);
+      }
     });
     socket.addEventListener("error", () => {
-      if (state.socket === socket) setConnectionStatus("信令暂时不可用。", true);
+      if (state.socket !== socket) return;
+      // The following close carries the terminal room/protocol code, if any.
+      if (state.authorized) setConnectionStatus("信令暂时不可用。", true);
     });
   }
 
   async function acceptOffer(description) {
     const retainDiagnostic = !state.peer && Boolean(state.diagnostic);
     resetPeer({ preserveDiagnostic: retainDiagnostic });
-    const peer = new RTCPeerConnection(iceProvisioning.configuration());
+    const configuration = iceProvisioning.configuration();
+    const turnReady = prepareTurn(configuration);
+    const peer = new RTCPeerConnection(turnReady ? {...configuration, iceServers:[]} : configuration);
     state.peer = peer;
     if (!state.diagnostic) state.diagnostic = lowLevel.createConnectionDiagnostics();
     state.diagnostic.attachPeer(peer);
@@ -404,8 +648,7 @@
       if (state.peer !== peer) return;
       if (peer.connectionState === "connected") void state.diagnostic?.capture();
       if (["failed", "closed"].includes(peer.connectionState)) {
-        if (state.sessionReady) scheduleReconnect();
-        else fail(Object.assign(new Error("设备连接失败。请检查网络和房间中继配置。"), { code: "transport_failed" }));
+        handlePeerLoss();
       }
     });
     peer.addEventListener("iceconnectionstatechange", () => {
@@ -415,6 +658,14 @@
         state.disconnectedTimer = setTimeout(scheduleReconnect, 5_000);
       }
     });
+    // The pool size is zero. Install the exchange now to retain trickle
+    // candidates, then wait for Chromium's proxy callback before negotiation.
+    if (turnReady) {
+      const permitted = await turnReady;
+      if (state.peer !== peer) return;
+      if (!permitted) throw Object.assign(new Error("连接配置无效，请联系房间管理员。"), {code:"internet_remote_ice_invalid"});
+      peer.setConfiguration(configuration);
+    }
     await ice.setRemoteDescription(description);
     if (state.peer !== peer) return;
     const answer = await peer.createAnswer();
@@ -453,8 +704,7 @@
     });
     channel.addEventListener("close", () => {
       if (state[lane] !== channel || state.peer !== peer) return;
-      if (state.sessionReady) scheduleReconnect();
-      else fail(Object.assign(new Error("设备连接失败。请检查网络和房间中继配置。"), { code: "transport_failed" }));
+      handlePeerLoss();
     });
   }
 
@@ -469,6 +719,19 @@
 
   function handleDataMessage(message) {
     if (!message || typeof message !== "object") return;
+    if (state.authorized) state.lastDataAt = Date.now();
+    if (message.type === "ktv") {
+      if (!state.authorized) return;
+      if (!state.sessionReady || (hasKtvPresence() && !ktvBound)) pendingKtvFrame = message.data;
+      else if (!hasKtvPresence() || (ktvBound && message.data?.connection_id === ktvConnection)) {
+        global.BilikaraKtvRemote?.presence(message.data);
+      } else if (ktvBound && !ktvHidden()) {
+        // Rust retired a hidden session while the DataChannel remained open.
+        // Resolve the old binding before showing the replacement connection.
+        void syncKtvPresence().catch(() => {});
+      }
+      return;
+    }
     if (message.type === "pong") {
       const acknowledgedAt = Number(message.at || 0);
       if (Number.isFinite(acknowledgedAt) && acknowledgedAt >= state.heartbeatProbeAt) {
@@ -491,7 +754,6 @@
       state.authorized = true;
       armInvitationExpiry();
       global.dispatchEvent(new Event("remote-invitation-changed"));
-      state.reconnectAttempts = 0;
       const epoch = state.epoch, socket = state.socket;
       setConnectionStatus("正在同步状态和身份…");
       stageDeadline("sync", 20_000, "Host 响应超时", "sync_failed");
@@ -506,6 +768,7 @@
           throw Object.assign(new Error("Host 响应超时"), { code: "sync_failed" });
         }
         publishState(snapshot);
+        if (state.epoch !== epoch) return;
         const response = await request(state.remoteState?.session_user_edit_version >= 1 && resumeUserId ? "session.resume" : "session.set_identity",
           state.remoteState?.session_user_edit_version >= 1 && resumeUserId ? { user_id: resumeUserId } : { name: state.identity });
         if (state.epoch !== epoch) return;
@@ -514,8 +777,24 @@
         }
         state.identity = String(response.data?.name || state.identity);
         if (response?.data?.state) publishState(response.data.state);
+        if (state.epoch !== epoch) return;
         rememberIdentity();
+        if (!withinBudget()) return;
+        rememberRoom();
+        clearForegroundWindow();
+        recoveryStartedAt = null;
+        hasBeenReady = true;
+        state.reconnectAttempts = 0;
         state.sessionReady = true;
+        joining = false;
+        clearTimeout(joinDeadline);
+        joinDeadline = null;
+        if (hasKtvPresence()) {
+          void bindKtvPage().catch(() => {});
+        } else if (pendingKtvFrame) {
+          global.BilikaraKtvRemote?.presence(pendingKtvFrame);
+          pendingKtvFrame = null;
+        }
         clearTimeout(state.handshakeTimer);
         state.handshakeTimer = null;
         state.diagnostic?.stage("ready");
@@ -528,6 +807,7 @@
         renderConnectionCopy();
         state.readyResolve?.();
         state.readyResolve = null;
+        global.dispatchEvent(new Event("remote-connection-ready"));
         state.signalingCloseTimer = setTimeout(() => {
           if (state.epoch === epoch && state.socket === socket) socket?.close(1000, "WebRTC connected");
         }, 1_000);
@@ -557,6 +837,7 @@
       if (pending) {
         state.pending.delete(message.request_id);
         clearTimeout(pending.timeout);
+        pending.abortCleanup?.();
         if (message.accepted === false) {
           const error = new Error(errorMessage);
           error.code = String(message.code || "internet_remote_request_rejected");
@@ -581,6 +862,8 @@
   }
 
   function stopHeartbeat() {
+    clearTimeout(foregroundPing);
+    foregroundPing = null;
     clearInterval(state.heartbeatTimer);
     state.heartbeatTimer = null;
     state.lastPongAt = 0;
@@ -612,19 +895,49 @@
   function startHeartbeat() {
     stopHeartbeat();
     probeHeartbeat({ freshGrace: true });
-    state.heartbeatTimer = setInterval(probeHeartbeat, heartbeatIntervalMs);
+    state.heartbeatTimer = setInterval(() => {
+      if (!document.hidden && Date.now() - state.heartbeatLastTickAt > heartbeatIntervalMs + 5000) {
+        refreshHeartbeatAfterForeground();
+      } else probeHeartbeat();
+    }, heartbeatIntervalMs);
   }
 
-  function refreshHeartbeatAfterForeground() {
-    if (document.visibilityState === "hidden") return;
+  function refreshHeartbeatAfterForeground(event) {
+    if (document.visibilityState === "hidden" || leavingRoom || !state.password || !navigator.onLine) return;
+    if (savedRoom && Date.now() >= savedRoom.expires) { expireRoom(); return; }
+    if (autoRetryStopped && !retryOnForeground) return;
+    if (Date.now() - lastForeground < 1000) return;
+    lastForeground = Date.now();
     if (state.authorized && state.control?.readyState === "open") {
+      if (foregroundPing !== null || Date.now() - state.lastDataAt < 3000) return;
       probeHeartbeat({ freshGrace: true });
-    } else if (state.password) {
+      const probe = state.heartbeatProbeAt;
+      foregroundPing = setTimeout(() => {
+        foregroundPing = null;
+        if (state.lastPongAt >= probe) return;
+        if (Date.now() - probe > 9000 && !document.hidden) {
+          refreshHeartbeatAfterForeground();
+          return;
+        }
+        startForegroundWindow();
+        scheduleReconnect();
+      }, 4000);
+    } else if (hasBeenReady) {
+      startForegroundWindow();
+      if (!retryOnForeground && state.handshakeTimer && remainingBudget() > 0 && !state.peerRecovering && event?.type !== "online") return;
+      if (remainingBudget() <= 0 && Date.now() < roomDeadline) recoveryStartedAt = Date.now();
+      retryOnForeground = false;
+      reconnectNow();
+    } else if (event?.type === "online") {
+      retryFirstJoinNow();
+    } else if (!state.handshakeTimer) {
       scheduleReconnect();
     }
   }
 
-  function request(kind, body, lane = "control", timeoutMs = 15_000) {
+  function request(kind, body, lane = "control", timeoutMs = 15_000, signal = null) {
+    const aborted=()=>Object.assign(new Error("Request canceled"),{name:"AbortError"});
+    if(signal?.aborted)return Promise.reject(aborted());
     if (!state.authorized || state[lane]?.readyState !== "open") {
       return Promise.reject(new Error("尚未连接 Host"));
     }
@@ -645,20 +958,84 @@
       return Promise.reject(error);
     }
     return new Promise((resolve, reject) => {
+      const abort=()=>{clearTimeout(timeout);state.pending.delete(id);signal?.removeEventListener("abort",abort);reject(aborted());};
       const timeout = setTimeout(() => {
         state.pending.delete(id);
+        signal?.removeEventListener("abort",abort);
         reject(new Error("Host 响应超时"));
       }, timeoutMs);
       const {offset, ...listContext} = body || {};
-      state.pending.set(id, { resolve, reject, timeout, kind, listContext: JSON.stringify(listContext) });
+      state.pending.set(id, { resolve, reject, timeout, kind, listContext: kind.startsWith("ktv.") ? "{}" : JSON.stringify(listContext),abortCleanup:()=>signal?.removeEventListener("abort",abort) });
+      signal?.addEventListener("abort",abort,{once:true});
       try {
         lowLevel.send(state[lane], { type: "request", lane, envelope });
       } catch (error) {
         clearTimeout(timeout);
         state.pending.delete(id);
+        signal?.removeEventListener("abort",abort);
         reject(error);
       }
     });
+  }
+
+  function hasKtvPresence() {
+    return Boolean(ktvPageKey && state.remoteState?.capabilities?.ktv_page_presence);
+  }
+
+  function ktvHidden() {
+    const visibility = global.BilikaraKtvRemote?.presenceSeq?.();
+    return visibility ? visibility % 2 === 0 : Boolean(document.hidden);
+  }
+
+  function bindKtvPage() {
+    if (!ktvBinding) {
+      const binding = syncKtvPresence().finally(() => {
+        if (ktvBinding === binding) ktvBinding = null;
+      });
+      ktvBinding = binding;
+    }
+    return ktvBinding;
+  }
+
+  async function syncKtvPresence(leaving = false) {
+    if (leavingRoom && !leaving) return;
+    const epoch = state.epoch, previous = ktvConnection;
+    const hidden = (leavingRoom && leaving) || ktvHidden();
+    ktvSequence++;
+    if ((ktvSequence % 2 === 0) !== hidden) ktvSequence++;
+    const seq = ktvSequence;
+    try {
+      const response = await request("ktv.presence", {
+        connection_id: previous, page_key: ktvPageKey, seq, leaving,
+      });
+      if (state.epoch !== epoch || !state.authorized || seq !== ktvSequence) {
+        throw Object.assign(new Error("Obsolete KTV presence"), {name:"AbortError"});
+      }
+      if (!leaving) {
+        ktvConnection = response.data.connection_id;
+        ktvBound = true;
+        if (hidden !== ktvHidden()) return syncKtvPresence();
+        global.BilikaraKtvRemote?.presence(response.data);
+        if (pendingKtvFrame?.connection_id === ktvConnection && pendingKtvFrame.revision > response.data.revision) {
+          global.BilikaraKtvRemote?.presence(pendingKtvFrame);
+        }
+        pendingKtvFrame = null;
+      }
+      return response;
+    } catch (error) {
+      if (!previous || leaving || state.epoch !== epoch || !state.authorized || seq !== ktvSequence ||
+          !["ktv_offline", "ktv_host_cancelled", "ktv_away_expired"].includes(error.code)) throw error;
+      // A live background tab can receive the end before its user returns.
+      // Keep the old id so the foreground read can display the private reason.
+      if (ktvHidden()) {
+        ktvBound = false;
+        throw new Error("KTV page is hidden");
+      }
+      global.BilikaraKtvRemote?.disconnected(error.code);
+      ktvConnection = null;
+      ktvBound = false;
+      return syncKtvPresence();
+    }
   }
 
   const revisionBoundMutationPaths = new Set([
@@ -669,6 +1046,7 @@
     "/api/playlist/move-next",
     "/api/playlist/play-now",
     "/api/cache/retry",
+    "/api/cache/audio",
     "/api/player/audio-variant",
   ]);
 
@@ -695,12 +1073,25 @@
     return item?.bvid ? `https://www.bilibili.com/video/${item.bvid}${page > 1 ? `?p=${page}` : ""}` : "";
   }
 
+  function localAudioVariant(variant, ready) {
+    return {
+      ...variant,
+      audio_url: ready ? `internet-remote://audio/${encodeURIComponent(variant.id || "main")}` : "",
+    };
+  }
+
+  function localAudioSupplement(task) {
+    if (!Array.isArray(task?.ready?.audio_variants)) return task;
+    const variants = task.ready.audio_variants.map(variant => localAudioVariant(variant, true));
+    return {...task, ready: {...task.ready, audio_variants: variants}};
+  }
+
   function localItem(item) {
     if (!item || typeof item !== "object") return null;
     const projectedVariants = Array.isArray(item.audio_variants) ? item.audio_variants : [];
     const variants = projectedVariants.length ? projectedVariants : [{
       id: String(item.selected_audio_variant_id || "main"),
-      label: "Main",
+      label: translatedCopy("player.mainTrack", "主音轨"),
       page: Number(item.page || 1),
     }];
     const fallbackPages = variants.map((variant, index) => Number(
@@ -730,11 +1121,7 @@
       available_pages: availablePages.length ? availablePages : [Number(item.page || 1)],
       available_durations: Array.isArray(item.available_durations) ? item.available_durations.map(Number) : [],
       available_parts: availableParts,
-      audio_variants: variants.map((variant) => ({
-        ...variant,
-        audio_url: item.cache_status === "ready"
-          ? `internet-remote://audio/${encodeURIComponent(variant.id || "main")}` : "",
-      })),
+      audio_variants: variants.map(variant => localAudioVariant(variant, item.cache_status === "ready")),
     };
   }
 
@@ -757,12 +1144,15 @@
       state_epoch: typeof remoteState.state_epoch === "string" ? remoteState.state_epoch : "",
       state_revision: Number(remoteState.state_revision ?? remoteState.revision ?? 0),
       queue_version: String(remoteState.queue_version || ""),
+      queue_mutation_version: Number(remoteState.queue_mutation_version || 0),
       session_generation: Number(remoteState.session_generation || 0),
       playback_generation: Number(remoteState.playback_generation || 0),
       playback_mode: remoteState.playback_mode || "local",
       // This capability describes the Host, not the SSE transport. Do not
       // forward local-only transport capabilities such as event_heartbeat.
       capabilities: {
+        past_names: remoteState.capabilities?.past_names,
+        stats: remoteState.capabilities?.stats === true,
         source_queue: remoteState.capabilities?.source_queue === true,
         source_queue_titles: remoteState.capabilities?.source_queue_titles === true,
       },
@@ -779,6 +1169,10 @@
       session_users_version: String(remoteState.session_users_version || ""),
       remote_session_id: identitySessionId(),
       automatic_volume: remoteState.automatic_volume || null,
+      audio_supplements: Object.fromEntries(Object.entries(remoteState.audio_supplements || {})
+        .map(([id, task]) => [id, localAudioSupplement(task)])),
+      media_output: remoteState.media_output || null,
+      ktv_room: remoteState.ktv_room || null,
       player_settings: {
         av_offset_ms: Number(remoteState.player_settings?.effective_av_delay_ms || 0),
         av_delay: {
@@ -839,6 +1233,15 @@
       if (currentEpoch) state.retiredStateEpochs.add(currentEpoch);
       state.remoteState = null;
       state.limitedNotices.clear();
+    }
+    if (savedRoom && next.session_generation != null && savedRoom.generation !== next.session_generation) {
+      forgetRoom();
+      state.password = "";
+      state.identityUserId = "";
+      localStorage.removeItem(identityUserStorageKey);
+      if (state.passwordInput) state.passwordInput.value = "";
+      fail(Object.assign(new Error("Host 已开始新的场次，请重新扫码。"), {code:"session_changed"}));
+      return;
     }
     notifyListLimits(next, "state");
     state.remoteState = {
@@ -936,7 +1339,15 @@
     if (url.origin !== global.location.origin || !url.pathname.startsWith("/api/")) {
       return nativeFetch(input, init);
     }
-    if (!state.authorized) await ready();
+    if(init.signal?.aborted)throw Object.assign(new Error("Request canceled"),{name:"AbortError"});
+    if (!state.authorized) {
+      if(!init.signal)await ready();
+      else await new Promise((resolve,reject)=>{
+        const signal=init.signal,abort=()=>reject(Object.assign(new Error("Request canceled"),{name:"AbortError"}));
+        signal.addEventListener("abort",abort,{once:true});
+        ready().then(resolve,reject).finally(()=>signal.removeEventListener("abort",abort));
+      });
+    }
     const method = String(init.method || "GET").toUpperCase();
     let body = {};
     if (init.body) {
@@ -947,12 +1358,33 @@
       : null;
     try {
       let response;
+      if (method === "POST" && url.pathname === "/api/ktv/remote") {
+        const {operation,...fields}=body.request||{};
+        if (!/^ktv\.(status\.get|scan\.(request|accept|decline|submit|cancel)|authorization\.(check|link\.get|resume\.request))$/.test(operation||"")) {
+          return jsonResponse({ok:false,code:"ktv_invalid_request",error:"Invalid KTV request"},400);
+        }
+        if (hasKtvPresence() && !ktvBound && (!state.sessionReady || operation!=="ktv.status.get")) {
+          throw new Error("KTV reconnecting");
+        }
+        response=operation==="ktv.status.get" && hasKtvPresence()
+          ? await (ktvBound ? syncKtvPresence() : bindKtvPage())
+          : await request(operation,fields,"control",25000,init.signal);
+        return jsonResponse({ok:true,data:response.data});
+      }
       if (method === "GET" && url.pathname === "/api/remote-identity") {
         return jsonResponse({ ok: true, data: { registered: state.authorized && Boolean(state.identity), name: state.identity, user_id: state.identityUserId, session_id: identitySessionId() } });
       }
       if (method === "GET" && url.pathname === "/api/state") {
         response = await request("state.get", { since_revision: null }, "bulk");
         return jsonResponse({ ok: true, data: localState(response.data) });
+      }
+      if (method === "GET" && url.pathname === "/api/remote/past-names") {
+        response = await request("session.past_names", {}, "bulk");
+        return jsonResponse({ ok: true, data: response.data });
+      }
+      if (method === "GET" && url.pathname === "/api/stats/summary") {
+        response = await request("stats.summary", { range: url.searchParams.get("range") ?? "all" }, "bulk");
+        return jsonResponse({ ok: true, data: response.data });
       }
       if (method === "GET" && (url.pathname === "/api/catalog/search" || url.pathname === "/api/lark/search")) {
         if (url.searchParams.has("table")) {
@@ -1037,6 +1469,7 @@
       }
       if (method === "POST" && url.pathname === "/api/gatcha/pool-config") {
         response = await request("gatcha.pool_config_set", {
+          ...(body.scope ? { scope: body.scope } : {}),
           uid_weight: Number(body.uid_weight ?? 50),
           favlist_weight: Number(body.favlist_weight ?? 50),
           excluded_uids: Array.isArray(body.excluded_uids) ? body.excluded_uids.map(String) : [],
@@ -1086,14 +1519,14 @@
       } else if (method === "POST" && url.pathname === "/api/playlist/reorder") {
         response = await request("playlist.move", { item_id: String(body.item_id || ""), target_index: Number(body.index || 0), expected_queue_version: body.expected_queue_version, expected_revision: expectedRevision() });
       } else if (method === "POST" && url.pathname === "/api/playlist/resort") {
-        response = await request("playlist.resort", { expected_revision: expectedRevision() });
+        response = await request("playlist.resort", { expected_queue_version: body.expected_queue_version, expected_revision: expectedRevision() });
       } else if (method === "POST" && ["/api/playlist/remove", "/api/playlist/move-next", "/api/playlist/play-now"].includes(url.pathname)) {
         const kinds = {
           "/api/playlist/remove": "playlist.remove",
           "/api/playlist/move-next": "playlist.move_next",
           "/api/playlist/play-now": "playlist.play_now",
         };
-        response = await request(kinds[url.pathname], { item_id: String(body.item_id || ""), expected_revision: expectedRevision() });
+        response = await request(kinds[url.pathname], { item_id: String(body.item_id || ""), expected_queue_version: body.expected_queue_version, expected_revision: expectedRevision() });
       } else if (method === "POST" && url.pathname === "/api/cache/retry") {
         response = await request("cache.retry", {
           force: Boolean(body.force),
@@ -1101,6 +1534,10 @@
           expected_item_incarnation_id: String(body.expected_item_incarnation_id || ""),
           expected_revision: expectedRevision(),
         });
+      } else if (method === "POST" && url.pathname === "/api/cache/audio") {
+        if (!Number.isSafeInteger(body.page) || body.page < 1 || body.page > 4294967295) throw new Error("Invalid audio page");
+        response = await request("cache.retry", {audio_page:Number(body.page), force:false,
+          item_id:String(body.item_id || ""), expected_item_incarnation_id:String(body.expected_item_incarnation_id || ""),expected_revision:expectedRevision()});
       } else if (method === "POST" && url.pathname === "/api/player/control") {
         const action = String(body.action || "");
         const kinds = {
@@ -1119,16 +1556,24 @@
         response = await request(kinds[action] || "playback.toggle", payload);
       } else if (method === "POST" && url.pathname === "/api/player/next") {
         response = await request("playback.next", {
+          expected_queue_version: body.expected_queue_version,
           playback_generation: Number(body.playback_generation),
         });
+      } else if (method === "POST" && url.pathname === "/api/player/output") {
+        if (Object.keys(body).length !== 1 || !["splice", "gradual"].includes(body.offset_mode)) return jsonResponse({ok:false,code:"host_only"},403);
+        response = await request("output.set_offset_mode", {offset_mode: body.offset_mode});
       } else if (method === "POST" && url.pathname === "/api/player/key-shift") {
         response = await request("player.set_key_shift", { key_shift: Number(body.key_shift || 0) });
       } else if (method === "POST" && url.pathname === "/api/player/volume") {
         if (body.volume_percent !== undefined) await request("player.set_volume", {
           volume_percent: Number(body.volume_percent),
           ...(body.expected_item_incarnation_id === undefined ? {} : { expected_item_incarnation_id: body.expected_item_incarnation_id }),
+          ...(body.expected_receiver_connection === undefined ? {} : { expected_receiver_connection: body.expected_receiver_connection }),
         });
-        if (body.is_muted !== undefined) response = await request("player.set_muted", { is_muted: Boolean(body.is_muted) });
+        if (body.is_muted !== undefined) response = await request("player.set_muted", {
+          is_muted: Boolean(body.is_muted),
+          ...(body.expected_receiver_connection === undefined ? {} : { expected_receiver_connection: body.expected_receiver_connection }),
+        });
         else response = await request("state.get", { since_revision: null }, "bulk");
       } else if (method === "POST" && url.pathname === "/api/player/av-delay-action") {
         response = await request("player.av_delay_action", body);
@@ -1214,7 +1659,15 @@
   }
 
   function fail(error) {
+    clearForegroundWindow();
+    autoRetryStopped = true;
+    recoveryStartedAt = null;
+    joining = false;
+    clearTimeout(joinDeadline);
+    joinDeadline = null;
     const code = String(error?.code || (state.authorized ? "sync_failed" : "protocol_error"));
+    retryOnForeground = hasBeenReady && ["host_offline", "signaling_timeout", "transport_timeout", "transport_failed", "sync_failed"].includes(code);
+    if (["wrong_password", "room_expired", "session_changed"].includes(code)) forgetRoom();
     const configurationMessage = code === "internet_remote_ice_invalid" ? "连接配置无效，请联系房间管理员。"
       : code === "internet_remote_ice_expired" ? "中继凭据已过期，请重新连接。" : "";
     state.diagnostic?.fail(code);
@@ -1229,9 +1682,24 @@
     state.connectButton && (state.connectButton.disabled = false);
     state.connectButton?.removeAttribute("aria-busy");
     setConnectionStatus(configurationMessage || String(error?.message || error || "连接失败"), true);
+    global.dispatchEvent(new Event("remote-connection-failed"));
+  }
+
+  function handlePeerLoss() {
+    // Both lanes and the peer can report the same loss after readiness has been cleared.
+    if (state.peerRecovering) return;
+    if (state.sessionReady) scheduleReconnect();
+    else fail(Object.assign(new Error("设备连接失败。请检查网络和房间中继配置。"), { code: "transport_failed" }));
   }
 
   function scheduleReconnect() {
+    if (leavingRoom || autoRetryStopped) return;
+    if (!withinBudget()) return;
+    if (hasBeenReady && recoveryStartedAt === null) recoveryStartedAt = Date.now();
+    if (state.sessionReady) {
+      state.peerRecovering = true;
+      releaseTurn();
+    }
     const wasAuthorized = state.authorized;
     state.sessionReady = false;
     stopHeartbeat();
@@ -1244,23 +1712,59 @@
     if (wasAuthorized) {
       for (const listener of [...listeners]) listener({ type: "error" });
     }
-    if (!state.password || !navigator.onLine || state.reconnectTimer) return;
-    ensureReadyPromise();
-    if (state.reconnectAttempts >= 8) {
-      const socket = state.socket;
-      state.socket = null;
-      resetPeer();
-      socket?.close(1000, "Reconnect exhausted");
-      state.overlay?.classList.remove("hidden");
-      setConnectionStatus("无法自动恢复连接，请重新连接。", true);
-      return;
+    if (!navigator.onLine) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
     }
-    const delay = Math.min(30_000, 800 * (2 ** state.reconnectAttempts));
+    if (recoveryStartedAt === null || !state.password || !withinBudget() || !navigator.onLine || state.reconnectTimer) return;
+    ensureReadyPromise();
+    setConnectionStatus("remote.waitingHost");
+    scheduleSignalingRetry(state.reconnectAttempts, connectSignaling);
     state.reconnectAttempts += 1;
-    state.reconnectTimer = setTimeout(connectSignaling, delay);
+  }
+
+  function scheduleSignalingRetry(attempt, retry) {
+    const base = Math.min(30_000, 800 * (2 ** Math.min(6, attempt)));
+    const delay = Math.round(base * (0.8 + 0.4 * Math.random()));
+    const timer = setTimeout(() => {
+      if (state.reconnectTimer !== timer) return;
+      state.reconnectTimer = null;
+      if (navigator.onLine) retry();
+    }, Math.min(delay, remainingBudget()));
+    state.reconnectTimer = timer;
+  }
+
+  function retryFirstJoinNow() {
+    if (!joining || state.authorized || state.socket || !state.password || !navigator.onLine) return;
+    state.reconnectAttempts += 1;
+    connectSignaling();
+  }
+
+  function reconnectNow() {
+    if (leavingRoom) return false;
+    if (!state.password) {
+      ensureJoinOverlay();
+      state.overlay.classList.remove("hidden");
+      return false;
+    }
+    autoRetryStopped = false;
+    if (hasBeenReady && recoveryStartedAt === null) recoveryStartedAt = Date.now();
+    state.reconnectAttempts = 0;
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+    if (!withinBudget() || !navigator.onLine) return false;
+    connectSignaling();
+    return Boolean(state.socket);
   }
 
   function disconnect() {
+    clearForegroundWindow();
+    autoRetryStopped = true;
+    recoveryStartedAt = null;
+    hasBeenReady = false;
+    joining = false;
+    clearTimeout(joinDeadline);
+    joinDeadline = null;
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = null;
     stopHeartbeat();
@@ -1269,22 +1773,66 @@
     state.readyResolve = null;
     const socket = state.socket;
     state.socket = null;
+    ktvConnection = null;
     resetPeer();
+    clearTimeout(credentialTimer);
     iceProvisioning.reset();
     socket?.close(1000, "Remote closed");
   }
 
+  // Explicit exit retires this document. Ordinary visibility changes
+  // continue to use the same page key, away grace and Host approval protocol.
+  async function leaveRoom(forFallback = false) {
+    if (leavingRoom) return;
+    leavingRoom = true;
+    if (!forFallback) forgetRoom();
+    let timer;
+    try {
+      const depart = async () => {
+        if (ktvBinding) await ktvBinding;
+        if (ktvConnection && state.authorized) await syncKtvPresence(true);
+      };
+      await Promise.race([depart(), new Promise(resolve => { timer = setTimeout(resolve, 2500); })]);
+    } catch { /* A broken channel is retired by its Host lease. */ }
+    finally {
+      clearTimeout(timer);
+      disconnect();
+      if (androidRoom) notifyAndroid("room-left");
+      else global.location.reload();
+    }
+  }
+
   async function ready() {
+    const firstVisit = !state.overlay;
     ensureJoinOverlay();
     ensureReadyPromise();
+    if (firstVisit && savedRoom && state.identity) {
+      state.passwordInput.value = state.password;
+      state.connectButton.disabled = true;
+      state.connectButton.setAttribute("aria-busy", "true");
+      hasBeenReady = true;
+      recoveryStartedAt = Date.now();
+      armCredentialExpiry();
+      startForegroundWindow();
+      connectSignaling();
+    }
     if (state.sessionReady) return;
     return state.readyPromise;
   }
 
-  global.addEventListener("online", scheduleReconnect);
+  global.addEventListener("online", refreshHeartbeatAfterForeground);
+  global.addEventListener("focus", refreshHeartbeatAfterForeground);
+  global.addEventListener("remote-foreground", refreshHeartbeatAfterForeground);
+  document.addEventListener("resume", refreshHeartbeatAfterForeground);
   global.addEventListener("offline", scheduleReconnect);
   global.addEventListener("pageshow", refreshHeartbeatAfterForeground);
   document.addEventListener("visibilitychange", refreshHeartbeatAfterForeground);
+  if (androidRoom) document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      clearTimeout(joinDeadline);
+      joinDeadline = null;
+    } else armJoinDeadline();
+  });
   document.documentElement.dataset.remoteTransport = "internet-pending";
   global.fetch = fetchInternet;
   global.EventSource = InternetStateSource;
@@ -1306,23 +1854,34 @@
     const timer = setTimeout(() => {
       if (state.invitationExpiryTimer !== timer || state.epoch !== epoch || !state.authorized) return;
       state.invitationExpiryTimer = null;
+      expireRoom();
       // Expire the invitation display without disrupting a healthy session.
       global.dispatchEvent(new Event("remote-invitation-changed"));
     }, remainingMs);
     state.invitationExpiryTimer = timer;
   }
   function clearInvitationExpiry() {
+    if (state.invitationExpiryTimer && savedRoom) {
+      armCredentialExpiry();
+    }
     clearTimeout(state.invitationExpiryTimer);
     state.invitationExpiryTimer = null;
   }
   global.BilikaraRemoteTransport = Object.freeze({
     mode: "internet",
+    supportsKtvPresence: hasKtvPresence,
+    reportKtvAway(leaving) {
+      if (ktvBound && state.authorized) void syncKtvPresence(leaving).catch(() => {});
+    },
     invitation,
     ready,
     localize,
     fetch: fetchInternet,
     createStateSource,
     disconnect,
+    forgetRoom,
+    reconnectNow,
+    ...(androidRoom ? {leaveAndroidRoom:leaveRoom} : {leaveBrowserRoom:() => leaveRoom()}),
     isSupported: () => Boolean(lowLevel && typeof RTCPeerConnection === "function"),
   });
   global.BilikaraInternetRemoteDiagnostics = Object.freeze({

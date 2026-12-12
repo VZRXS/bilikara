@@ -68,7 +68,7 @@ against the companion's full 9.0.1 configuration and build/runtime versions:
 
 - Inventory: `ffprobe -count_packets -select_streams INDEX -show_entries
   stream=index,codec_type,codec_name,time_base,nb_read_packets:error=code -of json`.
-- Operational: the existing `bilikara/cache.py::_validate_demux_file` shape,
+- Operational: the existing `deprecated/bilikara/cache.py::_validate_demux_file` shape,
   `ffmpeg -nostdin -v error -xerror -i INPUT -map 0:INDEX -c copy -f null -`.
 
 Both use the same discovery settings and a seekable `fd:` without filename

@@ -669,6 +669,7 @@ fn defer_current_keeps_ready_artifacts_but_revokes_old_playhead_and_controls() {
     assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
     let next = app.native_core_snapshot().unwrap();
     app.native_execute(AppStateRequest::AdvanceToNext {
+        expected_queue_version: None,
         schema_version: 1,
         expected_playback_generation: next.playback_generation,
         reset_av_delay: false,
@@ -690,6 +691,62 @@ fn defer_current_keeps_ready_artifacts_but_revokes_old_playhead_and_controls() {
     assert!(!replay.current_item_started);
     assert!(app.native_player_status(&host, &old_status, 8.0).is_err());
     assert!(app.native_snapshot(false).unwrap()["player_status"].is_null());
+}
+
+#[test]
+fn native_played_timestamp_uses_first_accepted_playing_observation() {
+    let (mut app, host) = setup();
+    let (snapshot, claim) = ready(&mut app);
+    assert!(
+        snapshot.session_played.is_empty(),
+        "cache readiness is not playback"
+    );
+    app.native_claim(&host, &claim, false).unwrap();
+    let mut status = json!({"item_id":"first","playback_generation":snapshot.playback_generation,
+        "status_sequence":1,"observed_phase":"starting","is_paused":true,"current_time":0.0,"duration":120.0});
+    app.native_player_status(&host, &status, 30.0).unwrap();
+    assert!(
+        app.native_core_snapshot()
+            .unwrap()
+            .session_played
+            .is_empty()
+    );
+    status["status_sequence"] = json!(2);
+    status["observed_phase"] = json!("playing");
+    status["is_paused"] = json!(false);
+    app.native_player_status(&host, &status, 90.0).unwrap();
+    let started = app.native_core_snapshot().unwrap();
+    assert!(started.current_item_started);
+    assert_eq!(started.session_played.len(), 1);
+    assert_eq!(started.session_played[0].played_at, 90.0);
+    assert_eq!(started.session_played[0].requester_name, "Alice");
+    assert_eq!(
+        app.native_player_status(&host, &status, 95.0).unwrap()["duplicate"],
+        true
+    );
+    let mut stale = status.clone();
+    stale["status_sequence"] = json!(1);
+    assert!(app.native_player_status(&host, &stale, 96.0).is_err());
+    status["status_sequence"] = json!(3);
+    status["current_time"] = json!(5.0);
+    status["observed_phase"] = json!("paused");
+    status["is_paused"] = json!(true);
+    app.native_player_status(&host, &status, 100.0).unwrap();
+    // A reset/recovered renderer must not replace a previously confirmed start.
+    app.native_execute(AppStateRequest::ResetPlayer {
+        schema_version: 1,
+        now: 110.0,
+    })
+    .unwrap();
+    app.native_execute(AppStateRequest::MarkCurrentItemStarted {
+        schema_version: 1,
+        item_id: "first".into(),
+        now: 120.0,
+    })
+    .unwrap();
+    let recovered = app.native_core_snapshot().unwrap();
+    assert_eq!(recovered.session_played.len(), 1);
+    assert_eq!(recovered.session_played[0].played_at, 90.0);
 }
 
 #[test]
@@ -720,6 +777,7 @@ fn missing_duration_accepts_status_and_playback_commands_without_history() {
         .unwrap();
     }
     app.native_execute(AppStateRequest::AdvanceToNext {
+        expected_queue_version: None,
         schema_version: 1,
         expected_playback_generation: generation,
         reset_av_delay: false,
@@ -796,6 +854,36 @@ fn rapid_controls_are_queued_and_future_ack_cannot_drop_them() {
 }
 
 #[test]
+fn playback_delivery_diagnostics_read_the_authoritative_head_without_exposing_owners() {
+    let (mut app, host) = setup();
+    let (snapshot, _) = ready(&mut app);
+    let program = snapshot.playback_program.as_ref().unwrap();
+    app.native_claim(&host, &json!({"playback_generation":snapshot.playback_generation,
+        "item_incarnation_id":program.item_incarnation_id,"artifact_set_id":program.artifact_set_id}), false).unwrap();
+    app.native_player_status(&host, &json!({"item_id":"first","playback_generation":snapshot.playback_generation,
+        "status_sequence":1,"observed_phase":"playing","is_paused":false,"current_time":25.0,"duration":120.0}),4.0).unwrap();
+    let command = json!({"item_id":"first","playback_generation":snapshot.playback_generation,"action":"pause"});
+    app.native_control(&host, &command, 4.0).unwrap();
+    let before_revision = app.native().revision;
+    let facts = app.native_diagnostics();
+    assert_eq!(facts["playback_delivery"]["head"]["seq"], 1);
+    assert_eq!(facts["playback_delivery"]["head"]["action"], "pause");
+    assert_eq!(
+        facts["playback_delivery"]["claim_generation"],
+        snapshot.playback_generation
+    );
+    assert_eq!(
+        facts["playback_delivery"]["observation"]["current_time"],
+        25.0
+    );
+    assert_eq!(app.native().revision, before_revision);
+    assert!(!facts.to_string().contains("host-token"));
+    assert!(!facts.to_string().contains("host-webview"));
+    app.native_ack(&host, &json!({"seq":1})).unwrap();
+    assert!(app.native_diagnostics()["playback_delivery"]["head"].is_null());
+}
+
+#[test]
 fn native_and_ffi_controls_share_one_fifo_and_host_only_ack() {
     let (mut app, host) = setup();
     let (snapshot, _) = ready(&mut app);
@@ -810,11 +898,13 @@ fn native_and_ffi_controls_share_one_fifo_and_host_only_ack() {
     app.native_execute(AppStateRequest::IssuePlayerControl {
         schema_version: 1,
         control: PlayerControlInput {
+            expected_queue_version: None,
             action: "seek-relative".into(),
             playback_generation: generation,
             item_id: "first".into(),
             delta_seconds: 11.0,
             target_seconds: None,
+            play_intent: None,
         },
         now: 4.0,
     })
@@ -871,6 +961,8 @@ fn cache_retirement_waits_for_queue_player_and_all_media_readers() {
     let second = app.native_pin_media(&item.video_media_url).unwrap();
     app.native_claim(&host, &claim, false).unwrap();
     app.native_execute(AppStateRequest::RemoveItem {
+        reset_av_delay: false,
+        expected_queue_version: None,
         schema_version: 1,
         item_id: item.id.clone(),
         now: 5.0,
@@ -903,6 +995,8 @@ fn cache_retirement_preserves_inflight_publication_reservations() {
     assert_ne!(artifact, item.artifact_set_id);
     assert!(!app.can_retire_artifact(&item.item_incarnation_id, artifact));
     app.native_execute(AppStateRequest::RemoveItem {
+        reset_av_delay: false,
+        expected_queue_version: None,
         schema_version: 1,
         item_id: item.id.clone(),
         now: 5.0,
@@ -1105,6 +1199,7 @@ fn desktop_next_consumes_reset_preference_without_resetting_global_delay() {
         app.native().cache_policy.reset_offset_on_next = reset;
         let generation = app.native_core_snapshot().unwrap().playback_generation;
         app.native_execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
             schema_version: 1,
             expected_playback_generation: generation,
             reset_av_delay: !reset,
@@ -1161,4 +1256,348 @@ fn public_titles_use_legacy_cleanup_without_changing_raw_records() {
             .display_title,
         item.display_title
     );
+}
+
+fn remote_mode_begin_body(app: &AppState, document: &str) -> Value {
+    let snapshot = app.native_core_snapshot().unwrap();
+    json!({"action":"begin","document_id":document,"attempt_id":"c".repeat(32),"state_epoch":app.native_session.state_epoch,
+        "playback_generation":snapshot.playback_generation,"item_id":snapshot.current_item.map(|item|item.id).unwrap_or_default()})
+}
+
+fn remote_mode_paused_fixture() -> (AppState, Identity, Value) {
+    let (mut app, host) = setup();
+    app.native_session.state_epoch = "remote-test-epoch".into();
+    let (snapshot, claim) = ready(&mut app);
+    app.native_claim(&host, &claim, false).unwrap();
+    let report = json!({"item_id":"first","playback_generation":snapshot.playback_generation,"status_sequence":1,
+        "observed_phase":"paused","is_paused":true,"play_intent":false,"current_time":37.25,"duration":120.0});
+    app.native_player_status(&host, &report, 4.0).unwrap();
+    (app, host, claim)
+}
+
+#[test]
+fn remote_mode_lease_is_host_only_and_requires_the_actual_paused_owner() {
+    let (mut app, host, _) = remote_mode_paused_fixture();
+    let body = remote_mode_begin_body(&app, &"a".repeat(32));
+    for identity in [
+        Identity {
+            token: String::new(),
+            ..host.clone()
+        },
+        Identity {
+            loopback: false,
+            ..host.clone()
+        },
+        Identity {
+            client: "another-host".into(),
+            ..host.clone()
+        },
+    ] {
+        assert!(app.native_remote_mode(&identity, &body).is_err());
+        assert!(app.native_session.remote_mode.is_none());
+    }
+    app.native_session.cast.local_play_intent = Some((
+        app.native_core_snapshot().unwrap().playback_generation,
+        "first".into(),
+        true,
+    ));
+    assert_eq!(
+        app.native_remote_mode(&host, &body).unwrap_err().code,
+        "remote_mode_not_paused"
+    );
+    // A transient split-player media pause is not a user-paused intent.
+    assert!(app.native_session.remote_mode.is_none());
+}
+
+#[test]
+fn remote_mode_does_not_drop_or_ack_pending_controls() {
+    let (mut app, host, _) = remote_mode_paused_fixture();
+    let generation = app.native_core_snapshot().unwrap().playback_generation;
+    app.native_control(
+        &host,
+        &json!({"action":"play","item_id":"first","playback_generation":generation}),
+        5.0,
+    )
+    .unwrap();
+    let before = app.player_control_head().unwrap();
+    let begin = remote_mode_begin_body(&app, &"a".repeat(32));
+    assert_eq!(
+        app.native_remote_mode(&host, &begin).unwrap_err().code,
+        "remote_mode_busy"
+    );
+    assert_eq!(app.player_control_head(), Some(before));
+}
+
+#[test]
+fn remote_mode_rejects_conflicting_commands_without_changing_the_queue_or_claim() {
+    let (mut app, host, claim) = remote_mode_paused_fixture();
+    let generation = app.native_core_snapshot().unwrap().playback_generation;
+    let begin = remote_mode_begin_body(&app, &"a".repeat(32));
+    let lease = app.native_remote_mode(&host, &begin).unwrap();
+    assert_eq!(
+        lease["snapshot"]["remote_mode"]["attempt_id"],
+        begin["attempt_id"]
+    );
+    assert_eq!(lease["checkpoint"]["current_time"], 37.25);
+    assert_eq!(lease["checkpoint"]["variant_id"], "p1_p1");
+    for action in [
+        "play",
+        "pause",
+        "toggle-play",
+        "next-track",
+        "seek-absolute",
+    ] {
+        let request = json!({"action":action,"item_id":"first","playback_generation":generation,"target_seconds":10.0});
+        assert_eq!(
+            app.native_control(&host, &request, 6.0).unwrap_err().code,
+            "host_remote_mode"
+        );
+        assert!(app.player_control_head().is_none());
+    }
+    assert_eq!(
+        app.native_claim(&host, &claim, false).unwrap_err().code,
+        "host_remote_mode"
+    );
+    assert_eq!(
+        app.native_execute(AppStateRequest::RestartPlaybackProgram { schema_version: 1 })
+            .unwrap_err()
+            .code,
+        "host_remote_mode"
+    );
+    assert_eq!(
+        app.native_execute(AppStateRequest::MoveToFront {
+            schema_version: 1,
+            expected_queue_version: None,
+            item_id: "first".into(),
+            reset_av_delay: false,
+            now: 7.0
+        })
+        .unwrap_err()
+        .code,
+        "host_remote_mode"
+    );
+    assert_eq!(
+        app.native_execute(AppStateRequest::AdvanceToNext {
+            schema_version: 1,
+            expected_queue_version: None,
+            expected_playback_generation: generation,
+            reset_av_delay: false,
+            now: 7.0
+        })
+        .unwrap_err()
+        .code,
+        "host_remote_mode"
+    );
+    assert_eq!(
+        app.native_core_snapshot().unwrap().playback_generation,
+        generation
+    );
+    assert_eq!(
+        app.native_session.claim.as_ref().unwrap().client,
+        host.client
+    );
+    assert!(
+        app.native_snapshot(false)
+            .unwrap()
+            .get("remote_mode")
+            .is_none()
+    );
+    assert_eq!(
+        app.native_snapshot(true).unwrap()["remote_mode"]["lease_id"],
+        lease["lease_id"]
+    );
+}
+
+#[test]
+fn remote_mode_return_restores_only_exact_identity_and_retains_pause_until_explicit_play() {
+    let (mut app, host, _) = remote_mode_paused_fixture();
+    let document = "a".repeat(32);
+    let begin = remote_mode_begin_body(&app, &document);
+    let lease = app.native_remote_mode(&host, &begin).unwrap();
+    let result = app
+        .native_remote_mode(
+            &host,
+            &json!({"action":"end","document_id":document,"lease_id":lease["lease_id"]}),
+        )
+        .unwrap();
+    assert_eq!(result["restored"], true);
+    assert_eq!(result["checkpoint"]["current_time"], 37.25);
+    assert_eq!(result["snapshot"]["remote_mode"]["active"], false);
+    assert_eq!(
+        result["snapshot"]["remote_mode"]["return_hold"]["item_id"],
+        "first"
+    );
+    assert!(app.player_control_head().is_none());
+    let generation = app.native_core_snapshot().unwrap().playback_generation;
+    assert!(
+        app.native_control(
+            &host,
+            &json!({"action":"play","item_id":"wrong","playback_generation":generation}),
+            7.0
+        )
+        .is_err()
+    );
+    assert!(app.native_session.remote_mode_return.is_some());
+    app.native_control(
+        &host,
+        &json!({"action":"play","item_id":"first","playback_generation":generation}),
+        8.0,
+    )
+    .unwrap();
+    assert!(app.native_session.remote_mode_return.is_none());
+}
+
+#[test]
+fn remote_mode_late_callback_cannot_release_a_new_lease_and_new_document_can_recover() {
+    let (mut app, host, _) = remote_mode_paused_fixture();
+    let old_doc = "a".repeat(32);
+    let begin = remote_mode_begin_body(&app, &old_doc);
+    let old = app.native_remote_mode(&host, &begin).unwrap();
+    let new_host = Identity {
+        client: "reloaded-host".into(),
+        ..host.clone()
+    };
+    let new_doc = "b".repeat(32);
+    let old_end = json!({"action":"end","document_id":old_doc,"lease_id":old["lease_id"]});
+    assert!(app.native_remote_mode(&new_host, &old_end).is_err());
+    let recovered = app
+        .native_remote_mode(
+            &new_host,
+            &json!({"action":"recover","document_id":new_doc,"lease_id":old["lease_id"]}),
+        )
+        .unwrap();
+    assert_eq!(
+        recovered["snapshot"]["remote_mode"]["return_hold"]["item_id"],
+        "first"
+    );
+    let next = app.native_remote_mode(&host, &begin).unwrap();
+    assert_ne!(next["lease_id"], old["lease_id"]);
+    assert_eq!(
+        app.native_remote_mode(&host, &old_end).unwrap_err().code,
+        "remote_mode_stale"
+    );
+    assert_eq!(
+        app.native_snapshot(true).unwrap()["remote_mode"]["lease_id"],
+        next["lease_id"]
+    );
+}
+
+#[test]
+fn remote_mode_changed_generation_incarnation_or_track_discards_saved_position() {
+    for change in ["generation", "incarnation", "track", "epoch"] {
+        let (mut app, host, _) = remote_mode_paused_fixture();
+        let doc = "a".repeat(32);
+        let begin = remote_mode_begin_body(&app, &doc);
+        let lease = app.native_remote_mode(&host, &begin).unwrap();
+        // An old receipt must not bind to a still-valid snapshot merely
+        // because its stable queue item id remains unchanged.
+        let checkpoint = &mut app.native_session.remote_mode.as_mut().unwrap().checkpoint;
+        match change {
+            "generation" => {
+                checkpoint["playback_generation"] =
+                    json!(checkpoint["playback_generation"].as_u64().unwrap() + 1)
+            }
+            "incarnation" => checkpoint["item_incarnation_id"] = json!("old-incarnation"),
+            "track" => checkpoint["variant_id"] = json!("old-track"),
+            _ => checkpoint["state_epoch"] = json!("old-epoch"),
+        }
+        let result = app
+            .native_remote_mode(
+                &host,
+                &json!({"action":"end","document_id":doc,"lease_id":lease["lease_id"]}),
+            )
+            .unwrap();
+        assert_eq!(result["restored"], false, "{change}");
+        assert!(result["checkpoint"].is_null(), "{change}");
+        assert_eq!(
+            result["snapshot"]["remote_mode"]["return_hold"]["item_id"],
+            "first"
+        );
+    }
+}
+
+#[test]
+fn remote_mode_empty_host_and_duplicate_begin_are_bounded() {
+    let (mut app, host) = setup();
+    let doc = "a".repeat(32);
+    let begin = remote_mode_begin_body(&app, &doc);
+    for attempt in [
+        Value::Null,
+        json!(""),
+        json!("z".repeat(32)),
+        json!("a".repeat(33)),
+    ] {
+        let mut bad = begin.clone();
+        bad["attempt_id"] = attempt;
+        assert!(app.native_remote_mode(&host, &bad).is_err());
+        assert!(app.native_session.remote_mode.is_none());
+    }
+    let lease = app.native_remote_mode(&host, &begin).unwrap();
+    assert_eq!(
+        app.native_remote_mode(&host, &begin).unwrap_err().code,
+        "host_remote_mode"
+    );
+    let result = app
+        .native_remote_mode(
+            &host,
+            &json!({"action":"end","document_id":doc,"lease_id":lease["lease_id"]}),
+        )
+        .unwrap();
+    assert_eq!(result["restored"], false);
+    assert!(result["snapshot"]["remote_mode"]["return_hold"].is_null());
+}
+
+#[test]
+fn remote_mode_lost_return_reply_is_idempotent_and_never_rewinds_explicit_play() {
+    let (mut app, host, _) = remote_mode_paused_fixture();
+    let doc = "a".repeat(32);
+    let begin = remote_mode_begin_body(&app, &doc);
+    let lease = app.native_remote_mode(&host, &begin).unwrap();
+    let end = json!({"action":"end","document_id":doc,"lease_id":lease["lease_id"]});
+    app.native_remote_mode(&host, &end).unwrap();
+    let retried = app.native_remote_mode(&host, &end).unwrap();
+    assert_eq!(retried["restored"], true);
+    assert_eq!(retried["checkpoint"]["current_time"], 37.25);
+    let generation = app.native_core_snapshot().unwrap().playback_generation;
+    app.native_control(
+        &host,
+        &json!({"action":"play","item_id":"first","playback_generation":generation}),
+        8.0,
+    )
+    .unwrap();
+    let pending = app.player_control_head();
+    let repeated = app.native_remote_mode(&host, &end).unwrap();
+    assert_eq!(repeated["restored"], false);
+    assert!(repeated["checkpoint"].is_null());
+    assert!(repeated["snapshot"]["remote_mode"]["return_hold"].is_null());
+    assert_eq!(app.player_control_head(), pending);
+}
+
+#[test]
+fn remote_mode_retains_idle_diagnostics_but_rejects_inflight_room_and_output_work() {
+    for activity in ["room", "connected", "owns", "pipeline"] {
+        let (mut app, host, _) = remote_mode_paused_fixture();
+        let body = remote_mode_begin_body(&app, &"a".repeat(32));
+        app.native_session.cast.error_code = Some("cast_discovery_failed".into());
+        match activity {
+            "room" => app.native_session.cast.room_busy = true,
+            "connected" => app.native_session.cast.connected = true,
+            "owns" => app.native_session.cast.owns_playback = true,
+            _ => app.native_session.cast.pipeline_running = true,
+        }
+        assert_eq!(
+            app.native_remote_mode(&host, &body).unwrap_err().code,
+            "remote_mode_busy",
+            "{activity}"
+        );
+        app.native_session.cast.room_busy = false;
+        app.native_session.cast.connected = false;
+        app.native_session.cast.owns_playback = false;
+        app.native_session.cast.pipeline_running = false;
+        app.native_remote_mode(&host, &body).unwrap();
+        assert_eq!(
+            app.native_session.cast.error_code.as_deref(),
+            Some("cast_discovery_failed")
+        );
+    }
 }

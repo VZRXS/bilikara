@@ -51,6 +51,7 @@ pub enum RemotePlaylistPositionV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteCapability {
+    KtvAssistance,
     ConnectionHealth,
     StateRead,
     CatalogRead,
@@ -65,6 +66,7 @@ pub enum RemoteCapability {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteOperation {
+    KtvAssistance,
     ConnectionHealth,
     StateGet,
     CatalogSearch,
@@ -98,6 +100,7 @@ pub enum RemoteOperation {
     PlayerSetVolume,
     PlayerSetMuted,
     PlayerSetKeyShift,
+    OutputSetOffsetMode,
     PlayerSetAudioVariant,
     PlayerSetAvDelay,
     SessionSetIdentity,
@@ -110,6 +113,7 @@ pub enum RemoteOperation {
 impl RemoteOperation {
     pub const fn capability(self) -> RemoteCapability {
         match self {
+            Self::KtvAssistance => RemoteCapability::KtvAssistance,
             Self::ConnectionHealth => RemoteCapability::ConnectionHealth,
             Self::StateGet => RemoteCapability::StateRead,
             Self::CatalogSearch
@@ -136,6 +140,7 @@ impl RemoteOperation {
             Self::PlayerSetVolume
             | Self::PlayerSetMuted
             | Self::PlayerSetKeyShift
+            | Self::OutputSetOffsetMode
             | Self::PlayerSetAudioVariant
             | Self::PlayerSetAvDelay => RemoteCapability::PlayerSettingsWrite,
             Self::SessionSetIdentity | Self::SessionRename | Self::SessionResume => {
@@ -174,6 +179,7 @@ pub const fn profile_allows(profile: RemoteProfile, operation: RemoteOperation) 
                 | RemoteCapability::RatingWrite
                 | RemoteCapability::CacheRetry
                 | RemoteCapability::GatchaManage
+                | RemoteCapability::KtvAssistance
         ),
     }
 }
@@ -199,10 +205,19 @@ pub enum RemoteAvDelayActionV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "body")]
 pub enum RemoteRequestV1 {
+    Ktv(crate::KtvRequestV1),
     #[serde(rename = "connection.health")]
     ConnectionHealth,
     #[serde(rename = "state.get")]
-    StateGet { since_revision: Option<u64> },
+    StateGet {
+        since_revision: Option<u64>,
+    },
+    #[serde(rename = "session.past_names")]
+    PastNames,
+    #[serde(rename = "stats.summary")]
+    StatsSummary {
+        range: String,
+    },
     #[serde(rename = "catalog.search")]
     CatalogSearch {
         query: String,
@@ -230,7 +245,9 @@ pub enum RemoteRequestV1 {
         limit: u16,
     },
     #[serde(rename = "catalog.song_detail")]
-    SongDetail { catalog_item_id: String },
+    SongDetail {
+        catalog_item_id: String,
+    },
     #[serde(rename = "gatcha.search")]
     GatchaSearch {
         query: String,
@@ -258,21 +275,32 @@ pub enum RemoteRequestV1 {
     GatchaCandidate,
     #[serde(rename = "gatcha.pool_config_set")]
     GatchaPoolConfigSet {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
         uid_weight: u8,
         favlist_weight: u8,
         excluded_uids: Vec<String>,
         excluded_favlist_folders: Vec<String>,
     },
     #[serde(rename = "gatcha.uid_preview")]
-    GatchaUidPreview { uid: String },
+    GatchaUidPreview {
+        uid: String,
+    },
     #[serde(rename = "gatcha.uid_add")]
-    GatchaUidAdd { uid: String },
+    GatchaUidAdd {
+        uid: String,
+    },
     #[serde(rename = "gatcha.source_remove")]
-    GatchaSourceRemove { source: String, id: String },
+    GatchaSourceRemove {
+        source: String,
+        id: String,
+    },
     #[serde(rename = "gatcha.refresh")]
     GatchaRefresh,
     #[serde(rename = "gatcha.favlist_preview")]
-    GatchaFavlistPreview { uid: String },
+    GatchaFavlistPreview {
+        uid: String,
+    },
     #[serde(rename = "gatcha.favlist_refresh")]
     GatchaFavlistRefresh {
         uid: String,
@@ -291,6 +319,8 @@ pub enum RemoteRequestV1 {
     },
     #[serde(rename = "playlist.remove")]
     PlaylistRemove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_queue_version: Option<String>,
         item_id: String,
         expected_revision: u64,
     },
@@ -303,14 +333,22 @@ pub enum RemoteRequestV1 {
         expected_revision: u64,
     },
     #[serde(rename = "playlist.resort")]
-    PlaylistResort { expected_revision: u64 },
+    PlaylistResort {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_queue_version: Option<String>,
+        expected_revision: u64,
+    },
     #[serde(rename = "playlist.move_next")]
     PlaylistMoveNext {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_queue_version: Option<String>,
         item_id: String,
         expected_revision: u64,
     },
     #[serde(rename = "playlist.play_now")]
     PlaylistPlayNow {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_queue_version: Option<String>,
         item_id: String,
         expected_revision: u64,
     },
@@ -342,17 +380,33 @@ pub enum RemoteRequestV1 {
         target_seconds: u32,
     },
     #[serde(rename = "playback.next")]
-    PlaybackNext { playback_generation: u64 },
+    PlaybackNext {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_queue_version: Option<String>,
+        playback_generation: u64,
+    },
     #[serde(rename = "player.set_volume")]
     PlayerSetVolume {
         volume_percent: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_item_incarnation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_receiver_connection: Option<u64>,
     },
     #[serde(rename = "player.set_muted")]
-    PlayerSetMuted { is_muted: bool },
+    PlayerSetMuted {
+        is_muted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_receiver_connection: Option<u64>,
+    },
     #[serde(rename = "player.set_key_shift")]
-    PlayerSetKeyShift { key_shift: i8 },
+    PlayerSetKeyShift {
+        key_shift: i8,
+    },
+    #[serde(rename = "output.set_offset_mode")]
+    OutputSetOffsetMode {
+        offset_mode: String,
+    },
     #[serde(rename = "player.set_audio_variant")]
     PlayerSetAudioVariant {
         item_id: String,
@@ -361,11 +415,15 @@ pub enum RemoteRequestV1 {
         expected_revision: u64,
     },
     #[serde(rename = "player.set_av_delay")]
-    PlayerSetAvDelay { effective_delay_ms: i32 },
+    PlayerSetAvDelay {
+        effective_delay_ms: i32,
+    },
     #[serde(rename = "player.av_delay_action")]
     PlayerAvDelayAction(RemoteAvDelayActionV1),
     #[serde(rename = "session.set_identity")]
-    SessionSetIdentity { name: String },
+    SessionSetIdentity {
+        name: String,
+    },
     #[serde(rename = "session.rename")]
     SessionRename {
         name: String,
@@ -373,11 +431,18 @@ pub enum RemoteRequestV1 {
         expected_name: String,
     },
     #[serde(rename = "session.resume")]
-    SessionResume { user_id: String },
+    SessionResume {
+        user_id: String,
+    },
     #[serde(rename = "rating.submit")]
-    RatingSubmit { play_id: String, score: u8 },
+    RatingSubmit {
+        play_id: String,
+        score: u8,
+    },
     #[serde(rename = "cache.retry")]
     CacheRetry {
+        #[serde(default)]
+        audio_page: Option<u32>,
         #[serde(default)]
         force: bool,
         item_id: String,
@@ -389,8 +454,12 @@ pub enum RemoteRequestV1 {
 impl RemoteRequestV1 {
     pub const fn operation(&self) -> RemoteOperation {
         match self {
+            Self::Ktv(crate::KtvRequestV1::Status {}) => RemoteOperation::StateGet,
+            Self::Ktv(_) => RemoteOperation::KtvAssistance,
             Self::ConnectionHealth => RemoteOperation::ConnectionHealth,
-            Self::StateGet { .. } => RemoteOperation::StateGet,
+            Self::PastNames | Self::StateGet { .. } | Self::StatsSummary { .. } => {
+                RemoteOperation::StateGet
+            }
             Self::CatalogSearch { .. } => RemoteOperation::CatalogSearch,
             Self::CatalogBrowse { .. } => RemoteOperation::CatalogBrowse,
             Self::CatalogCategoryBrowse { .. } => RemoteOperation::CatalogCategoryBrowse,
@@ -422,6 +491,7 @@ impl RemoteRequestV1 {
             Self::PlayerSetVolume { .. } => RemoteOperation::PlayerSetVolume,
             Self::PlayerSetMuted { .. } => RemoteOperation::PlayerSetMuted,
             Self::PlayerSetKeyShift { .. } => RemoteOperation::PlayerSetKeyShift,
+            Self::OutputSetOffsetMode { .. } => RemoteOperation::OutputSetOffsetMode,
             Self::PlayerSetAudioVariant { .. } => RemoteOperation::PlayerSetAudioVariant,
             Self::PlayerSetAvDelay { .. } => RemoteOperation::PlayerSetAvDelay,
             Self::PlayerAvDelayAction(_) => RemoteOperation::PlayerSetAvDelay,
@@ -552,6 +622,7 @@ struct GatchaFavlistBrowseBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GatchaPoolConfigBody {
+    scope: Option<String>,
     uid_weight: u8,
     favlist_weight: u8,
     excluded_uids: Vec<String>,
@@ -604,6 +675,8 @@ struct CatalogMutationBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemMutationBody {
+    #[serde(default)]
+    expected_queue_version: Option<String>,
     item_id: String,
     expected_revision: u64,
 }
@@ -611,6 +684,8 @@ struct ItemMutationBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IncarnationMutationBody {
+    #[serde(default)]
+    audio_page: Option<u32>,
     #[serde(default)]
     force: bool,
     item_id: String,
@@ -631,6 +706,8 @@ struct MoveItemBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevisionBody {
+    #[serde(default)]
+    expected_queue_version: Option<String>,
     expected_revision: u64,
 }
 
@@ -660,6 +737,8 @@ struct PlaybackItemBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlaybackGenerationBody {
+    #[serde(default)]
+    expected_queue_version: Option<String>,
     playback_generation: u64,
 }
 
@@ -669,12 +748,22 @@ struct VolumeBody {
     volume_percent: u16,
     #[serde(default)]
     expected_item_incarnation_id: Option<String>,
+    #[serde(default)]
+    expected_receiver_connection: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MutedBody {
     is_muted: bool,
+    #[serde(default)]
+    expected_receiver_connection: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutputModeBody {
+    offset_mode: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -810,11 +899,14 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
     let valid_catalog = |value: &str| valid_catalog_item_id(value);
     let valid_expected = |value: u64| valid_revision(value);
     let valid = match request {
+        RemoteRequestV1::Ktv(request) => request.valid(),
         RemoteRequestV1::ConnectionHealth
         | RemoteRequestV1::GatchaPoolConfigGet
         | RemoteRequestV1::GatchaCandidate
         | RemoteRequestV1::GatchaRefresh => true,
+        RemoteRequestV1::PastNames => true,
         RemoteRequestV1::StateGet { since_revision } => since_revision.is_none_or(valid_revision),
+        RemoteRequestV1::StatsSummary { range } => matches!(range.as_str(), "all" | "30d"),
         RemoteRequestV1::CatalogSearch {
             query,
             limit,
@@ -876,12 +968,16 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
                 && (1..=MAX_BROWSE_RESULTS).contains(limit)
         }
         RemoteRequestV1::GatchaPoolConfigSet {
+            scope,
             uid_weight,
             favlist_weight,
             excluded_uids,
             excluded_favlist_folders,
         } => {
-            *uid_weight <= 100
+            scope
+                .as_deref()
+                .is_none_or(|s| valid_optional_text(s, 256, 120))
+                && *uid_weight <= 100
                 && *favlist_weight <= 100
                 && u16::from(*uid_weight) + u16::from(*favlist_weight) == 100
                 && valid_exclusions(excluded_uids, valid_numeric_id)
@@ -925,17 +1021,24 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
                 && valid_expected(*expected_revision)
         }
         RemoteRequestV1::PlaylistRemove {
+            expected_queue_version,
             item_id,
             expected_revision,
         }
         | RemoteRequestV1::PlaylistMoveNext {
+            expected_queue_version,
             item_id,
             expected_revision,
         }
         | RemoteRequestV1::PlaylistPlayNow {
+            expected_queue_version,
             item_id,
             expected_revision,
-        } => valid_item(item_id) && valid_expected(*expected_revision),
+        } => {
+            valid_item(item_id)
+                && valid_expected(*expected_revision)
+                && valid_queue_version(expected_queue_version)
+        }
         RemoteRequestV1::PlaylistMove {
             item_id,
             target_index,
@@ -949,7 +1052,10 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
                 })
                 && valid_expected(*expected_revision)
         }
-        RemoteRequestV1::PlaylistResort { expected_revision } => valid_expected(*expected_revision),
+        RemoteRequestV1::PlaylistResort {
+            expected_revision,
+            expected_queue_version,
+        } => valid_expected(*expected_revision) && valid_queue_version(expected_queue_version),
         RemoteRequestV1::PlaybackPlay {
             item_id,
             playback_generation,
@@ -979,18 +1085,33 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
         } => valid_item(item_id) && valid_playback_generation(*playback_generation),
         RemoteRequestV1::PlaybackNext {
             playback_generation,
-        } => valid_playback_generation(*playback_generation),
+            expected_queue_version,
+        } => {
+            valid_playback_generation(*playback_generation)
+                && valid_queue_version(expected_queue_version)
+        }
         RemoteRequestV1::PlayerSetVolume {
             volume_percent,
             expected_item_incarnation_id,
+            expected_receiver_connection,
         } => {
             i32::from(*volume_percent) <= crate::MAX_VOLUME_PERCENT
                 && expected_item_incarnation_id
                     .as_ref()
                     .is_none_or(|id| id.is_empty() || valid_item_incarnation_id(id))
+                && expected_receiver_connection
+                    .is_none_or(|id| (1..=MAX_SAFE_JSON_INTEGER).contains(&id))
         }
-        RemoteRequestV1::PlayerSetMuted { .. } => true,
+        RemoteRequestV1::PlayerSetMuted {
+            expected_receiver_connection,
+            ..
+        } => {
+            expected_receiver_connection.is_none_or(|id| (1..=MAX_SAFE_JSON_INTEGER).contains(&id))
+        }
         RemoteRequestV1::PlayerSetKeyShift { key_shift } => (-6..=6).contains(key_shift),
+        RemoteRequestV1::OutputSetOffsetMode { offset_mode } => {
+            matches!(offset_mode.as_str(), "splice" | "gradual")
+        }
         RemoteRequestV1::PlayerSetAudioVariant {
             item_id,
             variant_id,
@@ -1040,11 +1161,13 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
         }
         RemoteRequestV1::CacheRetry {
             item_id,
+            audio_page,
             expected_item_incarnation_id,
             expected_revision,
             ..
         } => {
             valid_item(item_id)
+                && audio_page.is_none_or(|page| page > 0)
                 && valid_item_incarnation_id(expected_item_incarnation_id)
                 && valid_expected(*expected_revision)
         }
@@ -1091,6 +1214,21 @@ fn valid_manual_binding_selection(
 }
 
 fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProtocolError> {
+    if kind.starts_with("ktv.") {
+        let mut fields = value
+            .as_object()
+            .cloned()
+            .ok_or(RemoteProtocolError::InvalidRequestBody)?;
+        if fields
+            .insert("operation".into(), Value::String(kind.into()))
+            .is_some()
+        {
+            return Err(RemoteProtocolError::InvalidRequestBody);
+        }
+        let request = RemoteRequestV1::Ktv(body(Value::Object(fields))?);
+        validate_request(&request)?;
+        return Ok(request);
+    }
     let request = match kind {
         "connection.health" => {
             let _: EmptyBody = body(value)?;
@@ -1100,6 +1238,20 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
             let body: StateGetBody = body(value)?;
             RemoteRequestV1::StateGet {
                 since_revision: body.since_revision,
+            }
+        }
+        "session.past_names" => {
+            let _: EmptyBody = body(value)?;
+            RemoteRequestV1::PastNames
+        }
+        "stats.summary" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct StatsBody {
+                range: String,
+            }
+            RemoteRequestV1::StatsSummary {
+                range: body::<StatsBody>(value)?.range,
             }
         }
         "catalog.search" => {
@@ -1175,6 +1327,7 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
         "gatcha.pool_config_set" => {
             let body: GatchaPoolConfigBody = body(value)?;
             RemoteRequestV1::GatchaPoolConfigSet {
+                scope: body.scope,
                 uid_weight: body.uid_weight,
                 favlist_weight: body.favlist_weight,
                 excluded_uids: body.excluded_uids,
@@ -1219,14 +1372,17 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
             let body: ItemMutationBody = body(value)?;
             match kind {
                 "playlist.remove" => RemoteRequestV1::PlaylistRemove {
+                    expected_queue_version: body.expected_queue_version,
                     item_id: body.item_id,
                     expected_revision: body.expected_revision,
                 },
                 "playlist.move_next" => RemoteRequestV1::PlaylistMoveNext {
+                    expected_queue_version: body.expected_queue_version,
                     item_id: body.item_id,
                     expected_revision: body.expected_revision,
                 },
                 "playlist.play_now" => RemoteRequestV1::PlaylistPlayNow {
+                    expected_queue_version: body.expected_queue_version,
                     item_id: body.item_id,
                     expected_revision: body.expected_revision,
                 },
@@ -1236,6 +1392,7 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
         "cache.retry" => {
             let body: IncarnationMutationBody = body(value)?;
             RemoteRequestV1::CacheRetry {
+                audio_page: body.audio_page,
                 force: body.force,
                 item_id: body.item_id,
                 expected_item_incarnation_id: body.expected_item_incarnation_id,
@@ -1254,6 +1411,7 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
         "playlist.resort" => {
             let body: RevisionBody = body(value)?;
             RemoteRequestV1::PlaylistResort {
+                expected_queue_version: body.expected_queue_version,
                 expected_revision: body.expected_revision,
             }
         }
@@ -1293,6 +1451,7 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
         "playback.next" => {
             let body: PlaybackGenerationBody = body(value)?;
             RemoteRequestV1::PlaybackNext {
+                expected_queue_version: body.expected_queue_version,
                 playback_generation: body.playback_generation,
             }
         }
@@ -1301,12 +1460,20 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
             RemoteRequestV1::PlayerSetVolume {
                 volume_percent: body.volume_percent,
                 expected_item_incarnation_id: body.expected_item_incarnation_id,
+                expected_receiver_connection: body.expected_receiver_connection,
             }
         }
         "player.set_muted" => {
             let body: MutedBody = body(value)?;
             RemoteRequestV1::PlayerSetMuted {
                 is_muted: body.is_muted,
+                expected_receiver_connection: body.expected_receiver_connection,
+            }
+        }
+        "output.set_offset_mode" => {
+            let body: OutputModeBody = body(value)?;
+            RemoteRequestV1::OutputSetOffsetMode {
+                offset_mode: body.offset_mode,
             }
         }
         "player.set_key_shift" => {
@@ -1554,7 +1721,30 @@ pub struct RemoteSessionUserV1 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RemoteAudioSupplementReadyV1 {
+    pub audio_variants: Vec<RemoteAudioVariantV1>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteAudioSupplementV1 {
+    pub item_incarnation_id: String,
+    pub page: u32,
+    #[serde(default)]
+    pub cache_attempt_token: u64,
+    #[serde(default)]
+    pub message: String,
+    pub status: String,
+    pub progress: Option<f64>,
+    pub ready: Option<RemoteAudioSupplementReadyV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteStateV1 {
+    #[serde(default)]
+    pub queue_mutation_version: u32,
+    #[serde(default)]
+    pub audio_supplements: std::collections::BTreeMap<String, RemoteAudioSupplementV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_volume: Option<RemoteAutomaticVolumeV1>,
     pub v: u16,
@@ -1576,6 +1766,12 @@ pub struct RemoteStateV1 {
     pub session_user_edit_version: u32,
     pub player_settings: RemotePlayerSettingsV1,
     pub player_status: Option<RemotePlaybackStatusV1>,
+}
+
+fn valid_queue_version(value: &Option<String>) -> bool {
+    value
+        .as_ref()
+        .is_none_or(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[cfg(test)]
@@ -1649,6 +1845,42 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn past_names_accepts_only_an_empty_read_request() {
+        assert!(matches!(
+            parse_request("session.past_names", json!({})).unwrap(),
+            RemoteRequestV1::PastNames
+        ));
+        assert!(parse_request("session.past_names", json!({"action":"restore"})).is_err());
+        assert!(parse_request("session.remote_names", json!({"enabled":true})).is_err());
+        assert_eq!(
+            RemoteRequestV1::PastNames.operation(),
+            RemoteOperation::StateGet
+        );
+    }
+
+    #[test]
+    fn stats_uses_history_authority_including_rejected_sessions() {
+        for profile in [RemoteProfile::Viewer, RemoteProfile::Controller] {
+            let stats = request("stats.summary", json!({"range":"30d"}));
+            let history = request("state.get", json!({}));
+            let decode = |payload: &str, epoch| {
+                decode_remote_request_v1(
+                    payload,
+                    RemoteValidationContext {
+                        expected_epoch: epoch,
+                        ..context(profile)
+                    },
+                )
+                .map(|r| r.request.operation())
+            };
+            assert_eq!(decode(&stats, EPOCH), decode(&history, EPOCH));
+            assert!(decode(&stats, "closed").is_err());
+            assert_eq!(decode(&stats, "closed"), decode(&history, "closed"));
+            assert!(decode(&request("stats.summary", json!({"range":"account"})), EPOCH).is_err());
+        }
     }
 
     #[test]
@@ -2046,6 +2278,7 @@ mod tests {
         assert!(matches!(
             next.request,
             RemoteRequestV1::PlaybackNext {
+                expected_queue_version: None,
                 playback_generation: 7,
             }
         ));
@@ -2107,6 +2340,40 @@ mod tests {
             assert_eq!(
                 decode_remote_request_v1(&request(kind, body), context(RemoteProfile::Controller)),
                 Err(RemoteProtocolError::InvalidRequestBody),
+            );
+        }
+    }
+
+    #[test]
+    fn cache_audio_page_is_positive_and_requires_controller_permission() {
+        let mut value = json!({"item_id":"item-1","expected_item_incarnation_id":"i-0123456789abcdef0123456789abcdef-0000000000000001","expected_revision":4,"audio_page":2});
+        assert!(matches!(
+            decode_remote_request_v1(
+                &request("cache.retry", value.clone()),
+                context(RemoteProfile::Controller)
+            )
+            .unwrap()
+            .request,
+            RemoteRequestV1::CacheRetry {
+                audio_page: Some(2),
+                ..
+            }
+        ));
+        assert!(
+            decode_remote_request_v1(
+                &request("cache.retry", value.clone()),
+                context(RemoteProfile::Viewer)
+            )
+            .is_err()
+        );
+        for bad in [json!(0), json!(-1), json!(1.5), json!("2")] {
+            value["audio_page"] = bad;
+            assert!(
+                decode_remote_request_v1(
+                    &request("cache.retry", value.clone()),
+                    context(RemoteProfile::Controller)
+                )
+                .is_err()
             );
         }
     }
@@ -2208,6 +2475,7 @@ mod tests {
                 RemoteRequestV1::PlayerSetVolume {
                     volume_percent: volume,
                     expected_item_incarnation_id: None,
+                    expected_receiver_connection: None,
                 }
             );
         }
@@ -2230,6 +2498,7 @@ mod tests {
                 RemoteRequestV1::PlayerSetVolume {
                     volume_percent: 500,
                     expected_item_incarnation_id: Some(expected.into()),
+                    expected_receiver_connection: None,
                 }
             );
         }
@@ -2252,6 +2521,11 @@ mod tests {
             ),
             request("player.set_volume", json!({"volume_percent": 501})),
             request("player.set_key_shift", json!({"key_shift": 7})),
+            request("output.set_offset_mode", json!({"offset_mode":"unsafe"})),
+            request(
+                "output.set_offset_mode",
+                json!({"offset_mode":"gradual","target":"purek"}),
+            ),
             request("rating.submit", json!({"play_id": "p", "score": 0})),
         ];
         for message in cases {
@@ -2404,6 +2678,8 @@ mod tests {
     #[test]
     fn remote_state_shape_has_no_local_paths_urls_or_maintenance_state() {
         let state = RemoteStateV1 {
+            queue_mutation_version: 1,
+            audio_supplements: Default::default(),
             automatic_volume: None,
             queue_version: "version".to_owned(),
             v: INTERNET_REMOTE_PROTOCOL_VERSION,

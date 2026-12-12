@@ -1,0 +1,301 @@
+(() => {
+  let categories = [];
+  let tags = [];
+  let fullFields = new Set();
+  const tagKey = tag => tag.normalize("NFKC").trim().toLowerCase();
+  // Discover's category covers follow the catalog order (pic/cat_1.jpg, ...).
+  const coverUrl = index => `/pic/cat_${index + 1}.jpg`;
+  const scopeKind = value => {
+    const text = String(value || "");
+    if (text.startsWith("category:")) return "category";
+    if (text.startsWith("tag:")) return "tag";
+    return "pool";
+  };
+  const VIEWS = [["pool", "gatcha.scopePool"], ["category", "gatcha.scopeCategory"], ["tag", "gatcha.scopeTag"]];
+  const pickers = new WeakMap();
+
+  async function load(fetchAsset) {
+    const response = await fetchAsset("/catalog-categories.json");
+    if (!response.ok) throw new Error("catalog-categories.json");
+    const definitions = await response.json();
+    categories = definitions.categories;
+    tags = definitions.gatcha_tags;
+    fullFields = new Set(definitions.full_field_tags.map(tagKey));
+  }
+
+  function dialogOf(select) {
+    return select.closest('[role="dialog"]');
+  }
+
+  function updatePoolVisibility(select, scope) {
+    const dialog = dialogOf(select);
+    const picker = pickers.get(select);
+    // The personal pool belongs to the "My pool" view. Browsing categories or
+    // tags hides it even before another scope is chosen.
+    const view = picker && typeof scope === "string" ? picker.view : "pool";
+    for (const section of dialog.querySelectorAll("[data-gatcha-personal-pool]")) {
+      section.hidden = Boolean(scope && scope !== "pool") || view !== "pool";
+    }
+  }
+
+  function resetCatalogScope(select) {
+    if (!select?.value || select.value === "pool") {
+      // The caller resets the personal pool next; show it rather than leaving
+      // the user on a category or tag view where the reset is invisible.
+      const picker = select && pickers.get(select);
+      if (picker && picker.view !== "pool") {
+        picker.view = "pool";
+        sync(select);
+      }
+      return false;
+    }
+    select.value = "pool";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }
+
+  function choose(select, value) {
+    if (select.disabled || ![...select.options].some(option => option.value === value)) return;
+    if (select.value !== value) {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      sync(select);
+    }
+  }
+
+  function svgCheck() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "m5 12.5 4.5 4.5L19 7.5");
+    svg.append(path);
+    return svg;
+  }
+
+  // Built once per dialog. Later renders update state and labels in place, so
+  // focus, cover images and scroll positions survive snapshots and saves.
+  function ensurePicker(select) {
+    let picker = pickers.get(select);
+    if (picker) return picker;
+    const dialog = dialogOf(select);
+    const tabs = dialog?.querySelector("[data-gatcha-scope-tabs]");
+    const panel = dialog?.querySelector("[data-gatcha-scope-panel]");
+    const summary = dialog?.querySelector("[data-gatcha-scope-summary]");
+    if (!tabs || !panel || !summary) return null;
+    const idBase = select.id || "gatcha-pool-scope";
+    picker = { tabs, panel, summary, view: "pool", lastValue: undefined, buttons: new Map(), tabButtons: new Map(), translate: key => key };
+
+    for (const [view] of VIEWS) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = `${idBase}-tab-${view}`;
+      button.setAttribute("role", "tab");
+      if (view !== "pool") button.setAttribute("aria-controls", `${idBase}-panel`);
+      button.dataset.scopeView = view;
+      picker.tabButtons.set(view, button);
+      tabs.append(button);
+    }
+    panel.id = `${idBase}-panel`;
+    panel.setAttribute("role", "tabpanel");
+
+    const grid = document.createElement("div");
+    grid.className = "gatcha-scope-grid";
+    categories.forEach((category, index) => {
+      if (!category.gatcha) return;
+      const value = `category:${category.key}`;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "category-browser-card gatcha-scope-card";
+      button.dataset.scopeValue = value;
+      const media = document.createElement("span");
+      media.className = "category-browser-card-media";
+      const image = document.createElement("img");
+      image.src = coverUrl(index);
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      media.append(image);
+      const name = document.createElement("span");
+      name.className = "category-browser-card-name";
+      const check = document.createElement("span");
+      check.className = "gatcha-scope-check";
+      check.append(svgCheck());
+      button.append(media, name, check);
+      picker.buttons.set(value, { button, name, label: () => picker.translate(`search.category.${category.key}`), count: category.count });
+      grid.append(button);
+    });
+
+    const tagList = document.createElement("div");
+    tagList.className = "gatcha-scope-tags";
+    for (const entry of tags) {
+      const value = `tag:${entry.tag}`;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "gatcha-scope-tag";
+      button.dataset.scopeValue = value;
+      const name = document.createElement("span");
+      name.className = "gatcha-scope-tag-name";
+      name.textContent = entry.tag;
+      const count = document.createElement("span");
+      count.className = "gatcha-scope-tag-count";
+      count.textContent = String(entry.count ?? "");
+      button.append(name, count);
+      picker.buttons.set(value, { button, name: null, label: () => entry.tag, count: entry.count });
+      tagList.append(button);
+    }
+    panel.append(grid, tagList);
+    picker.grid = grid;
+    picker.tagList = tagList;
+
+    tabs.addEventListener("click", event => {
+      const button = event.target.closest("[data-scope-view]");
+      if (!button || button.disabled) return;
+      selectView(select, button.dataset.scopeView);
+    });
+    tabs.addEventListener("keydown", event => {
+      const order = VIEWS.map(([view]) => view);
+      const index = order.indexOf(event.target.closest("[data-scope-view]")?.dataset.scopeView);
+      if (index < 0) return;
+      const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: order.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const view = order[(next + order.length) % order.length];
+      selectView(select, view);
+      picker.tabButtons.get(view)?.focus();
+    });
+    panel.addEventListener("click", event => {
+      const button = event.target.closest("[data-scope-value]");
+      if (button && !button.disabled) choose(select, button.dataset.scopeValue);
+    });
+    select.addEventListener("change", () => {
+      picker.view = scopeKind(select.value);
+      picker.lastValue = select.value;
+      sync(select);
+    });
+    pickers.set(select, picker);
+    return picker;
+  }
+
+  function selectView(select, view) {
+    const picker = pickers.get(select);
+    if (!picker) return;
+    if (view === "pool") {
+      picker.view = "pool";
+      choose(select, "pool");
+      return;
+    }
+    picker.view = view;
+    sync(select);
+  }
+
+  function renderSummary(picker, value) {
+    const { summary, translate } = picker;
+    const entry = picker.buttons.get(value);
+    const name = scopeKind(value) === "pool" ? translate("gatcha.scopePool") : entry?.label() || value;
+    const count = Number(entry?.count);
+    const template = scopeKind(value) !== "pool" && Number.isFinite(count) && count > 0
+      ? translate("gatcha.scopeSummaryCount", { count })
+      : translate("gatcha.scopeSummary");
+    const [before, after = ""] = template.split("{name}");
+    const strong = document.createElement("strong");
+    strong.textContent = name;
+    summary.replaceChildren(before, strong, after);
+  }
+
+  function sync(select) {
+    const picker = pickers.get(select);
+    if (!picker) return;
+    const value = select.value || "pool";
+    const disabled = select.disabled;
+    for (const [view, button] of picker.tabButtons) {
+      const active = picker.view === view;
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      button.disabled = disabled;
+    }
+    const viewChanged = picker.shownView !== picker.view;
+    picker.shownView = picker.view;
+    picker.panel.hidden = picker.view === "pool";
+    picker.grid.hidden = picker.view !== "category";
+    picker.tagList.hidden = picker.view !== "tag";
+    picker.panel.setAttribute("aria-labelledby", picker.tabButtons.get(picker.view)?.id || "");
+    for (const [key, { button }] of picker.buttons) {
+      button.setAttribute("aria-pressed", String(key === value));
+      button.disabled = disabled;
+    }
+    renderSummary(picker, value);
+    updatePoolVisibility(select, value);
+    // A newly shown list starts at its top, or at the chosen item it contains.
+    if (viewChanged && !picker.panel.hidden) {
+      picker.panel.scrollTop = 0;
+      const chosen = scopeKind(value) === picker.view ? picker.buttons.get(value)?.button : null;
+      chosen?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+
+  function renderScope(select, value, disabled, translate) {
+    if (!select) return;
+    const supported = typeof value === "string";
+    const picker = supported && categories.length ? ensurePicker(select) : pickers.get(select);
+    // An older or source-mode Host only supports its existing local pool.
+    for (const part of picker ? [picker.tabs, picker.summary] : []) part.hidden = !supported;
+    if (picker && !supported) picker.panel.hidden = true;
+    if (!supported) {
+      if (picker) picker.lastValue = undefined;
+      updatePoolVisibility(select, value);
+      select.replaceChildren();
+      select.disabled = true;
+      return;
+    }
+    const option = (label, key) => new Option(label, key);
+    const group = (label, options) => {
+      const element = document.createElement("optgroup");
+      element.label = translate(label);
+      element.append(...options);
+      return element;
+    };
+    select.replaceChildren(option(translate("gatcha.scopePool"), "pool"),
+      group("gatcha.scopeCategory", categories.filter(c => c.gatcha)
+        .map(c => option(translate(`search.category.${c.key}`), `category:${c.key}`))),
+      group("gatcha.scopeTag", tags.map(t => option(t.tag, `tag:${t.tag}`))));
+    select.value = value || "pool";
+    select.disabled = disabled || !categories.length;
+    if (!picker) {
+      updatePoolVisibility(select, value);
+      return;
+    }
+    picker.translate = translate;
+    picker.tabs.setAttribute("aria-label", translate("gatcha.scope"));
+    for (const [view, key] of VIEWS) picker.tabButtons.get(view).textContent = translate(key);
+    for (const { name, label } of picker.buttons.values()) if (name) name.textContent = label();
+    // A newly loaded or externally changed scope opens its own view; an
+    // unchanged re-render keeps the view the user is browsing.
+    if (picker.lastValue !== select.value) {
+      picker.view = scopeKind(select.value);
+      picker.lastValue = select.value;
+    }
+    sync(select);
+  }
+
+  // Opening the dialog starts from the saved scope's own view.
+  function resetScopeView(select) {
+    const picker = select && pickers.get(select);
+    if (picker) picker.lastValue = undefined;
+  }
+
+  window.BilikaraCatalogCategories = {
+    shrinkMessage(song, t) {
+      switch (song.catalog_reason) {
+        case "shrink_rejected": return t("gatcha.shrink_rejected");
+        case "shrink_accepted_after_confirm": return t("gatcha.shrink_accepted_after_confirm");
+        default: return null;
+      }
+    },
+    load, renderScope, resetScopeView, updatePoolVisibility, resetCatalogScope, get categories() { return categories; },
+    usesFullField: tag => fullFields.has(tagKey(tag)),
+  };
+})();

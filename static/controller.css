@@ -55,6 +55,12 @@ body.is-cursor-hidden * {
   background: #000;
 }
 
+/* The frame always fills the audience viewport. */
+.presentation-output-frame.has-video-aspect video[data-presentation-output-video] {
+  width: min(100vw, 100vh * var(--presentation-video-aspect));
+  height: min(100vh, 100vw / var(--presentation-video-aspect));
+}
+
 .presentation-output-frame .player-delay-overlay {
   z-index: 10;
   border-radius: 0;
@@ -171,8 +177,9 @@ body.is-cursor-hidden * {
 }
 
 .presentation-output-exit:focus-visible {
-  outline: 3px solid rgba(208, 90, 63, 0.48);
-  outline-offset: 3px;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 
 .presentation-output-exit:disabled {
@@ -279,11 +286,33 @@ body.is-cursor-hidden * {
 }
 
 /* Android audience output is controlled by the Host, including its QR panel. */
-:root[data-output-platform="android"] #controller-exit { display: none; }
-:root[data-output-platform="android"] .presentation-output-control { width: 0; height: 0; }
-:root[data-output-platform="android"] .presentation-output-remote-popover { top: 0; }
-:root[data-output-platform="android"] .presentation-output-control:not(.is-qr-pinned) .presentation-output-remote-popover {
+:root:is([data-output-platform="android"], [data-output-platform="ios"]) #controller-exit { display: none; }
+:root:is([data-output-platform="android"], [data-output-platform="ios"]) .presentation-output-control { width: 0; height: 0; }
+:root:is([data-output-platform="android"], [data-output-platform="ios"]) .presentation-output-remote-popover { top: 0; }
+:root:is([data-output-platform="android"], [data-output-platform="ios"]) .presentation-output-control:not(.is-qr-pinned) .presentation-output-remote-popover {
   visibility: hidden;
   opacity: 0;
+  pointer-events: none;
+}
+
+/* Native GStreamer stage: the shell composites the Host pipeline's frames
+   beneath transparent pixels; overlays (QR, notices, cards) stay above. */
+html[data-native-video="active"],
+html[data-native-video="active"] body,
+html[data-native-video="active"] .presentation-output-shell,
+html[data-native-video="active"] .presentation-output-frame {
+  background: transparent;
+}
+
+/* styles.css paints the Host gradient on body::before when its native
+   stage opens a hole. The Audience is transparent across the entire stage. */
+html[data-native-video="active"] body::before {
+  content: none;
+}
+
+.presentation-output-frame .native-video-stage {
+  position: absolute;
+  inset: 0;
+  background: transparent;
   pointer-events: none;
 }

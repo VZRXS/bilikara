@@ -45,7 +45,9 @@ assert.ok(!contains(interactive, dock));
 assert.ok(!contains("data-control-action", dock));
 assert.ok(!contains("chevron", dock.toLowerCase()));
 assert.ok(!contains("grabber", dock.toLowerCase()));
-assert.deepEqual(countOccurrences(dock, "class=\"playback-dock-marquee-text\""), 2);
+const marqueeNodes = [...dock.matchAll(/class="([^"]*)"/g)]
+  .filter(match => match[1].split(/\s+/).includes("playback-dock-marquee-text"));
+assert.equal(marqueeNodes.length, 2, "title and requester retain their separate marquee nodes");
 },
 async test_sheet_header_and_content_order_match_the_product_contract() {
 let collapse, header, marker, panel, panel_id, panel_start, positions, sequence, settings, sheet;
@@ -74,7 +76,8 @@ assert.ok(!contains("playback-sheet-progress-block", sheet));
 settings = sheet.match(new RegExp("<div class=\"playback-sheet-settings-card\">.*?</div>\\s*</section>\\s*</div>","s"))[0];
 assert.ok(contains("class=\"playback-sheet-secondary\" aria-label=\"设置\" data-i18n-aria-label=\"settings.title\"", sheet));
 assert.ok(!contains("playback-sheet-settings-title", sheet));
-assert.deepEqual(countOccurrences(settings, "class=\"remote-setting-panel\""), 3);
+assert.deepEqual(countOccurrences(settings, "class=\"remote-setting-panel\""), 4);
+assert.ok(sourceIndex(settings, 'data-media-output="remote"') < sourceIndex(settings, 'id="remote-av-sync-panel"'), 'network output belongs to the same settings group before AV delay');
 for (const panel_id of iterableValues(["remote-av-sync-panel", "remote-volume-panel", "remote-key-shift-panel"])) {
 assert.ok(contains(("id=\"" + String(panel_id) + "\""), settings));
 }

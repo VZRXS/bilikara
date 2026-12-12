@@ -112,7 +112,7 @@
   :root:not([data-ui-client="remote"]) .search-input-wrap > .search-clear-button:hover { color: var(--ink); }
 }
 .search-input-wrap > .search-clear-button:disabled { opacity: .55; cursor: default; }
-.search-input-wrap > .search-clear-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
+.search-input-wrap > .search-clear-button:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 .search-input-wrap > .search-clear-button svg { width: 17px; height: 17px; }
 .icon-search-form > button[type="submit"] {
   display: grid;
@@ -176,13 +176,15 @@
 .browse-search-bar button:disabled { opacity: .55; cursor: default; }
 .browse-search-bar button:active:not(:disabled) { background: var(--remote-segmented-control-bg, var(--btn-secondary-bg)); }
 .browse-search-bar button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -3px;
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
 }
 .browse-search-bar .browse-search-form input:focus { outline: none; }
 .browse-search-bar.is-open .browse-search-form:focus-within {
-  box-shadow: none;
+  box-shadow: var(--field-focus-shadow);
   border-color: var(--accent);
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
 }
 .browse-search-bar svg {
   width: 21px;

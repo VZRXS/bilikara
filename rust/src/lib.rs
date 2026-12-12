@@ -7,12 +7,17 @@ mod audio_stream_ranking;
 pub mod automatic_volume;
 mod av_delay;
 mod cache_planning;
+pub mod dlna_policy;
 mod download_candidate_planning;
 mod ffi;
 mod filename;
 mod internet_remote_protocol;
+mod ktv_protocol;
+pub use ktv_protocol::KtvRequestV1;
 mod media_download_candidate_planning;
 mod media_page_selection;
+pub mod output_audio;
+pub mod output_controller;
 mod platform;
 mod playlist_planning;
 mod preferred_audio_source_binding;
@@ -33,7 +38,7 @@ pub use asset_selection::{
 };
 pub use audio_binding::{
     AudioBindingDecision, AudioBindingError, AudioBindingMode, AudioBindingRequest,
-    AudioBindingResult, AudioPageDescriptor, decide_audio_binding,
+    AudioBindingResult, AudioPageDescriptor, DefaultAudioTrack, decide_audio_binding,
 };
 pub use audio_stream_ranking::{
     AudioRegularReason, AudioStreamDescriptor, AudioStreamSelection, AudioStreamSelectionError,
@@ -65,7 +70,8 @@ pub use ffi::{
 };
 pub use internet_remote_protocol::{
     INTERNET_REMOTE_PROTOCOL_VERSION, MAX_BROWSE_RESULTS, MAX_CONTROL_MESSAGE_BYTES,
-    MAX_REMOTE_STATE_ITEMS, MAX_SAFE_JSON_INTEGER, MAX_SEARCH_RESULTS, RemoteAudioVariantV1,
+    MAX_REMOTE_STATE_ITEMS, MAX_SAFE_JSON_INTEGER, MAX_SEARCH_RESULTS,
+    RemoteAudioSupplementReadyV1, RemoteAudioSupplementV1, RemoteAudioVariantV1,
     RemoteAutomaticVolumeV1, RemoteAvDelayActionV1, RemoteCacheDownloadTrackV1,
     RemoteCacheStatusV1, RemoteCapability, RemoteCatalogBrowseKindV1, RemoteHistoryEntryV1,
     RemoteLane, RemoteOperation, RemotePlaybackModeV1, RemotePlaybackStatusV1,
