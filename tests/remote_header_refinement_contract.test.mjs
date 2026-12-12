@@ -33,6 +33,13 @@ handlers.pointerdown({ pointerType: 'touch' });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer');
 handlers.keydown({ key: 'l', ctrlKey: true });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer');
+handlers.click({ detail: 1, isTrusted: true });
+handlers.click({ detail: 0, pointerType: "touch", isTrusted: true });
+handlers.click({ detail: 0, isTrusted: false });
+assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer');
+handlers.click({ detail: 0, isTrusted: true });
+assert.equal(document.documentElement.dataset.remoteInputModality, 'keyboard');
+handlers.pointerdown({ pointerType: 'touch' });
 handlers.keydown({ key: 'Enter' });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'keyboard');
 `);
@@ -40,7 +47,8 @@ assert.equal(document.documentElement.dataset.remoteInputModality, 'keyboard');
 rule = (await this._first_base_rule(this.styles, ":root[data-remote-input-modality=\"pointer\"] body :is(button, [role=\"button\"]):is(:focus, :focus-visible)"));
 // Pointer activation clears both parts of the shared focus family; keyboard
 // modality still restores the line and decorative halo through its owner.
-assert.deepEqual(rule, {["outline"]: "none", ["box-shadow"]: "none"});
+assert.deepEqual(rule, {"--field-focus-outline":"none", "--filled-action-focus-outline":"none",
+  "--field-focus-shadow":"none", "--filled-action-focus-shadow":"none"});
 assert.ok(contains(".binding-sheet-close:focus-visible,", this.styles));
 for (const selector of iterableValues([".remote-menu-toggle", "#remote-av-sync-panel .remote-lock-button"])) {
 assert.ok(contains(concatenate(concatenate(":root:not([data-remote-input-modality=\"pointer\"]) ", selector), ":focus-visible {"), this.styles));

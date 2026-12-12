@@ -34,10 +34,15 @@ async function checkSuppressionRow(page, prompt) {
     await page.keyboard.press('Tab');
     const focus = await checkbox.evaluate(el => {
       const style = getComputedStyle(el);
-      return [document.activeElement === el, style.outlineStyle, style.outlineWidth, style.outlineColor];
+      return {active:document.activeElement===el, visible:el.matches(':focus-visible'),
+        line:[style.outlineStyle,style.outlineWidth,style.outlineOffset],
+        color:style.outlineColor,shadow:style.boxShadow,platform:document.documentElement.dataset.hostPlatform};
     });
-    assert.deepEqual(focus.slice(0, 3), [true, 'solid', '2px'], language);
-    assert.notEqual(focus[3], 'rgba(0, 0, 0, 0)', language);
+    assert.ok(focus.active && focus.visible, language);
+    assert.deepEqual(focus.line, ['solid','1px','-1px'], language);
+    assert.notEqual(focus.color, 'rgba(0, 0, 0, 0)', language);
+    assert.match(focus.shadow, /0px 0px 0px 3px/, language);
+    assert.equal(focus.shadow.includes('inset'),focus.platform==='android',language);
     await row.getByText(label, {exact:true}).click();
     assert.equal(await checkbox.isChecked(), true, language);
     await row.click({position:{x:line.width - 2, y:line.height / 2}});

@@ -95,9 +95,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .request-workspace .song-detail-close:hover,
-  .request-workspace .song-detail-close:focus-visible,
-  .selection-modal .song-detail-close:hover,
-  .selection-modal .song-detail-close:focus-visible {
+  .selection-modal .song-detail-close:hover {
     background: var(--btn-secondary-bg);
   }
 }

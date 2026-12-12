@@ -1712,6 +1712,39 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false) 
     return {page,entry,origin,room,requests,redirect};
 }
 
+test('public Remote restores one inset focus owner after touch in each theme', {timeout:45000}, async t=>{
+  const {page,entry}=await hostedRoomPage(t,'/remote.html',200,true);
+  await page.goto(entry.replace('#','?browser#'));
+  const overlay=page.locator('.internet-remote-join-overlay');
+  await overlay.locator('input[name=identity]').fill('Singer');
+  await overlay.locator('input[name=password]').fill('room-password');
+  await overlay.locator('button[type=submit]').tap();
+  await page.waitForFunction(()=>presences.length===1);
+  const menu=page.locator('#remote-menu-toggle');
+  await menu.tap();
+  await page.locator('#remote-settings-toggle').tap();
+  assert.equal(await menu.evaluate(n=>getComputedStyle(n).outlineStyle),'none');
+  await page.keyboard.press('Tab');
+  for(const theme of ['light','dark','blue']){
+    await page.evaluate(theme=>applyTheme(theme),theme);
+    for(const selector of ['#remote-settings-toggle','#requester-display-style','#requester-multicolor','.theme-switch .mode-button:not(.active)']){
+      const target=page.locator(selector).first();
+      await target.focus();
+      const result=await target.evaluate(async n=>{
+        const owner=n.matches('select')?n.parentElement:n.matches('[role=switch]')?n.nextElementSibling:n;
+        await Promise.allSettled(owner.getAnimations().map(a=>a.finished));
+        const s=getComputedStyle(owner);
+        return {keyboard:n===document.activeElement&&n.matches(':focus-visible'),line:[s.outlineStyle,s.outlineWidth,s.outlineOffset],
+          shadow:s.boxShadow,duplicate:owner!==n&&(getComputedStyle(n).outlineStyle!=='none'||getComputedStyle(n).boxShadow!=='none')};
+      });
+      assert.equal(result.keyboard,true,selector);
+      assert.equal(result.duplicate,false,selector);
+      assert.deepEqual(result.line,['solid','1px','-1px'],selector);
+      assert.match(result.shadow,/0px 0px 0px 3px inset/,selector);
+    }
+  }
+});
+
 test('public Remote reconnects both RTC lanes on the same favorites draft and stops on auth rejection',
   {timeout:45000}, async t=>{
     const {page,entry}=await hostedRoomPage(t,'/remote.html',200);

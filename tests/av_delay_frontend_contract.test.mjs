@@ -241,7 +241,7 @@ assert.ok(contains((String(selector) + "[data-locked=\"true\"][data-has-local=\"
 assert.ok(contains((String(selector) + ":disabled"), source));
 assert.ok(contains("background: var(--av-lock-unlocked-bg);", source));
 assert.ok(contains("background: var(--av-lock-disabled-bg);", source));
-for (const token of iterableValues(["--av-lock-hover-filter", "--av-lock-focus-outline", "--av-lock-focus-shadow", "--av-lock-active-transform"])) {
+for (const token of iterableValues(["--av-lock-hover-filter", "--av-lock-active-transform"])) {
 assert.ok(contains(token, source));
 }
 assert.ok(contains((String(selector) + "[data-has-local=\"true\"]::after"), source));
@@ -249,7 +249,10 @@ assert.ok(contains("content: \"\";", source));
 assert.ok(contains("position: absolute;", source));
 assert.ok(contains("inset-block-start: 6px;", source));
 assert.ok(contains("inset-inline-end: 6px;", source));
-assert.ok(contains((String(selector) + ":focus-visible"), source));
+const focusRule = splitOnce(splitOnce(source, String(selector) + ":focus-visible {")[1], "}")[0];
+assert.match(focusRule, /outline: var\(--field-focus-outline/);
+assert.match(focusRule, /outline-offset: var\(--field-focus-outline-offset/);
+assert.match(focusRule, /box-shadow: var\(--field-focus-shadow/);
 assert.ok(contains((String(selector) + ":not(:disabled):active"), source));
 local_rule = splitOnce(splitOnce(source, (String(selector) + "[data-has-local=\"true\"] {"))[1], "}")[0];
 locked_rule = splitOnce(splitOnce(source, (String(selector) + "[data-locked=\"true\"] {"))[1], "}")[0];

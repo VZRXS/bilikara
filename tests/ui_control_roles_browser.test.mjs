@@ -65,7 +65,7 @@ const readControl = (page, selector) => page.locator(selector).evaluate(n => {
     border:s.border, borderColor:s.borderColor, borderWidth:parseFloat(s.borderWidth),
     radius:s.borderRadius, fontSize:s.fontSize, fontWeight:s.fontWeight,
     outline:s.outlineStyle, outlineColor:s.outlineColor, outlineWidth:parseFloat(s.outlineWidth), outlineOffset:parseFloat(s.outlineOffset),
-    focusVisible:n.matches(':focus-visible'), accent, disabled:n.disabled};
+    focusVisible:n.matches(':focus-visible'), shadow:s.boxShadow, accent, disabled:n.disabled};
 });
 async function saveEvidence(page, stem, samples) {
   if (!evidence) return;
@@ -231,6 +231,12 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       assert.equal(primary.focusVisible, true, 'Tab reaches the primary action');
       assert.ok(primary.outlineWidth === 1 && primary.outlineOffset + primary.outlineWidth <= 0,
         'platform focus indicator remains fully visible: ' + JSON.stringify(primary));
+      for (const owner of [field,primary]) {
+        assert.equal(owner.outline,'solid');
+        assert.equal(owner.outlineOffset,-1);
+        assert.match(owner.shadow,/0px 0px 0px 3px/);
+        assert.equal(owner.shadow.includes('inset'),platform!=='desktop');
+      }
       assert.ok(contrast(primary.outlineColor,primary.background)>=3,
         'an inset primary focus ring contrasts with the filled button, rather than painting accent on accent');
       const outline = await readControl(page, '#pool-contributor-clear');
@@ -439,7 +445,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the sha
     await tag.press('Space');
     const keyboardFocus = await tag.evaluate(n=>({outline:getComputedStyle(n).outlineWidth,shadow:getComputedStyle(n).boxShadow}));
     assert.equal(keyboardFocus.outline,'1px','Remote keyboard activation retains the shared fine indicator');
-    assert.notEqual(keyboardFocus.shadow,'none','the shared decorative halo is present for keyboard focus');
+    assert.match(keyboardFocus.shadow,/0px 0px 0px 3px.*inset|inset.*0px 0px 0px 3px/,'Remote keyboard focus keeps the halo inside the control');
     await tag.click();
     const pointerFocus = await tag.evaluate(n=>({outline:getComputedStyle(n).outlineStyle,shadow:getComputedStyle(n).boxShadow}));
     assert.deepEqual(pointerFocus,{outline:'none',shadow:'none'},'returning to pointer input clears both keyboard focus paints');
@@ -729,6 +735,76 @@ for (const [engine,platform] of [[chromium,'desktop'],[chromium,'android'],[webk
       assert.equal(await help.getAttribute('aria-expanded'),'true');
       await page.tap('#internet-remote-duration',{position:{x:20,y:2}});
       assert.ok(await page.locator('#internet-remote-duration').evaluate(el=>el===document.activeElement));
+    }
+  });
+}
+
+for (const [engine,platform] of [[chromium,'android'],[webkit,'ios'],[chromium,'remote'],[webkit,'remote']]) {
+  test(engine.name()+' '+platform+' routes keyboard focus between playback, search and inline actions', {skip,timeout:45000}, async t=>{
+    const remote=platform==='remote';
+    const {page}=await open(t,engine,platform,{remote,history:true});
+    const indicator=async (locator,expected=true)=>{
+      const paint=await locator.evaluate(n=>{
+        const s=getComputedStyle(n);
+        return {line:[s.outlineStyle,s.outlineWidth,s.outlineOffset],shadow:s.boxShadow,
+          focused:n===document.activeElement||n.contains(document.activeElement)};
+      });
+      if(expected){
+        assert.equal(paint.focused,true);
+        assert.deepEqual(paint.line,['solid','1px','-1px']);
+        assert.match(paint.shadow,/0px 0px 0px 3px/);
+        assert.match(paint.shadow,/inset/);
+      }else{
+        assert.equal(paint.line[0],'none');
+        assert.equal(paint.shadow,'none');
+      }
+    };
+    if(remote){
+      await page.locator('#playback-dock').tap();
+      await page.locator('#playback-sheet.is-open:not([inert]) #remote-volume-slider').waitFor({state:'visible'});
+      await page.waitForFunction(()=>state.playbackSheetOpen&&!playbackSheetGesture?.active);
+    }
+    const slider=page.locator(remote?'#remote-volume-slider':'#volume-slider');
+    await page.keyboard.press('Tab');
+    await slider.focus();
+    await settled(page);
+    await indicator(slider);
+    await slider.tap();
+    await settled(page);
+    await indicator(slider,false);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await settled(page);
+    await indicator(slider);
+    if(remote){
+      await page.keyboard.press('Escape');
+      await page.locator('#playback-sheet').waitFor({state:'hidden'});
+      await indicator(page.locator('#playback-dock'));
+    }else{
+      await page.locator('[data-android-page="request"]').tap();
+    }
+    await page.locator(remote?'#remote-request-search-tab':'[data-request-view="search"]').tap();
+    const input=page.locator('#shared-search-query'),shell=page.locator('#shared-search-form .search-input-wrap');
+    await input.fill('sample');
+    await settled(page);
+    await indicator(shell);
+    await indicator(input,false);
+    await page.keyboard.press('Tab');
+    await settled(page);
+    await indicator(shell,false);
+    await indicator(shell.locator('.search-clear-button'));
+    await page.keyboard.press('Enter');
+    await settled(page);
+    assert.equal(await input.inputValue(),'');
+    await indicator(shell);
+    await page.keyboard.press('Tab');
+    await settled(page);
+    await indicator(page.locator('#shared-search-button'));
+    if(engine===chromium){
+      await page.emulateMedia({forcedColors:'active'});
+      const action=await readControl(page,'#shared-search-button');
+      assert.ok(action.focusVisible&&action.outline==='solid'&&action.outlineWidth===1);
+      assert.notEqual(action.outlineColor,action.background);
     }
   });
 }

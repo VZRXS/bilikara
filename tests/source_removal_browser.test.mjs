@@ -753,7 +753,7 @@ for(const android of [false,true])test(`${android?'Android':'desktop'} checkbox 
   const sourceControls=await selectionControls(page);assert.deepEqual(sourceControls,sessionControls,'both rendered Hosts share selection glyph, pressed palette, native checkbox and control/drop geometry');
   assert.deepEqual(sourceControls.toggle,{width:44,height:44,radius:'50%'});assert.equal(sourceControls.icon.width,20);
   assert.equal(sourceControls.checkbox.width,16);assert.equal(sourceControls.checkbox.height,16);
-  assert.equal(sourceControls.slot.width,52);assert.equal(sourceControls.slot.height,52);
+  assert.deepEqual(sourceControls.slot,{width:52,height:52,radius:'50%'});
   const cardGeometry=await grid.locator('.follow-up-button').first().evaluate(button=>{
     const style=getComputedStyle(button),name=button.querySelector('.follow-up-name'),title=getComputedStyle(name),avatar=button.querySelector('.follow-up-avatar');
     return {height:button.getBoundingClientRect().height,radius:style.borderRadius,padding:style.paddingLeft,

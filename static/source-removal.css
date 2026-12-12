@@ -30,7 +30,7 @@
 .source-tools button { pointer-events: auto; }
 .source-tools .source-remove-selected { display: inline-grid; place-items: center; pointer-events: none; }
 .source-tools svg { display: block; width: 20px; height: 20px; }
-.source-trash-slot { width: 52px; height: 52px; display: grid; place-items: center; flex: 0 0 52px; pointer-events: auto; }
+.source-trash-slot { border-radius: 50%; width: 52px; height: 52px; display: grid; place-items: center; flex: 0 0 52px; pointer-events: auto; }
 .source-tools .source-remove-selected.drag-over { transform: scale(1.15); }
 .source-tools .source-remove-selected[aria-disabled="true"] { opacity: .5; }
 .source-tools button:disabled { opacity: .5; cursor: default; }

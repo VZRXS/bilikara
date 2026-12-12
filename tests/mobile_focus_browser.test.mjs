@@ -145,7 +145,13 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
           assert.ok(sample.paint.inside>10 && sample.paint.clippedInside>10,'keyboard focus stays visible inside the component when clipped: '+JSON.stringify(sample));
           if(mobile){assert.equal(sample.paint.outside,0,'no field focus paint is lost outside the clipping boundary: '+JSON.stringify(sample));assert.equal(sample.paint.clippedOutside,0);}
         }
-        if(mobile){assert.ok(focused.width===1&&focused.offset+focused.width<=0,'mobile field owner paints a complete inset focus indicator: '+JSON.stringify(sample));}
+        assert.deepEqual([focused.outline,focused.width,focused.offset],['solid',1,-1],JSON.stringify(sample));
+        assert.match(focused.shadow,/0px 0px 0px 3px/,JSON.stringify(sample));
+        assert.equal(focused.shadow.split(/, (?=rgba?\()/)[0].includes('inset'),mobile,JSON.stringify(sample));
+        if(['form','div','label'].includes(control.owner)){
+          assert.deepEqual(await field.evaluate(n=>[n===document.activeElement,getComputedStyle(n).outlineStyle,getComputedStyle(n).boxShadow]),
+            [true,'none','none'],'only the shell draws the indicator for '+control.name);
+        }
       }
     }
   });

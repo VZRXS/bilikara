@@ -114,7 +114,6 @@ html { touch-action: manipulation; }
   --rating-star-color: rgba(143, 49, 29, 0.36);
   --rating-star-active-bg: rgba(208, 90, 63, 0.16);
   --remote-focus-border-color: rgba(202, 91, 60, 0.42);
-  --remote-focus-ring-shadow: 0 0 0 4px rgba(202, 91, 60, 0.1);
   --remote-menu-trigger-bg: var(--chip-bg);
   --remote-menu-trigger-border: var(--top-control-border);
   --remote-menu-trigger-color: var(--ink);
@@ -123,7 +122,6 @@ html { touch-action: manipulation; }
   --remote-playback-thumb-border: 1px solid rgba(255, 255, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 12px rgba(160, 68, 44, 0.24);
   --playback-thumb-shadow: 0 2px 6px rgba(160, 68, 44, 0.24);
-  --remote-slider-thumb-focus-shadow: 0 4px 12px rgba(160, 68, 44, 0.24), 0 0 0 3px var(--accent-soft-hover);
   --remote-muted-border-color: rgba(163, 54, 33, 0.38);
   --player-pending-shadow: 0 0 0 3px rgba(202, 91, 60, 0.14);
   --player-playing-bg: linear-gradient(180deg, #c95839 0%, #b94b30 100%);
@@ -157,8 +155,6 @@ html { touch-action: manipulation; }
   --av-lock-disabled-border: 1px solid rgba(67, 53, 41, 0.08);
   --av-lock-disabled-color: var(--remote-secondary-button-disabled-color);
   --av-lock-hover-filter: brightness(1.06) saturate(1.06);
-  --av-lock-focus-outline: 2px solid var(--remote-focus-border-color);
-  --av-lock-focus-shadow: var(--remote-focus-ring-shadow);
   --av-lock-active-transform: translateY(1px);
   --remote-form-control-height: var(--remote-peer-action-height);
   --remote-form-control-radius: var(--remote-peer-action-radius);
@@ -1423,7 +1419,7 @@ h1 {
   border-color: var(--remote-focus-border-color);
   outline: var(--field-focus-outline, none);
   outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow: var(--field-focus-shadow, var(--remote-focus-ring-shadow));
+  box-shadow: var(--field-focus-shadow);
 }
 
 .remote-input-wrap input:focus {
@@ -1525,18 +1521,6 @@ h1 {
   border-radius: 50%;
   background: var(--accent);
   box-shadow: var(--remote-slider-thumb-shadow);
-}
-
-.remote-volume-slider:focus {
-  outline: none;
-}
-
-.remote-volume-slider:focus::-webkit-slider-thumb {
-  box-shadow: var(--remote-slider-thumb-focus-shadow);
-}
-
-.remote-volume-slider:focus::-moz-range-thumb {
-  box-shadow: var(--remote-slider-thumb-focus-shadow);
 }
 
 .remote-volume-value {
@@ -2364,7 +2348,7 @@ textarea:focus {
   border-color: var(--remote-focus-border-color);
   outline: var(--field-focus-outline, none);
   outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow: var(--field-focus-shadow, var(--remote-focus-ring-shadow));
+  box-shadow: var(--field-focus-shadow);
 }
 
 select {
@@ -2381,7 +2365,7 @@ select:focus {
   border-color: var(--remote-focus-border-color);
   outline: var(--field-focus-outline, none);
   outline-offset: var(--field-focus-outline-offset, 0px);
-  box-shadow: var(--field-focus-shadow, var(--remote-focus-ring-shadow));
+  box-shadow: var(--field-focus-shadow);
 }
 
 select:disabled {
@@ -4074,7 +4058,6 @@ body.remote-identity-modal-open {
   outline-offset: var(--field-focus-outline-offset, -1px);
   box-shadow: var(--field-focus-shadow, none);
 }
-.remote-info-button:focus-visible,
 .info-trigger-wrap.is-visible .remote-info-button {
   color: var(--accent);
   opacity: 1;
@@ -4203,7 +4186,8 @@ body.remote-identity-modal-open {
   backdrop-filter: blur(var(--modal-surface-blur));
   -webkit-backdrop-filter: blur(var(--modal-surface-blur));
   color: var(--ink);
-  box-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
+  --dock-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
+  box-shadow: var(--dock-shadow);
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
@@ -4214,10 +4198,10 @@ body.remote-identity-modal-open {
   display: none !important;
 }
 
-.playback-dock:focus-visible {
+:root[data-ui-client="remote"] .playback-dock:focus-visible {
   outline: var(--field-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+  box-shadow: var(--field-focus-shadow), var(--dock-shadow);
 }
 
 
@@ -5476,13 +5460,11 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(56, 189, 248, 0.18);
   --dark-active-border-color: rgba(56, 189, 248, 0.4);
   --remote-focus-border-color: rgba(56, 189, 248, 0.5);
-  --remote-focus-ring-shadow: 0 0 0 4px rgba(56, 189, 248, 0.14);
   --remote-slider-rest-bg: rgba(148, 202, 233, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(224, 247, 255, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(224, 247, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 16px rgba(56, 189, 248, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(2, 8, 23, 0.34), 0 0 8px rgba(56, 189, 248, 0.2);
-  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 0 3px var(--accent-soft-hover);
   --remote-muted-border-color: rgba(56, 189, 248, 0.42);
   --player-pending-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
   --player-playing-bg: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%);
@@ -5594,13 +5576,11 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(0, 210, 255, 0.18);
   --dark-active-border-color: rgba(0, 210, 255, 0.4);
   --remote-focus-border-color: rgba(0, 210, 255, 0.5);
-  --remote-focus-ring-shadow: 0 0 0 4px rgba(0, 210, 255, 0.14);
   --remote-slider-rest-bg: rgba(255, 255, 255, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(240, 244, 248, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(240, 244, 248, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 16px rgba(0, 210, 255, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(0, 0, 0, 0.34), 0 0 8px rgba(0, 210, 255, 0.2);
-  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 0 3px var(--accent-soft-hover);
   --remote-muted-border-color: rgba(0, 210, 255, 0.42);
   --player-pending-shadow: 0 0 0 3px rgba(0, 210, 255, 0.16);
   --player-playing-bg: linear-gradient(180deg, #00d2ff 0%, #3a7bd5 100%);
@@ -5622,6 +5602,9 @@ html.remote-modal-scroll-locked {
   background: var(--theme-switch-button-bg);
   border-color: var(--dark-surface-border-color);
   box-shadow: var(--dark-control-rail-shadow);
+}
+:root:is([data-theme="dark"], [data-theme="blue"]) .theme-switch .mode-button:not(.active):focus-visible {
+  box-shadow: var(--field-focus-shadow), var(--dark-control-rail-shadow);
 }
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .remote-step-button,
@@ -5817,8 +5800,13 @@ html.remote-modal-scroll-locked {
 /* Pointer/touch actions must not inherit a keyboard ring through modal autofocus.
    Keep actual borders (notably the header menu) and keyboard focus cues intact. */
 :root[data-remote-input-modality="pointer"] body :is(button, [role="button"]):is(:focus, :focus-visible) {
-  outline: none;
-  box-shadow: none;
+  --field-focus-outline: none;
+  --filled-action-focus-outline: none;
+  --field-focus-shadow: none;
+  --filled-action-focus-shadow: none;
+}
+:root[data-remote-input-modality="pointer"] .playback-dock:focus {
+  box-shadow: var(--dock-shadow);
 }
 
 /* Disabled and busy controls transform neutralization */

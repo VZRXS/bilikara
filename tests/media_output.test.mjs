@@ -12,7 +12,25 @@ function fixture() {
     setAttribute(key,value){this.attrs.set(key,value);}
     removeAttribute(key){this.attrs.delete(key);}
     hasAttribute(key){return this.attrs.has(key);}
-    append(...nodes){for(const node of nodes)for(const name of (node.className||'').split(/\s+/).filter(Boolean))this.children.set('.'+name,node);} prepend(){}
+    // Keep direct child order separate from the selector cache so that
+    // moving the pipeline action preserves its identity and listeners.
+    childNodes=[];
+    insertBefore(node,reference){
+      if(node.parentElement){
+        const siblings=node.parentElement.childNodes;
+        const previous=siblings.indexOf(node);
+        assert.ok(previous>=0);
+        siblings.splice(previous,1);
+      }
+      const index=reference===null?this.childNodes.length:this.childNodes.indexOf(reference);
+      assert.ok(index>=0,'insertBefore requires a direct child');
+      this.childNodes.splice(index,0,node);
+      node.parentElement=this;
+      for(const name of (node.className||'').split(/\s+/).filter(Boolean))this.children.set('.'+name,node);
+      return node;
+    }
+    append(...nodes){for(const node of nodes)this.insertBefore(node,null);}
+    prepend(node){this.insertBefore(node,this.childNodes[0]??null);}
     addEventListener(key,fn){this.listeners[key]=fn;}
     click(){if(!this.disabled)this.listeners.click?.();}
     getClientRects(){return this.hidden||this.parentElement?.hidden?[]:[{}];}
@@ -162,6 +180,10 @@ test('R8 14.3 an active standalone pipeline can still return to local without op
   const f=fixture(),requests=[];f.options.request=async(...args)=>requests.push(args);
   f.output({authorized:false,target:'native',status:'streaming'});
   const toggle=f.node('.media-output-toggle'),stop=f.node('.media-output-pipeline-test');
+  const header=f.node('.media-output-header');
+  assert.equal(stop.parentElement,header);
+  assert.deepEqual(header.childNodes.slice(-2),[stop,f.node('.media-output-targets')],
+    'the pipeline action precedes the DLNA label as an independent sibling');
   assert.equal(toggle.disabled,true);assert.equal(toggle.checked,false);
   assert.equal(stop.hidden,false);assert.equal(stop.textContent,'mediaOutput.pipelineStop');
   stop.click();stop.click();await new Promise(resolve=>setImmediate(resolve));

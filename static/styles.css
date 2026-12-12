@@ -106,19 +106,15 @@
   --switch-checked-bg: rgba(208, 90, 63, 0.78);
   --switch-checked-border: rgba(208, 90, 63, 0.2);
   --switch-checked-shadow: rgba(208, 90, 63, 0.12);
-  --switch-focus-border: rgba(208, 90, 63, 0.28);
-  --switch-focus-ring: rgba(208, 90, 63, 0.1);
   --slider-fill: rgba(208, 90, 63, 0.78);
   --slider-thumb-ring: 0 0 0 5px rgba(208, 90, 63, 0.14);
   --volume-thumb-shadow: 0 4px 12px rgba(160, 68, 44, 0.24);
   --playback-thumb-shadow: 0 2px 6px rgba(160, 68, 44, 0.24);
-  --volume-thumb-focus-ring: 0 0 0 5px rgba(208, 90, 63, 0.16);
   --countdown-shadow: rgba(208, 90, 63, 0.15);
   --countdown-track: rgba(208, 90, 63, 0.15);
   --countdown-progress: rgba(208, 90, 63, 0.82);
   --play-icon-bg: rgba(208, 90, 63, 0.15);
   --sync-focus-border: rgba(208, 90, 63, 0.55);
-  --sync-focus-ring: rgba(208, 90, 63, 0.18);
   --sync-button-hover-border: rgba(208, 90, 63, 0.22);
   --av-lock-unlocked-bg: var(--sync-btn-bg);
   --av-lock-unlocked-border: var(--sync-btn-border);
@@ -139,8 +135,6 @@
   --av-lock-disabled-border: var(--sync-btn-border);
   --av-lock-disabled-color: var(--muted);
   --av-lock-hover-filter: brightness(1.06) saturate(1.06);
-  --av-lock-focus-outline: 2px solid var(--sync-focus-border);
-  --av-lock-focus-shadow: 0 0 0 4px var(--sync-focus-ring);
   --av-lock-active-transform: translateY(1px);
   --audio-variant-active-shadow: rgba(208, 90, 63, 0.18);
   --search-btn-hover-shadow: transparent;
@@ -197,9 +191,7 @@
   --backup-banner-border: 1px solid rgba(208, 90, 63, 0.18);
   --backup-text-color: var(--accent-deep);
   --focus-border-color: rgba(208, 90, 63, 0.45);
-  --focus-ring-shadow: 0 0 0 4px rgba(208, 90, 63, 0.1);
   --accent-glow-shadow: 0 0 12px rgba(208, 90, 63, 0.28);
-  --accent-focus-outline: 2px solid rgba(208, 90, 63, 0.55);
   --player-panel-glow-bg: radial-gradient(circle, rgba(208, 90, 63, 0.22), transparent 70%);
   --player-frame-bg: linear-gradient(145deg, rgba(29, 26, 24, 0.97), rgba(67, 41, 28, 0.9));
   --player-frame-border: 1px solid rgba(255, 255, 255, 0.12);
@@ -699,6 +691,7 @@ p {
 }
 
 .project-link {
+  border-radius: 6px;
   display: inline-flex;
   width: fit-content;
   min-width: 24px;
@@ -735,10 +728,8 @@ p {
 }
 
 .project-link:focus-visible {
-  color: var(--project-link-active-color, var(--accent-deep));
   outline: var(--field-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  border-radius: 6px;
   box-shadow: var(--field-focus-shadow, none);
 }
 
@@ -830,11 +821,6 @@ p {
     background 180ms ease,
     color 180ms ease,
     box-shadow 180ms ease;
-}
-
-.banner-close:focus-visible {
-  background: var(--btn-secondary-bg);
-  color: var(--ink);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1559,7 +1545,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   box-shadow: var(--field-focus-shadow, none);
 }
 
-.cache-advanced-info-button:focus-visible,
 .cache-advanced-info.is-visible .cache-advanced-info-button {
   color: var(--accent-deep);
   opacity: 1;
@@ -1688,11 +1673,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .bbdown-login-badge.is-logged {
   background: rgba(43, 123, 96, 0.14);
   color: var(--green);
-}
-
-.bbdown-login-badge.is-logged:focus-visible {
-  background: var(--status-failed-bg, rgba(177, 69, 69, 0.14));
-  color: var(--red);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1989,11 +1969,6 @@ html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-action
   color: var(--ink);
 }
 
-.cache-retry-current-button:focus-visible {
-  background: var(--cache-retry-hover-bg);
-  color: var(--ink);
-}
-
 @media (hover: hover) and (pointer: fine) {
   button.cache-retry-current-button:not(:disabled):hover {
     background: var(--cache-retry-hover-bg);
@@ -2005,11 +1980,6 @@ html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-action
   flex: 0 0 auto;
   color: var(--danger-btn-color, var(--red));
   background: var(--danger-btn-bg, rgba(177, 69, 69, 0.08));
-}
-
-.cache-data-reset-button:focus-visible {
-  background: var(--danger-btn-hover-bg, rgba(177, 69, 69, 0.14));
-  color: var(--danger-btn-color, var(--red));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2063,10 +2033,6 @@ html[data-native-host="true"][data-host-platform="ios"] .diagnostic-panel-action
   margin: 12px 0 8px;
   appearance: none;
   background: transparent;
-}
-
-.cache-limit-slider:focus {
-  outline: none;
 }
 
 .cache-limit-slider::-webkit-slider-runnable-track {
@@ -2726,11 +2692,6 @@ body.is-tauri-fullscreen-active {
   opacity: 0.72;
 }
 
-.split-playback-start-button:not(:disabled):focus-visible {
-  transform: translateY(-1px);
-  background: rgba(45, 38, 34, 0.94);
-}
-
 @media (hover: hover) and (pointer: fine) {
   .split-playback-start-button:not(:disabled):hover {
     transform: translateY(-1px);
@@ -3304,7 +3265,7 @@ body.is-tauri-fullscreen-active {
   border-color: var(--sync-focus-border);
   outline: var(--field-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+  box-shadow: var(--field-focus-shadow), var(--sync-input-shadow);
 }
 
 .av-sync-step-button,
@@ -3501,22 +3462,6 @@ body.is-tauri-fullscreen-active {
   border-radius: 50%;
   background: var(--accent);
   box-shadow: var(--volume-thumb-shadow);
-}
-
-.volume-slider:focus {
-  outline: none;
-}
-
-.volume-slider:focus::-webkit-slider-thumb {
-  box-shadow:
-    var(--volume-thumb-shadow),
-    var(--volume-thumb-focus-ring);
-}
-
-.volume-slider:focus::-moz-range-thumb {
-  box-shadow:
-    var(--volume-thumb-shadow),
-    var(--volume-thumb-focus-ring);
 }
 
 .volume-value {
@@ -5830,10 +5775,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
   border-bottom: 0;
 }
 
-.presentation-display-option:focus-visible {
-  background: var(--accent-soft);
-}
-
 @media (hover: hover) and (pointer: fine) {
   .presentation-display-option:hover:not(:disabled) {
     background: var(--accent-soft);
@@ -5841,10 +5782,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
 }
 
 @supports (color: color-mix(in srgb, black, white)) {
-  .presentation-display-option:focus-visible {
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
-  }
-
 @media (hover: hover) and (pointer: fine) {
   .presentation-display-option:hover:not(:disabled) {
       background: color-mix(in srgb, var(--accent) 8%, transparent);
@@ -7363,20 +7300,17 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --switch-checked-bg: rgba(224, 108, 83, 0.78);
   --switch-checked-border: rgba(224, 108, 83, 0.2);
   --switch-checked-shadow: inset 0 0 0 1px rgba(224, 108, 83, 0.2), 0 8px 18px rgba(224, 108, 83, 0.12);
-  --switch-focus-shadow: inset 0 0 0 1px rgba(224, 108, 83, 0.28), 0 0 0 4px rgba(224, 108, 83, 0.1);
   --cache-retry-bg: #403832;
   --cache-retry-hover-bg: #4b413a;
   --slider-fill: rgba(224, 108, 83, 0.78);
   --slider-thumb-ring: 0 0 0 5px rgba(224, 108, 83, 0.14);
   --volume-thumb-shadow: 0 4px 12px rgba(178, 71, 51, 0.24);
   --playback-thumb-shadow: 0 2px 6px rgba(178, 71, 51, 0.24);
-  --volume-thumb-focus-ring: 0 0 0 5px rgba(224, 108, 83, 0.16);
   --countdown-shadow: rgba(224, 108, 83, 0.15);
   --countdown-track: rgba(224, 108, 83, 0.15);
   --countdown-progress: rgba(224, 108, 83, 0.82);
   --play-icon-bg: rgba(224, 108, 83, 0.15);
   --sync-focus-border: rgba(224, 108, 83, 0.55);
-  --sync-focus-ring: rgba(224, 108, 83, 0.18);
   --sync-button-hover-border: rgba(224, 108, 83, 0.22);
   --audio-variant-active-shadow: rgba(224, 108, 83, 0.18);
   --search-btn-hover-shadow: transparent;
@@ -7515,18 +7449,15 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --switch-checked-bg: rgba(56, 189, 248, 0.78);
   --switch-checked-border: rgba(56, 189, 248, 0.2);
   --switch-checked-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.2), 0 8px 18px rgba(56, 189, 248, 0.12);
-  --switch-focus-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.28), 0 0 0 4px rgba(56, 189, 248, 0.14);
   --slider-fill: rgba(56, 189, 248, 0.78);
   --slider-thumb-ring: 0 0 0 5px rgba(56, 189, 248, 0.14);
   --volume-thumb-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 16px rgba(56, 189, 248, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(2, 8, 23, 0.34), 0 0 8px rgba(56, 189, 248, 0.2);
-  --volume-thumb-focus-ring: 0 0 0 5px rgba(56, 189, 248, 0.18);
   --countdown-shadow: rgba(56, 189, 248, 0.15);
   --countdown-track: rgba(56, 189, 248, 0.15);
   --countdown-progress: rgba(56, 189, 248, 0.82);
   --play-icon-bg: rgba(56, 189, 248, 0.15);
   --sync-focus-border: rgba(56, 189, 248, 0.55);
-  --sync-focus-ring: rgba(56, 189, 248, 0.18);
   --sync-button-hover-border: rgba(56, 189, 248, 0.22);
   --audio-variant-active-shadow: rgba(56, 189, 248, 0.18);
   --search-btn-hover-shadow: rgba(56, 189, 248, 0.22);
@@ -7580,7 +7511,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --backup-banner-border: 1px solid rgba(125, 211, 252, 0.22);
   --backup-text-color: var(--accent);
   --focus-border-color: rgba(56, 189, 248, 0.5);
-  --focus-ring-shadow: 0 0 0 4px rgba(56, 189, 248, 0.14);
   --accent-glow-shadow: 0 0 16px rgba(56, 189, 248, 0.32);
   --danger-btn-color: var(--accent);
   --danger-btn-bg: rgba(56, 189, 248, 0.12);
@@ -7589,7 +7519,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --danger-btn-strong-bg: var(--accent-deep);
   --toast-error-border: rgba(251, 113, 133, 0.24);
   --status-failed-bg: rgba(251, 113, 133, 0.14);
-  --accent-focus-outline: 2px solid rgba(56, 189, 248, 0.6);
   --player-panel-glow-bg: radial-gradient(circle, rgba(56, 189, 248, 0.2), transparent 70%);
   --player-frame-bg: linear-gradient(145deg, rgba(2, 6, 23, 0.98), rgba(8, 18, 32, 0.94));
   --player-frame-border: 1px solid rgba(125, 211, 252, 0.2);
@@ -7695,20 +7624,17 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --switch-checked-bg: rgba(0, 210, 255, 0.78);
   --switch-checked-border: rgba(0, 210, 255, 0.2);
   --switch-checked-shadow: inset 0 0 0 1px rgba(0, 210, 255, 0.2), 0 8px 18px rgba(0, 210, 255, 0.12);
-  --switch-focus-shadow: inset 0 0 0 1px rgba(0, 210, 255, 0.28), 0 0 0 4px rgba(0, 210, 255, 0.12);
   --cache-retry-bg: #2b3a4e;
   --cache-retry-hover-bg: #35475e;
   --slider-fill: rgba(0, 210, 255, 0.78);
   --slider-thumb-ring: 0 0 0 5px rgba(0, 210, 255, 0.14);
   --volume-thumb-shadow: 0 4px 12px rgba(0, 210, 255, 0.2);
   --playback-thumb-shadow: 0 2px 6px rgba(0, 210, 255, 0.2);
-  --volume-thumb-focus-ring: 0 0 0 5px rgba(0, 210, 255, 0.16);
   --countdown-shadow: rgba(0, 210, 255, 0.15);
   --countdown-track: rgba(0, 210, 255, 0.15);
   --countdown-progress: rgba(0, 210, 255, 0.82);
   --play-icon-bg: rgba(0, 210, 255, 0.15);
   --sync-focus-border: rgba(0, 210, 255, 0.55);
-  --sync-focus-ring: rgba(0, 210, 255, 0.18);
   --sync-button-hover-border: rgba(0, 210, 255, 0.22);
   --audio-variant-active-shadow: rgba(0, 210, 255, 0.18);
   --search-btn-hover-shadow: rgba(0, 210, 255, 0.22);
@@ -9471,6 +9397,9 @@ body[data-tauri-platform="linux"] .app-shell {
 :root:not([data-host-platform="android"]):not([data-host-platform="ios"])
   :is(.app-shell[data-stage-control-density="plain"], .app-shell[data-stage-controls-layout="popup"])
   .stage-extended-controls > :is(.av-sync-panel, .volume-panel) {
+  /* Let the grid item use the tray width. WebKit's automatic minimum
+     otherwise includes spare space from the unwrapped flex contents. */
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   row-gap: 8px;
@@ -12258,8 +12187,9 @@ html .volume-adjust-popover::backdrop {
   .audio-variant-toggle:hover { transform: none; box-shadow: none; }
 }
 
-:root[data-host-input-modality="pointer"] input[type="range"]:not(.cache-limit-slider):focus {
+:root[data-host-input-modality="pointer"] input[type="range"]:focus {
   outline: none;
+  box-shadow: none;
 }
 
 /* The summary belongs to the card, outside its scrolling results. */
@@ -12373,8 +12303,8 @@ html .volume-adjust-popover::backdrop {
 }
 .session-user-tools svg, .source-tools svg { display: block; width: 20px; height: 20px; margin: auto; }
 .session-user-tools [data-mode][aria-pressed="true"], .source-tools .source-select-mode[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-deep); }
-.session-user-trash-slot { width: 52px; height: 52px; display: grid; place-items: center; flex: 0 0 52px; }
-.session-user-trash-slot:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px); border-radius: 50%;
+.session-user-trash-slot { border-radius: 50%; width: 52px; height: 52px; display: grid; place-items: center; flex: 0 0 52px; }
+.session-user-trash-slot:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
   box-shadow: var(--field-focus-shadow, none);
 }
 .session-user-tools .session-user-trash, .source-tools .source-remove-selected { color: var(--danger-btn-color, var(--red)); background: var(--danger-icon-bg, rgba(177,69,69,.12)); }

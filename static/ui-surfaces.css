@@ -77,13 +77,24 @@
   --control-focus-color: var(--accent);
   --field-focus-outline: 1px solid var(--control-focus-color);
   --field-focus-outline-offset: -1px;
-  --field-focus-shadow: 0 0 0 3px var(--accent-soft-hover);
+  --focus-spread: 3px;
+  --field-focus-shadow: 0 0 0 var(--focus-spread) var(--accent-soft-hover);
+  --filled-action-focus-shadow: var(--field-focus-shadow);
+  --filled-action-halo: rgba(255, 255, 255, .2);
   --filled-action-focus-outline: 1px solid var(--primary-action-color);
 }
 /* Bounded phone/Remote scrollports keep the same thin line and soft paint
    inside the control, without expanding its layout or hit rectangle. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) {
-  --field-focus-shadow: inset 0 0 0 3px var(--accent-soft-hover);
+  --field-focus-shadow: inset 0 0 0 var(--focus-spread) var(--accent-soft-hover);
+  --filled-action-focus-shadow: inset 0 0 0 var(--focus-spread) var(--filled-action-halo);
+}
+:root[data-theme="blue"] { --filled-action-halo: rgba(7, 28, 42, .2); }
+@media (forced-colors: active) {
+  :root {
+    --field-focus-outline: 1px solid Highlight;
+    --filled-action-focus-outline: 1px solid ButtonText;
+  }
 }
 .queue-order {
   box-sizing: border-box;
@@ -327,10 +338,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
      is about 4.03:1; do not silently darken the product palette to change it. */
   --primary-action-bg: var(--accent);
   --primary-action-color: #ffffff;
-  --action-focus-color: var(--control-focus-color);
   --outline-action-border: #94847a;
   --danger-action-border: rgba(177, 69, 69, 0.38);
-  --field-keyboard-focus-color: var(--control-focus-color);
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
@@ -349,7 +358,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root[data-theme="dark"] {
   --primary-action-bg: var(--accent-deep);
   --primary-action-color: #ffffff;
-  --action-focus-color: var(--accent);
   --outline-action-border: #877a70;
   --danger-btn-color: #f38e91;
   --danger-btn-bg: rgba(243, 142, 145, 0.10);
@@ -364,7 +372,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root[data-theme="blue"] {
   --primary-action-bg: var(--accent);
   --primary-action-color: #071c2a;
-  --action-focus-color: var(--accent);
   --outline-action-border: #6b8196;
   --danger-btn-color: #fb7185;
   --danger-btn-bg: rgba(251, 113, 133, 0.10);
@@ -378,7 +385,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 
 :root .action-primary,
-:root .action-primary:is(:focus-visible, :active),
+:root .action-primary:active,
 :root .mode-switch:not(.theme-switch) .mode-button.active {
   background: var(--primary-action-bg);
   color: var(--primary-action-color);
@@ -397,7 +404,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background: var(--btn-secondary-bg);
   background: var(--host-control-pressed-bg);
 }
-:root .action-destructive:is(:focus-visible, :active) {
+:root .action-destructive:active {
   background: var(--danger-btn-hover-bg);
   color: var(--danger-btn-color, var(--red));
 }
@@ -408,10 +415,12 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   box-shadow: var(--field-focus-shadow);
 }
 /* The filled action keeps that same fine geometry in its paired foreground. */
-:root :is(.action-primary, .next-button, .primary-button):not(.action-destructive):focus-visible {
+:root :is(.action-primary, .next-button, .primary-button, .purek-primary,
+  .add-form button[type="submit"]):not(.action-destructive):focus-visible,
+:root .mode-switch:not(.theme-switch) .mode-button.active:focus-visible {
   outline: var(--filled-action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
+  box-shadow: var(--filled-action-focus-shadow);
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .action-outline:not(:disabled):hover {
@@ -506,6 +515,10 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   transform: translateX(var(--cache-switch-travel));
 }
 
+:root :is(.cache-preview-field, .cache-hires-field) input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
 .cache-preview-field input:focus-visible+.cache-preview-switch,
 .cache-hires-field input:focus-visible+.cache-hires-switch {
   outline: var(--field-focus-outline);
@@ -514,10 +527,16 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 /* The on track is tinted, so an accent-on-accent boundary would disappear. */
 :root :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
-  + :is(.cache-preview-switch, .cache-hires-switch) { outline-color: var(--ink); }
+  + :is(.cache-preview-switch, .cache-hires-switch) {
+  outline-color: var(--ink);
+  box-shadow: var(--filled-action-focus-shadow);
+}
 :root:is([data-theme="dark"], [data-theme="blue"])
   :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
-  + :is(.cache-preview-switch, .cache-hires-switch) { outline-color: var(--primary-action-color); }
+  + :is(.cache-preview-switch, .cache-hires-switch) {
+  outline-color: var(--primary-action-color);
+  box-shadow: var(--filled-action-focus-shadow), var(--switch-checked-shadow, 0 0 transparent);
+}
 
 @media (hover: none), (pointer: coarse) {
   .cache-preview-field, .cache-hires-field,
@@ -768,11 +787,21 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   margin-inline-end: var(--panel-header-control-offset);
 }
 
-button:focus-visible,
-a[href]:focus-visible {
+:root :is(button, a[href], summary, [tabindex="0"], [role="button"], [role="tab"], [role="menuitem"],
+  input[type="range"], input[type="checkbox"], input[type="radio"]):focus-visible {
   outline: var(--field-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
   box-shadow: var(--field-focus-shadow);
+}
+
+/* compat83 lowers :focus-visible to :focus. Only the legacy Host needs
+   this fallback for pointer-activated actions. Editing fields keep focus. */
+:root[data-legacy-engine="83"][data-host-input-modality="pointer"]
+  :is(button, a[href], summary, [role="button"]):focus {
+  --field-focus-outline: none;
+  --filled-action-focus-outline: none;
+  --field-focus-shadow: none;
+  --filled-action-focus-shadow: none;
 }
 
 /* One closed-field chevron. The select still opens the platform picker. */
@@ -822,10 +851,16 @@ a[href]:focus-visible {
 }
 /* This shell alone owns the native select's focus paint. */
 :root .runtime-settings-select-shell:focus-within {
+  --select-focus-shadow: var(--field-focus-shadow);
   outline: var(--field-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
   box-shadow: var(--field-focus-shadow);
 }
+/* An opaque native field would cover its shell's inset halo. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  .runtime-settings-select-shell:focus-within { background-color: var(--input-bg); }
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+  .runtime-settings-select-shell > select:focus { background-color: transparent; }
 /* AppKit owns the popup and must be able to paint outside the closed pill. */
 :root[data-tauri-platform="macos"] .runtime-settings-select-shell { overflow: visible; }
 /* Keep the two runtime settings on one row when their translated labels fit.
@@ -990,6 +1025,7 @@ a[href]:focus-visible {
 :root .gatcha-scope-card:focus-visible {
   outline: var(--field-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 :root .gatcha-scope-tags {
   display: flex;
@@ -1029,6 +1065,7 @@ a[href]:focus-visible {
 :root .gatcha-scope-tag:focus-visible {
   outline: var(--field-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 :root .gatcha-scope-summary {
   flex: 0 0 auto;
@@ -1085,7 +1122,7 @@ a[href]:focus-visible {
   position: relative;
   overflow: visible;
   background: var(--input-bg);
-  box-shadow: inset 0 0 0 1px var(--line);
+  box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
 }
 :root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell > select {
   position: absolute;
@@ -1170,8 +1207,15 @@ a[href]:focus-visible {
 :root :is(.selection-option, .binding-option) > input[type="radio"]:checked {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='4' fill='white'/%3E%3C/svg%3E");
 }
-:root :is(.selection-option, .binding-option) > input:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
-:root :is(.selection-option, .binding-option) > input:checked:focus-visible { outline: var(--filled-action-focus-outline); }
+:root :is(.selection-option, .binding-option) > input:focus-visible {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
+}
+:root :is(.selection-option, .binding-option) > input:checked:focus-visible {
+  outline: var(--filled-action-focus-outline);
+  box-shadow: var(--filled-action-focus-shadow);
+}
 :root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: default; }
 :root .song-detail-card {
   padding: 20px;
@@ -2042,6 +2086,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   .critical-banner-region .banner-action):focus-visible {
   outline: var(--field-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 :root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-tabs), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
 :root:not([data-ui-client="remote"]) .category-browser-tabs { padding-top: 2px; }
@@ -2210,7 +2255,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   .requester-style-field > .runtime-settings-select-shell {
   overflow: visible;
   background: var(--input-bg);
-  box-shadow: inset 0 0 0 1px var(--line);
+  box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
   grid-template-rows: 34px;
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
@@ -2227,7 +2272,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   :root .requester-style-field > .runtime-settings-select-shell {
     overflow: visible;
     background: var(--input-bg);
-    box-shadow: inset 0 0 0 1px var(--line);
+    box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
     grid-template-rows: 34px;
   }
   :root .requester-style-field .runtime-settings-select {
@@ -2329,6 +2374,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root :is(.media-row-actions button, .menu-toggle):focus-visible {
   outline: var(--field-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 :root .media-row-actions.menu-content button:focus-visible { outline-offset: var(--field-focus-outline-offset); }
 :root .media-row-actions.menu-content .primary-button:focus-visible {

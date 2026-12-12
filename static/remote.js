@@ -6,6 +6,12 @@ let playbackSheetGesture = null;
 document.addEventListener("pointerdown", () => {
   document.documentElement.dataset.remoteInputModality = "pointer";
 }, true);
+// Assistive activation can arrive as a trusted click without a preceding key.
+document.addEventListener("click", (event) => {
+  if (event.isTrusted && event.detail === 0 && !event.pointerType) {
+    document.documentElement.dataset.remoteInputModality = "keyboard";
+  }
+}, true);
 document.addEventListener("keydown", (event) => {
   if (!event.altKey && !event.ctrlKey && !event.metaKey) {
     document.documentElement.dataset.remoteInputModality = "keyboard";

@@ -38,7 +38,7 @@ for (const [engineName,engine] of Object.entries({chromium,webkit})) {
       const tray=elements.stageControlTray;
       return {columns:document.documentElement.dataset.hostColumns,layout:elements.appShell.dataset.stageControlsLayout,
         left:rect(elements.leftColumn),right:rect(elements.hostWorkspaceRegion),frame:rect(elements.playerFrame),
-        tray:rect(tray),client:tray.clientHeight,scroll:tray.scrollHeight,overflow:getComputedStyle(tray).overflowY,
+        tray:rect(tray),trayWidth:tray.clientWidth,contentWidth:tray.scrollWidth,client:tray.clientHeight,scroll:tray.scrollHeight,overflow:getComputedStyle(tray).overflowY,
         same:keptMedia.every(n=>n.isConnected&&document.getElementById(n.id)===n),
         viewportOverflow:document.documentElement.scrollWidth>innerWidth+1};
     });
@@ -50,6 +50,7 @@ for (const [engineName,engine] of Object.entries({chromium,webkit})) {
       assert.ok(current.right.x>=current.left.right+10,JSON.stringify({width,height,...current}));
       assert.ok(['inline-natural','inline-scrollable'].includes(current.layout),JSON.stringify({width,height,...current}));
       assert.ok(current.same&&!current.viewportOverflow);
+      assert.ok(current.contentWidth<=current.trayWidth+1,'inline controls fit without horizontal clipping: '+JSON.stringify(current));
       assert.ok(current.tray.h>=112&&current.tray.bottom<=current.left.bottom+1);
       if(current.layout==='inline-scrollable') assert.equal(current.overflow,'auto');
       await page.locator('#stage-control-tray').evaluate(n=>{n.scrollTop=n.scrollHeight;});

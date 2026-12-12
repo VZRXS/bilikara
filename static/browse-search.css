@@ -180,7 +180,14 @@
   outline-offset: var(--field-focus-outline-offset);
 }
 .browse-search-bar .browse-search-form input:focus { outline: none; }
-.browse-search-bar.is-open .browse-search-form:focus-within {
+.icon-search-form .search-input-wrap { border-radius: var(--host-control-radius, 14px); }
+/* Keep native input paint behind the shell's inset halo. */
+.icon-search-form:not(.has-focused-action) .search-input-wrap:focus-within {
+  background-color: var(--input-bg);
+}
+:root .icon-search-form .search-input-wrap > input:focus { background-color: transparent; }
+.icon-search-form:not(.has-focused-action) .search-input-wrap:focus-within,
+.browse-search-bar.is-open .browse-search-form:focus-within:not(.has-focused-action) {
   box-shadow: var(--field-focus-shadow);
   border-color: var(--accent);
   outline: var(--field-focus-outline);
