@@ -156,3 +156,9 @@ Host 实时 `ear_monitor` 面板可含最近设备名与音轨 ID，仅供本机
 - `transcode.queued/running/ready/failed`、`admission_closed`、累计 `attempts/completed/cancelled`，以及最后 20 条 `recent`：固定阶段 `stage`、`elapsed_ms`、`source_codec`、`source_rate`。未知阶段归为 `unknown`，白名单外编码为 `null`。
 
 耳返诊断不包含令牌、摘要、设备凭据、设备名、文件路径、歌曲标题或音轨标识，也不接收 Remote 传来的任意诊断文本。统计是瞬时观测，不是持久化的收听历史；不为了统计另增 SSE 状态修订。投屏的设备诊断和实际接收端资格仍由[投屏文档](purek-media-output.md)定义。
+
+Remote starts audio directly in the activating gesture. Once the engine accepts
+On, the switch can stop it even while the unlock or initial sampling is pending.
+Other edits remain guarded. A ten-second audio unlock deadline offers Resume.
+Retiring an activation invalidates its callbacks and releases the wait even if
+the media element never resolves play(). Off preserves track and delay choices.

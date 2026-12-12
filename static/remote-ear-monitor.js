@@ -307,7 +307,7 @@
       if (this.retryOnForeground && !this.androidPause && !this.hidden() && !this.pageHidden && this.connected && this.enabled && !this.destroyed) {
         // A browser may leave the old background play() pending indefinitely.
         // Its activation must not prevent a fresh foreground play request.
-        if (this.activating) { this.suspendClock(); this.activating = null; }
+        if (this.activating) { this.invalidateActivation(); this.suspendClock(); this.activating = null; }
         this.retryOnForeground = false; void this.activate({ automatic: true });
       }
     }
@@ -346,7 +346,7 @@
 
     pauseLocal() {
       if (!this.enabled || this.destroyed) return;
-      this.activationVersion++; this.suspendClock(); this.activating = null;
+      this.invalidateActivation(); this.suspendClock(); this.activating = null;
       this.retryOnForeground = false; this.foregroundCorrectionPending = false;
       this.resumeRequired = true; this.stopAudio(); this.setStatus("resume_required");
     }
@@ -799,7 +799,7 @@
         this.estimator.reset();
         this.backgroundClockUnsafe = false;
         this.lastSyncAt = -Infinity;
-        this.activationVersion++;
+        this.invalidateActivation();
         this.abortRequests("clock");
         this.syncing = null;
       }
@@ -812,7 +812,7 @@
         // next allowed lifecycle must not inherit that terminal clock error.
         this.estimator.reset(); this.activeClock = null;
         this.clockError = null; this.clockForStart = false;
-        this.activationVersion++;
+        this.invalidateActivation();
         this.catalogVersion++;
         this.abortRequests();
         this.activating = this.syncing = this.loading = null;
@@ -1589,6 +1589,29 @@
       this.chooseTrack();
     }
 
+    invalidateActivation() {
+      this.activationVersion++;
+      this.cancelUnlock?.();
+    }
+
+    // A WebView may never settle play(), even after pause/load. Resolve the
+    // owning action on retirement and offer Resume on a live unlock timeout.
+    waitForUnlock(playing) {
+      return new Promise((resolve, reject) => {
+        const finish = (error) => {
+          if (this.cancelUnlock !== cancel) return;
+          this.cancelTimer(deadline);
+          this.cancelUnlock = null;
+          if (error) reject(error);
+          else resolve();
+        };
+        const cancel = () => finish();
+        const deadline = this.later(() => finish(new Error("Audio unlock timeout")), 10000);
+        this.cancelUnlock = cancel;
+        Promise.resolve(playing).then(cancel, error => finish(error || new Error("Audio unlock failed")));
+      });
+    }
+
     activate({ automatic = false } = {}) {
       if (this.activating) return this.activating;
       if (!this.available() || !this.connected || this.destroyed || this.pageHidden) { this.reconcile(); return Promise.resolve(); }
@@ -1609,7 +1632,7 @@
         unlocking = this.audio.play();
       } catch (error) { unlocking = Promise.reject(error); }
       finally { if (this.activeUrl) this.audio.muted = true; }
-      const operation = Promise.resolve(unlocking).then(async () => {
+      const operation = this.waitForUnlock(unlocking).then(async () => {
         if (version !== this.activationVersion || !this.enabled || this.destroyed || this.pageHidden) return;
         this.unlocked = true;
         this.stopAudio();
@@ -1637,6 +1660,7 @@
         }
       });
       this.activating = operation;
+      this.setStatus("aligning");
       this.schedule();
       return operation;
     }
@@ -1651,7 +1675,7 @@
       }
       this.persist();
       if (this.enabled) return this.activate();
-      this.activationVersion++;
+      this.invalidateActivation();
       this.catalogVersion++;
       this.abortRequests();
       this.activating = this.syncing = this.loading = null;
@@ -1720,7 +1744,7 @@
 
     disconnectAudio() {
       this.clearClockTimers(); this.pendingClock = null;
-      this.activationVersion++; this.catalogVersion++;
+      this.invalidateActivation(); this.catalogVersion++;
       this.abortRequests(); this.syncing = this.loading = this.activating = null;
       this.loadedCatalog = null; this.clearTrackTimers(); this.stopAudio();
     }
@@ -1759,7 +1783,7 @@
       this.destroyed = true;
       this.clearConnectionGrace(); this.releaseMediaSession();
       this.publishAndroidPlayback();
-      this.activationVersion++;
+      this.invalidateActivation();
       this.catalogVersion++;
       this.abortRequests();
       this.clearTrackTimers();

@@ -2350,3 +2350,26 @@ test('late pause events never consume a later real user interruption', async t =
   f.audio.pause();
   assert.equal(f.controller.getState().status, 'resume_required');
 });
+
+test('pending gesture unlock can be stopped before loading tracks and times out to Resume', async t => {
+  const f = fixture(); t.after(() => f.controller.destroy());
+  let late;
+  f.audio.play = () => new Promise(resolve => { late = resolve; });
+  f.controller.setLeadMs(370);
+  const pending = f.controller.setEnabled(true);
+  assert.equal(f.controller.getState().enabled, true);
+  await f.controller.setEnabled(false);
+  await pending;
+  const stale = late;
+  const retry = f.controller.setEnabled(true);
+  stale(); await flush();
+  await f.clock.advance(10050);
+  await retry;
+  assert.equal(f.controller.getState().status, 'resume_required');
+  late(); await flush();
+  assert.equal(f.controller.getState().status, 'resume_required');
+  assert.equal(f.controller.getState().leadMs, 370);
+  await f.controller.setEnabled(false);
+  assert.equal(f.controller.getState().status, 'off');
+  assert.equal(f.urls.live.size, 0);
+});

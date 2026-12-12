@@ -5939,7 +5939,7 @@ function renderSourceManagementControls() {
 const remoteEarMonitorRoot = document.getElementById("remote-ear-monitor");
 let remoteEarMonitorController = null;
 let remoteEarMonitorBound = false;
-let remoteEarMonitorBusy = false;
+let remoteEarMonitorBusy = null;
 let remoteEarMonitorActionFailed = false;
 let remoteEarMonitorTracksSignature = "";
 let remoteEarMonitorModel = {
@@ -6051,21 +6051,21 @@ function renderRemoteEarMonitor() {
     if (node.textContent !== value) node.textContent = value;
   };
   toggle.checked = Boolean(model.enabled);
-  toggle.disabled = busy || !remoteEarMonitorController;
+  toggle.disabled = !remoteEarMonitorController || Boolean(busy && !(busy.starting && model.enabled));
   const settings = root.querySelector("#ear-monitor-settings");
   // Keep the device's values and nodes resident while the monitor is off.
   // If the model turns off during editing, leave focus on the visible entry.
   if (!model.enabled && settings.contains(document.activeElement) && !toggle.disabled) toggle.focus();
   settings.hidden = !model.enabled;
   resume.hidden = model.status !== "resume_required";
-  resume.disabled = busy || !remoteEarMonitorController;
+  resume.disabled = Boolean(busy) || !remoteEarMonitorController;
   resume.dataset.i18n = resume.hasAttribute("aria-busy") ? "earMonitor.resuming" : "earMonitor.resume";
   setText(resume, t(resume.dataset.i18n));
-  lead.disabled = busy || !remoteEarMonitorController;
+  lead.disabled = Boolean(busy) || !remoteEarMonitorController;
   if (document.activeElement !== lead || busy) lead.value = String(model.leadMs);
   root.querySelectorAll("[data-ear-lead-step]").forEach((button) => {
     const delta = Number(button.dataset.earLeadStep);
-    button.disabled = busy || !remoteEarMonitorController
+    button.disabled = Boolean(busy) || !remoteEarMonitorController
       || Number(model.leadMs) + delta < -5000 || Number(model.leadMs) + delta > 5000;
   });
 
@@ -6088,7 +6088,7 @@ function renderRemoteEarMonitor() {
     select.replaceChildren(...options);
   }
   select.value = model.selectedTrackId || "";
-  select.disabled = busy || !remoteEarMonitorController || !tracks.length;
+  select.disabled = Boolean(busy) || !remoteEarMonitorController || !tracks.length;
   const statusKeys = {
     off: "earMonitor.off", aligned: "earMonitor.aligned", aligning: "earMonitor.aligning",
     resume_required: "earMonitor.resumeRequired", preparing: "earMonitor.preparing",
@@ -6117,24 +6117,30 @@ function renderRemoteEarMonitor() {
   root.querySelector("#ear-monitor-error").hidden = !remoteEarMonitorActionFailed;
 }
 
-async function runRemoteEarMonitorAction(button, operation) {
-  if (remoteEarMonitorBusy || button.disabled || !remoteEarMonitorAvailable()) return;
-  const wasDisabled = button.disabled;
-  remoteEarMonitorBusy = true;
+async function runRemoteEarMonitorAction(button, operation, { starting = false, stopping = false } = {}) {
+  const previous = remoteEarMonitorBusy;
+  // Off alone may supersede an accepted activation. The engine invalidates
+  // that generation synchronously, before a late play() can publish state.
+  if (previous && !(stopping && previous.starting)) return;
+  if (button.disabled || !remoteEarMonitorAvailable()) return;
+  previous?.button.removeAttribute("aria-busy");
+  const action = { button, starting };
+  remoteEarMonitorBusy = action;
   remoteEarMonitorActionFailed = false;
-  button.disabled = true;
   button.setAttribute("aria-busy", "true");
-  renderRemoteEarMonitor();
   try {
-    // Do not defer this call: mobile audio unlock needs the activating gesture.
-    await operation();
-  } catch {
-    remoteEarMonitorActionFailed = true;
-  } finally {
-    remoteEarMonitorBusy = false;
-    button.disabled = wasDisabled;
-    button.removeAttribute("aria-busy");
+    // Keep play() in the gesture stack and render the accepted state before waiting.
+    const result = operation();
     renderRemoteEarMonitor();
+    await result;
+  } catch {
+    if (remoteEarMonitorBusy === action) remoteEarMonitorActionFailed = true;
+  } finally {
+    if (remoteEarMonitorBusy === action) {
+      remoteEarMonitorBusy = null;
+      button.removeAttribute("aria-busy");
+      renderRemoteEarMonitor();
+    }
   }
 }
 
@@ -6146,10 +6152,10 @@ function bindRemoteEarMonitor() {
   toggle.addEventListener("change", () => {
     const requested = toggle.checked;
     toggle.checked = Boolean(remoteEarMonitorModel.enabled);
-    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(requested));
+    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(requested), { starting: requested, stopping: !requested });
   });
   const resume = root.querySelector("#ear-monitor-resume");
-  resume.addEventListener("click", () => runRemoteEarMonitorAction(resume, () => remoteEarMonitorController.resume()));
+  resume.addEventListener("click", () => runRemoteEarMonitorAction(resume, () => remoteEarMonitorController.resume(), { starting: true }));
   const select = root.querySelector("#ear-monitor-track");
   select.addEventListener("change", () => {
     const id = select.value;

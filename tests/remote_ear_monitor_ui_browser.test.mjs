@@ -53,6 +53,10 @@ function installStub() {
   const settle = (name, apply) => {
     if (ear.mode === 'fail') return Promise.reject(Object.assign(new Error('stub failure'), {stub: name}));
     const done = () => { apply(); ear.ctx.onChange({...ear.model}); };
+    if (ear.mode === 'unlock') {
+      done();
+      return new Promise(resolve => { ear.pending = resolve; });
+    }
     if (ear.mode === 'hold') return new Promise(resolve => { ear.pending = () => { done(); resolve(); }; });
     done();
     return Promise.resolve();
@@ -339,6 +343,19 @@ for (const engine of engines) {
     await page.locator('[data-ear-lead-step="10"]').click();
     await page.locator('#ear-monitor-error').waitFor({state: 'hidden'});
     assert.equal(await page.locator('#ear-monitor-lead').inputValue(), '210');
+    await toggle.click();
+    await page.evaluate(() => { __ear.mode = 'unlock'; });
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-busy'), 'true');
+    assert.equal(await named.isChecked(), true);
+    assert.equal(await named.isEnabled(), true, 'Off interrupts pending audio unlock');
+    await page.evaluate(() => { __ear.mode = 'ok'; });
+    await toggle.press('Space');
+    await page.evaluate(() => __ear.pending());
+    assert.equal(await named.isChecked(), false);
+    assert.equal(await toggle.getAttribute('aria-busy'), null);
+    assert.equal(await page.locator('#ear-monitor-lead').inputValue(), '210');
+    assert.deepEqual((await calls(page,'setEnabled')).slice(-2), [[true],[false]]);
     assert.deepEqual(errors, []);
   });
 }
