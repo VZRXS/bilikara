@@ -11135,7 +11135,10 @@ function syncHostAccountPresentation() {
 function setRemoteQrPinned(pinned, { dismissTransient = false } = {}) {
   const nextPinned = Boolean(pinned);
   const wasPinned = state.remoteQrPinned;
-  if (!nextPinned) closeStageInviteMenu(elements.remoteMiniPopover);
+  if (!nextPinned) {
+    if (wasPinned && elements.remoteMiniPopover?.querySelector(".cache-advanced-info.is-visible")) closeCacheAdvancedInfo();
+    closeStageInviteMenu(elements.remoteMiniPopover);
+  }
   const popup = elements.remoteMiniPopover;
   const control = elements.remoteMiniControl;
   if (wasPinned !== nextPinned) {

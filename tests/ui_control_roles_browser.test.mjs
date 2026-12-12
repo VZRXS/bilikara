@@ -671,3 +671,64 @@ for (const engine of [chromium,webkit]) test(engine.name() + ' phone access and 
     }
   }
 });
+
+for (const [engine,platform] of [[chromium,'desktop'],[chromium,'android'],[webkit,'ios']]) {
+  test(platform + ' full phone access shares label and control tracks without shrinking help', {skip,timeout:90000}, async t => {
+    const {page}=await open(t,engine,platform);
+    const touch=platform!=='desktop';
+    const target=touch?44:32;
+    const help=page.locator('.internet-remote-field-heading button');
+    await page.click('#remote-mini-trigger');
+    if (!await page.isVisible('#internet-remote-password')) await page.click('#internet-remote-disclosure');
+    for(const width of touch?[320,360,375,390,430]:[700,1280]){
+      await page.setViewportSize({width,height:850});
+      for(const language of ['zh','en','ja']){
+        await page.evaluate(lang=>setLanguage(lang),language);
+        await settled(page);
+        const result=await page.evaluate(()=>{
+          const box=selector=>document.querySelector(selector).getBoundingClientRect();
+          const center=rect=>rect.y+rect.height/2;
+          const heading=box('#internet-remote-public-row'), action=box('#internet-remote-restart');
+          const password=box('#internet-remote-password'),duration=box('#internet-remote-duration');
+          const a=box('[for="internet-remote-password"]'), b=box('[for="internet-remote-duration"]');
+          const hit=box('.internet-remote-field-heading button'),glyph=box('.internet-remote-field-heading .contextual-info-glyph');
+          const hint=box('#app-remote-hint'),icon=box('#app-remote-hint svg');
+          const local=box('#remote-mini-popover .remote-access-entry--local');
+          const card=document.querySelector('#remote-mini-popover .remote-access-card');
+          return {axes:[center(a)-center(b), center(b)-center(glyph),password.top-duration.top,password.bottom-duration.bottom,
+            box('#internet-remote-regenerate').y-password.y,center(icon)-center(box('#app-remote-hint .contextual-info-glyph'))],
+            gap:password.y-a.bottom, top:b.y-heading.bottom, line:b.height, shift:action.y-heading.bottom,
+            hit:[hit.width,hit.height],clear:hit.y>=heading.bottom && hit.bottom<=duration.top+.05,
+            nameTarget:box('#app-remote-hint button').width,overflow:card.scrollWidth-card.clientWidth,
+            above:hint.y-box('.internet-remote-primary-actions').bottom,below:local.bottom-hint.bottom};
+        });
+        const detail=JSON.stringify({language,width,result});
+        assert.ok(result.axes.every(n=>Math.abs(n)<=1),detail);
+        assert.deepEqual(result.hit,[target,target],detail);
+        assert.equal(result.nameTarget,target,detail);
+        assert.ok(result.clear && result.overflow<=1 && Math.abs(result.above-result.below)<=1,detail);
+        if(language==='zh'){
+          assert.ok(Math.abs(result.top-(10+(target-result.line)/2))<=1,detail);
+          assert.ok(Math.abs(result.gap-7)<=1,detail);
+          assert.ok(Math.abs(result.shift-(result.top+result.line+7+44+12))<=1,detail);
+        }
+      }
+    }
+    await page.fill('#internet-remote-password','123456');
+    for(const selector of ['#internet-remote-regenerate','.internet-remote-field-heading button','#internet-remote-duration']){
+      await page.keyboard.press('Tab');
+      assert.ok(await page.locator(selector).evaluate(el=>el===document.activeElement && el.matches(':focus-visible')));
+    }
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    assert.equal(await help.getAttribute('aria-expanded'),'true');
+    await page.keyboard.press('Escape');
+    assert.equal(await help.getAttribute('aria-expanded'),'false');
+    if(touch){
+      await help.tap();
+      assert.equal(await help.getAttribute('aria-expanded'),'true');
+      await page.tap('#internet-remote-duration',{position:{x:20,y:2}});
+      assert.ok(await page.locator('#internet-remote-duration').evaluate(el=>el===document.activeElement));
+    }
+  });
+}

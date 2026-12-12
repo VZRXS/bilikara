@@ -122,20 +122,22 @@
                           data-i18n="network.refresh" data-i18n-title="network.refreshHelp">刷新网络</button>
                       </span>
                     </div>
-                    <span class="cache-contextual-info-region cache-advanced-info" id="app-remote-hint">
-                      <button type="button" class="toolbar-button ghost settings-tool-button cache-advanced-info-button app-remote-help-button"
-                        aria-expanded="false" aria-describedby="app-remote-help">
-                        <span data-i18n="internetRemote.appConnection">App 间连接</span>
-                        <span class="app-remote-help-mark" aria-hidden="true"><span class="contextual-info-glyph">i</span></span>
-                      </button>
-                      <span class="cache-advanced-tooltip" id="app-remote-help" role="tooltip">
-                        <span class="app-remote-help-content">
-                          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#android-remote-mode-icon"/></svg>
-                          <span data-i18n="internetRemote.appConnectionHelp">在安卓 App 的「播放」页顶部，点「手机点歌」旁的这个图标。扫描这里的二维码并确认后，App 会切换为 Remote 模式，连接这台 Host。安卓设备上的 Host 会停止。</span>
-                        </span>
-                      </span>
-                    </span>
                   </div>
+                </div>
+                <div id="app-remote-hint" class="remote-access-meta">
+                  <svg width="18" height="18" viewBox="2 2 20 20" aria-hidden="true">
+                    <use href="#android-remote-mode-icon" width="24" height="24"/>
+                  </svg>
+                  <span data-i18n="internetRemote.appConnection">手机 App 点歌</span>
+                  <span class="cache-contextual-info-region cache-advanced-info">
+                    <button type="button" class="cache-advanced-info-button" aria-expanded="false"
+                      aria-describedby="app-remote-help" data-i18n-aria-label="internetRemote.appConnection"
+                      aria-label="手机 App 点歌">
+                      <span class="contextual-info-glyph" aria-hidden="true">i</span>
+                    </button>
+                    <span class="cache-advanced-tooltip" id="app-remote-help" role="tooltip"
+                      data-i18n="internetRemote.appConnectionHelp">在手机 App 的「播放」页，点击连接 Host 图标，扫描此二维码并确认连接。</span>
+                  </span>
                 </div>
               </div>
               </section>
@@ -178,41 +180,38 @@
               </div>
               <div id="internet-remote-internet-content" class="internet-remote-internet-content hidden">
                 <div class="internet-remote-config-row">
-                  <label class="internet-remote-field" for="internet-remote-password">
-                    <span class="internet-remote-field-label" data-i18n="internetRemote.password">房间密码</span>
-                    <span class="internet-remote-password-row">
-                      <input id="internet-remote-password" type="text" inputmode="numeric" minlength="4" maxlength="32"
-                        autocomplete="off" spellcheck="false">
-                      <button type="button" class="icon-button" id="internet-remote-regenerate"
-                        data-i18n-title="internetRemote.regenerate" data-i18n-aria-label="internetRemote.regenerate"
-                        title="随机生成新密码" aria-label="随机生成新密码">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"></path>
-                        </svg>
+                  <label class="internet-remote-field-label" for="internet-remote-password"
+                    data-i18n="internetRemote.password">房间密码</label>
+                  <span class="internet-remote-password-row">
+                    <input id="internet-remote-password" type="text" inputmode="numeric" minlength="4" maxlength="32"
+                      autocomplete="off" spellcheck="false">
+                    <button type="button" class="icon-button" id="internet-remote-regenerate"
+                      data-i18n-title="internetRemote.regenerate" data-i18n-aria-label="internetRemote.regenerate"
+                      title="随机生成新密码" aria-label="随机生成新密码">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"></path>
+                      </svg>
+                    </button>
+                  </span>
+                  <div class="internet-remote-field-heading cache-contextual-info-region">
+                    <label class="internet-remote-field-label" for="internet-remote-duration"
+                      data-i18n="internetRemote.duration">房间有效期</label>
+                    <span class="cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false"
+                        aria-describedby="internet-remote-duration-hint" data-i18n-aria-label="common.moreInfo"
+                        aria-label="更多信息">
+                        <span class="contextual-info-glyph" aria-hidden="true">i</span>
                       </button>
+                      <span id="internet-remote-duration-hint" class="cache-advanced-tooltip" role="tooltip"
+                        data-i18n="internetRemote.durationHint">可设置 1–24 小时；修改后重建房间生效。</span>
                     </span>
-                  </label>
-                  <div class="internet-remote-field internet-remote-duration-field">
-                    <div class="internet-remote-field-heading cache-contextual-info-region">
-                      <label class="internet-remote-field-label" for="internet-remote-duration"
-                        data-i18n="internetRemote.duration">房间有效期</label>
-                      <span class="cache-advanced-info">
-                        <button type="button" class="cache-advanced-info-button" aria-expanded="false"
-                          aria-describedby="internet-remote-duration-hint" data-i18n-aria-label="common.moreInfo"
-                          aria-label="更多信息">
-                          <span class="contextual-info-glyph" aria-hidden="true">i</span>
-                        </button>
-                        <span id="internet-remote-duration-hint" class="cache-advanced-tooltip" role="tooltip"
-                          data-i18n="internetRemote.durationHint">可设置 1–24 小时；修改后重建房间生效。</span>
-                      </span>
-                    </div>
-                    <div class="internet-remote-duration-control">
-                      <input id="internet-remote-duration" class="internet-remote-duration-input" type="number"
-                        inputmode="numeric" min="1" max="24" step="1" value="12"
-                        aria-describedby="internet-remote-duration-hint">
-                      <span class="internet-remote-duration-unit" data-i18n="internetRemote.durationUnit">小时</span>
-                    </div>
+                  </div>
+                  <div class="internet-remote-duration-control">
+                    <input id="internet-remote-duration" class="internet-remote-duration-input" type="number"
+                      inputmode="numeric" min="1" max="24" step="1" value="12"
+                      aria-describedby="internet-remote-duration-hint">
+                    <span class="internet-remote-duration-unit" data-i18n="internetRemote.durationUnit">小时</span>
                   </div>
                 </div>
                 <div class="internet-remote-actions">
