@@ -192,10 +192,10 @@ impl Options {
     fn parse(query: &str) -> Result<Self, ApiError> {
         let format = library::query_value(query, "format");
         let source = library::query_value(query, "source");
-        let page_size = library::query_number(query, "page_size", 200, 200)?;
+        let page_size = library::query_number(query, "page_size", 200, 300)?;
         if !["csv", "image"].contains(&format.as_str())
             || !valid_source(&source)
-            || ![50, 60, 80, 100, 150, 200].contains(&page_size)
+            || ![50, 60, 80, 100, 150, 200, 300].contains(&page_size)
         {
             return Err(ApiError::invalid(
                 "无效的导出选项；请选择本场记录、全部历史或有效的旧场次",
@@ -321,12 +321,20 @@ mod tests {
             "format=exe&source=played",
             "format=image&source=../host-state.json",
             "format=image&source=history&page_size=1",
+            "format=image&source=history&page_size=0",
+            "format=image&source=history&page_size=301",
+            "format=image&source=history&page_size=300x",
         ] {
             assert!(Options::parse(query).is_err());
         }
         let options = Options::parse("format=image&source=history&page_size=50").unwrap();
         assert_eq!(options.file_type(50).1, "png");
         assert_eq!(options.file_type(51).1, "zip");
+        let large = Options::parse("format=image&source=history&page_size=300").unwrap();
+        assert_eq!(large.file_type(300).1, "png");
+        assert_eq!(large.file_type(301).1, "zip");
+        let csv = Options::parse("format=csv&source=history&page_size=300").unwrap();
+        assert_eq!(csv.file_type(301).1, "csv");
         let directory = std::env::temp_dir().join(format!("export-scratch-{}", token().unwrap()));
         std::fs::create_dir_all(&directory).unwrap();
         let directory = directory.canonicalize().unwrap();

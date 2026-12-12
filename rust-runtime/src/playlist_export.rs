@@ -294,6 +294,13 @@ mod tests {
         let largest = export(200, 200);
         assert_eq!(largest.mime_type, "image/png");
         assert_eq!(png_size(&largest.bytes), (width, base + 200 * row_height));
+        let full = export(300, 300);
+        assert_eq!(full.mime_type, "image/png");
+        assert_eq!(png_size(&full.bytes), (width, base + 300 * row_height));
+        let spill = export(301, 300);
+        assert_eq!(spill.mime_type, "application/zip");
+        let zip = zip::ZipArchive::new(Cursor::new(spill.bytes)).unwrap();
+        assert_eq!(zip.len(), 2);
         // An empty history still produces one complete page.
         let empty = export(0, 200);
         assert_eq!(empty.mime_type, "image/png");

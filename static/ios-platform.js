@@ -180,7 +180,7 @@
       } catch (error) { awaitingLoginReturn = false; throw error; }
     },
     saveHistory: async (format, source, pageSize) => {
-      if (!["csv", "image"].includes(format) || ![50,60,80,100,150,200].includes(pageSize)
+      if (!["csv", "image"].includes(format) || ![50,60,80,100,150,200,300].includes(pageSize)
         || typeof source !== "string" || !/^(played|history|played-[A-Za-z0-9._-]{1,128}\.json)$/.test(source)) throw new Error("ios_export_options");
       let result;
       try {

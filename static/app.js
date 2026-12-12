@@ -21377,7 +21377,7 @@ function selectedConfirmHistoryExportSource(intent) {
 
 function normalizedHistoryExportPageSize(pageSize) {
   const normalizedPageSize = Number.parseInt(String(pageSize || "200"), 10);
-  return [200, 150, 100, 80, 60, 50].includes(normalizedPageSize) ? normalizedPageSize : 200;
+  return [300, 200, 150, 100, 80, 60, 50].includes(normalizedPageSize) ? normalizedPageSize : 200;
 }
 
 function selectedConfirmHistoryExportPageSize(intent) {

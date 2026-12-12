@@ -1683,7 +1683,7 @@ class BilikaraHandler(BaseHTTPRequestHandler):
                 export_page_size = int(query.get("page_size", ["200"])[0] or "200")
             except (TypeError, ValueError):
                 export_page_size = 200
-            export_page_size = export_page_size if export_page_size in {200, 150, 100, 80, 60, 50} else 200
+            export_page_size = export_page_size if export_page_size in {300, 200, 150, 100, 80, 60, 50} else 200
             export_context = {
                 "started_at": time.monotonic(),
                 "format": export_format,

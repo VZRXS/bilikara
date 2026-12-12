@@ -350,7 +350,7 @@ pub(crate) struct ExportOptions {
 impl ExportOptions {
     fn valid(&self) -> bool {
         ["csv", "image"].contains(&self.format.as_str())
-            && [50, 60, 80, 100, 150, 200].contains(&self.page_size)
+            && [50, 60, 80, 100, 150, 200, 300].contains(&self.page_size)
             && !self.source.is_empty()
             && self.source.len() <= 140
             && self
@@ -672,8 +672,12 @@ mod tests {
         let good = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,"action":"save-history",
           "export":{"format":"image","source":"played-2026.json","pageSize":50}});
         assert!(Request::parse(&good.to_string()).is_ok());
+        let mut large = good.clone();
+        large["export"]["pageSize"] = serde_json::json!(300);
+        assert!(Request::parse(&large.to_string()).is_ok());
         for (key, value) in [
             ("format", serde_json::json!("exe")),
+            ("pageSize", serde_json::json!(301)),
             ("pageSize", serde_json::json!(1)),
             ("source", serde_json::json!("../host-state.json")),
             ("path", serde_json::json!("/private/file")),

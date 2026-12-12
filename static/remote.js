@@ -2957,7 +2957,7 @@ function selectedHistoryExportSource() {
 
 function selectedHistoryExportPageSize() {
   const pageSize = Number.parseInt(String(elements.historyExportPageSize?.value || "200"), 10);
-  return [200, 150, 100, 80, 60, 50].includes(pageSize) ? pageSize : 200;
+  return [300, 200, 150, 100, 80, 60, 50].includes(pageSize) ? pageSize : 200;
 }
 
 async function downloadHistoryExport(format, source = selectedHistoryExportSource(), pageSize = selectedHistoryExportPageSize()) {
@@ -2967,7 +2967,7 @@ async function downloadHistoryExport(format, source = selectedHistoryExportSourc
   const normalizedFormat = String(format || "").trim().toLowerCase();
   const normalizedSource = source;
   const requestedPageSize = Number.parseInt(String(pageSize || "200"), 10);
-  const normalizedPageSize = [200, 150, 100, 80, 60, 50].includes(requestedPageSize) ? requestedPageSize : 200;
+  const normalizedPageSize = [300, 200, 150, 100, 80, 60, 50].includes(requestedPageSize) ? requestedPageSize : 200;
   if (!["csv", "image"].includes(normalizedFormat)) {
     return;
   }
