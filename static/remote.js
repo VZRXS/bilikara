@@ -3023,8 +3023,22 @@ function openHistoryExportDialog() {
   historyExportRestoreFocus = true;
   dialog.showModal();
   lockPlaybackSheetDocumentScroll();
+  syncHistoryExportPreview();
   elements.historyExportClose.focus({ preventScroll: true });
   void loadHistoryExportSessions();
+}
+
+// Shared range check (export-download.js), directly below the range field.
+let historyExportPreview = null;
+function syncHistoryExportPreview() {
+  const api = window.BilikaraExportDownload;
+  const field = elements.historyExportSource?.closest(".history-export-field");
+  if (!api?.createExportPreview || !field) return;
+  if (!historyExportPreview) historyExportPreview = api.createExportPreview(document);
+  if (historyExportPreview.previousElementSibling !== field) field.after(historyExportPreview);
+  const model = elements.historyExportDialog?.open
+    ? api.exportPreviewModel(state.data, selectedHistoryExportSource()) : null;
+  api.renderExportPreview(historyExportPreview, model, t);
 }
 
 let historyExportSessionsRequest = 0;
@@ -4608,6 +4622,7 @@ function syncBilikaraSearchView() {
   setSharedSearchMessage(message, isError);
 
   if (elements.sharedSearchResults) {
+    globalThis.BilikaraBrowseSearch?.wait(elements.sharedSearchResults, loading && !items.length);
     if ((loading && !items.length) || (!hasSearched && !items.length && !message)) {
       elements.sharedSearchResults.innerHTML = "";
       elements.sharedSearchResults.classList.add("hidden");
@@ -6239,6 +6254,7 @@ function render() {
   renderListHeader(data.playlist || [], data.history || []);
   renderQueue(Array.isArray(data.playlist) ? data.playlist : []);
   renderHistory(Array.isArray(data.history) ? data.history : []);
+  if (elements.historyExportDialog?.open) syncHistoryExportPreview();
   syncListView();
   syncRemoteRequestViewSelection();
   renderGatchaView();
@@ -11081,6 +11097,7 @@ window.addEventListener("pagehide", () => {
 });
 elements.historyExportButton?.addEventListener("click", openHistoryExportDialog);
 elements.historyExportClose?.addEventListener("click", closeHistoryExportDialog);
+elements.historyExportSource?.addEventListener("change", syncHistoryExportPreview);
 elements.historyExportDialog?.addEventListener("close", () => {
   if (elements.historyExportDialog.open) return;
   unlockPlaybackSheetDocumentScroll();

@@ -210,3 +210,69 @@
   .browse-search-bar .browse-search-form input { transition: none; }
   .browse-search-spinner { animation: none; }
 }
+/* First-page search wait (Host and Remote). Outlines reuse the results' own
+   grid and appear only after a short wait, so a fast reply never flashes them.
+   Only the first cover's bars move, and reduced motion keeps them still. */
+.search-results[data-search-waiting] { display: none !important; }
+.search-wait {
+  pointer-events: none;
+  overflow: hidden !important;
+  animation: search-wait-reveal 1ms linear 320ms both;
+}
+@keyframes search-wait-reveal { from { visibility: hidden; } to { visibility: visible; } }
+.search-wait-card {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--request-inner-card-radius, 16px);
+  overflow: hidden;
+}
+.search-wait-card:nth-child(n + 3) { opacity: 0.58; }
+.search-wait-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  background: var(--input-bg);
+}
+.search-wait-bars {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  color: var(--accent);
+  opacity: 0.65;
+}
+.search-wait-bars > i {
+  width: 3px;
+  border-radius: 3px;
+  background: currentColor;
+}
+.search-wait-bars > i:nth-child(1) { height: 32%; }
+.search-wait-bars > i:nth-child(2) { height: 71%; }
+.search-wait-bars > i:nth-child(3) { height: 100%; }
+.search-wait-bars > i:nth-child(4) { height: 53%; }
+.search-wait-bars > i:nth-child(5) { height: 26%; }
+.search-wait-bars > i:nth-child(6) { height: 48%; }
+.search-wait-bars > i:nth-child(7) { height: 37%; }
+.search-wait-bars > i:nth-child(8) { height: 89%; }
+.search-wait-bars > i:nth-child(9) { height: 65%; }
+.search-wait-line {
+  display: block;
+  width: 74%;
+  height: 10px;
+  margin-left: 12px;
+  border-radius: 10px;
+  background: var(--line);
+}
+.search-wait-card:nth-child(even) > .search-wait-line:nth-child(2) { width: 57%; }
+.search-wait-line:last-child { width: 42%; opacity: 0.6; }
+@media (prefers-reduced-motion: no-preference) {
+  .search-wait-bars > i { animation: search-wait-sound 850ms ease-in-out infinite alternate; }
+  .search-wait-bars > i:nth-child(3n) { animation-delay: -400ms; }
+  .search-wait-bars > i:nth-child(2n) { animation-delay: -600ms; }
+}
+@keyframes search-wait-sound { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }

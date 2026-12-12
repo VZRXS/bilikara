@@ -338,6 +338,11 @@
     "r31",
     ".queue-card > .list-stage",
     "> #queue-current:not(.hidden):not([hidden])"
+  ],
+  [
+    "r32",
+    ".purek-settings-card",
+    "#purek-output:not([hidden])"
   ]
 ];
   if (window.BilikaraWebViewCompatibility.engine === 83) relations.forEach(function (rule) {

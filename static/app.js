@@ -3458,6 +3458,40 @@ function presentationHostAnnouncementSnapshot() {
   return state.presentationHostAnnouncementModel;
 }
 
+// Desktop dual-screen console: the current song beside the following list.
+// The record is CSS; only playback ambience loads the cover sleeve. Whether the
+// two columns fit is decided in CSS from the stage size. The stage header
+// already names the song, so this panel is hidden from assistive technology.
+function renderPresentationHostNow(root) {
+  let panel = root.querySelector(":scope > .presentation-host-now");
+  if (!panel) {
+    panel = document.createElement("div");
+    panel.className = "presentation-host-now";
+    panel.setAttribute("aria-hidden", "true");
+    panel.innerHTML = '<div class="presentation-host-now-art"><img class="presentation-host-now-sleeve" alt="" hidden>'
+      + '<span class="vinyl-disc"></span></div><div class="presentation-host-now-copy">'
+      + '<p class="section-tag presentation-host-now-tag"><span class="presentation-host-now-bars">'
+      + "<i></i><i></i><i></i><i></i><i></i></span><span></span></p>"
+      + '<p class="presentation-host-now-title"></p><p class="presentation-host-now-singer"><span></span></p></div>';
+    panel.querySelector("img").referrerPolicy = "no-referrer";
+    root.prepend(panel);
+  }
+  const item = state.data?.current_item || null;
+  if (panel.hidden !== !item) panel.hidden = !item;
+  if (!item) return;
+  setTextContent(panel.querySelector(".presentation-host-now-tag > span:last-child"), t("player.tag"));
+  setTextContent(panel.querySelector(".presentation-host-now-title"), delayOverlayTitleForItem(item));
+  setTextContent(panel.querySelector(".presentation-host-now-singer > span"), item.requester_name || "—");
+  const cover = presentationCoverUrl(item);
+  const sleeve = panel.querySelector(".presentation-host-now-sleeve");
+  if ((sleeve.getAttribute("src") || "") !== cover) {
+    if (cover) sleeve.setAttribute("src", cover);
+    else sleeve.removeAttribute("src");
+  }
+  if (sleeve.hidden !== !cover) sleeve.hidden = !cover;
+  panel.classList.toggle("has-sleeve", Boolean(cover));
+}
+
 function renderPresentationHostAnnouncement() {
   const renderer = presentationRendererApi();
   if (!renderer || !elements.presentationHostAnnouncement) {
@@ -3468,6 +3502,7 @@ function renderPresentationHostAnnouncement() {
     return null;
   }
   overlay.classList.add("presentation-host-next-song-overlay");
+  renderPresentationHostNow(elements.presentationHostAnnouncement);
   const model = presentationHostAnnouncementSnapshot();
   if (overlay.bilikaraPresentationModel !== model) {
     renderer.renderOverlay(overlay, model, {
@@ -20223,6 +20258,7 @@ function confirmPopoverRenderSignature(intent) {
     hideMessage: Boolean(intent.hideMessage),
     source: normalizedHistoryExportSource(intent.source),
     pageSize: selectedConfirmHistoryExportPageSize(intent),
+    preview: intent.type === "export-history" ? confirmExportPreviewModel(intent) : null,
     x: Math.round(Number(intent.x || 0)),
     y: Math.round(Number(intent.y || 0)),
     anchorElementId: String(intent.anchorElementId || ""),
@@ -20236,6 +20272,27 @@ function confirmPopoverRenderSignature(intent) {
     width: window.innerWidth,
     height: window.innerHeight,
   });
+}
+
+function confirmExportPreviewModel(intent) {
+  return window.BilikaraExportDownload?.exportPreviewModel?.(
+    state.data,
+    normalizedHistoryExportSource(intent?.source),
+  ) || null;
+}
+
+// The range check sits directly below the range field, inside the grouped
+// export controls when they are present.
+function syncConfirmExportPreview(intent, sourceField) {
+  const api = window.BilikaraExportDownload;
+  let preview = elements.confirmPopover.querySelector(".export-preview");
+  if (intent?.type !== "export-history" || !sourceField || sourceField.classList.contains("hidden") || !api?.createExportPreview) {
+    if (preview) preview.hidden = true;
+    return;
+  }
+  if (!preview) preview = api.createExportPreview(document);
+  if (preview.previousElementSibling !== sourceField) sourceField.after(preview);
+  api.renderExportPreview(preview, confirmExportPreviewModel(intent), t);
 }
 
 function exportDialogBounds() {
@@ -20405,6 +20462,7 @@ function renderConfirmPopover() {
       controls.remove();
     }
   }
+  syncConfirmExportPreview(intent, sourceField);
   elements.confirmOk.textContent = isExport ? t("history.exportImage")
     : intent.type === "clear-history" ? t("history.clearAction")
       : intent.type === "reset-player" ? t("service.resetPlayerAction") : intent.primaryLabel || t("common.confirm");
@@ -20414,9 +20472,13 @@ function renderConfirmPopover() {
   elements.confirmOk.classList.toggle("next-button", !isExport && !destructive);
   elements.confirmOk.classList.toggle("toolbar-button", isExport || destructive);
   elements.confirmOk.classList.toggle("action-destructive", destructive);
+  elements.confirmOk.classList.toggle("ui-icon", isExport);
+  elements.confirmOk.classList.toggle("ui-icon-photo", isExport);
   if (elements.confirmSecondary) {
     elements.confirmSecondary.textContent = isExport ? t("history.exportCsv") : intent.secondaryLabel || "";
     elements.confirmSecondary.classList.toggle("hidden", !hasSecondaryAction);
+    elements.confirmSecondary.classList.toggle("ui-icon", isExport);
+    elements.confirmSecondary.classList.toggle("ui-icon-sheet", isExport);
   }
   elements.confirmPopover.classList.toggle("confirm-popover-wide", hasSourceSelect || hasPageSizeSelect);
   if (isExport) {
@@ -23168,12 +23230,14 @@ async function handleSharedSearchSubmit(event) {
     elements.sharedSearchResults.classList.remove("hidden");
   }
   setSharedSearchMessage(t("search.sharedSearching"));
+  globalThis.BilikaraBrowseSearch?.wait(elements.sharedSearchResults, true);
   try {
     const page = await searchCatalog(query);
     const poolItems = page.items;
     if (state.sharedSearchSeq !== searchSeq) {
       return;
     }
+    globalThis.BilikaraBrowseSearch?.wait(elements.sharedSearchResults, false);
     const freshItems = poolItems.filter((item) => {
       const bvid = String(item?.bvid || "").trim();
       if (!bvid || seenBvids.has(bvid)) {
@@ -23207,6 +23271,7 @@ async function handleSharedSearchSubmit(event) {
     }
   } finally {
     if (state.sharedSearchSeq === searchSeq) {
+      globalThis.BilikaraBrowseSearch?.wait(elements.sharedSearchResults, false);
       state.sharedSearchLoading = false;
       modeState.loading = false;
       if (elements.sharedSearchButton) {
@@ -24748,6 +24813,7 @@ elements.confirmClose?.addEventListener("click", cancelConfirm);
 
 elements.confirmSource?.addEventListener("change", () => {
   updateConfirmHistoryExportSource();
+  syncConfirmExportPreview(state.confirmIntent, document.getElementById("confirm-source-field"));
 });
 
 elements.confirmPageSize?.addEventListener("change", () => {

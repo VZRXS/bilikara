@@ -308,3 +308,304 @@
 /* The playback-ambience setting is offered by the desktop Host only. */
 .playback-ambience-row { display: none; }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .playback-ambience-row { display: flex; }
+/* ------------------------------------------------ run-4: shared vinyl record
+   Decoration for the request ticket and the dual-screen console; a record is
+   black in every theme, its label follows the accent. */
+.vinyl-disc {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(circle, rgba(255, 255, 255, 0) 0 2px, rgba(255, 255, 255, 0.07) 2.5px 3px),
+    conic-gradient(from 30deg, #18161c, #46414a 12%, #141318 22%, #19181c 43%, #454149 58%, #151418 71%, #222126 89%, #18161c);
+  box-shadow: inset 0 0 0 4px #19191c, 0 10px 18px rgba(0, 0, 0, 0.2);
+}
+.vinyl-disc::before {
+  content: "";
+  position: absolute;
+  inset: 29%;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 5px #151418;
+}
+.vinyl-disc::after {
+  content: "";
+  position: absolute;
+  inset: 42%;
+  background-color: var(--primary-action-color);
+  -webkit-mask: var(--ui-icon-note) center / contain no-repeat;
+  mask: var(--ui-icon-note) center / contain no-repeat;
+}
+
+/* ------------------------------------------------ run-4: dual-screen console
+   With enough stage, the current song sits beside the following list. Narrow
+   stages, phone/portrait Hosts and WebView 83 (no container queries) keep the
+   original list. Font sizes reuse the console's existing title/requester. */
+.presentation-host-now { display: none; }
+@container (min-width: 620px) and (min-height: 280px) {
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 4;
+    box-sizing: border-box;
+    width: 38%;
+    min-width: 0;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: 20px;
+    padding: 26px;
+  }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden])::after {
+    content: "";
+    position: absolute;
+    top: 26px;
+    right: 0;
+    bottom: 26px;
+    border-right: 1px solid var(--line);
+  }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay {
+    left: 38%;
+    border-radius: 0;
+    background: transparent;
+  }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay :is(.player-delay-now-row, .player-delay-list-row),
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay :is(.player-delay-now-row, .player-delay-list-row).has-cover {
+    grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 5), 40px) minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    column-gap: 12px;
+    row-gap: 2px;
+  }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay :is(.player-delay-now-row, .player-delay-list-row).has-cover {
+    grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 5), 40px) clamp(64px, calc(var(--legacy-cqw, 1cqw) * 9), 96px) minmax(0, 1fr) auto;
+  }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay :is(.player-delay-play-icon, .player-delay-list-index) { grid-column: 1; grid-row: 1 / 3; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .player-delay-cover:not([hidden]) { grid-column: 2; grid-row: 1 / 3; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .player-delay-song-title { grid-column: 2; grid-row: 1; align-self: end; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .player-delay-requester { grid-column: 2; grid-row: 2; align-self: start; justify-self: start; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .player-delay-duration { grid-column: 3; grid-row: 1 / 3; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .has-cover > .player-delay-song-title,
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .has-cover > .player-delay-requester { grid-column: 3; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .has-cover > .player-delay-duration { grid-column: 4; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body.is-presentation-control-host .presentation-host-now:not([hidden]) + .presentation-host-next-song-overlay .player-delay-now-row {
+    background: var(--accent-soft);
+    border-color: var(--line);
+    box-shadow: none;
+  }
+}
+.presentation-host-now-art {
+  position: relative;
+  width: min(80%, calc(var(--legacy-cqh, 1cqh) * 44));
+}
+.presentation-host-now-sleeve {
+  position: absolute;
+  top: 1%;
+  left: -20%;
+  z-index: 1;
+  width: 98%;
+  height: 98%;
+  object-fit: cover;
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+}
+.presentation-host-now-sleeve[hidden] { display: none; }
+.presentation-host-now.has-sleeve .vinyl-disc { transform: translateX(22%); }
+.presentation-host-now-copy {
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+}
+.presentation-host-now-tag {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--accent-deep);
+}
+.presentation-host-now-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+  color: var(--accent);
+}
+.presentation-host-now-bars > i {
+  width: 3px;
+  border-radius: 4px;
+  background: currentColor;
+}
+.presentation-host-now-bars > i:nth-child(1) { height: 32%; }
+.presentation-host-now-bars > i:nth-child(2) { height: 71%; }
+.presentation-host-now-bars > i:nth-child(3) { height: 100%; }
+.presentation-host-now-bars > i:nth-child(4) { height: 53%; }
+.presentation-host-now-bars > i:nth-child(5) { height: 26%; }
+.presentation-host-now-title {
+  display: -webkit-box;
+  margin: 8px 0;
+  overflow: hidden;
+  font-size: clamp(15px, calc(var(--legacy-cqh, 1cqh) * 5.5), 27px);
+  font-weight: 800;
+  line-height: 1.28;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.presentation-host-now-singer {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  font-size: clamp(11px, calc(var(--legacy-cqh, 1cqh) * 3.6), 17px);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--muted);
+}
+/* A long requester name ends in an ellipsis inside the left column. */
+.presentation-host-now-singer > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presentation-host-now-singer::before {
+  content: "";
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+  background-color: currentColor;
+  -webkit-mask: var(--ui-icon-mic) center / contain no-repeat;
+  mask: var(--ui-icon-mic) center / contain no-repeat;
+}
+
+/* ------------------------------------------------ run-4: quick request ticket
+   Desktop only: the request form becomes a ticket stub below a printed head.
+   Elsewhere the wrappers do not exist for layout and decorations stay hidden.
+   The select, inputs, actions and their order are unchanged. */
+.quick-request-ticket,
+.quick-request-ticket-head,
+.quick-request-ticket-stub { display: contents; }
+.quick-request-pressing,
+.quick-request-wave { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--settings-group-bg);
+  box-shadow: 0 12px 25px rgba(30, 18, 16, 0.04);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-head {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  min-height: 132px;
+  box-sizing: border-box;
+  padding: 20px 22px;
+  overflow: hidden;
+  background: var(--accent-soft);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-head > .request-subview-copy {
+  position: relative;
+  z-index: 2;
+  max-width: 55%;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-head .section-tag { color: var(--accent-deep); }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-pressing {
+  position: absolute;
+  top: -28px;
+  right: -12px;
+  display: block;
+  width: 47%;
+  max-width: 205px;
+  transform: rotate(12deg);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-wave {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: -1;
+  display: block;
+  width: 100%;
+  height: 25%;
+  color: var(--accent);
+  opacity: 0.33;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-wave path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-stub {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  border-top: 2px dashed var(--line);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-stub::before,
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-stub::after {
+  content: "";
+  position: absolute;
+  top: -11px;
+  left: -11px;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--panel);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-stub::after { right: -11px; left: auto; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-stub > * { margin: 0; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket .add-form {
+  margin-top: 0;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+}
+@media (max-height: 720px) {
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-head { min-height: 62px; padding: 8px 16px; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-pressing { top: -12px; width: 90px; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .quick-request-ticket-stub { padding: 12px; }
+}
+
+/* ------------------------------------------------ run-4: output route figures
+   A diagram of where output goes (Host to TV, Host to a phone with headphones).
+   Connection state stays with the existing text and switches; the cast figure
+   folds away once a device is connected. */
+.output-route-figure { display: none; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .output-route-figure {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  height: 124px;
+  margin-bottom: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  color: var(--accent-deep);
+  background:
+    radial-gradient(var(--line) 0.7px, transparent 1px) center / 10px 10px,
+    linear-gradient(115deg, var(--accent-soft), transparent);
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .output-route-figure > svg {
+  display: block;
+  width: min(92%, 280px);
+  height: auto;
+}
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .output-route-figure rect { fill: var(--settings-group-bg); }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .output-route-figure .output-route-fill { fill: currentColor; }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .purek-settings-card:is(:has(#purek-output:not([hidden])), :where([data-legacy-has~="r32"])) .output-route-figure { display: none; }
+/* The request/queue-next glyphs belong to the desktop ticket; phone and
+   portrait layouts keep their plain form actions. */
+:root:is([data-host-layout="portrait"], [data-host-platform="android"], [data-host-platform="ios"]) #add-form .ui-icon::before { display: none; }

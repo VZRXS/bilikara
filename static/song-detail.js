@@ -245,8 +245,8 @@
             </div>
           </div>
           <div class="song-detail-actions">
-            <button type="button" class="song-detail-request" data-song-detail-request>${translate("request.submit")}</button>
-            <button type="button" class="song-detail-next" data-song-detail-next>${translate("request.moveNext")}</button>
+            <button type="button" class="song-detail-request ui-icon ui-icon-queue" data-song-detail-request>${translate("request.submit")}</button>
+            <button type="button" class="song-detail-next ui-icon ui-icon-next" data-song-detail-next>${translate("request.moveNext")}</button>
           </div>
         </article>
       </div>`;

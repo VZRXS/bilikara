@@ -11987,7 +11987,7 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) .request-quick
   display: flex;
   flex-direction: column;
 }
-html[data-native-host="true"]:not([data-host-platform="desktop"]) .request-quick-view > :is(.request-subview-copy, .add-form) {
+html[data-native-host="true"]:not([data-host-platform="desktop"]) .request-quick-view :is(.request-subview-copy, .add-form) {
   flex: none;
 }
 html[data-native-host="true"]:not([data-host-platform="desktop"]) .native-alpha-notice {

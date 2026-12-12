@@ -1,5 +1,5 @@
 <resources>
-    <string name="ear_playback">Ear monitor</string>
+    <string name="ear_playback">Guide vocal</string>
     <string name="ear_stop">Stop listening</string>
     <string name="remote_mode_expired">This Internet room QR code has expired. Ask the Host for a new code.</string>
     <string name="remote_mode_host">Return to Host</string>

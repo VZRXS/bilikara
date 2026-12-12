@@ -472,8 +472,84 @@
     return true;
   }
 
+  // Range check shown before an export on the Host and every Remote. Rows keep
+  // the order of the Rust export (native_host/exports.rs `project`):
+  // chronological, equal timestamps in snapshot order, missing timestamps last.
+  // Archived sessions are not in the client snapshot, so they get no preview.
+  function exportPreviewModel(data, source) {
+    const entries = source === "history" ? data?.history
+      : source === "played" ? data?.session_played : null;
+    if (!Array.isArray(entries)) {
+      return null;
+    }
+    const field = source === "history" ? "requested_at" : "played_at";
+    const rows = entries.map((entry, index) => {
+      const at = Number(entry?.[field]);
+      return { entry, index, at: Number.isFinite(at) && at > 0 ? at : 0 };
+    });
+    rows.sort((a, b) => {
+      if (a.at && b.at) return a.at - b.at || a.index - b.index;
+      if (Boolean(a.at) !== Boolean(b.at)) return a.at ? -1 : 1;
+      return a.index - b.index;
+    });
+    return {
+      count: rows.length,
+      titles: rows.slice(0, 2)
+        .map(({ entry }) => String(entry?.display_title || entry?.title || "").trim())
+        .filter(Boolean),
+    };
+  }
+
+  function createExportPreview(doc = root?.document) {
+    const preview = doc.createElement("div");
+    preview.className = "export-preview";
+    preview.hidden = true;
+    const sheet = doc.createElement("span");
+    sheet.className = "export-preview-sheet";
+    sheet.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 4; index += 1) {
+      sheet.appendChild(doc.createElement("i"));
+    }
+    const copy = doc.createElement("div");
+    copy.className = "export-preview-copy";
+    const count = doc.createElement("strong");
+    count.className = "export-preview-count";
+    copy.appendChild(count);
+    for (let index = 0; index < 2; index += 1) {
+      const entry = doc.createElement("span");
+      entry.className = "export-preview-entry";
+      copy.appendChild(entry);
+    }
+    preview.append(sheet, copy);
+    return preview;
+  }
+
+  // Updates text in place, so unrelated snapshots keep the node and geometry.
+  function renderExportPreview(preview, model, translate) {
+    if (!preview) {
+      return;
+    }
+    const hidden = !model;
+    if (preview.hidden !== hidden) preview.hidden = hidden;
+    if (hidden) {
+      return;
+    }
+    const countText = String(translate("history.exportPreviewCount") || "{count}")
+      .replace("{count}", String(model.count));
+    const count = preview.querySelector(".export-preview-count");
+    if (count && count.textContent !== countText) count.textContent = countText;
+    preview.querySelectorAll(".export-preview-entry").forEach((entry, index) => {
+      const title = model.titles[index] || "";
+      if (entry.textContent !== title) entry.textContent = title;
+      if (entry.hidden !== !title) entry.hidden = !title;
+    });
+  }
+
   return {
     clearExportDiagnostics,
+    createExportPreview,
+    exportPreviewModel,
+    renderExportPreview,
     createExportDiagnosticRing,
     downloadBrowserFile,
     filenameFromContentDisposition,
