@@ -49,8 +49,9 @@ async function checkScannerGeometry(page) {
     const number=(style,key)=>parseFloat(style[key])||0;
     return {padding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(k=>number(cs,k)),
       inner:number(vs,'borderTopLeftRadius'),
-      axes:[b.left-c.left-number(cs,'borderLeftWidth'),c.right-b.right-number(cs,'borderRightWidth')],
-      scanWidth:v.width,bodyWidth:body.clientWidth,headerGap:b.top-h.bottom,minHeight:number(vs,'minHeight'),height:v.height,
+      axes:[b.left-c.left-number(cs,'borderLeftWidth'),c.right-b.right-number(cs,'borderRightWidth')+number(bs,'paddingRight')],
+      gutter:number(bs,'paddingRight'),outer:cs.overflowY,
+      scanWidth:v.width,bodyWidth:body.clientWidth-number(bs,'paddingRight'),headerGap:b.top-h.bottom,minHeight:number(vs,'minHeight'),height:v.height,
       overflow:bs.overflowY,top:c.top-number(ms,'paddingTop'),bottom:innerHeight-number(ms,'paddingBottom')-c.bottom,
       viewport:c.left>=0&&c.right<=innerWidth+1&&c.top>=0&&c.bottom<=innerHeight+1,
       targets:[...view.querySelectorAll('button')].filter(n=>n.getClientRects().length).map(n=>{const r=n.getBoundingClientRect();return [r.width,r.height];})};
@@ -59,7 +60,7 @@ async function checkScannerGeometry(page) {
   assert.ok(g.axes.every(n=>Math.abs(n-20)<1),JSON.stringify(g));
   assert.equal(g.inner,14,'IOS-09-04 scanner retains its approved role radius independently of the dialog corners');
   assert.ok(Math.abs(g.scanWidth-g.bodyWidth)<1&&g.headerGap>=11&&g.height>=g.minHeight-1,JSON.stringify(g));
-  assert.equal(g.overflow,'auto');assert.equal(g.viewport,true);
+  assert.equal(g.outer,'hidden');assert.equal(g.gutter,4);assert.equal(g.overflow,'auto');assert.equal(g.viewport,true);
   assert.ok(g.top>=-1&&g.bottom>=-1&&Math.abs(g.top-g.bottom)<2,'IOS-09-04 centers in the usable viewport after dock/safe-area/IME insets: '+JSON.stringify(g));
   assert.ok(g.targets.length&&g.targets.every(([w,h])=>w>=44&&h>=44),'scanner touch targets stay full size');
 }
@@ -143,7 +144,7 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   const rc=await browserContext(t,engine,server);await rc.addCookies([...client.cookies].map(([name,value])=>({name,value,url:server.base})));
   const remote=await rc.newPage();remote.on('pageerror',e=>errors.push(e.message));await remote.goto(server.base+'/remote');await remote.waitForFunction(()=>state.data&&state.eventSource&&window.BilikaraKtvRemote);
   if(platform==='desktop'){
-    await host.locator('#ktv-host-devices button').waitFor();assert.match(await host.locator('#ktv-host-devices button').innerText(),/^Phone · (?:Local connection|本地连接|ローカル接続)$/);
+    await host.locator('#ktv-host-devices button').waitFor();assert.match(await host.locator('#ktv-host-devices button').innerText(),/^Phone · (?:Local connection|本地连接|ローカル接続) · (?:Request help|请求协助|依頼)$/);
     assert.equal(await host.locator('#ktv-host-devices button').isDisabled(),false);assert.equal(await host.locator('#ktv-host-empty').isVisible(),false);
   }else{
     assert.equal(await host.locator('#ktv-host-devices').isVisible(),false);
@@ -444,10 +445,10 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   }
   await remote.evaluate(()=>setLanguage('zh'));await remote.setViewportSize({width:393,height:844});
   await remote.evaluate(()=>{window.__originalGum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('Denied by test','NotAllowedError'));});
-  await remote.locator('#ktv-camera').click();await remote.locator('#ktv-remote-error:not([hidden])').waitFor();assert.equal(await remote.locator('#ktv-import').isEnabled(),true);assert.equal(await remote.locator('#ktv-photo').count(),0);
+  await remote.locator('#ktv-capture').click();await remote.locator('#ktv-remote-error:not([hidden])').waitFor();assert.equal(await remote.locator('#ktv-import').isEnabled(),true);assert.equal(await remote.locator('#ktv-photo').count(),0);
   await remote.evaluate(()=>{navigator.mediaDevices.getUserMedia=__originalGum;});
-  await remote.locator('#ktv-camera').click();await remote.waitForFunction(()=>document.querySelector('#ktv-camera-preview').srcObject?.getVideoTracks().length===1);
-  await remote.waitForFunction(()=>!document.querySelector('#ktv-camera').hasAttribute('aria-busy')&&!document.querySelector('#ktv-import').disabled);
+  await remote.locator('#ktv-capture').click();await remote.waitForFunction(()=>document.querySelector('#ktv-camera-preview').srcObject?.getVideoTracks().length===1);
+  await remote.waitForFunction(()=>!document.querySelector('#ktv-capture').hasAttribute('aria-busy')&&!document.querySelector('#ktv-import').disabled);
   await shot(remote,'scanner-live-camera','#ktv-remote-modal');
   await remote.evaluate(()=>{window.__cameraTrack=document.querySelector('#ktv-camera-preview').srcObject.getVideoTracks()[0];});
   const acceptedBeforeBackground=(await server.api('/api/ktv/host')).session.request_id;
@@ -458,8 +459,8 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='connected','foreground presence restored');
   assert.equal(await remote.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null,'foreground restoration never reopens the camera');
   assert.equal((await server.api('/api/ktv/host')).session.request_id,acceptedBeforeBackground);assert.equal((await server.api('/api/ktv/host')).session.status,'accepted');
-  await remote.locator('#ktv-camera').click();await remote.waitForFunction(()=>document.querySelector('#ktv-camera-preview').srcObject?.getVideoTracks().length===1);
-  await remote.waitForFunction(()=>!document.querySelector('#ktv-camera').hasAttribute('aria-busy')&&!document.querySelector('#ktv-import').disabled);
+  await remote.locator('#ktv-capture').click();await remote.waitForFunction(()=>document.querySelector('#ktv-camera-preview').srcObject?.getVideoTracks().length===1);
+  await remote.waitForFunction(()=>!document.querySelector('#ktv-capture').hasAttribute('aria-busy')&&!document.querySelector('#ktv-import').disabled);
   await remote.evaluate(()=>{window.__cameraTrack=document.querySelector('#ktv-camera-preview').srcObject.getVideoTracks()[0];});
   const code=qrcode(0,'M');code.addData(roomQr(tv.base));code.make();const svg=Buffer.from(code.createSvgTag({cellSize:4,margin:24,scalable:false}));
   // No BarcodeDetector: the actual pinned fallback must decode these pixels.
@@ -947,10 +948,11 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
     await shot(host,`host-scan-approval-${engine.name()}`);
     await host.locator('#ktv-host-approve').click();
     await page.locator('#ktv-scanner').waitFor({state:'visible'});
-    assert.equal(await page.locator('#ktv-camera').isEnabled(),true,'the unified action uses the system picker on HTTP');
+    assert.equal(await page.locator('#ktv-capture').isEnabled(),true,'the unified action uses the system picker on HTTP');
     assert.equal(await page.locator('#ktv-photo,#ktv-camera-guidance').count(),0);
     assert.equal(await page.locator('#ktv-session-status').isVisible(),false,'Host approval is not repeated after acceptance');
-    assert.deepEqual(await page.locator('#ktv-remote-modal > .ktv-actions > button:visible').allTextContents(),['取消本次协助','扫描二维码']);
+    assert.deepEqual(await page.locator('#ktv-remote-modal > .ktv-actions > button:visible').allTextContents(),['取消本次协助']);
+    assert.equal(await page.locator('#ktv-photo-fallback').isVisible(),true);
     assert.equal(await page.locator('#ktv-import').isEnabled(),true);
     assert.equal(await page.locator('#ktv-menu-resume').isVisible(),false);
     await host.locator('#purek-close').click();
@@ -976,7 +978,7 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   const gallery=await page.locator('#ktv-import').evaluate(n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n);return [r.width,r.height,s.borderRadius];});
   assert.deepEqual(gallery,[44,44,'14px']);
   const choosing=page.waitForEvent('filechooser');
-  await page.locator(engine===chromium?'#ktv-camera':'#ktv-import').click();
+  await page.locator(engine===chromium?'#ktv-capture':'#ktv-import').click();
   await (await choosing).setFiles({name:'private-image.svg',mimeType:'image/svg+xml',buffer:Buffer.from(code.createSvgTag({cellSize:4,margin:24,scalable:false}))});
   await page.locator('#ktv-authorization').waitFor({state:'visible'});
   assert.equal(await page.locator('#ktv-authorization-url').inputValue(),roomQr(tv.base));

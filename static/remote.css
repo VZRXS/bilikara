@@ -1,5 +1,7 @@
 @import url("./accent-palette.css");
 
+html { touch-action: manipulation; }
+
 :root {
   --remote-safe-area-top: env(safe-area-inset-top, 0px);
   --remote-safe-area-right: env(safe-area-inset-right, 0px);
@@ -695,7 +697,7 @@ h1 {
 .remote-menu-settings-content {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 6px;
   padding-top: 10px;
 }
 
@@ -2639,6 +2641,18 @@ select:disabled {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+#duplicate-request-dialog {
+  position: fixed;
+  box-sizing: border-box;
+  inset: calc(var(--visible-top) + var(--remote-modal-inset-top))
+    calc(100% - var(--visible-left) - var(--visible-width) + var(--remote-modal-inset-right))
+    calc(100% - var(--visible-top) - var(--visible-height) + var(--remote-modal-inset-bottom))
+    calc(var(--visible-left) + var(--remote-modal-inset-left));
+  width: min(440px, calc(var(--visible-width) - var(--remote-modal-inset-left) - var(--remote-modal-inset-right)));
+  max-height: calc(var(--visible-height) - var(--remote-modal-inset-top) - var(--remote-modal-inset-bottom));
+}
+#duplicate-request-dialog form { display: grid; min-width: 0; gap: var(--panel-header-content-gap); }
+#duplicate-request-message { margin: 0; overflow-wrap: anywhere; line-height: 1.5; }
 .history-export-dialog::backdrop {
   background: var(--modal-backdrop-bg);
   backdrop-filter: blur(var(--modal-backdrop-blur));

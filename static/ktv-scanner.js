@@ -541,9 +541,9 @@
       stop();const ticket=generation;
       if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw failure("camera_secure");
       let timer;
-      const request=navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
-      request.then(value=>{if(!current(ticket))value.getTracks().forEach(t=>t.stop());},()=>{});
       try{
+        const request=navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
+        request.then(value=>{if(!current(ticket))value.getTracks().forEach(t=>t.stop());},()=>{});
         const value=await Promise.race([request,new Promise((_,reject)=>{cancelCamera=reject;timer=setTimeout(()=>reject(failure("camera_permission")),30000);})]);
         if(!current(ticket)){value.getTracks().forEach(t=>t.stop());return;}
         // A permission Activity may hide Android's WebView. Preserve its pending
@@ -558,7 +558,11 @@
           if(current(ticket))frame=requestAnimationFrame(scan);
         }
         frame=requestAnimationFrame(scan);
-      }catch(error){if(current(ticket)){stop();throw failure(error.code||"camera_permission");}}
+      }catch{
+        // Browser DOMException codes (e.g. NotFoundError = 8) are not
+        // scanner message keys. Keep the image-import recovery visible.
+        if(current(ticket)){stop();throw failure("camera_permission");}
+      }
       finally{clearTimeout(timer);if(current(ticket))cancelCamera=null;}
     }
     // Each import paints on its own canvas, so a late step of an older import
@@ -689,7 +693,7 @@
     gallery.addEventListener("click",()=>{imageInput.value="";imageInput.click();});
     capture.addEventListener("click",onCamera);
     for(const input of[imageInput,captureInput])input.addEventListener("change",()=>{const file=input.files&&input.files[0];if(file)onFile(file,input);});
-    return Object.freeze({...scanner,capture,gallery,video,imageInput,captureInput,
+    return Object.freeze({...scanner,capture,gallery,video,imageInput,captureInput,live,
       setDisabled(value){gallery.disabled=value;capture.disabled=value;},
       stop(){scanner.stop();imageInput.value="";captureInput.value="";},
       open(){if(live())return scanner.camera();captureInput.value="";captureInput.click();return Promise.resolve();}

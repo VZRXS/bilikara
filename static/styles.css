@@ -1902,7 +1902,15 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   flex-wrap: wrap;
   gap: 8px 12px;
 }
-.diagnostic-panel-controls > .cache-panel-row { margin: 0; padding: 0; }
+.diagnostic-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.diagnostic-heading > #network-diagnostics-row { width: auto; margin: 0 0 0 auto; padding: 0; border: 0; }
+#user-sync-status { min-width: 0; margin-block: 0; overflow-wrap: anywhere; }
 .diagnostic-panel-controls > .diagnostic-panel-actions { margin-inline-start: auto; }
 
 /* The native Files/share format is an inline maintenance choice. Keep its
@@ -9426,6 +9434,28 @@ body[data-tauri-platform="linux"] .app-shell {
   flex: 0 0 auto;
 }
 
+/* Let each desktop panel wrap as two intact items. The delay, key and
+   volume controls have different intrinsic widths even at one density. */
+:root:not([data-host-platform="android"]):not([data-host-platform="ios"])
+  :is(.app-shell[data-stage-control-density="plain"], .app-shell[data-stage-controls-layout="popup"])
+  .stage-extended-controls > :is(.av-sync-panel, .volume-panel) {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+:root:not([data-host-platform="android"]):not([data-host-platform="ios"])
+  .left-column .stage-extended-controls :is(.av-sync-controls, .volume-controls) {
+  width: max-content;
+  max-width: 100%;
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+}
+:root:not([data-host-platform="android"]):not([data-host-platform="ios"])
+  .stage-extended-controls :is(.av-sync-copy, .volume-copy) {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
 .stage-extended-controls .volume-slider {
   width: 220px;
   flex: 0 1 220px;
@@ -11532,6 +11562,37 @@ body.is-presentation-stage-only #audio-variant-backdrop {
   padding-inline: 20px;
 }
 
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar :is(.presentation-output-panel, .remote-mini-popover) {
+  width: min(390px, calc(100vw - 24px - var(--ios-safe-left, 0px) - var(--ios-safe-right, 0px)));
+}
+/* Constrain the actual card so its shadow stays outside the scrollport. */
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar :is(.presentation-output-panel, .remote-mini-popover-card) {
+  --bottom-clearance: max(var(--mobile-dock-height, 0px), var(--mobile-ime-height, 0px), var(--ios-safe-bottom, 0px));
+  max-height: calc(var(--legacy-vh, 1vh) * 100 - var(--top-control-y, 80px) - var(--bottom-clearance) - 12px);
+  max-height: calc(100dvh - var(--top-control-y, 80px) - var(--bottom-clearance) - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card {
+  grid-auto-rows: max-content;
+}
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions button) {
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading {
+  padding: 14px;
+  min-height: 0;
+  gap: 12px;
+}
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-target-section {
+  padding: 0 14px 14px;
+}
 .topbar .presentation-output-panel .presentation-display-list {
   width: 100%;
 }

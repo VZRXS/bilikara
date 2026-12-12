@@ -1062,10 +1062,10 @@
                   </div>
                   <label class="requester-style-field requester-display-field" for="requester-display-style">
                     <span class="cache-panel-label" data-i18n="settings.requesterDisplayLabel">显示样式</span>
-                    <select id="requester-display-style" class="runtime-settings-select">
+                    <span class="runtime-settings-select-shell"><select id="requester-display-style" class="runtime-settings-select">
                       <option value="badge" data-i18n="settings.requesterBadge">标签</option>
                       <option value="text" data-i18n="settings.requesterText">文字</option>
-                    </select>
+                    </select></span>
                   </label>
                 </div>
                 <div class="cache-panel-row settings-control-row playback-ambience-row">
@@ -1137,9 +1137,10 @@
               </form>
             </section>
             <section class="settings-section" id="user-sync-settings" aria-labelledby="user-sync-heading">
-              <div class="settings-section-heading"><h3 id="user-sync-heading" data-i18n="userSync.title">账号同步</h3></div>
+              <div class="settings-section-heading settings-section-heading-with-status"><h3 id="user-sync-heading" data-i18n="userSync.title">账号同步</h3>
+                <p class="settings-supporting-text settings-section-status" id="user-sync-status" role="status" data-i18n="userSync.unconfigured">未配置</p>
+              </div>
               <div class="settings-section-card settings-form-card">
-                <p class="settings-supporting-text" id="user-sync-status" role="status" data-i18n="userSync.unconfigured">未配置</p>
                 <p class="settings-supporting-text" id="user-sync-privacy" data-i18n="userSync.privacy"></p>
                 <div class="user-sync-tools" id="user-sync-actions" hidden>
                   <button type="button" id="user-sync-toggle" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button"></span></button>
@@ -1259,7 +1260,7 @@
                   </button>
                 </div>
                 <div class="cache-panel-row diagnostic-panel-row">
-                  <div>
+                  <div class="diagnostic-heading">
                     <div class="cache-advanced-label-row cache-contextual-info-region">
                       <p class="cache-panel-label" data-i18n="service.diagnostics">诊断信息</p>
                       <span class="cache-advanced-info">
@@ -1270,8 +1271,6 @@
                           data-i18n="service.diagnosticsHint">不含个人信息</span>
                       </span>
                     </div>
-                  </div>
-                  <div class="diagnostic-panel-controls">
                     <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
                       <label class="cache-preview-field" for="network-diagnostics-toggle">
                         <span data-i18n="network.title">网络诊断</span>
@@ -1279,6 +1278,8 @@
                         <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                       </label>
                     </div>
+                  </div>
+                  <div class="diagnostic-panel-controls">
                     <div class="cache-panel-actions diagnostic-panel-actions">
                     <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="webview-diagnostics-button" hidden>
                       <span data-i18n="service.webviewDiagnostics">WebView 兼容性自检</span>
@@ -2233,7 +2234,7 @@
 
   <dialog id="android-remote-dialog" class="history-export-dialog" aria-labelledby="android-remote-title">
     <div class="selection-modal-head">
-      <h2 id="android-remote-title" data-i18n="remoteMode.scan">扫描 Host 的局域网或公网房间二维码</h2>
+      <h2 id="android-remote-title" data-i18n="remoteMode.scan">扫描 Host 的手机点歌二维码</h2>
       <button type="button" class="banner-close" id="android-remote-close" data-i18n-aria-label="common.close" aria-label="关闭">
         <svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
       </button>
@@ -2243,7 +2244,6 @@
     <p id="android-remote-status" role="status"></p>
     <div class="android-remote-actions">
       <button type="button" class="toolbar-button purek-action" id="android-remote-force" hidden data-i18n="remoteMode.force">仍然切换</button>
-      <button type="button" class="toolbar-button purek-action" id="android-remote-cancel" data-i18n="common.cancel">取消</button>
       <button type="button" class="toolbar-button purek-action purek-primary" id="android-remote-enter" hidden data-i18n="remoteMode.enter">切换到 Remote</button>
     </div>
   </dialog>
@@ -2263,13 +2263,13 @@
             </span>
           </span>
         </div>
+        <button type="button" class="toolbar-button settings-tool-button" id="cast-discover" data-i18n="cast.discover">查找设备</button>
         <button type="button" class="banner-close" id="purek-close" data-i18n-aria-label="common.close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
       <div class="purek-body">
         <section class="purek-receivers" aria-labelledby="cast-devices-title">
           <div class="purek-room-line">
             <h3 id="cast-devices-title" data-i18n="cast.devices">局域网设备</h3>
-            <button type="button" class="toolbar-button purek-action" id="cast-discover" data-i18n="cast.discover">查找设备</button>
           </div>
           <p id="cast-status" role="status" aria-live="polite"></p>
           <button type="button" class="toolbar-button purek-action" id="cast-mark-problem" data-i18n="cast.markProblem" hidden>出问题了</button>
@@ -2289,8 +2289,22 @@
           <p id="cast-gated-mismatch" class="cast-mode-label" role="status" hidden></p>
           <button type="button" class="toolbar-button purek-action" id="cast-cancel-operation" data-i18n="common.cancel" hidden>取消</button>
         </section>
-        <p id="ktv-host-session" role="status" aria-live="polite"></p>
-        <div id="ktv-host-devices" class="ktv-host-devices"></div>
+        <section id="ktv-host-assistance" aria-labelledby="ktv-host-heading">
+          <div class="purek-room-line">
+            <h3 id="ktv-host-heading" data-i18n="ktv.assistance">Remote 协助</h3>
+            <p id="ktv-host-session" role="status" aria-live="polite"></p>
+          </div>
+          <div id="ktv-host-devices" class="ktv-host-devices"></div>
+          <div id="ktv-host-empty" hidden>
+            <p data-i18n="ktv.noDevices">没有可邀请的在线 Remote。请用手机扫描 Host 的 Remote 连接二维码并登记身份。</p>
+            <button type="button" class="toolbar-button purek-action" id="ktv-host-pair" data-i18n="ktv.pair">显示 Remote 连接二维码</button>
+          </div>
+          <div class="purek-assistance-actions">
+            <button type="button" class="toolbar-button purek-action" id="ktv-host-reject" data-i18n="ktv.decline" hidden>拒绝</button>
+            <button type="button" class="toolbar-button purek-action purek-primary" id="ktv-host-approve" data-i18n="ktv.approve" hidden>允许此次扫描</button>
+            <button type="button" class="toolbar-button purek-action" id="ktv-host-cancel" data-i18n="ktv.cancelSession" hidden>取消本次协助</button>
+          </div>
+        </section>
         <div id="ktv-host-local-scan" hidden>
           <div id="ktv-host-scan-view"></div>
         </div>
@@ -2308,24 +2322,15 @@
           <input id="ktv-host-authorization-url" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" hidden>
           <button type="button" class="toolbar-button purek-action" id="ktv-host-copy-authorization" data-i18n="purek.authorize" hidden>复制微信授权链接</button>
         </div>
-        <div id="ktv-host-empty" hidden>
-          <p data-i18n="ktv.noDevices">没有可邀请的在线 Remote。请用手机扫描 Host 的 Remote 连接二维码并登记身份。</p>
-          <button type="button" class="toolbar-button purek-action" id="ktv-host-pair" data-i18n="ktv.pair">显示 Remote 连接二维码</button>
-        </div>
         <details class="purek-dlna-entry" id="purek-dlna-entry">
-          <summary tabindex="0" data-i18n="purek.manualAddress">手动输入设备地址或纯 K 链接</summary>
+          <summary tabindex="0" data-i18n="purek.manualAddress">手动输入设备地址或扫码链接</summary>
           <form id="purek-dlna-form">
-            <input type="url" class="host-text-input" id="purek-dlna-url" required autocomplete="off" spellcheck="false" data-i18n-aria-label="purek.manualAddress" aria-label="设备地址或纯 K 链接" aria-describedby="purek-dlna-hint" placeholder="http://192.168.1.20:8200/description.xml">
+            <input type="url" class="host-text-input" id="purek-dlna-url" required autocomplete="off" spellcheck="false" data-i18n-aria-label="purek.manualAddress" aria-label="设备地址或扫码链接" aria-describedby="purek-dlna-hint" placeholder="http://192.168.1.20:8200/description.xml">
             <button type="submit" class="toolbar-button purek-action purek-primary" id="purek-dlna-connect" data-i18n="purek.connectShort">连接</button>
           </form>
           <label class="purek-confirm-address"><input type="checkbox" id="purek-address-confirmed"><span data-i18n="purek.addressConfirmed">确认链接来自当前门店房台</span></label>
-          <p id="purek-dlna-hint" data-i18n="purek.manualAddressHint">输入设备提供的 DLNA 地址，或当前房台的纯 K 链接并完成授权。连接后，用 DLNA 开关切换播放输出。</p>
+          <p id="purek-dlna-hint" data-i18n="purek.manualAddressHint">输入接收设备的 DLNA 地址或扫码链接。仅在设备要求时完成授权。连接后，用 DLNA 开关切换输出。</p>
         </details>
-        <div class="purek-assistance-actions">
-          <button type="button" class="toolbar-button purek-action" id="ktv-host-reject" data-i18n="ktv.decline" hidden>拒绝</button>
-          <button type="button" class="toolbar-button purek-action purek-primary" id="ktv-host-approve" data-i18n="ktv.approve" hidden>允许此次扫描</button>
-          <button type="button" class="toolbar-button purek-action" id="ktv-host-cancel" data-i18n="ktv.cancelSession" hidden>取消本次协助</button>
-        </div>
         <div id="purek-authorization-step" hidden>
           <div class="purek-room-line">
             <div class="purek-room-title"><strong id="purek-room-name"></strong><span id="purek-output-status" role="status" hidden></span></div>

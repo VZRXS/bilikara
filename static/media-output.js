@@ -49,7 +49,11 @@
       // labels, pending guard and connected Manage/Disconnect behavior.
       nodes.addDevice=document.getElementById("purek-open");
       const scanTool=nodes.addDevice?.closest(".purek-scan-tool");
-      if(scanTool)header.prepend(scanTool);
+      if(scanTool){
+        header.prepend(scanTool);
+        // This is a sibling action, never part of the DLNA label.
+        header.insertBefore(nodes.pipeline,nodes.targets);
+      }
       header.classList.add("purek-settings-controls");
     }
     options.bindHelp?.(header);

@@ -95,6 +95,12 @@
     await waitUntil(()=>snapshot?.state_epoch!==epoch||
       operation==="discover"&&Number(cast().operation_id)>accepted.operation_id||
       !castWorking()&&Number(cast().operation_id)>=accepted.operation_id);
+    if(operation==="discover" && opened && snapshot?.state_epoch===epoch && cast().operation_id===accepted.operation_id){
+      const outcome=cast().discovery_outcome;
+      const count=(cast().renderers?.length||0)+(cast().authorization_required?.length||0);
+      if(outcome==="empty")setAppMessage(t("cast.empty"));
+      else if(count && ["found","gated_only"].includes(outcome))setAppMessage(t("cast.foundCount",{count}));
+    }
     if(operation==="disconnect"&&payload.discovery_operation_id===undefined)await networkPresentation(false);
   }
   async function setDeviceMode(device_key,mode,command="cast.set_device_mode",field="mode"){
@@ -279,7 +285,9 @@
     const blocked=pending||waitingForNetwork()||switching()||castWorking()||selfTest?.busy()||value.self_test?.running||active();
     const discover=discoverButton;
     discover.disabled=Boolean(actions.has(discover)||blocked||snapshot?.connected);
-    text(discover,t(discover.hasAttribute("aria-busy")?"purek.working":"cast.discover"));
+    discover.dataset.i18n=actions.has(discover)||discovering()?"cast.searching":
+      value.discovery_outcome==="failed"?"cast.searchRetry":"cast.discover";
+    text(discover,t(discover.dataset.i18n));
     const mark=byId("cast-mark-problem");
     mark.hidden=!(value.generation>0&&(value.connected||value.phase==="recovering"||waitingForNetwork()))||Boolean(value.self_test?.running);
     mark.disabled=pending||actions.has(mark);
@@ -370,7 +378,7 @@
     const mismatch=byId("cast-gated-mismatch"),other=gatedTarget&&value.room_target&&value.room_target!==gatedTarget?value.room_target:"";
     text(mismatch,other?t("cast.gated.mismatch").replace("{address}",other):"");mismatch.hidden=!other;
     if(value.room_target&&value.room_target===gatedTarget)gatedTarget="";
-    byId("cast-empty").hidden=devices.length>0||gated.length>0;text(byId("cast-empty"),t("cast.empty"));
+    byId("cast-empty").hidden=devices.length>0||gated.length>0||discovering()||Boolean(value.discovery_outcome||value.error_code);text(byId("cast-empty"),t("cast.empty"));
     selfTest?.render();wake();
   }
   const mobile = ["android","ios"].includes(document.documentElement.dataset.hostPlatform);
@@ -550,8 +558,10 @@
       :s?.status==="disconnected"&&s.end_reason==="remote_away_timeout"?"ktv.session.awayExpired"
       :active()&&s?.remote_presence==="away"?"ktv.session.remoteAway"
       :home&&s?.status==="authorization_pending"?"purek.homeHelp":`ktv.session.${s?.status}`;
+    byId("ktv-host-assistance").hidden=mobile&&!s&&!recovery;
     byId("ktv-host-session").textContent=s?t(sessionKey):recovery?t("ktv.recoveryAvailable"):"";
     for(const [id,visible]of[["ktv-host-approve",s?.status==="approval_pending"],["ktv-host-reject",s?.status==="approval_pending"],["ktv-host-cancel",active()&&s?.status!=="approval_pending"]]){byId(id).hidden=!visible;byId(id).disabled=pending;}
+    byId("ktv-host-cancel").parentElement.hidden=!active();
     byId("ktv-host-approve").textContent=t(s?.kind==="resume"?"ktv.approveResume":connected||state.data?.media_output?.target==="purek"?"ktv.approveReplace":"ktv.approve");
     byId("ktv-host-empty").hidden=mobile||assistance.devices.some(device=>device.scan_eligible===true)||active();
     const list=byId("ktv-host-devices"),existing=new Map([...list.children].map(n=>[n.dataset.connectionId,n]));list.hidden=mobile;
@@ -561,7 +571,8 @@
         button.addEventListener("click",()=>void action(button,async()=>{applyAssistance(await request("/api/ktv/host",{operation:"invite",connection_id:device.connection_id}));}));}
       existing.delete(device.connection_id);
       const text=`${device.name} · ${t(device.transport==="internet"?"ktv.internetConnection":"ktv.localConnection")}`;
-      if(button.textContent!==text)button.textContent=text;
+      const label=text+" · "+t(device.scan_eligible===true?"ktv.ask":"ktv.ineligible");
+      if(button.textContent!==label)button.textContent=label;
       button.disabled=pending||active()||device.scan_eligible!==true;
     }
     for(const node of existing.values())node.remove();
@@ -588,6 +599,10 @@
     if(error?.name==="AbortError")return;
     const code=String(error?.code||"");
     if(["camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding"].includes(code)){scanner.stop();}
+    if(!code&&!active()&&!snapshot?.busy&&!castWorking()){
+      setAppMessage(errorText(code),true);
+      return;
+    }
     actionError=code;
     const key=messageKey(code);
     recordHostDiagnosticError(key,code);
@@ -610,7 +625,7 @@
     // dialogs and must stay operable. An inert ancestor cannot be undone below
     // it, so inert the app shell's other children instead of the whole shell.
     const banner=document.getElementById("critical-banner-region"),shell=banner?.parentElement;
-    inert=[...document.body.children].filter(n=>n!==modal&&!["SCRIPT","STYLE","LINK"].includes(n.tagName))
+    inert=[...document.body.children].filter(n=>n!==modal&&n.id!=="app-toast"&&!["SCRIPT","STYLE","LINK"].includes(n.tagName))
       .flatMap(n=>n===shell?[...n.children].filter(child=>child!==banner):[n]).map(n=>[n,n.inert]);inert.forEach(([n])=>{n.inert=true;});
     modal.classList.remove("hidden");paint();byId("purek-close").focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-open");
   }

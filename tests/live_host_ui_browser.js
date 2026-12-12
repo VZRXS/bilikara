@@ -8631,17 +8631,13 @@ async function run() {
       "Remote appearance menu did not retain neutral section state and Host-sized language/theme controls",
       { remoteSettingMetrics, expandedRemoteSettingsBackground },
     );
-    const remoteLanguageInfo = remotePage.locator('[aria-describedby="remote-menu-language-info"]');
-    const remoteThemeInfo = remotePage.locator('[aria-describedby="remote-menu-theme-info"]');
-    await remoteLanguageInfo.click();
-    assert(await remotePage.locator("#remote-menu-language-info").isVisible(), "Remote language explanation did not open from its i button");
-    await remotePage.evaluate(() => closeRemoteContextualInfo());
-    await remoteThemeInfo.click();
-    assert(
-      await remotePage.locator("#remote-menu-theme-info").isVisible(),
-      "Remote theme explanation did not open from its i button",
-    );
-    await remotePage.evaluate(() => closeRemoteContextualInfo());
+    assert(await remotePage.locator("#remote-settings-content .remote-info-button").count() === 0,
+      "Remote appearance labels must not have redundant explanations");
+    const connectionHelp = remotePage.locator('[aria-describedby="remote-connection-status-text"]');
+    await connectionHelp.click();
+    assert(await remotePage.locator("#remote-connection-status-text").isVisible(), "Remote connection help unavailable");
+    await connectionHelp.click();
+    assert(await connectionHelp.getAttribute("aria-expanded") === "false", "Remote help must toggle off");
     await remotePage.locator('#language-switch button[data-language="en"]').click();
     assert(await remoteMenuPanel.isVisible(), "Remote language interaction closed the menu");
     const remoteBrandAfterLanguage = await remotePage.evaluate(() => ({

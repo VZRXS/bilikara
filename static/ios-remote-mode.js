@@ -137,7 +137,7 @@
   // one explicit presentation-closed receipt before allowing its renderer.
   state.iosRemoteSuspended=true;
   const byId = id => document.getElementById("android-remote-"+id);
-  const button=byId("switch"), dialog=byId("dialog"), confirm=byId("enter"), cancel=byId("cancel"), close=byId("close");
+  const button=byId("switch"), dialog=byId("dialog"), confirm=byId("enter"), close=byId("close");
   const surface=byId("scanner"), warning=byId("confirmation"), status=byId("status"), force=byId("force");
   const guard=window.BilikaraExportGuard.createExportGuard([confirm]);
   let target="", ticket=0, active=false, recovering=false, initialState=true, attempt=null, presented=false;
@@ -225,7 +225,8 @@
     confirm.dataset.i18n="remoteMode.enter";confirm.textContent=t("remoteMode.enter");message("");dialog.showModal();
     if(window.isSecureContext&&navigator.mediaDevices?.getUserMedia)void acquire(surface.querySelector(".ktv-scan-capture"),()=>scanner.open());
   });
-  close.addEventListener("click",()=>dialog.close());cancel.addEventListener("click",()=>dialog.close());
+  close.addEventListener("click",()=>dialog.close());
+  window.BilikaraExportGuard.bindBackdropDismiss(dialog,()=>!active&&!recovering&&!guard.isBusy());
   dialog.addEventListener("close",()=>{if(active&&!presented)attempt?.abort();ticket++;scanner.stop();target="";button.focus();});
   window.addEventListener("bilikara:ios-remote-presented",()=>{presented=true;if(dialog.open)dialog.close();});
   document.addEventListener("visibilitychange",()=>{if(document.hidden)scanner.stop();});

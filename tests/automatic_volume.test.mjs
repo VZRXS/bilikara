@@ -120,23 +120,27 @@ async function startFixture(folder, t, { deferPendingAudio = false } = {}) {
   const env = {...isolatedEnvironment(home), ...provider.environment, BILIKARA_LIBAV_COMPANION:companion, NO_PROXY:'127.0.0.1,localhost', no_proxy:'127.0.0.1,localhost', BILIKARA_CF_API_URL:'http://127.0.0.1:1', BILIKARA_CATALOG_SHEETS_URL:'http://127.0.0.1:1/disabled.csv'};
   const executable = await buildNativeHost();
   const host = await RunningHost.start(executable, home, ['--headless','--port','0','--data-dir',data,'--static-dir',path.join(root,'static')], env);
-  t.after(() => host.close());
+  // A restart can reuse the listening port. Verify shutdown exactly once
+  // before the successor binds, even when the test exits early.
+  let shutdown;
+  const stopHost = () => shutdown ??= host.close(releasePending);
+  t.after(stopHost);
   await host.api('/api/session-users/add',{name:'练习者'});
   for (const bvid of bvids) await host.api('/api/playlist/add',{url:`https://www.bilibili.com/video/${bvid}`,allow_repeat:true});
   if (!deferPendingAudio) await waitFor(async () => { const state = await host.api('/api/state'); const items=[state.current_item,...state.playlist]; if(items.some(i=>i?.cache_status==='failed')) assert.fail(JSON.stringify(items.map(i=>({title:i?.title,status:i?.cache_status,message:i?.cache_message})))); return state.current_item?.cache_status === 'ready' && state.playlist.every(i => i.cache_status === 'ready'); }, 'synthetic audio publication', 60000);
-  return {host, provider, executable, env, data, home, releasePending, pendingRequests};
+  return {host, provider, executable, env, data, home, stopHost, pendingRequests};
 }
 
 test('continued session freshly caches and analyzes pending audio after a real Host restart', { timeout: 180000 }, async t => {
   const fixture = await startFixture(await fixtures(), t, { deferPendingAudio: true });
-  const { host, executable, home, data, env, releasePending, pendingRequests } = fixture;
+  const { host, executable, home, data, env, stopHost, pendingRequests } = fixture;
   await host.api('/api/player/volume', {volume_percent:50});
   await host.api('/api/player/automatic-volume', {action:'enable',enabled:true});
   await waitFor(() => pendingRequests.length > 0, 'pending media transfer reaches the real downloader');
   const before = await host.api('/api/state');
   assert.ok([before.current_item,...before.playlist].some(item => item.cache_status !== 'ready'));
   assert.equal(before.automatic_volume.enabled, true);
-  await host.close(releasePending);
+  await stopHost();
   const restarted = await RunningHost.start(executable, home,
     ['--headless','--port','0','--data-dir',data,'--static-dir',path.join(root,'static')], env);
   t.after(() => restarted.close());
@@ -359,7 +363,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   assert.equal(await remoteDialog.locator('[data-auto-resume]').isVisible(),false);
   const openedVolume=Number(await remoteDialog.locator('input[type=number]').inputValue());
   const openedBounds=await remoteDialog.boundingBox();
-  for(const [step,expected] of [[10,openedVolume+10],[-10,openedVolume]]) {
+  for(const [step,expected] of [[10,openedVolume+10],[10,openedVolume+20],[10,openedVolume+30],[-10,openedVolume+20],[-10,openedVolume+10],[-10,openedVolume]]) {
     await remoteDialog.locator(`[data-volume-step="${step}"]`).click();
     await remote.waitForFunction(expected=>state.data.player_settings.volume_percent===expected&&!document.querySelector('.volume-adjust-popover [aria-busy="true"]'),expected);
     const bounds=await remoteDialog.boundingBox();
@@ -438,7 +442,17 @@ test('actual desktop Host calibration, local/public authorization and rendered s
       assert.ok(bounds.x>=7 && bounds.y>=7 && bounds.x+bounds.width<=width-7 && bounds.y+bounds.height<=height-7);
       assert.equal(await help.evaluate(node=>node.matches(':popover-open') && node.contains(document.elementFromPoint(node.getBoundingClientRect().x+12,node.getBoundingClientRect().y+12))),true);
       const row=await popup.locator('.automatic-volume-row').boundingBox();
-      if(role==='remote')assert.ok(row.height<=32.1,'Remote status fits one row');
+      if(role==='remote'){
+        const layout=await popup.locator('.automatic-volume-row').evaluate(node=>{
+          const info=node.querySelector('[data-auto-info]').getBoundingClientRect();
+          const status=node.querySelector('[data-auto-status]');
+          const text=document.createRange();text.selectNodeContents(status);
+          return {target:info.height, lines:new Set([...text.getClientRects()].map(r=>Math.round(r.top))).size,
+            overlaps:info.right>status.getBoundingClientRect().left};
+        });
+        assert.deepEqual(layout,{target:44,lines:1,overlaps:false},JSON.stringify({language,layout,row}));
+        assert.equal(row.height,44,'the touch help button sets exactly one row');
+      }
       const panel=await popup.evaluate(node=>{
         const box=node.getBoundingClientRect(),form=node.querySelector('form').getBoundingClientRect(),css=getComputedStyle(node);
         const insets=[form.left-box.left-parseFloat(css.borderLeftWidth),box.right-form.right-parseFloat(css.borderRightWidth),form.top-box.top-parseFloat(css.borderTopWidth),box.bottom-form.bottom-parseFloat(css.borderBottomWidth)];

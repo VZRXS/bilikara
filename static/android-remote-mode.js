@@ -161,10 +161,10 @@
   if (!available(document.documentElement.dataset, window.BilikaraHostPlatform, navigator.userAgent)) return;
   const platform = window.BilikaraAndroidPlatform.remoteMode;
   const byId = id => document.getElementById("android-remote-" + id);
-  const button = byId("switch"), dialog = byId("dialog"), confirm = byId("enter"), cancel = byId("cancel");
+  const button = byId("switch"), dialog = byId("dialog"), confirm = byId("enter");
   const surface = byId("scanner"), warning = byId("confirmation"), status = byId("status");
   const force = byId("force"), close = byId("close");
-  const guard = window.BilikaraExportGuard.createExportGuard([confirm, force, cancel, close]);
+  const guard = window.BilikaraExportGuard.createExportGuard([confirm, force, close]);
   let failedReceipt, riskConfirmed = false;
   // Reloading this Host tab must not silently acknowledge a receiver failure.
   // The approval itself lives only in the confirmation dialog.
@@ -249,7 +249,7 @@
     confirm.textContent = t("remoteMode.force");
     confirm.focus();
   });
-  cancel.addEventListener("click", () => dialog.close());
+  window.BilikaraExportGuard.bindBackdropDismiss(dialog, () => !guard.isBusy());
   dialog.addEventListener("cancel", event => { if (guard.isBusy()) event.preventDefault(); });
   dialog.addEventListener("close", () => { ticket++; scanner.stop(); target = ""; button.focus(); });
   document.addEventListener("visibilitychange", () => {

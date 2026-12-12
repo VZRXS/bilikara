@@ -1430,11 +1430,11 @@ async function runPrimaryGate(browser, baseUrl, screenshotPath) {
       .screenshot({ path: suffixedPath(screenshotPath, "-japanese-tabs") });
     for (const [metrics, background] of [
       [states.searchSharedResults, "rgb(208, 90, 63)"],
-      [languageMetrics.enDark, "rgb(224, 108, 83)"],
+      [languageMetrics.enDark, "rgb(178, 71, 51)"],
       [languageMetrics.jaBlue, "rgb(0, 210, 255)"],
     ]) {
       assert(metrics.formControls.primaryButton.backgroundColor === background,
-        "Remote primary actions must use the shared theme accent", metrics.formControls.primaryButton);
+        "Remote primary actions must use the shared solid action color", metrics.formControls.primaryButton);
     }
     const selectedAfterLanguage = await page.evaluate(() => ({
       top: state.remoteRequestView,

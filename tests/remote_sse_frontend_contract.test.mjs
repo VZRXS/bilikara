@@ -1245,7 +1245,7 @@ assert.deepEqual(result, {["requests"]: [{["path"]: "/api/player/next", ["payloa
 async test_remote_variant_and_retry_stale_ui_settles_once() {
 let audio_listener, completed, result, retry_listener, script;
 audio_listener = this.source.slice(sourceIndex(this.source, "elements.audioVariantBar.addEventListener(\"click\""), sourceIndex(this.source, "elements.playerControlPanel.addEventListener(\"click\"", sourceIndex(this.source, "elements.audioVariantBar.addEventListener(\"click\"")));
-retry_listener = this.source.slice(sourceIndex(this.source, "elements.currentCacheState?.addEventListener(\"click\""), sourceIndex(this.source, "elements.historyExportImageButton?.addEventListener(\"click\"", sourceIndex(this.source, "elements.currentCacheState?.addEventListener(\"click\"")));
+retry_listener = this.source.slice(sourceIndex(this.source, "elements.currentCacheState?.addEventListener(\"click\""), sourceIndex(this.source, "window.BilikaraPlayStats?.install", sourceIndex(this.source, "elements.currentCacheState?.addEventListener(\"click\"")));
 script = (`
 class FakeElement {
   constructor(dataset = {}) {

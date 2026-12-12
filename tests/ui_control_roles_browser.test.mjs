@@ -31,7 +31,11 @@ function contrast(a, b) {
 // Its ~4.03:1 contrast is a documented normal-text AA limitation, not a 4.5:1
 // pass. Other palettes and neutral/danger controls retain their contrast gates.
 function assertPrimaryPair(control, theme, description) {
-  assert.equal(control.background, control.accent, description + ': uses the original theme accent');
+  if (theme === 'dark') {
+    assert.equal(control.accent, 'rgb(224, 108, 83)', 'retain the brand accent');
+    assert.equal(control.background, 'rgb(178, 71, 51)', description + ': Dark solid action');
+    assert.equal(control.color, 'rgb(255, 255, 255)');
+  } else assert.equal(control.background, control.accent, description + ': uses the original theme accent');
   const ratio = contrast(control.color, control.background);
   if (theme === 'light') {
     assert.equal(control.background, 'rgb(208, 90, 63)', description + ': original Light orange');
@@ -163,7 +167,7 @@ async function settingsGrouping(page, platform, engine) {
         const heading = group && document.getElementById(group.getAttribute('aria-labelledby'));
         const selectBounds=bounds(select), colorBounds=bounds(color.closest('label'));
         return {grouped:Boolean(group&&group.contains(color)&&heading&&heading.textContent.trim()),
-          group:group&&bounds(group),select:selectBounds,color:colorBounds,
+          group:group&&bounds(group),shell:bounds(select.parentElement),select:selectBounds,color:colorBounds,
           distinctRows:colorBounds.bottom<=selectBounds.top+.5,
           overflow:document.documentElement.scrollWidth-innerWidth,
           labelFont:getComputedStyle(select.labels[0].querySelector('.cache-panel-label')).fontSize,
@@ -173,13 +177,17 @@ async function settingsGrouping(page, platform, engine) {
       assert.ok(requester.grouped&&requester.distinctRows,'related requester controls share one named group and separate hit rows: '+JSON.stringify(requester));
       assert.equal(requester.labelFont,requester.colorFont,'requester setting labels use the same text tier');
       assert.ok(requester.overflow<=1&&requester.select.left>=requester.group.left&&requester.select.right<=requester.group.right+1,'requester controls fit narrow/localized groups: '+JSON.stringify(requester));
+      assert.equal(requester.shell.height,34,'compact display-style pill');
       if (platform!=='desktop') assert.ok(requester.select.height>=44,'the compact mobile preference keeps its in-flow touch target');
       await saveEvidence(page,`settings-requester-${engine}-${platform}-${viewport.width}-${language}`,requester);
 
       await revealOwner(page,platform,'#diagnostic-copy-button');
       const diagnostics = await page.locator('#diagnostic-copy-button').evaluate(copy => {
         const group=copy.closest('.diagnostic-panel-row');
-        const heading=group.querySelector('.cache-advanced-label-row').getBoundingClientRect();
+        const heading=group.querySelector('.diagnostic-heading').getBoundingClientRect();
+        const network=group.querySelector('#network-diagnostics-row');
+        const sync=document.querySelector('#user-sync-status');
+        if (!network.closest('.diagnostic-heading') || !sync.closest('.settings-section-heading-with-status') || sync.getAttribute('role')!=='status') throw Error('status and switch must belong to their headings');
         const actions=copy.parentElement.getBoundingClientRect();
         const row=group.getBoundingClientRect();
         const buttons=[...copy.parentElement.querySelectorAll('button,select')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
@@ -409,7 +417,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' clear-history is a 
   await page.unroute('**/api/history/clear');
 });
 
-for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the same original primary pairing and bounded help/scope controls', {skip,timeout:90000}, async t => {
+for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the shared primary pairing and bounded help/scope controls', {skip,timeout:90000}, async t => {
   const {page} = await open(t,engine,'android',{remote:true});
   await page.locator('#gatcha-pool-config-toggle').click();
   await page.waitForFunction(()=>{const n=document.querySelector('[data-gatcha-scope-tabs]');return n&&!n.hidden&&!n.querySelector('button').disabled;});
@@ -502,7 +510,7 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
     await revealOwner(page,platform,'#purek-open');
     await page.locator('#purek-open').click();
     await page.locator('#purek-modal').waitFor({state:'visible'});
-    for(const width of platform==='desktop'?[700]:[360,393])for(const language of ['zh','en','ja'])for(const theme of ['light','dark']){
+    for(const width of platform==='desktop'?[700]:[320,360,393])for(const language of ['zh','en','ja'])for(const theme of ['light','dark']){
       await page.setViewportSize({width,height:844});
       await page.evaluate(({language,theme})=>{setLanguage(language);applyTheme(theme);},{language,theme});
       await page.evaluate(async()=>{
@@ -516,7 +524,9 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
         const tr=title.getBoundingClientRect(),hr=help.getBoundingClientRect(),cr=card.getBoundingClientRect(),close=modal.querySelector('#purek-close').getBoundingClientRect();
         const ts=getComputedStyle(title),cs=getComputedStyle(card);
         const firstLineCenter=tr.top+parseFloat(ts.paddingTop)+parseFloat(ts.lineHeight)/2;
-        return {title:title.textContent,titleInset:tr.top-cr.top-parseFloat(cs.borderTopWidth),
+        const discover=modal.querySelector('#cast-discover').getBoundingClientRect();
+        return {headerFit:discover.height>=44 && discover.left>=hr.right-.5 && discover.right<=close.left+.5 && close.right<=cr.right,
+          title:title.textContent,titleInset:tr.top-cr.top-parseFloat(cs.borderTopWidth),
           centerDelta:hr.top+hr.height/2-firstLineCenter,button:{width:hr.width,height:hr.height,margin:getComputedStyle(help).margin},
           contained:hr.left>=cr.left&&hr.right<=cr.right&&hr.top>=cr.top&&hr.bottom<=cr.bottom,
           separate:hr.right<=close.left||hr.bottom<=close.top||close.bottom<=hr.top,
@@ -528,7 +538,7 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
       assert.ok(Math.abs(geometry.centerDelta)<.5,'help aligns with the first title line, not a wrapped-title block: '+JSON.stringify({platform,language,width,geometry}));
       assert.equal(geometry.titleInset,20,'alignment preserves the shared title inset');
       assert.deepEqual(geometry.button,{width:platform==='desktop'?32:44,height:platform==='desktop'?32:44,margin:'0px'});
-      assert.ok(geometry.contained&&geometry.separate&&geometry.headerGap>=12,JSON.stringify(geometry));
+      assert.ok(geometry.headerFit&&geometry.contained&&geometry.separate&&geometry.headerGap>=12,JSON.stringify(geometry));
       assert.deepEqual(geometry.hitOwners,Array(4).fill('purek-dialog-help'),'help has no separate overlay or neighboring action owner');
       await saveEvidence(page,`scanner-${engine.name()}-${platform}-${width}-${language}-${theme}`,geometry);
     }
@@ -544,8 +554,120 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#purek-modal').isVisible(),true,'dismiss help without closing the acquisition');
     await page.locator('#purek-close').focus();await page.keyboard.press('Shift+Tab');
+    if (await page.locator('#cast-discover').isEnabled()) {
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'cast-discover');
+      await page.keyboard.press('Shift+Tab');
+    }
     assert.equal(await page.evaluate(()=>document.activeElement.id),'purek-dialog-help');
     assert.equal(await page.locator('#purek-dialog-help').evaluate(n=>n.matches(':focus-visible')),true);
     await page.locator('#purek-close').click();await page.locator('#purek-modal').waitFor({state:'hidden'});
+  }
+});
+
+for (const engine of [chromium, webkit]) {
+  test(engine.name() + ' Remote duplicate confirmation stays reachable and repeats only the original selection', {skip, timeout:120000}, async t => {
+    const {page} = await open(t, engine, 'ios', {remote:true});
+    const dialog = page.locator('#duplicate-request-dialog');
+    await page.evaluate(() => {
+      window.requests = [];
+      submitAddRequest = async (url, position, options) => {
+        window.requests.push([url, position, options]);
+        if (!options.allowRepeat) throw Object.assign(new Error('duplicate'), {
+          code:'duplicate_session_request',
+          payload:{active_item:{display_title:'long-title-'.repeat(12)}, session_entry:{request_count:2}},
+        });
+        return {accepted:true};
+      };
+    });
+    for (const [width, height, language, action] of [[320,540,'en','escape'], [360,740,'zh','outside'],
+      [375,667,'ja','close'], [393,844,'zh','cancel'], [430,900,'en','confirm'], [740,320,'ja','confirm']]) {
+      await page.setViewportSize({width,height});
+      await page.evaluate(lang => {
+        setLanguage(lang);
+        document.querySelector('#remote-menu-toggle').focus();
+        window.pendingRequest = submitAddRequestWithDuplicateConfirm('choice', 'next', 'A',
+          {selectedVideoPage:2, selectedAudioPages:[3]});
+      }, language);
+      await dialog.waitFor({state:'visible'});
+      await settled(page);
+      const geometry = await dialog.evaluate(node => {
+        const box = node.getBoundingClientRect(), style = getComputedStyle(node);
+        return {inside:box.top >= 0 && box.bottom <= innerHeight + 1 && box.x >= 0 && box.right <= innerWidth + 1,
+          centered:Math.abs(box.top - parseFloat(style.top) - (innerHeight - box.bottom - parseFloat(style.bottom))) < 2,
+          fits:node.scrollWidth <= node.clientWidth + 1, focused:node.contains(document.activeElement)};
+      });
+      assert.deepEqual(geometry, {inside:true,centered:true,fits:true,focused:true}, JSON.stringify({width,height,geometry}));
+      assert.match(await dialog.innerText(), /long-title-/);
+      if (action === 'escape') await page.keyboard.press('Escape');
+      else if (action === 'outside') await page.touchscreen.tap(2, 2);
+      else if (action === 'close') await dialog.locator('.binding-sheet-close').tap();
+      else await dialog.locator('.history-export-actions [value="' + action + '"]').tap();
+      await dialog.waitFor({state:'hidden'});
+      const result = await page.evaluate(async () => [await window.pendingRequest, window.requests.splice(0), document.activeElement.id]);
+      const request = ['choice', 'next', {requesterName:'A', selectedVideoPage:2, selectedAudioPages:[3]}];
+      assert.equal(result[2], 'remote-menu-toggle');
+      assert.deepEqual(result[1][0], request);
+      assert.equal(result[0].cancelled, action !== 'confirm');
+      assert.equal(result[1].length, action === 'confirm' ? 2 : 1);
+      if (action === 'confirm') assert.deepEqual(result[1][1], ['choice','next',{...request[2], allowRepeat:true}]);
+    }
+  });
+
+  test(engine.name() + ' narrow desktop delay and pitch wrap only at their own content width', {skip, timeout:120000}, async t => {
+    const {page} = await open(t, engine, 'desktop');
+    for (const width of [900,720,1140,900]) {
+      await page.setViewportSize({width,height:1050});
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (await page.isVisible('#stage-controls-toggle') && !await page.isVisible('#av-sync-panel')) await page.click('#stage-controls-toggle');
+      await page.locator('#av-sync-panel').waitFor({state:'visible'});
+      await settled(page);
+      for (const selector of ['#av-sync-panel','#key-shift-panel']) {
+        const row = await page.locator(selector).evaluate(panel => {
+          const a = panel.querySelector('.av-sync-copy').getBoundingClientRect();
+          const b = panel.querySelector('.av-sync-controls').getBoundingClientRect();
+          return {required:a.width + parseFloat(getComputedStyle(panel).columnGap) + b.width,
+            available:panel.getBoundingClientRect().width, inline:b.top < a.bottom && a.top < b.bottom,
+            visible:a.width > 0 && b.width > 0, fits:panel.scrollWidth <= panel.clientWidth + 1};
+        });
+        const evidence = JSON.stringify({width,selector,row});
+        assert.ok(row.visible && row.fits, evidence);
+        assert.equal(row.inline, row.required <= row.available, evidence);
+        if (width === 900) assert.ok(row.inline, evidence);
+        if (width === 720 && selector === '#av-sync-panel') assert.ok(!row.inline, evidence);
+      }
+      assert.ok(await page.evaluate(() => window.__controlMediaNodes.every(node => node.isConnected)));
+    }
+  });
+}
+
+for (const engine of [chromium,webkit]) test(engine.name() + ' phone access and display menus fit short screens without clipping translated actions', {skip,timeout:90000}, async t => {
+  const {page}=await open(t,engine,'ios');
+  for (const [width,height,language,inset] of [[320,568,'en',0],[430,780,'zh',28],[740,360,'ja',0]]) {
+    await page.setViewportSize({width,height});
+    await page.evaluate(({language,inset})=>{
+      setLanguage(language);
+      for(const side of ['left','right']) document.documentElement.style.setProperty('--ios-safe-'+side,inset+'px');
+    },{language,inset});
+    for (const [trigger,id] of [['remote-mini-trigger','remote-mini-popover'],['presentation-settings-toggle','presentation-settings-panel']]) {
+      await page.locator('#'+trigger).tap();
+      await settled(page);
+      const box=await page.locator('#'+id).evaluate(panel=>{
+        const r=panel.getBoundingClientRect(),qr=panel.querySelector('.remote-access-qr')?.getBoundingClientRect();
+        const scroll=[panel,...panel.querySelectorAll('*')].filter(n=>n.clientHeight && n.scrollHeight>n.clientHeight+1 && /auto|scroll/.test(getComputedStyle(n).overflowY));
+        return {left:r.left,right:r.right,bottom:r.bottom,overflow:panel.scrollWidth-panel.clientWidth,
+          qr:qr && [qr.width,qr.height],scrollers:scroll.length,
+          actions:[...panel.querySelectorAll('button')].filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.id)};
+      });
+      const evidence=JSON.stringify({width,id,box});
+      assert.ok(box.left>=inset+11 && box.right<=width-inset-11 && box.bottom<=height-11,evidence);
+      assert.ok(box.overflow<=1 && box.scrollers<=1,evidence);
+      assert.deepEqual(box.actions,[],evidence);
+      if(id==='remote-mini-popover'){
+        assert.deepEqual(box.qr,[160,160]);
+        if(height<=568) assert.equal(box.scrollers,1,evidence);
+      }
+      await page.keyboard.press('Escape');
+      await settled(page);
+    }
   }
 });

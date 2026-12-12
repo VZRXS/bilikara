@@ -40,9 +40,10 @@
     const poor = Boolean(receiver && receiver.poor);
     status.dataset.poor = String(poor);
     advice.hidden = !poor;
-    if (poor && !warned && !document.fullscreenElement && status.offsetWidth && !document.querySelector(".cache-advanced-info.is-visible")) {
-      setCacheAdvancedInfoVisible(status, { pinned: true });
+    if (poor && !warned && !document.fullscreenElement && status.offsetWidth) {
+      // Consume this episode even when another surface owns the screen.
       warned = true;
+      if (!document.querySelector(".cache-advanced-info.is-visible")) setCacheAdvancedInfoVisible(status, { pinned: true });
     }
   }
   function syncVisibility() {

@@ -65,7 +65,7 @@ test('bundled Remote starts the gatcha cover request before showing the result',
     await route.fulfill({json: {ok: true, data: {bvid: 'BV1dice000001', title: 'Builtin draw',
       url: 'https://www.bilibili.com/video/BV1dice000001', cover_url: coverUrl}}});
   }});
-  await page.waitForFunction(() => state.data?.session_user_entries?.length === 1 && !state.remoteIdentityChecking);
+  await page.waitForFunction(() => typeof state !== "undefined" && state.data?.session_user_entries?.length === 1 && !state.remoteIdentityChecking);
   await page.evaluate(async () => {
     applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Builtin fixture', claim: true}));
     state.eventSource?.close();

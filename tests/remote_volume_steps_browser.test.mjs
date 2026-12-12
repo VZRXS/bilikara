@@ -176,3 +176,19 @@ test('Remote volume -/+ stop at 100% while a DLNA receiver owns the volume', {sk
   assert.equal(await plus(page).isDisabled(), true);
   assert.equal(await minus(page).isDisabled(), false);
 });
+
+test('Remote volume editor stays anchored across 100% and back on touch', {skip, timeout:90000}, async t => {
+  const {page,host} = await open(t);
+  await setServerVolume(page, host, 80);
+  await page.locator('#remote-volume-value').tap();
+  const panel = page.locator('.volume-adjust-popover[open]');
+  await panel.waitFor({state:'visible'});
+  await panel.evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+  const start = await panel.boundingBox();
+  for (const step of [10,10,10,-10,-10,-10]) {
+    await panel.locator('[data-volume-step="' + step + '"]').tap();
+    const box = await panel.boundingBox();
+    assert.ok(Math.abs(box.x-start.x) <= 2 && Math.abs(box.y-start.y) <= 2, JSON.stringify({start,box}));
+  }
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).touchAction), 'manipulation');
+});

@@ -46,6 +46,14 @@ test('Android Host permission rejection after hidden still reaches the original 
  assert.equal(e.video.srcObject,null);assert.equal(e.timers.size,0);
 });
 
+test('missing camera with a numeric DOMException code keeps the image recovery hint',async()=>{
+ const e=environment(),scanner=e.scanner.create({video:e.video,onDecode(){},onError:assert.fail});
+ const opening=scanner.camera();
+ e.cameraReject(new DOMException('No device','NotFoundError'));
+ await assert.rejects(opening,error=>error.code==='camera_permission');
+ assert.equal(e.video.srcObject,null);assert.equal(e.timers.size,0);
+});
+
 test('permission result while still backgrounded releases tracks without starting preview or auto-reopening',async()=>{
  const e=environment({dataset:{nativeHost:'true',hostPlatform:'android'}});let stopped=0,played=0;
  e.video.play=async()=>{played++;};
@@ -657,7 +665,7 @@ function remoteScanFixture(t, reply=(_request,view)=>({ok:true,data:view})) {
  const view={connection_id:connectionId,host_epoch:'fixture',revision:1,capabilities:{scan:true,submit:true},
   room:{status:'disconnected'},session:{connection_id:connectionId,request_id:requestId,status:'accepted',remaining_seconds:60}};
  let decode;
- context.BilikaraKtvScanner={...scanner,surface({onDecode}){decode=onDecode;return {stop(){},setDisabled(){}};}};
+ context.BilikaraKtvScanner={...scanner,surface({onDecode}){decode=onDecode;return {capture:node("ktv-capture"),live:()=>true,stop(){},setDisabled(){}};}};
  Object.assign(context.document,{getElementById:node,addEventListener(){}});
  context.document.documentElement.classList={remove(){}};
  Object.assign(context,{t:key=>key,addEventListener(){},MutationObserver:class{observe(){}},AbortController,TextEncoder,

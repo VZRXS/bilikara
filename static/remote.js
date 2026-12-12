@@ -466,6 +466,7 @@ const elements = {
   queueViewButton: document.getElementById("queue-view-button"),
   historyViewButton: document.getElementById("history-view-button"),
   historyExportButton: document.getElementById("history-export-button"),
+  duplicateDialog: document.getElementById("duplicate-request-dialog"),
   historyExportDialog: document.getElementById("history-export-dialog"),
   ktvRemoteDialog: document.getElementById("ktv-remote-modal"),
   historyExportClose: document.getElementById("history-export-close"),
@@ -2706,6 +2707,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   }
   if (
     remoteIdentityModalIsOpen()
+    || elements.duplicateDialog?.open
     || elements.historyExportDialog?.open
     || state.bindingSheetOpen
     || state.gatchaFavlistSheetOpen
@@ -3107,6 +3109,38 @@ async function submitAddRequest(url, position, options = {}) {
   });
 }
 
+let duplicateRequestPending = false;
+function positionDuplicateDialog() {
+  const dialog = elements.duplicateDialog;
+  if (!dialog?.open) return;
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop || 0;
+  const bottom = top + (viewport?.height || innerHeight);
+  const dock = elements.playbackDock?.getBoundingClientRect();
+  const limit = dock?.height && dock.top > top + 150 ? Math.min(bottom, dock.top) : bottom;
+  dialog.style.setProperty("--visible-top", top + "px");
+  dialog.style.setProperty("--visible-height", (limit - top) + "px");
+  dialog.style.setProperty("--visible-left", (viewport?.offsetLeft || 0) + "px");
+  dialog.style.setProperty("--visible-width", (viewport?.width || innerWidth) + "px");
+}
+
+function confirmDuplicateRequest(message) {
+  const dialog = elements.duplicateDialog;
+  if (duplicateRequestPending) return false;
+  closeRemoteContextualInfo();
+  dialog.querySelector("#duplicate-request-message").textContent = message;
+  dialog.returnValue = "";
+  dialog.showModal();
+  duplicateRequestPending = true;
+  positionDuplicateDialog();
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      duplicateRequestPending = false;
+      resolve(dialog.returnValue === "confirm");
+    }, { once: true });
+  });
+}
+
 async function submitAddRequestWithDuplicateConfirm(url, position, requesterName, options = {}) {
   try {
     return {
@@ -3117,7 +3151,7 @@ async function submitAddRequestWithDuplicateConfirm(url, position, requesterName
     if (error.code !== "duplicate_session_request") {
       throw error;
     }
-    const confirmed = window.confirm(
+    const confirmed = await confirmDuplicateRequest(
       duplicateConfirmMessage(
         error.payload?.duplicate_item,
         error.payload?.session_entry,
@@ -10435,7 +10469,7 @@ document.addEventListener("click", (event) => {
       closeRemoteContextualInfo();
       setRemoteContextualInfoVisible(wrap, { pinned: true });
     }
-  } else if (!event.target.closest(".remote-contextual-info-region")) {
+  } else if (!event.target.closest(".remote-tooltip-bubble")) {
     closeRemoteContextualInfo();
   }
 
@@ -10469,7 +10503,10 @@ window.addEventListener("resize", positionAudioVariantPopover);
 window.addEventListener("resize", handlePlaybackSheetViewportChange);
 window.addEventListener("resize", schedulePlaybackDockMarquee);
 window.visualViewport?.addEventListener("resize", handlePlaybackSheetViewportChange);
-window.addEventListener("scroll", scheduleRemoteContextualTooltipPositionSync, true);
+window.addEventListener("blur", () => closeRemoteContextualInfo());
+window.addEventListener("scroll", event => {
+  if (!event.target.closest?.(".remote-tooltip-bubble")) closeRemoteContextualInfo();
+}, true);
 for (const scroller of [elements.playbackSheetBody, elements.playbackSheetPrimary, elements.playbackSheetSecondary]) {
   scroller?.addEventListener("scroll", () => {
     if (state.audioVariantBarExpanded && scroller.contains(elements.audioVariantBar)) {
@@ -11029,6 +11066,13 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
 
 window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { headers: clientHeaders(), signal }) });
 
+window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
+window.addEventListener("resize", positionDuplicateDialog);
+window.visualViewport?.addEventListener("resize", positionDuplicateDialog);
+window.visualViewport?.addEventListener("scroll", positionDuplicateDialog);
+window.addEventListener("pagehide", () => {
+  if (elements.duplicateDialog.open) elements.duplicateDialog.close("cancel");
+});
 elements.historyExportButton?.addEventListener("click", openHistoryExportDialog);
 elements.historyExportClose?.addEventListener("click", closeHistoryExportDialog);
 elements.historyExportDialog?.addEventListener("close", () => {
@@ -11099,6 +11143,10 @@ document.addEventListener("keydown", (event) => {
       event.stopImmediatePropagation();
       closeRemoteIdentityRename();
     }
+    return;
+  }
+  if (elements.duplicateDialog?.open) {
+    if (event.key === "Tab") trapFocusWithin(elements.duplicateDialog, event, elements.duplicateDialog.querySelector("[autofocus]"));
     return;
   }
   if (elements.historyExportDialog?.open) {
@@ -11285,7 +11333,8 @@ function syncRemoteShellInert() {
 
 function anotherRemoteModalIsOpen() {
   return Boolean(
-    elements.historyExportDialog?.open
+    elements.duplicateDialog?.open
+    || elements.historyExportDialog?.open
     || elements.ktvRemoteDialog?.open
     || state.ratingPromptElement
     || remoteIdentityModalIsOpen()
@@ -11531,6 +11580,9 @@ async function startRemoteSession() {
     && !element.closest('[hidden], .hidden') && element.getClientRects().length;
   function sync() {
     const open = [...document.querySelectorAll(selector)].some(visible);
+    const help = document.querySelector(".info-trigger-wrap.is-visible");
+    if (help && (!help.getClientRects().length || help.closest("[inert], .hidden, [hidden]")
+        || (document.querySelector("dialog[open]") && !help.closest("dialog[open]")))) closeRemoteContextualInfo();
     if (open === locked) return;
     locked = open;
     document.documentElement.classList.toggle('remote-modal-scroll-locked', locked);

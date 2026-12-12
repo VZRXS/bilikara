@@ -1268,3 +1268,26 @@ test('pipeline feedback distinguishes prerequisites, cancellation and failures, 
   const messages=await page.evaluate(()=>fixture.messages);
   assert.deepEqual(messages,[dictionary.en['mediaOutput.pipelineCheck.passed']]);
 });
+
+test('management announces a completed search once and keeps failed discovery retryable',async t=>{
+  const page=await openManage(t,{platform:'ios',width:320});
+  const button=page.locator('#cast-discover');
+  for(const [index,outcome] of ['found','empty','failed'].entries()){
+    const operation_id=index+1;
+    await button.click();
+    assert.equal(await button.innerText(),dictionary.zh['cast.searching']);
+    await page.evaluate(({operation_id,outcome})=>{
+      fixture.update({cast:{phase:'discovering',busy:true,operation_id}});
+      fixture.resolve({accepted:true,operation_id});
+      fixture.update({cast:{phase:'idle',busy:false,operation_id,discovery_outcome:outcome,
+        renderers:outcome==='found'?[{device_key:'one',label:'Room'}]:[],
+        error_code:outcome==='failed'?'cast_receiver_unreachable':null}});
+    },{operation_id,outcome});
+    await idle(page,'#cast-discover');
+    await page.evaluate(()=>fixture.update({cast:{position:42}}));
+    assert.equal(await button.isEnabled(),true);
+    assert.equal(await button.innerText(),dictionary.zh[outcome==='failed'?'cast.searchRetry':'cast.discover']);
+    assert.equal(await page.locator('#cast-empty').isVisible(),false);
+  }
+  assert.deepEqual(await page.evaluate(()=>fixture.messages),[dictionary.zh['cast.foundCount'].replace('{count}','1'),dictionary.zh['cast.empty']]);
+});

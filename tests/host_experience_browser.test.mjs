@@ -1632,7 +1632,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       if (role === 'host') setRemoteQrPinned(true);
       else { setRemoteMenuOpen(true); setRemoteSettingsSectionOpen(true); }
     }, role);
-    const id = role === 'host' ? 'internet-remote-mode-description' : 'remote-menu-language-info';
+    const id = role === 'host' ? 'internet-remote-mode-description' : 'remote-connection-status-text';
     const bubble = page.locator(`#${id}`), button = page.locator(`button[aria-describedby="${id}"]`);
     for (const theme of ['light', 'dark', 'blue']) {
       await page.evaluate(theme => applyTheme(theme), theme);
@@ -1752,9 +1752,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.querySelector('.remote-tooltip-bubble.is-visible, .remote-tooltip-bubble.is-closing'));
     }
-    for (const id of ['remote-connection-status-text', 'remote-menu-language-info', 'remote-menu-theme-info']) {
-      await entry(page.locator(`button[aria-describedby="${id}"]`));
-    }
+    assert.equal(await page.locator('#remote-settings-content .remote-info-button').count(), 0);
+    await entry(page.locator('button[aria-describedby="remote-connection-status-text"]'));
     await page.evaluate(() => {
       setRemoteMenuOpen(false);
       state.data.current_item = { id: 'help-song', play_id: 'help-song', display_title: '歌曲', requester_name: 'Alice', cache_status: 'ready' };
@@ -1776,7 +1775,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       renderQueue(state.data.playlist);
     });
     await entry(page.locator('.queue-drag-handle').first());
-    assert.equal(await page.evaluate(() => window.helpEntryFrames.length), 10);
+    assert.equal(await page.evaluate(() => window.helpEntryFrames.length), 8);
     if (fallback) return;
     await page.evaluate(() => {
       window.captureHelpEntry = false;

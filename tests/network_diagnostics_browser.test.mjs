@@ -140,18 +140,31 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     const back = () => page.evaluate(() => window.bilikaraHostBack());
     assert.equal(await back(),true);
     assert.equal(await button.getAttribute('aria-expanded'),'false');
-    // Recovery rearms the automatic advice; the next poor sample opens it over the menu.
+    // Recovery rearms automatic advice. An open menu consumes the next warning without losing telemetry.
     poor = false;
     await page.locator('#network-status[data-poor="false"]').waitFor();
     await access.tap();
     assert.equal(await access.getAttribute('aria-expanded'),'true');
     poor = true;
-    await page.locator('#network-status.is-pinned').waitFor();
-    assert.equal(await back(),true);
+    await page.locator('#network-status[data-poor="true"]').waitFor();
     assert.equal(await button.getAttribute('aria-expanded'),'false');
+    assert.equal(await page.evaluate(() => setCacheAdvancedInfoVisible(document.getElementById('network-status'), {pinned:true})), false);
     assert.equal(await access.getAttribute('aria-expanded'),'true');
     assert.equal(await back(),true);
     assert.equal(await access.getAttribute('aria-expanded'),'false');
+    await page.waitForResponse(r => new URL(r.url()).pathname === endpoint && r.request().method() === 'GET');
+    assert.equal(await button.getAttribute('aria-expanded'),'false','stale advice stays dismissed');
+    await button.tap();
+    assert.equal(await button.getAttribute('aria-expanded'),'true');
+    await access.tap();
+    assert.equal(await button.getAttribute('aria-expanded'),'false');
+    assert.equal(await back(),true);
+    await button.tap();
+    await page.evaluate(() => document.querySelector('#android-remote-dialog').showModal());
+    await page.waitForFunction(() => !document.querySelector('#network-status.is-visible'));
+    assert.equal(await page.evaluate(() => setCacheAdvancedInfoVisible(document.getElementById('network-status'))),false);
+    assert.equal(await page.locator('#android-remote-dialog').isVisible(),true);
+    await page.evaluate(() => document.querySelector('#android-remote-dialog').close());
     const help = page.locator('[aria-describedby="host-av-sync-info"]');
     await help.tap();
     assert.equal(await help.getAttribute('aria-expanded'),'true');

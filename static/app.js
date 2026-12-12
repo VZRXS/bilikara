@@ -11148,6 +11148,7 @@ function setRemoteQrPinned(pinned, { dismissTransient = false } = {}) {
     }
   }
   if (nextPinned) {
+    closeCacheAdvancedInfo();
     state.cacheSettingsOpen = false;
     state.presentationSettingsOpen = false;
     syncCachePanelVisibility();
@@ -11312,7 +11313,9 @@ function compactTopControlPopoverEntries() {
 
 function syncTopControlPopoverPositions() {
   state.topControlPopoverPositionFrame = null;
-  const viewportInset = 12;
+  const rootStyle = getComputedStyle(document.documentElement);
+  const leftInset = 12 + (parseFloat(rootStyle.getPropertyValue("--ios-safe-left")) || 0);
+  const rightInset = 12 + (parseFloat(rootStyle.getPropertyValue("--ios-safe-right")) || 0);
   const popupGap = 8;
   compactTopControlPopoverEntries().forEach(([trigger, popup]) => {
     if (!trigger || !popup) {
@@ -11335,12 +11338,14 @@ function syncTopControlPopoverPositions() {
     if (!popupWidth) return;
     const preferredLeft = triggerRect.right - popupWidth;
     const left = Math.max(
-      viewportInset,
-      Math.min(preferredLeft, window.innerWidth - viewportInset - popupWidth),
+      leftInset,
+      Math.min(preferredLeft, window.innerWidth - rightInset - popupWidth),
     );
     popup.style.left = `${Math.round(left)}px`;
     popup.style.right = "auto";
-    popup.style.top = `${Math.round(triggerRect.bottom + popupGap)}px`;
+    const top = Math.round(triggerRect.bottom + popupGap) + "px";
+    popup.style.top = top;
+    popup.style.setProperty("--top-control-y", top);
   });
 }
 
@@ -11374,7 +11379,27 @@ function resetContextualTooltipPosition(info) {
   });
 }
 
+// The monitoring loop keeps sampling. Only its optional annotation yields
+// to a primary layer. Embedded My settings and the inline tray are page content.
+function networkDetailBlocked() {
+  return state.remoteQrPinned || state.playerFullscreenRemotePinned || state.presentationSettingsOpen
+    || (state.cacheSettingsOpen && !elements.cachePanel.closest("#android-settings-slot"))
+    || (state.stageControlTrayOpen && !stageControlsAreInline())
+    || Boolean(document.querySelector('dialog[open], #confirm-popover:not(.hidden), .selection-modal:not(.hidden), .rating-modal:not(.hidden), .song-detail-view:not(.hidden), [aria-modal="true"]:not([hidden]):not(.hidden):not([aria-hidden="true"]):not(#stage-control-tray)'));
+}
+
+let contextualInfoObserver;
+function closeBlockedNetworkDetail() {
+  const status = document.getElementById("network-status");
+  if (!status?.classList.contains("is-visible") || !networkDetailBlocked()) return;
+  closeCacheAdvancedInfo();
+  // A manual popover can outlive a dialog opening during its exit animation.
+  const tip = document.getElementById("network-status-detail");
+  if (tip?.hidePopover && tip.matches(":popover-open")) tip.hidePopover();
+}
+
 function setCacheAdvancedInfoVisible(info, { pinned = false } = {}) {
+  if (info?.id === "network-status" && networkDetailBlocked()) return false;
   if (!info) {
     return false;
   }
@@ -11399,6 +11424,18 @@ function setCacheAdvancedInfoVisible(info, { pinned = false } = {}) {
   info.classList.toggle("is-pinned", pinned);
   info.querySelector(".cache-advanced-info-button")?.setAttribute("aria-expanded", "true");
   positionContextualTooltip(info);
+  // Watch only while the current help is visible. Dialogs can also open
+  // programmatically, without any pointer or keyboard event.
+  contextualInfoObserver?.disconnect();
+  contextualInfoObserver = new MutationObserver(() => {
+    if (info.id === "network-status" && networkDetailBlocked()) return closeBlockedNetworkDetail();
+    if (!info.isConnected || !info.getClientRects().length || info.closest("[inert], .hidden, [hidden]")
+        || (document.querySelector("dialog[open]") && !info.closest("dialog[open]"))) {
+      closeCacheAdvancedInfo();
+    }
+  });
+  contextualInfoObserver.observe(document.body, {subtree:true, childList:true, attributes:true,
+    attributeFilter:["open","hidden","class","inert","aria-modal","aria-hidden"]});
   return true;
 }
 
@@ -11421,6 +11458,7 @@ function closeCacheAdvancedInfo({ includePinned = true } = {}) {
     info.querySelector(".cache-advanced-info-button")?.setAttribute("aria-expanded", "false");
     resetContextualTooltipPosition(info);
   });
+  if (closed || includePinned) contextualInfoObserver?.disconnect();
   return closed;
 }
 
@@ -12851,6 +12889,7 @@ async function apiPostExactStateCommand(url, payload = {}, options = {}) {
 
 function syncCachePanelVisibility(options = {}) {
   if (globalThis.BilikaraHostLayout?.settingsEmbedded()) state.cacheSettingsOpen = true;
+  if (state.cacheSettingsOpen) closeBlockedNetworkDetail();
   const expanded = String(state.cacheSettingsOpen);
   if (elements.cacheSettingsToggle.getAttribute("aria-expanded") !== expanded) {
     elements.cacheSettingsToggle.setAttribute("aria-expanded", expanded);
@@ -12870,6 +12909,7 @@ function syncCachePanelVisibility(options = {}) {
 }
 
 function syncPresentationPanelVisibility() {
+  if (state.presentationSettingsOpen) closeBlockedNetworkDetail();
   const expanded = String(state.presentationSettingsOpen);
   if (elements.presentationSettingsToggle?.getAttribute("aria-expanded") !== expanded) {
     elements.presentationSettingsToggle?.setAttribute("aria-expanded", expanded);
@@ -25095,7 +25135,7 @@ document.addEventListener("pointerdown", (event) => {
 document.addEventListener("click", (event) => {
   if (event.target.closest("#confirm-popover")) return;
 
-  if (!event.target.closest(".cache-contextual-info-region")) {
+  if (!event.target.closest(".cache-advanced-info-button, .cache-advanced-tooltip")) {
     closeCacheAdvancedInfo();
   }
 
@@ -26415,7 +26455,9 @@ window.addEventListener("resize", () => {
   schedulePlaybackContextualTooltipPositionSync();
   syncAudioVariantOverflow();
 });
-window.addEventListener("scroll", () => {
+window.addEventListener("blur", () => closeCacheAdvancedInfo());
+window.addEventListener("scroll", event => {
+  if (!event.target.closest?.(".cache-advanced-tooltip")) closeCacheAdvancedInfo();
   scheduleConfirmPopoverPositionSync();
   schedulePlaybackContextualTooltipPositionSync();
 }, true);

@@ -135,7 +135,10 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
   assert.equal(await page.evaluate(()=>remoteNativeMessages.length),1);
   assert.equal(await page.evaluate(()=>state.hostPlaybackSession.logicalPlayIntent),false);
   assert.ok(Math.abs(await page.evaluate(()=>state.hostPlaybackSession.video.currentTime)-initial.time)<.5);
-  await page.locator('#android-remote-cancel').click();
+  assert.equal(await page.locator('#android-remote-cancel').count(), 0);
+  await page.mouse.click(3, 3);
+  await page.locator('#android-remote-dialog').waitFor({state:'hidden'});
+  await page.waitForFunction(() => document.activeElement.id === 'android-remote-switch');
   // The native retirement confirmation can stall. Cancel must end only the
   // handoff wait, retain the same teardown fence and never open another sink.
   await page.evaluate(()=>{
@@ -143,7 +146,9 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
     state.localNativeRetirement=remoteRetirementPending;
   });
   await scan();await page.waitForFunction(()=>state.data.remote_mode.active&&state.iosRemoteSuspended);
-  await page.locator('#android-remote-cancel').click();
+  await page.mouse.click(3, 3);
+  assert.equal(await page.locator('#android-remote-dialog').isVisible(), true);
+  await page.locator('#android-remote-close').click();
   await page.waitForFunction(()=>!state.data.remote_mode.active&&!state.iosRemoteSuspended
     &&!document.getElementById('android-remote-enter').disabled);
   assert.equal(await page.evaluate(()=>remoteNativeMessages.length),1);

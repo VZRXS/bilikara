@@ -425,7 +425,9 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
   assert.equal(await page.locator('#android-remote-dialog').isVisible(),true);
   assert.equal(await confirm.isDisabled(),true);
   await confirm.evaluate(el=>el.dispatchEvent(new Event('click')));
-  assert.equal(await page.locator('#android-remote-cancel').isDisabled(),true);
+  assert.equal(await page.locator('#android-remote-close').isDisabled(),true);
+  await page.mouse.click(3,3);
+  assert.equal(await page.locator('#android-remote-dialog').isVisible(), true);
   await page.evaluate(()=>finishRoomDelete());
   await page.locator('#android-remote-dialog').waitFor({state:'hidden'});
   assert.deepEqual(await page.evaluate(()=>modeActions),[
@@ -2306,7 +2308,7 @@ test('Android playback dock, network-output stage and native window theme', {tim
 
 test('Android Remote switch actions and My output group order', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
-  for(const id of ['android-remote-force','android-remote-cancel','android-remote-enter'])
+  for(const id of ['android-remote-force','android-remote-close','android-remote-enter'])
     assert.notEqual(await page.locator('#'+id).evaluate(n=>getComputedStyle(n).borderTopStyle),'outset',`${id} uses the shared button surface`);
   await go(page,'my');
   const order=await page.evaluate(()=>[...document.getElementById('android-my-scroll').children]

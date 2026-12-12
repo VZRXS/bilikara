@@ -374,6 +374,7 @@
 }
 
 @media (max-width: 430px) {
+  html[data-host-layout="portrait"] .remote-access-card.is-management-layout { padding-inline: 14px; }
   .remote-access-card {
     grid-template-columns: minmax(0, 1fr);
   }

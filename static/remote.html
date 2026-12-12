@@ -145,15 +145,8 @@
               <div id="remote-settings-content" class="remote-menu-settings-content hidden">
                 <div class="remote-menu-setting-row">
                   <div class="remote-menu-setting-copy">
-                    <div class="remote-menu-setting-label-row remote-contextual-info-region">
+                    <div class="remote-menu-setting-label-row">
                       <p class="remote-menu-setting-label" data-i18n="top.language">语言</p>
-                      <span class="info-trigger-wrap">
-                        <button type="button" class="remote-info-button" aria-expanded="false"
-                          aria-describedby="remote-menu-language-info" data-i18n-aria-label="common.moreInfo"
-                          aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                        <span class="remote-tooltip-bubble" id="remote-menu-language-info" role="tooltip"
-                          data-i18n="display.languageHint">切换界面显示语言</span>
-                      </span>
                     </div>
                   </div>
                   <div class="mode-switch language-switch" id="language-switch">
@@ -164,15 +157,8 @@
                 </div>
                 <div class="remote-menu-setting-row">
                   <div class="remote-menu-setting-copy">
-                    <div class="remote-menu-setting-label-row remote-contextual-info-region">
+                    <div class="remote-menu-setting-label-row">
                       <p class="remote-menu-setting-label" data-i18n="top.theme">切换主题</p>
-                      <span class="info-trigger-wrap">
-                        <button type="button" class="remote-info-button" aria-expanded="false"
-                          aria-describedby="remote-menu-theme-info" data-i18n-aria-label="common.moreInfo"
-                          aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                        <span class="remote-tooltip-bubble" id="remote-menu-theme-info" role="tooltip"
-                          data-i18n="display.themeHint">切换界面色彩主题</span>
-                      </span>
                     </div>
                   </div>
                   <div class="mode-switch theme-switch" id="theme-switch">
@@ -198,10 +184,10 @@
                   </div>
                   <label class="requester-style-field requester-display-field" for="requester-display-style">
                     <span class="cache-panel-label" data-i18n="settings.requesterDisplayLabel">显示样式</span>
-                    <select id="requester-display-style" class="runtime-settings-select">
+                    <span class="runtime-settings-select-shell"><select id="requester-display-style" class="runtime-settings-select">
                       <option value="badge" data-i18n="settings.requesterBadge">标签</option>
                       <option value="text" data-i18n="settings.requesterText">文字</option>
-                    </select>
+                    </select></span>
                   </label>
                 </div>
               </div>
@@ -1207,6 +1193,19 @@
       </div>
     </div>
 
+    <dialog id="duplicate-request-dialog" class="history-export-dialog" aria-labelledby="duplicate-request-title" aria-describedby="duplicate-request-message">
+      <form method="dialog">
+        <div class="binding-sheet-head">
+          <div class="binding-sheet-heading"><div class="binding-sheet-title-row"><h2 id="duplicate-request-title" data-i18n="request.duplicateTitle">重复点歌</h2></div></div>
+          <button type="submit" value="cancel" class="binding-sheet-close" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        </div>
+        <p id="duplicate-request-message"></p>
+        <div class="history-export-actions">
+          <button type="submit" value="cancel" class="ghost-button" data-i18n="common.cancel" autofocus>取消</button>
+          <button type="submit" value="confirm" class="primary-button" data-i18n="common.confirm">确认</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="ktv-remote-modal" class="history-export-dialog ktv-dialog" aria-labelledby="ktv-remote-title">
       <div class="ktv-dialog-head">
         <div class="ktv-dialog-heading remote-contextual-info-region">
@@ -1215,6 +1214,7 @@
             <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="ktv-transport-info" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
             <span class="remote-tooltip-bubble" id="ktv-transport-info" role="tooltip">
               <span data-i18n="ktv.remoteGuide"></span>
+              <span id="ktv-connection-detail"></span>
               <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。</span>
             </span>
           </span>
@@ -1231,10 +1231,12 @@
       </div>
       <div id="ktv-scanner" hidden>
         <div id="ktv-scan-view"></div>
+        <p id="ktv-photo-fallback" data-i18n="ktv.photoFallback" hidden></p>
         <details id="ktv-advanced"><summary data-i18n="ktv.advanced">已有二维码链接 / DLNA 地址</summary>
-          <label for="ktv-room-url" data-i18n="purek.qrUrl">二维码链接或 DLNA 描述地址</label>
-          <input type="url" id="ktv-room-url" autocomplete="off" spellcheck="false" maxlength="12000" data-i18n-placeholder="purek.paste" placeholder="二维码链接或 DLNA 设备描述地址" />
+          <div class="ktv-address-row">
+          <input type="url" id="ktv-room-url" aria-label="二维码链接或 DLNA 描述地址" data-i18n-aria-label="purek.qrUrl" autocomplete="off" spellcheck="false" maxlength="12000" data-i18n-placeholder="purek.paste" placeholder="二维码链接或 DLNA 设备描述地址" />
           <button type="button" id="ktv-submit-url" class="primary-button" data-i18n="purek.continue">继续</button>
+          </div>
         </details>
       </div>
       <div id="ktv-qr-web" hidden>
@@ -1255,7 +1257,6 @@
       <p id="ktv-remote-error" role="alert" hidden></p>
       <div class="ktv-actions">
         <button type="button" id="ktv-cancel-session" class="ghost-button" data-i18n="ktv.cancelSession">取消本次协助</button>
-        <button type="button" id="ktv-camera" class="ghost-button settings-tool-button" data-i18n="ktv.camera" hidden>扫描二维码</button>
         <button type="button" id="ktv-check" class="primary-button" data-i18n="ktv.check" hidden>我已完成授权 — 检查连接</button>
         <button type="button" id="ktv-rescan" class="ghost-button settings-tool-button" data-i18n="ktv.rescan" hidden>重新扫码</button>
       </div>

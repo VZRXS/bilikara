@@ -229,7 +229,7 @@ test(`${mode==='lan'?'LAN':'public'} Remote handoff ends the assistance and re-e
 
 test('Remote assistance: real camera and photo import of a LeBo H5 code reach the open-link card', async t => {
   const camera=await openRemote(t,{cameraQr:LEBO});
-  await camera.locator('#ktv-camera').click();
+  await camera.locator('#ktv-capture').click();
   await remoteCard(camera,'zh');
   assert.ok(await camera.evaluate(()=>fixtureCameraCalls)>=1);
   const imported=await openRemote(t,{cameraQr:''});

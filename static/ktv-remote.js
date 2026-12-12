@@ -12,7 +12,7 @@
   const scanner=window.BilikaraKtvScanner.surface({root:byId("ktv-scan-view"),prefix:"ktv",translate:t,
     onCamera:()=>void startScanner(),
     onFile:(file,input)=>{const ticket=life;void action(scanner.gallery,()=>scanner.file(file)).finally(()=>{if(ticket===life)input.value="";});},
-    onDecode:raw=>busy?submit(raw,true):action(byId("ktv-camera"),()=>submit(raw,true)),onError:showError});
+    onDecode:raw=>busy?submit(raw,true):action(scanner.capture,()=>submit(raw,true)),onError:showError});
   const lan=()=>window.BilikaraRemoteTransport?.mode!=="internet";
   function binding(){return view?.session?{request_id:view.session.request_id,host_epoch:view.host_epoch}:null;}
   const canScan=()=>view?.capabilities?.scan===true&&room?.connected!==true;
@@ -44,7 +44,8 @@
   }
   function paint(){
     const s=view?.session,status=s?.status,home=room?.room_kind==="home";
-    const label=view?.connection_id?` · ${t(view.transport==="internet"||(!view.transport&&view.confidential)?"ktv.internet":"ktv.lan")} · ${view.connection_id.slice(0,6)}`:"";
+    const label=view?.connection_id?` · ${t(view.transport==="internet"||(!view.transport&&view.confidential)?"ktv.internet":"ktv.lan")}`:"";
+    byId("ktv-connection-detail").textContent=view?.connection_id?view.connection_id.slice(0,6):"";
     byId("ktv-room-status").textContent=t(view?(home&&room.status==="authorization_pending"?"purek.homeReady":`ktv.room.${room?.status||"disconnected"}`):"ktv.room.unavailable")+label;
     const locked=busy||restoring||reconnecting,owned=ownsCandidate();
     byId("ktv-session-status").textContent=notice?t(notice):reconnecting&&active(status)?t("ktv.session.reconnecting")
@@ -65,8 +66,7 @@
     byId("ktv-menu-scan").textContent=t(owned?(home?"purek.continuePairing":"ktv.continueAuthorization"):"ktv.scan");
     byId("ktv-menu-resume").hidden=view?.capabilities?.resume!==true||!view?.recovery_available||active(status);
     byId("ktv-rescan").hidden=active(status)||!canScan();
-    byId("ktv-camera").hidden=status!=="accepted";
-    byId("ktv-camera").disabled=locked||!canScan();
+    byId("ktv-photo-fallback").hidden=scanner.live();
     scanner.setDisabled(locked||!canScan()||status!=="accepted");
     byId("ktv-open-wechat").hidden=!officialUrl||!/MicroMessenger/i.test(navigator.userAgent);
     byId("ktv-share-authorization").hidden=!officialUrl||!window.isSecureContext||typeof navigator.share!=="function";
@@ -250,16 +250,15 @@
   // Native dialogs can stack above an existing export/rating modal. Its older
   // document listener must not trap focus or consume this dialog's Escape.
   document.addEventListener("keydown",event=>{
-    if(!dialog.open||!["Escape","Tab"].includes(event.key))return;
+    if(!dialog.open||document.activeElement?.closest("#duplicate-request-dialog")||!["Escape","Tab"].includes(event.key))return;
     event.stopImmediatePropagation();
     if(event.key==="Escape"){event.preventDefault();if(dialog.querySelector('.info-trigger-wrap.is-visible'))closeRemoteContextualInfo();else exit(true);}
     else trapFocusWithin(dialog,event,byId("ktv-remote-close"));
   },true);
   async function startScanner(){
     if(!canScan()||view?.session?.status!=="accepted")return;
-    await action(byId("ktv-camera"),()=>scanner.open());
+    await action(scanner.capture,()=>scanner.open());
   }
-  byId("ktv-camera").addEventListener("click",()=>void startScanner());
   byId("ktv-submit-url").addEventListener("click",()=>void action(byId("ktv-submit-url"),()=>submit(byId("ktv-room-url").value.trim())));
   byId("ktv-room-url").addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();byId("ktv-submit-url").click();}});
   byId("ktv-check").addEventListener("click",()=>void action(byId("ktv-check"),async()=>presence(await post("ktv.authorization.check",binding()))));

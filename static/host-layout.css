@@ -953,8 +953,15 @@ html[data-host-layout="portrait"][data-host-page="playback"] .app-shell[data-sta
 html[data-host-layout="portrait"] .player-panel > :is(.audio-variant-anchor, .presentation-host-controls) { flex: none; }
 html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
 #android-remote-switch:not([hidden]) {
+  border: var(--top-control-border);
+  border-radius: 11px;
+  background: var(--panel);
   display: inline-grid; place-items: center; width: 44px; min-width: 44px; height: 44px; padding: 0;
 }
+@media (hover: hover) and (pointer: fine) {
+  #android-remote-switch:not([hidden]):hover { background: var(--btn-secondary-bg); }
+}
+#android-remote-switch:not([hidden]):active { background: var(--btn-secondary-bg); }
 #android-remote-switch svg { display: block; width: 24px; height: 24px; }
 #android-remote-switch[hidden], #android-remote-dialog [hidden] { display: none; }
 #android-remote-dialog {
@@ -964,6 +971,8 @@ html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
 #android-remote-dialog h2 { margin: 0 0 12px; font-size: 18px; line-height: 24px; }
 #android-remote-status { overflow-wrap: anywhere; }
 #android-remote-status:empty { display: none; }
+#android-remote-dialog .android-remote-actions { margin-top: 0; }
+#android-remote-dialog .android-remote-actions > button { margin-top: 12px; }
 .android-remote-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 html[data-host-layout="portrait"] .topbar .top-controls { width: auto; flex: 0 0 auto; overflow: visible; gap: 8px; }
 html[data-host-layout="portrait"] .topbar :is(#remote-mini-control, #presentation-settings) {
@@ -1334,7 +1343,8 @@ html[data-host-layout="portrait"] .settings-section > .settings-section-card {
 }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row { padding-block: 12px; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:first-child { padding-top: 0; }
-html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:last-child { padding-bottom: 0; }
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:last-child,
+html[data-host-layout="portrait"] .settings-section-card > .settings-requester-group { padding-bottom: 0; }
 /* Diagnostic subrows end the maintenance group even when a later desktop-only
    subrow stays hidden; two visible subrows keep the ordinary 12px spacing. */
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.cache-panel-subrow { padding-bottom: 0; }
