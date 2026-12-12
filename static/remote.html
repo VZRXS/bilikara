@@ -1174,7 +1174,6 @@
     <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"><span id="remote-toast-message"></span>
       <button type="button" id="remote-issue-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
       <button type="button" id="remote-issue-rescan" class="remote-reconnect-button" hidden data-i18n="remoteMode.rescan">重新扫码</button>
-      <input id="remote-rescan-photo" type="file" accept="image/*" hidden>
     </div>
 
     <div id="remote-identity-modal" class="remote-identity-modal hidden" role="dialog" aria-modal="true" aria-labelledby="remote-identity-title">
@@ -1192,6 +1191,21 @@
         </form>
       </div>
     </div>
+
+    <dialog id="remote-rescan-dialog" class="history-export-dialog ktv-dialog remote-rescan-dialog" aria-labelledby="remote-rescan-title">
+      <div class="ktv-dialog-head">
+        <div class="ktv-dialog-heading remote-contextual-info-region">
+          <h2 id="remote-rescan-title" data-i18n="remote.rescanTitle">扫描 Host 二维码</h2>
+          <span class="info-trigger-wrap" id="remote-rescan-info-wrap" hidden>
+            <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="remote-rescan-info" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+            <span class="remote-tooltip-bubble" id="remote-rescan-info" role="tooltip" data-i18n="remote.rescanLanHint">局域网页面不能直接打开摄像头。请拍照，或从相册选择 Host 二维码。</span>
+          </span>
+        </div>
+        <button type="button" id="remote-rescan-close" class="ghost-button ktv-close" data-i18n-aria-label="common.close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+      </div>
+      <div id="remote-rescan-view"></div>
+      <p id="remote-rescan-status" role="status" aria-live="polite"></p>
+    </dialog>
 
     <dialog id="duplicate-request-dialog" class="history-export-dialog" aria-labelledby="duplicate-request-title" aria-describedby="duplicate-request-message">
       <form method="dialog">

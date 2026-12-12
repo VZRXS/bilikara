@@ -132,7 +132,8 @@ for (const engine of [chromium,webkit]) test(engine.name()+' foreground recovery
   for(const language of ['zh','en','ja']){
     await page.evaluate(language=>setLanguage(language),language);
     assert.equal(await rescan.innerText(),await page.evaluate(()=>t('remoteMode.rescan')));
-    assert.equal(await rescan.getAttribute('aria-label'),await page.evaluate(()=>t('remote.photoRescan')));
+    // The control opens the scan sheet (camera or photo), so its visible label is its name.
+    assert.equal(await rescan.getAttribute('aria-label'),null);
     const toast=page.locator('#app-toast');
     assert.ok((await toast.innerText()).includes(await page.evaluate(()=>t('remote.resumeLanFailed'))));
     for(const node of [toast,rescan,page.locator('#remote-issue-reconnect')]){
@@ -140,6 +141,19 @@ for (const engine of [chromium,webkit]) test(engine.name()+' foreground recovery
       assert.ok(box && box.x>=0 && box.x+box.width<=360,language);
     }
   }
+  // A LAN stream that recovers while the scan sheet is open wins: the sheet
+  // closes without navigating and the page keeps its document.
+  await rescan.click();
+  const sheet=page.locator('#remote-rescan-dialog');
+  await sheet.waitFor({state:'visible'});
+  const url=page.url();
+  hangReads=false; stalled=false;
+  await page.evaluate(()=>dispatchEvent(new Event('online')));
+  await page.waitForFunction(()=>state.eventStreamHealthy);
+  await sheet.waitFor({state:'hidden'});
+  assert.equal(page.url(),url);
+  assert.equal(await page.evaluate(()=>originalDock===document.querySelector('#playback-dock')),true);
+  assert.equal(await page.locator('#remote-issue-rescan').isVisible(),false);
 });
 
 test('Remote reconnect controls wait for a live LAN snapshot and fit a 360px menu', {timeout:45000}, async t => {

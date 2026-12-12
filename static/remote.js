@@ -1409,7 +1409,7 @@ function renderRemoteConnectionStatus() {
     }
     if (state.toastOffersReconnect) {
       if (phase === "connected" && !busy) setAppMessage("");
-      else if (state.lanRecoveryFailed) setTextContent(elements.toastMessage, state.rescanErrorKey || "remote.resumeLanFailed");
+      else if (state.lanRecoveryFailed) setTextContent(elements.toastMessage, "remote.resumeLanFailed");
       else if (state.remoteOfflineToast) setTextContent(elements.toastMessage, "remote.connectionOfflineToast");
     }
   }
@@ -1606,6 +1606,7 @@ window.addEventListener("remote-connection-failed", () => {
   setRemoteConnectionPhase("offline");
 });
 window.addEventListener("remote-connection-ready", () => {
+  closeRescanForRecovery();
   state.finishManualReconnect?.(true);
   state.remoteReconnectNeedsSnapshot = false;
   clearRemoteIssue("remote-connection-offline");
@@ -1614,7 +1615,6 @@ window.addEventListener("remote-connection-ready", () => {
 
 async function reconnectRemote() {
   if (state.finishManualReconnect) return;
-  state.rescanErrorKey = "";
   const transport = window.BilikaraRemoteTransport;
   let timer;
   const completion = new Promise(resolve => {
@@ -3763,8 +3763,8 @@ function connectStateStream() {
         state.foregroundWindow = null;
         if (state.lanRecoveryFailed) {
           state.lanRecoveryFailed = false;
-          state.rescanErrorKey = "";
           setAppMessage("");
+          closeRescanForRecovery();
         }
         state.finishManualReconnect?.(true);
         state.remoteReconnectNeedsSnapshot = false;
@@ -10175,65 +10175,181 @@ if (window.BilikaraRemoteTransport?.leaveBrowserRoom && leaveRoomButton) {
     }
   });
 }
-const rescanPhoto = document.getElementById("remote-rescan-photo");
 const lanRescanButton = document.getElementById("remote-issue-rescan");
-if (!state.remoteModeExitAvailable && lanRescanButton) {
-  lanRescanButton.dataset.i18nAriaLabel = "remote.photoRescan";
+// Browser room re-entry. A secure page (the public HTTPS room, localhost)
+// scans live with the shared camera decoder; plain-HTTP LAN pages cannot open
+// a camera, so the same sheet offers the system camera capture and the photo
+// library. The App hands rescanning to its Host, whose scanner is live.
+const rescanDialog = document.getElementById("remote-rescan-dialog");
+const rescanStatus = document.getElementById("remote-rescan-status");
+const rescanLive = () => window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === "function";
+// round: one opening of the sheet. ticket: the current camera/photo task.
+// idleKey: the message to restore when a task is cancelled (camera failure,
+// missing camera API, or nothing).
+let rescanScanner = null, rescanRound = 0, rescanTicket = 0, rescanCameraFailed = false, rescanOpener = null;
+let rescanIdleKey = "", rescanIdleError = false;
+function rescanMessage(key, isError = false) {
+  if (key) rescanStatus.dataset.i18n = key;
+  else delete rescanStatus.dataset.i18n;
+  rescanStatus.classList.toggle("is-error", Boolean(key && isError));
+  setTextContent(rescanStatus, key || "");
+  if (!key) rescanStatus.textContent = "";
 }
-let rescanButton;
-let scanningPhoto = false;
-function rescanRemote() {
+function rescanError(error) {
+  if (!rescanDialog.open || error?.name === "AbortError") return;
+  const key = error?.copyKey || `ktv.error.${error?.code || "qr_read"}`;
+  if (["camera_permission", "camera_secure"].includes(error?.code)) {
+    rescanCameraFailed = true;
+    rescanIdleKey = key;
+    rescanIdleError = true;
+  }
+  rescanMessage(key, true);
+}
+// A photo decode owns both controls. Opening the camera owns only its own
+// control, so the library stays usable while a permission prompt is pending.
+async function rescanAcquire(control, work, pendingKey, exclusive = true) {
+  if (!control || control.disabled || !rescanDialog.open) return;
+  const ticket = ++rescanTicket;
+  if (exclusive) rescanScanner.setDisabled(true);
+  else control.disabled = true;
+  control.setAttribute("aria-busy", "true");
+  rescanMessage(pendingKey);
+  try {
+    await work();
+  } catch (error) {
+    if (ticket === rescanTicket) rescanError(error);
+  } finally {
+    if (ticket === rescanTicket || !rescanDialog.open) {
+      rescanScanner.setDisabled(false);
+      control.removeAttribute("aria-busy");
+    } else if (!exclusive) {
+      // A newer action (for example a photo) took over; release only this control.
+      control.removeAttribute("aria-busy");
+      if (!rescanScanner.gallery.hasAttribute("aria-busy")) control.disabled = false;
+    }
+  }
+}
+function startRescanCamera() {
+  const capture = rescanScanner.capture;
+  if (!rescanLive() || rescanCameraFailed) {
+    // No live camera here: the capture control opens the system camera.
+    rescanScanner.captureInput.value = "";
+    rescanScanner.captureInput.click();
+    return;
+  }
+  void rescanAcquire(capture, async () => {
+    await rescanScanner.camera();
+    if (rescanDialog.open && !rescanScanner.video.hidden) rescanMessage("remote.rescanAim");
+  }, "remote.rescanStarting", false);
+}
+function enterScannedRoom(raw, round) {
+  // A late decode from a closed or replaced sheet never navigates.
+  if (round !== rescanRound || !rescanDialog.open) return;
+  const result = window.BilikaraKtvScanner.classifyRemoteTarget(raw);
+  if (!result.target) throw Object.assign(new Error(), {copyKey:`remoteMode.${result.kind}`});
+  window.BilikaraRemoteTransport?.forgetRoom?.();
+  closeRescan();
+  // A new invitation on the same public path must start a new document.
+  if (new URL(result.target).pathname === location.pathname && new URL(result.target).origin === location.origin) {
+    history.replaceState(null, "", result.target);
+    location.reload();
+  } else location.assign(result.target);
+}
+function ensureRescanScanner() {
+  if (rescanScanner) return rescanScanner;
+  rescanScanner = window.BilikaraKtvScanner.surface({
+    root: document.getElementById("remote-rescan-view"), prefix: "remote-rescan", translate: t,
+    onDecode: raw => {
+      try { enterScannedRoom(raw, rescanRound); } catch (error) { rescanError(error); }
+    },
+    onError: rescanError,
+    onCamera: startRescanCamera,
+    onFile: (file, input) => void rescanAcquire(input === rescanScanner.captureInput ? rescanScanner.capture : rescanScanner.gallery,
+      () => rescanScanner.file(file), "remote.photoReading").finally(() => { input.value = ""; }),
+  });
+  return rescanScanner;
+}
+function rescanRemote(event) {
   if (state.remoteModeExitAvailable && modeBridge) {
     modeBridge.postMessage(JSON.stringify({action:"rescan-remote-mode"}));
     return;
   }
-  rescanButton = document.querySelector(".internet-remote-join-overlay:not(.hidden) [data-browser-rescan]")
-    || lanRescanButton;
-  if (!scanningPhoto && !rescanButton.disabled) rescanPhoto.click();
+  if (!rescanDialog || rescanDialog.open) return;
+  ensureRescanScanner();
+  rescanRound++;
+  rescanOpener = event?.target instanceof Element ? event.target
+    : document.querySelector(".internet-remote-join-overlay:not(.hidden) [data-browser-rescan]") || lanRescanButton;
+  rescanCameraFailed = false;
+  // Only a plain-HTTP page gets the LAN explanation; a secure page without a
+  // camera API says live scanning is unavailable in this browser.
+  document.getElementById("remote-rescan-info-wrap").hidden = window.isSecureContext;
+  rescanIdleKey = window.isSecureContext && !rescanLive() ? "remote.rescanUnavailable" : "";
+  rescanIdleError = false;
+  rescanMessage(rescanIdleKey);
+  setRemoteMenuOpen(false);
+  retireTransientPlaybackModalForModal();
+  rescanDialog.showModal();
+  document.getElementById("remote-rescan-close").focus({preventScroll:true});
+  if (rescanLive()) startRescanCamera();
+}
+function stopRescanCamera() {
+  rescanTicket++;
+  if (!rescanScanner) return;
+  rescanScanner.stop();
+  rescanScanner.setDisabled(false);
+  for (const control of [rescanScanner.capture, rescanScanner.gallery]) control.removeAttribute("aria-busy");
 }
 window.addEventListener("remote-rescan", rescanRemote);
 lanRescanButton?.addEventListener("click", rescanRemote);
-rescanPhoto?.addEventListener("change", async () => {
-  const file = rescanPhoto.files[0], button = rescanButton;
-  if (!file || !button || button.disabled || scanningPhoto) return;
-  scanningPhoto = true;
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
-  button.dataset.i18n = "remote.photoReading";
-  setTextContent(button, button.dataset.i18n);
-  try {
-    const scanner = window.BilikaraKtvScanner.create({onDecode(raw) {
-      const result = window.BilikaraKtvScanner.classifyRemoteTarget(raw);
-      if (!result.target) throw Object.assign(new Error(), {copyKey:`remoteMode.${result.kind}`});
-      window.BilikaraRemoteTransport?.forgetRoom?.();
-      // A new invitation on the same public path must start a new document.
-      if (new URL(result.target).pathname === location.pathname && new URL(result.target).origin === location.origin) {
-        history.replaceState(null, "", result.target);
-        location.reload();
-      } else location.assign(result.target);
-    }});
-    await scanner.file(file);
-  } catch (error) {
-    const key = error.copyKey || `ktv.error.${error.code || "qr_read"}`;
-    const form = button.closest("form");
-    if (form) {
-      const message = form.querySelector("[data-photo-error]");
-      message.dataset.i18n = key;
-      setTextContent(message, key);
-      message.hidden = false;
-    } else {
-      state.rescanErrorKey = key;
-      setAppMessage(t(key), true, true);
-    }
-  } finally {
-    scanningPhoto = false;
-    rescanPhoto.value = "";
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
-    button.dataset.i18n = "remoteMode.rescan";
-    setTextContent(button, button.dataset.i18n);
+// Release the camera and finish this round before the dialog's asynchronous
+// close event; a later close event of an older round must not touch a new one.
+function closeRescan() {
+  stopRescanCamera();
+  if (!rescanDialog.open) return;
+  rescanRound++;
+  rescanDialog.close();
+}
+// The original room came back (Internet ready, or a LAN snapshot after a
+// failure): the recovered connection wins and a pending scan is abandoned.
+function closeRescanForRecovery() {
+  if (rescanDialog?.open) closeRescan();
+}
+document.getElementById("remote-rescan-close")?.addEventListener("click", closeRescan);
+rescanDialog?.addEventListener("cancel", event => {
+  event.preventDefault();
+  closeRescan();
+});
+rescanDialog?.addEventListener("close", () => {
+  if (rescanDialog.open) return;
+  stopRescanCamera();
+  rescanMessage("");
+  closeRemoteContextualInfo();
+  const opener = rescanOpener;
+  rescanOpener = null;
+  if (opener?.isConnected && opener.getClientRects().length && !opener.disabled && !opener.closest("[inert]")) {
+    opener.focus({preventScroll:true});
   }
 });
+// The topmost sheet owns Tab and Escape; panels beneath it keep their drafts.
+document.addEventListener("keydown", event => {
+  if (!rescanDialog?.open || !["Escape", "Tab"].includes(event.key)) return;
+  event.stopImmediatePropagation();
+  if (event.key === "Escape") {
+    event.preventDefault();
+    if (rescanDialog.querySelector(".info-trigger-wrap.is-visible")) closeRemoteContextualInfo();
+    else closeRescan();
+  } else trapFocusWithin(rescanDialog, event, document.getElementById("remote-rescan-close"));
+}, true);
+// The camera never runs in the background; a sheet still open on return resumes it.
+// A photo decode cancelled by hiding restores the idle message, not "reading".
+function syncRescanVisibility() {
+  if (!rescanDialog?.open || !rescanScanner) return;
+  if (document.hidden) {
+    stopRescanCamera();
+    rescanMessage(rescanIdleKey, rescanIdleError);
+  } else if (rescanLive() && !rescanCameraFailed) startRescanCamera();
+}
+window.addEventListener("pagehide", () => { if (rescanDialog) closeRescan(); });
 elements.remoteMenuToggle?.addEventListener("click", () => {
   setRemoteMenuOpen(!state.remoteMenuOpen);
 });
@@ -11279,6 +11395,7 @@ document.addEventListener("visibilitychange", () => {
   void recoverLanForeground();
   scheduleViewportScaleReset();
 });
+document.addEventListener("visibilitychange", syncRescanVisibility);
 
 window.addEventListener("pageshow", event => {
   if (event?.persisted) {

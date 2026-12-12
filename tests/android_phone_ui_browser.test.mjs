@@ -1,8 +1,10 @@
 import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
-import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {createServer as createHttpsServer} from 'node:https';
+import {createServer as createHttpServer} from 'node:http';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {createRequire} from 'node:module';
@@ -1576,7 +1578,7 @@ async function assertFirstPlayAt(page, position) {
   }
 }
 
-async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false) {
+async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, {launchArgs = [], permissions = []} = {}) {
     const origin='https://rtc.kevinx96.icu';
     const room='R'.repeat(27);
     const entry=origin+initialPath+'#room='+room+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+300000);
@@ -1600,8 +1602,9 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false) 
     // Keep the TLS site on loopback and allow local ICE's multicast DNS candidates.
     browser=await chromium.launch({args:['--no-proxy-server',
       '--host-resolver-rules=MAP rtc.kevinx96.icu 127.0.0.1:'+server.address().port+
-        ', MAP * ~NOTFOUND, EXCLUDE *.local, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
+        ', MAP * ~NOTFOUND, EXCLUDE *.local, EXCLUDE localhost, EXCLUDE 127.0.0.1',...launchArgs]});
     const context=await browser.newContext({viewport:{width:360,height:740},hasTouch:browserOnly,serviceWorkers:'block',ignoreHTTPSErrors:true});
+    if (permissions.length) await context.grantPermissions(permissions,{origin});
     await context.route('**/*',async route=>{
       const url=new URL(route.request().url());
       if (url.origin===origin && route.request().isNavigationRequest()) return route.continue();
@@ -1864,8 +1867,26 @@ test('public Remote explains a live session change and forgets the room on expli
   assert.equal(await page.evaluate(() => signals.length), 0);
 });
 
-test('public Remote scans a room photo, reports decode errors and cancels on a 360px touch screen', async t => {
-  const {page, entry, room} = await hostedRoomPage(t, '/remote.html', 200, true);
+// The browser re-entry sheet: live camera on secure pages, system capture and
+// library on plain HTTP. Room photo decoding keeps its original guarantees.
+const roomInvitation = room => 'https://rtc.kevinx96.icu/remote#room='+room+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+300000);
+// A Y4M clip whose luma plane draws `text` as a QR code, for Chromium's fake camera.
+function qrCameraClip(text, width = 640, height = 480) {
+  const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0,'M');
+  qr.addData(text);
+  qr.make();
+  const count = qr.getModuleCount(), cell = Math.floor(Math.min(width,height) * 0.85 / (count + 8));
+  const size = (count + 8) * cell, left = Math.floor((width - size) / 2), top = Math.floor((height - size) / 2);
+  const luma = Buffer.alloc(width * height, 235);
+  for (let row = 0; row < count; row++) for (let column = 0; column < count; column++) {
+    if (!qr.isDark(row,column)) continue;
+    for (let y = 0; y < cell; y++) luma.fill(16, (top + (row + 4) * cell + y) * width + left + (column + 4) * cell,
+      (top + (row + 4) * cell + y) * width + left + (column + 5) * cell);
+  }
+  const frame = Buffer.concat([Buffer.from('FRAME\n'), luma, Buffer.alloc(width * height / 2, 128)]);
+  return Buffer.concat([Buffer.from(`YUV4MPEG2 W${width} H${height} F5:1 Ip A1:1 C420jpeg\n`), ...Array(5).fill(frame)]);
+}
+async function failedRoomForm(page, entry) {
   await page.goto(entry);
   const form = page.locator('.internet-remote-join-overlay form');
   await form.locator('[name=identity]').fill('Singer');
@@ -1873,54 +1894,184 @@ test('public Remote scans a room photo, reports decode errors and cancels on a 3
   await form.locator('[type=submit]').click();
   const button = form.locator('[data-browser-rescan]');
   await button.waitFor({state:'visible'});
-  const originalReason = await form.locator('[data-room-error]').innerText();
-  const photoError = form.locator('[data-photo-error]');
-  const pick = async file => {
-    const chooser = page.waitForEvent('filechooser');
-    await button.tap();
-    await (await chooser).setFiles(file);
-  };
-  await pick([]);
-  assert.equal(await button.isEnabled(), true);
-  assert.equal(await button.getAttribute('aria-busy'), null);
-  assert.equal(await photoError.isVisible(), false);
-  assert.equal(await form.locator('[data-room-error]').innerText(), originalReason);
+  return {form, button};
+}
+const trackCameraStreams = page => page.addInitScript(() => {
+  window.cameraStreams = [];
+  const devices = navigator.mediaDevices;
+  if (!devices?.getUserMedia) return;
+  const original = devices.getUserMedia.bind(devices);
+  devices.getUserMedia = async constraints => { const stream = await original(constraints); cameraStreams.push(stream); return stream; };
+});
+const liveTracks = page => page.evaluate(() => cameraStreams.flatMap(stream => stream.getTracks()).filter(track => track.readyState === 'live').length);
+async function withinPhone(locator, label) {
+  const box = await locator.boundingBox();
+  assert.ok(box && box.x >= 0 && box.x + box.width <= 360, label);
+  assert.ok(await locator.evaluate(node => node.scrollWidth <= node.clientWidth), label);
+}
+const setHidden = (page, hidden) => page.evaluate(hidden => {
+  Object.defineProperty(document, 'hidden', {configurable:true, get:() => hidden});
+  Object.defineProperty(document, 'visibilityState', {configurable:true, get:() => hidden ? 'hidden' : 'visible'});
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
+// Hold each photo decode at its entry until the test releases it.
+const holdPhotoDecodes = page => page.addInitScript(() => {
+  window.decodedFiles = 0;
+  let wrapped;
+  Object.defineProperty(window, 'BilikaraKtvScanner', {configurable:true, get:() => wrapped, set(scanner) {
+    wrapped = {...scanner, surface(options) {
+      const view = scanner.surface(options);
+      return {...view, async file(file) {
+        window.decodedFiles++;
+        if (window.holdDecode) await new Promise(resolve => { window.continueDecode = resolve; });
+        return view.file(file);
+      }};
+    }};
+  }});
+});
+// A photo decode cancelled by hiding the page must not leave "reading" behind.
+async function hiddenDuringPhoto(page, idleKey) {
+  const gallery = page.locator('#remote-rescan-import'), status = page.locator('#remote-rescan-status');
+  await page.evaluate(() => { window.holdDecode = true; });
+  const blank = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
+  const chooser = page.waitForEvent('filechooser');
+  await gallery.tap();
+  await (await chooser).setFiles({name:'blank.png', mimeType:'image/png', buffer:Buffer.from(blank, 'base64')});
+  await page.waitForFunction(() => document.querySelector('#remote-rescan-status').dataset.i18n === 'remote.photoReading');
+  assert.equal(await gallery.getAttribute('aria-busy'), 'true');
+  await setHidden(page, true);
+  await setHidden(page, false);
+  await page.evaluate(() => { window.holdDecode = false; continueDecode(); });
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => document.querySelector('#remote-rescan-status').dataset.i18n || ''), idleKey);
+  if (idleKey) assert.equal(await status.innerText(), await page.evaluate(key => t(key), idleKey));
+  else assert.equal(await status.isVisible(), false);
+  for (const control of [gallery, page.locator('#remote-rescan-capture')]) {
+    assert.equal(await control.isEnabled(), true);
+    assert.equal(await control.getAttribute('aria-busy'), null);
+  }
+  const again = page.waitForEvent('filechooser');
+  await gallery.tap();
+  await (await again).setFiles([]);
+}
+// The sheet keeps its own panel insets: the status line adds no outer margin.
+// Measure the settled layout: during the open animation the dialog is scaled
+// (e.g. matrix(0.9989…)), which shifts its border box but not clientWidth, so a
+// mixed measurement drifts between 16.3 and 16.6 px with animation timing.
+async function sheetSpacing(page) {
+  const spacing = await page.evaluate(async () => {
+    const dialog = document.getElementById('remote-rescan-dialog');
+    await Promise.all(dialog.getAnimations({subtree:true}).map(animation => animation.finished));
+    // Measure from the dialog's inner (padding) edge, as the panel inset rule does.
+    const frame = dialog.getBoundingClientRect();
+    const sheet = {top:frame.top + dialog.clientTop, bottom:frame.top + dialog.clientTop + dialog.clientHeight,
+      right:frame.left + dialog.clientLeft + dialog.clientWidth};
+    const status = document.getElementById('remote-rescan-status');
+    const style = getComputedStyle(status), box = status.getBoundingClientRect();
+    const close = document.getElementById('remote-rescan-close').getBoundingClientRect();
+    return {transform:getComputedStyle(dialog).transform, marginTop:style.marginTop, marginBottom:style.marginBottom,
+      bottomInset:sheet.bottom - box.bottom, closeTop:close.top - sheet.top, closeRight:sheet.right - close.right};
+  });
+  assert.equal(spacing.transform, 'none', JSON.stringify(spacing));
+  assert.equal(spacing.marginTop, '0px');
+  assert.equal(spacing.marginBottom, '0px');
+  assert.ok(spacing.bottomInset <= 24, JSON.stringify(spacing));
+  // Unrounded values; half a CSS pixel only absorbs device-pixel snapping.
+  assert.ok(Math.abs(spacing.closeTop - 16) < 0.5, JSON.stringify(spacing));
+  assert.ok(Math.abs(spacing.closeRight - 16) < 0.5, JSON.stringify(spacing));
+}
+// A plain-HTTP LAN Remote page (not a secure context) with its static assets.
+async function plainHttpRemote(t) {
+  const assets = path.join(root, 'static');
+  const server = createHttpServer((request, response) => {
+    if (['/remote', '/remote.html'].includes(request.url.split('?')[0])) {
+      response.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end(readFileSync(path.join(assets, 'remote.html')));
+    } else response.writeHead(404).end();
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const origin = 'http://bilikara-lan.test:' + server.address().port;
+  const browser = await chromium.launch({args:['--no-proxy-server', '--host-resolver-rules=MAP bilikara-lan.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
+  t.after(async () => { try { await browser.close(); } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } });
+  const context = await browser.newContext({viewport:{width:360, height:740}, hasTouch:true, serviceWorkers:'block'});
+  await context.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin && route.request().isNavigationRequest()) return route.continue();
+    const file = path.resolve(assets, '.' + url.pathname);
+    if (url.origin !== origin || !file.startsWith(assets + path.sep) || !existsSync(file)) return route.abort();
+    return route.fulfill({path:file});
+  });
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    window.cameraRequests = 0;
+    if (navigator.mediaDevices?.getUserMedia) navigator.mediaDevices.getUserMedia = async () => { window.cameraRequests++; throw new Error('unexpected'); };
+  });
+  await holdPhotoDecodes(page);
+  await page.goto(origin + '/remote');
+  await page.waitForFunction(() => typeof window.setLanguage === 'function' && document.getElementById('remote-rescan-dialog'));
+  assert.equal(await page.evaluate(() => window.isSecureContext), false);
+  return page;
+}
 
+test('public Remote scans a room photo, reports decode errors and cancels on a 360px touch screen', async t => {
+  const {page, entry, room} = await hostedRoomPage(t, '/remote.html', 200, true);
+  // A phone without a usable camera: the live attempt fails at once.
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('no camera', 'NotFoundError'); };
+  });
+  const {form, button} = await failedRoomForm(page, entry);
+  const originalReason = await form.locator('[data-room-error]').innerText();
   // Hold the actual decoder at its entry so duplicate activation is observable.
   await page.evaluate(() => {
     const scanner = window.BilikaraKtvScanner;
     window.decodedFiles = 0;
-    window.BilikaraKtvScanner = {...scanner, create(options) {
-      const decoder = scanner.create(options);
-      return {async file(file) {
+    window.BilikaraKtvScanner = {...scanner, surface(options) {
+      const view = scanner.surface(options);
+      return {...view, async file(file) {
         window.decodedFiles++;
-        if (decodedFiles === 1) await new Promise(resolve => { window.continueDecode = resolve; });
-        return decoder.file(file);
+        if (decodedFiles === 1 && window.holdDecode) await new Promise(resolve => { window.continueDecode = resolve; });
+        return view.file(file);
       }};
     }};
   });
+  await button.tap();
+  const sheet = page.locator('#remote-rescan-dialog'), status = page.locator('#remote-rescan-status');
+  const gallery = page.locator('#remote-rescan-import');
+  await sheet.waitFor({state:'visible'});
+  // This browser has no camera: the live attempt reports it and the library stays usable.
+  await page.waitForFunction(() => document.querySelector('#remote-rescan-status').dataset.i18n === 'ktv.error.camera_permission');
+  const cameraMessage = await status.innerText();
+  const pick = async file => {
+    const chooser = page.waitForEvent('filechooser');
+    await gallery.tap();
+    const picker = await chooser;
+    assert.equal(await picker.element().evaluate(node => node.hasAttribute('capture')), false);
+    await picker.setFiles(file);
+  };
+  await pick([]);
+  assert.equal(await gallery.isEnabled(), true);
+  assert.equal(await gallery.getAttribute('aria-busy'), null);
+  assert.equal(await status.innerText(), cameraMessage);
+  assert.equal(await form.locator('[data-room-error]').innerText(), originalReason);
+
+  await page.evaluate(() => { window.holdDecode = true; });
   const blank = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
   await pick({name:'blank.png', mimeType:'image/png', buffer:Buffer.from(blank,'base64')});
-  assert.equal(await button.isDisabled(), true);
-  assert.equal(await button.getAttribute('aria-busy'), 'true');
-  assert.equal(await button.innerText(), await page.evaluate(() => t('remote.photoReading')));
-  await page.locator('#remote-rescan-photo').dispatchEvent('change');
-  await button.evaluate(node => node.click());
+  assert.equal(await gallery.isDisabled(), true);
+  assert.equal(await gallery.getAttribute('aria-busy'), 'true');
+  assert.equal(await status.innerText(), await page.evaluate(() => t('remote.photoReading')));
+  await page.locator('#remote-rescan-image-input').dispatchEvent('change');
+  await gallery.evaluate(node => node.click());
   assert.equal(await page.evaluate(() => decodedFiles), 1);
   await page.evaluate(() => continueDecode());
-  await photoError.waitFor({state:'visible'});
+  await page.waitForFunction(() => document.querySelector('#remote-rescan-status').dataset.i18n === 'ktv.error.qr_not_found');
   const checkFeedback = async key => {
-    assert.equal(await button.isEnabled(), true);
-    assert.equal(await button.getAttribute('aria-busy'), null);
+    assert.equal(await gallery.isEnabled(), true);
+    assert.equal(await gallery.getAttribute('aria-busy'), null);
     for (const lang of ['zh','en','ja']) {
       await page.evaluate(lang => setLanguage(lang),lang);
-      assert.equal(await photoError.innerText(), await page.evaluate(key => t(key),key));
-      assert.equal(await button.getAttribute('aria-label'), await page.evaluate(() => t('remote.photoRescan')));
-      for (const control of [photoError, button]) {
-        const box = await control.boundingBox();
-        assert.ok(box && box.x >= 0 && box.x + box.width <= 360, lang);
-        assert.ok(await control.evaluate(node => node.scrollWidth <= node.clientWidth),lang);
-      }
+      assert.equal(await status.innerText(), await page.evaluate(key => t(key),key));
+      assert.equal(await gallery.getAttribute('aria-label'), await page.evaluate(() => t('purek.import')));
+      for (const control of [status, gallery, sheet]) await withinPhone(control, lang);
     }
   };
   await checkFeedback('ktv.error.qr_not_found');
@@ -1931,7 +2082,7 @@ test('public Remote scans a room photo, reports decode errors and cancels on a 3
     return {name:'room.gif',mimeType:'image/gif',buffer:Buffer.from(qr.createDataURL(5).split(',')[1],'base64')};
   };
   await pick(photo('unrelated QR code'));
-  await page.waitForFunction(() => document.querySelector('[data-photo-error]').dataset.i18n === 'remoteMode.invalid');
+  await page.waitForFunction(() => document.querySelector('#remote-rescan-status').dataset.i18n === 'remoteMode.invalid');
   await checkFeedback('remoteMode.invalid');
   const invitation = entry.replace(room,'S'.repeat(27));
   await pick(photo(invitation));
@@ -1941,6 +2092,226 @@ test('public Remote scans a room photo, reports decode errors and cancels on a 3
   await form.waitFor({state:'hidden'});
   assert.equal(await page.evaluate(() => document.documentElement.dataset.remoteTransport),'internet');
 });
+
+// Live entry must finish the join, and the old document must have released its camera.
+for (const initialPath of ['/remote.html', '/remote']) test(`public Remote joins a room scanned live from the camera on HTTPS (${initialPath})`, async t => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'bilikara-live-scan-'));
+  t.after(() => rmSync(directory, {recursive:true, force:true}));
+  const invitation = roomInvitation('S'.repeat(27));
+  const clip = path.join(directory, 'room-qr.y4m');
+  writeFileSync(clip, qrCameraClip(invitation));
+  const {page, entry} = await hostedRoomPage(t, initialPath, 200, true,
+    {launchArgs:['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture='+clip]});
+  await trackCameraStreams(page);
+  // The live track count of each document as it unloads; the store survives the navigation.
+  await page.addInitScript(() => addEventListener('pagehide', () => {
+    const live = (window.cameraStreams || []).flatMap(stream => stream.getTracks()).filter(track => track.readyState === 'live').length;
+    const opened = (window.cameraStreams || []).length;
+    localStorage.setItem('test.cameraAtPagehide', JSON.stringify([...JSON.parse(localStorage.getItem('test.cameraAtPagehide') || '[]'), {opened, live}]));
+  }));
+  const {button} = await failedRoomForm(page, entry);
+  // No photo step: the first camera frames carry the invitation. A same-path
+  // invitation replaces the URL and reloads; another path navigates.
+  const loaded = page.waitForEvent('load', {timeout:20000});
+  await button.tap();
+  await loaded;
+  assert.equal(page.url(), invitation);
+  const form = page.locator('.internet-remote-join-overlay form');
+  await form.waitFor({state:'visible'});
+  assert.equal(await page.evaluate(() => document.querySelector('#remote-rescan-dialog').open), false);
+  const unloads = await page.evaluate(() => JSON.parse(localStorage.getItem('test.cameraAtPagehide') || '[]'));
+  assert.deepEqual(unloads.at(-1), {opened:1, live:0}, JSON.stringify(unloads));
+  await form.locator('[name=identity]').fill('Singer');
+  await form.locator('[name=password]').fill('room-password');
+  await form.locator('[type=submit]').click();
+  await form.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.remoteTransport), 'internet');
+  assert.ok(await page.evaluate(() => presences.length >= 1));
+  assert.ok(await page.evaluate(room => localStorage.getItem('bilikara.internetRemote.room.' + room), 'S'.repeat(27)));
+});
+
+test('public Remote closes a pending scan when its original room recovers', async t => {
+  const {page, entry, room} = await hostedRoomPage(t, '/remote.html', 200, true,
+    {launchArgs:['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
+  await trackCameraStreams(page);
+  await page.goto(entry.replace(/expires=\d+$/, 'expires='+(Date.now()+2*3600_000)));
+  const form = page.locator('.internet-remote-join-overlay form');
+  await form.locator('[name=identity]').fill('Singer');
+  await form.locator('[name=password]').fill('room-password');
+  await form.locator('[type=submit]').click();
+  await form.waitFor({state:'hidden'});
+  const roomKey = 'bilikara.internetRemote.room.' + room;
+  const savedRoom = await page.evaluate(key => localStorage.getItem(key), roomKey);
+  assert.ok(savedRoom);
+  await page.clock.install();
+  await page.evaluate(() => { window.hostAbsent = true; window.closeHostPeer(); });
+  await page.waitForFunction(() => typeof window.returnHost === 'function');
+  await page.clock.fastForward(16 * 60_000);
+  await form.waitFor({state:'visible'});
+  await form.locator('[data-browser-rescan]').tap();
+  const sheet = page.locator('#remote-rescan-dialog');
+  await page.locator('#remote-rescan-camera-preview').waitFor({state:'visible'});
+  assert.equal(await liveTracks(page), 1);
+  const url = page.url(), before = await page.evaluate(() => signals.length);
+  await page.evaluate(() => { window.hostAbsent = false; dispatchEvent(new Event('online')); });
+  await form.waitFor({state:'hidden'});
+  await sheet.waitFor({state:'hidden'});
+  assert.equal(await liveTracks(page), 0);
+  assert.equal(await page.evaluate(() => signals.length), before + 1);
+  // A decode that arrives after the recovery belongs to a finished round.
+  await page.evaluate(invitation => enterScannedRoom(invitation, rescanRound - 1), roomInvitation('T'.repeat(27)));
+  await page.clock.fastForward(2000);
+  assert.equal(page.url(), url);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), roomKey), savedRoom);
+});
+
+test('public Remote stops the live camera when the sheet closes, the page hides or unloads', async t => {
+  const {page, entry} = await hostedRoomPage(t, '/remote.html', 200, true,
+    {launchArgs:['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
+  await trackCameraStreams(page);
+  const {button} = await failedRoomForm(page, entry);
+  const sheet = page.locator('#remote-rescan-dialog'), preview = page.locator('#remote-rescan-camera-preview');
+  await button.tap();
+  await preview.waitFor({state:'visible'});
+  await page.waitForFunction(() => document.querySelector('#remote-rescan-status').dataset.i18n === 'remote.rescanAim');
+  assert.equal(await page.evaluate(() => window.isSecureContext), true);
+  assert.equal(await page.locator('#remote-rescan-info-wrap').isVisible(), false);
+  assert.equal(await liveTracks(page), 1);
+  for (const lang of ['zh','en','ja']) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    assert.equal(await page.locator('#remote-rescan-title').innerText(), await page.evaluate(() => t('remote.rescanTitle')));
+    assert.equal(await page.locator('#remote-rescan-status').innerText(), await page.evaluate(() => t('remote.rescanAim')));
+    for (const control of [sheet, page.locator('#remote-rescan-status'), page.locator('#remote-rescan-close')]) await withinPhone(control, lang);
+  }
+  await sheetSpacing(page);
+  await page.locator('#remote-rescan-close').tap();
+  await sheet.waitFor({state:'hidden'});
+  assert.equal(await liveTracks(page), 0);
+  assert.equal(await button.evaluate(node => node === document.activeElement), true);
+
+  // Escape closes at once; reopening right away keeps the new round's camera.
+  await button.tap();
+  await preview.waitFor({state:'visible'});
+  await page.keyboard.press('Escape');
+  assert.equal(await sheet.isVisible(), false);
+  assert.equal(await liveTracks(page), 0);
+  await button.tap();
+  await preview.waitFor({state:'visible'});
+  await page.waitForTimeout(300);
+  assert.equal(await liveTracks(page), 1);
+  await setHidden(page, true);
+  assert.equal(await liveTracks(page), 0);
+  assert.equal(await preview.isHidden(), true);
+  assert.equal(await sheet.isVisible(), true);
+  await setHidden(page, false);
+  await preview.waitFor({state:'visible'});
+  assert.equal(await liveTracks(page), 1);
+  assert.equal(await page.evaluate(() => cameraStreams.length), 4);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true})));
+  assert.equal(await liveTracks(page), 0);
+  assert.equal(await sheet.isVisible(), false);
+});
+
+test('public Remote falls back to the system camera when camera permission is denied', async t => {
+  const {page, entry} = await hostedRoomPage(t, '/remote.html', 200, true);
+  await page.addInitScript(() => {
+    window.cameraRequests = 0;
+    navigator.mediaDevices.getUserMedia = async () => { window.cameraRequests++; throw new DOMException('denied', 'NotAllowedError'); };
+  });
+  await holdPhotoDecodes(page);
+  const {button} = await failedRoomForm(page, entry);
+  await button.tap();
+  const status = page.locator('#remote-rescan-status'), capture = page.locator('#remote-rescan-capture');
+  await page.waitForFunction(() => document.querySelector('#remote-rescan-status').dataset.i18n === 'ktv.error.camera_permission');
+  assert.equal(await page.evaluate(() => cameraRequests), 1);
+  assert.equal(await capture.isEnabled(), true);
+  assert.equal(await capture.getAttribute('aria-busy'), null);
+  for (const lang of ['zh','en','ja']) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    assert.equal(await status.innerText(), await page.evaluate(() => t('ktv.error.camera_permission')));
+    await withinPhone(status, lang);
+  }
+  await sheetSpacing(page);
+  await hiddenDuringPhoto(page, 'ktv.error.camera_permission');
+  // A denied camera is not asked again: the capture control opens the system camera.
+  const chooser = page.waitForEvent('filechooser');
+  await capture.tap();
+  const picker = await chooser;
+  assert.equal(await picker.element().getAttribute('capture'), 'environment');
+  assert.equal(await page.evaluate(() => cameraRequests), 1);
+});
+
+test('public Remote explains a browser without a camera API on a secure page', async t => {
+  const {page, entry} = await hostedRoomPage(t, '/remote.html', 200, true);
+  await page.addInitScript(() => { delete Object.getPrototypeOf(navigator.mediaDevices).getUserMedia; });
+  const {button} = await failedRoomForm(page, entry);
+  await button.tap();
+  await page.locator('#remote-rescan-dialog').waitFor({state:'visible'});
+  assert.equal(await page.evaluate(() => window.isSecureContext && typeof navigator.mediaDevices.getUserMedia), 'undefined');
+  assert.equal(await page.locator('#remote-rescan-info-wrap').isVisible(), false);
+  for (const lang of ['zh','en','ja']) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    assert.equal(await page.locator('#remote-rescan-status').innerText(), await page.evaluate(() => t('remote.rescanUnavailable')));
+    await withinPhone(page.locator('#remote-rescan-status'), lang);
+  }
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#remote-rescan-capture').tap();
+  assert.equal(await (await chooser).element().getAttribute('capture'), 'environment');
+});
+
+test('LAN Remote over plain HTTP offers system camera capture and the library with an explanation', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => window.dispatchEvent(new Event('remote-rescan')));
+  const sheet = page.locator('#remote-rescan-dialog'), info = page.locator('#remote-rescan-info-wrap');
+  await sheet.waitFor({state:'visible'});
+  assert.equal(await info.isVisible(), true);
+  assert.equal(await page.locator('#remote-rescan-camera-preview').isHidden(), true);
+  assert.equal(await page.locator('#remote-rescan-status').isVisible(), false);
+  for (const lang of ['zh','en','ja']) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    assert.equal(await page.locator('#remote-rescan-info').innerText(), await page.evaluate(() => t('remote.rescanLanHint')));
+    for (const control of [sheet, info, page.locator('#remote-rescan-capture'), page.locator('#remote-rescan-import')]) await withinPhone(control, lang);
+  }
+  await info.locator('.remote-info-button').tap();
+  const bubble = page.locator('#remote-rescan-info');
+  await bubble.waitFor({state:'visible'});
+  const bubbleBox = await bubble.boundingBox();
+  assert.ok(bubbleBox && bubbleBox.x >= 0 && bubbleBox.x + bubbleBox.width <= 360);
+  const choose = async control => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator(control).tap();
+    const picker = await chooser;
+    await picker.setFiles([]);
+    return picker.element().evaluate(node => ({capture:node.getAttribute('capture'), accept:node.getAttribute('accept')}));
+  };
+  assert.deepEqual(await choose('#remote-rescan-capture'), {capture:'environment', accept:'image/*'});
+  assert.deepEqual(await choose('#remote-rescan-import'), {capture:null, accept:'image/*'});
+  assert.equal(await page.evaluate(() => cameraRequests), 0);
+  await hiddenDuringPhoto(page, '');
+});
+
+test('LAN scan sheet owns Tab and Escape above the registration panel and keeps its draft', async t => {
+  const page = await plainHttpRemote(t);
+  const identity = page.locator('#remote-identity-modal'), input = page.locator('#remote-identity-input');
+  await identity.waitFor({state:'visible'});
+  await input.fill('草稿名字');
+  await page.evaluate(() => window.dispatchEvent(new Event('remote-rescan')));
+  const sheet = page.locator('#remote-rescan-dialog');
+  await sheet.waitFor({state:'visible'});
+  const insideSheet = () => page.evaluate(() => document.getElementById('remote-rescan-dialog').contains(document.activeElement));
+  for (let i = 0; i < 6; i++) { await page.keyboard.press('Tab'); assert.equal(await insideSheet(), true, 'Tab ' + i); }
+  for (let i = 0; i < 6; i++) { await page.keyboard.press('Shift+Tab'); assert.equal(await insideSheet(), true, 'Shift+Tab ' + i); }
+  await page.locator('#remote-rescan-info-wrap .remote-info-button').tap();
+  await page.locator('#remote-rescan-info').waitFor({state:'visible'});
+  await page.keyboard.press('Escape');
+  await page.locator('#remote-rescan-info').waitFor({state:'hidden'});
+  assert.equal(await sheet.isVisible(), true);
+  await page.keyboard.press('Escape');
+  await sheet.waitFor({state:'hidden'});
+  assert.equal(await identity.isVisible(), true);
+  assert.equal(await input.inputValue(), '草稿名字');
+});
+
 test('foreground recovery after the public budget expires shows actionable localized failure and rejoins once', async t=>{
   const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
   await page.goto(entry.replace('#','?browser#').replace(/expires=\d+$/, 'expires='+(Date.now()+2*3600_000)));

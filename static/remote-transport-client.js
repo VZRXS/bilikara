@@ -326,15 +326,10 @@
           button.className = "ghost-button";
           button.dataset.browserRescan = "";
           button.dataset.i18n = "remoteMode.rescan";
-          button.dataset.i18nAriaLabel = "remote.photoRescan";
-          button.setAttribute("aria-label", translatedCopy("remote.photoRescan", "从照片重新扫码"));
           button.textContent = translatedCopy("remoteMode.rescan", "重新扫码");
           button.addEventListener("click", () => global.dispatchEvent(new Event("remote-rescan")));
           state.connectButton.parentElement.appendChild(button);
-        } else if (!state.connectionIsError) {
-          rescan?.remove();
-          state.overlay.querySelector("[data-photo-error]").hidden = true;
-        }
+        } else if (!state.connectionIsError) rescan?.remove();
       }
     }
     if (message) global.dispatchEvent(new CustomEvent("remote-connection-message", {
@@ -375,7 +370,6 @@
         <form class="remote-identity-form">
           <input id="internet-join-identity" name="identity" type="text" maxlength="24" autocomplete="nickname" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" required>
           <input id="internet-join-password" name="password" type="password" minlength="4" maxlength="32" autocomplete="current-password" aria-label="房间密码" data-i18n-aria-label="internetRemote.password" data-i18n-placeholder="internetRemote.passwordPlaceholder" placeholder="输入房间密码" required>
-          <p data-photo-error role="status" hidden></p>
           <div class="remote-identity-actions"><button type="submit" class="primary-button" data-i18n="internetRemote.connect">连接</button></div>
         </form>
       </div>`;

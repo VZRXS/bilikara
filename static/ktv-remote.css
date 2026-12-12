@@ -34,3 +34,7 @@
 #ktv-remote-error:not([hidden]) {color:var(--danger-text,var(--accent));}
 html.ktv-modal-open,html.ktv-modal-open body {overflow:hidden;overflow-anchor:none;}
 #ktv-open-wechat {overflow-wrap:anywhere;color:var(--accent);}
+/* Remote room re-entry scanner: the empty status line reserves no space. */
+#remote-rescan-status {margin:0;}
+#remote-rescan-status:empty {display:none;}
+#remote-rescan-status.is-error {color:var(--danger-text,var(--accent));}
