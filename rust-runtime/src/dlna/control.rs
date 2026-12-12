@@ -36,6 +36,8 @@ pub struct StartRequest<'a> {
 #[derive(Clone, Copy)]
 pub enum DeliveryPolicy {
     RetryOnce,
+    // Give an automatic live URI one uninterrupted receiver request window.
+    AutoLive,
     // The selected track is committed only after bytes reach the receiver.
     CandidateTrack,
     RestoreTrack,
@@ -50,6 +52,7 @@ pub struct StartResult {
     pub protocol_info_state: ProtocolInfoState,
 }
 
+#[derive(Clone)]
 pub struct ControlClient {
     renderer: Renderer,
     client: reqwest::Client,
@@ -191,6 +194,7 @@ impl ControlClient {
                     action,
                     SoapAction::GetProtocolInfo
                         | SoapAction::GetTransportInfo
+                        | SoapAction::GetMediaInfo
                         | SoapAction::GetPositionInfo
                         | SoapAction::GetVolume
                         | SoapAction::SetVolume
@@ -258,11 +262,28 @@ impl ControlClient {
         cancel: &CancellationToken,
         delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
     ) -> Operation<StartResult> {
+        self.start_observed(request, cancel, delivery, None).await
+    }
+
+    pub(crate) async fn start_observed(
+        &self,
+        request: StartRequest<'_>,
+        cancel: &CancellationToken,
+        delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
+        transition: Option<diagnostics::TransitionTrace>,
+    ) -> Operation<StartResult> {
         let mut stages = Vec::new();
         let since = Instant::now();
         let deadline = matches!(delivery, Some((_, _, DeliveryPolicy::CandidateTrack)))
             .then(|| tokio::time::Instant::now() + CANDIDATE_DELIVERY_LIMIT);
-        let start = self.start_inner(request, cancel, delivery, deadline, &mut stages);
+        let start = self.start_inner(
+            request,
+            cancel,
+            delivery,
+            deadline,
+            &mut stages,
+            transition.as_ref(),
+        );
         let result = if let Some(deadline) = deadline {
             match tokio::time::timeout_at(deadline, start).await {
                 Ok(result) => result,
@@ -300,6 +321,7 @@ impl ControlClient {
         delivery: Option<(&cast_http::CastEndpoint, u64, DeliveryPolicy)>,
         candidate_deadline: Option<tokio::time::Instant>,
         stages: &mut Vec<StageResult>,
+        transition: Option<&diagnostics::TransitionTrace>,
     ) -> Result<StartResult, DlnaError> {
         if cancel.is_cancelled() {
             return Err(DlnaError::new(ErrorCode::Cancelled));
@@ -343,20 +365,45 @@ impl ControlClient {
         };
         let protocol_info = choose_mpeg_ts_protocol_info(&entries);
         let metadata = build_didl(request.uri, request.title, &protocol_info, request.file);
+        let auto_live = matches!(delivery, Some((_, _, DeliveryPolicy::AutoLive)));
+        let mut readback_started = false;
         for attempt in 1..=2 {
             let confirm_by = candidate_deadline
                 .filter(|_| attempt == 2)
                 .map(|deadline| deadline - RETRY_SET_PLAY_AND_BODY);
-            self.stop_for_start(cancel, stages, confirm_by).await?;
+            if let Some(trace) = transition {
+                trace.start();
+            }
+            self.stop_for_start(cancel, stages, confirm_by, transition)
+                .await?;
             let receipt = delivery.map(|(endpoint, generation, policy)| {
-                endpoint.expect_get(generation, !matches!(policy, DeliveryPolicy::RetryOnce))
+                if let Some(trace) = transition {
+                    endpoint.observe_get(generation, trace.clone());
+                }
+                endpoint.expect_get(
+                    generation,
+                    matches!(
+                        policy,
+                        DeliveryPolicy::CandidateTrack | DeliveryPolicy::RestoreTrack
+                    ),
+                )
             });
             // A receiver can pull as soon as SetURI arrives, or wait for Play.
             // A slow SetURI acknowledgement must not consume the latter's window.
             let play_sent = self
                 .set_and_play(request.uri, &metadata, cancel, stages)
                 .await?;
-            let deadline = play_sent + Duration::from_secs(3);
+            // Keep diagnostic SOAP traffic out of the SetURI/Play exchange.
+            let _observer = transition
+                .filter(|_| receipt.is_some())
+                .map(|trace| self.sample_until_get(trace.clone()));
+            if let Some(trace) = transition
+                && !readback_started
+            {
+                self.observe_current_uri(request.uri, cancel.clone(), trace.clone());
+                readback_started = true;
+            }
+            let deadline = play_sent + Duration::from_secs(if auto_live { 10 } else { 3 });
             let Some(receipt) = receipt else { break };
             let late = match delivery {
                 Some((endpoint, generation, DeliveryPolicy::RetryOnce)) if attempt == 2 => {
@@ -388,7 +435,7 @@ impl ControlClient {
             let mut stage = StageResult::new(Stage::DeliveryConfirmation, since, None, &result)
                 .for_device(&self.renderer.context);
             stage.attempt = attempt;
-            if !accepted && attempt == 1 {
+            if !accepted && attempt == 1 && !auto_live {
                 stage.disposition = Disposition::Retrying;
                 stages.push(stage);
                 continue;
@@ -403,11 +450,55 @@ impl ControlClient {
         })
     }
 
+    fn sample_until_get(&self, trace: diagnostics::TransitionTrace) -> tokio_util::sync::DropGuard {
+        let client = self.clone();
+        let cancel = CancellationToken::new();
+        let guard = cancel.clone().drop_guard();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                }
+                if !trace.awaiting_get() {
+                    break;
+                }
+                let poll = client.get_transport_info(&cancel).await;
+                if !cancel.is_cancelled() {
+                    trace.capture(poll.result.ok());
+                }
+            }
+        });
+        guard
+    }
+
+    fn observe_current_uri(
+        &self,
+        uri: &str,
+        cancel: CancellationToken,
+        trace: diagnostics::TransitionTrace,
+    ) {
+        let client = self.clone();
+        let sent = uri.to_owned();
+        tokio::spawn(async move {
+            let reply = client
+                .transport(SoapAction::GetMediaInfo, &[("InstanceID", "0")], &cancel)
+                .await;
+            let reported = reply
+                .result
+                .ok()
+                .and_then(|body| dlna_policy::parse_current_uri(&body).ok());
+            trace.readback(diagnostics::UriCheck::compare(&sent, reported.as_deref()));
+        });
+    }
+
     async fn stop_for_start(
         &self,
         cancel: &CancellationToken,
         stages: &mut Vec<StageResult>,
         confirm_by: Option<tokio::time::Instant>,
+        transition: Option<&diagnostics::TransitionTrace>,
     ) -> Result<(), DlnaError> {
         let mut stopping = self.stop(cancel).await;
         if let Err(error) = &stopping.result {
@@ -426,6 +517,9 @@ impl ControlClient {
         let confirm = async {
             loop {
                 let mut poll = self.get_transport_info(cancel).await;
+                if let Some(trace) = transition {
+                    trace.capture(poll.result.as_ref().ok().copied());
+                }
                 if matches!(
                     poll.result,
                     Ok(TransportState::Stopped | TransportState::NoMedia)

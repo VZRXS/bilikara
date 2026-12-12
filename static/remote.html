@@ -219,6 +219,7 @@
                 <p id="ktv-menu-guidance" data-i18n="ktv.remoteGuide">需要 Host 批准此次协助。照片只在本机识别。</p>
               </div>
             </section>
+            <button type="button" id="remote-menu-leave" class="ghost-button" data-i18n="remote.leaveRoom" hidden>离开房间</button>
           </div>
         </div>
       </header>
@@ -261,7 +262,7 @@
         <section id="remote-request-quick-panel" class="remote-request-view" role="tabpanel"
           data-remote-request-panel="quick" aria-labelledby="remote-request-quick-tab" aria-hidden="false">
           <form id="request-form" class="request-form">
-            <div class="requester-row remote-identity-row">
+            <div class="requester-row remote-identity-row" id="remote-requester-row">
               <p class="remote-identity-summary">
                 <span data-i18n="remoteIdentity.myId">用户名：</span>
                 <strong id="remote-identity-name">—</strong>
@@ -573,6 +574,7 @@
         <div id="gatcha-result-view" class="gatcha-content hidden">
           <div class="gatcha-result-copy">
             <p class="gatcha-label" data-i18n="gatcha.resultLabel">运气不错，抽到了：</p>
+            <div id="gatcha-candidate-cover" class="search-result-cover" aria-hidden="true"></div>
             <h3 id="gatcha-candidate-title" data-i18n="gatcha.titleLoading">歌曲标题加载中...</h3>
           </div>
           <div class="action-row gatcha-actions">
@@ -1184,6 +1186,8 @@
 
     <div class="app-toast hidden" id="app-toast" role="status" aria-live="polite"><span id="remote-toast-message"></span>
       <button type="button" id="remote-issue-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
+      <button type="button" id="remote-issue-rescan" class="remote-reconnect-button" hidden data-i18n="remoteMode.rescan">重新扫码</button>
+      <input id="remote-rescan-photo" type="file" accept="image/*" hidden>
     </div>
 
     <div id="remote-identity-modal" class="remote-identity-modal hidden" role="dialog" aria-modal="true" aria-labelledby="remote-identity-title">

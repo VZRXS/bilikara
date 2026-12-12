@@ -158,6 +158,8 @@ test('phone Host karaoke stats opens from the resident history heading at 360px'
   const panel=page.locator('#play-stats');
   await panel.locator('[data-card=empty]').waitFor();
   assert.equal(await panel.evaluate(el=>el.matches(':modal')),true);
+  assert.equal(await panel.locator('.deck-nav, .deck-hint, .progress:not([hidden])').count(),0);
+  assert.equal(await panel.locator('.sr-only[aria-live=polite]').textContent(),'1 / 1');
   await page.keyboard.press('Escape');
   assert.equal(await entry.getAttribute('aria-expanded'),'false');
 });
@@ -1553,7 +1555,7 @@ async function assertFirstPlayAt(page, position) {
   }
 }
 
-async function hostedRoomPage(t, initialPath, entryStatus) {
+async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false) {
     const origin='https://rtc.kevinx96.icu';
     const room='R'.repeat(27);
     const entry=origin+initialPath+'#room='+room+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+300000);
@@ -1578,7 +1580,7 @@ async function hostedRoomPage(t, initialPath, entryStatus) {
     browser=await chromium.launch({args:['--no-proxy-server',
       '--host-resolver-rules=MAP rtc.kevinx96.icu 127.0.0.1:'+server.address().port+
         ', MAP * ~NOTFOUND, EXCLUDE *.local, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
-    const context=await browser.newContext({viewport:{width:360,height:740},serviceWorkers:'block',ignoreHTTPSErrors:true});
+    const context=await browser.newContext({viewport:{width:360,height:740},hasTouch:browserOnly,serviceWorkers:'block',ignoreHTTPSErrors:true});
     await context.route('**/*',async route=>{
       const url=new URL(route.request().url());
       if (url.origin===origin && route.request().isNavigationRequest()) return route.continue();
@@ -1586,7 +1588,7 @@ async function hostedRoomPage(t, initialPath, entryStatus) {
       if(url.origin!==origin || !file.startsWith(assets+path.sep) || !existsSync(file)) return route.abort();
       return route.fulfill({path:file});
     });
-    await context.addInitScript(()=>{
+    await context.addInitScript(browserOnly=>{
       window.invitationAtLoad=location.hash;
       window.actions=[];
       window.presences=[];
@@ -1602,7 +1604,7 @@ async function hostedRoomPage(t, initialPath, entryStatus) {
         actions.push(action);
         if(action==='exit-remote-mode') window.BilikaraRemoteTransport.leaveAndroidRoom();
       }};
-      if (location.search==='?browser') delete window.BilikaraRemoteMode;
+      if (browserOnly || location.search==='?browser') delete window.BilikaraRemoteMode;
       // The two real Chromium peers exchange only local host candidates.
       const LocalPeer=window.RTCPeerConnection;
       window.RTCPeerConnection=class extends LocalPeer {
@@ -1647,13 +1649,18 @@ async function hostedRoomPage(t, initialPath, entryStatus) {
             const wire=window.BilikaraInternetTransport;
             for (const label of ['bilikara-control','bilikara-bulk']) {
               const channel=peer.createDataChannel(label);
+              if (label === 'bilikara-control') window.sendRoomState = data => wire.send(channel,{type:'state',data});
               const decoder=new wire.Decoder();
               channel.onmessage=event=>{
                 for(const msg of decoder.consume(event.data)){
                   if(msg.type==='auth') wire.send(channel,msg.password==='room-password' && !window.rejectRoomAuth?{type:'auth.ok'}:{type:'auth.failed',reason:'wrong_password'});
                   if(msg.type==='request'){
                     const {id,kind,body}=msg.envelope;
-                    const data=kind==='state.get'?{state_revision:1,playlist:[],capabilities:{ktv_page_presence:true}}:
+                    if (window.resumeRequests) resumeRequests.push({kind, body});
+                    const data=kind==='state.get'?{state_revision:1,playlist:[],capabilities:{ktv_page_presence:true},
+                      ...(window.resumeRequests ? {session_generation:Number(sessionStorage.generation || 1),
+                        session_user_edit_version:1, session_user_entries:[{id:'original-user',name:'Singer'}]} : {})}:
+                      kind==='session.resume'?{name:'Singer'}:
                       kind==='session.set_identity'?{name:body.name}:{connection_id:'fixture-connection'};
                     if(kind==='ktv.presence') presences.push(body);
                       const acknowledge=()=>wire.send(channel,{type:'response',request_id:id,accepted:true,data});
@@ -1679,7 +1686,7 @@ async function hostedRoomPage(t, initialPath, entryStatus) {
           this.dispatchEvent(new CloseEvent('close',{code}));
         }
       };
-    });
+    }, browserOnly);
     const page=await context.newPage();
     return {page,entry,origin,room,requests,redirect};
 }
@@ -1758,6 +1765,182 @@ test('public Remote rejoins immediately when the signaling Worker announces the 
 });
 
 const hostedRoomEntries=[['/remote.html',200],['/remote',200],['/remote.html',307],['/remote.html',308]];
+test('public Remote explains a live session change and forgets the room on explicit exit', async t => {
+  const {page, entry, room} = await hostedRoomPage(t, '/remote.html', 200, true);
+  await page.addInitScript(() => { window.resumeRequests = []; });
+  await page.goto(entry);
+  const form = page.locator('.internet-remote-join-overlay form');
+  const password = form.locator('[name=password]');
+  const join = async () => {
+    await form.locator('[name=identity]').fill('Singer');
+    await password.fill('room-password');
+    await form.locator('[type=submit]').click();
+    await form.waitFor({state:'hidden'});
+  };
+  const key = 'bilikara.internetRemote.room.' + room;
+  await join();
+  await page.evaluate(() => sendRoomState({state_revision:2,session_generation:2,playlist:[]}));
+  await form.waitFor({state:'visible'});
+  assert.equal(await password.inputValue(), '');
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), key), null);
+  for (const [lang, reason] of Object.entries({
+    zh:'Host 已开始新的场次，请重新扫码。',
+    en:'The Host started a new session. Scan the QR code again.',
+    ja:'Host が新しいセッションを開始しました。QR を再スキャンしてください。',
+  })) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    assert.equal(await form.locator('[data-room-error]').innerText(), reason);
+  }
+  await join();
+  await page.evaluate(key => localStorage.setItem(key + '.other', localStorage.getItem(key)), key);
+  await page.locator('#remote-menu-toggle').click();
+  const leave = page.locator('#remote-menu-leave');
+  await leave.click();
+  await page.waitForFunction(() => typeof window.acknowledgeDeparture === 'function');
+  assert.equal(await leave.isDisabled(), true);
+  assert.equal(await leave.getAttribute('aria-busy'), 'true');
+  await leave.evaluate(node => node.click());
+  assert.equal(await page.evaluate(()=>presences.filter(p=>p.leaving).length), 1);
+  await Promise.all([page.waitForNavigation(), page.evaluate(() => acknowledgeDeparture())]);
+  await form.waitFor({state:'visible'});
+  assert.equal(await password.inputValue(), '');
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), key), null);
+  assert.ok(await page.evaluate(key => localStorage.getItem(key + '.other'), key));
+  await page.evaluate(() => dispatchEvent(new Event('focus')));
+  assert.equal(await page.evaluate(() => signals.length), 0);
+});
+
+test('public Remote scans a room photo, reports decode errors and cancels on a 360px touch screen', async t => {
+  const {page, entry, room} = await hostedRoomPage(t, '/remote.html', 200, true);
+  await page.goto(entry);
+  const form = page.locator('.internet-remote-join-overlay form');
+  await form.locator('[name=identity]').fill('Singer');
+  await form.locator('[name=password]').fill('wrong-password');
+  await form.locator('[type=submit]').click();
+  const button = form.locator('[data-browser-rescan]');
+  await button.waitFor({state:'visible'});
+  const originalReason = await form.locator('[data-room-error]').innerText();
+  const photoError = form.locator('[data-photo-error]');
+  const pick = async file => {
+    const chooser = page.waitForEvent('filechooser');
+    await button.tap();
+    await (await chooser).setFiles(file);
+  };
+  await pick([]);
+  assert.equal(await button.isEnabled(), true);
+  assert.equal(await button.getAttribute('aria-busy'), null);
+  assert.equal(await photoError.isVisible(), false);
+  assert.equal(await form.locator('[data-room-error]').innerText(), originalReason);
+
+  // Hold the actual decoder at its entry so duplicate activation is observable.
+  await page.evaluate(() => {
+    const scanner = window.BilikaraKtvScanner;
+    window.decodedFiles = 0;
+    window.BilikaraKtvScanner = {...scanner, create(options) {
+      const decoder = scanner.create(options);
+      return {async file(file) {
+        window.decodedFiles++;
+        if (decodedFiles === 1) await new Promise(resolve => { window.continueDecode = resolve; });
+        return decoder.file(file);
+      }};
+    }};
+  });
+  const blank = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
+  await pick({name:'blank.png', mimeType:'image/png', buffer:Buffer.from(blank,'base64')});
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await button.getAttribute('aria-busy'), 'true');
+  assert.equal(await button.innerText(), await page.evaluate(() => t('remote.photoReading')));
+  await page.locator('#remote-rescan-photo').dispatchEvent('change');
+  await button.evaluate(node => node.click());
+  assert.equal(await page.evaluate(() => decodedFiles), 1);
+  await page.evaluate(() => continueDecode());
+  await photoError.waitFor({state:'visible'});
+  const checkFeedback = async key => {
+    assert.equal(await button.isEnabled(), true);
+    assert.equal(await button.getAttribute('aria-busy'), null);
+    for (const lang of ['zh','en','ja']) {
+      await page.evaluate(lang => setLanguage(lang),lang);
+      assert.equal(await photoError.innerText(), await page.evaluate(key => t(key),key));
+      assert.equal(await button.getAttribute('aria-label'), await page.evaluate(() => t('remote.photoRescan')));
+      for (const control of [photoError, button]) {
+        const box = await control.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= 360, lang);
+        assert.ok(await control.evaluate(node => node.scrollWidth <= node.clientWidth),lang);
+      }
+    }
+  };
+  await checkFeedback('ktv.error.qr_not_found');
+  const photo = text => {
+    const qr = createRequire(import.meta.url)('../static/qrcode-generator.js')(0,'M');
+    qr.addData(text);
+    qr.make();
+    return {name:'room.gif',mimeType:'image/gif',buffer:Buffer.from(qr.createDataURL(5).split(',')[1],'base64')};
+  };
+  await pick(photo('unrelated QR code'));
+  await page.waitForFunction(() => document.querySelector('[data-photo-error]').dataset.i18n === 'remoteMode.invalid');
+  await checkFeedback('remoteMode.invalid');
+  const invitation = entry.replace(room,'S'.repeat(27));
+  await pick(photo(invitation));
+  await page.waitForURL(invitation.replace('/remote.html#','/remote#'));
+  await form.locator('[name=password]').fill('room-password');
+  await form.locator('[type=submit]').click();
+  await form.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.remoteTransport),'internet');
+});
+test('foreground recovery after the public budget expires shows actionable localized failure and rejoins once', async t=>{
+  const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
+  await page.goto(entry.replace('#','?browser#').replace(/expires=\d+$/, 'expires='+(Date.now()+2*3600_000)));
+  const form=page.locator('.internet-remote-join-overlay form');
+  await form.locator('[name=identity]').fill('Singer');
+  await form.locator('[name=password]').fill('room-password');
+  await form.locator('[type=submit]').click();
+  await form.waitFor({state:'hidden'});
+  await page.clock.install();
+  await page.evaluate(()=>{window.hostAbsent=true;window.closeHostPeer();});
+  await page.waitForFunction(()=>typeof window.returnHost==='function');
+  await page.clock.fastForward(16*60_000);
+  await form.waitFor({state:'visible'});
+  assert.equal(await page.locator('.internet-remote-join-card .remote-identity-description').isVisible(),false);
+  for(const language of ['en','zh','ja']){
+    await page.evaluate(language=>setLanguage(language),language);
+    for(const [selector,key] of [['[type=submit]','remoteMode.retry'],['[data-browser-rescan]','remoteMode.rescan']]){
+      const button=form.locator(selector);
+      assert.equal(await button.innerText(),await page.evaluate(key=>t(key),key));
+      const box=await button.boundingBox();
+      assert.ok(box && box.width>0 && box.x>=0 && box.x+box.width<=360,language);
+    }
+    assert.equal(await form.locator('[role=alert]').innerText(),await page.evaluate(()=>t('internetRemote.hostOffline')));
+  }
+  const before=await page.evaluate(()=>signals.length);
+  await page.evaluate(()=>{
+    window.hostAbsent=false;
+    dispatchEvent(new Event('online'));dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('resume'));
+  });
+  await form.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(()=>signals.length),before+1);
+});
+
+test('foreground recovery restores the public identity across page reclamation and refuses a new session', async t=>{
+  const {page,entry,room}=await hostedRoomPage(t,'/remote.html',200);
+  await page.addInitScript(()=>{window.resumeRequests=[];});
+  await page.goto(entry.replace('#','?browser#'));
+  const form=page.locator('.internet-remote-join-overlay form');
+  await form.locator('[name=identity]').fill('Singer');
+  await form.locator('[name=password]').fill('room-password');
+  await form.locator('[type=submit]').click();
+  await form.waitFor({state:'hidden'});
+  const key='bilikara.internetRemote.room.'+room;
+  await page.reload();
+  await page.waitForFunction(()=>resumeRequests.some(r=>r.kind==='session.resume'),null,{timeout:8000});
+  assert.deepEqual(await page.evaluate(()=>resumeRequests.find(r=>r.kind==='session.resume').body),{user_id:'original-user'});
+  await form.waitFor({state:'hidden'});
+  await page.evaluate(()=>{sessionStorage.generation='2';});
+  await page.reload();
+  await page.waitForFunction(key=>!localStorage.getItem(key),key,{timeout:8000});
+  assert.equal(await form.isVisible(),true);
+  assert.deepEqual(await page.evaluate(()=>resumeRequests.filter(r=>r.kind.startsWith('session.'))),[]);
+});
+
 for (const [initialPath, entryStatus] of hostedRoomEntries) test(
   `hosted Android room via ${initialPath} (${entryStatus}) retries, joins both RTC lanes and retires presence`,
   {timeout:90000}, async t=>{

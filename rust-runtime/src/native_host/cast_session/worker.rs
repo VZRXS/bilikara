@@ -1320,6 +1320,7 @@ async fn play_session(
     let (trace, connection) = diagnostic;
     let session_generation = with_app(|app| Ok(app.native_cast_input()?.session_generation))?;
     trace.renderer(&renderer);
+    let live_available = media::probe().is_ok_and(|probe| probe.cast_mux_available());
     with_app(|app| {
         if app.native().cast.operation != id {
             return Err(error("cancelled"));
@@ -1346,12 +1347,13 @@ async fn play_session(
                 crate::app_state::cast::Vendor::Dolphinstar
             }
         };
-        let mode = device.effective_mode();
-        let pure_mode = device.pure_mode();
-        let learned_live = device
-            .learned_mode
-            .map(|m| m == crate::app_state::cast::LearnedMode::Live);
-        let picture = device.picture;
+        let state = &mut app.native().cast;
+        if state.reconnect.is_none() {
+            state.auto_fallback = None;
+        }
+        state.live_available = live_available;
+        state.composite_refusal = None;
+        state.configure_delivery(&device);
         if let Some(key) = &key {
             device.last_used = chrono::Utc::now().timestamp_millis().max(0) as u64;
             let revision = app.native_core_snapshot()?.revision;
@@ -1369,11 +1371,6 @@ async fn play_session(
         if state.operation != id {
             return Err(error("cancelled"));
         }
-        state.mode = mode;
-        state.pure_mode = pure_mode;
-        state.learned_live = learned_live;
-        state.picture = picture;
-        state.composite_refusal = None;
         if state.reconnect.is_none() {
             state.resume = None;
         }
@@ -1474,7 +1471,7 @@ async fn play_session(
         let mut switch = false;
         let restore_show_pause = std::mem::take(&mut leaving_show);
         let result = async {
-        let (position, mode, paused) = with_app(|app| {
+        let (position, paused) = with_app(|app| {
             let s = &mut app.native().cast;
             // Starting fresh after leaving a show already applies a pending
             // picture change. Do not restart that new output a second time.
@@ -1482,7 +1479,7 @@ async fn play_session(
                 s.control = None;
                 s.control_busy = false;
             }
-            Ok(((s.playback_generation, s.position), s.mode, s.paused))
+            Ok(((s.playback_generation, s.position), s.paused))
         })?;
         if with_app(|app|Ok(app.native().cast.output_enabled && app.native_cast_input()?.current_item.is_some()))? {
         attempted_output = true;
@@ -1498,7 +1495,6 @@ async fn play_session(
                     cancel,
                     stop,
                 },
-                mode,
                 session_generation,
                 position,
                 None,
@@ -1604,11 +1600,11 @@ async fn play_session(
                     s.owns_playback = true; s.control_busy = true; s.resume = None;
                     s.paused = take_local_position && super::local_paused(s, &snap);
                     s.position = if take_local_position { snap["player_status"]["current_time"].as_f64().unwrap_or(0.0) } else { 0.0 };
-                    let start = ((input.playback_generation, s.position), s.mode, s.paused);
+                    let start = ((input.playback_generation, s.position), s.paused);
                     app.native().revision += 1;
                     Ok(Some(start))
                 })?;
-                let Some((position, mode, paused)) = start else {
+                let Some((position, paused)) = start else {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     continue;
                 };
@@ -1617,7 +1613,7 @@ async fn play_session(
                 let cached = take_prefetch(&mut prefetched, cancel).await;
                 output = start_output(OutputContext { context, id, client: &client,
                     endpoint: &endpoint, files: files.clone(), trace, connection, cancel, stop },
-                    mode, session_generation, position, cached).await?;
+                    session_generation, position, cached).await?;
                 let Some(started) = &output else {
                     attempted_output = false;
                     continue;
@@ -1843,7 +1839,6 @@ async fn play_session(
                                     cancel,
                                     stop,
                                 },
-                                mode,
                                 session_generation,
                                 (snap.playback_generation, position),
                                 if next { cached } else { None },
@@ -2552,6 +2547,7 @@ async fn play_show(
                     &client.renderer().context,
                     OutputConfig {
                         cell: None,
+                        reason: diagnostics::DeliveryReason::Composited,
                         mode: diagnostics::Mode::Live,
                         mime: diagnostics::Mime::Ts,
                         preflight: Default::default(),
@@ -2590,6 +2586,7 @@ async fn play_show(
                         return Ok(ShowExit::Refused(reason));
                     }
                 };
+                trace.output_preflight(output, show.preflight.clone());
                 let published =
                     match endpoint.publish_live(generation, show.stream.clone(), TsMime::Mp2t) {
                         Ok(p) => p,
@@ -2605,7 +2602,7 @@ async fn play_show(
                     connection,
                     Some(output),
                     client
-                        .start_with_delivery(
+                        .start_observed(
                             StartRequest {
                                 uri: &published.uri,
                                 title: "bilikara",
@@ -2614,6 +2611,7 @@ async fn play_show(
                             },
                             cancel,
                             Some((endpoint, generation, DeliveryPolicy::RetryOnce)),
+                            trace.begin_transition(output),
                         )
                         .await,
                 );
@@ -3289,7 +3287,6 @@ struct OutputContext<'a> {
 }
 async fn start_output(
     resources: OutputContext<'_>,
-    mode: Mode,
     session_generation: u64,
     anchor: (u64, f64),
     mut cached: Option<(String, media::Prepared)>,
@@ -3312,9 +3309,11 @@ async fn start_output(
                 app.native().revision += 1;
                 return Ok(None);
             }
-            Ok(Some(input))
+            Ok(Some((input, state.mode, state.delivery_reason())))
         })?;
-        let Some(input) = input else { return Ok(None) };
+        let Some((input, mode, reason)) = input else {
+            return Ok(None);
+        };
         let generation = input.playback_generation;
         let position = if generation == anchor.0 {
             anchor.1
@@ -3329,6 +3328,7 @@ async fn start_output(
             },
             input,
             mode,
+            reason,
             position,
             cached.take(),
         );
@@ -3341,6 +3341,27 @@ async fn start_output(
             }
             result = &mut attempt => result,
         };
+        // The first attempt has already retired its producer and URI. Retry the
+        // same anchor only while this connection still owns this program.
+        let fallback = result.as_ref().err().and_then(|e| match e.code.as_str() {
+            "cast_live_rejected" => Some(diagnostics::DeliveryReason::AutoFallbackRejected),
+            "cast_not_requested" => Some(diagnostics::DeliveryReason::AutoFallbackNoRequest),
+            _ => None,
+        });
+        if let Some(fallback) = fallback
+            && with_app(|app| {
+                if !app.native_cast_program_matches(generation) {
+                    return Ok(false);
+                }
+                let s = &mut app.native().cast;
+                Ok(s.operation == resources.id
+                    && !resources.cancel.is_cancelled()
+                    && s.output_enabled
+                    && s.fallback_to_file(fallback))
+            })?
+        {
+            continue;
+        }
         let after = with_app(|app| app.native_cast_input())?;
         if resources.cancel.is_cancelled() || generation == after.playback_generation {
             return result.map(Some);
@@ -3364,6 +3385,7 @@ async fn start_output_once(
     resources: OutputContext<'_>,
     snap: crate::app_state::native_session::NativeCastInput,
     mode: Mode,
+    reason: diagnostics::DeliveryReason,
     position: f64,
     cached: Option<(String, media::Prepared)>,
 ) -> Result<Output, ApiError> {
@@ -3411,6 +3433,7 @@ async fn start_output_once(
         &client.renderer().context,
         OutputConfig {
             cell: None,
+            reason,
             mode: if mode == Mode::Live {
                 diagnostics::Mode::Live
             } else {
@@ -3448,6 +3471,7 @@ async fn start_output_once(
             cancel,
         )
         .await?;
+        trace.output_preflight(output_id, producer.preflight.clone());
         origin = producer.stream.snapshot().start.unwrap().source_start_us as f64 / 1_000_000.0;
         let publication = endpoint.publish_live(generation, producer.stream.clone(), TsMime::Mp2t);
         match publication {
@@ -3482,6 +3506,7 @@ async fn start_output_once(
             .await
             .map_err(|_| error("cast_prepare_failed"))??,
         };
+        trace.output_preflight(output_id, prepared.preflight);
         duration = prepared.file.summary.duration_us as f64 / 1_000_000.0
             + prepared.file.summary.source_start_us as f64 / 1_000_000.0;
         file_profile = Some((prepared.baked, prepared.refusal));
@@ -3505,12 +3530,22 @@ async fn start_output_once(
         .map_err(|_| error("cast_publish_failed"))?
     };
     let sinks = query_capabilities(client, id, trace, connection, Some(output_id), cancel).await;
+    let auto_live = mode == Mode::Live
+        && matches!(
+            reason,
+            diagnostics::DeliveryReason::Learned | diagnostics::DeliveryReason::AutoDefaultLive
+        );
+    let delivery = if auto_live {
+        DeliveryPolicy::AutoLive
+    } else {
+        DeliveryPolicy::RetryOnce
+    };
     let mut started = record(
         trace,
         connection,
         Some(output_id),
         client
-            .start_with_delivery(
+            .start_observed(
                 StartRequest {
                     uri: &published.uri,
                     title: &item.display_title,
@@ -3521,7 +3556,8 @@ async fn start_output_once(
                     capabilities: CapabilityQuery::Known(sinks),
                 },
                 cancel,
-                Some((endpoint, generation, DeliveryPolicy::RetryOnce)),
+                Some((endpoint, generation, delivery)),
+                trace.begin_transition(output_id),
             )
             .await,
     );
@@ -3555,7 +3591,11 @@ async fn start_output_once(
         endpoint.clear_generation();
         return Err(if e.code == "cast_receiver_stalled" {
             trace.receiver_end(output_id, diagnostics::ReceiverEnd::Stalled);
-            e
+            if auto_live {
+                error("cast_not_requested")
+            } else {
+                e
+            }
         } else if !cancel.is_cancelled() && matches!(e.code.as_str(), "connect" | "io" | "timeout")
         {
             trace.receiver_end(output_id, diagnostics::ReceiverEnd::Unreachable);
@@ -3564,8 +3604,10 @@ async fn start_output_once(
             error("cast_retry_live")
         } else if mode == Mode::Live
             && !cancel.is_cancelled()
-            && matches!(e.code.as_str(), "soap_fault" | "invalid_soap")
+            && (matches!(e.code.as_str(), "soap_fault" | "invalid_soap")
+                || (auto_live && e.code == "http_status"))
         {
+            trace.complete_output(output_id, Default::default());
             error("cast_live_rejected")
         } else {
             e
@@ -4584,6 +4626,7 @@ mod tests {
             &renderer.context,
             OutputConfig {
                 cell: None,
+                reason: diagnostics::DeliveryReason::Manual,
                 mode: diagnostics::Mode::File,
                 mime: diagnostics::Mime::Ts,
                 preflight: Default::default(),

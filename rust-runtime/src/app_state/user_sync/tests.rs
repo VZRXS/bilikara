@@ -1,5 +1,104 @@
 use super::*;
 
+#[test]
+fn remote_name_checkpoint_omits_each_default_preference() {
+    let mut store = Store::default();
+    store.login(Some("42".into()), "pending");
+    for allow in [false, true] {
+        for suppress in [false, true] {
+            store.account_mut().unwrap().allow_remote_names = allow;
+            store.suppress_remote_names_prompt = suppress;
+            let checkpoint = serde_json::to_value(store.checkpoint()).unwrap();
+            assert_eq!(
+                checkpoint["accounts"]["42"].get("allow_remote_names"),
+                allow.then_some(&Value::Bool(true))
+            );
+            assert_eq!(
+                checkpoint.get("suppress_remote_names_prompt"),
+                suppress.then_some(&Value::Bool(true))
+            );
+            let loaded: Store = serde_json::from_value(checkpoint).unwrap();
+            assert_eq!(loaded.accounts["42"].allow_remote_names, allow);
+            assert_eq!(loaded.suppress_remote_names_prompt, suppress);
+        }
+    }
+}
+
+#[test]
+fn remote_names_preferences_restore_without_replaying_qr_events() {
+    let mut store: Store =
+        serde_json::from_value(json!({"accounts":{"42":{}},"items":{}})).unwrap();
+    store.root = "https://example.invalid".into();
+    store.login(Some("42".into()), "pending");
+    store.login_prompt(false);
+    assert!(store.shared_account().is_none());
+    assert!(!store.suppress_remote_names_prompt && !store.qr_prompt);
+    store.login_prompt(true);
+    assert!(store.qr_prompt);
+    store.account_mut().unwrap().allow_remote_names = true;
+    store.suppress_remote_names_prompt = true;
+    let bytes = serde_json::to_vec(&store.checkpoint()).unwrap();
+    let mut restored: Store = serde_json::from_slice(&bytes).unwrap();
+    assert!(restored.suppress_remote_names_prompt && !restored.qr_prompt);
+    restored.root = store.root;
+    restored.login(Some("42".into()), "pending");
+    restored.login_prompt(true);
+    assert!(restored.shared_account().is_some() && !restored.qr_prompt);
+    restored.suppress_remote_names_prompt = false;
+    restored.account_mut().unwrap().disable();
+    restored.login_prompt(true);
+    assert!(!restored.qr_prompt && restored.shared_account().is_none());
+    restored.account_mut().unwrap().disabled = false;
+    assert!(!restored.qr_prompt);
+    restored.login(Some("43".into()), "pending");
+    assert!(restored.shared_account().is_none());
+}
+
+#[cfg(feature = "native-host")]
+#[test]
+fn remote_names_are_private_in_snapshots_even_when_readable() {
+    let mut app = AppState::default();
+    app.native_execute(AppStateRequest::Initialize {
+        schema_version: 1,
+        state: serde_json::from_value(json!({"session_users": ["Current"],
+            "session_started_at":1,"updated_at":1,"session_played_file":"native.json"}))
+        .unwrap(),
+    })
+    .unwrap();
+    let member = app.native_snapshot(true).unwrap()["session_user_entries"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = app.sync_runtime().unwrap();
+    store.root = "https://example.invalid".into();
+    store.login(Some("42".into()), "pending");
+    let account = store.account_mut().unwrap();
+    let profile = singer(1);
+    account.bindings.insert(member, profile.singer_id.clone());
+    let name = profile.display_name.clone();
+    account.view.singers.push(profile);
+    for allow in [false, true, false] {
+        app.sync_runtime()
+            .unwrap()
+            .account_mut()
+            .unwrap()
+            .allow_remote_names = allow;
+        let public = app.native_snapshot(false).unwrap();
+        assert!(public.get("user_sync").is_none());
+        assert!(!public.to_string().contains(&name));
+        assert_eq!(public["capabilities"].get("past_names").is_some(), allow);
+        let names = app.remote_past_names();
+        assert_eq!(
+            names,
+            if allow {
+                json!([{"name":name,"requester":"Current"}])
+            } else {
+                json!([])
+            }
+        );
+    }
+}
+
 fn singer(i: usize) -> Singer {
     Singer {
         singer_id: format!("00000000-0000-4000-8000-{i:012}"),

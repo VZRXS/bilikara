@@ -482,6 +482,13 @@ impl CastEndpoint {
     ) -> tokio::sync::oneshot::Receiver<tokio::time::Instant> {
         self.shared.diag.expect_get(generation, require_body)
     }
+    pub(super) fn observe_get(
+        &self,
+        generation: u64,
+        trace: crate::dlna::diagnostics::TransitionTrace,
+    ) {
+        self.shared.diag.observe_get(generation, trace);
+    }
     pub(super) fn watch_get(
         &self,
         generation: u64,

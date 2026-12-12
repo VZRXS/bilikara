@@ -14,6 +14,8 @@ mod identification;
 mod model;
 mod output;
 mod privacy;
+mod transition;
+pub(crate) use transition::{TransitionTrace, UriCheck};
 #[cfg(test)]
 mod tests;
 
@@ -129,6 +131,7 @@ struct State {
     discovered: BTreeSet<String>,
     connections: VecDeque<Connection>,
     outputs: VecDeque<Output>,
+    older_output_summaries: VecDeque<Value>,
     cells: Vec<Output>,
     environment: Environment,
     steps: Vec<SelfTestStep>,
@@ -235,6 +238,7 @@ impl SessionTrace {
                 discovered: BTreeSet::new(),
                 connections: VecDeque::new(),
                 outputs: VecDeque::new(),
+                older_output_summaries: VecDeque::new(),
                 cells: vec![],
                 environment: Environment::default(),
                 steps: vec![],
@@ -376,7 +380,12 @@ impl SessionTrace {
         s.sequence = s.sequence.saturating_add(1);
         let id = s.sequence;
         if s.outputs.len() == OUTPUTS {
-            s.outputs.pop_front();
+            if let Some(output) = s.outputs.pop_front() {
+                if s.older_output_summaries.len() == 30 {
+                    s.older_output_summaries.pop_front();
+                }
+                s.older_output_summaries.push_back(output.summary());
+            }
             s.dropped_outputs = s.dropped_outputs.saturating_add(1);
         }
         s.outputs
@@ -760,6 +769,18 @@ impl SessionTrace {
             };
         }
     }
+    pub(crate) fn begin_transition(&self, output: u64) -> Option<TransitionTrace> {
+        let mut s = self.lock();
+        let o = s.outputs.iter_mut().find(|o| o.id == output)?;
+        let trace = TransitionTrace::default();
+        o.transition = Some(trace.clone());
+        Some(trace)
+    }
+    pub fn output_preflight(&self, output: u64, facts: MediaPreflight) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.preflight = facts;
+        }
+    }
     pub fn first_ts_packet(&self, output: u64) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.first_ts_packet_ms.get_or_insert(ms(self.elapsed()));
@@ -777,14 +798,7 @@ impl SessionTrace {
     }
     pub fn transport(&self, output: u64, state: TransportState, position_advanced: Option<bool>) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
-            let state = match state {
-                TransportState::Stopped => Transport::Stopped,
-                TransportState::Playing => Transport::Playing,
-                TransportState::Transitioning => Transport::Transitioning,
-                TransportState::Paused => Transport::PausedPlayback,
-                TransportState::NoMedia => Transport::NoMediaPresent,
-                TransportState::Unknown => Transport::Unknown,
-            };
+            let state = Transport::from(state);
             o.transport_baseline.get_or_insert(state);
             if o.transport_states.len() < 32 {
                 o.transport_states.push(state);
@@ -900,6 +914,7 @@ impl SessionTrace {
             "started_at":self.started_at,"finished_at":s.finished.as_ref().map(|f| &f.1),"elapsed_ms":now,
             "cancelled":s.finished.as_ref().is_some_and(|f| f.2),"target_kind":self.target_kind});
         let cast = json!({"schema_version":1,"connections":s.connections,"devices":devices,"stages":events,"previous_sessions":s.previous_sessions,"session_evidence":s.evidence,
+            "recent_outputs":s.older_output_summaries.iter().cloned().chain(s.outputs.iter().map(Output::summary)).collect::<Vec<_>>(),
             "output":s.outputs.back().map(|o| o.snapshot(now)),"previous_output":s.outputs.iter().rev().nth(1).map(|o| o.snapshot(now)),
             "dropped_stages":s.dropped_stages,"source_dropped_stages":s.source_dropped_stages,"delivery_lagged_stages":s.delivery_lagged_stages,
             "dropped_devices":(!s.dropped_device_keys_overflow).then_some(s.dropped_device_keys.len()),

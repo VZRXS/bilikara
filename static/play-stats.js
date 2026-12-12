@@ -161,10 +161,21 @@ function install({t, request, workspace}) {
     <div class="seg" role="group"><button type="button" data-range="all" data-key="all"></button><button type="button" data-range="30d" data-key="month"></button></div>
     </header><div class="stats-body"></div>`;
   const body = panel.querySelector(".stats-body");
-  const phoneMode = () => workspace ? document.documentElement.dataset.hostLayout === "portrait" : matchMedia("(max-width: 700px)").matches;
+  const remotePhone = workspace ? null : matchMedia("(max-width: 700px)");
+  const phoneMode = () => remotePhone ? remotePhone.matches : document.documentElement.dataset.hostLayout === "portrait";
   let active = "intro", range = "all", data = null, allHasPlays = false, pending = null;
   let observer, layoutObserver, rangeSwipe, frame, generation = 0;
   let phone = false, dirty = false, exitTimer = null;
+  let hintDismissed = false, hintTimer, drag, layoutTimer, lastDeckScroll = -Infinity;
+  function hideHint() {
+    clearTimeout(hintTimer);
+    body.querySelector(".deck-hint")?.classList.remove("is-visible");
+  }
+  function dismissHint() {
+    if (hintDismissed) return;
+    hintDismissed = true;
+    hideHint();
+  }
   function outside(event) {
     if (!phone && !panel.contains(event.target) && !entry.contains(event.target)) close(false);
   }
@@ -215,6 +226,9 @@ function install({t, request, workspace}) {
     document.removeEventListener("pointerdown", outside, true);
     observer?.disconnect(); layoutObserver?.disconnect(); cancelAnimationFrame(frame);
     rangeSwipe?.destroy();
+    hideHint();
+    drag = null;
+    clearTimeout(layoutTimer);
     entry.setAttribute("aria-expanded","false");
     if (reduced()) finishClose(restoreFocus);
     else {
@@ -262,11 +276,16 @@ function install({t, request, workspace}) {
     const i = Math.max(0,Math.min(track.children.length-1,index)), el = track.children[i];
     if (!el) return;
     const behavior = smooth && !reduced() ? "smooth" : "auto";
-    if (phone) track.scrollTo({left:el.offsetLeft-track.firstElementChild.offsetLeft,behavior});
+    if (phone) {
+      if (el.dataset.card !== active) dismissHint();
+      track.scrollTo({left:el.offsetLeft-track.firstElementChild.offsetLeft,behavior});
+    }
     else track.scrollTo({top:el.offsetTop-track.firstElementChild.offsetTop,behavior});
   }
-  function paint() {
+  function paint({reuseCards = false} = {}) {
     observer?.disconnect(); cancelAnimationFrame(frame);
+    hideHint();
+    drag = null;
     header();
     if (!data) {
       body.className = "stats-body stats-skeleton"; body.setAttribute("aria-busy","true");
@@ -275,14 +294,23 @@ function install({t, request, workspace}) {
     body.removeAttribute("aria-busy");
     const types = cardTypes(data);
     if (!types.includes(active)) active = types[0];
-    const cards = types.map((type,i) => card(type,i,types.length,data,range,allHasPlays)).join("");
+    const existingCards = reuseCards ? Array.from(body.querySelectorAll(".sc")) : [];
+    const cards = existingCards.length ? "" : types.map((type,i) => card(type,i,types.length,data,range,allHasPlays)).join("");
     body.className = phone ? "stats-body deck-wrap" + (types.length===1?" single":"") : "stats-body desk-scroll";
     const many = types.length > 1;
     body.innerHTML = phone ? `<div class="progress" ${many?"":"hidden"}>
       ${types.map((_,i)=>`<button type="button" data-go="${i}" aria-label="${i+1} / ${types.length}"></button>`).join("")}</div>
-      <div class="deck" ${many?"data-subtab-swipe-owner":""} tabindex="0" role="region" aria-roledescription="carousel" aria-label="${esc(tr("title"))}">${cards}</div>
-      <div class="deck-nav" ${many?"":"hidden"}><button type="button" class="circle44" data-act="prev" aria-label="${esc(tr("prev"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button><span class="deck-count" aria-live="polite"></span><button type="button" class="circle44" data-act="next" aria-label="${esc(tr("next"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button></div>` : cards;
+      <div class="deck" tabindex="0" role="region" aria-roledescription="carousel" aria-label="${esc(tr("title"))}">${cards}</div>
+      <span class="sr-only" aria-live="polite"></span>
+      ${many ? `<span class="deck-hint" aria-hidden="true"><svg viewBox="0 0 18 18"><path class="hint-trail" d="M2.25 6.75h2.25M1.5 11.25h3"/><path class="hint-chevron" d="m7.5 3.75 5.25 5.25-5.25 5.25"/></svg></span>` : ""}` : cards;
     if (!phone) {
+      for (const el of existingCards) {
+        el.classList.remove("is-active");
+        el.removeAttribute("aria-hidden");
+        el.removeAttribute("inert");
+        el.querySelectorAll("button").forEach(btn=>btn.removeAttribute("tabindex"));
+        body.append(el);
+      }
       observer = new IntersectionObserver(entries => {
         if (exitTimer !== null || !body.contains(entries[0]?.target)) return;
         for (const e of entries) if(e.isIntersecting) animate(e.target);
@@ -295,9 +323,14 @@ function install({t, request, workspace}) {
       return;
     }
     const track=body.querySelector(".deck");
+    track.append(...existingCards);
+    const hint = body.querySelector(".deck-hint"), count = body.querySelector(".sr-only[aria-live]");
     const currentDeck = () => exitTimer === null && track.isConnected && track.parentElement === body;
+    let selected;
     const select = i => {
-      if (!currentDeck()) return;
+      if (!currentDeck() || i === selected) return;
+      if (selected !== undefined) dismissHint();
+      selected = i;
       const cards=Array.from(track.children);
       active=types[i];
       for(const [j,el] of cards.entries()) {
@@ -310,13 +343,13 @@ function install({t, request, workspace}) {
         btn.classList.toggle("done", j < i);
         btn.setAttribute("aria-current",String(i===j));
       });
-      body.querySelector("[data-act=prev]").disabled=i===0;
-      body.querySelector("[data-act=next]").disabled=i===types.length-1;
-      body.querySelector(".deck-count").textContent=(i+1)+" / "+types.length;
+      count.textContent=(i+1)+" / "+types.length;
       animate(cards[i]);
     };
     track.addEventListener("scroll",()=>{
       if (!currentDeck()) return;
+      lastDeckScroll = performance.now();
+      if (phone !== phoneMode()) scheduleLayout();
       cancelAnimationFrame(frame);
       frame=requestAnimationFrame(()=>{
         if (!currentDeck()) return;
@@ -325,6 +358,9 @@ function install({t, request, workspace}) {
       });
     },{passive:true});
     select(types.indexOf(active)); go(types.indexOf(active),false);
+    if (hint && !hintDismissed && selected < types.length-1) {
+      hintTimer = setTimeout(() => hint.classList.add("is-visible"), 450);
+    }
   }
   async function load(period, refresh = false) {
     const id = ++generation;
@@ -342,14 +378,21 @@ function install({t, request, workspace}) {
       if (dirty) { dirty=false; load(range, true); }
     } catch {
       if (id!==generation) return;
+      hideHint();
       pending=null; header(); body.removeAttribute("aria-busy"); body.className="stats-body stats-error";
       body.innerHTML=`<p role="alert">${esc(t("error.requestFailed"))}</p><button type="button" class="btn44" data-act="retry">${esc(tr("retry"))}</button>`;
     }
   }
+  function scheduleLayout() {
+    clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(layout, 120);
+  }
   function layout() {
     if (!panel.open || exitTimer !== null) return;
     if (!entry.getClientRects().length) { close(); return; }
-    if (phone!==phoneMode()) {rangeSwipe?.cancel(); panel.close(); overlay(false); paint();}
+    if (phone === phoneMode() || drag) return;
+    if (phone && performance.now() - lastDeckScroll < 120) { scheduleLayout(); return; }
+    rangeSwipe?.cancel(); panel.close(); overlay(false); paint({reuseCards:true});
   }
   entry.addEventListener("click",()=>{
     if (exitTimer !== null) {
@@ -361,7 +404,7 @@ function install({t, request, workspace}) {
       if (panel.open) { close(); return; }
       overlay(true);
     }
-    active="intro"; allHasPlays=false; entry.setAttribute("aria-expanded","true");
+    active="intro"; allHasPlays=false; hintDismissed=false; entry.setAttribute("aria-expanded","true");
     panel.querySelector(".icon-close").focus({preventScroll:true});
     layoutObserver = new MutationObserver(records=>{
       layout();
@@ -376,11 +419,37 @@ function install({t, request, workspace}) {
       tree: () => [{id: "all"}, {id: "30d"}],
       current: () => range,
       commit: ([period]) => { void load(period); },
-      allowed: () => panel.open && exitTimer === null && !pending && Boolean(data),
+      allowed: () => !phone && panel.open && exitTimer === null && !pending && Boolean(data),
     });
     load("all");
   });
   window.addEventListener("resize",layout);
+  function startDrag(id, x) { drag = {id, x}; }
+  function moveDrag(id, x) {
+    if (drag?.id === id && Math.abs(x - drag.x) > 8) dismissHint();
+  }
+  function finishDrag(id) {
+    if (!drag || (id !== undefined && drag.id !== id)) return;
+    drag = null;
+    if (phone !== phoneMode()) scheduleLayout();
+  }
+  // Touch events keep reporting movement when native scrolling cancels a pointer.
+  body.addEventListener("touchstart", e => {
+    if (e.touches.length === 1 && e.target.closest(".deck")) startDrag("touch", e.touches[0].clientX);
+    else finishDrag("touch");
+  }, {passive:true});
+  body.addEventListener("touchmove", e => {
+    if (e.touches.length === 1) moveDrag("touch", e.touches[0].clientX);
+  }, {passive:true});
+  body.addEventListener("touchend", () => finishDrag("touch"), {passive:true});
+  body.addEventListener("touchcancel", () => finishDrag("touch"), {passive:true});
+  body.addEventListener("pointerdown", e => {
+    if (e.pointerType !== "touch" && e.isPrimary && e.button === 0 && e.target.closest(".deck")) startDrag(e.pointerId, e.clientX);
+  });
+  window.addEventListener("pointermove", e => moveDrag(e.pointerId, e.clientX), {passive:true});
+  window.addEventListener("pointerup", e => finishDrag(e.pointerId));
+  window.addEventListener("pointercancel", e => finishDrag(e.pointerId));
+  window.addEventListener("blur", () => finishDrag());
   panel.addEventListener("cancel",e=>{e.preventDefault();close();});
   panel.addEventListener("keydown",e=>{
     if (exitTimer !== null) return;
@@ -401,7 +470,6 @@ function install({t, request, workspace}) {
     if(!data) return;
     const types=cardTypes(data);
     if(btn.dataset.go!==undefined) go(Number(btn.dataset.go),true);
-    else if(action==="prev" || action==="next") go(types.indexOf(active)+(action==="prev"?-1:1),true);
     else if(action==="replay") {
       body.querySelectorAll(".play").forEach(el=>el.classList.remove("play")); active=types[0]; paint();
       if (phone) body.querySelector(".deck").focus(); else panel.querySelector(".icon-close").focus();

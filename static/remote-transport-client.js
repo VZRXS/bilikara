@@ -16,10 +16,32 @@
   const RECOVERY_LIMIT_MS = 15 * 60_000;
   const expiresAt = Number(fragment.get("expires"));
   const roomDeadline = Number.isFinite(expiresAt) && fragment.has("expires") ? expiresAt : Infinity;
+  const roomPrefix = "bilikara.internetRemote.room.";
+  const roomKey = roomPrefix + roomId;
+  const maxRoomAge = 24 * 60 * 60_000;
+  let savedRoom = null;
+  let credentialTimer;
+  // Sweep even when the URL has no invitation. A discarded document cannot run its expiry timer.
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(roomPrefix)) continue;
+    let entry;
+    try { entry = JSON.parse(localStorage.getItem(key)); } catch { /* retire malformed records */ }
+    if (!(entry?.expires > Date.now() && entry.expires <= Date.now() + maxRoomAge)
+      || typeof entry.password !== "string" || entry.password.length < 4 || entry.password.length > 32) {
+      localStorage.removeItem(key);
+    } else if (key === roomKey && roomDeadline > Date.now()) {
+      savedRoom = entry;
+    }
+  }
   // Unlike peerRecovering (duplicate close events for one peer), this budget spans offers and sockets.
   let recoveryStartedAt = null;
   let hasBeenReady = false;
   let autoRetryStopped = false;
+  let retryOnForeground = false;
+  let lastForeground = -Infinity;
+  let foregroundDeadline = null;
+  let foregroundPing = null;
   const playlistAddRequestTimeoutMs = 60_000;
 
   function jsonResponse(payload, status = 200) {
@@ -67,7 +89,7 @@
     remoteState: null,
     identity: localStorage.getItem(identityStorageKey) || "",
     identityUserId: localStorage.getItem(identityUserStorageKey) || "",
-    password: "",
+    password: savedRoom?.password || "",
     authorized: false,
     sessionReady: false,
     peerRecovering: false,
@@ -141,6 +163,50 @@
   }
   let leavingRoom = false;
 
+  function forgetRoom() {
+    clearTimeout(credentialTimer);
+    savedRoom = null;
+    localStorage.removeItem(roomKey);
+  }
+
+  function expireRoom() {
+    forgetRoom();
+    state.password = "";
+    if (state.passwordInput) state.passwordInput.value = "";
+    if (!state.sessionReady) fail(Object.assign(new Error("房间已过期，请向 Host 获取新链接。"), {code:"room_expired"}));
+  }
+
+  function armCredentialExpiry() {
+    clearTimeout(credentialTimer);
+    const record = savedRoom;
+    if (record) credentialTimer = setTimeout(() => {
+      if (savedRoom === record) expireRoom();
+    }, Math.max(0, record.expires - Date.now()));
+  }
+
+  function rememberRoom() {
+    if (!Number.isFinite(roomDeadline) || !state.password) return;
+    const expires = Math.min(roomDeadline, savedRoom?.expires ?? Date.now() + maxRoomAge);
+    savedRoom = {password:state.password, expires, generation:state.remoteState?.session_generation ?? 0};
+    localStorage.setItem(roomKey, JSON.stringify(savedRoom));
+    clearTimeout(credentialTimer);
+    if (!state.invitationExpiryTimer || expires < roomDeadline) {
+      armCredentialExpiry();
+    }
+  }
+
+  function clearForegroundWindow() {
+    clearTimeout(foregroundDeadline);
+    foregroundDeadline = null;
+  }
+
+  function startForegroundWindow() {
+    if (foregroundDeadline !== null) return;
+    foregroundDeadline = setTimeout(() => {
+      if (!state.sessionReady) fail(Object.assign(new Error("Host 不在线。"), {code:"host_offline"}));
+    }, 30_000);
+  }
+
   function loadPeerId() {
     // Each document/tab is a separate authenticated transport endpoint.
     // Shared username storage must never cause two tabs to replace one peer.
@@ -179,6 +245,7 @@
     "正在认证…": "internetRemote.authenticating",
     "尝试过多，请一分钟后再试。": "internetRemote.tooManyAttempts",
     "房间密码错误。": "internetRemote.wrongPassword",
+    "Host 已开始新的场次，请重新扫码。": "remote.resumeNewSession",
     "连接失败": "internetRemote.connectionFailed",
     "无法自动恢复连接，请重新连接。": "internetRemote.reconnectFailed",
     "Host 响应超时": "internetRemote.hostTimeout",
@@ -245,10 +312,30 @@
     const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : lowLevel?.errorCopyKey?.(raw);
     const message = raw === "remote.waitingHost" ? translatedCopy(raw, "正在等待 Host 恢复…（已等待 {n} 分钟）")
       .replace("{n}", String(Math.floor((Date.now() - recoveryStartedAt) / 60_000))) : key ? translatedCopy(key, raw) : raw;
-    if (androidRoom && state.overlay) {
-      const reason = state.overlay.querySelector("[data-room-error]");
+    const reason = state.overlay?.querySelector?.("[data-room-error]");
+    if (reason) {
       reason.hidden = !state.connectionIsError;
       reason.textContent = state.connectionIsError ? message : "";
+      const description = state.overlay.querySelector(".remote-identity-description");
+      if (description) description.hidden = state.connectionIsError || hasBeenReady || Boolean(savedRoom);
+      if (!androidRoom) {
+        const rescan = state.overlay.querySelector("[data-browser-rescan]");
+        if (state.connectionIsError && !rescan) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "ghost-button";
+          button.dataset.browserRescan = "";
+          button.dataset.i18n = "remoteMode.rescan";
+          button.dataset.i18nAriaLabel = "remote.photoRescan";
+          button.setAttribute("aria-label", translatedCopy("remote.photoRescan", "从照片重新扫码"));
+          button.textContent = translatedCopy("remoteMode.rescan", "重新扫码");
+          button.addEventListener("click", () => global.dispatchEvent(new Event("remote-rescan")));
+          state.connectButton.parentElement.appendChild(button);
+        } else if (!state.connectionIsError) {
+          rescan?.remove();
+          state.overlay.querySelector("[data-photo-error]").hidden = true;
+        }
+      }
     }
     if (message) global.dispatchEvent(new CustomEvent("remote-connection-message", {
       detail: { message, isError: state.connectionIsError, recovering: recoveryStartedAt !== null || autoRetryStopped },
@@ -256,7 +343,7 @@
     if (state.connectButton) {
       const busy = state.connectButton.hasAttribute("aria-busy") && !state.connectionIsError;
       state.connectButton.dataset.i18n = busy ? "remote.connectionConnecting"
-        : androidRoom && state.connectionIsError ? "remoteMode.retry" : "internetRemote.connect";
+        : state.connectionIsError && (androidRoom || hasBeenReady) ? "remoteMode.retry" : "internetRemote.connect";
       state.connectButton.textContent = translatedCopy(state.connectButton.dataset.i18n, busy ? "正在连接" : "连接");
     }
   }
@@ -288,6 +375,7 @@
         <form class="remote-identity-form">
           <input id="internet-join-identity" name="identity" type="text" maxlength="24" autocomplete="nickname" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" required>
           <input id="internet-join-password" name="password" type="password" minlength="4" maxlength="32" autocomplete="current-password" aria-label="房间密码" data-i18n-aria-label="internetRemote.password" data-i18n-placeholder="internetRemote.passwordPlaceholder" placeholder="输入房间密码" required>
+          <p data-photo-error role="status" hidden></p>
           <div class="remote-identity-actions"><button type="submit" class="primary-button" data-i18n="internetRemote.connect">连接</button></div>
         </form>
       </div>`;
@@ -296,14 +384,14 @@
     state.identityInput = overlay.querySelector('input[name="identity"]');
     state.passwordInput = overlay.querySelector('input[name="password"]');
     state.connectButton = overlay.querySelector('button[type="submit"]');
+    const error = document.createElement("p");
+    error.dataset.roomError = "";
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    const actions = state.connectButton.parentElement;
+    actions.classList.add("android-room-actions");
+    actions.before(error);
     if (androidRoom) {
-      const error = document.createElement("p");
-      error.dataset.roomError = "";
-      error.setAttribute("role", "alert");
-      error.hidden = true;
-      const actions = state.connectButton.parentElement;
-      actions.classList.add("android-room-actions");
-      actions.before(error);
       for (const [key, label, action] of [["remoteMode.rescan", "重新扫码", "rescan-remote-mode"],
         ["remoteMode.exit", "返回 Host", "exit-remote-mode"]]) {
         const button = document.createElement("button");
@@ -329,6 +417,7 @@
       }
       if (identity !== state.identity) { state.identityUserId = ""; localStorage.removeItem(identityUserStorageKey); }
       state.identity = identity;
+      if (savedRoom && password !== savedRoom.password) forgetRoom();
       state.password = password;
       localStorage.setItem(identityStorageKey, identity);
       state.reconnectAttempts = 0;
@@ -410,7 +499,7 @@
   function withinBudget() {
     if (remainingBudget() > 0) return true;
     const expired = Date.now() >= roomDeadline;
-    fail(Object.assign(new Error(expired ? "房间已过期，请向 Host 获取新链接。" : "无法自动恢复连接，请重新连接。"),
+    fail(Object.assign(new Error(expired ? "房间已过期，请向 Host 获取新链接。" : "Host 不在线。"),
       {code: expired ? "room_expired" : "host_offline"}));
     return false;
   }
@@ -510,6 +599,7 @@
         return;
       }
       if ([4003, 4004].includes(event.code)) {
+        forgetRoom();
         fail(Object.assign(new Error(event.code === 4003 ? "房间已过期，请向 Host 获取新链接。" :
           androidRoom ? "房间不存在或已关闭，请向 Host 获取新码。" : "房间链接无效，请重新扫描 Host 二维码。"),
           { code: event.code === 4003 ? "room_expired" : "protocol_error" }));
@@ -629,6 +719,7 @@
 
   function handleDataMessage(message) {
     if (!message || typeof message !== "object") return;
+    if (state.authorized) state.lastDataAt = Date.now();
     if (message.type === "ktv") {
       if (!state.authorized) return;
       if (!state.sessionReady || (hasKtvPresence() && !ktvBound)) pendingKtvFrame = message.data;
@@ -677,6 +768,7 @@
           throw Object.assign(new Error("Host 响应超时"), { code: "sync_failed" });
         }
         publishState(snapshot);
+        if (state.epoch !== epoch) return;
         const response = await request(state.remoteState?.session_user_edit_version >= 1 && resumeUserId ? "session.resume" : "session.set_identity",
           state.remoteState?.session_user_edit_version >= 1 && resumeUserId ? { user_id: resumeUserId } : { name: state.identity });
         if (state.epoch !== epoch) return;
@@ -685,8 +777,11 @@
         }
         state.identity = String(response.data?.name || state.identity);
         if (response?.data?.state) publishState(response.data.state);
+        if (state.epoch !== epoch) return;
         rememberIdentity();
         if (!withinBudget()) return;
+        rememberRoom();
+        clearForegroundWindow();
         recoveryStartedAt = null;
         hasBeenReady = true;
         state.reconnectAttempts = 0;
@@ -767,6 +862,8 @@
   }
 
   function stopHeartbeat() {
+    clearTimeout(foregroundPing);
+    foregroundPing = null;
     clearInterval(state.heartbeatTimer);
     state.heartbeatTimer = null;
     state.lastPongAt = 0;
@@ -798,14 +895,42 @@
   function startHeartbeat() {
     stopHeartbeat();
     probeHeartbeat({ freshGrace: true });
-    state.heartbeatTimer = setInterval(probeHeartbeat, heartbeatIntervalMs);
+    state.heartbeatTimer = setInterval(() => {
+      if (!document.hidden && Date.now() - state.heartbeatLastTickAt > heartbeatIntervalMs + 5000) {
+        refreshHeartbeatAfterForeground();
+      } else probeHeartbeat();
+    }, heartbeatIntervalMs);
   }
 
-  function refreshHeartbeatAfterForeground() {
-    if (document.visibilityState === "hidden") return;
+  function refreshHeartbeatAfterForeground(event) {
+    if (document.visibilityState === "hidden" || leavingRoom || !state.password || !navigator.onLine) return;
+    if (savedRoom && Date.now() >= savedRoom.expires) { expireRoom(); return; }
+    if (autoRetryStopped && !retryOnForeground) return;
+    if (Date.now() - lastForeground < 1000) return;
+    lastForeground = Date.now();
     if (state.authorized && state.control?.readyState === "open") {
+      if (foregroundPing !== null || Date.now() - state.lastDataAt < 3000) return;
       probeHeartbeat({ freshGrace: true });
-    } else if (state.password && !state.handshakeTimer) {
+      const probe = state.heartbeatProbeAt;
+      foregroundPing = setTimeout(() => {
+        foregroundPing = null;
+        if (state.lastPongAt >= probe) return;
+        if (Date.now() - probe > 9000 && !document.hidden) {
+          refreshHeartbeatAfterForeground();
+          return;
+        }
+        startForegroundWindow();
+        scheduleReconnect();
+      }, 4000);
+    } else if (hasBeenReady) {
+      startForegroundWindow();
+      if (!retryOnForeground && state.handshakeTimer && remainingBudget() > 0 && !state.peerRecovering && event?.type !== "online") return;
+      if (remainingBudget() <= 0 && Date.now() < roomDeadline) recoveryStartedAt = Date.now();
+      retryOnForeground = false;
+      reconnectNow();
+    } else if (event?.type === "online") {
+      retryFirstJoinNow();
+    } else if (!state.handshakeTimer) {
       scheduleReconnect();
     }
   }
@@ -1026,6 +1151,7 @@
       // This capability describes the Host, not the SSE transport. Do not
       // forward local-only transport capabilities such as event_heartbeat.
       capabilities: {
+        past_names: remoteState.capabilities?.past_names,
         stats: remoteState.capabilities?.stats === true,
         source_queue: remoteState.capabilities?.source_queue === true,
         source_queue_titles: remoteState.capabilities?.source_queue_titles === true,
@@ -1107,6 +1233,15 @@
       if (currentEpoch) state.retiredStateEpochs.add(currentEpoch);
       state.remoteState = null;
       state.limitedNotices.clear();
+    }
+    if (savedRoom && next.session_generation != null && savedRoom.generation !== next.session_generation) {
+      forgetRoom();
+      state.password = "";
+      state.identityUserId = "";
+      localStorage.removeItem(identityUserStorageKey);
+      if (state.passwordInput) state.passwordInput.value = "";
+      fail(Object.assign(new Error("Host 已开始新的场次，请重新扫码。"), {code:"session_changed"}));
+      return;
     }
     notifyListLimits(next, "state");
     state.remoteState = {
@@ -1242,6 +1377,10 @@
       if (method === "GET" && url.pathname === "/api/state") {
         response = await request("state.get", { since_revision: null }, "bulk");
         return jsonResponse({ ok: true, data: localState(response.data) });
+      }
+      if (method === "GET" && url.pathname === "/api/remote/past-names") {
+        response = await request("session.past_names", {}, "bulk");
+        return jsonResponse({ ok: true, data: response.data });
       }
       if (method === "GET" && url.pathname === "/api/stats/summary") {
         response = await request("stats.summary", { range: url.searchParams.get("range") ?? "all" }, "bulk");
@@ -1520,12 +1659,15 @@
   }
 
   function fail(error) {
+    clearForegroundWindow();
     autoRetryStopped = true;
     recoveryStartedAt = null;
     joining = false;
     clearTimeout(joinDeadline);
     joinDeadline = null;
     const code = String(error?.code || (state.authorized ? "sync_failed" : "protocol_error"));
+    retryOnForeground = hasBeenReady && ["host_offline", "signaling_timeout", "transport_timeout", "transport_failed", "sync_failed"].includes(code);
+    if (["wrong_password", "room_expired", "session_changed"].includes(code)) forgetRoom();
     const configurationMessage = code === "internet_remote_ice_invalid" ? "连接配置无效，请联系房间管理员。"
       : code === "internet_remote_ice_expired" ? "中继凭据已过期，请重新连接。" : "";
     state.diagnostic?.fail(code);
@@ -1552,6 +1694,7 @@
 
   function scheduleReconnect() {
     if (leavingRoom || autoRetryStopped) return;
+    if (!withinBudget()) return;
     if (hasBeenReady && recoveryStartedAt === null) recoveryStartedAt = Date.now();
     if (state.sessionReady) {
       state.peerRecovering = true;
@@ -1615,6 +1758,7 @@
   }
 
   function disconnect() {
+    clearForegroundWindow();
     autoRetryStopped = true;
     recoveryStartedAt = null;
     hasBeenReady = false;
@@ -1631,15 +1775,17 @@
     state.socket = null;
     ktvConnection = null;
     resetPeer();
+    clearTimeout(credentialTimer);
     iceProvisioning.reset();
     socket?.close(1000, "Remote closed");
   }
 
-  // Explicit native exit retires this document. Ordinary visibility changes
+  // Explicit exit retires this document. Ordinary visibility changes
   // continue to use the same page key, away grace and Host approval protocol.
-  async function leaveAndroidRoom() {
-    if (!androidRoom || leavingRoom) return;
+  async function leaveRoom(forFallback = false) {
+    if (leavingRoom) return;
     leavingRoom = true;
+    if (!forFallback) forgetRoom();
     let timer;
     try {
       const depart = async () => {
@@ -1651,21 +1797,33 @@
     finally {
       clearTimeout(timer);
       disconnect();
-      notifyAndroid("room-left");
+      if (androidRoom) notifyAndroid("room-left");
+      else global.location.reload();
     }
   }
 
   async function ready() {
+    const firstVisit = !state.overlay;
     ensureJoinOverlay();
     ensureReadyPromise();
+    if (firstVisit && savedRoom && state.identity) {
+      state.passwordInput.value = state.password;
+      state.connectButton.disabled = true;
+      state.connectButton.setAttribute("aria-busy", "true");
+      hasBeenReady = true;
+      recoveryStartedAt = Date.now();
+      armCredentialExpiry();
+      startForegroundWindow();
+      connectSignaling();
+    }
     if (state.sessionReady) return;
     return state.readyPromise;
   }
 
-  global.addEventListener("online", () => {
-    if (!autoRetryStopped && recoveryStartedAt !== null) reconnectNow();
-    else retryFirstJoinNow();
-  });
+  global.addEventListener("online", refreshHeartbeatAfterForeground);
+  global.addEventListener("focus", refreshHeartbeatAfterForeground);
+  global.addEventListener("remote-foreground", refreshHeartbeatAfterForeground);
+  document.addEventListener("resume", refreshHeartbeatAfterForeground);
   global.addEventListener("offline", scheduleReconnect);
   global.addEventListener("pageshow", refreshHeartbeatAfterForeground);
   document.addEventListener("visibilitychange", refreshHeartbeatAfterForeground);
@@ -1696,12 +1854,16 @@
     const timer = setTimeout(() => {
       if (state.invitationExpiryTimer !== timer || state.epoch !== epoch || !state.authorized) return;
       state.invitationExpiryTimer = null;
+      expireRoom();
       // Expire the invitation display without disrupting a healthy session.
       global.dispatchEvent(new Event("remote-invitation-changed"));
     }, remainingMs);
     state.invitationExpiryTimer = timer;
   }
   function clearInvitationExpiry() {
+    if (state.invitationExpiryTimer && savedRoom) {
+      armCredentialExpiry();
+    }
     clearTimeout(state.invitationExpiryTimer);
     state.invitationExpiryTimer = null;
   }
@@ -1717,8 +1879,9 @@
     fetch: fetchInternet,
     createStateSource,
     disconnect,
+    forgetRoom,
     reconnectNow,
-    ...(androidRoom ? {leaveAndroidRoom} : {}),
+    ...(androidRoom ? {leaveAndroidRoom:leaveRoom} : {leaveBrowserRoom:() => leaveRoom()}),
     isSupported: () => Boolean(lowLevel && typeof RTCPeerConnection === "function"),
   });
   global.BilikaraInternetRemoteDiagnostics = Object.freeze({

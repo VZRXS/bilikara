@@ -270,6 +270,25 @@ fn node_receiver_live_output_integration() {
             .error()
             .is_none()
     );
+    // The Node receiver suites exercise file Range, Seek, retry and rendered
+    // DSP contracts before explicitly selecting live or composited delivery.
+    // Its synthetic UDN is declared by tests/cast_receiver_support.mjs.
+    with_app(|app| {
+        use crate::app_state::cast::{Device, Mode};
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(b"uuid:node-cast-fixture"));
+        let key = &digest[..32];
+        let revision = app.native_core_snapshot()?.revision;
+        app.cast_set_device(
+            key,
+            revision,
+            Device {
+                mode: Mode::File,
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
     let composited = std::env::var_os("BILIKARA_TEST_PUREK_COMPOSITED").is_some();
     let host = super::super::start(
         &directory,

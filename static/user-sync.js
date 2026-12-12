@@ -11,6 +11,70 @@
   const tr = key => t(`userSync.${key}`);
   let info = null, marker = "", busy = false, page = 0, choosing = false;
 
+  const prompt = byId("remote-names-prompt");
+  const allowNames = byId("remote-names-toggle");
+  const suppress = byId("remote-names-suppress");
+  let savingNames = false;
+  let answeredPrompt = "";
+  let observedEpoch = null;
+
+  function syncRemoteNames(meta, enabled, stamp) {
+    if (meta && observedEpoch !== state.data.state_epoch) {
+      observedEpoch = state.data.state_epoch;
+      // A newly opened Host page only observes future QR completions.
+      if (meta.qr_prompt) answeredPrompt = stamp;
+    }
+    byId("remote-names-setting").hidden = !enabled;
+    allowNames.disabled = savingNames || !enabled;
+    if (!savingNames) allowNames.checked = Boolean(enabled && meta.allow_remote_names);
+    if (!enabled || !meta.qr_prompt || answeredPrompt === stamp) {
+      if (prompt.open) prompt.close();
+    } else if (!prompt.open || prompt.dataset.generation !== stamp) {
+      suppress.checked = false;
+      byId("remote-names-error").textContent = "";
+      prompt.dataset.generation = stamp;
+      if (!prompt.open) prompt.showModal();
+    }
+  }
+
+  async function saveNames(el, enabled, fromPrompt) {
+    if (savingNames || el.disabled) return;
+    const stamp = marker;
+    const fields = {action:"remote_names", generation:state.data.user_sync.generation, enabled};
+    if (fromPrompt) fields.suppress_prompt = suppress.checked;
+    savingNames = true;
+    el.setAttribute("aria-busy", "true");
+    const textButton = el === byId("remote-names-yes") || el === byId("remote-names-no");
+    if (textButton) el.textContent = tr("busy");
+    const controls = [allowNames, suppress, ...prompt.querySelectorAll("button")];
+    controls.forEach(control => { control.disabled = true; });
+    const error = byId(fromPrompt ? "remote-names-error" : "user-sync-message");
+    error.textContent = "";
+    try {
+      await apiPost("/api/user-sync", fields);
+      if (fromPrompt) answeredPrompt = stamp;
+      await fetchState();
+    } catch (_) {
+      error.textContent = tr("failed");
+    } finally {
+      savingNames = false;
+      controls.forEach(control => { control.disabled = false; });
+      el.removeAttribute("aria-busy");
+      if (textButton) el.textContent = t(el.dataset.i18n);
+      sync();
+    }
+  }
+
+  allowNames.onchange = () => saveNames(allowNames, allowNames.checked, false);
+  for (const key of ["no", "yes", "close"]) {
+    const el = byId("remote-names-" + key);
+    el.onclick = () => saveNames(el, key === "yes", true);
+  }
+  prompt.addEventListener("cancel", event => {
+    event.preventDefault();
+    byId("remote-names-close").click();
+  });
+
   function button(key, parent, action) {
     const el = document.createElement("button");
     el.type = "button";
@@ -59,6 +123,7 @@
       if (dialog.open) dialog.close();
     }
     const enabled = Boolean(meta && meta.enabled);
+    syncRemoteNames(meta, enabled, stamp);
     const label=tr(code);
     if (status.dataset.syncStatus !== code) status.dataset.syncStatus = code;
     if (status.textContent !== label) status.textContent = label;

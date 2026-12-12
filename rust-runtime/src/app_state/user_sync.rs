@@ -1,4 +1,4 @@
-//! Private account checkpoint. Only Host management explicitly projects these rows.
+//! Private account checkpoint. Remote sharing projects only opted-in names and their room aliases.
 use super::*;
 #[cfg(test)]
 mod tests;
@@ -227,6 +227,8 @@ fn bv(s: &str) -> bool {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Account {
     pub disabled: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_remote_names: bool,
     pub view: Rows,
     draft: Rows,
     pub sealed: VecDeque<Rows>,
@@ -247,7 +249,7 @@ impl Account {
         // A read settles an ambiguous DELETE without issuing another one.
         if let Some(id) = self.pending_delete.take() {
             if id.is_empty() && cloud.count() == 0 {
-                *self = Self::default();
+                self.clear_records();
             } else if !id.is_empty() && !cloud.singers.iter().any(|s| s.singer_id == id) {
                 self.remove(&id);
             }
@@ -347,6 +349,14 @@ impl Account {
         self.pending_delete = Some(id.into());
     }
     #[cfg(any(feature = "native-host", test))]
+    pub fn clear_records(&mut self) {
+        *self = Self {
+            allow_remote_names: self.allow_remote_names,
+            disabled: self.disabled,
+            ..Self::default()
+        };
+    }
+    #[cfg(any(feature = "native-host", test))]
     pub fn disable(&mut self) {
         self.disabled = true;
         self.draft = Rows::default();
@@ -369,6 +379,10 @@ pub(super) struct Attribution {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Store {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub suppress_remote_names_prompt: bool,
+    #[serde(skip)]
+    pub qr_prompt: bool,
     pub accounts: BTreeMap<String, Arc<Account>>,
     pub(super) items: BTreeMap<String, Attribution>,
     #[serde(skip)]
@@ -382,10 +396,11 @@ pub(crate) struct Store {
 }
 impl Store {
     pub(crate) fn is_empty(&self) -> bool {
-        self.accounts.is_empty() && self.items.is_empty()
+        self.accounts.is_empty() && self.items.is_empty() && !self.suppress_remote_names_prompt
     }
     pub(super) fn checkpoint(&self) -> Self {
         Self {
+            suppress_remote_names_prompt: self.suppress_remote_names_prompt,
             accounts: self.accounts.clone(),
             items: self.items.clone(),
             ..Default::default()
@@ -412,7 +427,9 @@ impl Store {
     }
     #[cfg(feature = "native-host")]
     pub(super) fn durable_eq(&self, other: &Self) -> bool {
-        self.items == other.items && self.accounts == other.accounts
+        self.items == other.items
+            && self.accounts == other.accounts
+            && self.suppress_remote_names_prompt == other.suppress_remote_names_prompt
     }
     #[cfg(feature = "native-host")]
     pub fn label(&self) -> &str {
@@ -434,6 +451,17 @@ impl Store {
             self.accounts.entry(self.active.clone()?).or_default(),
         ))
     }
+    pub fn shared_account(&self) -> Option<&Account> {
+        self.active
+            .as_ref()
+            .and_then(|uid| self.accounts.get(uid))
+            .filter(|a| self.enabled() && a.allow_remote_names)
+            .map(Arc::as_ref)
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn login_prompt(&mut self, qr_completed: bool) {
+        self.qr_prompt = qr_completed && self.enabled() && !self.suppress_remote_names_prompt;
+    }
     pub fn enabled(&self) -> bool {
         !self.root.is_empty()
             && self
@@ -453,6 +481,7 @@ impl Store {
     #[cfg(any(feature = "native-host", test))]
     pub fn login(&mut self, uid: Option<String>, status: &str) {
         self.generation += 1;
+        self.qr_prompt = false;
         if uid.is_none() && status == "pending" {
             // A legacy cookie may identify the owner only after nav resolves.
             self.active = None;

@@ -26,7 +26,7 @@
     "/api/remote-access": true,
   };
   // Optional reads whose consumers expect an array rather than an object.
-  var EMPTY_ARRAY = { "/api/played-sessions": true };
+  var EMPTY_ARRAY = { "/api/played-sessions": true, "/api/remote/past-names": true };
   // Reads started by a user action (a draw) report "not available" instead.
   var ACTION_GET = { "/api/gatcha/candidate": true };
   // Media, files and ear monitoring keep their own replies and retries.

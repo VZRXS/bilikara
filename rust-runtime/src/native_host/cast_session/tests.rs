@@ -66,6 +66,7 @@ struct ReceiverState {
     volume_service: bool,
     volume: u8,
     volume_writes: Vec<(Instant, u8)>,
+    live_http_error: Option<(&'static str, u16)>,
     http_error_on: Option<&'static str>,
     hang_on: Option<&'static str>,
     no_pull: bool,
@@ -74,6 +75,7 @@ struct ReceiverState {
     different_peer: bool,
     synchronize_pulls: bool,
     reject_files: bool,
+    reject_live: bool,
     reject_next_sets: usize,
     file_uri: bool,
     state: &'static str,
@@ -88,6 +90,7 @@ struct ReceiverState {
     actions: Vec<String>,
     set_uris: Vec<String>,
     uri: Option<String>,
+    reported_uri: Option<String>,
     releases: usize,
     bytes: u64,
 }
@@ -120,6 +123,7 @@ impl Receiver {
             volume_service: false,
             volume: 41,
             volume_writes: Vec::new(),
+            live_http_error: None,
             http_error_on: None,
             hang_on: None,
             no_pull: false,
@@ -128,6 +132,7 @@ impl Receiver {
             different_peer: false,
             synchronize_pulls: false,
             reject_files: false,
+            reject_live: false,
             reject_next_sets: 0,
             file_uri: false,
             state: "PLAYING",
@@ -142,6 +147,7 @@ impl Receiver {
             actions: Vec::new(),
             set_uris: Vec::new(),
             uri: None,
+            reported_uri: None,
             releases: 0,
             bytes: 0,
         }));
@@ -242,6 +248,7 @@ impl Receiver {
                         || state.fault_on == Some(action.as_str())
                             && !(action == "SetDeviceAuthorization"
                                 && field(&raw, "Enable") == Some("0"))
+                        || (action == "SetAVTransportURI" && state.reject_live && !state.file_uri)
                         || (action == "SetAVTransportURI" && state.reject_files && state.file_uri)
                     {
                         let code = if action == "Seek" { 710 } else { 714 };
@@ -255,10 +262,15 @@ impl Receiver {
                         );
                         continue;
                     }
-                    if state.http_error_on == Some(action.as_str()) {
+                    let status = state
+                        .live_http_error
+                        .filter(|(name, _)| *name == action && !state.file_uri)
+                        .map(|(_, status)| status)
+                        .or_else(|| (state.http_error_on == Some(action.as_str())).then_some(500));
+                    if let Some(status) = status {
                         let _ = write!(
                             stream,
-                            "HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         );
                         continue;
                     }
@@ -372,6 +384,15 @@ impl Receiver {
                         "GetTransportInfo" => format!(
                             "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
                             state.state
+                        ),
+                        "GetMediaInfo" => format!(
+                            "<CurrentURI>{}</CurrentURI>",
+                            state
+                                .reported_uri
+                                .as_ref()
+                                .or(state.uri.as_ref())
+                                .map(|s| s.replace('&', "&amp;"))
+                                .unwrap_or_default()
                         ),
                         "GetPositionInfo" => format!(
                             "<Track>1</Track><TrackDuration>{}</TrackDuration><RelTime>{}</RelTime>",
@@ -512,6 +533,20 @@ impl Drop for Receiver {
             result.unwrap();
         }
     }
+}
+
+#[test]
+fn unavailable_live_pipeline_preserves_file_selection_without_learning() {
+    let mut state = State::default();
+    let device = crate::app_state::cast::Device::default();
+    state.configure_delivery(&device);
+    assert_eq!(state.mode, Mode::File);
+    assert_eq!(
+        state.delivery_reason(),
+        diagnostics::DeliveryReason::LiveUnavailable
+    );
+    assert_eq!(state.learned_live, None);
+    assert_eq!(state.auto_fallback, None);
 }
 
 struct Host {
@@ -729,6 +764,21 @@ impl Host {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+    fn connect_file(&self, renderer: Renderer) {
+        let key = renderer_key(&renderer);
+        with_app(|app| {
+            app.native().cast.renderers = vec![renderer.clone()];
+            Ok(())
+        })
+        .unwrap();
+        self.post(
+            "/api/cast/command",
+            json!({"command":"cast.set_device_mode",
+            "device_key":key,"revision":self.snapshot()["revision"],"mode":"file"}),
+        )
+        .unwrap();
+        self.connect(renderer);
     }
     fn connect(&self, renderer: Renderer) {
         let key = renderer_key(&renderer);
@@ -1619,7 +1669,7 @@ fn receiver_lifecycle_pause_seek_next_natural_end_disconnect_and_cancellation() 
         json!({"pipeline_available":true,"l0_available":true,"l1_available":true,
             "backend_reason":null})
     );
-    host.connect(receiver.renderer());
+    host.connect_file(receiver.renderer());
     host.wait(|s| s["cast"]["duration"] == 120.0);
     receiver.state.lock().unwrap().state = "PAUSED_PLAYBACK";
     host.wait(|s| s["cast"]["is_paused"] == true);
@@ -1751,7 +1801,7 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
     receiver.state.lock().unwrap().volume_service = true;
     let host = Host::new();
     host.use_long_media();
-    host.connect(receiver.renderer());
+    host.connect_file(receiver.renderer());
     host.wait(|s| s["media_output"]["receiver_volume"]["level"]["percent"] == 41);
     receiver.state.lock().unwrap().position = 25;
     host.wait(|s| s["cast"]["position"] == 25.0);
@@ -2577,13 +2627,7 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
     let receiver = Receiver::new();
     let host = Host::new();
     host.use_video("long-gop-12s.mp4");
-    let renderer = receiver.renderer();
-    with_app(|app| {
-        app.native().cast.renderers.push(renderer.clone());
-        Ok(())
-    })
-    .unwrap();
-    host.connect(renderer);
+    host.connect_file(receiver.renderer());
     let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
     assert_eq!(snap["cast"]["effective_mode"], "file");
     // The ten-second GOP stays eligible for regeneration with DSP.
@@ -2662,13 +2706,7 @@ fn file_mode_without_l1_keeps_t3_and_rejects_dsp_edits() {
     let receiver = Receiver::new();
     let host = Host::new();
     host.use_video("long-gop-12s.mp4");
-    let renderer = receiver.renderer();
-    with_app(|app| {
-        app.native().cast.renderers.push(renderer.clone());
-        Ok(())
-    })
-    .unwrap();
-    host.connect(renderer);
+    host.connect_file(receiver.renderer());
     let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
     assert_eq!(snap["cast"]["effective_mode"], "file");
     assert_eq!(snap["media_output"]["pipeline_level"], "L0");
@@ -2689,13 +2727,7 @@ fn with_l0_file_tracks(check: impl FnOnce(&Host, &Receiver, &Value)) {
     let receiver = Receiver::new();
     let host = Host::with_initial_storage(30, None, true);
     host.use_video("long-gop-12s.mp4");
-    let renderer = receiver.renderer();
-    with_app(|app| {
-        app.native().cast.renderers.push(renderer.clone());
-        Ok(())
-    })
-    .unwrap();
-    host.connect(renderer);
+    host.connect_file(receiver.renderer());
     let before = host.wait(|s| s["media_output"]["audio_track_switch"] == "remux");
     check(&host, &receiver, &before);
 }
@@ -2892,13 +2924,7 @@ fn l0_file_track_does_not_publish_after_current_is_replaced_during_capability_qu
     let _without_l1 = WithoutL1::new();
     let host = Host::with_initial_storage(30, None, true);
     let receiver = Receiver::new();
-    let renderer = receiver.renderer();
-    with_app(|app| {
-        app.native().cast.renderers.push(renderer.clone());
-        Ok(())
-    })
-    .unwrap();
-    host.connect(renderer);
+    host.connect_file(receiver.renderer());
     let before = host.wait(|s| s["media_output"]["audio_track_switch"] == "remux");
     let sets = set_count(&receiver);
     receiver.query_hold.store(true, Ordering::Release);

@@ -119,6 +119,10 @@
     // why a composited picture fell back to pure media.
     function renderCapabilities(output, network, t) {
       const caps = network ? output.receiver_capabilities : null, lines = [];
+      if (network && ["file", "live"].includes(output.delivery_mode)) {
+        const fallback = ["auto_fallback_rejected", "auto_fallback_no_request"].includes(output.delivery_reason);
+        lines.push(fallback ? t("cast.deliveryFallback") : `${t("cast.delivery")} · ${t(`cast.mode.${output.delivery_mode}`)}`);
+      }
       if (caps?.declared) {
         const mark = value => value === "yes" ? "✓" : value === "no" ? "✗" : "?";
         const names = ["ts","h264","mpeg2","mp4","live"];

@@ -200,7 +200,7 @@ fn playing_room_without_cast_backend_keeps_connection_and_local_output() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     for vendor in [false, true] {
-        for output_mode in ["file", "live"] {
+        for output_mode in ["auto", "file", "live"] {
             let host = Host::new();
             assert_eq!(host.snapshot()["current_item"]["id"], "song-one");
             let capabilities = api::dispatch(
@@ -247,6 +247,16 @@ fn playing_room_without_cast_backend_keeps_connection_and_local_output() {
                 "media_preparation",
             );
             assert_eq!(failed["media_output"]["available"], false);
+            let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+            let report = trace.report();
+            let attempted = &report.diagnostics()["cast"]["output"];
+            if output_mode == "auto" {
+                assert_eq!(attempted["mode"], "file");
+                assert_eq!(attempted["reason"], "live_unavailable");
+            } else {
+                assert_eq!(attempted["mode"], output_mode);
+                assert_eq!(attempted["reason"], "manual");
+            }
             let connection = failed["purek"]["output"]["target_room_id"].clone();
             // Retrying a still unavailable pipeline must fail only the output,
             // without requiring another device admission or revoking Pure K.
@@ -592,6 +602,8 @@ fn live_receiver_refusal_keeps_registered_room_and_allows_file_delivery() {
     host.use_long_media();
     start_local_playback(&host);
     let receiver = Receiver::new();
+    let key = discover(&host, &receiver);
+    mode(&host, &key, "file");
     host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
         .unwrap();
     let first =
@@ -631,6 +643,190 @@ fn live_receiver_refusal_keeps_registered_room_and_allows_file_delivery() {
             .count(),
         1
     );
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real live and file HTTP delivery"]
+fn http_refusal_retries_as_file_only_in_automatic_mode() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for (action, status) in [("SetAVTransportURI", 415), ("Play", 503)] {
+        for automatic in [true, false] {
+            let host = Host::new();
+            host.use_long_media();
+            let receiver = Receiver::new();
+            receiver.state.lock().unwrap().live_http_error = Some((action, status));
+            let key = discover(&host, &receiver);
+            if !automatic {
+                mode(&host, &key, "live");
+            }
+            let before = host.snapshot();
+            host.post("/api/cast/connect", json!({"device_key":key}))
+                .unwrap();
+            let after = if automatic {
+                host.wait(|s| s["media_output"]["status"] == "streaming")
+            } else {
+                host.wait(|s| {
+                    s["cast"]["error_code"] == "http_status" && s["cast"]["busy"] == false
+                })
+            };
+            assert_eq!(after["playback_generation"], before["playback_generation"]);
+            assert_eq!(after["queue_version"], before["queue_version"]);
+            assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
+            let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+            let report = trace.report();
+            let outputs = report.diagnostics()["cast"]["recent_outputs"]
+                .as_array()
+                .unwrap();
+            assert_eq!(outputs[0]["mode"], "live");
+            if automatic {
+                assert_eq!(outputs.len(), 2);
+                assert_eq!(outputs[1]["mode"], "file");
+                assert_eq!(outputs[1]["reason"], "auto_fallback_rejected");
+            } else {
+                assert_eq!(outputs.len(), 1);
+                assert_eq!(outputs[0]["reason"], "manual");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real live and file HTTP delivery"]
+fn automatic_live_retries_current_and_remembers_file_until_disconnect() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for reject in [true, false] {
+        let host = Host::new();
+        host.use_long_media();
+        let receiver = Receiver::new();
+        {
+            let mut state = receiver.state.lock().unwrap();
+            state.reject_live = reject;
+            state.skip_pulls = usize::from(!reject);
+        }
+        let before = host.snapshot();
+        let started = Instant::now();
+        host.connect(receiver.renderer());
+        let active = host.wait(|s| s["media_output"]["status"] == "streaming");
+        let expected = if reject {
+            "auto_fallback_rejected"
+        } else {
+            "auto_fallback_no_request"
+        };
+        if !reject {
+            assert!(started.elapsed() >= Duration::from_secs(10));
+        }
+        assert_eq!(active["media_output"]["delivery_reason"], expected);
+        assert_eq!(active["media_output"]["delivery_mode"], "file");
+        assert!(receiver.state.lock().unwrap().file_uri);
+        assert_eq!(active["current_item"]["id"], before["current_item"]["id"]);
+        assert_eq!(active["playback_generation"], before["playback_generation"]);
+        assert_eq!(active["queue_version"], before["queue_version"]);
+        let ids = |s: &Value| {
+            s["playlist"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&active), ids(&before));
+        let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+        host.wait(|_| {
+            trace.report().diagnostics()["cast"]["output"]["transition"]["uri_check"]["result"]
+                == "equal"
+        });
+        let report = trace.report();
+        let rows = report.diagnostics()["cast"]["recent_outputs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["mode"], "live");
+        assert_eq!(rows[0]["reason"], "auto_default_live");
+        assert_eq!(rows[1]["reason"], expected);
+        let transition = &rows[1]["transition"];
+        assert_eq!(
+            transition["uri_check"],
+            json!({"result":"equal","host_kind":"same_host","path_kind":"cast_ts"})
+        );
+        let first_get = transition["first_get_since_stop_ms"].as_u64().unwrap();
+        let states = transition["states"].as_array().unwrap();
+        assert!(!states.is_empty());
+        assert!(
+            states
+                .iter()
+                .all(|s| s["since_stop_ms"].as_u64().unwrap() <= first_get)
+        );
+        if !reject {
+            let live = &rows[0]["transition"];
+            assert!(live["first_get_since_stop_ms"].is_null());
+            assert!(
+                live["states"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["state"] == "playing")
+            );
+        }
+        for row in rows {
+            let video = &row["preflight"];
+            assert_eq!(video["video_codec"], "h264");
+            assert_eq!(video["width"], 160);
+            assert_eq!(video["height"], 90);
+            assert_eq!(video["fps_milli"], 30_000);
+            assert!(video["profile"].is_number() && video["level"].is_number());
+            assert!(video["video_bitrate_bps"].as_u64().unwrap() > 0);
+            for private in [
+                "127.0.0.1",
+                "http://",
+                "token=",
+                "song-one",
+                "Alice",
+                "video.mp4",
+            ] {
+                assert!(!row.to_string().contains(private));
+            }
+        }
+        receiver.state.lock().unwrap().reported_uri =
+            Some("http://private-room.invalid/secret-song?auth=hidden-key".into());
+        host.command("next");
+        let second = host.wait(|s| {
+            s["cast"]["generation"].as_u64() > active["cast"]["generation"].as_u64()
+                && s["media_output"]["status"] == "streaming"
+        });
+        assert_eq!(second["current_item"]["id"], "song-two");
+        host.wait(|_| {
+            trace.report().diagnostics()["cast"]["output"]["transition"]["uri_check"]["result"]
+                == "different"
+        });
+        let report = trace.report();
+        let rows = report.diagnostics()["cast"]["recent_outputs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[2]["transition"]["uri_check"],
+            json!({"result":"different","host_kind":"other_host","path_kind":"other"})
+        );
+        for private in ["private-room", "secret-song", "hidden-key", "?auth="] {
+            assert!(!report.diagnostics().to_string().contains(private));
+        }
+        assert_eq!(rows[2]["mode"], "file");
+        assert_eq!(rows[2]["reason"], expected);
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle");
+        receiver.state.lock().unwrap().reject_live = false;
+        host.connect(receiver.renderer());
+        let fresh = host.wait(|s| s["media_output"]["status"] == "streaming");
+        assert_eq!(
+            fresh["media_output"]["delivery_reason"],
+            "auto_default_live"
+        );
+        assert_eq!(fresh["media_output"]["delivery_mode"], "live");
+    }
 }
 
 #[test]
@@ -800,7 +996,7 @@ fn stopped_mid_song_after_pause_and_during_seek_never_advances() {
     for scenario in ["middle", "paused", "seek"] {
         let host = Host::new();
         let receiver = Receiver::new();
-        host.connect(receiver.renderer());
+        host.connect_file(receiver.renderer());
         receiver.state.lock().unwrap().position = 40;
         host.wait(|s| s["cast"]["position"] == 40.0);
         if scenario == "paused" {
@@ -866,7 +1062,7 @@ fn hung_poll_is_interrupted_by_command_and_recovers_within_deadline() {
     }
     let host = Host::new();
     let receiver = Receiver::new();
-    host.connect(receiver.renderer());
+    host.connect_file(receiver.renderer());
     host.wait(|s| s["cast"]["duration"] == 120.0);
     let polls = {
         let mut state = receiver.state.lock().unwrap();
@@ -907,7 +1103,7 @@ fn hung_poll_is_interrupted_by_command_and_recovers_within_deadline() {
     // A hung monitor must not delay Next's AppState transition or URI work.
     let host = Host::new();
     receiver.state.lock().unwrap().hang = false;
-    host.connect(receiver.renderer());
+    host.connect_file(receiver.renderer());
     host.wait(|s| s["cast"]["duration"] == 120.0);
     let polls = {
         let mut state = receiver.state.lock().unwrap();
@@ -957,7 +1153,8 @@ fn slow_receiver_keeps_session_and_changes_program(delay_ms: u64) {
     let host = Host::new();
     let receiver = Receiver::new();
     receiver.state.lock().unwrap().response_delay = Duration::from_millis(delay_ms);
-    host.connect(receiver.renderer());
+    // This timing budget includes SOAP Pause/Play on the same file URI.
+    host.connect_file(receiver.renderer());
     // Three complete real SOAP poll pairs, not a sleep followed by one lucky
     // snapshot. Every observed snapshot must retain the session and ownership.
     let assert_active = |s: &Value| {
@@ -1244,7 +1441,7 @@ fn live_seek_uses_actual_keyframe_for_receiver_position_and_local_resume() {
     std::fs::copy(&source, video).unwrap();
     std::fs::copy(source.with_file_name("audio-30s.m4a"), audio).unwrap();
     receiver.state.lock().unwrap().duration = 30;
-    host.connect(receiver.renderer());
+    host.connect_file(receiver.renderer());
     host.post("/api/cast/command", json!({"action":"seek-absolute", "target_seconds":21, "playback_generation":host.snapshot()["playback_generation"]})).unwrap();
     host.wait(|s| s["cast"]["busy"] == false);
     let key = host.snapshot()["cast"]["selected"]

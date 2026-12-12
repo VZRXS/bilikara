@@ -67,6 +67,7 @@ pub(super) fn login(
     context: &HostContext,
     app: &mut AppState,
     nav: Option<String>,
+    qr_completed: bool,
 ) -> Result<(), ApiError> {
     if app.sync_store().is_err() {
         return Ok(());
@@ -87,6 +88,7 @@ pub(super) fn login(
             "pending"
         };
         s.login(user.ok().flatten(), status);
+        s.login_prompt(qr_completed);
         let enabled = s.enabled();
         if enabled {
             let account = s.account_mut().unwrap();
@@ -126,6 +128,7 @@ pub(super) fn login(
                             }
                             let status = if uid.is_some() { "pending" } else { "conflict" };
                             s.resolve_identity(uid, status);
+                            s.login_prompt(qr_completed);
                             if s.enabled() {
                                 let account = s.account_mut().unwrap();
                                 account.needs_pull = true;
@@ -334,6 +337,24 @@ pub(super) fn route(
         }
         Ok(())
     })?;
+    if action == "remote_names" {
+        let allow = body["enabled"].as_bool().ok_or_else(stale)?;
+        let suppress = body
+            .get("suppress_prompt")
+            .map(|v| v.as_bool().ok_or_else(stale))
+            .transpose()?;
+        return change(g, |s| {
+            if let Some(suppress) = suppress {
+                if !s.qr_prompt {
+                    return Err(stale());
+                }
+                s.suppress_remote_names_prompt = suppress;
+            }
+            s.qr_prompt = false;
+            s.account_mut().unwrap().allow_remote_names = allow;
+            Ok(json!({"enabled":allow}))
+        });
+    }
     if action == "restore" {
         deliver(g, true)?;
         return current();
@@ -351,6 +372,7 @@ pub(super) fn route(
                         return Ok(None);
                     }
                     s.generation += 1;
+                    s.qr_prompt = false;
                     if enabled {
                         s.account_mut().unwrap().disabled = false;
                     } else {
@@ -477,7 +499,7 @@ pub(super) fn route(
                 s.cancel_items((action == "delete").then_some(id));
                 let a = s.account_mut().unwrap();
                 if action == "clear" {
-                    *a = Default::default()
+                    a.clear_records();
                 } else {
                     a.remove(id);
                     a.pending_delete = None;

@@ -25,6 +25,7 @@ pub(super) struct Output {
     pub cell: Option<Cell>,
     pub skip_reason: Option<SkipReason>,
     pub mode: Mode,
+    pub reason: DeliveryReason,
     pub mime: Mime,
     pub preflight: MediaPreflight,
     pub started_ms: u64,
@@ -52,6 +53,7 @@ pub(super) struct Output {
     pub transport_info_count: u64,
     pub transport_info_failed: u64,
     pub transport_baseline: Option<Transport>,
+    pub transition: Option<super::TransitionTrace>,
     pub transport_states: Vec<Transport>,
     pub dropped_transport_states: usize,
     pub position_advanced: Option<bool>,
@@ -74,6 +76,7 @@ impl Output {
             cell: config.cell,
             skip_reason: None,
             mode: config.mode,
+            reason: config.reason,
             mime: config.mime,
             preflight: config.preflight,
             started_ms: at,
@@ -99,6 +102,7 @@ impl Output {
             transport_info_count: 0,
             transport_info_failed: 0,
             transport_baseline: None,
+            transition: None,
             transport_states: vec![],
             dropped_transport_states: 0,
             position_advanced: None,
@@ -288,6 +292,13 @@ impl Output {
             return ("transport_stopped", Some("cast_interrupted"));
         }
         ("delivered_unverified", None)
+    }
+
+    // Compact history only carries typed, non-identifying media facts.
+    pub fn summary(&self) -> Value {
+        json!({"id": self.id, "started_ms": self.started_ms, "mode": self.mode,
+            "reason": self.reason, "preflight": self.preflight, "transition": self.transition,
+            "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")})
     }
 
     pub fn snapshot(&self, now: u64) -> Value {

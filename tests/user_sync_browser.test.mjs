@@ -15,6 +15,36 @@ before(async () => {
   android = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
 }, {timeout: 300000});
 const evidence=process.env.BILIKARA_USER_SYNC_SCREENSHOTS;
+
+async function checkSuppressionRow(page, prompt) {
+  const row = prompt.locator('label[for="remote-names-suppress"]');
+  const checkbox = row.getByRole('checkbox');
+  for (const [language, label] of [['en','Don’t ask again'], ['zh','不再提示此消息'], ['ja','次回から表示しない']]) {
+    await page.evaluate(language => setLanguage(language), language);
+    assert.equal(await row.innerText(), label);
+    const bounds = await prompt.boundingBox();
+    const line = await row.boundingBox();
+    const box = await checkbox.boundingBox();
+    const caption = await row.locator('span').boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width, language);
+    assert.ok(await prompt.evaluate(el => el.scrollWidth <= el.clientWidth), language);
+    assert.ok(line.height >= 44 && caption.x + caption.width <= line.x + line.width, language);
+    assert.deepEqual([box.width, box.height], [18, 18], language);
+    await prompt.locator('#remote-names-close').focus();
+    await page.keyboard.press('Tab');
+    const focus = await checkbox.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [document.activeElement === el, style.outlineStyle, style.outlineWidth, style.outlineColor];
+    });
+    assert.deepEqual(focus.slice(0, 3), [true, 'solid', '2px'], language);
+    assert.notEqual(focus[3], 'rgba(0, 0, 0, 0)', language);
+    await row.getByText(label, {exact:true}).click();
+    assert.equal(await checkbox.isChecked(), true, language);
+    await row.click({position:{x:line.width - 2, y:line.height / 2}});
+    assert.equal(await checkbox.isChecked(), false, language);
+  }
+}
+
 test('desktop and Android share private sync settings, singer selection and management', {
   timeout:120000
 },async t=>{
@@ -64,6 +94,66 @@ test('desktop and Android share private sync settings, singer selection and mana
         }else{await page.locator('#work-rail-'+name).click();}
       }
       await go('settings');
+      assert.equal(await page.locator('#remote-names-prompt').isVisible(), false, 'restored login');
+      const guestContext = await browser.newContext({ viewport:{width:360,height:740}, locale:'ja', reducedMotion:'reduce' });
+      t.after(() => guestContext.close());
+      if (phone) {
+        // Same insertion point as RemoteBuiltin.document in the Android App.
+        await guestContext.route('**/remote', async route => {
+          const response = await route.fetch();
+          const html = (await response.text()).replace('<html ', '<html data-remote-builtin="android" ')
+            .replace('<script src="/remote.js"', '<script src="/remote-builtin.js" defer></script><script src="/remote.js"');
+          await route.fulfill({response, body:html});
+        });
+      }
+      const guest = await guestContext.newPage();
+      await guest.goto(host.base + '/remote');
+      await guest.waitForFunction(() => typeof state !== 'undefined' && state.data && !state.remoteIdentityChecking);
+      if (phone) assert.ok(await guest.evaluate(() => Boolean(window.BilikaraRemoteBuiltin?.controller)));
+      const choices = guest.locator('#remote-past-names');
+      assert.equal(await choices.count(), 0);
+      assert.deepEqual(await remote.api('/api/remote/past-names'), []);
+      for (const action of ['remote_names', 'toggle', 'clear', 'restore', 'delete']) {
+        assert.equal((await remote.request('/api/user-sync', {action, generation:1, enabled:true})).status, 403);
+      }
+
+      const epoch = 'abcdefghijklmnopqrstuv', peer_id = 'past-names-fixture';
+      await host.api('/api/internet-remote/peer/open', {epoch, peer_id, profile:'controller'});
+      let seq = 0;
+      const internetNames = async () => (await host.api('/api/internet-remote/dispatch', {peer_id, lane:'bulk',
+        message:JSON.stringify({v:1, epoch, lane:'bulk', seq:++seq, id:'123e4567-e89b-42d3-a456-426614174000', kind:'session.past_names', body:{}})})).data;
+      assert.deepEqual(await internetNames(), []);
+      const setting = page.locator('#remote-names-setting');
+      await setting.click();
+      await choices.waitFor({state:'visible'});
+      const box = await choices.boundingBox();
+      assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 360, JSON.stringify(box));
+      assert.deepEqual(await internetNames(), await remote.api('/api/remote/past-names'));
+      assert.equal((await internetNames()).length, singers.length);
+      const publicState = await host.api('/api/internet-remote/state');
+      assert.equal(publicState.capabilities.past_names, (await remote.api('/api/state')).capabilities.past_names);
+      assert.ok(!JSON.stringify(publicState).includes('小梅'));
+      await setting.click();
+      await choices.waitFor({state:'detached'});
+      assert.deepEqual(await internetNames(), []);
+      assert.deepEqual(await remote.api('/api/remote/past-names'), []);
+      // A delayed permitted read must not recreate the control after revocation.
+      let deliver, markRead;
+      const intercepted = new Promise(resolve => { markRead = resolve; });
+      await guest.route('**/api/remote/past-names', async route => {
+        const response = await route.fetch();
+        await new Promise(resume => { deliver = resume; markRead(); });
+        await route.fulfill({response});
+      }, {times:1});
+      await setting.click();
+      await intercepted;
+      await setting.click();
+      await guest.waitForFunction(() => !state.data.capabilities.past_names);
+      const received = guest.waitForResponse(response => response.url().endsWith('/api/remote/past-names'));
+      deliver();
+      await received;
+      assert.equal(await choices.count(), 0);
+      await host.api('/api/internet-remote/peer/close', {peer_id});
       await page.locator('#user-sync-manage').scrollIntoViewIfNeeded();
       for(const [language,label] of [['en','Sync is on'],['ja','同期はオンです'],['zh','同步已开启']]){
         await page.evaluate(l=>setLanguage(l),language);
@@ -118,8 +208,70 @@ test('desktop and Android share private sync settings, singer selection and mana
       assert.equal(account.bindings[member.id], singer.singer_id);
       assert.equal(Object.keys(account.bindings).length, 2);
       await go('settings');
+      await setting.click();
+      await choices.waitFor({state:'visible'});
+      guest.once('dialog', dialog => dialog.accept());
+      await choices.selectOption({label:'新名字'});
+      const selected = await remote.api('/api/remote/past-names');
+      const expected = selected.find(row => row.name === '新名字').requester;
+      await guest.waitForFunction(name => state.remoteIdentity.registered && state.remoteIdentity.name === name, expected);
+      assert.equal((await host.api('/api/state')).session_users.length, 2);
       await page.locator('#user-sync-toggle').click();
       await page.waitForFunction(()=>document.querySelector('#user-sync-status').textContent==='同步已关闭');
+      await choices.waitFor({state:'detached'});
+      assert.deepEqual(await remote.api('/api/remote/past-names'), []);
+      assert.equal(await setting.isVisible(), false);
+      // Exercise dialog responses separately from the real QR completion tests in Rust.
+      // Hold the reply to send duplicate clicks while the original choice is pending.
+      await page.setViewportSize(phone ? {width:360,height:740} : {width:700,height:700});
+      await page.evaluate(() => {
+        state.eventSource?.close();
+        setLanguage('ja');
+        window.consentFixture = {calls:[], generation:100, suppressed:false};
+        const fixture = window.consentFixture;
+        const meta = {enabled:true, generation:100, status:'ready', allow_remote_names:false, qr_prompt:false};
+        fixture.publish = () => { state.data.user_sync = {...meta}; BilikaraUserSync.sync(); };
+        fixture.login = () => { meta.generation++; meta.qr_prompt = !fixture.suppressed; fixture.publish(); };
+        fetchState = async () => fixture.publish();
+        apiPost = async (path, body) => {
+          fixture.calls.push({path,body});
+          await new Promise(resolve => {fixture.release = resolve;});
+          meta.allow_remote_names = body.enabled;
+          meta.qr_prompt = false;
+          fixture.suppressed = body.suppress_prompt;
+          return {enabled:body.enabled};
+        };
+        fixture.publish();
+      });
+      const prompt = page.locator('#remote-names-prompt');
+      assert.equal(await prompt.isVisible(), false, 'enabling sync while logged in');
+      for (const [key, suppress] of [['yes',false],['close',false],['no',false],['close',true]]) {
+        await page.evaluate(() => consentFixture.login());
+        await prompt.waitFor({state:'visible'});
+        if (key === 'yes') await checkSuppressionRow(page, prompt);
+        assert.doesNotMatch(await prompt.innerText(), /新名字|小梅|本场成员/);
+        const bounds = await prompt.boundingBox(), no = await prompt.locator('#remote-names-no').boundingBox();
+        const yes = await prompt.locator('#remote-names-yes').boundingBox();
+        assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width);
+        assert.ok(no.x + no.width <= yes.x && no.height >= 44 && yes.height >= 44);
+        assert.equal(await prompt.locator('#remote-names-suppress').isChecked(), false);
+        if (suppress) await prompt.locator('#remote-names-suppress').check();
+        const choice = prompt.locator('#remote-names-' + key);
+        const before = await page.evaluate(() => consentFixture.calls.length);
+        await choice.click();
+        assert.equal(await choice.getAttribute('aria-busy'), 'true');
+        await prompt.evaluate(el => el.querySelectorAll('button').forEach(button => button.click()));
+        const calls = await page.evaluate(() => consentFixture.calls);
+        assert.equal(calls.length, before + 1);
+        assert.equal(calls.at(-1).path, '/api/user-sync');
+        assert.equal(calls.at(-1).body.enabled, key === 'yes');
+        assert.equal(calls.at(-1).body.suppress_prompt, suppress);
+        await page.evaluate(() => consentFixture.release());
+        await prompt.waitFor({state:'hidden'});
+        assert.equal(await page.locator('#remote-names-toggle').isChecked(), key === 'yes');
+      }
+      await page.evaluate(() => consentFixture.login());
+      assert.equal(await prompt.isVisible(), false, 'suppression survives later QR successes');
     }finally{await ctx.close();await host.close();}
   }
   assert.deepEqual(calls,['GET','GET']);

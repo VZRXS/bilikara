@@ -996,9 +996,12 @@ test('iOS phone karaoke stats covers the native dock until exit completes', {ski
   assert.equal(await entry.locator('[aria-hidden="true"]').count(),0);
   await entry.click();
   await page.waitForFunction(()=>nativeDockRequests.at(-1)?.visible===false && nativeDockRequests.at(-1)?.modal_covered);
-  const next=panel.locator('[data-act=next]');
+  const next=panel.locator('[data-go="1"]');
   await next.waitFor();
-  assert.ok((await next.boundingBox()).y>844-83,'deck controls occupy the area previously taken by the dock');
+  const poster=await panel.locator('.sc--intro.is-active').boundingBox();
+  assert.ok(poster.y+poster.height>844-83,'the deck extends into the area previously taken by the dock');
+  assert.equal(await panel.locator('.deck-nav, .deck-count').count(),0);
+  await panel.locator('.deck-hint.is-visible').waitFor();
   await next.click();
   await panel.locator('[data-card=song].is-active').waitFor();
   await panel.locator('[data-act=close]').evaluate(node=>{

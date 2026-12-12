@@ -13,6 +13,9 @@
   --stats-poster-king: linear-gradient(160deg, #ffe08a 0%, #f2b64a 58%, #e8a33a 100%);
   --stats-poster-shadow: 0 18px 40px rgba(88, 40, 30, 0.22);
   --stats-glow: rgba(255, 196, 140, 0.55);
+  --stats-hint-chip: rgba(52, 24, 18, .64);
+  --stats-hint-line: rgba(255, 226, 214, .6);
+  --stats-hint-glyph: #fff6f0;
   --stats-number-xl: 64px;
   --stats-number-l: 44px;
   --stats-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -29,6 +32,9 @@
   --stats-poster-king: linear-gradient(160deg, #f6d27a 0%, #e0a63a 60%, #c98a22 100%);
   --stats-poster-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
   --stats-glow: rgba(255, 150, 110, 0.45);
+  --stats-hint-chip: rgba(28, 14, 10, .64);
+  --stats-hint-line: rgba(255, 170, 148, .6);
+  --stats-hint-glyph: #fff0e8;
 }
 :root[data-theme="blue"] #play-stats {
   --stats-poster-highlight: #7de8ff;
@@ -39,6 +45,9 @@
   --stats-poster-king: linear-gradient(160deg, #ffe08a 0%, #f2b64a 58%, #e8a33a 100%);
   --stats-poster-shadow: 0 18px 44px rgba(2, 8, 23, 0.6);
   --stats-glow: rgba(0, 210, 255, 0.4);
+  --stats-hint-chip: rgba(4, 20, 40, .64);
+  --stats-hint-line: rgba(125, 232, 255, .6);
+  --stats-hint-glyph: #e6fbff;
 }
 #play-stats {
   border-radius: var(--stats-radius-panel);
@@ -89,15 +98,16 @@
 #play-stats .desk-scroll > .sc { flex: none; }
 
 
-#play-stats .deck-wrap { display: grid; grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; }
+#play-stats .deck-wrap { display: grid; grid-template-rows: auto minmax(0,1fr); min-height: 0; padding: 0 0 20px; }
 #play-stats .progress { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 0 20px; }
 #play-stats .progress button { display: grid; align-items: center; height: 44px; border: 0; padding: 0; background: transparent; cursor: pointer; }
 #play-stats .progress button::before { content: ""; display: block; height: 4px; border-radius: 2px; background: var(--line); transition: background var(--stats-dur-deck); }
 #play-stats .progress button.done::before, #play-stats .progress button[aria-current="true"]::before { background: var(--accent); }
 #play-stats .progress button:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); border-radius: 4px; }
 #play-stats .deck {
+  grid-row: 2; grid-column: 1;
   display: flex; gap: 10px; overflow-x: auto; overscroll-behavior-x: contain;
-  scroll-snap-type: x mandatory; scroll-padding-inline: 20px; padding: 8px 20px 12px;
+  scroll-snap-type: x mandatory; scroll-padding-inline: 20px; padding: 8px 20px 0;
   scrollbar-width: none; min-height: 0; outline: none;
 }
 #play-stats .deck::-webkit-scrollbar { display: none; }
@@ -105,14 +115,32 @@
 #play-stats .deck > .sc { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; }
 #play-stats .deck > .sc { transition: transform var(--stats-dur-deck) var(--stats-ease-out), opacity var(--stats-dur-deck) var(--stats-ease-out); transform: scale(.94); opacity: .55; }
 #play-stats .deck > .sc.is-active { transform: none; opacity: 1; }
-#play-stats .deck-nav { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 4px 20px 20px; }
-#play-stats .circle44 {
-  width: 44px; height: 44px; min-width: 44px; max-width: 44px; border-radius: 50%; border: var(--top-control-border); cursor: pointer;
-  background: var(--btn-secondary-bg); color: var(--ink); display: grid; place-items: center;
+#play-stats .deck-hint {
+  grid-row: 2; grid-column: 1; align-self: center; justify-self: end; z-index: 1;
+  width: 32px; height: 32px; margin: 8px 4px 0 0; border-radius: 50%;
+  display: grid; place-items: center; pointer-events: none; opacity: 0;
+  background: var(--stats-hint-chip);
+  box-shadow: inset 0 0 0 1.5px var(--stats-hint-line), 0 2px 8px rgba(0, 0, 0, .25);
+  transition: opacity 160ms ease-out;
 }
-#play-stats .circle44 svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-#play-stats .circle44:disabled { opacity: .4; cursor: default; }
-#play-stats .deck-count { min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--muted); }
+#play-stats .deck-hint.is-visible { opacity: 1; transition-duration: 240ms; }
+#play-stats .deck-hint svg {
+  width: 18px; height: 18px; overflow: visible; fill: none; stroke: var(--stats-hint-glyph);
+  stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round;
+}
+#play-stats .hint-trail { stroke-width: 2; opacity: 0; }
+#play-stats .deck-hint.is-visible .hint-chevron { animation: stats-hint-hop 2000ms cubic-bezier(.3,.7,.4,1) 240ms infinite; }
+#play-stats .deck-hint.is-visible .hint-trail { animation: stats-hint-trail 2000ms ease-out 240ms infinite; }
+@keyframes stats-hint-hop {
+  0%, 22%, 35%, 100% { transform: translateX(0); }
+  12% { transform: translateX(6px); }
+  30% { transform: translateX(3px); }
+}
+@keyframes stats-hint-trail {
+  0%, 4% { opacity: 0; transform: translateX(0); }
+  12% { opacity: .85; transform: translateX(2px); }
+  26%, 100% { opacity: 0; transform: translateX(-2px); }
+}
 
 
 #play-stats .sc {
@@ -263,6 +291,8 @@
 @media (prefers-reduced-motion: reduce) {
   #play-stats .sc.play :is(.rise, .pop, .twinkle, .spin-slow, .bar-fill, .hand), #play-stats .sc.play .podium i { animation: stats-fade-in 120ms linear both !important; animation-delay: 0ms !important; }
   #play-stats .deck > .sc { transform: none !important; transition: opacity 120ms linear; }
+  #play-stats .deck-hint.is-visible { transition-duration: 120ms; }
+  #play-stats .deck-hint.is-visible .hint-chevron, #play-stats .deck-hint.is-visible .hint-trail { animation: none; }
   #play-stats.is-entering { animation: stats-fade-in 120ms linear both; }
   #play-stats.is-entering::backdrop { animation: none; }
 }
@@ -298,7 +328,7 @@ html.stats-modal-open, html.stats-modal-open body { overflow: hidden; }
 #play-stats .sc-deco { pointer-events: none; }
 #play-stats .deck, #play-stats .deck-wrap, #play-stats .desk-scroll { min-width: 0; }
 #play-stats .deck-wrap.single { grid-template-rows: minmax(0,1fr); }
-#play-stats .deck-wrap.single .deck { overflow-x: hidden; }
+#play-stats .deck-wrap.single .deck { grid-row: 1; overflow-x: hidden; }
 #play-stats .deck > .sc { min-width: 0; }
 #play-stats .desk-scroll .sc-inner { height: auto; }
 #play-stats .metric { display: block; }

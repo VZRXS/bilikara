@@ -268,6 +268,7 @@ pub(super) struct Show {
     pub stream: Arc<LiveStream>,
     pub shared: Arc<Shared>,
     pub encoder: &'static str,
+    pub preflight: diagnostics::MediaPreflight,
     pub fallback: Option<&'static str>,
     task: Option<tokio::task::JoinHandle<Result<(), ApiError>>>,
 }
@@ -352,7 +353,21 @@ pub(super) async fn start(
                     return Ok(());
                 }
             };
-            if ready.send(Ok((plan.encoder(), plan.fallback))).is_err() {
+            let preflight = diagnostics::MediaPreflight {
+                video_codec: Some(match plan.video {
+                    Video::Transcode(TranscodeCodec::Mpeg2) => diagnostics::Codec::Mpeg2,
+                    _ => diagnostics::Codec::H264,
+                }),
+                width: Some(plan.width),
+                height: Some(plan.height),
+                fps_milli: Some(FPS.0 * 1000 / FPS.1),
+                video_bitrate_bps: Some(u64::from(plan.bit_rate)),
+                ..Default::default()
+            };
+            if ready
+                .send(Ok((plan.encoder(), plan.fallback, preflight)))
+                .is_err()
+            {
                 stream.cancel();
                 return Ok(());
             }
@@ -386,11 +401,13 @@ pub(super) async fn start(
         stream,
         shared,
         encoder: "",
+        preflight: Default::default(),
         fallback: None,
         task: Some(task),
     };
     match encoder {
-        Ok((encoder, fallback)) => {
+        Ok((encoder, fallback, preflight)) => {
+            show.preflight = preflight;
             show.encoder = encoder;
             show.fallback = fallback;
         }

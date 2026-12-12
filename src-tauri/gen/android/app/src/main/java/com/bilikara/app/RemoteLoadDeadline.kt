@@ -1,5 +1,19 @@
 package com.bilikara.app
 
+/** A missing document can be retried on return, or immediately after a foreground renderer loss. */
+internal class RemoteDocumentRecovery(private val now: () -> Long) {
+  var missing = false
+  private var nextAttemptAt = 0L
+
+  fun takeRetry(foreground: Boolean): Boolean {
+    val time = now()
+    if (!foreground || !missing || time < nextAttemptAt) return false
+    missing = false
+    nextAttemptAt = time + 60_000L
+    return true
+  }
+}
+
 /** Redirects share the original load deadline. A cancelled callback cannot
  * tear down the replacement page, even if it was already queued. */
 internal class RemoteLoadDeadline(

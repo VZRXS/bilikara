@@ -212,6 +212,8 @@ pub enum RemoteRequestV1 {
     StateGet {
         since_revision: Option<u64>,
     },
+    #[serde(rename = "session.past_names")]
+    PastNames,
     #[serde(rename = "stats.summary")]
     StatsSummary {
         range: String,
@@ -455,7 +457,9 @@ impl RemoteRequestV1 {
             Self::Ktv(crate::KtvRequestV1::Status {}) => RemoteOperation::StateGet,
             Self::Ktv(_) => RemoteOperation::KtvAssistance,
             Self::ConnectionHealth => RemoteOperation::ConnectionHealth,
-            Self::StateGet { .. } | Self::StatsSummary { .. } => RemoteOperation::StateGet,
+            Self::PastNames | Self::StateGet { .. } | Self::StatsSummary { .. } => {
+                RemoteOperation::StateGet
+            }
             Self::CatalogSearch { .. } => RemoteOperation::CatalogSearch,
             Self::CatalogBrowse { .. } => RemoteOperation::CatalogBrowse,
             Self::CatalogCategoryBrowse { .. } => RemoteOperation::CatalogCategoryBrowse,
@@ -900,6 +904,7 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
         | RemoteRequestV1::GatchaPoolConfigGet
         | RemoteRequestV1::GatchaCandidate
         | RemoteRequestV1::GatchaRefresh => true,
+        RemoteRequestV1::PastNames => true,
         RemoteRequestV1::StateGet { since_revision } => since_revision.is_none_or(valid_revision),
         RemoteRequestV1::StatsSummary { range } => matches!(range.as_str(), "all" | "30d"),
         RemoteRequestV1::CatalogSearch {
@@ -1234,6 +1239,10 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
             RemoteRequestV1::StateGet {
                 since_revision: body.since_revision,
             }
+        }
+        "session.past_names" => {
+            let _: EmptyBody = body(value)?;
+            RemoteRequestV1::PastNames
         }
         "stats.summary" => {
             #[derive(Deserialize)]
@@ -1835,6 +1844,20 @@ mod tests {
                 context(RemoteProfile::Controller)
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn past_names_accepts_only_an_empty_read_request() {
+        assert!(matches!(
+            parse_request("session.past_names", json!({})).unwrap(),
+            RemoteRequestV1::PastNames
+        ));
+        assert!(parse_request("session.past_names", json!({"action":"restore"})).is_err());
+        assert!(parse_request("session.remote_names", json!({"enabled":true})).is_err());
+        assert_eq!(
+            RemoteRequestV1::PastNames.operation(),
+            RemoteOperation::StateGet
         );
     }
 

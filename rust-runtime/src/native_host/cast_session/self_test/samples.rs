@@ -337,6 +337,7 @@ pub(in crate::native_host::cast_session) async fn prepare(
             synthesis_ms: Some(started.elapsed().as_millis() as u64),
             file_size: Some(summary.bytes),
             fps_milli: fps,
+            video_bitrate_bps: None,
         };
         Ok(Arc::new(Sample {
             source,

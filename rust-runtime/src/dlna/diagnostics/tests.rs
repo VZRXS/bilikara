@@ -55,6 +55,7 @@ fn stage(action: Stage, result: Result<(), DlnaError>) -> StageResult {
 fn config(cell: Option<Cell>) -> OutputConfig {
     OutputConfig {
         cell,
+        reason: DeliveryReason::SelfTest,
         mode: Mode::File,
         mime: Mime::Ts,
         preflight: MediaPreflight::default(),

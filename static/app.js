@@ -8428,11 +8428,14 @@ function createSearchResultItem(item, options = {}) {
   const cover = document.createElement("div");
   cover.className = "search-result-cover";
   if (coverUrl) {
-    const image = document.createElement("img");
-    image.src = coverUrl;
-    image.alt = "";
-    image.loading = "lazy";
-    image.referrerPolicy = "no-referrer";
+    let image = options.prefetchedCover;
+    if (!image) {
+      image = document.createElement("img");
+      image.src = coverUrl;
+      image.alt = "";
+      image.loading = "lazy";
+      image.referrerPolicy = "no-referrer";
+    }
     cover.appendChild(image);
   } else {
     const fallback = document.createElement("span");
@@ -10485,6 +10488,7 @@ function renderGatchaWorkspace() {
       container.lang = document.documentElement.lang;
       container.replaceChildren(createSearchResultItem(candidate, {
         showPrimaryAction: false, showDeveloperActions: false,
+        prefetchedCover: window.BilikaraGatchaDice?.takePrefetchedCover?.(candidate, searchResultCoverUrl(candidate)),
       }));
     }
   }
@@ -10588,8 +10592,13 @@ async function handleGatchaDraw(event = null) {
   const request = (async () => {
     const response = await fetchHostApi(`/api/gatcha/candidate?${new URLSearchParams({ requester_name: selectedRequesterName() })}`, { headers: clientHeaders() });
     const payload = await response.json();
-    if (state.gatchaDrawSequence === drawSequence && (!response.ok || !payload.ok)) {
-      throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
+    if (state.gatchaDrawSequence === drawSequence) {
+      if (!response.ok || !payload.ok) {
+        throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
+      }
+      if (document.documentElement?.dataset?.nativeHost === "true" && elements.gatchaCandidateCard) {
+        window.BilikaraGatchaDice?.prefetchCover?.(payload.data, searchResultCoverUrl(payload.data));
+      }
     }
     return payload;
   })();

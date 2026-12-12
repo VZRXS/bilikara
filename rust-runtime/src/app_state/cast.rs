@@ -77,8 +77,8 @@ impl Device {
     pub fn pure_mode(&self) -> Mode {
         match self.mode {
             Mode::Auto => match self.learned_mode {
-                Some(LearnedMode::Live) => Mode::Live,
-                _ => Mode::File,
+                Some(LearnedMode::File) => Mode::File,
+                _ => Mode::Live,
             },
             other => other,
         }
@@ -271,6 +271,29 @@ mod tests {
         assert_eq!(restored, device);
         #[cfg(feature = "native-host")]
         assert_eq!(restored.effective_mode(), Mode::Live);
+    }
+
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn auto_prefers_live_until_the_device_learns_file_and_manual_choices_win() {
+        for (learned_mode, auto) in [
+            (None, Mode::Live),
+            (Some(LearnedMode::Live), Mode::Live),
+            (Some(LearnedMode::File), Mode::File),
+        ] {
+            for (mode, expected) in [
+                (Mode::Auto, auto),
+                (Mode::Live, Mode::Live),
+                (Mode::File, Mode::File),
+            ] {
+                let device = Device {
+                    mode,
+                    learned_mode,
+                    ..Default::default()
+                };
+                assert_eq!(device.pure_mode(), expected);
+            }
+        }
     }
 
     fn seed() -> AppStateSeed {

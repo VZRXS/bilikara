@@ -183,6 +183,10 @@ pub(crate) struct State {
     /// The delivery the device uses when its picture is pure media; the
     /// fallback when a composited cast is refused.
     pub pure_mode: Mode,
+    pub(super) requested_mode: Mode,
+    pub(super) live_available: bool,
+    // Scoped to the receiver connection. Never written to cast-devices.json.
+    pub(super) auto_fallback: Option<diagnostics::DeliveryReason>,
     /// The device's self-test result: live streams play (or not).
     pub learned_live: Option<bool>,
     /// Picture of the connected device's output (`composited` implies live).
@@ -200,6 +204,56 @@ pub(crate) struct State {
     pub worker_mutation: bool,
 }
 impl State {
+    fn configure_delivery(&mut self, device: &crate::app_state::cast::Device) {
+        self.requested_mode = device.mode;
+        self.learned_live = device.learned_mode.map(|m| m == LearnedMode::Live);
+        self.pure_mode = if device.mode == Mode::Auto
+            && (self.auto_fallback.is_some() || !self.live_available)
+        {
+            Mode::File
+        } else {
+            device.pure_mode()
+        };
+        self.picture = device.picture;
+        self.mode = if device.picture == Picture::Composited && self.composite_refusal.is_none() {
+            device.effective_mode()
+        } else {
+            self.pure_mode
+        };
+    }
+
+    fn delivery_reason(&self) -> diagnostics::DeliveryReason {
+        use diagnostics::DeliveryReason::*;
+        if self.picture == Picture::Composited && self.composite_refusal.is_none() {
+            Composited
+        } else if self.requested_mode != Mode::Auto {
+            Manual
+        } else if let Some(reason) = self.auto_fallback {
+            reason
+        } else if self.learned_live == Some(false) {
+            Learned
+        } else if !self.live_available {
+            LiveUnavailable
+        } else if self.learned_live.is_some() {
+            Learned
+        } else {
+            AutoDefaultLive
+        }
+    }
+
+    fn fallback_to_file(&mut self, reason: diagnostics::DeliveryReason) -> bool {
+        if self.requested_mode != Mode::Auto
+            || self.mode != Mode::Live
+            || self.delivery_reason() == diagnostics::DeliveryReason::Composited
+        {
+            return false;
+        }
+        self.auto_fallback = Some(reason);
+        self.mode = Mode::File;
+        self.pure_mode = Mode::File;
+        true
+    }
+
     fn admit_renderer(&mut self, renderer: &Renderer) {
         let key = renderer_key(renderer);
         self.authorization_required
@@ -661,8 +715,7 @@ pub(super) fn route(
                 device.self_test_report_version = learned.then_some(1);
             }
             device.last_used = chrono::Utc::now().timestamp_millis().max(0) as u64;
-            let effective = device.effective_mode();
-            let pure_mode = device.pure_mode();
+            let preference = device.clone();
             let picture = device.picture;
             if app.native().cast.owns_playback
                 && app.native().cast.selected.as_deref() == Some(&key)
@@ -688,15 +741,9 @@ pub(super) fn route(
                 if picture_changed || retry_composited {
                     state.composite_refusal = None;
                 }
-                let next_mode = if state.composite_refusal.is_some() {
-                    pure_mode
-                } else {
-                    effective
-                };
-                let restart = picture_changed || retry_composited || state.mode != next_mode;
-                state.mode = next_mode;
-                state.pure_mode = pure_mode;
-                state.picture = picture;
+                let previous_mode = state.mode;
+                state.configure_delivery(&preference);
+                let restart = picture_changed || retry_composited || state.mode != previous_mode;
                 if restart && state.owns_playback {
                     state.control = Some(Control::Restart);
                     state.control_busy = true;

@@ -56,6 +56,41 @@ async function open(t, {api = null} = {}) {
 }
 const fallbacks = page => page.evaluate(() => modeMessages.filter(message => message.action === 'fallback-host-page'));
 
+test('bundled Remote starts the gatcha cover request before showing the result', {
+  skip: process.platform !== 'linux', timeout: 120000,
+}, async t => {
+  const coverUrl = 'https://i0.hdslb.com/bilikara-builtin-gatcha.jpg';
+  const {page, counts} = await open(t, {api: async (url, route) => {
+    if (url.pathname !== '/api/gatcha/candidate') return false;
+    await route.fulfill({json: {ok: true, data: {bvid: 'BV1dice000001', title: 'Builtin draw',
+      url: 'https://www.bilibili.com/video/BV1dice000001', cover_url: coverUrl}}});
+  }});
+  await page.waitForFunction(() => state.data?.session_user_entries?.length === 1 && !state.remoteIdentityChecking);
+  await page.evaluate(async () => {
+    applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Builtin fixture', claim: true}));
+    state.eventSource?.close();
+    state.data.bbdown = {logged_in: true};
+    renderGatchaView();
+  });
+  await page.locator('#gatcha-dice[data-dice-ready=true]').waitFor();
+  let images = 0;
+  await page.route(coverUrl, route => {
+    images += 1;
+    return route.fulfill({path: path.join(root, 'static/pic/cat_2.jpg'), contentType: 'image/jpeg'});
+  });
+  const prefetch = page.waitForRequest(coverUrl);
+  await page.locator('#gatcha-button').click();
+  assert.equal((await prefetch).resourceType(), 'image');
+  assert.equal(await page.locator('#gatcha-result-view').isVisible(), false);
+  const image = page.locator('#gatcha-candidate-cover[data-cover-state=loaded] img');
+  await image.waitFor();
+  assert.equal(await image.evaluate(node => node.currentSrc), coverUrl);
+  assert.equal(await page.locator('#gatcha-candidate-title').textContent(), 'Builtin draw');
+  assert.equal(counts['/api/gatcha/candidate'], 1);
+  assert.equal(images, 1);
+  assert.deepEqual(await fallbacks(page), []);
+});
+
 test('the bundled page runs on a current Host without falling back and follows the App appearance', {
   skip: process.platform !== 'linux', timeout: 120000,
 }, async t => {

@@ -17,6 +17,62 @@ fn stopped() -> SoapReply {
 }
 
 #[test]
+fn handoff_does_not_poll_while_slow_set_uri_or_play_is_pending() {
+    run(async {
+        let temp = Temp::new();
+        let path = temp.file("song.ts", &[0x47u8; 188 * 4]);
+        let endpoint = endpoint().await;
+        let media = fixture_file(&endpoint, 1, &path, false, false);
+        let address = endpoint.local_addr();
+        let target = target(&media.uri).to_owned();
+        let delay = Duration::from_millis(500);
+        let fixture = Fixture::start_with_request_hook(
+            vec![
+                SoapReply::ok(SoapAction::Stop),
+                stopped(),
+                SoapReply::ok(SoapAction::SetAVTransportURI).delayed(delay),
+                SoapReply::ok(SoapAction::Play).delayed(delay),
+                SoapReply::fields(SoapAction::GetMediaInfo, "<CurrentURI/>"),
+                stopped(),
+            ],
+            move |index, _| {
+                if index == 5 {
+                    pull(address, target.clone(), Duration::ZERO);
+                }
+            },
+        );
+        let client = ControlClient::with_policy(
+            fixture.renderer(),
+            &[Ipv4Addr::LOCALHOST],
+            NetworkPolicy::LoopbackFixture,
+            HTTP_TIMEOUT,
+        )
+        .unwrap();
+        client
+            .start_observed(
+                StartRequest {
+                    uri: &media.uri,
+                    title: "fixture",
+                    file: None,
+                    capabilities: CapabilityQuery::Skip,
+                },
+                &CancellationToken::new(),
+                Some((&endpoint, 1, DeliveryPolicy::RetryOnce)),
+                Some(Default::default()),
+            )
+            .await
+            .result
+            .unwrap();
+        let requests = tokio::task::spawn_blocking(move || fixture.join())
+            .await
+            .unwrap();
+        assert_eq!(requests.len(), 6);
+        assert!(requests[3].at.duration_since(requests[2].at) >= delay);
+        assert!(requests[4].at.duration_since(requests[3].at) >= delay);
+    });
+}
+
+#[test]
 fn candidate_track_delivery_has_one_seven_second_deadline_across_both_attempts() {
     run(async {
         let temp = Temp::new();

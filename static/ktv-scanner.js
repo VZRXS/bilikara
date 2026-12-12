@@ -3,6 +3,25 @@
    The same file runs as the photo-decoding worker (see the worker block). */
 (() => {
   "use strict";
+  function classifyRemoteTarget(raw, localUrls = [], now = Date.now()) {
+    if (typeof raw !== "string" || raw.length > 512 || /\s/.test(raw)) return {kind: "invalid"};
+    const room = /^https:\/\/rtc\.kevinx96\.icu\/remote(?:\.html)?#room=[A-Za-z0-9_-]{27}&join=[A-Za-z0-9_-]{43}&expires=([1-9]\d{0,15})$/.exec(raw);
+    if (room && Number.isSafeInteger(Number(room[1]))) {
+      return Number(room[1]) > now ? {kind: "public", target: raw.replace("/remote.html#", "/remote#")} : {kind: "expired"};
+    }
+    const lan = /^http:\/\/(\d{1,3}(?:\.\d{1,3}){3}):([1-9]\d{0,4})\/remote(?:\/|\.html)?$/.exec(raw);
+    if (!lan || Number(lan[2]) > 65535) return {kind: "invalid"};
+    const parts = lan[1].split(".");
+    if (parts.some(s => String(Number(s)) !== s || Number(s) > 255)) return {kind: "invalid"};
+    const [a, b] = parts.map(Number);
+    if (a === 127 || localUrls.some(value => {
+      try { return new URL(value).hostname === lan[1]; } catch { return false; }
+    })) return {kind: "self"};
+    if (!(a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 ||
+      a === 169 && b === 254 || a === 100 && b >= 64 && b <= 127)) return {kind: "invalid"};
+    return {kind: "lan", target: `http://${lan[1]}:${lan[2]}/remote`};
+  }
+  if (typeof module === "object" && module.exports) { module.exports = {classifyRemoteTarget}; return; }
   const global=typeof window!=="undefined"?window:self;
   const failure=code=>Object.assign(new Error(code),{code});
   // Imports: at most 25 MB / 50 MP, decoded in a worker to a 1600px working
@@ -481,7 +500,8 @@
       const canceled=aborted();
       if(cancelCamera)cancelCamera(canceled);cancelCamera=null;
       for(const cancel of Array.from(pending))cancel();pending.clear();
-      if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;video.pause();video.srcObject=null;video.hidden=true;
+      if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;
+      if(video){video.pause();video.srcObject=null;video.hidden=true;}
       if(reader){reader.onload=null;reader.onerror=null;reader.src="";reader=null;}
       if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null;
     }
@@ -716,5 +736,5 @@
   function vendorHint(code) {
     return ['purek_qr_lebo','purek_qr_youzi','purek_qr_dangbei'].includes(code) ? 'purek.error.'+code.slice(6) : '';
   }
-  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,hotspots,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,webHandoff,vendorHint});
+  window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,hotspots,classifyRemoteTarget,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,webHandoff,vendorHint});
 })();

@@ -265,6 +265,19 @@ test('the info tip lists receiver capabilities, what the picture lacks and a com
 });
 
 
+test('the info tip displays the delivery selected by the cast session',()=>{
+  const f=fixture(), caps=()=>f.created.find(node=>node.className==='media-output-capabilities');
+  f.output({target:'purek',status:'streaming',delivery_mode:'live',delivery_reason:'auto_default_live'});
+  assert.equal(caps().hidden,false);
+  assert.equal(caps().textContent,'cast.delivery · cast.mode.live');
+  for(const reason of ['auto_fallback_rejected','auto_fallback_no_request']){
+    f.output({delivery_mode:'file',delivery_reason:reason});
+    assert.equal(caps().textContent,'cast.deliveryFallback');
+  }
+  f.output({delivery_mode:'file',delivery_reason:'learned'});
+  assert.equal(caps().textContent,'cast.delivery · cast.mode.file');
+});
+
 test('Tools collapses a duplicate connection caption while retaining independent media and recovery states',()=>{
   const f=fixture();
   f.output({authorized:false,target:'local',requested_target:'local',status:'local'});
