@@ -33,12 +33,22 @@ handlers.pointerdown({ pointerType: 'touch' });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer');
 handlers.keydown({ key: 'l', ctrlKey: true });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer');
+handlers.click({ detail: 1, isTrusted: true });
+handlers.click({ detail: 0, pointerType: "touch", isTrusted: true });
+handlers.click({ detail: 0, isTrusted: false });
+assert.equal(document.documentElement.dataset.remoteInputModality, 'pointer');
+handlers.click({ detail: 0, isTrusted: true });
+assert.equal(document.documentElement.dataset.remoteInputModality, 'keyboard');
+handlers.pointerdown({ pointerType: 'touch' });
 handlers.keydown({ key: 'Enter' });
 assert.equal(document.documentElement.dataset.remoteInputModality, 'keyboard');
 `);
 (await checked(this.node, ["-e", program], root));
 rule = (await this._first_base_rule(this.styles, ":root[data-remote-input-modality=\"pointer\"] body :is(button, [role=\"button\"]):is(:focus, :focus-visible)"));
-assert.deepEqual(rule, {["outline"]: "none"});
+// Pointer activation clears both parts of the shared focus family; keyboard
+// modality still restores the line and decorative halo through its owner.
+assert.deepEqual(rule, {"--field-focus-outline":"none", "--filled-action-focus-outline":"none",
+  "--field-focus-shadow":"none", "--filled-action-focus-shadow":"none"});
 assert.ok(contains(".binding-sheet-close:focus-visible,", this.styles));
 for (const selector of iterableValues([".remote-menu-toggle", "#remote-av-sync-panel .remote-lock-button"])) {
 assert.ok(contains(concatenate(concatenate(":root:not([data-remote-input-modality=\"pointer\"]) ", selector), ":focus-visible {"), this.styles));
@@ -174,8 +184,8 @@ assert.ok(!contains(">Remote<", header));
 assert.deepEqual(countOccurrences(header, "class=\"remote-menu-toggle\""), 1);
 assert.deepEqual(countOccurrences(header, "class=\"remote-menu-icon\""), 1);
 assert.deepEqual(countOccurrences(header, "class=\"tool-status-indicator is-loading\""), 2);
-assert.deepEqual(countOccurrences(header, "class=\"remote-menu-section-toggle-chevron\""), 2);
-assert.deepEqual(countOccurrences(header, "class=\"remote-info-button"), 3);
+assert.deepEqual(countOccurrences(header, "class=\"remote-menu-section-toggle-chevron\""), 3);
+assert.deepEqual(countOccurrences(header, "class=\"remote-info-button"), 1);
 assert.ok(contains("id=\"remote-connection-status-trigger\"", header));
 assert.ok(contains("aria-describedby=\"remote-connection-status-text\"", header));
 assert.ok(contains("data-i18n-aria-label=\"remote.connectionIndicatorLabel\"", header));
@@ -199,8 +209,10 @@ assert.ok(contains("data-i18n=\"settings.appearance\"", panel));
 assert.ok(contains("aria-controls=\"remote-qr-content\"", panel));
 assert.ok(contains("aria-controls=\"remote-settings-content\"", panel));
 assert.ok(contains("aria-expanded=\"false\"", panel));
-assert.deepEqual(countOccurrences(panel, "class=\"remote-menu-section-toggle\""), 2);
-assert.deepEqual(countOccurrences(panel, "class=\"remote-menu-setting-label-row remote-contextual-info-region\""), 2);
+assert.deepEqual(countOccurrences(panel, "class=\"remote-menu-section-toggle\""), 3);
+assert.ok(sourceIndex(panel, "data-i18n=\"settings.appearance\"") < sourceIndex(panel, "id=\"ktv-menu-title\""));
+assert.ok(contains("aria-controls=\"ktv-menu-content\"", panel));
+assert.deepEqual(countOccurrences(panel, "class=\"remote-menu-setting-label-row\""), 2);
 assert.ok(sourceIndex(panel, "data-i18n=\"top.mobileRemote\"") < sourceIndex(panel, "data-i18n=\"settings.appearance\""));
 assert.ok(!contains("id=\"layout-mode-switch\"", panel));
 assert.ok(!contains("data-layout-mode=", panel));
@@ -212,6 +224,8 @@ assert.ok(!contains("class=\"remote-menu-section-action\"", panel));
 async test_connection_status_uses_the_same_indicator_and_localized_bubble() {
 let result;
 result = (await this.run_node(`
+// Header-only fixture: the resident ear-monitor UI is outside this extraction.
+function setRemoteEarMonitorConnected() {}
 renderRemoteConnectionStatus();
 const initial = {
   triggerPhase: elements.remoteConnectionIndicator.dataset.connectionPhase,
@@ -324,10 +338,10 @@ assert.doesNotMatch(this.styles, new RegExp("\\.remote-menu-section-toggle:(?:ac
 remote_chevron = (await this._first_base_rule(this.styles, ".remote-menu-section-toggle-chevron"));
 assert.deepEqual(remote_chevron["flex"], "0 0 6px");
 divider_elements = Array.from(Array.from(iterableValues(this.elements)) .filter(([_, attrs]) => (contains("remote-menu-divider", words((Object.hasOwn(attrs, "class") ? attrs["class"] : "")))))).map(([_, attrs]) => attrs);
-assert.deepEqual(divider_elements.length, 2);
+assert.deepEqual(divider_elements.length, 3);
 assert.ok(hasContent(Array.from(Array.from(iterableValues(divider_elements))).map((attrs) => (((Object.hasOwn(attrs, "aria-hidden") ? attrs["aria-hidden"] : null) === "true"))).every(Boolean)));
 chevron_contents = Array.from(this.markup.matchAll(new RegExp("<span class=\"remote-menu-section-toggle-chevron\" aria-hidden=\"true\">(.*?)</span>","gs")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
-assert.deepEqual(chevron_contents.length, 2);
+assert.deepEqual(chevron_contents.length, 3);
 assert.ok(hasContent(Array.from(Array.from(iterableValues(chevron_contents))).map((content) => (!content.trim())).every(Boolean)));
 section_rule = (await this._first_base_rule(this.styles, ".remote-menu-section"));
 assert.deepEqual(section_rule["min-height"], "0");
@@ -499,7 +513,7 @@ assert.ok(hasContent((Object.hasOwn(translations, key) ? translations[key] : nul
 },
 async test_remote_brand_accessible_name_and_document_title_are_localized() {
 let expected_label, expected_labels, language, translations;
-expected_labels = {["zh"]: "bilikara 远程控制", ["en"]: "bilikara remote control", ["ja"]: "bilikara リモコン"};
+expected_labels = {["zh"]: "bilikara 远程控制", ["en"]: "bilikara Remote", ["ja"]: "bilikara Remote"};
 for (const [language, expected_label] of iterableValues(Object.entries(expected_labels))) {
 translations = this.translations["languages"][language];
 assert.deepEqual(translations["document.remoteTitle"], "bilikara remote");

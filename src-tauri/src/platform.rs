@@ -17,6 +17,25 @@ pub(crate) fn configure_linux_main_window(window: &tauri::WebviewWindow) -> Resu
     header.set_decoration_layout(Some(":minimize,maximize,close"));
     gtk_window.set_titlebar(Some(&header));
     header.show();
+    // Native video is composited beneath the WebView's transparent stage; the
+    // window's backing surface therefore needs an alpha channel. The page
+    // itself stays opaque everywhere else.
+    if let Some(visual) = WidgetExt::screen(&gtk_window).and_then(|screen| screen.rgba_visual()) {
+        gtk_window.set_visual(Some(&visual));
+    }
+    // The page's stage hole must be transparent in WebKit's own output: make
+    // the WebView background transparent before the Host page loads. Every
+    // page paints its own opaque background, and the theme background stays
+    // beneath as the fallback. WebKit's DMA-BUF renderer (the default) clears
+    // pixels that become transparent; its legacy non-DMA-BUF and
+    // non-compositing paths keep stale pixels, so native video reports itself
+    // unavailable there (native_media::webview_renderer_supported).
+    let _ = window.with_webview(|webview| {
+        use webkit2gtk::WebViewExt;
+        webview
+            .inner()
+            .set_background_color(&gtk::gdk::RGBA::new(1.0, 1.0, 1.0, 0.0));
+    });
     Ok(())
 }
 
@@ -237,6 +256,39 @@ fn external_web_url(value: &str) -> Result<tauri::Url, String> {
 }
 
 #[tauri::command]
+pub(crate) fn open_location_settings(
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, crate::backend_process::BackendProcess>,
+) -> Result<(), String> {
+    crate::presentation::authorize_window(&window, &backend, &["main"])?;
+    #[cfg(target_os = "windows")]
+    {
+        windows_open("ms-settings:privacy-location")
+            .then_some(())
+            .ok_or_else(|| "location_settings_unavailable".into())
+    }
+    #[cfg(not(target_os = "windows"))]
+    Err("unsupported".into())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_open(value: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let value: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            value.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    result as isize > 32
+}
+
+#[tauri::command]
 pub(crate) fn open_external_web_url(
     window: tauri::WebviewWindow,
     backend: tauri::State<'_, crate::backend_process::BackendProcess>,
@@ -247,23 +299,7 @@ pub(crate) fn open_external_web_url(
     // System handlers receive one validated URL argument, never a shell command.
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        let value: Vec<u16> = std::ffi::OsStr::new(url.as_str())
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                value.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        };
-        if result as isize <= 32 {
+        if !windows_open(url.as_str()) {
             return Err("system browser could not open the URL".into());
         }
     }

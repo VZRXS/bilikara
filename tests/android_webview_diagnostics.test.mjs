@@ -14,13 +14,25 @@ function fixture({inert = true, css = () => true, invoke = async () => valid} = 
   const listeners = {}, status = {textContent: ''}, attributes = new Map();
   const button = {disabled: false, addEventListener: (name, handler) => {listeners[name] = handler;},
     setAttribute: (key, value) => attributes.set(key, value), removeAttribute: key => attributes.delete(key)};
-  let destination;
+  let destination, now = 0;
+  const timers = new Map();
   const context = vm.createContext({URL, AbortController, crypto: {getRandomValues() {}}, ResizeObserver: function () {}, Element: {prototype: {getAnimations() {}}}, CSS: {supports: css},
+    Date: {now: () => now},
+    setTimeout(callback, delay) {
+      const at = now + delay;
+      const handle = setImmediate(() => { timers.delete(handle); now = at; callback(); });
+      timers.set(handle, at);
+      return handle;
+    },
+    clearTimeout(handle) { clearImmediate(handle); timers.delete(handle); },
     navigator: {userAgent: 'Fixture: no Android/device acceptance'},
     document: {getElementById: id => id === 'bootstrap-status' ? status : id === 'webview-diagnostics' ? button : null,
       documentElement: {getAttribute: () => null}, createElement: () => inert ? {inert: false} : {}},
-    window: {__TAURI__: {core: {invoke}}, location: {replace: url => {destination = url;}}}});
-  return {context, button, status, attributes, click: () => listeners.click(), destination: () => destination};
+    window: {isSecureContext: true, __TAURI__: {core: {invoke}}, location: {replace: url => {destination = url;}}}});
+  return {context, button, status, attributes, click: () => listeners.click(), destination: () => destination,
+    elapsed: () => now, async settle() {
+      do { await new Promise(resolve => setImmediate(resolve)); } while (timers.size);
+    }};
 }
 
 for (const [label, options] of [
@@ -61,6 +73,7 @@ test('diagnosis remains clickable when startup is blocked; duplicate activation 
 test('working frontend primitives do not conceal an unavailable native bridge', async () => {
   const f = fixture({invoke: async () => ({...valid, window_controls_ready: false})});
   await vm.runInContext(bootstrap, f.context);
+  assert.ok(f.elapsed() >= 5000 && f.elapsed() < 5150, 'poll until the five-second deadline');
   assert.equal(f.destination(), undefined);
   assert.match(f.status.textContent, /原生消息桥未就绪/u);
 });
@@ -69,6 +82,37 @@ test('supported capability fixture proceeds through the existing authenticated b
   const f = fixture(); await vm.runInContext(bootstrap, f.context);
   assert.equal(f.destination(), valid.bootstrap_url);
   assert.equal(JSON.parse(vm.runInContext(probe, f.context)).missing.length, 0);
+});
+
+for (const [launch, pendingReplies] of [['cold launch', 1], ['return from Remote', 6]]) {
+  test(`${launch} waits for native setup and then the origin-scoped bridge`, async () => {
+    let calls = 0;
+    const f = fixture({invoke: async name => {
+      assert.equal(name, 'android_alpha_status');
+      if (++calls <= pendingReplies) throw 'android_bootstrap_pending';
+      return {...valid, window_controls_ready: calls > pendingReplies + 1};
+    }});
+    await vm.runInContext(bootstrap, f.context);
+    assert.equal(calls, pendingReplies + 2);
+    assert.equal(f.destination(), valid.bootstrap_url);
+  });
+}
+
+test('startup reports a persistent setup timeout and preserves terminal native errors', async () => {
+  const delayed = fixture({invoke: async () => { throw 'android_bootstrap_pending'; }});
+  await vm.runInContext(bootstrap, delayed.context);
+  assert.equal(delayed.elapsed(), 12000);
+  assert.equal(delayed.destination(), undefined);
+  assert.match(delayed.status.textContent, /原生 Host 初始化超时/u);
+  const stalled = fixture({invoke: () => new Promise(() => {})});
+  await vm.runInContext(bootstrap, stalled.context);
+  assert.equal(stalled.elapsed(), 12000);
+  assert.equal(stalled.destination(), undefined);
+  assert.match(stalled.status.textContent, /原生 Host 初始化超时/u);
+  const broken = fixture({invoke: async () => { throw 'checkpoint unreadable'; }});
+  await vm.runInContext(bootstrap, broken.context);
+  assert.equal(broken.elapsed(), 0);
+  assert.match(broken.status.textContent, /checkpoint unreadable/);
 });
 
 test('legacy requires an explicit action, keeps authentication, and rejects duplicate startup', async () => {
@@ -92,7 +136,36 @@ test('legacy cannot bypass native readiness or malformed bootstrap URLs', async 
     {...valid, bootstrap_url: 'https://untrusted.invalid/bootstrap/' + 'a'.repeat(43)}]) {
     const f = fixture({inert: false, invoke: async name => name === 'android_alpha_status' ? result : undefined});
     await vm.runInContext(bootstrap, f.context);
-    f.context.window.bilikaraStartLegacy(); await new Promise(resolve => setImmediate(resolve));
+    f.context.window.bilikaraStartLegacy(); await f.settle();
     assert.equal(f.destination(), undefined); assert.match(f.status.textContent, /启动检查失败/u);
   }
+});
+
+test('native probe sees startup readiness after entry registration and separates unsafe context',async()=>{
+  const f=fixture({inert:false});
+  assert.equal(JSON.parse(vm.runInContext(probe,f.context)).resources_ready,false);
+  await vm.runInContext(bootstrap,f.context);
+  const ready=JSON.parse(vm.runInContext(probe,f.context));
+  assert.equal(ready.legacy_entry,true);assert.equal(ready.resources_ready,true);
+  assert.deepEqual(ready.legacy_missing,[]);
+  f.context.window.isSecureContext=false;
+  assert.ok(JSON.parse(vm.runInContext(probe,f.context)).legacy_missing.includes('secure context'));
+  f.context.window.bilikaraStartLegacy();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.destination(),undefined);
+  assert.match(f.status.textContent,/安全上下文/u);
+  assert.doesNotMatch(native,/versionName\?\.substringBefore/u,'OEM provider package versions are diagnostics only');
+});
+
+for(const missing of ['Web Crypto','ResizeObserver','URL','Number.isSafeInteger','secure context'])test(`standard and legacy startup require measured ${missing}`,async()=>{
+  const f=fixture();
+  if(missing==='Web Crypto')f.context.crypto.getRandomValues=undefined;
+  if(missing==='ResizeObserver')f.context.ResizeObserver=undefined;
+  if(missing==='URL')f.context.URL=undefined;
+  if(missing==='Number.isSafeInteger')vm.runInContext('Number.isSafeInteger=undefined',f.context);
+  if(missing==='secure context')f.context.window.isSecureContext=false;
+  await vm.runInContext(bootstrap,f.context);
+  assert.equal(f.destination(),undefined);
+  assert.match(f.status.textContent,/安全上下文或必要 API/u);
+  const report=JSON.parse(vm.runInContext(probe,f.context));
+  assert.ok(report.missing.includes(missing));assert.ok(report.legacy_missing.includes(missing));
 });

@@ -161,13 +161,13 @@ fn environment_candidate(directory: &Path, raw: &str) -> Option<String> {
     canonical_cookie(raw)
 }
 
-pub(super) fn launch_cookie(directory: &Path, saved: String) -> (String, String) {
+pub(super) fn launch_cookie(directory: &Path, saved: String) -> (String, String, Option<String>) {
     let raw = std::env::var(ENV_COOKIE).unwrap_or_default();
     if raw.trim().is_empty() {
-        return (saved, String::new());
+        return (saved, String::new(), None);
     }
     let Some(cookie) = environment_candidate(directory, &raw) else {
-        return (saved, String::new());
+        return (saved, String::new(), None);
     };
     let verified = crate::bilibili_service::BilibiliHttpClient::for_video(
         &cookie,
@@ -181,12 +181,15 @@ pub(super) fn launch_cookie(directory: &Path, saved: String) -> (String, String)
             "无法验证 Bilibili 登录",
         )
     });
-    if verified.is_ok_and(|value| value["data"]["isLogin"] == true) {
-        (cookie, String::new())
+    if let Ok(value) = verified
+        && value["data"]["isLogin"] == true
+    {
+        (cookie, String::new(), user_sync::mid(&value))
     } else {
         (
             saved,
             "环境变量 Cookie 未通过登录验证，已保留原登录状态；可在软件中重新登录".into(),
+            None,
         )
     }
 }
@@ -312,6 +315,8 @@ pub(super) fn configure(
     body: &Value,
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, true))?;
+    let mut nav_mid = None;
+    let expected_generation = with_app(|app| Ok(app.sync_store()?.generation))?;
     let sessdata = body["sessdata"].as_str().unwrap_or_default().trim();
     let jct = body["bili_jct"].as_str().unwrap_or_default().trim();
     if !sessdata.is_empty() || !jct.is_empty() {
@@ -333,6 +338,7 @@ pub(super) fn configure(
             )
         })
         .map_err(|error| ApiError::new(400, &error.kind, error.message))?;
+        nav_mid = user_sync::mid(&value);
         if value["data"]["isLogin"] != true {
             return Err(ApiError::new(
                 400,
@@ -345,6 +351,9 @@ pub(super) fn configure(
         app.native_authorize(identity, true)?;
         let sessdata = body["sessdata"].as_str().unwrap_or_default().trim();
         let jct = body["bili_jct"].as_str().unwrap_or_default().trim();
+        if app.sync_store()?.generation != expected_generation {
+            return Err(ApiError::invalid("Login changed"));
+        }
         let session = app.native();
         if !sessdata.is_empty() || !jct.is_empty() {
             if sessdata.is_empty() || jct.is_empty() || sessdata.contains(';') || jct.contains(';')
@@ -376,6 +385,9 @@ pub(super) fn configure(
             ));
         }
         session.pending_library_refresh = Some("cookie_config");
+        if !sessdata.is_empty() {
+            user_sync::login(context, app, nav_mid, false)?;
+        }
         Ok(())
     })?;
     // This old entry used ordinary admission and never consumed the first
@@ -394,6 +406,7 @@ pub(super) fn logout(context: &HostContext, identity: &Identity) -> Result<Value
         library::invalidate_credentials(session);
         session.cookie.clear();
         session.revision += 1;
+        user_sync::login(context, app, None, false)?;
         app.native_snapshot(true)
     })
 }
@@ -435,6 +448,15 @@ fn finish(
     context: &HostContext,
     generation: u64,
     result: Result<String, ApiError>,
+) -> Result<bool, ApiError> {
+    finish_with_mid(context, generation, result, None, true)
+}
+fn finish_with_mid(
+    context: &HostContext,
+    generation: u64,
+    result: Result<String, ApiError>,
+    nav_mid: Option<String>,
+    qr_completed: bool,
 ) -> Result<bool, ApiError> {
     let logged_in = with_app(|app| {
         let session = app.native();
@@ -479,6 +501,9 @@ fn finish(
         session.login_generation = None;
         session.revision += 1;
         app.native_login_diagnostic(diagnostic);
+        if logged_in {
+            user_sync::login(context, app, nav_mid, qr_completed)?;
+        }
         Ok(logged_in)
     })?;
     if logged_in {
@@ -552,7 +577,13 @@ pub(super) fn web_login(
     }
     // finish checks the generation again after HTTP verification, persists the
     // existing credential format, then publishes the authoritative snapshot.
-    if !finish(context, generation, Ok(cookie))? {
+    if !finish_with_mid(
+        context,
+        generation,
+        Ok(cookie),
+        user_sync::mid(&value),
+        false,
+    )? {
         return Err(ApiError::new(
             409,
             "login_finish",
@@ -601,18 +632,25 @@ mod tests {
             cache_root: directory.join("media"),
             directory: directory.clone(),
             assets: Arc::new(|_| None),
+            sample_root: None,
             stop: Arc::new(AtomicBool::new(false)),
             api_slots: Arc::new(Semaphore::new(1)),
+            ear_slots: Arc::new(Semaphore::new(16)),
             export_slots: Arc::new(Semaphore::new(1)),
+            stats: Default::default(),
             export_renderer: std::sync::OnceLock::new(),
+            prepared_diagnostic: Default::default(),
             port: 0,
             desktop: false,
             bind_address: std::net::Ipv4Addr::UNSPECIFIED,
+            network: Default::default(),
             allowed_hosts: Default::default(),
             bbdown: None,
             aria2: std::sync::Mutex::new(None),
             aria2_prepare: std::sync::Mutex::new(()),
             shutdown_token: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            local_media: std::sync::Mutex::default(),
             desktop_installation: None,
             workers: std::sync::Mutex::new(Vec::new()),
         };
@@ -795,6 +833,98 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn user_sync_prompt_requires_successful_qr_completion() {
+        let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let directory =
+            std::env::temp_dir().join(format!("bilikara-qr-prompt-{}", token().unwrap()));
+        fs::create_dir(&directory).unwrap();
+        fs::write(
+            directory.join("native-library-defaults.json"),
+            br#"{"schema_version":1}"#,
+        )
+        .unwrap();
+        let seed = serde_json::from_value(
+            json!({"session_started_at":1,"updated_at":1,"session_played_file":"native.json"}),
+        )
+        .unwrap();
+        crate::execute_app_state(crate::app_state::AppStateRequest::Shutdown { schema_version: 1 });
+        assert!(
+            crate::initialize_native_host(&directory, seed)
+                .error()
+                .is_none()
+        );
+        let host = NativeHost::start(&directory, Arc::new(|_| None)).unwrap();
+        let remote = Identity {
+            token: "fixture-remote".into(),
+            client: "remote".into(),
+            loopback: false,
+        };
+        let cookie = "DedeUserID=42; SESSDATA=fixture; bili_jct=fixture";
+        let observed = || {
+            with_app(|app| Ok(app.native_snapshot(true)?["user_sync"]["qr_prompt"].clone()))
+                .unwrap()
+        };
+        let begin = || with_app(|app| Ok(reserve_generation(app.native(), true).unwrap())).unwrap();
+        let owner = with_app(|app| {
+            let owner = Identity {
+                token: app.native().host_token.clone(),
+                client: "owner".into(),
+                loopback: true,
+            };
+            app.native_join_remote(&remote.token, remote.token.clone())?;
+            app.sync_change(|s| {
+                s.root = "http://127.0.0.1:1".into();
+                s.login(Some("42".into()), "pending");
+                s.account_mut().unwrap().retry_at = u64::MAX;
+                Ok(())
+            })?;
+            Ok(owner)
+        })
+        .unwrap();
+        assert_eq!(observed(), false);
+        for action in ["restore", "clear", "delete", "toggle", "remote_names"] {
+            let err = user_sync::route(
+                &host.context,
+                &remote,
+                &Method::POST,
+                &json!({"action":action,"generation":1,"enabled":true}),
+            )
+            .unwrap_err();
+            assert_eq!(err.status, 403);
+        }
+        let obsolete = begin();
+        let current = begin();
+        assert!(!finish(&host.context, obsolete, Ok(cookie.into())).unwrap());
+        assert!(!finish(&host.context, current, Err(network_failure())).unwrap());
+        assert_eq!(observed(), false);
+        // Verified shell web login uses the same credential commit but no QR event.
+        assert!(
+            finish_with_mid(
+                &host.context,
+                begin(),
+                Ok(cookie.into()),
+                Some("42".into()),
+                false
+            )
+            .unwrap()
+        );
+        assert_eq!(observed(), false);
+        logout(&host.context, &owner).unwrap();
+        assert!(finish(&host.context, begin(), Ok(cookie.into())).unwrap());
+        assert_eq!(observed(), true);
+        let generation = with_app(|app| Ok(app.sync_store()?.generation)).unwrap();
+        user_sync::route(&host.context, &owner, &Method::POST, &json!({"action":"remote_names","generation":generation,"enabled":false,"suppress_prompt":true})).unwrap();
+        logout(&host.context, &owner).unwrap();
+        assert!(finish(&host.context, begin(), Ok(cookie.into())).unwrap());
+        assert_eq!(observed(), false);
+        drop(host);
+        crate::execute_app_state(crate::app_state::AppStateRequest::Shutdown { schema_version: 1 });
         fs::remove_dir_all(directory).unwrap();
     }
 

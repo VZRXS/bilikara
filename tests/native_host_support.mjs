@@ -1,15 +1,35 @@
 // Test transport only. The package gate remains in xtask/native_package.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
+export function readPlaybackCheckpoint(directory) {
+  const manifest = path.join(directory, 'host-state.json');
+  const before = readFileSync(manifest, 'utf8');
+  const {state, records} = JSON.parse(before);
+  try {
+    const played = records?.session_played
+      ? JSON.parse(Buffer.concat(records.session_played.map(name =>
+        readFileSync(path.join(directory, 'host-records', name)))))
+      : state.session_played;
+    return {current: state.current_item?.id, played};
+  } catch (error) {
+    // A concurrent checkpoint can retire a previously referenced record.
+    if (error.code === 'ENOENT' && readFileSync(manifest, 'utf8') !== before) return null;
+    throw error;
+  }
+}
 
 export function isolatedEnvironment(home) {
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:BILIKARA_|BB_DOWN|ARIA2C_|FFMPEG_|FFPROBE_|PYTHON|CARGO_|RUSTUP_|RUSTFLAGS|NODE_|LD_LIBRARY_PATH|DYLD_)/i.test(key)));
   const empty = path.join(home, 'empty-path'); mkdirSync(empty, { recursive: true });
   Object.assign(environment, { HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'local'), XDG_DATA_HOME: path.join(home, 'share'), XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), PATH: empty, BILIKARA_SHUTDOWN_TOKEN: 'fixture-shutdown-capability' });
+  // Snapshot tests explicitly opt into their loopback providers.
+  environment.BILIKARA_GATCHA_SNAPSHOT_ENABLED = '0';
+  environment.BILIKARA_CATALOG_SHEETS_URL = '';
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) environment[key] = 'http://127.0.0.1:1';
   environment.NO_PROXY = environment.no_proxy = '127.0.0.1,localhost';
   if (process.env.BILIKARA_TEST_LIBAV_COMPANION) environment.BILIKARA_LIBAV_COMPANION = process.env.BILIKARA_TEST_LIBAV_COMPANION;
@@ -47,11 +67,28 @@ export async function waitFor(read, description, timeout = 12000) {
   assert.fail(description);
 }
 
+// Hosts run in their own process group, so nothing reaps one whose close hook
+// never ran (a throwing earlier t.after skips the later ones). Kill survivors
+// when the test process exits and fail it, naming them, instead of orphaning.
+const liveHosts = new Set();
+let exitGuard = false;
+export function reapLiveHosts(report = message => process.stderr.write(message)) {
+  const survivors = [...liveHosts];
+  for (const host of survivors) {
+    liveHosts.delete(host);
+    try { host.kill(); } catch {}
+    report(`RunningHost pid ${host.process.pid} (${path.basename(host.process.spawnfile)}) was still running at exit; killed it. A cleanup hook before its close() failed or was skipped.\n`);
+  }
+  return survivors.length;
+}
+
 export class RunningHost extends HttpClient {
   static async start(executable, home, args, env = isolatedEnvironment(home), alpha = false) {
     const host = new RunningHost('');
     host.alpha = alpha;
     const child = spawn(executable, args, { cwd: home, env, windowsHide: true, detached: process.platform !== 'win32' }); host.process = child;
+    if (child.pid) { liveHosts.add(host); child.once('close', () => liveHosts.delete(host)); }
+    if (!exitGuard) { exitGuard = true; process.on('exit', () => { if (reapLiveHosts()) process.exitCode = 1; }); }
     let output = '', diagnostics = '', size = 0;
     host.finished = new Promise((resolve, reject) => { child.on('error', reject); child.on('close', (status, signal) => resolve({ status, signal })); });
     child.stdout.on('data', data => { size += data.length; if (size < 1024 * 1024) output += data.toString(); else host.kill(); });

@@ -249,6 +249,18 @@ class PlaylistStoreTest(unittest.TestCase):
         self.assertEqual(snapshot["key_shift"], 3)
         self.assertEqual(restored_store.key_shift, 3)
 
+    def test_default_audio_track_round_trips_without_accepting_invalid_settings(self):
+        self.assertEqual(self.store.default_audio_track, "default")
+        self.store.set_default_audio_track("prefer_off_vocal")
+        with self.assertRaises(ValueError):
+            self.store.set_default_audio_track("off")
+        restored = PlaylistStore(
+            state_file=self.state_file,
+            backup_file=self.backup_file,
+            session_archive_dir=self.session_archive_dir,
+        )
+        self.assertEqual(restored.default_audio_track, "prefer_off_vocal")
+
     def test_key_shift_bounds(self):
         self.store.set_key_shift(10)
         self.assertEqual(self.store.key_shift, 6)
@@ -567,6 +579,7 @@ class PlaylistStoreTest(unittest.TestCase):
         item_b = self.make_item("b", song_key="song-b")
         item_b.cover_url = "https://example.com/b.jpg"
         self.store.add_item(item_b, requester_name="B")
+        self.mark_started("a")
 
         payload = json.loads(self.store.session_played_file.read_text(encoding="utf-8"))
         self.assertRegex(self.store.session_played_file.name, r"^played-\d{4}-\d{2}-\d{2}_")
@@ -576,6 +589,7 @@ class PlaylistStoreTest(unittest.TestCase):
         self.assertIsNone(payload["items"][0]["ended_at"])
 
         self.advance_to_next()
+        self.mark_started("b")
         payload = json.loads(self.store.session_played_file.read_text(encoding="utf-8"))
         self.assertEqual([entry["item_id"] for entry in payload["items"]], ["a", "b"])
         self.assertIsInstance(payload["items"][0]["ended_at"], float)
@@ -590,30 +604,36 @@ class PlaylistStoreTest(unittest.TestCase):
         with patch("bilikara.store.time.time", return_value=1000.25):
             self.add_item("a", requester_name="A", song_key="song-a")
         self.add_item("b", requester_name="B", song_key="song-b")
-        self.mark_started("a")
+        with patch("bilikara.store.time.time", return_value=1005.5):
+            self.mark_started("a")
 
         with patch("bilikara.store.time.time", return_value=1012.75):
             self.advance_to_next()
 
+        self.assertEqual(len(self.store.session_played), 1)
+        with patch("bilikara.store.time.time", return_value=1015.5):
+            self.mark_started("b")
+
         payload = json.loads(self.store.session_played_file.read_text(encoding="utf-8"))
-        self.assertEqual(payload["items"][0]["played_at"], 1000.25)
+        self.assertEqual(payload["items"][0]["played_at"], 1005.5)
         self.assertEqual(payload["items"][0]["ended_at"], 1012.75)
-        self.assertEqual(payload["items"][1]["played_at"], 1012.75)
+        self.assertEqual(payload["items"][1]["played_at"], 1015.5)
         self.assertIsNone(payload["items"][1]["ended_at"])
         self.assertEqual(self.store.session_played_snapshot()[0]["ended_at"], 1012.75)
 
-    def test_session_played_end_timestamp_is_recorded_when_unstarted_item_is_skipped(self):
+    def test_unstarted_item_is_not_recorded_when_skipped(self):
         self.add_item("a", requester_name="A", song_key="song-a")
 
         with patch("bilikara.store.time.time", return_value=2025.5):
             self.advance_to_next()
 
-        payload = json.loads(self.store.session_played_file.read_text(encoding="utf-8"))
-        self.assertEqual(payload["items"][0]["ended_at"], 2025.5)
+        self.assertEqual(self.store.session_played, [])
+        self.assertFalse(self.store.session_played_file.exists())
         self.assertEqual(self.store.session_history, [])
 
     def test_restore_backup_accepts_session_entries_without_end_timestamp(self):
         self.add_item("a", requester_name="A", song_key="song-a")
+        self.mark_started("a")
         played_payload = json.loads(self.store.session_played_file.read_text(encoding="utf-8"))
         played_payload["items"][0].pop("ended_at")
         self.store.session_played_file.write_text(
@@ -632,6 +652,7 @@ class PlaylistStoreTest(unittest.TestCase):
 
     def test_session_played_threshold_reached_persists_and_exports(self):
         self.add_item("a", requester_name="A")
+        self.mark_started("a")
 
         exported = self.store.session_played_snapshot()
         self.assertEqual(len(exported), 1)
@@ -690,6 +711,7 @@ class PlaylistStoreTest(unittest.TestCase):
         restored_store.add_item(
             self.make_item("b", song_key="song-b"), requester_name="B"
         )
+        restored_store.mark_item_playback_started("b")
         payload = json.loads(original_played_file.read_text(encoding="utf-8"))
         self.assertEqual([entry["item_id"] for entry in payload["items"]], ["a", "b"])
 
@@ -707,6 +729,7 @@ class PlaylistStoreTest(unittest.TestCase):
         restored_store.add_item(
             self.make_item("b", song_key="song-b"), requester_name="B"
         )
+        restored_store.mark_item_playback_started("b")
 
         self.assertFalse(restored_store.continue_previous_session())
         self.assert_previous_session_cleared(restored_store)
@@ -753,6 +776,7 @@ class PlaylistStoreTest(unittest.TestCase):
     def test_previous_session_cache_clears_across_backup_lifecycle(self):
         self.add_item("a", requester_name="A", song_key="song-a")
         self.add_item("b", requester_name="B", song_key="song-b")
+        self.mark_started("a")
 
         restored_store = PlaylistStore(
             state_file=self.state_file,
@@ -819,6 +843,7 @@ class PlaylistStoreTest(unittest.TestCase):
     def test_restore_backup_continues_existing_played_session_archive(self):
         self.add_item("a", requester_name="A", song_key="song-a")
         self.add_item("b", requester_name="B", song_key="song-b")
+        self.mark_started("a")
         original_played_file = self.store.session_played_file
         backup_payload = json.loads(self.backup_file.read_text(encoding="utf-8"))
         self.assertEqual(backup_payload["played_session"]["file"], original_played_file.name)
@@ -838,12 +863,14 @@ class PlaylistStoreTest(unittest.TestCase):
 
         restored_store.mark_item_playback_started("a")
         self.advance_to_next(restored_store)
+        restored_store.mark_item_playback_started("b")
 
         payload = json.loads(original_played_file.read_text(encoding="utf-8"))
         self.assertEqual([entry["item_id"] for entry in payload["items"]], ["a", "b"])
 
     def test_discard_restored_backup_starts_new_played_session_archive(self):
         self.add_item("a", requester_name="A", song_key="song-a")
+        self.mark_started("a")
         original_played_file = self.store.session_played_file
 
         restored_store = PlaylistStore(
@@ -860,6 +887,7 @@ class PlaylistStoreTest(unittest.TestCase):
         self.assertNotEqual(restored_store.session_played_file, original_played_file)
 
         restored_store.add_item(self.make_item("c", song_key="song-c"), requester_name="C")
+        restored_store.mark_item_playback_started("c")
 
         new_payload = json.loads(restored_store.session_played_file.read_text(encoding="utf-8"))
         old_payload = json.loads(original_played_file.read_text(encoding="utf-8"))
@@ -912,6 +940,7 @@ class PlaylistStoreTest(unittest.TestCase):
         first = self.make_item("a", song_key="song-a")
         first.selected_pages = [2, 0, -1, 1, 2]
         self.store.add_item(first, requester_name="A")
+        self.mark_started("a")
 
         matching = self.make_item("matching", song_key="song-a")
         matching.selected_pages = [2, 1, 2]
@@ -1005,6 +1034,7 @@ class PlaylistStoreTest(unittest.TestCase):
         self.add_item("b", requester_name="B", song_key="song-b")
         self.mark_started("a")
         self.advance_to_next()
+        self.mark_started("b")
         key = self.store.history[0].key
         self.assertEqual([entry.item_id for entry in self.store.session_played], ["a", "b"])
         self.assertEqual(len(self.store.session_history), 1)
@@ -1131,6 +1161,7 @@ class PlaylistStoreTest(unittest.TestCase):
     def test_rename_session_user_preserves_request_records_and_changes_future_requests(self):
         self.add_item("a1", requester_name="A")
         self.add_item("b1", requester_name="B")
+        self.mark_started("a1")
         self.advance_to_next()
         before = self.store.snapshot()
         original_id = next(user["id"] for user in before["session_user_entries"] if user["name"] == "A")
@@ -1156,7 +1187,7 @@ class PlaylistStoreTest(unittest.TestCase):
         self.add_item("a-new", requester_name="Singer A")
         self.assertEqual(next(item.requester_name for item in self.store.playlist if item.id == "a-new"), "Singer A")
 
-    def test_play_now_rebuilds_cycle_queue_for_new_current_requester(self):
+    def test_play_now_preserves_remaining_queue_and_ordinary_cursor(self):
         self.add_item("a1", requester_name="A")
         self.add_item("b1", requester_name="B")
         self.add_item("c1", requester_name="C")
@@ -1166,9 +1197,9 @@ class PlaylistStoreTest(unittest.TestCase):
         self.store.move_to_front("c1")
 
         self.assertEqual(self.store.current_item.id, "c1")
-        self.assertEqual([item.id for item in self.store.playlist], ["a2", "b1"])
+        self.assertEqual([item.id for item in self.store.playlist], ["b1", "a2"])
 
-    def test_advance_to_priority_item_rebuilds_cycle_queue(self):
+    def test_advance_to_priority_item_preserves_remaining_queue(self):
         self.add_item("a1", requester_name="A")
         self.add_item("b1", requester_name="B")
         self.add_item("c1", requester_name="C")
@@ -1178,7 +1209,7 @@ class PlaylistStoreTest(unittest.TestCase):
         self.advance_to_next()
 
         self.assertEqual(self.store.current_item.id, "c1")
-        self.assertEqual([item.id for item in self.store.playlist], ["a2", "b1"])
+        self.assertEqual([item.id for item in self.store.playlist], ["b1", "a2"])
 
     def test_reordering_session_users_keeps_priority_next_and_rebuilds_cycle_tail(self):
         self.add_item("a1", requester_name="A")
@@ -1841,10 +1872,48 @@ class BilibiliParserTest(unittest.TestCase):
             self.assertEqual(fixture.provider.posts, [])
 
 
+    def test_catalog_refresh_keyword_does_not_change_rust_request(self):
+        with (
+            patch("bilikara.gatcha_refresh.start", return_value=True) as start,
+            patch("bilikara.shared_catalog.catalog_append_configuration", return_value={"enabled": True}),
+            patch.object(bilibili_module, "effective_bilibili_cookie", return_value=""),
+            patch.object(bilibili_module, "_default_gatcha_uids", return_value=["1"]),
+        ):
+            variants = [
+                {},
+                {"upload_default_uids_to_shared_catalog": True},
+                {"upload_default_uids_to_shared_catalog": False},
+                {"upload_default_uids_to_lark": True},
+                {"upload_default_uids_to_lark": False},
+            ]
+            for kwargs in variants:
+                with self.subTest(kwargs=kwargs):
+                    self.assertTrue(bilibili_module.refresh_gatcha_cache_in_background(**kwargs))
+                    self.assertEqual(start.call_args, start.call_args_list[0])
+            self.assertEqual(start.call_count, len(variants))
+            self.assertNotIn("upload_default_uids_to_shared_catalog", start.call_args.args[0])
+            self.assertNotIn("upload_default_uids_to_lark", start.call_args.args[0])
+
+    def test_catalog_refresh_rejects_both_upload_keywords_before_start(self):
+        with patch("bilikara.gatcha_refresh.start") as start:
+            for shared in [True, False]:
+                for legacy in [True, False]:
+                    with self.subTest(shared=shared, legacy=legacy):
+                        with self.assertRaisesRegex(
+                            TypeError,
+                            "Specify only one of upload_default_uids_to_shared_catalog and "
+                            "upload_default_uids_to_lark",
+                        ):
+                            bilibili_module.refresh_gatcha_cache_in_background(
+                                upload_default_uids_to_shared_catalog=shared,
+                                upload_default_uids_to_lark=legacy,
+                            )
+            start.assert_not_called()
+
     def test_startup_gatcha_refresh_does_not_upload_when_no_uid_added_entries(self):
         with ConfiguredRefreshFixture() as fixture:
             fixture.videos["1"] = []
-            self.assertTrue(fixture.start(use_global_lock=False, upload_default_uids_to_lark=False))
+            self.assertTrue(fixture.start(use_global_lock=False, upload_default_uids_to_shared_catalog=False))
             self.assertEqual(fixture.wait()["last_status"], "success")
             self.assertEqual(fixture.provider.posts, [])
 
@@ -1852,7 +1921,7 @@ class BilibiliParserTest(unittest.TestCase):
     def test_startup_gatcha_refresh_uploads_only_new_uid_entries(self):
         with ConfiguredRefreshFixture() as fixture:
             fixture.write("cache", {"schema_version": 3, "uids": {"1": [{"bvid":"BVOLD", "title":"old"}]}, "profiles":{}})
-            self.assertTrue(fixture.start(use_global_lock=False, upload_default_uids_to_lark=False))
+            self.assertTrue(fixture.start(use_global_lock=False, upload_default_uids_to_shared_catalog=False))
             self.assertEqual(fixture.wait()["last_status"], "success")
             self.assertEqual(fixture.appended_bvids(1), ["BVNEW0000001"])
             self.assertEqual([v["bvid"] for v in fixture.read("cache")["uids"]["1"]], ["BVNEW0000001", "BVOLD"])

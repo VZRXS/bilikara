@@ -130,7 +130,7 @@ async function installPlaybackFixture(context, page) {
     // requestAnimationFrame stops while the Activity is hidden. Poll the actual
     // media property instead of relying on a foreground frame callback.
     await stage.waitForFunction(()=>document.querySelector("video").paused,null,{polling:100});
-    shell("am","start","-n","com.bilikara.app.alpha/com.bilikara.app.MainActivity");
+    shell("am","start","-n","com.bilikara.app.alpha/com.bilikara.app.LaunchRouterActivity");
     await stage.waitForFunction(()=>!document.querySelector("video").paused);
     await stage.waitForFunction(()=>{
       const v=document.querySelector("video");

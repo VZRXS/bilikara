@@ -21,6 +21,9 @@ import webbrowser
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+LEGACY_PACKAGE_ROOT = REPO_ROOT / "deprecated"
+if str(LEGACY_PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(LEGACY_PACKAGE_ROOT))
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -195,8 +198,12 @@ class SmokeRunner:
                 "refresh-gatcha-cache-button",
                 "pull-gatcha-favlist-button",
                 "gatcha-favlist-modal",
-                "search-lark-toggle",
-                "lark-search-form",
+                'id="request-search-shared"',
+                'id="shared-search-form"',
+                'id="shared-search-query"',
+                'id="shared-search-button"',
+                'id="shared-search-message"',
+                'id="shared-search-results"',
             ],
             "/remote": [
                 "follow-browse-toggle",
@@ -208,6 +215,12 @@ class SmokeRunner:
                 "refresh-gatcha-cache-button",
                 "pull-gatcha-favlist-button",
                 "gatcha-favlist-sheet",
+                'id="remote-search-shared-panel"',
+                'id="shared-search-form"',
+                'id="shared-search-query"',
+                'id="shared-search-button"',
+                'id="shared-search-message"',
+                'id="shared-search-results"',
             ],
             "/app.js": [
                 "fetchGatchaBrowse",
@@ -217,6 +230,9 @@ class SmokeRunner:
                 "previewGatchaUid",
                 "/api/gatcha/favlist/preview",
                 "/api/catalog/search",
+                'sharedSearchForm?.addEventListener("submit", handleSharedSearchSubmit)',
+                'sharedSearchQuery?.addEventListener("input",',
+                'sharedSearchResults?.addEventListener("click",',
                 "/api/gatcha/refresh",
                 "/api/gatcha/favlist",
                 "/api/app/update",
@@ -232,6 +248,10 @@ class SmokeRunner:
                 "shouldGuardAdvance",
             ],
             "/remote.js": [
+                "/api/catalog/search",
+                'sharedSearchForm?.addEventListener("submit",',
+                'sharedSearchQuery?.addEventListener("input",',
+                'sharedSearchResults?.addEventListener("click",',
                 "fetchGatchaBrowse",
                 "followSongResults",
                 "addByUrl",

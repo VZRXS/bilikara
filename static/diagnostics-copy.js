@@ -53,7 +53,7 @@
       textarea.setAttribute("readonly", "");
       textarea.style.position = "fixed";
       textarea.style.opacity = "0";
-      documentRef.body.appendChild(textarea);
+      (environment.container || documentRef.body).appendChild(textarea);
       textarea.select();
       let copied = false;
       try {

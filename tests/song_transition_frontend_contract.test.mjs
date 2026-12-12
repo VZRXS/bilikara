@@ -1,3 +1,4 @@
+import {hostOutputGuards} from './frontend_contract_support.mjs';
 import { readSourceText as readFileSync, runNodeScript } from './frontend_contract_support.mjs';
 // Existing frontend checks transferred to node:test; no Python execution.
 import assert from 'node:assert/strict';
@@ -27,6 +28,7 @@ const feedback = await this.source_slice("function showPresentationOperationFeed
 completed = (await runNodeScript(`(async () => {
 globalThis.window ||= globalThis;
 ${feedback}
+${hostOutputGuards()}
 function applyFreshStateSnapshot(snapshot) { state.data = snapshot; return true; }
 async function apiPostStateSnapshot(url, payload) { return applyFreshStateSnapshot(await apiPost(url, payload)); }
 async function apiPostExactStateCommand(url, payload) { const snapshot = await apiPost(url, payload); return { snapshotAccepted: applyFreshStateSnapshot(snapshot), commandApplied: true }; }
@@ -115,7 +117,7 @@ assert.deepEqual(result["renders"], 1);
 assert.ok(hasContent(result["inFlight"]));
 assert.deepEqual(result["holdItem"], "next");
 assert.ok(!hasContent(result["shouldPlay"]));
-assert.deepEqual(result["nextPayload"], {["playback_generation"]: 9});
+assert.deepEqual(result["nextPayload"], {["playback_generation"]: 9, expected_queue_version: null});
 },
 async test_manual_next_zero_delay_mutates_once_without_hold() {
 let advance_functions, hold_functions, result;
@@ -124,7 +126,7 @@ advance_functions = (await this.source_slice("async function advanceLocalPlayerN
 result = (await this.run_node((`
 const nextItem = { id: "next" };
 const state = {
-  data: { playback_generation: 12, current_item: { id: "old" }, playlist: [nextItem] },
+  data: { queue_version: "a".repeat(64), playback_generation: 12, current_item: { id: "old" }, playlist: [nextItem] },
   localShouldBePlaying: true, localAdvanceInFlight: false,
   pendingSongTransitionOverlayData: null, pendingSongTransitionGeneration: 0,
   localAdvanceDelayDeadline: 0, localAdvanceDelayItemId: "",
@@ -160,7 +162,7 @@ console.log(JSON.stringify({
   shouldPlay: state.localShouldBePlaying, nextPayload,
 }));
 `)));
-assert.deepEqual(result, {["apiCalls"]: 1, ["inFlight"]: false, ["generation"]: 0, ["shouldPlay"]: true, ["nextPayload"]: {["playback_generation"]: 12}});
+assert.deepEqual(result, {["apiCalls"]: 1, ["inFlight"]: false, ["generation"]: 0, ["shouldPlay"]: true, ["nextPayload"]: {["playback_generation"]: 12, expected_queue_version: "a".repeat(64)}});
 },
 async test_stale_next_releases_only_its_transition_after_program_replacement() {
 let advance_functions, clear_delay, expected, hold_functions, maybe_transition, result;
@@ -630,7 +632,7 @@ function maybeShowIncomingRequestToast() {}
   }));
 })().catch((error) => { process.stderr.write(String(error)); process.exit(1); });
 `);
-completed = (await runNodeScript(script, 10 * 1000, root));
+completed = (await runNodeScript(hostOutputGuards()+script, 10 * 1000, root));
 assert.deepEqual(completed.status, 0, completed.stderr);
 result = JSON.parse(completed.stdout);
 assert.deepEqual(result, {["applied"]: false, ["responseSnapshotAccepted"]: true, ["reconciledGeneration"]: 10, ["reconciledItem"]: "A", ["playable"]: true, ["heldBeforeResponse"]: true, ["holdItem"]: "", ["holdGeneration"]: 0, ["pendingItem"]: "", ["pendingGeneration"]: 0, ["delayItem"]: "", ["deadline"]: 0, ["delayTimer"]: null, ["countdownTimer"]: null, ["inFlight"]: false, ["shouldPlay"]: true, ["reconciliationCount"]: 1, ["nextRequests"]: 1, ["renderCount"]: 0, ["syncCalls"]: 0});
@@ -749,7 +751,7 @@ assert.deepEqual(result, {["firstGeneration"]: 1, ["finalGeneration"]: 1, ["pend
 async test_delayed_responses_do_not_restart_a_completed_transition() {
 let advance, carrier, clear_delay, holds, playlist_action, polling, remote_access_failure, result, snapshots, transitions;
 snapshots = (await this.source_slice("function isSafeHostSnapshotInteger", "function syncCachePanelVisibility"));
-polling = (await this.source_slice("async function fetchState", "function renderSignatureForData"));
+polling = (await this.source_slice("async function fetchHostApi", "async function apiPost")) + (await this.source_slice("async function fetchState", "function renderSignatureForData"));
 remote_access_failure = (await this.source_slice("function updateRemoteAccessFailure", "function localRemoteAccessView"));
 holds = (await this.source_slice("function shouldHoldCurrentItemForTransition", "function stopMountedPlayerForAdvanceDelay"));
 transitions = (await this.source_slice("function maybeShowSongTransitionOverlay", "function hasPendingSongTransitionOverlayForItem"));
@@ -1265,7 +1267,7 @@ assert.ok(contains("requestNextTrack().catch(() => {})", media_session));
 assert.ok(contains("case \"nextTrack\"", controller));
 assert.ok(contains("await requestNextTrack(expectedPlaybackGeneration)", controller));
 assert.ok(contains("action === \"next-track\"", remote_control));
-assert.ok(contains("requestNextTrack(expectedPlaybackGeneration).catch(() => {})", remote_control));
+assert.ok(contains("requestNextTrack(expectedPlaybackGeneration, command.expected_queue_version ?? null).catch(() => {})", remote_control));
 assert.ok(contains("state.data.playback_generation", remote_next));
 assert.ok(contains("playback_generation: expectedPlaybackGeneration", remote_next));
 }

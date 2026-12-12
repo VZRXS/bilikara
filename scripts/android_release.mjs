@@ -4,6 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { resolveSourceCommit } from "./source_commit.mjs";
 
 // Public certificate pin; the independent beta private key lives in Actions
 // Secrets and the maintainer's signing backup, never in the repository/cache.
@@ -22,21 +23,36 @@ export function androidVersion(tag) {
   return { name: tag.slice(1), code };
 }
 
-export function buildMetadata(env) {
+// The committed application version (tauri.conf.json), never a run input.
+export function sourceVersion() {
+  return JSON.parse(fs.readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).version;
+}
+
+// Non-tag APKs (the separate .alpha package) are dev builds of the source
+// version: "0.9.0-dev" in the app, ordered just below that version's previews.
+export function devVersion(source) {
+  if (!/^\d+\.\d+\.\d+$/.test(String(source))) throw new Error("The source version must be MAJOR.MINOR.PATCH");
+  return { name: `${source}-dev`, code: androidVersion(`v${source}-preview.0`).code };
+}
+
+export function buildMetadata(env, source = sourceVersion()) {
+  const { commit: sourceCommit, origin: sourceCommitOrigin } = resolveSourceCommit(env);
   const release = env.GITHUB_REF_TYPE === "tag";
   if (release) {
     const version = androidVersion(env.GITHUB_REF_NAME);
-    return { release: true, signing: "release", version, apk: `bilikara-${env.GITHUB_REF_NAME}-android-arm64.apk` };
+    return { release: true, signing: "release", version, sourceCommit, sourceCommitOrigin,
+      apk: `bilikara-${env.GITHUB_REF_NAME}-android-arm64.apk` };
   }
   const ref = String(env.GITHUB_REF_NAME || "local").replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 80);
   const signing = env.GITHUB_EVENT_NAME === "workflow_dispatch" ? "beta" : "ephemeral";
   const suffix = signing === "beta" ? "debug" : "ephemeral-debug";
-  return { release: false, signing, version: androidVersion("v0.8.0-preview.0"), apk: `bilikara-beta-${ref}-android-arm64-${suffix}.apk` };
+  return { release: false, signing, version: devVersion(source), sourceCommit, sourceCommitOrigin,
+    apk: `bilikara-beta-${ref}-${sourceCommit.slice(0, 7)}-android-arm64-${suffix}.apk` };
 }
 
 export function prepareBetaSigning(env, expectedCertificate = betaCertificateSha256) {
   const encoded = String(env.ANDROID_BETA_KEYSTORE_BASE64 || "").replace(/\s/g, "");
-  if (!encoded) throw new Error("Missing ANDROID_BETA_KEYSTORE_BASE64; refusing a non-upgradeable manual APK");
+  if (!encoded) throw new Error("Missing ANDROID_BETA_KEYSTORE_BASE64; configure the stable beta keystore in repository Actions secrets before running a manual Android Bundle");
   if (encoded.length > 65536 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
     throw new Error("Invalid Android beta keystore encoding");
   }

@@ -57,6 +57,7 @@
         requester: text(row?.requester),
         duration: text(row?.duration),
         cacheStatus: normalizeCacheStatus(row?.cacheStatus),
+        cover: text(row?.cover),
       }))
       : [];
     return {
@@ -69,6 +70,7 @@
       requester: text(candidate.requester),
       duration: text(candidate.duration),
       cacheStatus: normalizeCacheStatus(candidate.cacheStatus),
+      cover: text(candidate.cover),
       queueHeading: text(candidate.queueHeading),
       rows,
       emptyText: text(candidate.emptyText),
@@ -89,6 +91,9 @@
       currentItemIdentity: text(scene.currentItemIdentity),
       title: text(scene.title),
       videoUrl: text(scene.videoUrl),
+      ...(scene.nativeOutput===true?{nativeOutput:true,nativeOutputPeriod:Math.max(0,Math.trunc(finiteNumber(scene.nativeOutputPeriod)))}:{}),
+      // Host engine composites one decoded stream into this window natively.
+      ...(scene.nativeSurface===true&&scene.nativeOutput!==true?{nativeSurface:true}:{}),
       displayMetadata: {
         requester: text(metadata.requester),
         duration: text(metadata.duration),
@@ -101,6 +106,7 @@
       },
       theme: supportedThemes.has(scene.theme) ? scene.theme : "light",
       language: ["zh", "en", "ja"].includes(scene.language) ? scene.language : "zh",
+      ambience: scene.ambience === true,
       overlay: normalizeOverlay(scene.overlay),
     };
   }

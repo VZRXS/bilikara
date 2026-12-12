@@ -10,7 +10,7 @@
   const busyIcon = '<svg class="browse-search-spinner" viewBox="0 0 24 24" aria-hidden="true">'
     + '<path d="M12 3a9 9 0 1 1-9 9"/></svg>';
 
-  function createField(input) {
+  function createField(input, form) {
     const field = document.createElement("div");
     field.className = "search-input-wrap";
     const clear = document.createElement("button");
@@ -19,6 +19,9 @@
     clear.innerHTML = closeIcon;
     input.before(field);
     field.append(input, clear);
+    // Keep a single owner on WebViews without :has(). Clear and submit
+    // are independent controls even when they are inside the search shell.
+    form.addEventListener("focusin", event => form.classList.toggle("has-focused-action", event.target !== input));
     let options;
     function render() {
       if (!options) return;
@@ -43,7 +46,7 @@
   function createPrimary(form) {
     const input = form.querySelector("input");
     const submit = form.querySelector('button[type="submit"]');
-    const field = createField(input);
+    const field = createField(input, form);
     let translate;
     form.classList.add("icon-search-form");
     form.setAttribute("role", "search");
@@ -81,10 +84,10 @@
     submit.removeAttribute("data-i18n");
     input.removeAttribute("data-i18n-placeholder");
     if (!input.id) input.id = `browse-search-query-${++nextId}`;
-    const field = createField(input);
+    const field = createField(input, form);
     input.setAttribute("enterkeyhint", "search");
     submit.setAttribute("aria-controls", input.id);
-    let options, key, opened = false, clearing = false, draft = input.value;
+    let options, key, opened = false, clearing = false, forwardingClear = false, draft = input.value;
 
     function render() {
       const { translate, loading, title, available = true } = options;
@@ -138,11 +141,26 @@
       cancel.focus({ preventScroll: true });
       // Reuse the existing request owner to restore unfiltered results.
       // A draft that was never submitted does not trigger a request.
-      if (clearing) form.requestSubmit(submit);
+      if (clearing) {
+        if (typeof form.requestSubmit === "function") form.requestSubmit(submit);
+        else {
+          // Safari before 16 has no requestSubmit. Native button activation
+          // retains validation, the submitter and the existing request owner.
+          // The folded form is inert, so release only this synchronous clear
+          // activation, then restore the current state (the owner may sync it).
+          forwardingClear = true;
+          form.inert = false;
+          try { submit.click(); }
+          finally {
+            forwardingClear = false;
+            form.inert = !opened;
+          }
+        }
+      }
     }
 
     form.addEventListener("click", event => {
-      if (opened || options.loading) return;
+      if (opened || options.loading || (forwardingClear && event.target === submit)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       open();

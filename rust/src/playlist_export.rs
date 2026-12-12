@@ -79,6 +79,20 @@ pub fn valid_time(time: Option<f64>) -> Option<f64> {
     time.filter(|value| value.is_finite() && *value > 0.0)
 }
 
+/// A CSV cell that spreadsheet programs keep as text. Song titles, requester
+/// and owner names are untrusted; a leading formula trigger is quoted.
+pub fn spreadsheet_text_cell(value: &str) -> std::borrow::Cow<'_, str> {
+    let formula = matches!(
+        value.trim_start().chars().next(),
+        Some('=' | '+' | '-' | '@')
+    ) || value.starts_with(['\t', '\r']);
+    if formula {
+        format!("'{value}").into()
+    } else {
+        value.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +125,26 @@ mod tests {
         assert_eq!(entry.csv_fields(81, "local time".into())[1], "CSV title");
         assert_eq!(entry.csv_fields(81, "local time".into())[6], "1");
         assert_eq!(ExportEntry::default().image_title(), "未命名歌曲");
+    }
+
+    #[test]
+    fn spreadsheet_cells_never_start_a_formula() {
+        for (value, expected) in [
+            ("=SUM(1,2)", "'=SUM(1,2)"),
+            ("  +1", "'  +1"),
+            ("-ラブソング-", "'-ラブソング-"),
+            ("@user", "'@user"),
+            ("\tcmd", "'\tcmd"),
+            ("\rcmd", "'\rcmd"),
+            ("日本語 = title", "日本語 = title"),
+            (
+                "https://www.bilibili.com/video/BV1z84y1p7oS",
+                "https://www.bilibili.com/video/BV1z84y1p7oS",
+            ),
+            ("2026-12-05 12:00:00", "2026-12-05 12:00:00"),
+            ("", ""),
+        ] {
+            assert_eq!(spreadsheet_text_cell(value), expected, "{value:?}");
+        }
     }
 }

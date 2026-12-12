@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { root, runNative } from './desktop_construction_support.mjs';
+import { root, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { buildDesktopLoginTests, buildNativeHost } from './native_runtime_artifacts.mjs';
 import { localCertificate } from './local_tls_certificate.mjs';
 import { HttpClient, RunningHost, isolatedEnvironment, waitFor } from './native_host_support.mjs';
@@ -12,7 +12,7 @@ const cookies = ['SESSDATA=synthetic-session; Domain=.bilibili.com; Path=/; Secu
 test('real shared desktop login ABI: QR decoding, credentials, failures and generation cancellation', { skip: process.platform !== 'linux' && 'requires Linux SSL_CERT_FILE native trust', timeout: 180000 }, async () => {
   const binary = await buildDesktopLoginTests();
   const executable = await buildNativeHost();
-  const home = mkdtempSync(path.join(root, '.tmp/login 服务 中文 & '));
+  const home = workspaceTempDirectory('login 服务 中文 & ');
   let fixture, mode = 'success', hold = '', stages = [], releases = [], held = [], payload = 'https://passport.bilibili.com/scan?name=カラオケ🎤';
   try {
     const certs = await localCertificate(path.join(home, 'certs'), ['passport.bilibili.com']);
@@ -78,7 +78,7 @@ test('real shared desktop login ABI: QR decoding, credentials, failures and gene
 
 test('private desktop web login verifies, persists and rejects cancelled generations without exposing cookies', {skip: process.platform !== 'linux' && 'requires native TLS fixture trust', timeout: 180000}, async t => {
   const executable = await buildNativeHost();
-  const home = mkdtempSync(path.join(root, '.tmp/web login 中文 '));
+  const home = workspaceTempDirectory('web login 中文 ');
   let host, fixture, release;
   t.after(async () => { release?.(); if(host?.process.exitCode === null) await host.close(); if(fixture) await fixture.close(); rmSync(home, {recursive:true, force:true}); });
   const certs = await localCertificate(path.join(home, 'certs'), ['api.bilibili.com']);

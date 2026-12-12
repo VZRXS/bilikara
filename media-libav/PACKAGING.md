@@ -40,3 +40,10 @@ test-only and are never loaded by normal application calls.
 
 Automated synthetic checks do not establish manual device playback or real
 Hi-Res acceptance. Those checks retain their separately recorded status.
+
+The companion includes `ear_audio.c` and the independent ear-monitor ABI
+(documented in `EAR_AUDIO.md`), alongside the shared `cast_audio.c`/`cast_mux.c`
+implementation. Source/rebuild kits include these files and `probe.h`/`probe.c`
+ABI wiring. Existing AAC encoding, MP4 muxing and swresample suffice on desktop
+and Android; no libav configure flags or upstream C cache keys change. Rebuild
+the companion from current sources after restoring the C-only cache.

@@ -17,13 +17,16 @@
 | Resolved top-level `tauri` crate | 2.11.2 |
 | Legacy Python compatibility C ABI generation | 1 |
 
-v0.8.0-preview.2 is released. Its production desktop runtime is the native Rust
-HTTP/SSE Host with Rust AppState, supervised by the Tauri shell. Native products
-link the Rust crates directly and contain no Python runtime, PyInstaller payload
-or Python FFI dynamic libraries. Python remains Source transport/compatibility,
-tests and independent publication or third-party tooling. Native construction
-and package verification use the independent Rust xtask. Keep the legacy C ABI and its tests
-while they have consumers; it is not a production desktop packaging requirement.
+The desktop runtime is the native Rust HTTP/SSE Host with Rust AppState,
+supervised by the Tauri shell. Android and iOS embed that Host in process.
+Native products link Rust directly and contain no Python runtime, PyInstaller
+payload or Python FFI dynamic libraries. The retained Source application and
+frozen references live in `deprecated/bilikara/`, entered explicitly through
+`python deprecated/run_source.py`; tests and standalone build/IPA/publication
+or third-party Python tools retain their actual responsibilities. Native
+construction and package verification use the independent Rust xtask. Keep the
+legacy C ABI and strict tests while they have consumers; these are not native
+product payload requirements.
 
 Rust 1.97.0 is the current tested compiler baseline because it is an exact,
 recent stable release that supports edition 2024 and has passed the native
@@ -60,7 +63,7 @@ the selected compiler merely to make the two numbers match.
 
 ## Tauri v2 compatibility
 
-Tauri v2 is the required desktop framework generation. Manifests and source
+Tauri v2 is the required desktop/mobile framework generation. Manifests and source
 must not add Tauri v1 compatibility branches, v1 allowlist configuration, or v1
 plugin packages. Production builds must not use Tauri v3 prereleases.
 
@@ -139,21 +142,20 @@ reintroducing the vulnerable graph.
 
 ## Cross-platform release requirements
 
-The current CI test environments are Linux, Windows, and macOS. The release
-bundle matrix currently names these desktop targets:
+Full CI includes Linux, Windows and macOS desktop checks plus Android and
+iOS checks. The configured six Bundle targets are Windows x64/ARM64, macOS
+ARM64/Intel, Android ARM64 and unsigned iOS ARM64. Linux has native, Tauri,
+Source/FFI and preview construction checks; it is not one of those six default
+distribution targets. The exact workflows and [CI guide](ci.md) own the current
+matrix. A result on one OS/architecture never proves another target passed.
 
-```text
-Windows x64
-Windows ARM64
-macOS ARM64
-macOS Intel
-```
+Linux-only development is valid. Apple SDK checks and IPA construction run on
+the configured Actions Apple runner; a Linux cross-target type/ABI check is
+partial evidence, not Xcode linking, signing, installation or device playback.
+Android retains its actual NDK/Gradle/package checks. Optional signed iOS and
+physical-device checks remain separate from unsigned Bundle success.
 
-Linux currently supplies native, Tauri, Python, and bundle build validation;
-it is not listed as a published release-bundle target in the workflow. A result
-from one operating system or architecture never proves another target passed.
-
-For every published target, CI must:
+For every desktop distribution target, CI must:
 
 - use the repository's pinned Rust toolchain;
 - use the application Cargo lockfiles, `xtask/Cargo.lock` and `package-lock.json`;
@@ -161,15 +163,17 @@ For every published target, CI must:
   the target, then complete the locked Tauri v2 build for that architecture;
 - use the independent Rust xtask construction/preparation entries without
   importing legacy `bilikara` application modules; retain libav provenance/dependency
-  validation, pinned BBDown metadata
-  checks and the established bundle layout;
+  validation, current shipped-tool integrity checks and the established bundle
+  layout; BBDown is no longer a v0.9 native product payload;
 - verify the extracted native product with
   `xtask verify-native-desktop`, including bootstrap, HTTP/SSE,
   shutdown/reopen and absence of Python/PyInstaller/FFI payloads.
 
 The test matrix separately builds the Rust `cdylib` compatibility targets and
 runs the direct native ABI/capability gate plus Python integration tests with
-`BILIKARA_REQUIRE_RUST_LIB=1`. These remain test/source-workflow requirements;
+`BILIKARA_REQUIRE_RUST_LIB=1` and `BILIKARA_RUST_STRICT_EQUIVALENCE=1`, entered
+through `python deprecated/run_source.py -m unittest ...`. These remain
+test/source-workflow requirements;
 they do not turn those dynamic libraries into desktop product payloads.
 
 Signing, notarization, installation, launch smoke tests, and runtime tests are

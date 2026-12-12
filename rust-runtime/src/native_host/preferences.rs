@@ -99,8 +99,9 @@ impl CachePolicy {
             value["download_source_choices"].as_array_mut().unwrap().push(json!({"value":self.download_source,"label":format!("{} (unavailable in Desktop Rust)", self.download_source)}));
         }
         if self.download_source == "bbdown" && !bbdown {
+            // DEPRECATED (v0.9): BBDown is no longer bundled or discovered.
             value["unavailable_reason"] = json!(
-                "BBDown unavailable: configure an installed compatible executable with BB_DOWN_PATH and restart Host, or select Native"
+                "BBDown is deprecated and no longer available; select Rust Native or DownKyi"
             );
         }
         value["avc_quality_cap"] = json!(&self.video_quality);
@@ -128,10 +129,11 @@ impl CachePolicy {
                 "yt-dlp インターフェースは保持されていますが、このバージョンでは無効です",
             ]
         } else if self.download_source == "bbdown" && !bbdown {
+            // DEPRECATED (v0.9): BBDown is no longer bundled or discovered.
             [
-                "BBDown 不可用：请配置 BB_DOWN_PATH 后重启 Host，或选择 Rust Native",
-                "BBDown unavailable: configure BB_DOWN_PATH and restart Host, or select Rust Native",
-                "BBDown が利用できません。BB_DOWN_PATH を設定して Host を再起動するか、Rust Native を選択してください",
+                "BBDown 已弃用，不再随应用提供：请选择 Rust Native 或 DownKyi",
+                "BBDown is deprecated and no longer available; select Rust Native or DownKyi",
+                "BBDown は非推奨となり、利用できなくなりました。Rust Native または DownKyi を選択してください",
             ]
         } else {
             [
@@ -295,8 +297,21 @@ impl MediaSelection {
     }
 
     pub(crate) fn new(policy: &CachePolicy, player: &PlayerMedia, desktop: bool) -> Self {
-        let force_avc =
-            policy.download_source != "downkyi" || player.details["hevc_supported"] == false;
+        Self::for_output(policy, player, desktop, false)
+    }
+
+    /// `cast_avc`: a connected DLNA/Pure K receiver is only qualified for
+    /// H.264, so new downloads stay AVC even where DownKyi and the local
+    /// player allow HEVC. Already cached HEVC songs are re-cached explicitly.
+    pub(crate) fn for_output(
+        policy: &CachePolicy,
+        player: &PlayerMedia,
+        desktop: bool,
+        cast_avc: bool,
+    ) -> Self {
+        let force_avc = cast_avc
+            || policy.download_source != "downkyi"
+            || player.details["hevc_supported"] == false;
         let cap = if !force_avc {
             ""
         } else if desktop {
@@ -335,13 +350,34 @@ pub(crate) enum UiLanguage {
     Ja,
 }
 
+pub(super) const DEFAULT_USER_SYNC_BASE_URL: &str = if cfg!(any(debug_assertions, test)) {
+    ""
+} else {
+    "https://sync.kevinx96.icu"
+};
+fn initial_user_sync_base_url() -> String {
+    DEFAULT_USER_SYNC_BASE_URL.into()
+}
+fn is_default_user_sync_base_url(value: &str) -> bool {
+    value == DEFAULT_USER_SYNC_BASE_URL
+}
+
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Saved {
+    #[serde(
+        default = "initial_user_sync_base_url",
+        skip_serializing_if = "is_default_user_sync_base_url"
+    )]
+    pub user_sync_base_url: String,
     schema_version: u32,
     pub cache: CachePolicy,
     #[serde(default)]
     pub language: Option<UiLanguage>,
+    #[serde(default)]
+    pub purek_auto_discovery: bool,
+    #[serde(default)]
+    pub network_diagnostics: bool,
 }
 
 fn storage_error() -> ApiError {
@@ -364,6 +400,7 @@ pub(super) fn load(directory: &Path, desktop: bool) -> Result<Saved, ApiError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Saved {
                 schema_version: 1,
+                user_sync_base_url: initial_user_sync_base_url(),
                 cache: CachePolicy {
                     max_cache_items: if desktop {
                         super::environment::initial_cache_items()
@@ -406,6 +443,9 @@ pub(super) fn save(
     directory: &Path,
     cache: &CachePolicy,
     language: Option<UiLanguage>,
+    purek_auto_discovery: bool,
+    network_diagnostics: bool,
+    user_sync_base_url: &str,
 ) -> Result<(), ApiError> {
     let destination = directory.join("native-preferences.json");
     let pending = directory.join("native-preferences.pending");
@@ -422,7 +462,10 @@ pub(super) fn save(
     let bytes = serde_json::to_vec(&Saved {
         schema_version: 1,
         cache: cache.clone(),
+        user_sync_base_url: user_sync_base_url.into(),
         language,
+        purek_auto_discovery,
+        network_diagnostics,
     })
     .map_err(|_| storage_error())?;
     file.write_all(&bytes)
@@ -451,11 +494,19 @@ pub(super) fn update(
             return Err(ApiError::new(
                 501,
                 "bbdown_unavailable",
-                "BBDown unavailable: configure an installed compatible executable with BB_DOWN_PATH and restart Host",
+                // DEPRECATED (v0.9): BBDown is no longer bundled or discovered.
+                "BBDown is deprecated and no longer available; select Rust Native or DownKyi",
             ));
         }
         if next != app.native().cache_policy {
-            save(&context.directory, &next, app.native().ui_language)?;
+            save(
+                &context.directory,
+                &next,
+                app.native().ui_language,
+                app.native().cast.auto_discovery,
+                app.native().network_diagnostics,
+                &app.native().user_sync_base_url,
+            )?;
             app.native().cache_policy = next;
             app.native().revision += 1;
         }
@@ -494,7 +545,14 @@ pub(super) fn language(
             if next != session.ui_language {
                 // First-run selection and manual changes survive listener-port
                 // changes. Serialize with cache writes so neither loses fields.
-                save(&context.directory, &session.cache_policy, next)?;
+                save(
+                    &context.directory,
+                    &session.cache_policy,
+                    next,
+                    session.cast.auto_discovery,
+                    session.network_diagnostics,
+                    &session.user_sync_base_url,
+                )?;
                 session.ui_language = next;
                 session.revision += 1;
             }
@@ -523,6 +581,44 @@ mod tests {
             assert_eq!(changed, native);
             assert!(!changed.requires_replacement(&native));
         }
+    }
+
+    #[test]
+    fn connected_cast_receiver_keeps_new_downkyi_downloads_avc() {
+        let policy = CachePolicy::default()
+            .updated(&json!({"download_source":"downkyi", "video_quality":"1080P 高清"}))
+            .unwrap();
+        let player = PlayerMedia::reported(
+            &json!({"hevc_supported":true,"avc_supported":true,"max_avc_quality_index":3}),
+        )
+        .unwrap();
+        let local = MediaSelection::for_output(&policy, &player, true, false);
+        assert_eq!(local, MediaSelection::new(&policy, &player, true));
+        assert!(!local.force_avc);
+        let cast = MediaSelection::for_output(&policy, &player, true, true);
+        assert!(cast.force_avc);
+        // The HEVC-capable local player no longer lifts the AVC cap.
+        assert_eq!(
+            cast.avc_cap,
+            MediaSelection::new(
+                &policy,
+                &PlayerMedia::reported(
+                    &json!({"hevc_supported":false,"avc_supported":true,"max_avc_quality_index":3}),
+                )
+                .unwrap(),
+                true
+            )
+            .avc_cap
+        );
+        // A decoder-compatibility change replaces retained work both ways.
+        assert!(cast.requires_replacement(&local));
+        assert!(local.requires_replacement(&cast));
+        // Native downloads are already AVC: connecting changes nothing.
+        let native = CachePolicy::default();
+        assert_eq!(
+            MediaSelection::for_output(&native, &player, true, true),
+            MediaSelection::new(&native, &player, true)
+        );
     }
 
     #[test]
@@ -698,8 +794,18 @@ mod tests {
         let next = CachePolicy::default()
             .updated(&json!({"max_cache_items":4,"video_quality":"720P 高清","audio_hires":false}))
             .unwrap();
-        save(&directory, &CachePolicy::default(), Some(UiLanguage::Ja)).unwrap();
-        save(&directory, &next, Some(UiLanguage::Ja)).unwrap();
+        save(
+            &directory,
+            &CachePolicy::default(),
+            Some(UiLanguage::Ja),
+            false,
+            false,
+            "",
+        )
+        .unwrap();
+        save(&directory, &next, Some(UiLanguage::Ja), true, true, "").unwrap();
+        assert!(load(&directory, false).unwrap().network_diagnostics);
+        assert!(load(&directory, false).unwrap().purek_auto_discovery);
         assert_eq!(load(&directory, false).unwrap().cache, next);
         assert_eq!(
             load(&directory, false).unwrap().language,
@@ -715,13 +821,13 @@ mod tests {
         assert_eq!(load(&directory, false).unwrap().cache, next);
         for source in ["bbdown", "downkyi"] {
             let selected = next.updated(&json!({"download_source":source})).unwrap();
-            save(&directory, &selected, None).unwrap();
+            save(&directory, &selected, None, false, false, "").unwrap();
             assert_eq!(load(&directory, true).unwrap().cache, selected);
             assert!(load(&directory, false).is_err());
         }
         let mut invalid = next.clone();
         invalid.download_source = "unknown-executor".into();
-        save(&directory, &invalid, None).unwrap();
+        save(&directory, &invalid, None, false, false, "").unwrap();
         assert!(load(&directory, true).is_err());
         fs::write(directory.join("native-preferences.json"), b"invalid").unwrap();
         assert!(load(&directory, false).is_err());

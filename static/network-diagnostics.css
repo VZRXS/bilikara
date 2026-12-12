@@ -1,0 +1,34 @@
+#network-status[hidden], #network-diagnostics-row[hidden], #network-status-advice[hidden] { display: none; }
+#network-status { flex: none; width: auto; height: 44px; }
+#network-status-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; width: auto; height: 44px; margin: 0; padding: 0 10px; border-radius: 14px;
+  color: var(--ink); font-variant-numeric: tabular-nums;
+}
+#network-status[data-poor="true"] #network-status-button { color: var(--danger, #b44d28); }
+#network-status-summary { display: none; }
+@media (min-width: 1280px) {
+  #network-status-summary { display: block; margin-left: 6px; white-space: pre; font-size: 11px; line-height: 12px; text-align: start; }
+}
+#network-status-detail { text-align: start; white-space: normal; }
+#network-status-detail > span { display: block; margin-top: 6px; }
+#network-status-readings { white-space: pre-line; font-variant-numeric: tabular-nums; }
+#network-status-advice { font-weight: 700; }
+/* The status trigger shares the neighbouring top-control surface and its
+   expanded/pressed/hover feedback; the inline help-icon class only supplies
+   the shared tooltip behaviour. */
+.topbar #network-status-button {
+  border: var(--top-control-border);
+  border-radius: 11px;
+  background: var(--panel);
+  box-shadow: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.topbar #network-status-button[aria-expanded="true"] { border-color: var(--sync-focus-border); }
+.topbar #network-status-button:not(:disabled):active { background: var(--host-control-pressed-bg); border-color: var(--sync-focus-border); }
+@media (hover: hover) and (pointer: fine) {
+  .topbar #network-status-button:not(:disabled):hover { border-color: var(--sync-button-hover-border); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topbar #network-status-button { transition: none; }
+}

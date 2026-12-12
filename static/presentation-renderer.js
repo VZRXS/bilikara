@@ -7,8 +7,20 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function createPresentationRenderer() {
   "use strict";
 
-  const overlaySelector = ".player-delay-overlay";
   const svgNamespace = "http://www.w3.org/2000/svg";
+
+  // Element-level iOS policy only. Leave split audio/system audio routes and
+  // WKWebView-wide AirPlay configuration alone. The control flag is a bounded
+  // diagnostic A/B input applied before assigning a source, never during play.
+  function keepVideoLocal(video, platform, control = false) {
+    if (platform !== "ios" || video.currentSrc || video.hasAttribute?.("src")) return false;
+    video.dataset.remoteVideoPolicy = control ? "control" : "deny";
+    if (control) return false;
+    video.disableRemotePlayback = true;
+    video.setAttribute("disableRemotePlayback", "");
+    video.setAttribute("x-webkit-airplay", "deny");
+    return true;
+  }
 
   function createElement(tagName, className = "") {
     const node = document.createElement(tagName);
@@ -37,6 +49,20 @@
     if (node && node.textContent !== String(value ?? "")) {
       node.textContent = String(value ?? "");
     }
+  }
+
+  function setAttribute(node, name, value) {
+    const text = String(value ?? "");
+    if (node && node.getAttribute(name) !== text) node.setAttribute(name, text);
+  }
+
+  function setHidden(node, hidden) {
+    if (node && node.hidden !== hidden) node.hidden = hidden;
+  }
+
+  function setData(node, key, value) {
+    const text = String(value ?? "");
+    if (node.dataset[key] !== text) node.dataset[key] = text;
   }
 
   function createBadge(className, play = false) {
@@ -85,7 +111,9 @@
     if (!root) {
       return null;
     }
-    const existing = root.querySelector(overlaySelector);
+    // Only the root's own overlay: a nested announcement (the Host's network/
+    // dual-screen next-song list inside the player frame) is a separate overlay.
+    const existing = Array.from(root.children || []).find((child) => child.classList?.contains("player-delay-overlay"));
     if (existing) {
       return existing;
     }
@@ -113,7 +141,12 @@
 
     const nowRow = createElement("div", "player-delay-now-row");
     const playIcon = createBadge("player-delay-play-icon", true);
+    // Cover nodes are inert unless the optional playback ambience is enabled.
+    const nowCover = createCover();
+    const backdrop = createCover("player-delay-backdrop");
+    overlay.appendChild(backdrop);
     nowRow.append(
+      nowCover,
       playIcon,
       createDataElement("p", "player-delay-song-title", "delay-next-title"),
       createDataElement("p", "player-delay-requester", "delay-next-requester"),
@@ -133,16 +166,39 @@
     return overlay;
   }
 
+  function createCover(className = "player-delay-cover") {
+    const image = createElement("img", className);
+    image.alt = "";
+    image.setAttribute("aria-hidden", "true");
+    image.referrerPolicy = "no-referrer";
+    image.loading = "lazy";
+    image.hidden = true;
+    return image;
+  }
+
+  function setCover(image, url) {
+    if (!image) return;
+    const source = String(url || "");
+    if ((image.getAttribute("src") || "") !== source) {
+      if (source) image.setAttribute("src", source);
+      else image.removeAttribute("src");
+    }
+    setHidden(image, !source);
+  }
+
   function createQueueRow(row) {
     const item = createElement("div", "player-delay-list-row");
     const indexNode = createBadge("player-delay-list-index");
+    const cover = createCover();
+    setCover(cover, row?.cover);
+    item.classList.toggle("has-cover", Boolean(row?.cover));
     const title = createElement("p", "player-delay-song-title");
     title.textContent = String(row?.title ?? "");
     const requester = createElement("p", "player-delay-requester");
     requester.textContent = String(row?.requester ?? "");
     const duration = createElement("p", "player-delay-duration");
     duration.textContent = String(row?.duration ?? "");
-    item.append(indexNode, title, requester, duration);
+    item.append(indexNode, cover, title, requester, duration);
     return item;
   }
 
@@ -164,32 +220,38 @@
     setText(overlay.querySelector("[data-delay-next-requester]"), model?.requester);
     setText(overlay.querySelector("[data-delay-next-duration]"), model?.duration);
     setCacheState(overlay.querySelector(".player-delay-now-row"), model?.cacheStatus);
+    setCover(overlay.querySelector(".player-delay-now-row > .player-delay-cover"), model?.cover);
+    overlay.querySelector(".player-delay-now-row")?.classList.toggle("has-cover", Boolean(model?.cover));
+    setCover(overlay.querySelector(".player-delay-backdrop"), model?.cover);
     const primaryBadge = overlay.querySelector(".player-delay-play-icon");
     if (primaryBadge) {
       const numbered = options.primaryIndex !== undefined;
       primaryBadge.classList.toggle("is-empty", numbered && options.primaryIndex === null);
-      primaryBadge.querySelector(".queue-badge-label").hidden = !numbered;
+      setHidden(primaryBadge.querySelector(".queue-badge-label"), !numbered);
       setText(primaryBadge.querySelector(".queue-badge-label"), numbered ? options.primaryIndex : "");
       const playIcon = primaryBadge.querySelector(".queue-badge-play");
-      if (numbered) playIcon.setAttribute("hidden", "");
-      else playIcon.removeAttribute("hidden");
+      if (numbered) setAttribute(playIcon, "hidden", "");
+      else if (playIcon.hasAttribute("hidden")) playIcon.removeAttribute("hidden");
     }
     const queueHeading = overlay.querySelector("[data-delay-queue-heading]");
     setText(queueHeading, model?.queueHeading);
-    if (queueHeading) queueHeading.hidden = !model?.queueHeading;
+    setHidden(queueHeading, !model?.queueHeading);
     setText(overlay.querySelector("[data-delay-total]"), model?.totalText);
-    overlay.style.setProperty("--delay-ring-offset", String(119.38 * (1 - progress)));
+    const ringOffset = String(119.38 * (1 - progress));
+    if (overlay.style.getPropertyValue?.("--delay-ring-offset") !== ringOffset) {
+      overlay.style.setProperty("--delay-ring-offset", ringOffset);
+    }
     overlay.classList.toggle("is-compact", Boolean(options.compact));
 
     const countdown = overlay.querySelector("[data-delay-countdown]");
     if (countdown) {
-      countdown.setAttribute("aria-label", String(model?.countdownLabel ?? ""));
+      setAttribute(countdown, "aria-label", model?.countdownLabel);
     }
     const list = overlay.querySelector("[data-delay-list]");
     if (list) {
       const rows = Array.isArray(model?.rows) ? model.rows.slice(0, 5) : [];
       const rowsSignature = JSON.stringify({
-        rows: rows.map((row) => ({ title: row?.title, requester: row?.requester, duration: row?.duration })),
+        rows: rows.map((row) => ({ title: row?.title, requester: row?.requester, duration: row?.duration, cover: row?.cover })),
         emptyText: String(model?.emptyText || ""),
         remainingText: String(model?.remainingText || ""),
       });
@@ -219,8 +281,10 @@
     if (options.manageVisibility !== false) {
       overlay.classList.toggle("hidden", !visible);
       overlay.classList.toggle("is-visible", visible);
-      overlay.classList.remove("is-entering", "is-leaving");
-      overlay.setAttribute("aria-hidden", String(!visible));
+      if (overlay.classList.contains("is-entering") || overlay.classList.contains("is-leaving")) {
+        overlay.classList.remove("is-entering", "is-leaving");
+      }
+      setAttribute(overlay, "aria-hidden", !visible);
     }
   }
 
@@ -228,10 +292,10 @@
     if (!root || !scene) {
       return null;
     }
-    root.dataset.presentationGeneration = String(scene.generation || 0);
-    root.dataset.presentationRevision = String(scene.revision || 0);
-    root.dataset.presentationItemIdentity = String(scene.currentItemIdentity || "");
-    root.dataset.presentationTitle = String(scene.title || "");
+    setData(root, "presentationGeneration", scene.generation || 0);
+    setData(root, "presentationRevision", scene.revision || 0);
+    setData(root, "presentationItemIdentity", scene.currentItemIdentity || "");
+    setData(root, "presentationTitle", scene.title || "");
     const overlay = ensureOverlay(root);
     renderOverlay(overlay, scene.overlay || { visible: false }, options);
     if (options.showDownloadProgress) renderDownloadProgress(root, scene);
@@ -273,12 +337,11 @@
     } else if (!progress.hasAttribute("value") || progress.value !== metadata.cacheProgress) {
       progress.value = metadata.cacheProgress;
     }
-    if (progress.getAttribute("aria-label") !== metadata.cacheDetail) {
-      progress.setAttribute("aria-label", metadata.cacheDetail);
-    }
+    setAttribute(progress, "aria-label", metadata.cacheDetail);
   }
 
   return {
+    keepVideoLocal,
     ensureOverlay,
     renderOverlay,
     renderScene,

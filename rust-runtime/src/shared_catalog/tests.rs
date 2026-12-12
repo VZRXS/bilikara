@@ -447,3 +447,101 @@ fn sheets_concurrent_refresh_is_bounded_and_invalidation_rejects_old_snapshot() 
     );
     clear();
 }
+
+#[test]
+fn approve_review_refresh_is_optional_and_defaults_to_snapshot() {
+    let _guard = CACHE_TEST.lock().unwrap();
+    let bvid = "BV1tPC2BEEjq";
+    for refresh in [Some(false), None, Some(true)] {
+        let mut req = request("");
+        req.operation = CatalogOperation::ApproveReview {
+            refresh,
+            secret: "fixture".into(),
+            bvids: vec![json!(bvid)],
+            limit: json!(20),
+            export_limit: json!(5000),
+        };
+        let paths = std::cell::RefCell::new(Vec::new());
+        let result = execute_with(&req, &|req| {
+            let CloudflareOperation::Request { path, payload, .. } = &req.operation else {
+                panic!()
+            };
+            paths.borrow_mut().push(path.clone());
+            let body = match path.as_str() {
+                "/admin/review/approve" => {
+                    assert_eq!(payload.as_ref().unwrap()["bvids"], json!([bvid]));
+                    json!({"success":true,"approved_bvids":[bvid]})
+                }
+                "/admin/review/snapshot" => json!({"success":true,"data":[]}),
+                _ => panic!("unexpected request {path}"),
+            };
+            Ok(json!({"payload":body}))
+        })
+        .unwrap();
+        assert_eq!(result["approved_bvids"], json!([bvid]));
+        if refresh == Some(false) {
+            assert_eq!(*paths.borrow(), ["/admin/review/approve"]);
+        } else {
+            assert_eq!(
+                *paths.borrow(),
+                ["/admin/review/approve", "/admin/review/snapshot"]
+            );
+            assert_eq!(result["items"], json!([]));
+        }
+    }
+}
+
+#[test]
+fn review_pages_reuse_snapshot_keys_and_skip_concurrent_removals() {
+    let _guard = CACHE_TEST.lock().unwrap();
+    let mut req = request("");
+    req.operation = CatalogOperation::PendingReview {
+        secret: "admin".into(),
+        limit: json!(1),
+        export_limit: json!(5000),
+    };
+    let ids = ["BV1tPC2BEEjq", "BV1xx411c7mD", "BV1yy411c7mD"];
+    let row = |id: &str| json!({"bvid":id,"title":"pending song","url":format!("https://www.bilibili.com/video/{id}")});
+    let paths = std::cell::RefCell::new(Vec::new());
+    let fetch = |req: &CloudflareServiceRequest| {
+        let CloudflareOperation::Request { path, payload, .. } = &req.operation else {
+            panic!()
+        };
+        paths.borrow_mut().push(path.clone());
+        let data = match path.as_str() {
+            "/admin/review/snapshot" => ids.iter().map(|id| row(id)).collect(),
+            "/admin/review/records" => payload.as_ref().unwrap()["keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|key| key.as_str())
+                .filter(|id| *id != ids[1])
+                .map(row)
+                .collect::<Vec<_>>(),
+            _ => panic!("unexpected request {path}"),
+        };
+        Ok(json!({"payload":{"success":true,"data":data}}))
+    };
+    let snapshot = execute_with(&req, &fetch).unwrap();
+    assert_eq!(snapshot["remaining_keys"], json!(ids[1..]));
+    req.operation = CatalogOperation::ReviewRecords {
+        secret: "admin".into(),
+        keys: serde_json::from_value(snapshot["remaining_keys"].clone()).unwrap(),
+    };
+    let page = execute_with(&req, &fetch).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["bvid"], ids[2]);
+    assert_eq!(
+        *paths.borrow(),
+        [
+            "/admin/review/snapshot",
+            "/admin/review/records",
+            "/admin/review/records"
+        ]
+    );
+    req.operation = CatalogOperation::ReviewRecords {
+        secret: "admin".into(),
+        keys: vec!["x".into(); 21],
+    };
+    assert!(execute_with(&req, &|_| panic!("invalid keys sent upstream")).is_err());
+}

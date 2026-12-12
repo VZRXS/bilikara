@@ -56,6 +56,10 @@ class FakeElement {
   getBoundingClientRect() { return { left: 640, top: 100, width: 360, height: 600 }; }
 }
 function getComputedStyle(node) { return { opacity: "1", display: node.hidden ? "none" : "grid" }; }
+const document = {documentElement: {dataset: {}}};
+const window = {getComputedStyle: () => ({fontSize:'16px',getPropertyValue:name=>({
+  '--host-stage-min-rem':'28','--host-workspace-min-rem':'25','--host-two-column-min-block-rem':'25','--host-shell-gap':'12px',
+}[name] || '')})};
 const workspaces = ["queue", "history", "request", "random", "users", "settings"];
 const buttons = workspaces.map((workspace) => new FakeElement(workspace));
 const panels = workspaces.map((workspace) => new FakeElement(workspace, true));
@@ -63,6 +67,7 @@ const queueButton = buttons[0];
 const historyButton = buttons[1];
 const elements = {
   appShell: new FakeElement(),
+  hostContentRegion: {getBoundingClientRect:()=>({width:1200,height:700})},
   hostWorkspaceRegion: new FakeElement(),
   hostWorkspaceButtons: buttons,
   hostWorkspacePanels: panels,
@@ -232,7 +237,7 @@ assert.ok(contains("id=\"follow-up-grid\"", owner_panel));
 assert.ok(!contains("id=\"request-sources-followed\"", request_workspace));
 assert.ok(!contains("id=\"open-added-uids-button\"", request_workspace));
 assert.ok(!contains("id=\"open-favorites-button\"", request_workspace));
-expected_labels = {["request.quickTab"]: {["zh"]: "快速点歌", ["en"]: "Quick", ["ja"]: "クイック"}, ["request.searchTab"]: {["zh"]: "搜索", ["en"]: "Search", ["ja"]: "検索"}, ["request.discoverTab"]: {["zh"]: "发现", ["en"]: "Discover", ["ja"]: "見つける"}, ["request.sourcesTab"]: {["zh"]: "来源", ["en"]: "Sources", ["ja"]: "ソース"}, ["search.sharedCatalog"]: {["zh"]: "共享曲库", ["en"]: "Shared", ["ja"]: "共有ライブラリ"}, ["search.localLibrary"]: {["zh"]: "本地曲库", ["en"]: "Local", ["ja"]: "ローカルライブラリ"}, ["sources.addUid"]: {["zh"]: "添加 UID", ["en"]: "Add UID", ["ja"]: "UID を追加"}, ["sources.ownerList"]: {["zh"]: "UP 主列表", ["en"]: "Uploader List", ["ja"]: "UP 主一覧"}, ["sources.favorites"]: {["zh"]: "收藏夹", ["en"]: "Favorites", ["ja"]: "お気に入り"}};
+expected_labels = {["request.quickTab"]: {["zh"]: "快速点歌", ["en"]: "Quick", ["ja"]: "クイック"}, ["request.searchTab"]: {["zh"]: "搜索", ["en"]: "Search", ["ja"]: "検索"}, ["request.discoverTab"]: {["zh"]: "发现", ["en"]: "Discover", ["ja"]: "見つける"}, ["request.sourcesTab"]: {["zh"]: "来源", ["en"]: "Sources", ["ja"]: "ソース"}, ["search.sharedCatalog"]: {["zh"]: "共享曲库", ["en"]: "Shared", ["ja"]: "共有"}, ["search.localLibrary"]: {["zh"]: "本地曲库", ["en"]: "Local", ["ja"]: "ローカル"}, ["sources.addUid"]: {["zh"]: "添加 UID", ["en"]: "Add UID", ["ja"]: "UID を追加"}, ["sources.ownerList"]: {["zh"]: "UP 主列表", ["en"]: "Uploader List", ["ja"]: "投稿者一覧"}, ["sources.favorites"]: {["zh"]: "收藏夹", ["en"]: "Favorites", ["ja"]: "お気に入り"}};
 for (const [key, labels] of iterableValues(Object.entries(expected_labels))) {
 for (const [language, expected] of iterableValues(Object.entries(labels))) {
 {
@@ -244,13 +249,13 @@ assert.deepEqual(this.i18n[language][key], expected);
 async test_all_tools_and_request_subviews_share_one_width_per_shell_state() {
 assert.ok(!contains("--host-workspace-width", this.styles));
 assert.ok(!contains("data-request-subview", this.styles));
-assert.ok(contains("--host-tool-card-width: minmax(380px, 1fr)", this.styles));
+assert.ok(contains("--host-tool-card-width: minmax(calc(var(--host-workspace-min-rem) * 1rem), 1fr)", this.styles));
 assert.ok(!contains("--host-tool-card-width: 500px", this.styles));
 assert.ok(contains("--host-rail-width", this.styles));
 },
 async test_request_removes_host_search_flip_modal_and_source_duplicates() {
 let random_workspace, retired_css, retired_markup, retired_source;
-for (const retired_markup of iterableValues(["id=\"search-stage\"", "id=\"search-stage-inner\"", "id=\"search-expand-button\"", "id=\"search-modal\"", "id=\"lark-search-hitbox-form\""])) {
+for (const retired_markup of iterableValues(["id=\"search-stage\"", "id=\"search-stage-inner\"", "id=\"search-expand-button\"", "id=\"search-modal\"", "id=\"shared-search-hitbox-form\""])) {
 assert.ok(!contains(retired_markup, this.markup));
 }
 for (const retired_source of iterableValues(["searchStageView", "searchStageAngle", "searchFlipTimer", "searchFlipFrame", "syncSearchStageView", "openExpandedSearchModal", "closeExpandedSearchModal", "searchModalPlaceholder.appendChild"])) {
@@ -354,12 +359,14 @@ assert.ok(contains("elements.confirmCancel.focus({ preventScroll: true })", this
 async test_escape_uses_one_authoritative_layer_before_row_menus() {
 let escape_end, escape_source, escape_start, layer, ordered_layers, positions;
 assert.deepEqual(countOccurrences(this.markup, "aria-haspopup=\"menu\" aria-expanded=\"false\""), 2);
-assert.deepEqual(countOccurrences(this.markup, "class=\"song-actions menu-content hidden\" role=\"menu\""), 1);
-assert.deepEqual(countOccurrences(this.markup, "class=\"history-actions menu-content hidden\" role=\"menu\""), 1);
+assert.deepEqual(countOccurrences(this.markup, "class=\"song-actions media-row-actions menu-content hidden\" role=\"menu\""), 1);
+assert.deepEqual(countOccurrences(this.markup, "class=\"history-actions media-row-actions menu-content hidden\" role=\"menu\""), 1);
 escape_start = sourceIndex(this.source, "document.addEventListener(\"keydown\", (event) => {");
 escape_end = sourceIndex(this.source, "document.addEventListener(\"visibilitychange\"", escape_start);
 escape_source = this.source.slice(escape_start, escape_end);
-ordered_layers = ["if (state.confirmIntent)", "closeHighestRequestTaskLayerForEscape()", "searchDetailController?.isOpen?.()", "closeOrdinaryPopoverForEscape()", "if (state.stageControlTrayOpen && !stageControlsAreInline())", "closeHostWorkspaceOverlay()", "closeOpenMenus({ restoreFocus: true })"];
+// A row menu belongs inside the workspace. Closing the workspace first makes
+// its trigger inert and loses keyboard focus on compact desktop layouts.
+ordered_layers = ["if (state.confirmIntent)", "closeHighestRequestTaskLayerForEscape()", "searchDetailController?.isOpen?.()", "closeOrdinaryPopoverForEscape()", "if (state.stageControlTrayOpen && !stageControlsAreInline())", "closeOpenMenus({ restoreFocus: true })", "closeHostWorkspaceOverlay()"];
 positions = Array.from(Array.from(iterableValues(ordered_layers))).map((layer) => sourceIndex(escape_source, layer));
 assert.deepEqual(positions, Array.from(positions).sort((a, b) => typeof a === "number" ? a - b : a < b ? -1 : a > b ? 1 : 0));
 assert.ok(contains("state.openRowMenuTrigger = toggle", this.source));

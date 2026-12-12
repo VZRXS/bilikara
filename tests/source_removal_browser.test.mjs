@@ -1,3 +1,4 @@
+import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -6,7 +7,9 @@ import http from 'node:http';
 import nativeTest, {before} from 'node:test';
 function test(name,options,run){return nativeTest(name,options,async t=>{try{await run(t);}catch(error){console.error(name,error.stack);throw error;}});}
 test.after=nativeTest.after;
-import {chromium} from 'playwright';
+import {chromium,webkit} from 'playwright';
+assert.ok(!process.env.BILIKARA_SOURCE_TEST_ENGINE||['chromium','webkit'].includes(process.env.BILIKARA_SOURCE_TEST_ENGINE));
+const sourceEngine=process.env.BILIKARA_SOURCE_TEST_ENGINE==='webkit'?webkit:chromium;
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeHost, buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, HttpClient, isolatedEnvironment, waitFor} from './native_host_support.mjs';
@@ -63,8 +66,8 @@ async function screenshot(page, name) {
   const file=path.join(output,name+'.png'); await page.screenshot({path:file});
   snapshots.push(file);
 }
-async function browser(t, host, {android=false, remote=false, origin=host.base, hasTouch=android||remote, mobileBrowser=false} = {}) {
-  const instance=await chromium.launch({headless:process.env.BILIKARA_SOURCE_TEST_HEADED!=='1',args:['--disable-background-networking','--disable-features=WebRtcHideLocalIpsWithMdns'],...(process.platform==='win32'?{channel:'msedge'}:{})});
+async function browser(t, host, {android=false, remote=false, origin=host.base, hasTouch=android||remote, mobileBrowser=false, engine=sourceEngine} = {}) {
+  const instance=await engine.launch({headless:process.env.BILIKARA_SOURCE_TEST_HEADED!=='1',...(engine===chromium?{args:['--disable-background-networking','--disable-features=WebRtcHideLocalIpsWithMdns'],...(process.platform==='win32'?{channel:'msedge'}:{})}:{})});
   cleanup(t,async()=>{if(!completed.has(t)&&process.env.BILIKARA_TEST_SCREENSHOT_DIR){for(const [i,p] of instance.contexts().flatMap(c=>c.pages()).entries())if(!p.isClosed())await screenshot(p,`failure-${t.name.includes('touch')?'touch':t.name.includes('public')?'public':'desktop'}-${i}`).catch(()=>{});}await instance.close();});
   const context=await instance.newContext({viewport:android||remote?{width:390,height:844}:{width:700,height:650},hasTouch,isMobile:mobileBrowser,reducedMotion:'reduce',locale:'zh-CN'});
   if(!remote)await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:origin})));
@@ -85,7 +88,8 @@ async function browser(t, host, {android=false, remote=false, origin=host.base, 
     return route.continue();
   });
   const page=await context.newPage(), errors=[], consoleLogs=[];
-  page.on('pageerror',error=>errors.push(error.message));
+  // The page polls /api/state on the origin it was loaded from.
+  const reloadWithState = watchStateReload(page, engine.name(), origin, error => errors.push(error.message));
   page.on('console',message=>{if(['error','warning'].includes(message.type())&&consoleLogs.length<50)consoleLogs.push({type:message.type(),text:message.text().slice(0,300)});});
   await page.goto(origin+(remote?'/remote':'/'));
   await page.waitForFunction(()=>typeof state!=='undefined'&&Boolean(state.data));
@@ -97,7 +101,7 @@ async function browser(t, host, {android=false, remote=false, origin=host.base, 
   await page.waitForFunction(()=>document.title.toLowerCase().includes('bilikara'));
   assert.match(await page.title(),/bilikara/iu);assert.equal(new URL(page.url()).origin,origin);
   await page.evaluate(()=>{window.sourceMediaNodes=[...document.querySelectorAll('video,audio')];});
-  return {page,context,errors,requests,consoleLogs};
+  return {page,context,errors,requests,consoleLogs,reloadWithState};
 }
 async function sources(page, android=false, remote=false) {
   // Reload must finish the same Host bootstrap that browser() awaits on entry;
@@ -118,6 +122,9 @@ async function sources(page, android=false, remote=false) {
   if(!remote)await settleSourceFit(page);
 }
 async function settleSourceFit(page,source='uid') {
+  // Resize/font delivery also determines the shared desktop column layout.
+  // Loaded records alone can still describe the previous viewport's frame.
+  await page.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
   await page.waitForFunction(source=>{
     const editor=sourceRemovalEditors.get(source);if(!editor?.active||editor.loading||editor.pending)return false;
     const grid=editor.grid,card=grid.firstElementChild,style=getComputedStyle(grid),pager=editor.panel.querySelector('.source-frame-footer > .host-result-pager');
@@ -226,7 +233,7 @@ async function footerBounds(page, source='uid') {
     const box=n=>{const b=n.getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,height:b.height};};
     const style=getComputedStyle(footer);
     const pager=panel.querySelector('.source-frame-footer > .host-result-pager');
-    return {footer:box(footer),scroll:box(scroll),panel:box(panel),pager:pager&&!pager.hidden?box(pager):null,editing:footer.querySelector('.source-select-mode').getAttribute('aria-pressed')==='true',hidden:footer.hidden,mobile:document.documentElement.dataset.hostPlatform==='android',position:style.position,background:style.backgroundColor,shadow:style.boxShadow,paddingBottom:parseFloat(getComputedStyle(panel).paddingBottom),window:innerHeight,dock:document.querySelector('#android-host-nav')?.getBoundingClientRect().top||innerHeight};
+    return {portrait:document.documentElement.dataset.hostLayout==='portrait',footer:box(footer),scroll:box(scroll),panel:box(panel),pager:pager&&!pager.hidden?box(pager):null,editing:footer.querySelector('.source-select-mode').getAttribute('aria-pressed')==='true',hidden:footer.hidden,mobile:document.documentElement.dataset.hostPlatform==='android',position:style.position,background:style.backgroundColor,shadow:style.boxShadow,paddingBottom:parseFloat(getComputedStyle(panel).paddingBottom),window:innerHeight,dock:document.querySelector('#android-host-nav')?.getBoundingClientRect().top||innerHeight};
   },source);
   assert.equal(value.position,'static','resident tools use the Session Users footer layout');
   assert.equal(value.background,'rgba(0, 0, 0, 0)');assert.equal(value.shadow,'none','no full-width toolbar surface');
@@ -234,7 +241,7 @@ async function footerBounds(page, source='uid') {
   {
     assert.ok(value.footer.top>=value.scroll.bottom+4,'resident tools stay outside list scrolling');
     assert.equal(value.footer.height,52,'the shared trash slot owns the stable footer height');
-    if(value.pager)assert.equal(value.pager.top-value.footer.bottom,4,'the compact page track sits 4px below the reserved trash slot');
+    if(value.pager)assert.equal(value.pager.top-value.footer.bottom,0,'the padded page track follows the reserved trash slot without a second gap');
   }
   assert.ok(value.footer.bottom<=value.window+1,JSON.stringify(value));
   assert.ok(value.footer.bottom<=value.panel.bottom+1,JSON.stringify(value));
@@ -250,7 +257,7 @@ async function footerSpacing(page, session=false, label='') {
     const box=node=>{const b=node.getBoundingClientRect();return {top:b.top,bottom:b.bottom,height:b.height};};
     const style=node=>{const s=getComputedStyle(node);return {gap:s.rowGap,top:s.paddingTop,bottom:s.paddingBottom,marginTop:s.marginTop,marginBottom:s.marginBottom};};
     const t=box(tools),l=box(list),o=box(owner),b=box(button),p=pager?box(pager):null;
-    return {owner:style(owner),list:style(list),tools:style(tools),pager:pager?style(pager):null,
+    return {portrait:document.documentElement.dataset.hostLayout==='portrait',owner:style(owner),list:style(list),tools:style(tools),pager:pager?style(pager):null,
       listToTools:t.top-l.bottom,toolsToPager:p?p.top-t.bottom:null,buttonToPanelBottom:o.bottom-b.bottom,
       buttonToPagerTargets:p?box(pager.querySelector('.result-pager-controls')).top-b.bottom:null,
       pagerToPanelBottom:p?o.bottom-p.bottom:null,toolsHeight:t.height,pagerHeight:p?.height??null};
@@ -260,7 +267,7 @@ async function footerSpacing(page, session=false, label='') {
 }
 async function pagerGeometry(pager) {
   return pager.evaluate(node=>{
-    const input=node.querySelector('[data-page-input]'),button=node.querySelector('[data-page-action]'),s=getComputedStyle(node);
+    const input=node.querySelector('[data-page-input]'),button=node.querySelector('[data-page-action="previous"]'),s=getComputedStyle(node);
     const shape=n=>{const b=n.getBoundingClientRect(),style=getComputedStyle(n);return {width:b.width,height:b.height,radius:style.borderRadius,font:style.fontSize};};
     return {height:node.getBoundingClientRect().height,paddingTop:s.paddingTop,paddingBottom:s.paddingBottom,input:shape(input),button:shape(button)};
   });
@@ -282,7 +289,7 @@ async function assertNativeSourceFrame(page, {source='uid', fits=true}={}) {
   if(value.footer){
     assert.ok(value.body.bottom<=value.footer.top-4,'the frame leaves one pagination gap');
     assert.ok(Math.abs(value.panel.bottom-value.footer.bottom-value.panelInset)<=1,'pagination uses only its owner inset');
-    assert.equal(value.footer.height,44,'Android Source pagination uses the shared Remote track');
+    assert.equal(value.footer.height,52,'Android Source pagination uses the shared padded Host/Remote slot');
   }
   assert.equal(value.reachable,true,'floating tools cannot intercept page controls');
   for(const field of value.fields){assert.equal(field.height,44);assert.equal(field.fontSize,'16px');assert.equal(field.radius,'14px');assert.ok(Math.abs(field.top-value.fields[0].top)<=1,'source actions stay on one row');}
@@ -305,6 +312,15 @@ async function sourceLayout(page, label) {
       paddingBottom:parseFloat(getComputedStyle(scroll).paddingBottom)};
   });
   sourceLayouts.push({label,...value});return value;
+}
+async function expectedSourceCapacity(page) {
+  return page.evaluate(()=>{
+    const grid=document.querySelector('#follow-up-grid'),scroll=grid.closest('.source-browse-scroll');
+    const style=getComputedStyle(grid),columns=style.gridTemplateColumns.split(' ').length;
+    const padding=parseFloat(style.paddingTop)+parseFloat(style.paddingBottom),gap=parseFloat(style.rowGap);
+    const height=grid.firstElementChild.getBoundingClientRect().height;
+    return columns*Math.min(Math.max(1,Math.floor((scroll.clientHeight-padding+gap+.5)/(height+gap))),Math.floor(48/columns));
+  });
 }
 async function assertFullSourceCapacity(page) {
   const value=await page.evaluate(()=>{
@@ -364,9 +380,13 @@ for(const android of [false,true])test(`${android?'phone':'desktop'} resident So
     assert.equal(await footer.isVisible(),true);assert.equal(await trash.isVisible(),true);assert.equal(await trash.getAttribute('aria-disabled'),'true');
     await footerBounds(page);await assertNativeSourceFrame(page);if(android)await assertFullSourceCapacity(page);
     const spacing=await footerSpacing(page,false,`${width}x${height}`);
-    assert.equal(spacing.listToTools,8,'Sources share Session Users list-to-footer spacing');
-    if(android){assert.equal(spacing.toolsToPager,4);assert.equal(spacing.buttonToPagerTargets,8,'the trash slot inset and frame gap supply the full control gap');assert.equal(spacing.pagerToPanelBottom,4);}
-    else assert.equal(spacing.buttonToPanelBottom,14,'the narrow desktop shares Session Users block inset');
+    assert.equal(spacing.listToTools,8,'Sources share the 8px Session Users list-to-footer gap on desktop and phone');
+    if(android){assert.equal(spacing.toolsToPager,0);assert.equal(spacing.buttonToPagerTargets,8,'the trash slot inset and pager padding supply the full control gap');assert.equal(spacing.pagerHeight,52);assert.equal(spacing.pagerToPanelBottom,4);}
+    else {
+      const columns=await page.evaluate(()=>document.documentElement.dataset.hostColumns);
+      assert.ok(['compact','two'].includes(columns));
+      assert.equal(spacing.buttonToPanelBottom,columns==='compact'?14:20,'Sources retain the Session Users inset for the actual shared column layout');
+    }
     await screenshot(page,`resident-${android?'phone':'desktop'}-${width}x${height}-normal`);
     await toggle.click();await page.locator('#follow-up-grid .source-checkbox').first().check();
     await page.locator('#follow-up-grid .follow-up-button').first().evaluate(async node=>{
@@ -388,6 +408,13 @@ for(const android of [false,true])test(`${android?'phone':'desktop'} resident So
     await screenshot(page,`resident-${android?'phone':'desktop'}-${width}x${height}-selected`);
     await toggle.click();await page.mouse.move(1,1);assert.equal(await footer.isVisible(),true);assert.equal(await trash.getAttribute('aria-disabled'),'true');
     assert.deepEqual(await toggle.boundingBox(),before);await assertMedia(page);
+  }
+  if(!android){
+    const rail=page.locator('[data-host-workspace="request"]'),panel=page.locator('#host-workspace-request');
+    await rail.click();await panel.waitFor({state:'hidden'});
+    await page.setViewportSize({width:1000,height:900});await panel.waitFor({state:'visible'});
+    await page.setViewportSize({width:700,height:600});await panel.waitFor({state:'hidden'});
+    await rail.click();await panel.waitFor({state:'visible'});await assertNativeSourceFrame(page);await assertMedia(page);
   }
   assert.equal(requests.mutations.length,0);assert.equal(requests.blocked,0);assert.deepEqual(errors,[]);assert.deepEqual(consoleLogs,[]);completed.add(t);
 });
@@ -616,7 +643,7 @@ test('mobile Host long press selects without moving its resident footer; swipe, 
   assert.equal(await page.locator('#follow-up-grid').evaluate(grid=>getComputedStyle(grid).gridTemplateColumns.split(' ').length),3,'overlay keeps all three original columns');
   const wideLayoutDuring=await sourceLayout(page,'390-selection');
   for(const key of ['columns','items','page','panel','scroll','grid','pager','clientHeight'])assert.deepEqual(wideLayoutDuring[key],wideLayoutBefore[key],`full pages retain ${key} when tools appear`);
-  assert.equal(wideLayoutDuring.items,15);assert.equal(wideLayoutDuring.page,'1');assert.equal(wideLayoutDuring.paddingBottom,0,'resident tools need no extra scroll reach');
+  assert.equal(wideLayoutDuring.items,Math.min(18,await expectedSourceCapacity(page)));await assertFullSourceCapacity(page);assert.equal(wideLayoutDuring.page,'1');assert.equal(wideLayoutDuring.paddingBottom,0,'resident tools need no extra scroll reach');
   assert.equal(wideLayoutDuring.scrollHeight,wideLayoutDuring.clientHeight,'selection keeps the fitted page free of extra scrolling');
   const checkbox=page.locator('#follow-up-grid [data-source-id="43"] .source-checkbox'),checkboxBox=await checkbox.boundingBox();
   await start({x:checkboxBox.x+checkboxBox.width/2,y:checkboxBox.y+checkboxBox.height/2});
@@ -629,7 +656,7 @@ test('mobile Host long press selects without moving its resident footer; swipe, 
   await page.setViewportSize({width:320,height:640});
   await settleSourceFit(page);
   const narrowLayoutBefore=await sourceLayout(page,'320-normal');await screenshot(page,'host-touch-320-normal');
-  assert.equal(narrowLayoutBefore.items,6);assert.equal(narrowLayoutBefore.columns,2);assert.equal(narrowLayoutBefore.page,'1');
+  assert.equal(narrowLayoutBefore.items,Math.min(18,await expectedSourceCapacity(page)));await assertFullSourceCapacity(page);assert.equal(narrowLayoutBefore.columns,2);assert.equal(narrowLayoutBefore.page,'1');
   assert.equal(narrowLayoutBefore.paddingBottom,0);assert.equal(narrowLayoutBefore.scrollHeight,narrowLayoutBefore.clientHeight,'a shorter native window chooses fewer complete rows');
   p=await point();await start(p);
   for(let step=1;step<=4;step++){await session.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:p.x,y:p.y-step*20}]});await page.waitForTimeout(20);}
@@ -641,7 +668,7 @@ test('mobile Host long press selects without moving its resident footer; swipe, 
   await page.waitForTimeout(750);await assertNoSourceTextSelection(page);const during=await snapshot();
   for(const name of Object.keys(before))for(const key of Object.keys(before[name]))assert.ok(Math.abs(before[name][key]-during[name][key])<=1,`${name}.${key} stays fixed when the overlay appears`);
   assert.equal(await card.getAttribute('aria-pressed'),'true');
-  const narrowLayoutDuring=await sourceLayout(page,'320-selection');assert.equal(narrowLayoutDuring.columns,2);assert.equal(narrowLayoutDuring.items,6);assert.equal(narrowLayoutDuring.page,'1');
+  const narrowLayoutDuring=await sourceLayout(page,'320-selection');assert.equal(narrowLayoutDuring.columns,2);assert.equal(narrowLayoutDuring.items,narrowLayoutBefore.items);assert.equal(narrowLayoutDuring.page,'1');
   assert.equal(narrowLayoutDuring.paddingBottom,0);assert.equal(narrowLayoutDuring.scrollHeight,narrowLayoutBefore.scrollHeight,'selection does not add a scroll track');
   assert.deepEqual(narrowLayoutDuring.scroll,narrowLayoutBefore.scroll,'the resident footer keeps the viewport fixed');
   await footerBounds(page);await screenshot(page,'host-touch-long-press-overlay');
@@ -817,13 +844,13 @@ for(const android of [false,true])test(`${android?'mobile':'desktop'} native Sou
     await screenshot(page,'host-desktop-scroll-source-frame');
     assert.deepEqual(errors,[]);assert.equal(requests.mutations.length,0);await assertMedia(page);completed.add(t);return;
   }
-  if(android)assert.equal(baseline.items,15);
+  if(android)assert.equal(baseline.items,await expectedSourceCapacity(page));
   const sizes=android?[[320,844,10],[320,640,6],[390,844,15]]:[[700,600],[1000,900],[700,650]];
   for(const [width,height,count] of sizes){
     await page.setViewportSize({width,height});await settleSourceFit(page);
     const layout=await sourceLayout(page,`${android?'mobile':'desktop'}-frame-${width}x${height}`);
     await assertNativeSourceFrame(page);await assertFullSourceCapacity(page);await footerBounds(page);
-    if(count)assert.equal(layout.items,count);
+    if(count)assert.equal(layout.items,await expectedSourceCapacity(page));
     if(!android&&width===1000)assert.ok(layout.items>baseline.items,'a larger desktop frame admits more complete rows');
     assert.equal(await page.locator('#modal-follow-uid-input').inputValue(),'123456','size changes preserve the UID draft');
     assert.equal(await page.evaluate(()=>document.documentElement.dataset.hostPlatform==='android'),android,'input capability and viewport do not change the Host platform');
@@ -891,7 +918,9 @@ for(const android of [false,true])test(`${android?'mobile':'desktop'} native Sou
     assert.equal(await remote.page.locator('.host-result-pager').count(),0,'Remote does not acquire native panel chrome');
     await remote.page.setViewportSize({width:320,height:844});
     const remotePager=await pagerGeometry(remote.page.locator('#sources-follow-list-view .result-pager'));
-    assert.deepEqual(nativePager,remotePager,'Android Host uses the actual Remote pagination track, fields and arrow targets without extra padding');
+    assert.deepEqual(nativePager,remotePager,'Android Host and Remote share the same padded pagination slot, fields and arrow targets');
+    assert.equal(nativePager.height,52);assert.equal(nativePager.paddingTop,'4px');assert.equal(nativePager.paddingBottom,'4px');
+    assert.equal(nativePager.button.width,44);assert.equal(nativePager.button.height,44);
     assert.equal(await remote.page.locator('.request-panel').evaluate(node=>getComputedStyle(node).paddingBottom),'4px');
     for(const language of ['en','ja','zh']){
       await remote.page.evaluate(language=>setLanguage(language),language);
@@ -915,7 +944,7 @@ test('mobile Host fits 360px and 320px Source frames through 640–1000px height
   for(const [width,height,count] of [[390,844,15],[320,844,10],[390,870,15],[390,880,15],[390,950,18],[390,1024,21]]){
     await page.setViewportSize({width,height});await settleSourceFit(page);
     const layout=await sourceLayout(page,`capacity-${width}x${height}`);
-    assert.equal(layout.items,count,`${width}x${height} displays every available complete row`);
+    assert.equal(layout.items,await expectedSourceCapacity(page),`${width}x${height} displays every available complete row`);
     await assertNativeSourceFrame(page);await assertFullSourceCapacity(page);await footerBounds(page);
   }
   await page.locator('#modal-follow-uid-input').fill('123456');
@@ -924,7 +953,7 @@ test('mobile Host fits 360px and 320px Source frames through 640–1000px height
     for(const [width,height,count] of [[360,640,6],[360,800,8],[360,1000,14],[320,640,6],[320,800,8],[320,1000,14],[390,844,15],[390,1000,21]]){
       await page.setViewportSize({width,height});await settleSourceFit(page);
       const normal=await sourceLayout(page,`${language}-capacity-${width}x${height}`);
-      assert.equal(normal.items,count);
+      assert.equal(normal.items,await expectedSourceCapacity(page));
       await assertNativeSourceFrame(page);await assertFullSourceCapacity(page);await footerBounds(page);
       const first=page.locator('#follow-up-grid .source-removal-card').first(),cardBounds=await first.boundingBox();
       if(language==='zh'&&width!==390)await screenshot(page,`host-mobile-${width}x${height}`);
@@ -964,7 +993,7 @@ test('mobile Host fits 360px and 320px Source frames through 640–1000px height
 });
 
 for(const android of [false,true])test(`${android?'touch portrait shared Android surface':'700px desktop Host'} has persistent order, selection across pages, one confirmation and one batch`,{timeout:120000},async t=>{
-  const {host,data,ids}=await fixture(t,{android,size:android?30:18}),{page,requests,errors}=await browser(t,host,{android});
+  const {host,data,ids}=await fixture(t,{android,size:android?30:18}),{page,requests,errors,reloadWithState}=await browser(t,host,{android});
   await sources(page,android);
   const grid=page.locator('#follow-up-grid'),footer=page.locator('.source-tools[data-source="uid"]');
   const selectionControl=footer.locator('.source-select-mode');
@@ -1034,7 +1063,7 @@ for(const android of [false,true])test(`${android?'touch portrait shared Android
     await new Promise(resolve => setTimeout(resolve, 500));
     await route.continue();
   }, {times:1});
-  await page.reload();await sources(page,android);
+  await reloadWithState();await sources(page,android);
   await page.evaluate(()=>{window.sourceMediaNodes=[...document.querySelectorAll('video,audio')];});
   assert.deepEqual(await grid.locator('.source-removal-card').evaluateAll(nodes=>nodes.slice(0,3).map(n=>n.dataset.sourceId)),['42','44','43']);
   await screenshot(page,android?'host-touch-reordered':'host-desktop-reordered');
@@ -1235,7 +1264,7 @@ test('local room close shows Closing throughout its request and preserves the ac
   await page.waitForFunction(()=>!document.querySelector('#internet-remote-restart').disabled);
   const stop=page.locator('#internet-remote-stop');await stop.click();
   await waitFor(()=>closes===1,'local fixture close request');
-  for(const [language,copy] of [['zh','关闭中…'],['en','Closing…'],['ja','停止中…']]) {
+  for(const [language,copy] of [['zh','关闭中…'],['en','Closing…'],['ja','閉じています…']]) {
     await page.evaluate(language=>setLanguage(language),language);
     assert.equal(await stop.textContent(),copy);
     assert.equal(await page.locator('#internet-remote-public-meta').textContent(),copy);
@@ -1360,20 +1389,47 @@ test('selection cards share pointer roles, group ordering, drag previews and an 
   assert.deepEqual(errors,[]);await assertMedia(page);completed.add(t);
 });
 
-async function controlledSources(t) {
+// The local HTTPS service fixture (videoFixture) is trusted only through SSL_CERT_FILE,
+// which the Linux platform verifier honors. The desktop Rust Host uses the platform
+// certificate store, so on Windows/macOS every pull fails its TLS handshake.
+// Keep these pull-outcome checks on native Linux, as tests/native_host_sources.test.mjs does.
+const localTlsTrust=process.platform!=='linux'
+  ?'local TLS trust fixture requires native Linux; desktop Rust Host uses the platform certificate store':false;
+async function controlledSources(t, {freshUid=false} = {}) {
   let release;const gate=new Promise(resolve=>{release=resolve;});
   const provider=await videoFixture(async target=>{
     const u=new URL(target,'https://api.bilibili.com'),uid=u.searchParams.get('mid')||'42';
     if(u.pathname.endsWith('/nav'))return {code:0,data:{isLogin:true,wbi_img:{img_url:`https://i0.hdslb.com/${'a'.repeat(32)}.png`,sub_url:`https://i0.hdslb.com/${'b'.repeat(32)}.png`}}};
     if(u.pathname.endsWith('/acc/info'))return {code:0,data:{mid:Number(uid),name:`本地 UP ${Number(uid)-41}`,face:''}};
-    if(u.pathname.endsWith('/arc/search')){await gate;return {code:0,data:{list:{vlist:[{bvid,title:'Refreshed song',length:'1:30',author:'本地 UP 1'}]}}};}
+    if(u.pathname.endsWith('/arc/search')){await gate;return {code:0,data:{list:{vlist:[...(freshUid?[{bvid:'BV17x411w7KC',title:'Refreshed song 伴奏',length:'1:30',author:'本地 UP 1'}]:[]),{bvid,title:'Refreshed song',length:'1:30',author:'本地 UP 1'}]}}};}
     if(u.pathname.endsWith('/list-all'))return {code:0,data:{list:[{id:10,title:'我的本地收藏',attr:0,media_count:1},{id:11,title:'独立收藏夹',attr:0,media_count:1},{id:12,title:'正在拉取的收藏夹',attr:0,media_count:1},{id:13,title:'等待拉取的收藏夹',attr:0,media_count:1}]}};
     if(u.pathname.endsWith('/resource/list')){await gate;return {code:0,data:{medias:[{bvid,title:'Refreshed favorite',duration:90,upper:{mid:42,name:'本地 UP 1'}}],has_more:false}};}
     return {code:0,data:{}};
   });cleanup(t,()=>provider.close());return {provider,release};
 }
 
-test('queued favorite folders remain browsable on Host and Remote during actual native pulls',{timeout:45000},async t=>{
+for(const kind of ['uid','favlist'])for(const detail of [false,true])test(`WebKit Remote ${kind} pull refreshes its open ${detail?'detail':'source list'} without a manual reload`,{skip:localTlsTrust,timeout:45000},async t=>{
+  const {provider,release}=await controlledSources(t,{freshUid:true});
+  const {host}=await fixture(t,{size:3,environment:{...provider.environment,BILIKARA_CF_API_URL:provider.base},prepare:data=>writeFileSync(path.join(data,'BBDown.data'),'SESSDATA=fixture; bili_jct=fixture')});cleanup(t,release);
+  const {page,errors}=await browser(t,host,{remote:true,engine:webkit});await sources(page,false,true);
+  if(kind==='favlist')await page.locator('[data-remote-sources-mode="favorites"]').click();
+  await page.waitForFunction(()=>!state.followBrowseLoading&&!state.favlistBrowseLoading);
+  if(detail){
+    await page.locator(kind==='uid'?'#sources-follow-grid button[data-uid="42"]':'#favlist-grid button[data-folder-id="42:10"]').click();
+    await page.waitForFunction(()=>!state.followBrowseLoading&&!state.favlistBrowseLoading);
+  }
+  let reads=0;const browsePath=kind==='uid'?'/api/gatcha/browse':'/api/gatcha/favlist/browse';
+  page.on('request',request=>{if(new URL(request.url()).pathname===browsePath)reads++;});
+  await host.api(kind==='uid'?'/api/gatcha/uids/add':'/api/gatcha/favlist',kind==='uid'?{uid:'42',queue:true}:{uid:'42',folder_ids:['10'],folder_titles:{10:'我的本地收藏'},queue:true});
+  await waitFor(async()=>Boolean((await host.api('/api/state')).gatcha.source_queue.active),'actual native source pull started');release();
+  await page.waitForFunction(kind=>Number(state.data.gatcha.source_queue.completed[kind==='uid'?'uids':'favorites'])>0,kind);
+  await waitFor(()=>reads>0,'source completion initiated a fresh Remote read');
+  await page.waitForFunction(()=>!state.followBrowseLoading&&!state.favlistBrowseLoading);
+  if(detail)assert.match(await page.locator(kind==='uid'?'#sources-follow-results':'#favlist-song-results').innerText(),kind==='uid'?/Refreshed song/:/Refreshed favorite/);
+  assert.deepEqual(errors,[]);completed.add(t);
+});
+
+test('queued favorite folders remain browsable on Host and Remote during actual native pulls',{skip:localTlsTrust,timeout:45000},async t=>{
   const {provider,release}=await controlledSources(t),{host}=await fixture(t,{size:3,environment:{...provider.environment,BILIKARA_CF_API_URL:provider.base},prepare:data=>writeFileSync(path.join(data,'BBDown.data'),'SESSDATA=fixture; bili_jct=fixture')});cleanup(t,release);
   await host.api('/api/gatcha/favlist',{uid:'42',folder_ids:['12'],folder_titles:{12:'正在拉取的收藏夹'},queue:true});
   await waitFor(async()=>(await host.api('/api/state')).gatcha.source_queue.active?.folder_ids?.includes('12'),'active local favorite pull');
@@ -1393,7 +1449,7 @@ test('queued favorite folders remain browsable on Host and Remote during actual 
   }release();completed.add(t);
 });
 
-for(const source of ['uid','favlist'])test(`${source} completion waits for a real selected-card drag before reloading`,{timeout:45000},async t=>{
+for(const source of ['uid','favlist'])test(`${source} completion waits for a real selected-card drag before reloading`,{skip:localTlsTrust,timeout:45000},async t=>{
   const {provider,release}=await controlledSources(t),{host}=await fixture(t,{size:3,environment:{...provider.environment,BILIKARA_CF_API_URL:provider.base},prepare:data=>writeFileSync(path.join(data,'BBDown.data'),'SESSDATA=fixture; bili_jct=fixture')});cleanup(t,release);
   const {page,requests,errors}=await browser(t,host);await sources(page);
   if(source==='favlist')await page.locator('[data-sources-mode="favorites"]').click();
@@ -1444,7 +1500,7 @@ test('editing tooltips share geometry and switching workspaces or source tabs ex
   assert.deepEqual(errors,[]);completed.add(t);
 });
 
-for(const [android,width] of [[false,700],[true,360],[true,320]])test(`${android?'Android':'desktop'} ${width}px UP and favorites detail hover and scroll remain below their fixed header`,{timeout:45000},async t=>{
+for(const [android,width] of [[false,700],[true,360],[true,320]])test(`${android?'Android':'desktop'} ${width}px UP and favorites detail hover and ${android?'paging':'scroll'} remain below their fixed header`,{timeout:45000},async t=>{
   const songs=Array.from({length:40},(_,i)=>({bvid:`BV1z84y1p7A${'123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'[i]}`,title:`本地歌曲 ${i+1}`}));
   const {host}=await fixture(t,{android,size:3,prepare:data=>{
     const cache=read(data,'gatcha_cache.json');cache.uids['42']=songs;save(data,'gatcha_cache.json',cache);
@@ -1462,16 +1518,41 @@ for(const [android,width] of [[false,700],[true,360],[true,320]])test(`${android
       const b=await control.boundingBox(),p=await outer.boundingBox();assert.ok(b.y>=p.y,JSON.stringify({b,p}));
       assert.equal(await control.evaluate(n=>{const b=n.getBoundingClientRect();return n.contains(document.elementFromPoint(b.x+b.width/2,b.y+1));}),true);
     }
-    await page.mouse.move(1,1);const header=await back.boundingBox();await results.hover();await page.mouse.wheel(0,600);
-    await page.waitForFunction(id=>document.getElementById(id).scrollTop>0,favorite?'favlist-song-results':'follow-song-results');
+    await page.mouse.move(1,1);const header=await back.boundingBox();
+    if(android) {
+      const first=await results.locator('.search-result-title').first().textContent();
+      const pager=results.locator('..').locator('..').locator('.result-pager');
+      await pager.locator('[data-page-action="next"]').click();
+      await page.waitForFunction(({id,first})=>document.getElementById(id).querySelector('.search-result-title')?.textContent!==first,{id:favorite?'favlist-song-results':'follow-song-results',first});
+      assert.equal(await pager.locator('[data-page-input]').inputValue(),'2');
+      assert.notEqual(await results.locator('.search-result-title').first().textContent(),first);
+      const viewport=results.locator('..');
+      const geometry=await results.evaluate(n=>{const p=n.parentElement,v=p.getBoundingClientRect();return {top:v.top,bottom:v.bottom,height:p.clientHeight,
+        scrollHeight:p.scrollHeight,overflow:getComputedStyle(p).overflowY,cards:[...n.querySelectorAll('.search-result-item')].map(c=>{const r=c.getBoundingClientRect();return {top:r.top,bottom:r.bottom};})};});
+      assert.ok(new Set(geometry.cards.map(card=>Math.round(card.top))).size>=3,'phone song pages retain the minimum three rows');
+      assert.ok(geometry.cards.every(card=>card.top>=geometry.top-1),'paged cards begin below the fixed header');
+      if(geometry.cards.some(card=>card.bottom>geometry.bottom+1)) {
+        assert.ok(geometry.scrollHeight>geometry.height);assert.match(geometry.overflow,/auto|scroll/);
+        assert.equal(await viewport.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.bottom+2));}),false,'offscreen cards cannot paint or receive hits over the pager');
+        await viewport.evaluate(n=>{n.scrollTop=n.scrollHeight;});
+        const last=await results.locator('.search-result-item').last().boundingBox();
+        assert.ok(last.y>=geometry.top-1&&last.y+last.height<=geometry.bottom+1,'the last row is reachable above the footer');
+        await viewport.evaluate(n=>{n.scrollTop=0;});
+      } else assert.ok(geometry.cards.every(card=>card.bottom<=geometry.bottom+1),'fitted cards stay above their footer');
+    } else {
+      await results.hover();await page.mouse.wheel(0,600);
+      await page.waitForFunction(id=>document.getElementById(id).scrollTop>0,favorite?'favlist-song-results':'follow-song-results');
+    }
     assert.equal(await outer.evaluate(n=>n.scrollTop),0);assert.deepEqual(await back.boundingBox(),header);
     await screenshot(page,`${android?'android':'desktop'}-${width}-${favorite?'favorite':'up'}-detail-scroll`);await back.click();
   }assert.deepEqual(errors,[]);completed.add(t);
 });
 
-test('Android source cards allow browse swipes while long press and editing retain the gesture',{skip:process.platform!=='linux',timeout:90000},async t=>{
+for (const reducedMotion of ['no-preference','reduce']) test(`Android source cards allow browse swipes while long press and editing retain the gesture (${reducedMotion})`,{skip:process.platform!=='linux',timeout:90000},async t=>{
   const {host,data}=await fixture(t,{android:true,size:40});
-  const {page,requests}=await browser(t,host,{android:true});await sources(page,true);
+  const {page,requests}=await browser(t,host,{android:true});
+  await page.emulateMedia({reducedMotion});
+  await sources(page,true);
   const grid=page.locator('#follow-up-grid'),frame=page.locator('#request-sources-uids'),pager=frame.locator('.source-frame-footer > .host-result-pager');
   const cdp=await page.context().newCDPSession(page);
   try{
@@ -1498,19 +1579,24 @@ test('Android source cards allow browse swipes while long press and editing reta
     const sx=bounds.x+bounds.width*.85,sy=selectedCard.y+selectedCard.height/2;
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:sx,y:sy}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:sx-25,y:sy+2}]});
-    const geometry=await page.evaluate(()=>{
-      const current=document.querySelector('#follow-up-grid .source-removal-card').getBoundingClientRect();
-      const next=document.querySelector('.result-page-preview .source-removal-card').getBoundingClientRect();
-      return {current:{top:current.top,height:current.height},next:{top:next.top,height:next.height}};
-    });
-    assert.ok(Math.abs(geometry.current.top-geometry.next.top)<1&&Math.abs(geometry.current.height-geometry.next.height)<1,JSON.stringify(geometry));
+    const current = await grid.locator('.source-removal-card').first().boundingBox();
+    const preview = frame.locator('.result-page-preview .source-removal-card').first();
+    if (reducedMotion === 'reduce') {
+      assert.equal(await preview.count(), 0);
+      assert.equal(await grid.evaluate(node => getComputedStyle(node).transform), 'none');
+    } else {
+      const next = await preview.boundingBox();
+      assert.ok(next, 'the adjacent page is visible during the drag');
+      assert.ok(Math.abs(current.y-next.y)<1 && Math.abs(current.height-next.height)<1,
+        JSON.stringify({current,next}));
+    }
     for(const distance of [65,125])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:sx-distance,y:sy+2}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await page.waitForFunction(()=>document.querySelector('#request-sources-uids > .source-frame-footer [data-page-input]').value==='3');
     await settleSourceFit(page);
     assert.deepEqual(await page.evaluate(()=>[...sourceRemovalEditors.get('uid').selected]),selected,'Paging in selection mode retains selections');
     const landed=await grid.locator('.source-removal-card').first().boundingBox();
-    assert.ok(Math.abs(landed.y-geometry.current.top)<1&&Math.abs(landed.height-geometry.current.height)<1,'Landing preserves the preview vertical geometry');
+    assert.ok(Math.abs(landed.y-current.y)<1&&Math.abs(landed.height-current.height)<1,'Landing preserves the preview vertical geometry');
     const held=await grid.locator('.follow-up-button').first().boundingBox();
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:held.x+22,y:held.y+22}]});
     await holdOrder(page);

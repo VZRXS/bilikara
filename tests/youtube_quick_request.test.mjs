@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { createHash } from "node:crypto";
+import { publicRemoteProjectionSource, sourceIndex } from "./frontend_contract_support.mjs";
 
 const source = readFileSync(new URL("../static/remote-transport-client.js", import.meta.url), "utf8");
-const context = vm.createContext({ URL });
-for (const [name, next] of [["itemUrl", "localItem"], ["localItem", "localHistoryItem"], ["localHistoryItem", "localState"], ["youtubeVideoId", "publicSearchItem"]]) {
-  vm.runInContext(source.slice(source.indexOf(`  function ${name}(`), source.indexOf(`  function ${next}(`)), context);
-}
+const { languages } = JSON.parse(readFileSync(new URL("../static/i18n.json", import.meta.url), "utf8"));
+const context = vm.createContext({ URL, state: { translate: key => languages.en[key] } });
+vm.runInContext(publicRemoteProjectionSource(source), context);
+vm.runInContext(source.slice(sourceIndex(source, "  function youtubeVideoId("), sourceIndex(source, "  function publicSearchItem(")), context);
 
 test("the two embedded EJS assets match the pinned upstream release", () => {
   for (const [name, hash] of [
@@ -53,6 +54,7 @@ test("public queue and history retain YouTube links without inventing Bilibili I
     assert.equal(item.original_url, "https://www.youtube.com/watch?v=YE7VzlLtp-4");
     assert.equal(item.resolved_url, item.original_url);
     assert.equal(item.bvid, "");
+    if (adapt === context.localItem) assert.equal(item.audio_variants[0].label, "Main");
   }
   assert.equal(context.itemUrl({bvid:"BV1ab411c7mD", page:2}), "https://www.bilibili.com/video/BV1ab411c7mD?p=2");
 });

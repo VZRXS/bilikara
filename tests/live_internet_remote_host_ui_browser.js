@@ -123,6 +123,16 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     window.WebSocket = FixtureWebSocket;
   });
 
+  // Keep the fixture LAN address stable across background Host snapshots.
+  let hasLan = true;
+  await page.route("**/api/state", async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    const local = baseUrl + "/remote";
+    snapshot.data.remote_access = { local_url: local,
+      preferred_url: hasLan ? localShareUrl : local, lan_urls: hasLan ? [localShareUrl] : [] };
+    await route.fulfill({response, json: snapshot});
+  });
   await page.route("https://api.qrserver.com/**", (route) => {
     const url = new URL(route.request().url());
     localQrTargets.push(url.searchParams.get("data") || "");
@@ -196,6 +206,15 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     if (path) await page.screenshot({ path, fullPage: false });
   }
 
+  async function settleMenu() {
+    const menu = page.locator("#remote-mini-popover");
+    await menu.waitFor({ state: "visible" });
+    await menu.evaluate(async element => {
+      await document.fonts.ready;
+      await Promise.allSettled(element.getAnimations().map(animation => animation.finished));
+    });
+  }
+
   async function waitForRoomResult() {
     await page.locator("#internet-remote-restart").waitFor({ state: "visible" });
     await page.waitForFunction(() => (
@@ -207,6 +226,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
   try {
     await page.goto(`${baseUrl}/?bilikara_smoke_bypass_fullscreen=1`, { waitUntil: "domcontentloaded" });
     await page.locator("#remote-mini-trigger").waitFor({ state: "visible" });
+    await page.waitForFunction(() => state.hasValidStateResponse);
     await page.evaluate((shareUrl) => {
       const remoteAccess = {
         preferred_url: shareUrl,
@@ -217,6 +237,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
       renderRemoteAccess(remoteAccess);
     }, localShareUrl);
     await page.locator("#remote-mini-control").hover();
+    await settleMenu();
     const hoverPreview = await page.evaluate(() => {
       const card = document.querySelector("#remote-mini-popover .remote-access-card");
       const cardRect = card.getBoundingClientRect();
@@ -261,6 +282,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
       "Host click did not expand the full public-room menu",
     );
     const intervalBaseline = await page.evaluate(() => window.__internetRemoteIntervalCount);
+    await settleMenu();
     const uncreated = await page.evaluate(() => {
       const room = document.querySelector("#internet-remote-room");
       const actions = document.querySelector(".internet-remote-actions");
@@ -318,6 +340,22 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     );
     await screenshot("localUncreated");
 
+    const password = page.locator("#internet-remote-password");
+    const duration = page.locator("#internet-remote-duration");
+    await password.fill("123");
+    await page.locator("#internet-remote-restart").click();
+    assert(await page.locator("#internet-remote-status").textContent() === "房间密码需为 4–32 个字符",
+      "short password did not report the field constraint");
+    await page.locator("#internet-remote-regenerate").click();
+    assert(/^\d{6}$/u.test(await password.inputValue()), "random password action did not update the real field");
+    for (const invalid of ["0", "1.5", "25"]) {
+      await duration.fill(invalid);
+      await page.locator("#internet-remote-restart").click();
+      assert(await page.locator("#internet-remote-status").textContent() === "房间有效期需为 1–24 个整数小时",
+        "invalid lifetime did not report its integer range", invalid);
+    }
+    assert(createRequests.length === 0, "invalid drafts sent room requests");
+    await duration.fill("12");
     holdCreate = true;
     await page.locator("#internet-remote-restart").click();
     await page.waitForTimeout(120);
@@ -444,6 +482,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     await page.evaluate(() => setRemoteQrPinned(false));
     await page.locator("#remote-mini-control").hover();
     await page.waitForTimeout(80);
+    await settleMenu();
     const activePreview = await page.evaluate(() => {
       const cardNode = document.querySelector("#remote-mini-popover .remote-mini-popover-card");
       const card = cardNode.getBoundingClientRect();
@@ -496,6 +535,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
         copyTitleVisible: [...document.querySelectorAll("#remote-mini-popover .remote-access-copy-title")]
           .some((node) => getComputedStyle(node).display !== "none"),
         expandHint: document.querySelector(".remote-access-expand-hint").textContent.trim(),
+        appHintVisible: document.querySelector("#app-remote-hint").getBoundingClientRect().height > 0,
         expandHintVisible: document.querySelector(".remote-access-expand-hint").getBoundingClientRect().height > 0,
         publicStatusVisualWidth: document.querySelector("#internet-remote-public-meta").getBoundingClientRect().width,
         publicConnectionIndicator: (() => {
@@ -543,7 +583,8 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
         && !activePreview.actionsVisible
         && !activePreview.copyVisible
         && !activePreview.copyTitleVisible
-        && activePreview.expandHintVisible
+        && !activePreview.appHintVisible
+        && !activePreview.expandHintVisible
         && activePreview.expandHint.length > 0
         && activePreview.publicStatusVisualWidth <= 1
         && ["flex", "inline-flex"].includes(activePreview.publicConnectionIndicator.display)
@@ -608,13 +649,16 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     const rebuilt = await page.evaluate(() => ({
       url: document.querySelector("#internet-remote-url").getAttribute("href"),
       passwordVisible: !document.querySelector("#internet-remote-current-password").classList.contains("hidden"),
+      applied: document.querySelector("#internet-remote-current-password-value").textContent,
       password: window.__internetRemoteDisplays.at(-1).password,
     }));
     assert(
       createRequests.length === createCountBeforeRebuild + 1
         && rebuilt.url !== active.publicUrl
         && rebuilt.password === "654321"
-        && !rebuilt.passwordVisible,
+        && rebuilt.passwordVisible
+        && rebuilt.applied === rebuilt.password
+        && createRequests.at(-1).lifetime_hours === 6,
       "successful rebuild did not apply exactly one draft configuration",
       rebuilt,
     );
@@ -643,6 +687,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     await page.locator("#internet-remote-restart").click();
     await page.waitForFunction(() => document.querySelector("#internet-remote-restart")?.getAttribute("aria-busy") !== "true");
     assert(createRequests.length === firstFailureCount + 1, "retry issued an unexpected number of room requests");
+    hasLan = false;
     await page.evaluate(() => {
       const remoteAccess = {
         preferred_url: `${window.location.origin}/remote`,
@@ -655,7 +700,8 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     const unreadyFailure = await page.evaluate(() => ({
       localQrHidden: document.querySelector("#remote-popover-qr-image").classList.contains("hidden"),
       localPlaceholder: document.querySelector("#remote-popover-qr-placeholder").textContent.trim(),
-      localCopyHidden: document.querySelector("#remote-popover-copy-link").classList.contains("hidden"),
+      localCopyDisabled: document.querySelector("#remote-popover-copy-link").disabled,
+      localHref: document.querySelector("#remote-popover-url-link").getAttribute("href"),
       localLinkText: document.querySelector("#remote-popover-url-link").textContent.trim(),
       localLinkTitle: document.querySelector("#remote-popover-url-link").title,
       publicResultHidden: document.querySelector("#internet-remote-room").classList.contains("hidden"),
@@ -663,10 +709,11 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     }));
     assert(
       unreadyFailure.localQrHidden
-        && unreadyFailure.localPlaceholder === "未就绪"
-        && unreadyFailure.localCopyHidden
-        && unreadyFailure.localLinkText.startsWith("http://127.0.0.1:")
-        && unreadyFailure.localLinkTitle === "在本机打开"
+        && unreadyFailure.localPlaceholder === "暂未检测到局域网地址，正在自动检查。连接网络后入口会自动更新。"
+        && unreadyFailure.localCopyDisabled
+        && unreadyFailure.localHref === null
+        && unreadyFailure.localLinkText === "暂无可用访问地址"
+        && unreadyFailure.localLinkTitle === unreadyFailure.localPlaceholder
         && unreadyFailure.publicResultHidden
         && unreadyFailure.publicStatus.includes("失败"),
       "loopback-only Local access was presented as a phone-shareable QR entry",
@@ -720,6 +767,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
     await page.locator("#internet-remote-stop").click();
     await page.waitForFunction(() => document.querySelector("#internet-remote-public-meta")?.textContent.includes("未创建"));
 
+    hasLan = true;
     await page.evaluate((shareUrl) => {
       const remoteAccess = {
         preferred_url: shareUrl,
@@ -794,7 +842,28 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
         scheduleTopControlPopoverPositionSync();
         document.activeElement?.blur();
       }, variant);
-      await page.waitForTimeout(360);
+      await settleMenu();
+      const expectedThemeColors = {
+        light: {
+          restartBackground: "rgb(208, 90, 63)",
+          restartColor: "rgb(255, 255, 255)",
+          successColor: "rgb(43, 123, 96)",
+        },
+        dark: {
+          restartBackground: "rgb(178, 71, 51)",
+          restartColor: "rgb(255, 255, 255)",
+          successColor: "rgb(95, 202, 157)",
+        },
+        blue: {
+          restartBackground: "rgb(34, 198, 238)",
+          restartColor: "rgb(7, 28, 42)",
+          successColor: "rgb(0, 255, 163)",
+        },
+      }[variant.theme];
+      await page.waitForFunction(colors => {
+        const style = getComputedStyle(document.querySelector("#internet-remote-restart"));
+        return style.backgroundColor === colors.restartBackground && style.color === colors.restartColor;
+      }, expectedThemeColors, { timeout: 3000 });
       const evidence = await page.evaluate(({ language, theme }) => {
         const colorAlpha = (color) => {
           const channels = String(color || "").match(/[\d.]+/gu) || [];
@@ -867,33 +936,17 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
           openButtonCount: document.querySelectorAll("#remote-popover-open-link, #internet-remote-open-link").length,
         };
       }, variant);
-      const expectedThemeColors = {
-        light: {
-          restartBackground: "rgb(208, 90, 63)",
-          restartColor: "rgb(255, 255, 255)",
-          successColor: "rgb(43, 123, 96)",
-        },
-        dark: {
-          restartBackground: "rgb(224, 108, 83)",
-          restartColor: "rgb(255, 255, 255)",
-          successColor: "rgb(95, 202, 157)",
-        },
-        blue: {
-          restartBackground: "rgb(0, 210, 255)",
-          restartColor: "rgb(5, 8, 16)",
-          successColor: "rgb(0, 255, 163)",
-        },
-      }[variant.theme];
       const sharedRemoteAlpha = evidence.popupSurfaces.mobileRemote.alpha;
       const expectedScanTitles = {
         zh: ["扫码连接", "扫码后输入房间密码"],
         en: ["Scan to connect", "Scan, then enter password"],
-        ja: ["QRを読み取って接続", "QRを読み取り、パスワードを入力"],
+        ja: ["QR を読み取って接続", "QR を読み取り、パスワードを入力"],
       }[variant.language];
       assert(
         evidence.backgroundAlpha === sharedRemoteAlpha
           && evidence.popupSurfaces.fullscreenRemote.alpha === sharedRemoteAlpha
-          && sharedRemoteAlpha === 1
+          && sharedRemoteAlpha === 0.9
+          && evidence.popupSurfaces.contextualInfo.alpha === sharedRemoteAlpha
           && evidence.restartBackground === expectedThemeColors.restartBackground
           && evidence.restartColor === expectedThemeColors.restartColor
           && evidence.successColor === expectedThemeColors.successColor

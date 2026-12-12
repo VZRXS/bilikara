@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { root, runNative } from './desktop_construction_support.mjs';
+import { root, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { verifyLauncher } from './desktop_launcher_smoke.mjs';
 
 test('missing configured native launcher fails without an ambient or stale fallback', {skip: process.platform !== 'linux'}, async () => {
@@ -14,7 +14,7 @@ test('missing configured native launcher fails without an ambient or stale fallb
 });
 
 test('installed runtime data is rejected before copying or executing a candidate', {skip: process.platform !== 'linux'}, async t => {
-  const source = mkdtempSync(path.join(root, '.tmp/launcher safety 中文 '));
+  const source = workspaceTempDirectory('launcher safety 中文 ');
   t.after(() => rmSync(source, {recursive: true, force: true}));
   mkdirSync(path.join(source, 'runtime')); const sentinel = path.join(source, 'runtime/private-data');
   writeFileSync(sentinel, 'untouched'); const executable = path.join(source, 'bilikara-desktop'); writeFileSync(executable, 'unexecuted');
@@ -32,7 +32,7 @@ test('real Tauri startup, first-start consent/picker/skip/failure and later lega
   const executable = process.env.BILIKARA_TEST_TAURI_EXE;
   if (!executable) { assert.equal(required, false, 'required launcher gate needs a current assembled candidate'); t.skip('no current assembled candidate declared'); return; }
   assert.ok(existsSync(executable), 'declared native launcher must exist');
-  const output = mkdtempSync(path.join(root, '.tmp/launcher regression receipts 中文 '));
+  const output = workspaceTempDirectory('launcher regression receipts 中文 ');
   t.after(() => rmSync(output, {recursive: true, force: true}));
   const checked = await runNative(process.execPath, ['tests/run_desktop_launcher.mjs', output], process.env, 620000);
   assert.equal(checked.status, 0, checked.stdout + checked.stderr);

@@ -5,7 +5,7 @@ use crate::app_state::PlaylistItem;
 use crate::bilibili_service::BilibiliHttpClient;
 use bilikara_rust::{
     AudioBindingMode, AudioBindingRequest, AudioBindingResult, AudioPageDescriptor,
-    decide_audio_binding,
+    DefaultAudioTrack, decide_audio_binding,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,6 +26,8 @@ const VIEW_ENDPOINT: &str = "https://api.bilibili.com/x/web-interface/wbi/view";
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeVideoRequest {
+    #[serde(skip)]
+    pub default_audio_track: DefaultAudioTrack,
     pub url: String,
     #[serde(default)]
     pub selected_video_page: Option<i64>,
@@ -37,6 +39,8 @@ pub struct NativeVideoRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VideoServiceRequest {
+    #[serde(default)]
+    pub default_audio_track: DefaultAudioTrack,
     pub operation: VideoOperation,
     pub url: String,
     #[serde(default, deserialize_with = "selected_video_integer")]
@@ -259,6 +263,18 @@ fn video_share_reference(input: &str) -> &str {
     input
 }
 
+// 去除语言路径，如 https://www.bilibili.com/zh-Hans/video/BV17x411w7KC
+fn strip_language_path(url: String) -> String {
+    static LANGUAGE: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = LANGUAGE.get_or_init(|| {
+        regex::Regex::new(r"^(https://www\.bilibili\.com)/[a-z]{2}(?:-[A-Za-z]{2,4})?(/)").unwrap()
+    });
+    match pattern.replace(&url, "$1$2") {
+        std::borrow::Cow::Owned(stripped) => stripped,
+        std::borrow::Cow::Borrowed(_) => url,
+    }
+}
+
 fn desktop_reference(
     input: &str,
     client: &BilibiliHttpClient,
@@ -277,11 +293,12 @@ fn desktop_reference(
     } else {
         input.to_owned()
     };
+    let original_url = strip_language_path(original_url);
     let invalid = || NativeVideoError::invalid("当前仅支持普通 B 站视频 URL 或 BV/av 号");
     let parsed = url::Url::parse(&original_url).map_err(|_| invalid())?;
     let resolved_url =
         if matches!(parsed.host_str(), Some("b23.tv" | "bili2233.cn")) && parsed.port().is_none() {
-            client.resolve_video_short_url(&original_url)?
+            strip_language_path(client.resolve_video_short_url(&original_url)?)
         } else {
             original_url.clone()
         };
@@ -475,6 +492,7 @@ fn fetch_native_video_with(
     ) -> Result<Value, crate::bilibili_service::BilibiliServiceError>,
 ) -> Result<PlaylistItem, NativeVideoError> {
     let shared = VideoServiceRequest {
+        default_audio_track: request.default_audio_track,
         operation: VideoOperation::Item,
         url: request.url.clone(),
         selected_video_page: request.selected_video_page,
@@ -682,9 +700,13 @@ fn assemble(
         .iter()
         .find(|p| p.page == video_page)
         .ok_or_else(|| NativeVideoError::invalid("选择的视频分P无效"))?;
+    let audio_page = decision
+        .preferred_audio_index(request.default_audio_track)
+        .map(|index| view.pages[index].page)
+        .unwrap_or(video_page);
     let default_index = selected
         .iter()
-        .position(|p| p.page == video_page)
+        .position(|p| p.page == audio_page)
         .unwrap_or(0);
     let default_audio = selected[default_index];
     // Replace only the query, as the desktop contract does. Url serialization
@@ -938,6 +960,26 @@ mod tests {
             let r = desktop_reference(input, &client).unwrap();
             assert_eq!((r.bvid.as_str(), r.aid, r.page), (bvid, aid, page));
         }
+        for (input, expected) in [
+            (
+                "https://www.bilibili.com/zh-Hans/video/BV17x411w7KC?p=2",
+                "https://www.bilibili.com/video/BV17x411w7KC?p=2",
+            ),
+            (
+                "www.bilibili.com/en/video/av123",
+                "https://www.bilibili.com/video/av123",
+            ),
+            (
+                "https://www.bilibili.com/video/BV17x411w7KC",
+                "https://www.bilibili.com/video/BV17x411w7KC",
+            ),
+        ] {
+            let r = desktop_reference(input, &client).unwrap();
+            assert_eq!(
+                (r.original_url.as_str(), r.resolved_url.as_str()),
+                (expected, expected)
+            );
+        }
         assert!(desktop_reference("http://localhost/private", &client).is_err());
         assert!(
             desktop_reference("https://www.bilibili.com/video/av123?p=invalid", &client).is_err()
@@ -1032,6 +1074,7 @@ mod tests {
         id: String,
     ) -> Result<PlaylistItem, NativeVideoError> {
         let shared = VideoServiceRequest {
+            default_audio_track: request.default_audio_track,
             operation: VideoOperation::Item,
             url: request.url.clone(),
             selected_video_page: request.selected_video_page,
@@ -1098,6 +1141,61 @@ mod tests {
         assert_eq!(pair.selected_pages, vec![1, 2]);
         assert_eq!(pair.selected_audio_variant_id, "p2_on_vocal");
     }
+    #[test]
+    fn default_audio_track_changes_only_automatic_audio_at_admission() {
+        for (preference, expected) in [
+            (DefaultAudioTrack::Default, "p2_on_vocal"),
+            (DefaultAudioTrack::PreferOnVocal, "p2_on_vocal"),
+            (DefaultAudioTrack::PreferOffVocal, "p1_off_vocal"),
+        ] {
+            let request = NativeVideoRequest {
+                default_audio_track: preference,
+                ..Default::default()
+            };
+            let pair = assemble(
+                &request,
+                1,
+                view(&[("Off Vocal", 100), ("On Vocal", 100)]),
+                "id".into(),
+            )
+            .unwrap();
+            assert_eq!((pair.page, pair.video_page, pair.cid), (2, 2, 101));
+            assert!(pair.resolved_url.ends_with("?p=2"));
+            assert_eq!(pair.selected_pages, [1, 2]);
+            assert_eq!(pair.selected_audio_variant_id, expected);
+            let ambiguous = assemble(
+                &request,
+                2,
+                view(&[("Off Vocal", 100), ("Other", 100)]),
+                "id".into(),
+            )
+            .unwrap();
+            assert_eq!(
+                (
+                    ambiguous.video_page,
+                    ambiguous.selected_audio_variant_id.as_str()
+                ),
+                (2, "p2_other")
+            );
+            let manual = NativeVideoRequest {
+                selected_video_page: Some(2),
+                selected_audio_pages: Some(vec![1]),
+                ..request
+            };
+            let item = assemble(
+                &manual,
+                2,
+                view(&[("Off Vocal", 100), ("On Vocal", 200)]),
+                "id".into(),
+            )
+            .unwrap();
+            assert_eq!(
+                (item.video_page, item.selected_audio_variant_id.as_str()),
+                (2, "p1_off_vocal")
+            );
+        }
+    }
+
     #[test]
     fn manual_binding_roundtrip_preserves_available_pages() {
         let request = NativeVideoRequest::default();

@@ -4,6 +4,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs/promises");
 const path=require("node:path");
 module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspectPersisted})=>{
+  const {openHostSettingControl}=await import('./browser/host_tool_navigation.mjs');
   let page=getPage(); const errors=[], browserWarnings=[];
   const watch=p=>{p.on("pageerror",e=>errors.push(e.message));p.on("console",m=>{if(m.text()==='Viewport argument key "interactive-widget" not recognized and ignored.')browserWarnings.push(m.text());else if(m.type()==="error" && !/status of (400|403|409|501)/.test(m.text()))errors.push(m.text());});};watch(page);
   const control=async name=>(await fetch(process.env.DESKTOP_FIXTURE_CONTROL+"/fixture/cache-"+name)).json();
@@ -15,10 +16,14 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
     for(let n=0;n<5;n++){await okay("/api/state");await new Promise(r=>setTimeout(r,180));}
     assert.equal((await stats()).media.length,expected);
   };
-  await page.locator("#cache-settings-toggle").click();
+  const openQuickPreferences=()=>openHostSettingControl(page,'cache-quality-select');
+  // Quality, Hi-Res and capacity remain in runtime settings (phone My).
+  // Follow each existing control's owner through the public navigation route.
+  await openQuickPreferences();
   await page.locator("#cache-quality-select").selectOption("1080P 高清");
   await page.waitForFunction(()=>state.data.cache_policy.video_quality==="1080P 高清");
   await page.locator('label[for="cache-hires-checkbox"]').click();
+  await openHostSettingControl(page,'cache-limit-slider');
   await page.locator("#cache-limit-slider").focus();await page.locator("#cache-limit-slider").press("Home");
   await page.waitForFunction(()=>state.data.cache_policy.max_cache_items===1 && !state.data.cache_policy.audio_hires);
   const stored=await inspectPersisted();
@@ -26,7 +31,12 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
   assert.equal(await inspectPersisted(),stored,"Rejected mixed patch must preserve the entire stored policy");
   await caps(3); // The existing quality service maps this to 480P, not requested 1080P.
   await control("delay");
+  // Downloader selection belongs to Settings → Playback & downloads. Return
+  // to the quick controls after its authoritative update for the Hi-Res action.
+  await openHostSettingControl(page,'cache-download-source-select');
   await page.locator("#cache-download-source-select").selectOption("native");
+  await page.waitForFunction(()=>state.data.cache_policy.download_source==="native");
+  await openQuickPreferences();
   await until(async()=> (await stats()).media.some(v=>v.path==="/video.mp4" && v.quality==="32"));
   const started=Date.now();await okay("/api/player/volume",{volume_percent:41});assert.ok(Date.now()-started<1500,"Playback settings blocked behind a media job");
   await caps(4); // Replace the delayed old attempt with a narrower actual decode limit.
@@ -50,6 +60,7 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
   await caps(4,false); // Different HEVC fact, identical AVC backend inputs.
   await okay("/api/cache-policy",{video_quality:"720P 高清",reset_offset_on_next:false});
   await stable(baseline);assert.equal((await okay("/api/state")).current_item.artifact_set_id,artifact);
+  await openHostSettingControl(page,'cache-hires-checkbox');
   await page.locator('label[for="cache-hires-checkbox"]').click();
   await page.waitForFunction(()=>state.data.cache_policy.audio_hires && !state.cachePolicySaving);
   await stable(baseline);
@@ -96,10 +107,69 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
   const remoteContext=await browser.newContext({viewport:{width:375,height:812}});
   try {
     const remote=await remoteContext.newPage();watch(remote);
+    // Passive failure evidence for the real pointer/form path. Do not replace
+    // the user click with requestSubmit(), force a click, or relax the LAN gate.
+    await remote.addInitScript(()=>{
+      window.__cacheIdentityEvents=[];
+      for(const type of ['pointerdown','pointerup','click','submit','invalid']) {
+        document.addEventListener(type,event=>{
+          const target=event.target;
+          if(!target?.closest?.('#remote-identity-modal'))return;
+          const input=document.querySelector('#remote-identity-input');
+          let checking,saving;
+          try{checking=state.remoteIdentityChecking;saving=state.remoteIdentitySaving;}catch{}
+          const observation={type:event.type,target:target.id,inputHasName:input?.value==='Cache Remote',
+            inputValid:input?.validity.valid,inertAncestor:Boolean(target.closest('[inert]')),
+            checking,saving,visibility:document.visibilityState};
+          window.__cacheIdentityEvents.push(observation);
+          if(window.__cacheIdentityEvents.length>64)window.__cacheIdentityEvents.shift();
+          queueMicrotask(()=>{observation.defaultPrevented=event.defaultPrevented;});
+        },true);
+      }
+    });
+    const registration=[],registrationReads=[];
+    remote.on('framenavigated',frame=>{if(frame===remote.mainFrame()&&registration.length<32)registration.push({navigation:new URL(frame.url()).pathname});});
+    remote.on('response',response=>{
+      const pathname=new URL(response.url()).pathname;
+      if(!pathname.startsWith('/api/remote-identity')||registration.length>=32)return;
+      registrationReads.push(response.json().then(body=>registration.push({path:pathname,method:response.request().method(),status:response.status(),code:body.code,
+        registered:body.data?.registered,nameMatchesFixture:body.data?.name==='Cache Remote'})).catch(()=>registration.push({path:pathname,status:response.status(),bodyUnreadable:true})));
+    });
     const invite=(await okay("/api/state")).remote_access.lan_urls[0];assert.ok(invite);
+    const initialRemoteState=remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/state'&&response.request().method()==='GET');
     await remote.goto(invite);await remote.waitForURL(new URL("/remote",invite).href);
-    await remote.locator("#remote-identity-input").fill("Cache Remote");await remote.locator("#remote-identity-submit").click();
-    await remote.waitForFunction(()=>document.querySelector("#remote-identity-modal").classList.contains("hidden"));
+    try {
+      // URL/load does not complete the Remote's asynchronous identity/state
+      // bootstrap. This cache/permission test acts on the admitted UI and
+      // verifies the actual registration reply before checking exit motion.
+      await remote.bringToFront();
+      const initialized=await initialRemoteState;assert.equal(initialized.status(),200);
+      assert.ok((await initialized.json()).data,'The actual Remote bootstrap must succeed before this cache/permission workflow');
+      await remote.locator("#remote-identity-input").fill("Cache Remote");
+      const [registered]=await Promise.all([
+        remote.waitForResponse(response=>new URL(response.url()).pathname==='/api/remote-identity/register'&&response.request().method()==='POST'),
+        remote.locator("#remote-identity-submit").click(),
+      ]);
+      const registrationReply=await registered.json();
+      assert.equal(registered.status(),200,JSON.stringify({code:registrationReply.code}));
+      assert.equal(registrationReply.data?.registered,true);assert.equal(registrationReply.data?.name,'Cache Remote');
+      await remote.waitForFunction(()=>document.querySelector("#remote-identity-modal").classList.contains("hidden"));
+    } catch(error) {
+      await Promise.allSettled(registrationReads);
+      const observation=await remote.evaluate(()=>({modalClasses:document.querySelector('#remote-identity-modal')?.className,
+        inputHasName:document.querySelector('#remote-identity-input')?.value==='Cache Remote',inputDisabled:document.querySelector('#remote-identity-input')?.disabled,
+        submitDisabled:document.querySelector('#remote-identity-submit')?.disabled,submitBusy:document.querySelector('#remote-identity-submit')?.getAttribute('aria-busy'),
+        toast:document.querySelector('#app-toast')?.textContent.replace(/https?:\/\/[^\s)]+/g,'[url]').slice(0,300),
+        animations:document.querySelector('.remote-identity-card')?.getAnimations().slice(0,8).map(a=>({name:a.animationName,state:a.playState,time:a.currentTime})),
+        visibility:document.visibilityState,inputValid:document.querySelector('#remote-identity-input')?.validity.valid,
+        interactionEvents:window.__cacheIdentityEvents})).catch(()=>null);
+      const destination=process.env.BILIKARA_IOS_PLAYBACK_EVIDENCE||evidence;await fs.mkdir(destination,{recursive:true});
+      const diagnostic={fixture:'isolated Native Host cache-policy Remote',evidenceClass:'BROWSER-TESTED',
+        physicalGate:'DEVICE-UNVERIFIED',engine:'webkit',engineVersion:browser.version(),commit:process.env.GITHUB_SHA||null,registration,observation,error:String(error)};
+      await fs.writeFile(path.join(destination,'cache-policy-remote-identity-failure.json'),JSON.stringify(diagnostic,null,2));
+      console.error('Cache Remote registration evidence: '+JSON.stringify(diagnostic));
+      throw error;
+    }
     const denied=await remote.evaluate(async()=>{
       const result=await fetch("/api/client/media-capabilities",{method:"POST",headers:clientHeaders({"Content-Type":"application/json"}),body:JSON.stringify({hevc_supported:false,avc_supported:false})});return result.status;
     });assert.equal(denied,403);
@@ -135,7 +205,7 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
   await page.waitForFunction(()=>state.data.current_item.cache_status==="ready",null,{timeout:25000});
   assert.equal((await okay("/api/state")).cache_policy.video_quality,"720P 高清");
   await page.waitForFunction(()=>state.data.cache_policy.usage_bytes>0);
-  await page.locator("#cache-settings-toggle").click();await capture("cache-policy-restarted.png",page);
+  await openQuickPreferences();await capture("cache-policy-restarted.png",page);
   assert.deepEqual(errors,[]);
   await fs.writeFile(path.join(evidence,"cache-policy-summary.json"),JSON.stringify({passed:true,desktopCounts:[1,2,4,5],disabledCachingSupported:false,actualRustJobs:true,delayedReplacement:true,deferredPreferences:true,hiresFlac:true,effectiveNoop:true,atomicRejectedPatch:true,restartPersistence:true,transientPlayerFacts:true,remoteViewport:[375,812],realDataChannel:false,consoleErrors:errors,browserWarnings},null,2));
 };

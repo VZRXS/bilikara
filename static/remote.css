@@ -1,5 +1,7 @@
 @import url("./accent-palette.css");
 
+html { touch-action: manipulation; }
+
 :root {
   --remote-safe-area-top: env(safe-area-inset-top, 0px);
   --remote-safe-area-right: env(safe-area-inset-right, 0px);
@@ -22,7 +24,6 @@
   --danger-btn-hover-bg: rgba(177, 69, 69, 0.14);
   --toast-error-border: rgba(177, 69, 69, 0.22);
   --shadow: 0 18px 40px rgba(79, 56, 39, 0.12);
-  --font-sans: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --bg-glow: rgba(255, 255, 255, 0.9);
   --bg-top: #f7f2ea;
   --bg-bottom: #ead8c4;
@@ -49,8 +50,8 @@
 
   --btn-secondary-bg: rgba(255, 255, 255, 0.82);
   --btn-border: none;
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: var(--on-accent);
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: var(--on-accent);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
@@ -113,7 +114,6 @@
   --rating-star-color: rgba(143, 49, 29, 0.36);
   --rating-star-active-bg: rgba(208, 90, 63, 0.16);
   --remote-focus-border-color: rgba(202, 91, 60, 0.42);
-  --remote-focus-ring-shadow: 0 0 0 4px rgba(202, 91, 60, 0.1);
   --remote-menu-trigger-bg: var(--chip-bg);
   --remote-menu-trigger-border: var(--top-control-border);
   --remote-menu-trigger-color: var(--ink);
@@ -122,7 +122,6 @@
   --remote-playback-thumb-border: 1px solid rgba(255, 255, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 12px rgba(160, 68, 44, 0.24);
   --playback-thumb-shadow: 0 2px 6px rgba(160, 68, 44, 0.24);
-  --remote-slider-thumb-focus-shadow: 0 4px 12px rgba(160, 68, 44, 0.24), 0 0 0 5px rgba(208, 90, 63, 0.16);
   --remote-muted-border-color: rgba(163, 54, 33, 0.38);
   --player-pending-shadow: 0 0 0 3px rgba(202, 91, 60, 0.14);
   --player-playing-bg: linear-gradient(180deg, #c95839 0%, #b94b30 100%);
@@ -156,8 +155,6 @@
   --av-lock-disabled-border: 1px solid rgba(67, 53, 41, 0.08);
   --av-lock-disabled-color: var(--remote-secondary-button-disabled-color);
   --av-lock-hover-filter: brightness(1.06) saturate(1.06);
-  --av-lock-focus-outline: 2px solid var(--remote-focus-border-color);
-  --av-lock-focus-shadow: var(--remote-focus-ring-shadow);
   --av-lock-active-transform: translateY(1px);
   --remote-form-control-height: var(--remote-peer-action-height);
   --remote-form-control-radius: var(--remote-peer-action-radius);
@@ -339,9 +336,23 @@ h1 {
 }
 
 .remote-header-menu {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   position: relative;
   z-index: 80;
   flex: 0 0 auto;
+}
+
+#remote-mode-exit[hidden] { display: none; }
+#remote-mode-exit:not([hidden]) {
+  height: 44px;
+  padding-inline: 12px;
+  border: var(--remote-menu-trigger-border);
+  border-radius: 14px;
+  background: var(--remote-menu-trigger-bg);
+  color: var(--remote-menu-trigger-color);
+  font-size: 16px;
 }
 
 .remote-menu-toggle {
@@ -375,9 +386,9 @@ h1 {
 }
 
 :root:not([data-remote-input-modality="pointer"]) .remote-menu-toggle:focus-visible {
-  outline: 2px solid var(--remote-focus-border-color);
-  outline-offset: 2px;
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .remote-menu-toggle:active:not(:disabled) {
@@ -577,6 +588,26 @@ h1 {
   text-transform: uppercase;
 }
 
+.remote-reconnect-button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--switch-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.remote-reconnect-button[hidden] { display: none; }
+.remote-reconnect-button:disabled { cursor: wait; }
+#remote-issue-reconnect, #remote-issue-rescan { margin-inline-start: 6px; pointer-events: auto; }
+.internet-remote-join-card button[hidden] { display: none; }
+
 .remote-menu-status-info {
   flex: 0 0 auto;
   display: inline-flex;
@@ -632,8 +663,9 @@ h1 {
 }
 
 .remote-menu-section-toggle:focus-visible {
-  outline: 2px solid var(--remote-focus-border-color);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .remote-menu-section-toggle-label {
@@ -661,7 +693,7 @@ h1 {
 .remote-menu-settings-content {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 6px;
   padding-top: 10px;
 }
 
@@ -749,7 +781,7 @@ h1 {
 
 
 .remote-menu-panel .mode-button.active {
-  color: var(--on-accent);
+  color: var(--primary-action-color);
   background: var(--accent);
 }
 
@@ -864,7 +896,7 @@ h1 {
 
 .mode-button.active {
   background: var(--accent);
-  color: white;
+  color: var(--primary-action-color);
 }
 
 
@@ -990,6 +1022,49 @@ h1 {
 
 .remote-request-secondary-slot {
   min-width: 0;
+}
+
+/* The four-arrow pager can use the panel's inner gutters for its counts. */
+@media (min-width: 375px) and (max-width: 420px) {
+  .remote-shell .request-panel .result-pager {
+    margin-inline: -14px;
+    column-gap: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  #remote-request-primary-tabs > button {
+    padding-inline: 4px;
+  }
+
+  /* Keep both Japanese library names readable inside the 48px row. */
+  :root:lang(ja) .remote-shell[data-remote-request-view="search"] #remote-request-secondary-nav {
+    width: 100%;
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+  :root:lang(ja) #remote-request-secondary-back {
+    padding-inline: 4px;
+  }
+  :root:lang(ja) #remote-request-secondary-slot .remote-search-mode-tabs > button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 4px;
+    line-height: 1.1;
+    white-space: normal;
+    text-wrap: balance;
+  }
+}
+
+@media (max-width: 359px) {
+  /* The four English labels can use the panel gutters on the narrowest phones. */
+  :root:lang(en) .remote-request-tabs-viewport[data-active-view="quick"] {
+    margin-inline: -14px;
+    width: auto;
+    max-width: none;
+  }
+  :root:lang(en) #remote-request-primary-tabs > button {
+    padding-inline: 2px;
+  }
 }
 
 .remote-request-secondary-slot > :is(
@@ -1136,7 +1211,6 @@ h1 {
 .muted,
 .message,
 .queue-note,
-.requester-line,
 .current-owner-line,
 .history-meta {
   color: var(--muted);
@@ -1147,14 +1221,9 @@ h1 {
   line-height: 1.35;
 }
 
-.requester-line,
 .current-owner-line {
   font-size: 13px;
   line-height: 1.4;
-}
-
-.requester-line {
-  color: var(--accent-deep);
 }
 
 .current-owner-line {
@@ -1198,11 +1267,6 @@ h1 {
   color: var(--red);
 }
 
-.history-requester {
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--accent-deep);
-}
 
 .audio-variant-bar {
   position: relative;
@@ -1340,6 +1404,8 @@ h1 {
 }
 
 .remote-input-wrap input[type="number"] {
+  /* The surrounding pill owns focus, not a second rectangle in its child. */
+  --field-focus-outline: none;
   width: 96px;
   border: none;
   background: transparent;
@@ -1351,7 +1417,9 @@ h1 {
 
 .remote-input-wrap:focus-within {
   border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, none);
+  outline-offset: var(--field-focus-outline-offset, 0px);
+  box-shadow: var(--field-focus-shadow);
 }
 
 .remote-input-wrap input:focus {
@@ -1455,18 +1523,6 @@ h1 {
   box-shadow: var(--remote-slider-thumb-shadow);
 }
 
-.remote-volume-slider:focus {
-  outline: none;
-}
-
-.remote-volume-slider:focus::-webkit-slider-thumb {
-  box-shadow: var(--remote-slider-thumb-focus-shadow);
-}
-
-.remote-volume-slider:focus::-moz-range-thumb {
-  box-shadow: var(--remote-slider-thumb-focus-shadow);
-}
-
 .remote-volume-value {
   min-width: 52px;
   text-align: right;
@@ -1553,9 +1609,9 @@ h1 {
 
 
 :root:not([data-remote-input-modality="pointer"]) #remote-av-sync-panel .remote-lock-button:focus-visible {
-  outline: var(--av-lock-focus-outline);
-  outline-offset: 2px;
-  box-shadow: var(--av-lock-focus-shadow);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 #remote-av-sync-panel .remote-lock-button:not(:disabled):active {
@@ -1594,9 +1650,24 @@ h1 {
 
 #remote-volume-panel .remote-setting-controls {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) auto;
-  gap: 12px;
+  grid-template-columns: 42px 44px minmax(0, 1fr) 44px auto;
+  gap: 8px;
   align-items: center;
+}
+
+/* Shared inline -/+ steps (volume-control.js) snap to 10% on every Remote. */
+#remote-volume-panel .volume-control > .volume-inline-step {
+  display: flex;
+  box-sizing: border-box;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  /* Shared volume/delay step role: ordinary 16px type and the theme-aware
+     1px outline (.ghost-button would otherwise remove the border). */
+  border: var(--player-btn-border);
+  font-size: 16px;
 }
 
 #remote-volume-panel .remote-mute-button {
@@ -1789,15 +1860,11 @@ h1 {
 .player-progress-range:is(:focus, :active, .is-engaged):not(:disabled)::-moz-range-thumb { opacity: 1; }
 
 .player-progress-range:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -3px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
-@supports (color: color-mix(in srgb, black, white)) {
-  .player-progress-range:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
-  }
-}
 
 .player-progress-range:disabled {
   cursor: default;
@@ -1893,11 +1960,7 @@ button[data-control-action="next-track"] {
   border: 1px dashed rgba(202, 91, 60, 0.28);
 }
 
-.audio-variant-button.pending-bind::after {
-  content: "+";
-  margin-left: 6px;
-  font-weight: 700;
-}
+
 
 .audio-variant-button.active {
   background: var(--accent);
@@ -2273,13 +2336,19 @@ input {
   outline: none;
 }
 
-/* input:not([type="range"]):focus {
-  border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
-} */
+input:not([type]):focus,
+input[type="text"]:focus,
+input[type="url"]:focus,
+input[type="search"]:focus,
+input[type="email"]:focus,
+input[type="tel"]:focus,
+input[type="password"]:focus,
+input[type="number"]:focus,
 textarea:focus {
   border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, none);
+  outline-offset: var(--field-focus-outline-offset, 0px);
+  box-shadow: var(--field-focus-shadow);
 }
 
 select {
@@ -2294,7 +2363,9 @@ select {
 
 select:focus {
   border-color: var(--remote-focus-border-color);
-  box-shadow: var(--remote-focus-ring-shadow);
+  outline: var(--field-focus-outline, none);
+  outline-offset: var(--field-focus-outline-offset, 0px);
+  box-shadow: var(--field-focus-shadow);
 }
 
 select:disabled {
@@ -2432,27 +2503,11 @@ select:disabled {
 }
 
 .app-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 22px;
   z-index: var(--remote-layer-toast);
-  max-width: min(520px, calc(100vw - 32px));
-  padding: 11px 16px;
-  border: var(--toast-border);
-  border-radius: 999px;
-  background: var(--toast-bg);
-  box-shadow: var(--toast-shadow);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.4;
-  text-align: center;
-  transform: translateX(-50%);
-  backdrop-filter: blur(14px);
 }
 
-.app-toast.is-error {
-  border-color: var(--toast-error-border, rgba(177, 69, 69, 0.22));
-  color: var(--red);
+.app-toast.has-reconnect-action {
+  pointer-events: none;
 }
 
 .queue-state {
@@ -2537,8 +2592,9 @@ select:disabled {
 .remote-sources-mode-tab:focus-visible,
 .toggle-button:focus-visible,
 .remote-request-tabs-viewport:focus-visible {
-  outline: 2px solid var(--remote-focus-border-color);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .history-export-row {
@@ -2550,6 +2606,12 @@ select:disabled {
 .history-export-row[hidden] { display: none; }
 
 /* Native modal semantics; visual tokens match the existing Remote sheets. */
+.remote-past-names {
+  width:100%; min-width:0; max-width:100%; height:44px; box-sizing:border-box;
+  font:inherit; color:var(--ink); border:1px solid var(--line); border-radius:14px;
+  padding:0 12px; background:var(--panel);
+}
+
 .history-export-dialog {
   width: min(560px, calc(100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   max-height: calc(calc(var(--legacy-vh, 1vh) * 100) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height: calc(calc(var(--legacy-vh, 1dvh) * 100) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
@@ -2563,6 +2625,18 @@ select:disabled {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+#duplicate-request-dialog {
+  position: fixed;
+  box-sizing: border-box;
+  inset: calc(var(--visible-top) + var(--remote-modal-inset-top))
+    calc(100% - var(--visible-left) - var(--visible-width) + var(--remote-modal-inset-right))
+    calc(100% - var(--visible-top) - var(--visible-height) + var(--remote-modal-inset-bottom))
+    calc(var(--visible-left) + var(--remote-modal-inset-left));
+  width: min(440px, calc(var(--visible-width) - var(--remote-modal-inset-left) - var(--remote-modal-inset-right)));
+  max-height: calc(var(--visible-height) - var(--remote-modal-inset-top) - var(--remote-modal-inset-bottom));
+}
+#duplicate-request-dialog form { display: grid; min-width: 0; gap: var(--panel-header-content-gap); }
+#duplicate-request-message { margin: 0; overflow-wrap: anywhere; line-height: 1.5; }
 .history-export-dialog::backdrop {
   background: var(--modal-backdrop-bg);
   backdrop-filter: blur(var(--modal-backdrop-blur));
@@ -2606,34 +2680,14 @@ select:disabled {
   min-height: 0;
 }
 
-.queue-panel .list {
-  max-height: clamp(300px, 56vh, 680px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 0;
-}
-.queue-panel .list.has-scroll-inset { padding-right: 4px; }
-
-.queue-panel .list::-webkit-scrollbar {
-  width: 8px;
-}
-
-.queue-panel .list::-webkit-scrollbar-track {
-  background: var(--scrollbar-track-bg);
-  border-radius: 999px;
-}
-
-.queue-panel .list::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb-bg);
-  border-radius: 999px;
-}
+/* Queue/History follow document flow, including its existing dock clearance. */
 
 .search-results {
   display: grid;
-  gap: 10px;
+  gap: var(--request-song-grid-gap);
   align-content: start;
   grid-auto-rows: max-content;
-  margin-top: 2px;
+  margin-top: 0;
   min-height: 0;
   max-height: none;
   overflow: visible;
@@ -2796,7 +2850,7 @@ select:disabled {
 .follow-up-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 8px;
+  gap: var(--request-compact-grid-gap);
   max-height: none;
   overflow-x: hidden;
   overflow-y: auto;
@@ -2947,7 +3001,7 @@ select:disabled {
 .remote-search-browser-view .search-results {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--request-song-grid-gap);
   align-items: start;
   align-content: start;
   grid-auto-rows: max-content;
@@ -2960,6 +3014,12 @@ select:disabled {
 }
 
 
+.remote-search-browser-view .search-result-item,
+#gatcha-candidate-cover {
+  overflow: hidden;
+  border-radius: var(--request-inner-card-radius);
+}
+
 .remote-search-browser-view .search-result-item {
   display: flex;
   flex-direction: column;
@@ -2967,8 +3027,6 @@ select:disabled {
   align-self: stretch;
   min-width: 0;
   padding: 0 0 10px;
-  overflow: hidden;
-  border-radius: 12px;
   background: rgba(255, 255, 255, 0.74);
   border: 1px solid rgba(208, 90, 63, 0.12);
   position: relative;
@@ -2977,7 +3035,7 @@ select:disabled {
 }
 
 
-.remote-search-browser-view .search-result-cover {
+.search-result-cover {
   position: relative;
   display: grid;
   place-items: center;
@@ -2991,7 +3049,10 @@ select:disabled {
 }
 
 
-.remote-search-browser-view .search-result-cover img {
+.search-result-cover img {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   display: block;
@@ -2999,11 +3060,27 @@ select:disabled {
 }
 
 
-.remote-search-browser-view .search-result-cover-fallback {
+.search-result-cover-fallback {
   max-width: calc(100% - 16px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@supports not (aspect-ratio: 16 / 9) {
+  .search-result-cover::before {
+    content: "";
+    grid-area: 1 / 1;
+    width: 100%;
+    padding-top: 56.25%;
+  }
+
+  .search-result-cover-fallback { grid-area: 1 / 1; }
+}
+
+#gatcha-candidate-cover {
+  width: calc((100% - var(--request-song-grid-gap)) / 2);
+  max-width: 180px;
 }
 
 
@@ -3165,7 +3242,7 @@ select:disabled {
 .tag-browser-tags {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
-  gap: 8px;
+  gap: var(--request-compact-grid-gap);
   align-content: start;
   grid-auto-rows: max-content;
   min-height: 0;
@@ -3252,7 +3329,7 @@ select:disabled {
 .category-browser-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--request-song-grid-gap);
   overflow: visible;
   padding-right: 4px;
 }
@@ -3381,10 +3458,6 @@ select:disabled {
   min-height: 0;
 }
 
-
-.gatcha-icon {
-  font-size: 32px;
-}
 
 .gatcha-desc,
 .gatcha-label {
@@ -3567,10 +3640,6 @@ select:disabled {
     justify-self: start;
   }
 
-  .queue-panel .list {
-    max-height: clamp(280px, 52vh, 560px);
-  }
-
   .remote-setting-panel {
     padding: 14px 12px;
   }
@@ -3647,8 +3716,8 @@ select:disabled {
   }
 
   #remote-volume-panel .remote-setting-controls {
-    grid-template-columns: 42px minmax(0, 1fr) auto;
-    gap: 10px;
+    grid-template-columns: 42px 44px minmax(0, 1fr) 44px auto;
+    gap: 8px;
     align-items: center;
   }
 
@@ -3772,6 +3841,13 @@ body.remote-identity-modal-open {
   display: none;
 }
 
+.android-room-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.android-room-actions .primary-button {
+  grid-column: 1 / -1;
+}
+
 .rating-modal-backdrop {
   position: absolute;
   inset: 0;
@@ -3859,38 +3935,6 @@ body.remote-identity-modal-open {
   padding: 0;
 }
 
-
-.rating-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin: 12px 0 0;
-  padding: 4px;
-  border: var(--rating-tab-border);
-  border-radius: 12px;
-  background: var(--rating-tab-bg);
-}
-
-.rating-tabs button {
-  min-height: 36px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--rating-tab-color);
-  font-weight: 700;
-}
-
-.rating-tabs button.active {
-  background: var(--rating-tab-active-bg);
-  color: var(--rating-tab-active-color);
-}
-
-.rating-tabs button:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
-  pointer-events: none;
-  color: var(--muted);
-}
 
 .rating-cover {
   width: 100%;
@@ -3984,7 +4028,8 @@ body.remote-identity-modal-open {
   width: 32px;
   height: 32px;
   min-width: 32px;
-  margin: -7px;
+  margin: 0;
+  flex-shrink: 0;
   border-radius: 999px;
   border: 0;
   background: transparent;
@@ -4009,10 +4054,10 @@ body.remote-identity-modal-open {
 }
 
 .remote-info-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
-.remote-info-button:focus-visible,
 .info-trigger-wrap.is-visible .remote-info-button {
   color: var(--accent);
   opacity: 1;
@@ -4113,7 +4158,6 @@ body.remote-identity-modal-open {
     width: 44px;
     height: 44px;
     min-width: 44px;
-    margin: -13px;
     opacity: 1;
   }
 }
@@ -4142,7 +4186,8 @@ body.remote-identity-modal-open {
   backdrop-filter: blur(var(--modal-surface-blur));
   -webkit-backdrop-filter: blur(var(--modal-surface-blur));
   color: var(--ink);
-  box-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
+  --dock-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
+  box-shadow: var(--dock-shadow);
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
@@ -4153,16 +4198,12 @@ body.remote-identity-modal-open {
   display: none !important;
 }
 
-.playback-dock:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 3px;
+:root[data-ui-client="remote"] .playback-dock:focus-visible {
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow), var(--dock-shadow);
 }
 
-@supports (color: color-mix(in srgb, black, white)) {
-  .playback-dock:focus-visible {
-    outline: 3px solid color-mix(in srgb, var(--accent) 62%, transparent);
-  }
-}
 
 .playback-dock-progress {
   position: absolute;
@@ -4228,8 +4269,6 @@ body.remote-identity-modal-open {
   height: 46px;
   border-radius: 9px;
   background: var(--playback-dock-bg);
-  backdrop-filter: blur(var(--modal-surface-blur));
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
 }
 
 .playback-dock-copy,
@@ -4449,9 +4488,9 @@ body.remote-identity-modal-open {
 .playback-sheet-status-actions { position: relative; z-index: 1; }
 
 :root:not([data-remote-input-modality="pointer"]) .playback-sheet-collapse:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  background: var(--accent-soft);
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .playback-sheet-status-actions {
@@ -4580,8 +4619,9 @@ body.remote-identity-modal-open {
 }
 
 .playback-metadata-field.is-disclosable:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
 .playback-metadata-popover[hidden] {
@@ -4757,14 +4797,14 @@ body.remote-identity-modal-open {
 
 .playback-sheet-secondary .remote-setting-panel {
   margin: 0;
-  gap: 10px;
-  padding: 12px 0 14px;
+  gap: 4px;
+  padding: 4px 0 10px;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 
-.playback-sheet-secondary .remote-setting-panel + .remote-setting-panel {
+.playback-sheet-secondary .remote-setting-panel:not([hidden]):not(.hidden) ~ .remote-setting-panel:not([hidden]):not(.hidden) {
   border-top: 1px solid var(--line);
 }
 
@@ -4777,12 +4817,134 @@ body.remote-identity-modal-open {
   justify-content: flex-start;
 }
 
+/* Ear-monitor actions share Remote controls and never acquire hover feedback. */
+#remote-ear-monitor[hidden],
+#remote-ear-monitor [hidden] {
+  display: none;
+}
+
+.ear-monitor-settings {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.ear-monitor-delay,
+.ear-monitor-track-field {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.ear-monitor-delay > .remote-setting-header {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+
+.ear-monitor-track-field > .panel-tag {
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.ear-monitor-header-status {
+  flex: 1 1 7rem;
+  min-width: 0;
+  margin: 0 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.ear-monitor-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(44px, 1fr));
+  gap: 8px;
+}
+
+#remote-ear-monitor .remote-step-button {
+  /* Keep +/-50 readable inside a 44px cell, including the narrow sheet. */
+  padding-inline: 4px;
+}
+
+#remote-ear-monitor button:not(.remote-info-button),
+#remote-ear-monitor select,
+#remote-ear-monitor input[type="number"],
+#remote-ear-monitor .runtime-settings-select-shell,
+#remote-ear-monitor .ear-monitor-lead-wrap {
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 16px;
+}
+
+#remote-ear-monitor #ear-monitor-resume,
+#remote-ear-monitor .runtime-settings-select-shell,
+#remote-ear-monitor select {
+  width: 100%;
+  border-radius: 999px;
+}
+
+.ear-monitor-switch {
+  flex: none;
+  min-height: 44px;
+  margin-inline-start: auto;
+}
+/* The native switch occupies only its own slot beside the independent help button. */
+.cache-preview-field.ear-monitor-switch input {
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.ear-monitor-switch input:disabled { cursor: default; }
+.ear-monitor-switch input:disabled + .cache-preview-switch { opacity: .55; }
+
+#remote-ear-monitor select {
+  /* The native picker and option DOM retain the complete track label. */
+  text-overflow: ellipsis;
+}
+
+#remote-ear-monitor select:focus {
+  /* The shared shell owns the inset focus ring outside native WebKit paint. */
+  outline: none;
+  box-shadow: none;
+}
+
+#remote-ear-monitor .ear-monitor-lead-wrap {
+  width: 100%;
+  border-radius: 999px;
+}
+
+#remote-ear-monitor .ear-monitor-lead-wrap input {
+  flex: 1;
+  width: 0;
+}
+
+.ear-monitor-status {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#ear-monitor-error {
+  color: var(--red);
+}
+
 .playback-sheet .remote-info-button {
   width: 44px;
   min-width: 44px;
   height: 44px;
   min-height: 44px;
-  margin: -12px;
+  margin: 0;
 }
 
 .playback-sheet-panel > .remote-tooltip-bubble.is-portaled {
@@ -4806,7 +4968,7 @@ body.remote-identity-modal-open {
 }
 
 .playback-sheet #remote-volume-panel .remote-setting-controls {
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-columns: 44px 44px minmax(0, 1fr) 44px auto;
 }
 
 .playback-sheet #remote-volume-panel .remote-mute-button {
@@ -4816,10 +4978,29 @@ body.remote-identity-modal-open {
 
 .playback-sheet #remote-key-shift-panel .remote-setting-controls {
   grid-template-columns:
-    minmax(44px, 1fr)
+    minmax(44px, max-content)
     minmax(44px, 0.6fr)
-    minmax(96px, 1.5fr)
+    minmax(80px, 1.5fr)
     minmax(44px, 0.6fr);
+}
+
+.playback-sheet #remote-key-shift-reset-button {
+  /* Reserve the complete translated label instead of squeezing its padding. */
+  width: max-content;
+  min-width: 44px;
+  white-space: nowrap;
+}
+
+.playback-sheet #remote-key-shift-panel .remote-input-wrap {
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+.playback-sheet #remote-key-shift-panel .remote-input-wrap input[type="number"] {
+  /* The numeric field yields width to Reset while its pill keeps the target. */
+  flex: 1;
+  width: 0;
+  min-width: 0;
 }
 
 .playback-sheet .remote-input-wrap,
@@ -5108,8 +5289,8 @@ html.remote-modal-scroll-locked {
 
   --btn-secondary-bg: rgba(48, 41, 37, 0.82);
   --btn-border: 1px solid rgba(246, 241, 235, 0.1);
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: var(--on-accent);
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: var(--on-accent);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
@@ -5224,8 +5405,8 @@ html.remote-modal-scroll-locked {
   --input-border: 1px solid rgba(148, 202, 233, 0.18);
   --btn-secondary-bg: rgba(15, 30, 50, 0.84);
   --btn-border: 1px solid rgba(148, 202, 233, 0.14);
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: #06111f;
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: #06111f;
   --remote-secondary-button-bg: var(--btn-secondary-bg);
@@ -5279,13 +5460,11 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(56, 189, 248, 0.18);
   --dark-active-border-color: rgba(56, 189, 248, 0.4);
   --remote-focus-border-color: rgba(56, 189, 248, 0.5);
-  --remote-focus-ring-shadow: 0 0 0 4px rgba(56, 189, 248, 0.14);
   --remote-slider-rest-bg: rgba(148, 202, 233, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(224, 247, 255, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(224, 247, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 16px rgba(56, 189, 248, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(2, 8, 23, 0.34), 0 0 8px rgba(56, 189, 248, 0.2);
-  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 0 5px rgba(56, 189, 248, 0.18);
   --remote-muted-border-color: rgba(56, 189, 248, 0.42);
   --player-pending-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
   --player-playing-bg: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%);
@@ -5353,8 +5532,8 @@ html.remote-modal-scroll-locked {
   --input-border: 1px solid rgba(255, 255, 255, 0.12);
   --btn-secondary-bg: rgba(30, 41, 59, 0.84);
   --btn-border: 1px solid rgba(255, 255, 255, 0.12);
-  --remote-primary-button-bg: var(--accent);
-  --remote-primary-button-color: #06111f;
+  --remote-primary-button-bg: var(--primary-action-bg);
+  --remote-primary-button-color: var(--primary-action-color);
   --remote-primary-button-disabled-bg: var(--accent);
   --remote-primary-button-disabled-color: #06111f;
   --remote-secondary-button-bg: var(--btn-secondary-bg);
@@ -5397,13 +5576,11 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(0, 210, 255, 0.18);
   --dark-active-border-color: rgba(0, 210, 255, 0.4);
   --remote-focus-border-color: rgba(0, 210, 255, 0.5);
-  --remote-focus-ring-shadow: 0 0 0 4px rgba(0, 210, 255, 0.14);
   --remote-slider-rest-bg: rgba(255, 255, 255, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(240, 244, 248, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(240, 244, 248, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 16px rgba(0, 210, 255, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(0, 0, 0, 0.34), 0 0 8px rgba(0, 210, 255, 0.2);
-  --remote-slider-thumb-focus-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 0 5px rgba(0, 210, 255, 0.18);
   --remote-muted-border-color: rgba(0, 210, 255, 0.42);
   --player-pending-shadow: 0 0 0 3px rgba(0, 210, 255, 0.16);
   --player-playing-bg: linear-gradient(180deg, #00d2ff 0%, #3a7bd5 100%);
@@ -5425,6 +5602,9 @@ html.remote-modal-scroll-locked {
   background: var(--theme-switch-button-bg);
   border-color: var(--dark-surface-border-color);
   box-shadow: var(--dark-control-rail-shadow);
+}
+:root:is([data-theme="dark"], [data-theme="blue"]) .theme-switch .mode-button:not(.active):focus-visible {
+  box-shadow: var(--field-focus-shadow), var(--dark-control-rail-shadow);
 }
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .remote-step-button,
@@ -5471,7 +5651,7 @@ html.remote-modal-scroll-locked {
   color: var(--muted);
 }
 
-:root:is([data-theme="dark"], [data-theme="blue"]) .remote-search-browser-view .search-result-cover,
+:root:is([data-theme="dark"], [data-theme="blue"]) .search-result-cover,
 :root:is([data-theme="dark"], [data-theme="blue"]) .category-browser-card-name,
 :root:is([data-theme="dark"], [data-theme="blue"]) .category-browser-tab-name {
   background: var(--dark-inset-bg);
@@ -5611,27 +5791,28 @@ html.remote-modal-scroll-locked {
 
 .binding-sheet-close:focus-visible,
 .rating-close:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline-offset: var(--field-focus-outline-offset, -1px);
+  box-shadow: var(--field-focus-shadow, none);
 }
 
-@supports (color: color-mix(in srgb, black, white)) {
-  .binding-sheet-close:focus-visible,
-  .rating-close:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent) 58%, transparent);
-  }
-}
 
 /* Pointer/touch actions must not inherit a keyboard ring through modal autofocus.
    Keep actual borders (notably the header menu) and keyboard focus cues intact. */
 :root[data-remote-input-modality="pointer"] body :is(button, [role="button"]):is(:focus, :focus-visible) {
-  outline: none;
+  --field-focus-outline: none;
+  --filled-action-focus-outline: none;
+  --field-focus-shadow: none;
+  --filled-action-focus-shadow: none;
+}
+:root[data-remote-input-modality="pointer"] .playback-dock:focus {
+  box-shadow: var(--dock-shadow);
 }
 
 /* Disabled and busy controls transform neutralization */
 button:disabled,
 [aria-disabled="true"],
-[aria-busy="true"],
+button[aria-busy="true"],
 .primary-button:disabled,
 .secondary-button:disabled,
 .ghost-button:disabled,
@@ -5641,7 +5822,7 @@ button:disabled,
 
 button:disabled:active,
 [aria-disabled="true"]:active,
-[aria-busy="true"]:active,
+button[aria-busy="true"]:active,
 .primary-button:disabled:active,
 .secondary-button:disabled:active,
 .ghost-button:disabled:active,
@@ -5750,9 +5931,16 @@ button:active { transform: none !important; }
 .playback-dock-title { line-height: 1.4; }
 .playback-dock-marquee-text { padding-block: 0.12em; }
 @media (prefers-reduced-motion: reduce) {
-  .binding-sheet-panel, .binding-sheet-backdrop { transition-duration: 1ms; }
+  .binding-sheet-panel, .binding-sheet-backdrop { transition: none; }
+  /* The next animation frame adds is-open. A visible sheet already needs its
+     final appearance when the user has disabled motion. */
+  .binding-sheet[aria-hidden="false"] > .binding-sheet-panel,
+  .binding-sheet[aria-hidden="false"] > .binding-sheet-backdrop {
+    opacity: 1;
+    transform: none;
+  }
   .remote-identity-card, .remote-identity-backdrop, .history-export-dialog[open],
-  .history-export-dialog[open]::backdrop, .rating-card, .rating-modal-backdrop { animation-duration: 1ms !important; }
+  .history-export-dialog[open]::backdrop, .rating-card, .rating-modal-backdrop { animation-duration: 0s !important; }
 }
 
 .remote-identity-modal.closing .remote-identity-card { animation: scale-to-center-card 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
@@ -5761,6 +5949,7 @@ button:active { transform: none !important; }
 /* Touching a range after keyboard use must clear the keyboard-only outline. */
 :root[data-remote-input-modality="pointer"] input[type="range"]:focus {
   outline: none;
+  box-shadow: none;
 }
 
 .request-panel :is(.message, .search-message, .tag-browser-message, .gatcha-message) { display: none; }

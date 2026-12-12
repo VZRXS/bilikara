@@ -190,10 +190,14 @@
         for (const frame of frames(payload)) {
           await waitForBufferedAmount(channel);
           channel.send(frame);
+          channel.bilikaraFrameSent?.(frame);
         }
       })();
     }
-    for (const frame of frames(payload)) channel.send(frame);
+    for (const frame of frames(payload)) {
+      channel.send(frame);
+      channel.bilikaraFrameSent?.(frame);
+    }
   }
 
   class Decoder {
@@ -454,7 +458,22 @@
     });
   }
 
+  const errorCopyKeys = new Map([
+    ["Internet Remote message is too large", "transport.messageLarge"],
+    ["Internet Remote source selection is incomplete", "transport.selection"],
+    ["Internet Remote frame is too large", "transport.frameLarge"],
+    ["DataChannel is not open", "transport.channelClosed"],
+    ["Invalid Internet Remote chunk", "transport.chunk"],
+    ["Too many Internet Remote transfers", "transport.transferLimit"],
+    ["Mismatched Internet Remote chunk", "transport.mismatch"],
+    ["Corrupt Internet Remote transfer", "transport.corrupt"],
+    ["Invalid or excessive Internet Remote ICE candidates", "transport.iceCandidates"],
+    ["DataChannel closed while draining", "transport.drainClosed"],
+    ["DataChannel backpressure timeout", "transport.backpressure"],
+  ]);
+
   global.BilikaraInternetTransport = {
+    errorCopyKey: message => errorCopyKeys.get(message),
     Decoder,
     constantTimeTextEqual,
     randomBase64Url,

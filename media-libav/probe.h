@@ -1,6 +1,9 @@
 #ifndef BILIKARA_LIBAV_PROBE_H
 #define BILIKARA_LIBAV_PROBE_H
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Project ABI v1. No FFmpeg types/enums cross this boundary.
  * All arrays have explicit byte lengths (UTF-8, no required trailing NUL).
@@ -158,10 +161,157 @@ BM_EXPORT uint32_t bm_copy_remux_mp4_v1(const BmRemuxRequest *request, BmRemuxRe
 BM_EXPORT uint32_t bm_flac_info_v1(uint32_t size, BmRemuxInfo *info);
 BM_EXPORT uint32_t bm_copy_flac_v1(const BmRemuxRequest *request, BmRemuxResult **result);
 BM_EXPORT void bm_remux_release_v1(BmRemuxResult *result);
+/* P1: optional, independently negotiated live H.264/AAC MPEG-TS copy muxer.
+ * Descriptors/callback contexts remain borrowed until the synchronous call ends.
+ * visit receives bounded TS bytes in decode order; key marks the first bytes
+ * of a video random-access unit including fresh PAT/PMT. Nonzero cancels.
+ * No paths, network, process, encoder or application state in this interface. */
+typedef struct { uint32_t schema, request_size, result_size; } BmLiveInfo;
+typedef struct {
+    BmRequest video, audio;
+    int64_t start_us;
+    int32_t (*visit)(void *opaque, const uint8_t *bytes, uint32_t size,
+                     int64_t time_us, uint32_t key);
+    void *opaque;
+} BmLiveRequest;
+typedef struct { uint32_t status, complete; uint64_t packets, bytes; } BmLiveResult;
+BM_EXPORT uint32_t bm_live_info_v1(uint32_t size, BmLiveInfo *info);
+BM_EXPORT uint32_t bm_live_ts_v1(const BmLiveRequest *request, BmLiveResult *result);
+typedef struct {
+    uint32_t status, complete;
+    uint64_t packets[2];
+    int64_t first_dts[2], last_dts[2], min_pts[2], max_pts[2]; /* microseconds */
+} BmLiveCheck;
+BM_EXPORT uint32_t bm_live_check_v1(const BmRequest *request, uint32_t size, BmLiveCheck *result);
+/* Independently negotiated L1 ABI. Audio callbacks are synchronous, with
+ * bounded interleaved f32 stereo at 48 kHz. Source positions use sample units. */
+typedef int32_t (*BmAudioRead)(void *, uint32_t track, int64_t start, uint32_t frames, float *out);
+typedef int32_t (*BmAudioRender)(void *, BmAudioRead, void *decoder,
+                               int64_t source_us, int64_t frame, uint32_t frames, float *out);
+typedef struct {
+    BmLiveRequest live;
+    BmRequest audio[2];
+    uint32_t tracks;
+    BmAudioRender render;
+    void *opaque;
+} BmL1Request;
+BM_EXPORT uint32_t bm_l1_info_v1(uint32_t size, BmLiveInfo *info);
+BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *result);
+/* L2, the composited cast: L1 audio plus a re-encoded video stream, negotiated
+ * independently of L1. EXTERNAL takes caller-encoded H.264 access units (a
+ * platform hardware pipeline); H264/MPEG2 transcode l1.live.video here:
+ * decode, blend the caller's overlay, encode on a constant frame grid whose
+ * times are source microseconds. Overlay images are premultiplied RGBA at the
+ * output size; read() leaves *generation unchanged when nothing changed. */
+#define BM_L2_EXTERNAL 1u
+#define BM_L2_H264 2u
+#define BM_L2_MPEG2 4u
+#define BM_L2_ENCODER_EXTERNAL 0u
+#define BM_L2_ENCODER_MPEG2 1u
+#define BM_L2_ENCODER_MF_HARDWARE 2u
+#define BM_L2_ENCODER_MF_SOFTWARE 3u
+#define BM_L2_ENCODER_VIDEOTOOLBOX 4u
+/* Video source of one request. PLAY shows the program from start_us; HOLD
+ * repeats its first frame at or after start_us; BLANK needs no video input
+ * (black frames for a full-frame overlay). HOLD and BLANK accept zero audio
+ * tracks: the renderer then supplies the audio (normally silence). */
+#define BM_L2_SOURCE_PLAY 0u
+#define BM_L2_SOURCE_HOLD 1u
+#define BM_L2_SOURCE_BLANK 2u
+typedef struct { uint32_t schema, request_size, result_size, kinds; } BmL2Info;
+typedef struct {
+    const uint8_t *data; /* Annex B; SPS/PPS precede every key unit */
+    uint32_t size, key;  /* size 0: end of stream */
+    int64_t pts_us, dts_us;
+} BmVideoUnit;
+typedef int32_t (*BmVideoNext)(void *opaque, BmVideoUnit *unit);
+typedef int32_t (*BmOverlayRead)(void *opaque, uint64_t *generation, uint8_t *rgba,
+                                 uint32_t width, uint32_t height);
+typedef struct {
+    BmL1Request l1;
+    uint32_t kind;                /* exactly one BM_L2_* */
+    uint32_t width, height;       /* output; transcodes contain-fit the source */
+    uint32_t fps_num, fps_den;    /* frame rate cap; source rate is halved to fit */
+    uint32_t bit_rate;            /* video bps */
+    uint32_t source, reserved;    /* BM_L2_SOURCE_*; reserved is 0 */
+    int64_t end_us;               /* program end, bounds L1 audio */
+    BmVideoNext next; void *video;                /* EXTERNAL */
+    BmOverlayRead overlay; void *overlay_opaque;  /* transcode, optional */
+} BmL2Request;
+typedef struct {
+    BmLiveResult live;
+    uint32_t encoder, reserved;
+    uint64_t frames, video_packets, overlays;
+} BmL2Result;
+BM_EXPORT uint32_t bm_l2_info_v1(uint32_t size, BmL2Info *info);
+BM_EXPORT uint32_t bm_live_l2_v1(const BmL2Request *request, BmL2Result *result);
+/* Native Signalsmith voice, never Web Audio/WASM. All calls on owning thread. */
+BM_EXPORT void *bm_stretch_new_v1(void);
+BM_EXPORT void bm_stretch_free_v1(void *);
+BM_EXPORT uint32_t bm_stretch_latency_v1(void *);
+BM_EXPORT int32_t bm_stretch_prime_v1(void *, const float *input, uint32_t frames, float semitones);
+BM_EXPORT int32_t bm_stretch_process_v1(void *, const float *input, uint32_t input_frames,
+                                     float *output, uint32_t output_frames, float semitones);
 #if defined(_WIN32)
 /* Additive Windows adapter. Duplicate a borrowed read-only disk HANDLE into
  * the companion/FFmpeg shared /MD CRT; close only that owned descriptor. */
 BM_EXPORT int32_t bm_fd_from_handle_v1(void *handle);
 BM_EXPORT void bm_fd_close_v1(int32_t fd);
+#endif
+/* T3: independently negotiated cast generator. All calls are synchronous.
+ * output_kind: 0 callback TS, 1 private faststart MP4 staging file.
+ * TS callbacks start at packet boundaries; key marks the first chunk of an
+ * IDR group (PAT/PMT precede the video PES). Never retain borrowed bytes. */
+typedef struct { uint32_t schema, request_size, result_size, start_size; } BmCastInfo;
+typedef struct {
+    int64_t source_start_us, timestamp_origin_us;
+    int32_t profile, level;
+    uint32_t width, height, has_b_frames, audio_transcoded;
+} BmCastStart;
+typedef struct {
+    BmRequest video, audio;
+    int64_t start_us;
+    int32_t (*visit)(void *, const uint8_t *, uint32_t, int64_t, uint32_t);
+    void *opaque;
+    uint32_t output_kind;
+    const char *staging_path;
+    uint64_t max_bytes;
+    uint32_t ts_cbr; /* 0 file VBR, 1 live CBR; independent of Rust pacing */
+    int32_t (*on_start)(void *, const BmCastStart *); /* exactly once before bytes */
+} BmCastRequest;
+typedef struct {
+    uint32_t status, complete;
+    uint64_t packets, bytes;
+    int32_t profile, level; /* H.264 profile_idc/level_idc, -1 if unavailable */
+    uint32_t width, height, has_b_frames, audio_transcoded;
+    int64_t source_start_us, duration_us, gop_us;
+} BmCastResult;
+BM_EXPORT uint32_t bm_cast_info_v1(uint32_t size, BmCastInfo *info);
+BM_EXPORT uint32_t bm_cast_preflight_v1(const BmRequest *, BmCastResult *);
+BM_EXPORT uint32_t bm_cast_mux_v1(const BmCastRequest *, BmCastResult *);
+
+/* Independent ear-monitor schema 1. Descriptor-only audio input; private empty
+ * staging file only, never a public destination. Synchronous cancellation.
+ * AAC-LC 48 kHz stereo at 192 kbps, MP4 edit list retains encoder priming. */
+typedef struct { uint32_t schema, request_size, result_size; } BmEarInfo;
+typedef struct {
+    BmRequest input;
+    const char *staging_path; /* absolute local path, UTF-8 on Windows */
+    uint64_t max_bytes;
+} BmEarRequest;
+typedef struct {
+    uint32_t status, complete, sample_rate, channels;
+    uint64_t packets, bytes, frames; /* audible 48 kHz frames, excluding padding */
+} BmEarResult;
+/* Borrowed descriptor/cancellation context must outlive this opaque stream. */
+BM_EXPORT void *bm_local_pcm_open_v1(const BmRequest *request);
+BM_EXPORT int64_t bm_local_pcm_end_v1(void *handle);
+BM_EXPORT int32_t bm_local_pcm_read_v1(void *handle, int64_t start, uint32_t count, float key, float *out);
+BM_EXPORT void bm_local_pcm_close_v1(void *handle);
+BM_EXPORT uint32_t bm_ear_info_v1(uint32_t size, BmEarInfo *info);
+BM_EXPORT uint32_t bm_ear_audio_v1(const BmEarRequest *, BmEarResult *);
+
+#ifdef __cplusplus
+}
 #endif
 #endif

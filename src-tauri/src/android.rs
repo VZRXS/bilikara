@@ -1,21 +1,25 @@
 //! Android's in-process Rust Host. The shell resolves private storage and serves
 //! the existing bundled Host/Remote assets; it owns no playlist business rules.
-use bilikara_runtime::native_host::{Asset, NativeHost, RemoteExportRenderer};
-use bilikara_runtime::{
-    AppStateRequest, AppStateSeed, PlayerSettingsSeed, execute_app_state, initialize_native_host,
-};
+use bilikara_runtime::native_host::{Asset, NativeHost};
+use bilikara_runtime::{AppStateRequest, execute_app_state};
 use serde::Serialize;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Manager;
 
 // Operational startup result, not a second application-state authority.
 struct AndroidBootstrap {
     error: Option<String>,
-    host: Option<NativeHost>,
+    host: Mutex<Option<NativeHost>>,
 }
 
-type AndroidHostSetup = (bool, RemoteExportRenderer, String);
+impl AndroidBootstrap {
+    fn with_host<T>(&self, f: impl FnOnce(&NativeHost) -> Result<T, String>) -> Result<T, String> {
+        let host = self.host.lock().unwrap_or_else(|e| e.into_inner());
+        f(host.as_ref().ok_or("Native Host listener is unavailable")?)
+    }
+}
+
+type AndroidHostSetup = (bool, String);
 
 // Fixed native UI action from the packaged startup document only. No URL or
 // provider name comes from JavaScript; Android resolves its active component.
@@ -62,9 +66,10 @@ struct AndroidAlphaStatus {
 
 #[tauri::command]
 async fn android_alpha_status(
-    bootstrap: tauri::State<'_, AndroidBootstrap>,
+    bootstrap: tauri::State<'_, OnceLock<AndroidBootstrap>>,
     window: tauri::WebviewWindow,
 ) -> Result<AndroidAlphaStatus, String> {
+    let bootstrap = bootstrap.get().ok_or("android_bootstrap_pending")?;
     if let Some(error) = &bootstrap.error {
         return Err(error.clone());
     }
@@ -75,11 +80,7 @@ async fn android_alpha_status(
             |error| format!("{}: {}", error.kind, error.message),
         )
     })?;
-    let host = bootstrap
-        .host
-        .as_ref()
-        .ok_or_else(|| "Native Host listener is unavailable".to_owned())?;
-    let bootstrap_url = host.bootstrap_url().to_owned();
+    let bootstrap_url = bootstrap.with_host(|host| Ok(host.bootstrap_url().to_owned()))?;
     let origin = tauri::Url::parse(&bootstrap_url)
         .map_err(|_| "Native Host origin is invalid".to_owned())?
         .origin()
@@ -91,10 +92,6 @@ async fn android_alpha_status(
         .with_webview(move |webview| {
             webview.jni_handle().exec(move |env, activity, view| {
                 let result: Result<AndroidHostSetup, jni::errors::Error> = (|| {
-                    let vm = env.get_java_vm()?;
-                    // Retain the class, not Activity/WebView, for HTTP workers.
-                    let class = env.get_object_class(activity)?;
-                    let class = env.new_global_ref(class)?;
                     let version = env
                         .call_method(activity, "installedAppVersion", "()Ljava/lang/String;", &[])?
                         .l()?;
@@ -113,34 +110,7 @@ async fn android_alpha_status(
                             ],
                         )?
                         .z()?;
-                    let renderer: RemoteExportRenderer = Arc::new(move |spec, path| {
-                        let mut env = vm
-                            .attach_current_thread()
-                            .map_err(|_| "export_attach".to_owned())?;
-                        let result = env.with_local_frame(8, |env| -> jni::errors::Result<i32> {
-                            let spec = env.new_string(spec)?;
-                            let path = env.new_string(path.to_string_lossy())?;
-                            let class: &jni::objects::JClass<'_> = class.as_obj().into();
-                            env.call_static_method(
-                                class,
-                                "renderRemoteExport",
-                                "(Ljava/lang/String;Ljava/lang/String;)I",
-                                &[
-                                    jni::objects::JValue::Object(&spec),
-                                    jni::objects::JValue::Object(&path),
-                                ],
-                            )?
-                            .i()
-                        });
-                        if result.is_err() {
-                            let _ = env.exception_clear();
-                        }
-                        match result {
-                            Ok(0) => Ok(()),
-                            _ => Err("export_render".into()),
-                        }
-                    });
-                    Ok((ready, renderer, version))
+                    Ok((ready, version))
                 })();
                 if result.is_err() {
                     let _ = env.exception_clear();
@@ -157,11 +127,21 @@ async fn android_alpha_status(
     })
     .await
     .map_err(|_| "Cannot initialize Android window controls".to_owned())?;
-    let window_controls_ready = if let Some((ready, renderer, version)) = bridge {
-        host.set_export_renderer(renderer)?;
-        // Missing version facts disable release popups, never Host startup.
-        let _ = host.set_app_version(&version);
-        ready
+    // Exports render in the shared Rust service with the bundled font, as on
+    // desktop and iOS; this does not depend on the Activity bridge.
+    let app = window.app_handle();
+    let version = bridge.as_ref().map_or_else(
+        || app.package_info().version.to_string(),
+        |(_, version)| version.clone(),
+    );
+    bootstrap
+        .with_host(|host| host.set_export_renderer(crate::mobile_export::renderer(app, version)))?;
+    let window_controls_ready = if let Some((ready, version)) = bridge {
+        bootstrap.with_host(|host| {
+            // Missing version facts disable release popups, never Host startup.
+            let _ = host.set_app_version(&version);
+            Ok(ready)
+        })?
     } else {
         false
     };
@@ -231,48 +211,16 @@ fn initialize_platform_tls(app: &tauri::App) -> Result<(), String> {
 fn initialize(app: &tauri::App) -> Result<NativeHost, String> {
     // Reqwest's platform verifier must be ready before any Host worker can use HTTPS.
     initialize_platform_tls(app)?;
+    crate::android_cast::initialize(app);
+    crate::android_compositor::initialize(app);
+    crate::android_media::initialize(app);
+    crate::android_samples::initialize(app);
     let directory = app
         .path()
         .app_data_dir()
         .map_err(|_| "Android app-private storage directory is unavailable".to_owned())?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "System time is before the Unix epoch".to_owned())?
-        .as_secs_f64();
-    let response = initialize_native_host(
-        &directory,
-        AppStateSeed {
-            automatic_volume: Default::default(),
-            session_user_ids: std::collections::HashMap::new(),
-            requester_user_ids: std::collections::HashMap::new(),
-
-            playback_mode: "local".to_owned(),
-            player_settings: PlayerSettingsSeed::default(),
-            current_item: None,
-            current_item_started: false,
-            playlist: Vec::new(),
-            history: Vec::new(),
-            session_history: Vec::new(),
-            session_users: Vec::new(),
-            remote_identities: Default::default(),
-            gatcha_pool_preferences: Default::default(),
-            session_started_at: now,
-            session_played_file: "native-session.json".to_owned(),
-            session_played: Vec::new(),
-            session_archives: Vec::new(),
-            previous_session: None,
-            backup: None,
-            updated_at: now,
-        },
-    );
-    response.snapshot().ok_or_else(|| {
-        response.error().map_or_else(
-            || "Native Host returned no snapshot".to_owned(),
-            |error| format!("{}: {}", error.kind, error.message),
-        )
-    })?;
     let resolver = app.asset_resolver();
-    NativeHost::start(
+    bilikara_runtime::native_host::mobile::start(
         &directory,
         Arc::new(move |path| {
             resolver.get(path.to_owned()).map(|asset| Asset {
@@ -283,8 +231,39 @@ fn initialize(app: &tauri::App) -> Result<NativeHost, String> {
     )
 }
 
+fn exit_android_process() -> ! {
+    // Bionic _exit skips C++ static destructors while HWUI is still running.
+    unsafe extern "C" {
+        safe fn _exit(status: std::ffi::c_int) -> !;
+    }
+    _exit(0)
+}
+
+fn stop_host_and_exit(app: tauri::AppHandle) {
+    let bootstrap = app.state::<OnceLock<AndroidBootstrap>>();
+    let host = bootstrap.get().and_then(|bootstrap| {
+        bootstrap
+            .host
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    });
+    crate::android_exit::finish_host(
+        host,
+        || {
+            let shutdown = execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+            if shutdown.error().is_some() {
+                eprintln!("Android Host could not release AppState");
+            }
+        },
+        || exit_android_process(),
+    );
+}
+
 pub(crate) fn run() {
+    let mut exit = crate::android_exit::LastWindowExit::default();
     tauri::Builder::default()
+        .manage(OnceLock::<AndroidBootstrap>::new())
         .invoke_handler(tauri::generate_handler![
             android_alpha_status,
             android_webview_diagnostics
@@ -296,9 +275,33 @@ pub(crate) fn run() {
                 Ok(host) => (Some(host), None),
                 Err(error) => (None, Some(error)),
             };
-            app.manage(AndroidBootstrap { host, error });
+            let host = Mutex::new(host);
+            app.state::<OnceLock<AndroidBootstrap>>()
+                .set(AndroidBootstrap { host, error })
+                .map_err(|_| "Android bootstrap already initialized")?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Android Beta application failed");
+        .build(tauri::generate_context!())
+        .expect("Android Beta application failed")
+        .run(move |app, event| {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                exit.requested(
+                    code,
+                    || api.prevent_exit(),
+                    || {
+                        // Arm before scheduling any work or acquiring Host locks.
+                        if crate::android_exit::arm_watchdog(
+                            crate::android_exit::DRAIN_TIMEOUT,
+                            || exit_android_process(),
+                        )
+                        .is_err()
+                        {
+                            exit_android_process();
+                        }
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || stop_host_and_exit(app));
+                    },
+                );
+            }
+        });
 }

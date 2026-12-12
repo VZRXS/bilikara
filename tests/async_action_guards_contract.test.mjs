@@ -730,7 +730,7 @@ assert.deepEqual(res["zh"]["action"], "继续上一场");
 assert.deepEqual(res["zh"]["countdown"], "5");
 assert.ok(hasContent(res["zh"]["visible"]));
 assert.ok(hasContent(res["zh"]["timerActive"]));
-assert.deepEqual(res["enAction"], "Continue Previous Session");
+assert.deepEqual(res["enAction"], "Continue previous session");
 assert.deepEqual(res["jaAction"], "前回のセッションを続ける");
 assert.deepEqual(res["autoRestore"]["mode"], "auto_restored");
 assert.deepEqual(res["autoRestore"]["action"], "清空备份");

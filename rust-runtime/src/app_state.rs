@@ -1,9 +1,11 @@
+pub mod audio_supplement;
+pub mod cast;
 use crate::internet_remote::{
     InternetRemoteError, InternetRemotePeers, InternetRemoteValidation,
     PlaylistAddBindingSelection, project_remote_state,
 };
 use bilikara_rust::{
-    AvDelayAction, AvDelayState, DuplicateActiveItem, DuplicateHistoryEntry,
+    AvDelayAction, AvDelayState, DefaultAudioTrack, DuplicateActiveItem, DuplicateHistoryEntry,
     PlaylistDuplicateRequest, PlaylistIdentity, PlaylistOrderItem, PlaylistOrderOperation,
     PlaylistOrderRequest, PlaylistSlotType, RemoteAvDelayActionV1, RemoteLane,
     RemotePlaylistPositionV1, RemoteProfile, RemoteRequestV1, decide_av_delay,
@@ -19,17 +21,24 @@ use std::sync::{Mutex, OnceLock};
 pub(crate) mod automatic_volume;
 mod native_persistence;
 pub use automatic_volume::{AutomaticVolumePreference, AutomaticVolumeSnapshot};
+mod queue_diagnostics;
 #[cfg(test)]
 mod session_user_tests;
 mod session_users;
+pub(crate) mod user_sync;
+#[cfg(feature = "native-host")]
+mod user_sync_host;
 #[cfg(feature = "native-host")]
 pub(crate) use native_persistence::prepare_import;
+pub use queue_diagnostics::{QueueActor, QueueDeparture};
 pub use session_users::{SessionUserEdit, SessionUserEntry};
 pub(crate) mod artifact_lifetime;
 mod player_control;
 pub use player_control::PlayerControlInput;
 #[cfg(feature = "native-host")]
 pub(crate) mod native_session;
+#[cfg(any(test, feature = "native-host"))]
+pub(crate) mod play_stats;
 use crate::native_host_storage::NativeHostStorage;
 use native_persistence::storage_error_response;
 
@@ -248,9 +257,19 @@ pub struct SessionArchiveSeed {
     pub items: Vec<SessionPlayedEntry>,
 }
 
+/// None on the enclosing field means a legacy checkpoint. An initialized
+/// cursor with no singer starts at the first seat, including after Play Now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StableCycleCursor {
+    pub last_user_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BackupSeed {
+    #[serde(default)]
+    pub stable_cycle_cursor: Option<StableCycleCursor>,
     #[serde(default)]
     pub current_item: Option<PlaylistItem>,
     #[serde(default)]
@@ -260,9 +279,15 @@ pub struct BackupSeed {
     pub updated_at: f64,
 }
 
+fn ear_monitor_default_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerSettingsSeed {
+    #[serde(default = "ear_monitor_default_enabled")]
+    pub ear_monitor_enabled: bool,
     #[serde(default)]
     pub global_av_delay_ms: i32,
     #[serde(default)]
@@ -276,18 +301,22 @@ pub struct PlayerSettingsSeed {
     #[serde(default = "default_song_advance_delay_seconds")]
     pub song_advance_delay_seconds: i32,
     #[serde(default)]
+    pub default_audio_track: DefaultAudioTrack,
+    #[serde(default)]
     pub key_shift: i32,
 }
 
 impl Default for PlayerSettingsSeed {
     fn default() -> Self {
         Self {
+            ear_monitor_enabled: true,
             global_av_delay_ms: 0,
             local_av_delay_ms: 0,
             av_delay_locked: false,
             volume_percent: default_volume_percent(),
             is_muted: false,
             song_advance_delay_seconds: default_song_advance_delay_seconds(),
+            default_audio_track: DefaultAudioTrack::default(),
             key_shift: 0,
         }
     }
@@ -296,6 +325,14 @@ impl Default for PlayerSettingsSeed {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AppStateSeed {
+    #[serde(default, skip_serializing_if = "user_sync::Store::is_empty")]
+    pub(crate) user_sync: user_sync::Store,
+    #[serde(default)]
+    pub last_playback_generation: u64,
+    #[serde(default)]
+    pub queue_departures: Vec<QueueDeparture>,
+    #[serde(default)]
+    pub stable_cycle_cursor: Option<StableCycleCursor>,
     #[serde(default, deserialize_with = "automatic_volume::read_preference")]
     pub automatic_volume: AutomaticVolumePreference,
     #[serde(default = "default_playback_mode")]
@@ -464,12 +501,18 @@ pub enum AppStateRequest {
         now: f64,
     },
     RemoveItem {
+        #[serde(default)]
+        reset_av_delay: bool,
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         item_id: String,
         now: f64,
     },
     ClearPlaylist {
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         now: f64,
     },
     ClearHistory {
@@ -483,6 +526,8 @@ pub enum AppStateRequest {
     },
     AdvanceToNext {
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         expected_playback_generation: u64,
         #[serde(default)]
         reset_av_delay: bool,
@@ -490,12 +535,16 @@ pub enum AppStateRequest {
     },
     MoveItem {
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         item_id: String,
         direction: String,
         now: f64,
     },
     MoveToNext {
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         item_id: String,
         now: f64,
     },
@@ -521,10 +570,14 @@ pub enum AppStateRequest {
     },
     ResortPlaylistByCycle {
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         now: f64,
     },
     MoveToFront {
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         item_id: String,
         #[serde(default)]
         reset_av_delay: bool,
@@ -532,6 +585,8 @@ pub enum AppStateRequest {
     },
     SetCurrentItem {
         schema_version: u32,
+        #[serde(default)]
+        expected_queue_version: Option<String>,
         #[serde(default)]
         item_id: Option<String>,
         #[serde(default)]
@@ -565,9 +620,19 @@ pub enum AppStateRequest {
         delay_seconds: i32,
         now: f64,
     },
+    SetDefaultAudioTrack {
+        schema_version: u32,
+        default_audio_track: DefaultAudioTrack,
+        now: f64,
+    },
     SetKeyShift {
         schema_version: u32,
         key_shift: i32,
+        now: f64,
+    },
+    SetEarMonitorEnabled {
+        schema_version: u32,
+        enabled: bool,
         now: f64,
     },
     SetAudioVariant {
@@ -677,6 +742,14 @@ pub enum AppStateRequest {
         item_id: String,
         now: f64,
     },
+    // The native producer can finish playback before it promotes the next
+    // item. No HTTP, Remote or FFI client may supply this observation.
+    #[serde(skip_deserializing)]
+    FinalizeCurrentPlayback {
+        schema_version: u32,
+        expected_playback_generation: u64,
+        now: f64,
+    },
     MarkSessionPlayedThreshold {
         schema_version: u32,
         item_id: String,
@@ -766,6 +839,48 @@ pub enum AppStateRequest {
 }
 
 impl AppStateRequest {
+    fn expected_queue_version(&self) -> Option<&str> {
+        match self {
+            Self::RemoveItem {
+                expected_queue_version,
+                ..
+            }
+            | Self::ClearPlaylist {
+                expected_queue_version,
+                ..
+            }
+            | Self::AdvanceToNext {
+                expected_queue_version,
+                ..
+            }
+            | Self::MoveItem {
+                expected_queue_version,
+                ..
+            }
+            | Self::MoveToNext {
+                expected_queue_version,
+                ..
+            }
+            | Self::ResortPlaylistByCycle {
+                expected_queue_version,
+                ..
+            }
+            | Self::MoveToFront {
+                expected_queue_version,
+                ..
+            }
+            | Self::SetCurrentItem {
+                expected_queue_version,
+                ..
+            }
+            | Self::MoveItemToIndex {
+                expected_queue_version,
+                ..
+            } => expected_queue_version.as_deref(),
+            _ => None,
+        }
+    }
+
     fn schema_version(&self) -> u32 {
         match self {
             Self::Initialize { schema_version, .. }
@@ -792,7 +907,9 @@ impl AppStateRequest {
             | Self::SetVolume { schema_version, .. }
             | Self::SetMuted { schema_version, .. }
             | Self::SetSongAdvanceDelay { schema_version, .. }
+            | Self::SetDefaultAudioTrack { schema_version, .. }
             | Self::SetKeyShift { schema_version, .. }
+            | Self::SetEarMonitorEnabled { schema_version, .. }
             | Self::SetAudioVariant { schema_version, .. }
             | Self::AddSessionUser { schema_version, .. }
             | Self::RegisterRemoteUser { schema_version, .. }
@@ -811,6 +928,7 @@ impl AppStateRequest {
             | Self::RestartPlaybackProgram { schema_version }
             | Self::ApplyPlayerStatusObservation { schema_version, .. }
             | Self::MarkCurrentItemStarted { schema_version, .. }
+            | Self::FinalizeCurrentPlayback { schema_version, .. }
             | Self::MarkSessionPlayedThreshold { schema_version, .. }
             | Self::AppendHistory { schema_version, .. }
             | Self::AppendSessionPlayed { schema_version, .. }
@@ -851,7 +969,9 @@ impl AppStateRequest {
             | Self::SetVolume { now, .. }
             | Self::SetMuted { now, .. }
             | Self::SetSongAdvanceDelay { now, .. }
+            | Self::SetDefaultAudioTrack { now, .. }
             | Self::SetKeyShift { now, .. }
+            | Self::SetEarMonitorEnabled { now, .. }
             | Self::SetAudioVariant { now, .. }
             | Self::AddSessionUser { now, .. }
             | Self::RegisterRemoteUser { now, .. }
@@ -869,6 +989,7 @@ impl AppStateRequest {
             | Self::ResetPlayer { now, .. }
             | Self::ApplyPlayerStatusObservation { now, .. }
             | Self::MarkCurrentItemStarted { now, .. }
+            | Self::FinalizeCurrentPlayback { now, .. }
             | Self::MarkSessionPlayedThreshold { now, .. }
             | Self::AppendHistory { now, .. }
             | Self::AppendSessionPlayed { now, .. }
@@ -906,11 +1027,13 @@ pub struct AvDelaySnapshot {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PlayerSettingsSnapshot {
+    pub(crate) ear_monitor_enabled: bool,
     pub(crate) av_offset_ms: i32,
     pub(crate) av_delay: AvDelaySnapshot,
     pub(crate) volume_percent: i32,
     pub(crate) is_muted: bool,
     pub(crate) song_advance_delay_seconds: i32,
+    pub(crate) default_audio_track: DefaultAudioTrack,
     pub(crate) key_shift: i32,
 }
 
@@ -944,6 +1067,8 @@ pub struct PlaybackProgram {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AppSnapshot {
+    pub queue_mutation_version: u32,
+    pub audio_supplements: HashMap<String, audio_supplement::AudioSupplement>,
     pub automatic_volume: AutomaticVolumeSnapshot,
     pub schema_version: u32,
     pub revision: u64,
@@ -970,6 +1095,9 @@ pub struct AppSnapshot {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PersistenceSnapshot {
+    last_playback_generation: u64,
+    queue_departures: Vec<QueueDeparture>,
+    stable_cycle_cursor: Option<StableCycleCursor>,
     automatic_volume: AutomaticVolumePreference,
     playback_mode: String,
     player_settings: PlayerSettingsSeed,
@@ -1054,6 +1182,11 @@ impl AppStateResponse {
 
 #[derive(Debug, Clone, PartialEq)]
 struct AppStateData {
+    user_sync: user_sync::Store,
+    cast: cast::Preferences,
+    queue_departures: Vec<QueueDeparture>,
+    stable_cycle_cursor: Option<StableCycleCursor>,
+    audio_supplements: HashMap<String, audio_supplement::AudioSupplement>,
     automatic_volume: AutomaticVolumePreference,
     automatic_playback: automatic_volume::AutomaticPlayback,
     revision: u64,
@@ -1085,10 +1218,17 @@ struct AppStateData {
 
 #[derive(Debug)]
 pub struct AppState {
+    queue_actor: QueueActor,
     #[cfg(feature = "native-host")]
     analysis_signal: Option<automatic_volume::AnalysisSignal>,
+    #[cfg(feature = "native-host")]
+    analysis_verification: Option<automatic_volume::VerificationSignal>,
     data: Option<AppStateData>,
     native_storage: Option<NativeHostStorage>,
+    cast_storage: Option<cast::storage::Storage>,
+    cast_startup_dirty: bool,
+    // Process-local startup transaction, completed at Ready or discarded on Shutdown.
+    native_startup_pending: bool,
     next_cache_attempt_token: u64,
     next_item_incarnation_id: u64,
     next_artifact_set_id: u64,
@@ -1104,6 +1244,7 @@ pub struct AppState {
 
 #[derive(Debug, Clone, PartialEq)]
 struct ActiveCacheAttempt {
+    supplement_page: Option<u32>,
     token: u64,
     reservation: CacheAttemptReservation,
     refresh: bool,
@@ -1136,10 +1277,16 @@ impl Default for AppState {
                 }
             });
         Self {
+            queue_actor: QueueActor::default(),
             data: None,
             #[cfg(feature = "native-host")]
             analysis_signal: None,
+            #[cfg(feature = "native-host")]
+            analysis_verification: None,
             native_storage: None,
+            cast_storage: None,
+            cast_startup_dirty: false,
+            native_startup_pending: false,
             next_cache_attempt_token: 0,
             next_item_incarnation_id: 0,
             next_artifact_set_id: 0,
@@ -1835,8 +1982,23 @@ fn validate_item_collection(
     Ok(())
 }
 
+fn validate_cycle_cursor(cursor: &Option<StableCycleCursor>) -> Result<(), ExecuteError> {
+    if cursor
+        .as_ref()
+        .and_then(|c| c.last_user_id.as_ref())
+        .is_some_and(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(rejected(
+            "invalid_initial_state",
+            "invalid stable cycle cursor",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_backup(backup: &BackupSeed) -> Result<(), ExecuteError> {
     validate_time(backup.updated_at, "backup updated_at")?;
+    validate_cycle_cursor(&backup.stable_cycle_cursor)?;
     validate_item_collection(backup.current_item.as_ref(), &backup.playlist)?;
     if let Some(archive) = &backup.played_session {
         validate_archive(archive)?;
@@ -1845,6 +2007,18 @@ fn validate_backup(backup: &BackupSeed) -> Result<(), ExecuteError> {
 }
 
 fn validate_seed(seed: &AppStateSeed) -> Result<(), ExecuteError> {
+    if !seed.user_sync.validate() {
+        return Err(rejected(
+            "invalid_initial_state",
+            "invalid account sync checkpoint",
+        ));
+    }
+    if seed.last_playback_generation >= MAX_SAFE_JSON_INTEGER {
+        return Err(rejected(
+            "invalid_initial_state",
+            "playback generation exhausted",
+        ));
+    }
     session_users::validate_user_ids(seed)?;
     if seed.remote_identities.iter().any(|(digest, name)| {
         digest.len() != 64
@@ -1903,6 +2077,8 @@ fn validate_seed(seed: &AppStateSeed) -> Result<(), ExecuteError> {
             "AV delay state is out of range",
         ));
     }
+    queue_diagnostics::validate(&seed.queue_departures)?;
+    validate_cycle_cursor(&seed.stable_cycle_cursor)?;
     validate_item_collection(seed.current_item.as_ref(), &seed.playlist)?;
     for entry in seed.history.iter().chain(seed.session_history.iter()) {
         validate_history_entry(entry)?;
@@ -1943,7 +2119,16 @@ impl AppStateData {
             assign_new_item_incarnation(item, namespace, next_item_incarnation_id)?;
         }
         validate_seed(&seed)?;
+        let playback_generation = seed
+            .last_playback_generation
+            .checked_add(1)
+            .filter(|value| *value <= MAX_SAFE_JSON_INTEGER)
+            .ok_or_else(|| rejected("invalid_initial_state", "playback generation exhausted"))?;
         let mut data = Self {
+            user_sync: seed.user_sync,
+            cast: Default::default(),
+            queue_departures: seed.queue_departures,
+            stable_cycle_cursor: seed.stable_cycle_cursor,
             automatic_volume: seed.automatic_volume,
             automatic_playback: automatic_volume::AutomaticPlayback {
                 manual_override: seed.current_item.is_some(),
@@ -1952,7 +2137,7 @@ impl AppStateData {
             revision: 1,
             native_session_choice_pending: false,
             session_generation: 1,
-            playback_generation: 1,
+            playback_generation,
             playback_mode: seed.playback_mode,
             player_settings: seed.player_settings,
             current_item: seed.current_item,
@@ -1977,11 +2162,56 @@ impl AppStateData {
                 .backup
                 .filter(|entry| entry.current_item.is_some() || !entry.playlist.is_empty()),
             updated_at: seed.updated_at,
+            audio_supplements: HashMap::new(),
             active_cache_attempts: HashMap::new(),
         };
         data.sync_user_ids(namespace);
         data.restore_requester_ids();
+        if data.stable_cycle_cursor.is_none() {
+            // Old saves have no transition origin. Use only an ordinary current
+            // as a one-time baseline, never a priority/manual interruption.
+            data.stable_cycle_cursor = Some(StableCycleCursor {
+                last_user_id: data
+                    .current_item
+                    .as_ref()
+                    .filter(|item| item.queue_slot_type == "cycle")
+                    .and_then(|item| data.requester_user_ids.get(&item.id).cloned()),
+            });
+        }
+        data.normalize_cycle_cursor();
         Ok(data)
+    }
+
+    fn normalize_cycle_cursor(&mut self) {
+        let last = self
+            .stable_cycle_cursor
+            .as_ref()
+            .and_then(|cursor| cursor.last_user_id.clone());
+        self.stable_cycle_cursor = Some(StableCycleCursor {
+            last_user_id: last.filter(|id| self.user_name_for_id(id).is_some()),
+        });
+    }
+
+    fn select_cycle_item(&mut self, item: &PlaylistItem) {
+        if item.queue_slot_type == "cycle" {
+            self.stable_cycle_cursor = Some(StableCycleCursor {
+                last_user_id: self
+                    .requester_user_ids
+                    .get(&item.id)
+                    .cloned()
+                    .filter(|id| self.user_name_for_id(id).is_some()),
+            });
+        }
+    }
+
+    fn promote_waiting_head(&mut self) {
+        self.current_item = if self.playlist.is_empty() {
+            None
+        } else {
+            let item = self.playlist.remove(0);
+            self.select_cycle_item(&item);
+            Some(item)
+        };
     }
 
     fn current_identity(&self) -> Option<&str> {
@@ -2078,6 +2308,8 @@ impl AppStateData {
     ) -> AppSnapshot {
         let av_delay = self.av_snapshot();
         AppSnapshot {
+            queue_mutation_version: 1,
+            audio_supplements: self.audio_supplements.clone(),
             automatic_volume: self.automatic_snapshot(),
             schema_version: SCHEMA_VERSION,
             revision: self.revision,
@@ -2087,11 +2319,13 @@ impl AppStateData {
             playback_program,
             playback_mode: self.playback_mode.clone(),
             player_settings: PlayerSettingsSnapshot {
+                ear_monitor_enabled: self.player_settings.ear_monitor_enabled,
                 av_offset_ms: av_delay.effective_delay_ms,
                 av_delay,
                 volume_percent: self.player_settings.volume_percent,
                 is_muted: self.player_settings.is_muted,
                 song_advance_delay_seconds: self.player_settings.song_advance_delay_seconds,
+                default_audio_track: self.player_settings.default_audio_track,
                 key_shift: self.player_settings.key_shift,
             },
             current_item: self.current_item.clone(),
@@ -2126,6 +2360,12 @@ impl AppStateData {
             digest.update(value.as_bytes());
         };
         field(&self.session_generation.to_string());
+        field(
+            self.stable_cycle_cursor
+                .as_ref()
+                .and_then(|c| c.last_user_id.as_deref())
+                .unwrap_or(""),
+        );
         field(&self.session_users.len().to_string());
         for name in &self.session_users {
             field(&self.session_user_ids[name]);
@@ -2146,6 +2386,9 @@ impl AppStateData {
 
     fn persistence_snapshot(&self) -> PersistenceSnapshot {
         PersistenceSnapshot {
+            last_playback_generation: self.playback_generation,
+            queue_departures: self.queue_departures.clone(),
+            stable_cycle_cursor: self.stable_cycle_cursor.clone(),
             automatic_volume: self.automatic_volume.clone(),
             playback_mode: self.playback_mode.clone(),
             player_settings: self.player_settings.clone(),
@@ -2246,6 +2489,7 @@ fn rebuild_playlist_order(
     data: &mut AppStateData,
     candidate: Option<PlaylistItem>,
 ) -> Result<(), ExecuteError> {
+    data.normalize_cycle_cursor();
     let operation = if candidate.is_some() {
         PlaylistOrderOperation::InsertCycle
     } else {
@@ -2282,10 +2526,12 @@ fn rebuild_playlist_order(
             .into_iter()
             .map(|user| user.id)
             .collect(),
+        // The pure planner's existing wire field accepts a rotation anchor.
+        // Keep that ABI while supplying the independent stable singer ID.
         current_requester: data
-            .current_item
+            .stable_cycle_cursor
             .as_ref()
-            .map(|item| data.requester_order_key(item)),
+            .and_then(|cursor| cursor.last_user_id.clone()),
         items,
         candidate: candidate_descriptor,
     })
@@ -2391,7 +2637,7 @@ fn record_session_played(
     Ok(())
 }
 
-fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) {
+fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) -> bool {
     if let Some(entry) = data
         .session_played
         .iter_mut()
@@ -2399,7 +2645,28 @@ fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) {
         .find(|entry| entry.item_id == item_id && entry.ended_at.is_none())
     {
         entry.ended_at = Some(now);
+        data.user_sync.ended(entry, (now * 1000.0) as u64);
+        return true;
     }
+    false
+}
+
+fn mark_current_playback_started(data: &mut AppStateData, now: f64) -> Result<(), ExecuteError> {
+    let Some(item) = data.current_item.clone() else {
+        return Ok(());
+    };
+    // Queue selection can precede media readiness by minutes. Record the first
+    // confirmed start, retaining an existing open entry across player resets
+    // and native checkpoint restoration rather than changing its timestamp.
+    if !data
+        .session_played
+        .iter()
+        .any(|entry| entry.item_id == item.id && entry.ended_at.is_none())
+    {
+        record_session_played(data, &item, now)?;
+    }
+    data.current_item_started = true;
+    Ok(())
 }
 
 fn archive_current(data: &mut AppStateData, now: f64) -> Result<(), ExecuteError> {
@@ -2478,6 +2745,7 @@ fn update_backup_from_state(data: &mut AppStateData) {
         return;
     }
     data.backup = Some(BackupSeed {
+        stable_cycle_cursor: data.stable_cycle_cursor.clone(),
         current_item: data.current_item.clone().map(sanitize_backup_item),
         playlist: data
             .playlist
@@ -2598,6 +2866,7 @@ fn replace_session_archive(data: &mut AppStateData, archive: &SessionArchiveSeed
 }
 
 fn reset_current_identity(data: &mut AppStateData) {
+    data.stable_cycle_cursor = Some(StableCycleCursor::default());
     data.current_item = None;
     data.current_item_started = false;
     data.playlist.clear();
@@ -2814,6 +3083,17 @@ fn apply_cache_event(
         }
         _ => None,
     };
+    if let Some(page) = active.supplement_page
+        && !matches!(event, CacheEvent::Reset { .. } | CacheEvent::Evicted { .. })
+    {
+        return audio_supplement::apply_event(data, item_id, page, event);
+    }
+    if matches!(
+        event,
+        CacheEvent::Ready { .. } | CacheEvent::Reset { .. } | CacheEvent::Evicted { .. }
+    ) {
+        data.audio_supplements.remove(item_id);
+    }
     let item = data
         .find_item_mut(item_id)
         .ok_or_else(|| rejected("item_not_found", "playlist item does not exist"))?;
@@ -2915,7 +3195,27 @@ fn apply_cache_event(
             );
         }
     }
-    item.cache_activity_at = now;
+    // Starting validation (including normalization) or finishing a track is
+    // progress even when its byte count is final. Repeated phases and retries
+    // without bytes must leave the stall clock alone.
+    let activity = match event {
+        CacheEvent::Progress {
+            download: Some(_), ..
+        } => {
+            item.cache_download_current_bytes > before.cache_download_current_bytes
+                || item.cache_download_tracks.iter().any(|track| {
+                    matches!(track.phase.as_str(), "validating" | "ready")
+                        && !before.cache_download_tracks.iter().any(|previous| {
+                            previous.key == track.key && previous.phase == track.phase
+                        })
+                })
+        }
+        CacheEvent::Progress { download: None, .. } => item.cache_progress != before.cache_progress,
+        _ => true,
+    };
+    if activity {
+        item.cache_activity_at = now;
+    }
     validate_item(item)?;
     let changed = before != *item;
     let terminal = terminal_cache_event(event);
@@ -3010,6 +3310,8 @@ fn apply_mutation(
             item.selected_audio_variant_id = selected_audio_variant_id;
             let user_id =
                 requester_user_id.unwrap_or_else(|| data.session_user_ids[&requester].clone());
+            data.user_sync
+                .request(&item.id, &user_id, &requester, (now * 1000.0) as u64);
             data.requester_user_ids.insert(item.id.clone(), user_id);
             item.requester_name = requester;
             item.queue_slot_type = if position == "next" {
@@ -3017,12 +3319,22 @@ fn apply_mutation(
             } else {
                 "cycle".to_owned()
             };
+            if data.current_item.is_none() && !data.playlist.is_empty() {
+                data.promote_waiting_head();
+                data.current_item_started = false;
+                data.player_settings.key_shift = 0;
+                if reset_av_delay {
+                    reset_local_av_delay(data);
+                }
+            }
             if data.current_item.is_none() {
+                if item.queue_slot_type == "cycle" {
+                    data.select_cycle_item(&item);
+                }
                 data.previous_session = None;
                 if reset_av_delay {
                     reset_local_av_delay(data);
                 }
-                record_session_played(data, &item, now)?;
                 data.current_item = Some(item);
                 data.current_item_started = false;
             } else if position == "next" {
@@ -3052,16 +3364,24 @@ fn apply_mutation(
                 persist_backup,
             ))
         }
-        AppStateRequest::RemoveItem { item_id, now, .. } => {
+        AppStateRequest::RemoveItem {
+            item_id,
+            now,
+            reset_av_delay,
+            ..
+        } => {
             if data
                 .current_item
                 .as_ref()
                 .is_some_and(|item| item.id == item_id)
             {
                 archive_current(data, now)?;
-                data.current_item = None;
+                data.promote_waiting_head();
                 data.current_item_started = false;
-                rebuild_playlist_order(data, None)?;
+                data.player_settings.key_shift = 0;
+                if data.current_item.is_some() && reset_av_delay {
+                    reset_local_av_delay(data);
+                }
                 return Ok(MutationResult::changed(mutation_value(true), true));
             }
             let Some(index) = data.playlist.iter().position(|item| item.id == item_id) else {
@@ -3071,7 +3391,6 @@ fn apply_mutation(
                 ));
             };
             data.playlist.remove(index);
-            rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
         AppStateRequest::ClearPlaylist { .. } => {
@@ -3136,20 +3455,12 @@ fn apply_mutation(
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             }
             archive_current(data, now)?;
-            data.current_item = if data.playlist.is_empty() {
-                None
-            } else {
-                Some(data.playlist.remove(0))
-            };
+            data.promote_waiting_head();
             data.current_item_started = false;
             data.player_settings.key_shift = 0;
             if data.current_item.is_some() && reset_av_delay {
                 reset_local_av_delay(data);
             }
-            if let Some(item) = data.current_item.clone() {
-                record_session_played(data, &item, now)?;
-            }
-            rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
         AppStateRequest::DeferCurrentItem {
@@ -3190,9 +3501,7 @@ fn apply_mutation(
             // This is a suspended request, not a completed/removed request. End
             // its playback segment without inflating the history request count.
             mark_session_played_ended(data, &deferred.id, now);
-            let next = data.playlist.remove(0);
-            record_session_played(data, &next, now)?;
-            data.current_item = Some(next);
+            data.promote_waiting_head();
             data.current_item_started = false;
             data.player_settings.key_shift = 0;
             if reset_av_delay {
@@ -3201,8 +3510,8 @@ fn apply_mutation(
             deferred.queue_slot_type = "manual".to_owned();
             data.playlist.insert(target_index, deferred);
             // Keep the user's explicit order, including all other manual slots.
-            // The normal fair-order rebuild on subsequent Next preserves A's
-            // manual position. Item/cache identities are deliberately unchanged.
+            // Later Next consumes the head without rebuilding any waiting slots.
+            // Item/cache identities are deliberately unchanged.
             Ok(MutationResult::changed(mutation_value(true), true))
         }
         AppStateRequest::MoveItem {
@@ -3230,7 +3539,6 @@ fn apply_mutation(
             };
             data.playlist[index].queue_slot_type = "manual".to_owned();
             data.playlist.swap(index, target);
-            rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
         AppStateRequest::MoveToNext { item_id, .. } => {
@@ -3240,10 +3548,12 @@ fn apply_mutation(
                     "歌曲已离开等待队列，请刷新后重试",
                 ));
             };
+            if index == 0 && data.playlist[index].queue_slot_type == "priority" {
+                return Ok(MutationResult::unchanged(mutation_value(false)));
+            }
             let mut item = data.playlist.remove(index);
             item.queue_slot_type = "priority".to_owned();
             data.playlist.insert(0, item);
-            rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
         AppStateRequest::MoveItemToIndex {
@@ -3253,7 +3563,7 @@ fn apply_mutation(
             ..
         } => {
             if expected_queue_version.is_some_and(|version| version != data.queue_version()) {
-                return Err(rejected("queue_changed", "队列已更新，请重新拖动"));
+                return Err(rejected("queue_changed", "队列已更新，请刷新后重试"));
             }
             let Some(index) = data.playlist.iter().position(|item| item.id == item_id) else {
                 return Err(rejected(
@@ -3270,7 +3580,6 @@ fn apply_mutation(
             let mut item = data.playlist.remove(index);
             item.queue_slot_type = "manual".to_owned();
             data.playlist.insert(target, item);
-            rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
         AppStateRequest::ResortPlaylistByCycle { .. } => {
@@ -3305,10 +3614,8 @@ fn apply_mutation(
             if reset_av_delay {
                 reset_local_av_delay(data);
             }
-            record_session_played(data, &item, now)?;
             data.current_item = Some(item);
             data.current_item_started = false;
-            rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
         AppStateRequest::SetCurrentItem {
@@ -3333,10 +3640,8 @@ fn apply_mutation(
                 if reset_av_delay {
                     reset_local_av_delay(data);
                 }
-                record_session_played(data, &item, now)?;
                 data.current_item = Some(item);
                 data.current_item_started = false;
-                rebuild_playlist_order(data, None)?;
                 Ok(MutationResult::changed(
                     json!({"changed": true, "found": true}),
                     true,
@@ -3381,20 +3686,7 @@ fn apply_mutation(
             expected_item_incarnation_id,
             ..
         } => {
-            if let Some(expected) = expected_item_incarnation_id {
-                let actual = data
-                    .current_item
-                    .as_ref()
-                    .map(|item| item.item_incarnation_id.as_str())
-                    .unwrap_or("");
-                if expected != actual {
-                    return Err(rejected_with_details(
-                        "item_incarnation_mismatch",
-                        "current song changed before volume adjustment",
-                        json!({"expected_item_incarnation_id": expected, "actual_item_incarnation_id": actual}),
-                    ));
-                }
-            }
+            validate_volume_item(data, expected_item_incarnation_id.as_deref())?;
             let value = volume_percent.clamp(0, MAX_VOLUME_PERCENT);
             if value == data.player_settings.volume_percent && !data.automatic_volume.enabled {
                 return Ok(MutationResult::unchanged(json!({"value": value})));
@@ -3420,6 +3712,28 @@ fn apply_mutation(
             data.player_settings.song_advance_delay_seconds = value;
             Ok(MutationResult::changed(json!({"value": value}), true))
         }
+        AppStateRequest::SetDefaultAudioTrack {
+            default_audio_track,
+            ..
+        } => {
+            if data.player_settings.default_audio_track == default_audio_track {
+                return Ok(MutationResult::unchanged(
+                    json!({"value": default_audio_track}),
+                ));
+            }
+            data.player_settings.default_audio_track = default_audio_track;
+            Ok(MutationResult::changed(
+                json!({"value": default_audio_track}),
+                false,
+            ))
+        }
+        AppStateRequest::SetEarMonitorEnabled { enabled, .. } => {
+            if data.player_settings.ear_monitor_enabled == enabled {
+                return Ok(MutationResult::unchanged(json!({"enabled": enabled})));
+            }
+            data.player_settings.ear_monitor_enabled = enabled;
+            Ok(MutationResult::changed(json!({"enabled": enabled}), true))
+        }
         AppStateRequest::SetKeyShift { key_shift, .. } => {
             let value = key_shift.clamp(MIN_KEY_SHIFT, MAX_KEY_SHIFT);
             if data.player_settings.key_shift == value {
@@ -3440,6 +3754,12 @@ fn apply_mutation(
                     "audio variant selection requires a valid item incarnation",
                 ));
             }
+            audio_supplement::select_ready(
+                data,
+                &item_id,
+                &expected_item_incarnation_id,
+                variant_id.trim(),
+            )?;
             let item = data
                 .find_item_mut(&item_id)
                 .ok_or_else(|| rejected("item_not_found", "playlist item does not exist"))?;
@@ -3659,6 +3979,15 @@ fn apply_mutation(
             if backup.current_item.is_none() && backup.playlist.is_empty() {
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             }
+            data.stable_cycle_cursor = backup.stable_cycle_cursor.clone().or_else(|| {
+                Some(StableCycleCursor {
+                    last_user_id: backup
+                        .current_item
+                        .as_ref()
+                        .filter(|item| item.queue_slot_type == "cycle")
+                        .and_then(|item| data.requester_user_ids.get(&item.id).cloned()),
+                })
+            });
             data.current_item = backup.current_item.map(sanitize_backup_item);
             data.playlist = backup
                 .playlist
@@ -3682,7 +4011,7 @@ fn apply_mutation(
             }
             data.previous_session = None;
             increment_session_generation(data)?;
-            rebuild_playlist_order(data, None)?;
+            data.normalize_cycle_cursor();
             Ok(MutationResult::changed(mutation_value(true), false))
         }
         AppStateRequest::DiscardBackup { new_session, .. } => {
@@ -3846,6 +4175,7 @@ fn apply_mutation(
             is_paused,
             current_time,
             duration,
+            now,
             ..
         } => {
             if expected_playback_generation != data.playback_generation {
@@ -3889,7 +4219,7 @@ fn apply_mutation(
             let started_changed =
                 duration > 0.0 && (!is_paused || current_time > 0.0) && !data.current_item_started;
             if started_changed {
-                data.current_item_started = true;
+                mark_current_playback_started(data, now)?;
             }
             let threshold_reached =
                 duration > 0.0 && current_time / duration >= PLAYER_STATUS_THRESHOLD_RATIO;
@@ -3914,7 +4244,7 @@ fn apply_mutation(
                 Ok(MutationResult::unchanged(result))
             }
         }
-        AppStateRequest::MarkCurrentItemStarted { item_id, .. } => {
+        AppStateRequest::MarkCurrentItemStarted { item_id, now, .. } => {
             if data.current_identity() != Some(item_id.trim()) {
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             }
@@ -3923,11 +4253,31 @@ fn apply_mutation(
                     json!({"changed": false, "found": true}),
                 ));
             }
-            data.current_item_started = true;
+            mark_current_playback_started(data, now)?;
             Ok(MutationResult::changed(
                 json!({"changed": true, "found": true}),
                 false,
             ))
+        }
+        AppStateRequest::FinalizeCurrentPlayback {
+            expected_playback_generation,
+            now,
+            ..
+        } => {
+            if expected_playback_generation != data.playback_generation {
+                return Err(rejected(
+                    "playback_generation_mismatch",
+                    "Playback changed before EOS",
+                ));
+            }
+            let Some(item_id) = data.current_identity().map(str::to_owned) else {
+                return Ok(MutationResult::unchanged(mutation_value(false)));
+            };
+            if mark_session_played_ended(data, &item_id, now) {
+                Ok(MutationResult::changed(mutation_value(true), false))
+            } else {
+                Ok(MutationResult::unchanged(mutation_value(false)))
+            }
         }
         AppStateRequest::MarkSessionPlayedThreshold { item_id, .. } => {
             let mut changed = false;
@@ -4069,6 +4419,33 @@ fn apply_mutation(
 }
 
 impl AppState {
+    fn shared_names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.data.iter().flat_map(|data| {
+            data.user_sync
+                .shared_account()
+                .into_iter()
+                .flat_map(move |account| {
+                    account.view.singers.iter().map(move |singer| {
+                        let requester = account
+                            .bindings
+                            .iter()
+                            .filter(|(_, profile)| **profile == singer.singer_id)
+                            .find_map(|(id, _)| data.user_name_for_id(id))
+                            .unwrap_or(&singer.display_name);
+                        (singer.display_name.as_str(), requester)
+                    })
+                })
+        })
+    }
+
+    pub(crate) fn remote_past_names(&self) -> Value {
+        Value::Array(
+            self.shared_names()
+                .map(|(name, requester)| json!({ "name": name, "requester": requester }))
+                .collect(),
+        )
+    }
+
     fn initialize_once(&mut self, seed: AppStateSeed) -> AppStateResponse {
         // Activity recreation must not reset an existing queue, playback generation,
         // cache attempt, or authenticated Remote peer. The check and initialization
@@ -4116,12 +4493,20 @@ impl AppState {
                 true,
             );
             if let AppStateResponse::Success(success) = &mut response {
-                let (code, message) =
-                    if matches!(validation.request, RemoteRequestV1::PlaylistMove { .. }) {
-                        ("queue_changed", "队列已更新，请重新拖动")
-                    } else {
-                        ("stale_command", "操作对应的状态已更新，请刷新后重试")
-                    };
+                let (code, message) = if validation.stale_revision
+                    && matches!(
+                        validation.request,
+                        RemoteRequestV1::PlaylistMove { .. }
+                            | RemoteRequestV1::PlaylistMoveNext { .. }
+                            | RemoteRequestV1::PlaylistRemove { .. }
+                            | RemoteRequestV1::PlaylistPlayNow { .. }
+                            | RemoteRequestV1::PlaylistResort { .. }
+                            | RemoteRequestV1::PlaybackNext { .. }
+                    ) {
+                    ("queue_changed", "队列已更新，请刷新后重试")
+                } else {
+                    ("stale_command", "操作对应的状态已更新，请刷新后重试")
+                };
                 success.result["code"] = json!(code);
                 success.result["error"] = json!(message);
             }
@@ -4129,7 +4514,44 @@ impl AppState {
         }
 
         let request = validation.request.clone();
+        let expected_receiver_connection = match &request {
+            RemoteRequestV1::PlayerSetVolume {
+                expected_receiver_connection,
+                ..
+            }
+            | RemoteRequestV1::PlayerSetMuted {
+                expected_receiver_connection,
+                ..
+            } => *expected_receiver_connection,
+            _ => None,
+        };
+        if let Some(expected) = expected_receiver_connection {
+            #[cfg(feature = "native-host")]
+            let matches = self.native_receiver_connection_matches(expected);
+            #[cfg(not(feature = "native-host"))]
+            let matches = {
+                let _ = expected;
+                false
+            };
+            if !matches {
+                return execute_error_response(rejected("stale_receiver", "Cast receiver changed"));
+            }
+        }
         let (mutation, host_effect, identity_reply) = match request {
+            RemoteRequestV1::Ktv(request) => {
+                if !matches!(request, bilikara_rust::KtvRequestV1::Status {})
+                    && validation.session_name.is_none()
+                {
+                    return internet_remote_error_response(InternetRemoteError::IdentityRequired);
+                }
+                return internet_remote_reply(
+                    data,
+                    &validation,
+                    Value::Null,
+                    Some(json!({"kind":"ktv_assistance","request":request})),
+                    false,
+                );
+            }
             RemoteRequestV1::ConnectionHealth => {
                 return internet_remote_reply(
                     data,
@@ -4148,6 +4570,24 @@ impl AppState {
                     &validation,
                     json!(project_remote_state(&snapshot)),
                     None,
+                    false,
+                );
+            }
+            RemoteRequestV1::PastNames => {
+                return internet_remote_reply(
+                    data,
+                    &validation,
+                    self.remote_past_names(),
+                    None,
+                    false,
+                );
+            }
+            RemoteRequestV1::StatsSummary { range } => {
+                return internet_remote_reply(
+                    data,
+                    &validation,
+                    Value::Null,
+                    Some(json!({"kind":"stats_summary","range":range})),
                     false,
                 );
             }
@@ -4304,6 +4744,7 @@ impl AppState {
                 );
             }
             RemoteRequestV1::GatchaPoolConfigSet {
+                scope,
                 uid_weight,
                 favlist_weight,
                 excluded_uids,
@@ -4315,6 +4756,7 @@ impl AppState {
                     Value::Null,
                     Some(json!({
                         "kind": "gatcha_pool_config_set",
+                        "scope": scope,
                         "requester_name": validation.session_name,
                         "uid_weight": uid_weight,
                         "favlist_weight": favlist_weight,
@@ -4421,8 +4863,14 @@ impl AppState {
                     false,
                 );
             }
-            RemoteRequestV1::PlaylistRemove { item_id, .. } => (
+            RemoteRequestV1::PlaylistRemove {
+                item_id,
+                expected_queue_version,
+                ..
+            } => (
                 AppStateRequest::RemoveItem {
+                    reset_av_delay,
+                    expected_queue_version,
                     schema_version: SCHEMA_VERSION,
                     item_id,
                     now,
@@ -4446,16 +4894,25 @@ impl AppState {
                 Some(json!({"kind": "sync_cache"})),
                 None,
             ),
-            RemoteRequestV1::PlaylistResort { .. } => (
+            RemoteRequestV1::PlaylistResort {
+                expected_queue_version,
+                ..
+            } => (
                 AppStateRequest::ResortPlaylistByCycle {
+                    expected_queue_version,
                     schema_version: SCHEMA_VERSION,
                     now,
                 },
                 Some(json!({"kind": "sync_cache"})),
                 None,
             ),
-            RemoteRequestV1::PlaylistMoveNext { item_id, .. } => (
+            RemoteRequestV1::PlaylistMoveNext {
+                item_id,
+                expected_queue_version,
+                ..
+            } => (
                 AppStateRequest::MoveToNext {
+                    expected_queue_version,
                     schema_version: SCHEMA_VERSION,
                     item_id,
                     now,
@@ -4463,8 +4920,13 @@ impl AppState {
                 Some(json!({"kind": "sync_cache"})),
                 None,
             ),
-            RemoteRequestV1::PlaylistPlayNow { item_id, .. } => (
+            RemoteRequestV1::PlaylistPlayNow {
+                item_id,
+                expected_queue_version,
+                ..
+            } => (
                 AppStateRequest::MoveToFront {
+                    expected_queue_version,
                     schema_version: SCHEMA_VERSION,
                     item_id,
                     reset_av_delay,
@@ -4479,6 +4941,13 @@ impl AppState {
             | RemoteRequestV1::PlaybackSeekRelative { .. }
             | RemoteRequestV1::PlaybackSeekAbsolute { .. }
             | RemoteRequestV1::PlaybackNext { .. } => {
+                let expected_queue_version = match &request {
+                    RemoteRequestV1::PlaybackNext {
+                        expected_queue_version,
+                        ..
+                    } => expected_queue_version.clone(),
+                    _ => None,
+                };
                 let (action, item_id, playback_generation, delta_seconds, target_seconds) =
                     match request {
                         RemoteRequestV1::PlaybackPlay {
@@ -4517,6 +4986,7 @@ impl AppState {
                         ),
                         RemoteRequestV1::PlaybackNext {
                             playback_generation,
+                            ..
                         } => (
                             "next-track",
                             snapshot
@@ -4536,6 +5006,7 @@ impl AppState {
                     json!(project_remote_state(&snapshot)),
                     Some(json!({
                         "kind": "player_control",
+                        "expected_queue_version": expected_queue_version,
                         "action": action,
                         "playback_generation": playback_generation,
                         "item_id": item_id,
@@ -4545,9 +5016,19 @@ impl AppState {
                     false,
                 );
             }
+            RemoteRequestV1::OutputSetOffsetMode { offset_mode } => {
+                return internet_remote_reply(
+                    data,
+                    &validation,
+                    json!(project_remote_state(&snapshot)),
+                    Some(json!({"kind":"output_mode","offset_mode":offset_mode})),
+                    false,
+                );
+            }
             RemoteRequestV1::PlayerSetVolume {
                 volume_percent,
                 expected_item_incarnation_id,
+                ..
             } => (
                 AppStateRequest::SetVolume {
                     schema_version: SCHEMA_VERSION,
@@ -4558,7 +5039,7 @@ impl AppState {
                 None,
                 None,
             ),
-            RemoteRequestV1::PlayerSetMuted { is_muted } => (
+            RemoteRequestV1::PlayerSetMuted { is_muted, .. } => (
                 AppStateRequest::SetMuted {
                     schema_version: SCHEMA_VERSION,
                     is_muted,
@@ -4741,21 +5222,21 @@ impl AppState {
                 );
             }
             RemoteRequestV1::CacheRetry {
+                audio_page,
                 force,
                 item_id,
                 expected_item_incarnation_id,
                 ..
             } => {
+                let mut effect = json!({"kind":"retry_cache","force":force,"item_id":item_id,"item_incarnation_id":expected_item_incarnation_id});
+                if let Some(page) = audio_page {
+                    effect["audio_page"] = json!(page);
+                }
                 return internet_remote_reply(
                     data,
                     &validation,
                     json!(project_remote_state(&snapshot)),
-                    Some(json!({
-                        "kind": "retry_cache",
-                        "force": force,
-                        "item_id": item_id,
-                        "item_incarnation_id": expected_item_incarnation_id,
-                    })),
+                    Some(effect),
                     false,
                 );
             }
@@ -4849,6 +5330,17 @@ impl AppState {
         )
     }
 
+    pub fn execute_from(
+        &mut self,
+        request: AppStateRequest,
+        actor: QueueActor,
+    ) -> AppStateResponse {
+        let previous = std::mem::replace(&mut self.queue_actor, actor);
+        let response = self.execute(request);
+        self.queue_actor = previous;
+        response
+    }
+
     pub fn execute(&mut self, request: AppStateRequest) -> AppStateResponse {
         if request.schema_version() != SCHEMA_VERSION {
             return invalid_request_response(
@@ -4861,6 +5353,134 @@ impl AppState {
         {
             return execute_error_response(error);
         }
+        #[cfg(feature = "native-host")]
+        if self.native_session.cast.owns_playback
+            && self.native_session.cast.volume_control() != Some("host_gain")
+            && matches!(
+                &request,
+                AppStateRequest::SetVolume { .. } | AppStateRequest::SetMuted { .. }
+            )
+        {
+            return self.execute_receiver_volume(request);
+        }
+        #[cfg(feature = "native-host")]
+        if self.native_session.cast.owns_playback
+            && !self.native_session.cast.l1
+            && matches!(
+                &request,
+                AppStateRequest::SetKeyShift { .. }
+                    | AppStateRequest::ApplyAvDelay {
+                        action: AvDelayCommand::SetEffective { .. }
+                            | AvDelayCommand::SetPersistent { .. }
+                            | AvDelayCommand::Adjust { .. }
+                            | AvDelayCommand::ResetLocal
+                            | AvDelayCommand::ToggleLock,
+                        ..
+                    }
+            )
+        {
+            return execute_error_response(rejected(
+                "cast_setting_unavailable",
+                "Pitch and AV delay cannot change during casting",
+            ));
+        }
+        #[cfg(feature = "native-host")]
+        if self.native_session.cast.owns_playback && !self.native_session.cast.worker_mutation {
+            let control = match &request {
+                AppStateRequest::IssuePlayerControl { control, .. } => Some(
+                    json!({"action":control.action,"playback_generation":control.playback_generation,"item_id":control.item_id,"expected_queue_version":control.expected_queue_version,"delta_seconds":control.delta_seconds,"target_seconds":control.target_seconds}),
+                ),
+                AppStateRequest::AdvanceToNext {
+                    expected_playback_generation,
+                    expected_queue_version,
+                    ..
+                } => Some(
+                    json!({"action":"next","playback_generation":expected_playback_generation,"expected_queue_version":expected_queue_version}),
+                ),
+                AppStateRequest::ApplyPlayerStatusObservation { .. } => {
+                    return execute_error_response(rejected(
+                        "cast_owns_playback",
+                        "Receiver owns playback",
+                    ));
+                }
+                AppStateRequest::SetAudioVariant {
+                    item_id,
+                    expected_item_incarnation_id,
+                    variant_id,
+                    ..
+                } => {
+                    use crate::native_host::cast_session::{Control, Phase};
+                    use cast::Mode;
+                    let cast = &self.native_session.cast;
+                    if cast.phase != Phase::Active || cast.control_busy || !cast.delivered {
+                        return execute_error_response(rejected(
+                            "cast_track_pending",
+                            "Wait for the current cast operation and try again",
+                        ));
+                    }
+                    if !cast.l1 {
+                        if cast.mode != Mode::File {
+                            return execute_error_response(rejected(
+                                "cast_track_file_required",
+                                "Switch this receiver to file delivery to change tracks, or return to local playback",
+                            ));
+                        }
+                        let Some(data) = self.data.as_ref() else {
+                            return uninitialized_response();
+                        };
+                        let generation = data.playback_generation;
+                        let variant = variant_id.trim();
+                        if let Err(error) = self.native_cast_file_candidate(
+                            item_id,
+                            expected_item_incarnation_id,
+                            variant,
+                            generation,
+                        ) {
+                            return execute_error_response(rejected(&error.code, &error.message));
+                        }
+                        let accepted = data
+                            .current_item
+                            .as_ref()
+                            .is_some_and(|item| item.selected_audio_variant_id != variant);
+                        if accepted {
+                            let cast = &mut self.native_session.cast;
+                            cast.control = Some(Control::FileTrack {
+                                playback_generation: generation,
+                                variant: variant.to_owned(),
+                            });
+                            cast.control_busy = true;
+                            cast.track_error = None;
+                            self.native_session.revision += 1;
+                        }
+                        let mut response =
+                            self.execute_inner(AppStateRequest::Snapshot { schema_version: 1 });
+                        if let AppStateResponse::Success(success) = &mut response {
+                            success.result =
+                                json!({"found":true,"changed":false,"accepted":accepted});
+                        }
+                        return response;
+                    }
+                    None
+                }
+                AppStateRequest::RestartPlaybackProgram { .. } => {
+                    return execute_error_response(rejected(
+                        "cast_command_unsupported",
+                        "This cast command is not supported in R1",
+                    ));
+                }
+                _ => None,
+            };
+            if let Some(control) = control {
+                return match crate::native_host::cast_session::enqueue(self, &control) {
+                    Ok(()) => self.execute_inner(AppStateRequest::Snapshot { schema_version: 1 }),
+                    Err(e) => execute_error_response(rejected(&e.code, &e.message)),
+                };
+            }
+        }
+        #[cfg(feature = "native-host")]
+        let l1_track_change = self.native_session.cast.owns_playback
+            && self.native_session.cast.l1
+            && matches!(&request, AppStateRequest::SetAudioVariant { .. });
         let terminal = match &request {
             AppStateRequest::ApplyCacheEvent {
                 item_id,
@@ -4920,12 +5540,21 @@ impl AppState {
             self.settle_artifact_attempt(&item, token);
         }
         self.observe_artifact_program();
+        #[cfg(feature = "native-host")]
+        if l1_track_change
+            && response.error().is_none()
+            && let Some(data) = &self.data
+        {
+            // The new program generation names a track change inside the same
+            // L1 producer; all other program changes still retire its URI.
+            self.native_session.cast.playback_generation = data.playback_generation;
+        }
         response
     }
 
     fn execute_inner(&mut self, request: AppStateRequest) -> AppStateResponse {
         match request {
-            AppStateRequest::Initialize { state, .. } => {
+            AppStateRequest::Initialize { mut state, .. } => {
                 if self.artifact_drain_pending() {
                     return execute_error_response(rejected(
                         "artifact_drain_pending",
@@ -4943,8 +5572,23 @@ impl AppState {
                     Err(message) => return internal_error_response(message),
                 };
                 let mut next_item_incarnation_id = self.next_item_incarnation_id;
+                state.last_playback_generation = state.last_playback_generation.max(
+                    self.data
+                        .as_ref()
+                        .map_or(0, |data| data.playback_generation),
+                );
                 match AppStateData::from_seed(*state, &namespace, &mut next_item_incarnation_id) {
-                    Ok(data) => {
+                    Ok(mut data) => {
+                        if let Some(before) = self.data.as_ref() {
+                            let timestamp = data.updated_at;
+                            queue_diagnostics::record(
+                                before,
+                                &mut data,
+                                "initialization_replace",
+                                self.queue_actor,
+                                timestamp,
+                            );
+                        }
                         let snapshot = match data.snapshot() {
                             Ok(snapshot) => snapshot,
                             Err(error) => return execute_error_response(error),
@@ -5069,7 +5713,18 @@ impl AppState {
                 reset_av_delay,
                 now,
                 ..
-            } => self.execute_internet_remote_message(peer_id, lane, message, reset_av_delay, now),
+            } => {
+                let actor = std::mem::replace(&mut self.queue_actor, QueueActor::PublicRemote);
+                let response = self.execute_internet_remote_message(
+                    peer_id,
+                    lane,
+                    message,
+                    reset_av_delay,
+                    now,
+                );
+                self.queue_actor = actor;
+                response
+            }
             AppStateRequest::CompleteInternetRemotePlaylistAdd {
                 peer_id,
                 request_id,
@@ -5193,12 +5848,18 @@ impl AppState {
                     .data
                     .as_mut()
                     .expect("initialized AppState disappeared during cache reservation");
+                if let Some(supplement) = data.audio_supplements.get_mut(&item_id) {
+                    supplement.status = "failed".into();
+                    supplement.message = "Audio cache task replaced by a new attempt".into();
+                    supplement.progress = None;
+                }
                 data.active_cache_attempts.insert(
                     item_id,
                     ActiveCacheAttempt {
                         token: cache_attempt_token,
                         reservation: reservation.clone(),
                         refresh: reservation.refresh,
+                        supplement_page: None,
                         terminal_event: None,
                     },
                 );
@@ -5266,6 +5927,9 @@ impl AppState {
                 self.notify_analysis(true);
                 let was_initialized = self.data.take().is_some();
                 self.native_storage = None;
+                self.cast_storage = None;
+                self.cast_startup_dirty = false;
+                self.native_startup_pending = false;
                 self.internet_remote_peers.clear();
                 self.player_controls.clear();
                 self.shutdown_artifact_lifetime();
@@ -5287,6 +5951,16 @@ impl AppState {
                 let Some(current) = self.data.as_ref() else {
                     return uninitialized_response();
                 };
+                if request
+                    .expected_queue_version()
+                    .is_some_and(|version| version != current.queue_version())
+                {
+                    return execute_error_response(rejected_with_details(
+                        "queue_changed",
+                        "队列已更新，请刷新后重试",
+                        json!({"snapshot": current.snapshot().ok(), "actual_queue_version": current.queue_version()}),
+                    ));
+                }
                 let mut next = current.clone();
                 let namespace = match &self.identity_namespace {
                     Ok(namespace) => *namespace,
@@ -5298,6 +5972,19 @@ impl AppState {
                     Err(error) => return execute_error_response(error),
                 };
                 let now = request.now();
+                let queue_operation = queue_diagnostics::operation(&request);
+                #[cfg(feature = "native-host")]
+                let output_audio_selection =
+                    matches!(&request, AppStateRequest::SetAudioVariant { .. });
+                let closes_session = matches!(
+                    &request,
+                    AppStateRequest::BeginSession { .. }
+                        | AppStateRequest::ResolveNativeSession {
+                            continue_previous: false,
+                            ..
+                        }
+                        | AppStateRequest::DiscardBackup { .. }
+                );
                 let replaces_live_items = matches!(
                     &request,
                     AppStateRequest::RestoreBackup { .. }
@@ -5320,7 +6007,32 @@ impl AppState {
                     Err(error) => return execute_error_response(error),
                 };
                 if mutation.changed {
+                    let live: HashMap<_, _> = next
+                        .current_item
+                        .iter()
+                        .chain(&next.playlist)
+                        .map(|i| (i.id.clone(), i.item_incarnation_id.clone()))
+                        .collect();
+                    next.audio_supplements
+                        .retain(|id, s| live.get(id) == Some(&s.item_incarnation_id));
                     next.sync_user_ids(&namespace);
+                    next.user_sync.items.retain(|id, _| live.contains_key(id));
+                    if current.session_played_file != next.session_played_file {
+                        for account in next.user_sync.accounts.values_mut() {
+                            let account = std::sync::Arc::make_mut(account);
+                            if closes_session {
+                                account.seal();
+                            }
+                            account.bindings.clear();
+                        }
+                    }
+                    if current.session_user_ids != next.session_user_ids {
+                        for account in next.user_sync.accounts.values_mut() {
+                            std::sync::Arc::make_mut(account)
+                                .bindings
+                                .retain(|id, _| next.session_user_ids.values().any(|v| v == id));
+                        }
+                    }
                     if current.session_generation != next.session_generation {
                         next.remote_identities.clear();
                     } else {
@@ -5363,6 +6075,7 @@ impl AppState {
                         next.updated_at = now;
                     }
                     let mut effects = mutation.effects;
+                    effects.write_core |= current.playback_generation != next.playback_generation;
                     // A boost belongs to this song, not to the next item's playback.
                     // Incarnations also distinguish replacements that reuse an item ID.
                     let song_changed = current
@@ -5396,9 +6109,21 @@ impl AppState {
                         .collect();
                     next.requester_user_ids
                         .retain(|id, _| live_ids.contains(id));
+                    next.normalize_cycle_cursor();
+                    queue_diagnostics::record(
+                        current,
+                        &mut next,
+                        queue_operation,
+                        self.queue_actor,
+                        now.unwrap_or(current.updated_at),
+                    );
                     let snapshot = next.snapshot_with_playback_program(after_program);
                     let persistence = next.persistence_snapshot();
                     let clears_controls = current.playback_generation != next.playback_generation;
+                    #[cfg(feature = "native-host")]
+                    let cancel_analysis = clears_controls
+                        || (current.automatic_playback.scanner_verifying
+                            && current.automatic_context() != next.automatic_context());
                     let previous_user_ids = current.session_user_ids.clone();
                     let session_changed = current.session_generation != next.session_generation;
                     if let Err(error) = self.persist_native(&next) {
@@ -5420,10 +6145,21 @@ impl AppState {
                     );
                     if clears_controls {
                         self.player_controls.clear();
+                        // L1 follows selected audio in place. Its source lifetime
+                        // still changes on every other playback-program commit,
+                        // including a restart that retains the same item/files.
+                        #[cfg(feature = "native-host")]
+                        if !output_audio_selection {
+                            self.native_session.local_output.program_epoch = self
+                                .native_session
+                                .local_output
+                                .program_epoch
+                                .wrapping_add(1);
+                        }
                     }
                     self.data = Some(next);
                     #[cfg(feature = "native-host")]
-                    self.notify_analysis(clears_controls);
+                    self.notify_analysis(cancel_analysis);
                     self.next_item_incarnation_id = next_item_incarnation_id;
                     #[cfg(feature = "native-host")]
                     native_session::state_changes().notify_waiters();
@@ -5618,6 +6354,24 @@ fn internet_remote_error_response(error: InternetRemoteError) -> AppStateRespons
     })
 }
 
+fn validate_volume_item(data: &AppStateData, expected: Option<&str>) -> Result<(), ExecuteError> {
+    if let Some(expected) = expected {
+        let actual = data
+            .current_item
+            .as_ref()
+            .map(|item| item.item_incarnation_id.as_str())
+            .unwrap_or("");
+        if expected != actual {
+            return Err(rejected_with_details(
+                "item_incarnation_mismatch",
+                "current song changed before volume adjustment",
+                json!({"expected_item_incarnation_id": expected, "actual_item_incarnation_id": actual}),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn uninitialized_response() -> AppStateResponse {
     AppStateResponse::Failure(AppStateFailure {
         schema_version: SCHEMA_VERSION,
@@ -5768,12 +6522,16 @@ impl AppStateResponse {
 }
 
 pub fn execute_app_state(request: AppStateRequest) -> AppStateResponse {
+    execute_app_state_from(request, QueueActor::Runtime)
+}
+
+fn execute_app_state_from(request: AppStateRequest, actor: QueueActor) -> AppStateResponse {
     let shutdown = matches!(request, AppStateRequest::Shutdown { .. });
     let state = APP_STATE.get_or_init(|| Mutex::new(AppState::default()));
     let Ok(mut state) = state.lock() else {
         return internal_error_response("Rust AppState lock is poisoned");
     };
-    let response = state.execute(request);
+    let response = state.execute_from(request, actor);
     drop(state);
     if shutdown {
         let _ = artifact_lifetime::collect_artifacts(None);
@@ -5801,6 +6559,20 @@ pub fn initialize_native_host(directory: &Path, initial: AppStateSeed) -> AppSta
         return internal_error_response("Rust AppState lock is poisoned");
     };
     state.initialize_native(directory, initial)
+}
+
+/// Mobile startup owns no usable Host yet. Keep its checkpoint unchanged until
+/// recovery and worker creation succeed; AppState remains the only authority.
+#[cfg(feature = "native-host")]
+pub(crate) fn initialize_native_host_for_startup(
+    directory: &Path,
+    initial: AppStateSeed,
+) -> AppStateResponse {
+    let state = APP_STATE.get_or_init(|| Mutex::new(AppState::default()));
+    let Ok(mut state) = state.lock() else {
+        return internal_error_response("Rust AppState lock is poisoned");
+    };
+    state.initialize_native_startup(directory, initial)
 }
 
 pub(crate) fn begin_cache_attempt_for_runtime(
@@ -5859,7 +6631,7 @@ pub(crate) fn authorize_cache_publication_for_runtime(
 
 pub fn execute_app_state_json(request_json: &str) -> String {
     let response = match serde_json::from_str::<AppStateRequest>(request_json) {
-        Ok(request) => execute_app_state(request),
+        Ok(request) => execute_app_state_from(request, QueueActor::PythonHost),
         Err(error) => invalid_request_response(
             "invalid_json_request",
             &format!("invalid AppState request: {error}"),
@@ -5986,6 +6758,10 @@ mod tests {
 
     fn seed() -> AppStateSeed {
         AppStateSeed {
+            user_sync: Default::default(),
+            last_playback_generation: 0,
+            queue_departures: Vec::new(),
+            stable_cycle_cursor: None,
             automatic_volume: Default::default(),
             session_user_ids: std::collections::HashMap::new(),
             requester_user_ids: std::collections::HashMap::new(),
@@ -6017,6 +6793,48 @@ mod tests {
         }))
         .snapshot
         .expect("initialize snapshot")
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn ear_monitor_permission_persists_defaults_and_preserves_playback_generation() {
+        let legacy: PlayerSettingsSeed = serde_json::from_value(json!({})).unwrap();
+        assert!(legacy.ear_monitor_enabled);
+        assert!(
+            serde_json::from_value::<PlayerSettingsSeed>(json!({"ear_monitor_enabled":"false"}))
+                .is_err()
+        );
+        let directory = std::env::temp_dir().join(format!(
+            "ear-setting-{}",
+            crate::native_host::token().unwrap()
+        ));
+        let mut app = AppState::default();
+        let before = success(app.initialize_native(&directory, seed()))
+            .snapshot
+            .unwrap();
+        let after = success(app.execute(AppStateRequest::SetEarMonitorEnabled {
+            schema_version: 1,
+            enabled: false,
+            now: 20.0,
+        }))
+        .snapshot
+        .unwrap();
+        assert!(!after.player_settings.ear_monitor_enabled);
+        assert_eq!(after.playback_generation, before.playback_generation);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(directory.join("host-state.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["state"]["player_settings"]["ear_monitor_enabled"],
+            false
+        );
+        success(app.execute(AppStateRequest::Shutdown { schema_version: 1 }));
+        let reopened = success(app.initialize_native(&directory, seed()))
+            .snapshot
+            .unwrap();
+        assert!(!reopened.player_settings.ear_monitor_enabled);
+        success(app.execute(AppStateRequest::Shutdown { schema_version: 1 }));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -6076,7 +6894,7 @@ mod tests {
             assert!(after.history.is_empty());
             assert!(after.session_history.is_empty());
             assert_eq!(after.session_played[0].ended_at, Some(20.0));
-            assert_eq!(after.session_played[1].item_id, "b");
+            assert_eq!(after.session_played.len(), 1);
             let committed = state.data.clone();
             assert_eq!(
                 failure(state.execute(command)).error.kind,
@@ -6089,6 +6907,7 @@ mod tests {
             let mut snapshot = after;
             for _ in 0..=index {
                 snapshot = success(state.execute(AppStateRequest::AdvanceToNext {
+                    expected_queue_version: None,
                     schema_version: 1,
                     expected_playback_generation: snapshot.playback_generation,
                     reset_av_delay: false,
@@ -6105,6 +6924,7 @@ mod tests {
                 now: 22.0,
             }));
             let ended = success(state.execute(AppStateRequest::AdvanceToNext {
+                expected_queue_version: None,
                 schema_version: 1,
                 expected_playback_generation: snapshot.playback_generation,
                 reset_av_delay: false,
@@ -6511,6 +7331,7 @@ mod tests {
         });
         assert!(rejected.error().is_some());
         let after = success(state.execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
             schema_version: 1,
             expected_playback_generation: tuned.playback_generation,
             reset_av_delay: false,
@@ -6682,6 +7503,7 @@ mod tests {
         }));
 
         let program_b = success(state.execute(AppStateRequest::MoveToFront {
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "b".to_owned(),
             reset_av_delay: false,
@@ -6737,6 +7559,8 @@ mod tests {
             .item_incarnation_id
             .clone();
         success(state.execute(AppStateRequest::RemoveItem {
+            reset_av_delay: false,
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "b".to_owned(),
             now: 13.0,
@@ -7302,12 +8126,14 @@ mod tests {
         initial.session_history = vec![history("BV-session:p1:a1", "Bob")];
         initial.session_played = vec![played("current", "Alice")];
         initial.player_settings = PlayerSettingsSeed {
+            ear_monitor_enabled: true,
             global_av_delay_ms: 120,
             local_av_delay_ms: -20,
             av_delay_locked: true,
             volume_percent: 42,
             is_muted: true,
             song_advance_delay_seconds: 8,
+            default_audio_track: DefaultAudioTrack::PreferOffVocal,
             key_shift: 3,
         };
         let snapshot = initialize(&mut state, initial.clone());
@@ -7410,6 +8236,7 @@ mod tests {
             now: 11.0,
         }));
         let next = success(state.execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
             schema_version: 1,
             expected_playback_generation: first.playback_generation,
             reset_av_delay: false,
@@ -7478,6 +8305,7 @@ mod tests {
             .unwrap();
             assert_eq!(restarted.player_settings.volume_percent, volume);
             let rejected = failure(state.execute(AppStateRequest::AdvanceToNext {
+                expected_queue_version: None,
                 schema_version: 1,
                 expected_playback_generation: snapshot.playback_generation,
                 reset_av_delay: false,
@@ -7485,6 +8313,7 @@ mod tests {
             }));
             assert_eq!(rejected.error.kind, "playback_generation_mismatch");
             let advanced = success(state.execute(AppStateRequest::AdvanceToNext {
+                expected_queue_version: None,
                 schema_version: 1,
                 expected_playback_generation: restarted.playback_generation,
                 reset_av_delay: false,
@@ -8009,6 +8838,7 @@ mod tests {
             now: 12.0,
         });
         assert_no_program_bump!(AppStateRequest::MoveItem {
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "b".to_owned(),
             direction: "down".to_owned(),
@@ -8163,7 +8993,13 @@ mod tests {
             pending.playback_generation + 1
         );
         assert_eq!(pending_reset_snapshot.revision, pending.revision + 1);
-        assert_eq!(pending_reset.effects, PersistenceEffects::default());
+        assert_eq!(
+            pending_reset.effects,
+            PersistenceEffects {
+                write_core: true,
+                ..PersistenceEffects::default()
+            }
+        );
 
         let second_reset = success(state.execute(AppStateRequest::ResetPlayer {
             schema_version: 1,
@@ -8180,7 +9016,13 @@ mod tests {
             second_reset_snapshot.revision,
             pending_reset_snapshot.revision + 1
         );
-        assert_eq!(second_reset.effects, PersistenceEffects::default());
+        assert_eq!(
+            second_reset.effects,
+            PersistenceEffects {
+                write_core: true,
+                ..PersistenceEffects::default()
+            }
+        );
 
         success(state.execute(AppStateRequest::SetVolume {
             schema_version: 1,
@@ -8255,7 +9097,13 @@ mod tests {
             mounted_reset_snapshot.playback_generation,
             mounted.playback_generation + 1
         );
-        assert_eq!(mounted_reset.effects, PersistenceEffects::default());
+        assert_eq!(
+            mounted_reset.effects,
+            PersistenceEffects {
+                write_core: true,
+                ..PersistenceEffects::default()
+            }
+        );
     }
 
     #[test]
@@ -8335,12 +9183,14 @@ mod tests {
         initial.current_item = Some(item("a", "BV-a", "Alice"));
         initial.playback_mode = "online".to_owned();
         initial.player_settings = PlayerSettingsSeed {
+            ear_monitor_enabled: true,
             global_av_delay_ms: 125,
             local_av_delay_ms: -25,
             av_delay_locked: true,
             volume_percent: 42,
             is_muted: true,
             song_advance_delay_seconds: 8,
+            default_audio_track: DefaultAudioTrack::PreferOnVocal,
             key_shift: 3,
         };
         initial.current_item_started = true;
@@ -8349,7 +9199,13 @@ mod tests {
         let restarted =
             success(state.execute(AppStateRequest::RestartPlaybackProgram { schema_version: 1 }));
         assert!(restarted.committed);
-        assert_eq!(restarted.effects, PersistenceEffects::default());
+        assert_eq!(
+            restarted.effects,
+            PersistenceEffects {
+                write_core: true,
+                ..PersistenceEffects::default()
+            }
+        );
         assert_eq!(restarted.result, mutation_value(true));
         let after = restarted.snapshot.expect("restart snapshot");
         assert_eq!(after.revision, before.revision + 1);
@@ -8408,6 +9264,7 @@ mod tests {
         let mut initial = seed();
         initial.current_item = Some(item("a", "BV-live", "Alice"));
         initial.backup = Some(BackupSeed {
+            stable_cycle_cursor: None,
             current_item: Some(item("a", "BV-restored", "Alice")),
             playlist: Vec::new(),
             played_session: None,
@@ -8635,6 +9492,7 @@ mod tests {
             initial.playlist = vec![waiting];
             initialize(&mut state, initial);
             let reordered = success(state.execute(AppStateRequest::ResortPlaylistByCycle {
+                expected_queue_version: None,
                 schema_version: 1,
                 now: 11.0,
             }));
@@ -8733,6 +9591,7 @@ mod tests {
             now: 13.0,
         }));
         let advanced = success(state.execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
             schema_version: 1,
             expected_playback_generation: snapshot.playback_generation,
             reset_av_delay: false,
@@ -8773,6 +9632,7 @@ mod tests {
             .snapshot
             .expect("program A snapshot");
         let program_b = success(state.execute(AppStateRequest::MoveToFront {
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "b".to_owned(),
             reset_av_delay: false,
@@ -8801,6 +9661,7 @@ mod tests {
 
         let before_stale = state.data.clone();
         let stale = failure(state.execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
             schema_version: 1,
             expected_playback_generation: program_a.playback_generation,
             reset_av_delay: false,
@@ -8817,6 +9678,7 @@ mod tests {
         assert_eq!(state.data, before_stale);
 
         let advanced = success(state.execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
             schema_version: 1,
             expected_playback_generation: program_b.playback_generation,
             reset_av_delay: false,
@@ -8832,6 +9694,167 @@ mod tests {
             advanced.playback_generation,
             program_b.playback_generation + 1
         );
+    }
+
+    #[test]
+    fn played_timestamp_waits_for_first_playback_after_every_current_selection() {
+        for transition in ["add", "next", "defer", "front", "set"] {
+            let mut state = AppState::default();
+            let mut initial = seed();
+            if transition != "add" {
+                initial.current_item = Some(item("a", "BV-a", "Alice"));
+                initial.current_item_started = true;
+                initial.session_played = vec![played("a", "Alice")];
+                initial.playlist = vec![item("b", "BV-b", "Bob")];
+            }
+            let mounted = initialize(&mut state, initial);
+            let current = mounted.current_item.as_ref();
+            let command = match transition {
+                "add" => AppStateRequest::AddItem {
+                    schema_version: 1,
+                    item: item("b", "BV-b", "Bob"),
+                    requester_user_id: None,
+                    position: "tail".into(),
+                    requester_name: "Bob".into(),
+                    reset_av_delay: false,
+                    allow_repeat: false,
+                    now: 20.0,
+                },
+                "next" => AppStateRequest::AdvanceToNext {
+                    expected_queue_version: None,
+                    schema_version: 1,
+                    expected_playback_generation: mounted.playback_generation,
+                    reset_av_delay: false,
+                    now: 20.0,
+                },
+                "defer" => AppStateRequest::DeferCurrentItem {
+                    schema_version: 1,
+                    item_id: "a".into(),
+                    expected_item_incarnation_id: current.unwrap().item_incarnation_id.clone(),
+                    expected_playback_generation: mounted.playback_generation,
+                    expected_playlist_item_ids: vec!["b".into()],
+                    target_index: 0,
+                    reset_av_delay: false,
+                    now: 20.0,
+                },
+                "front" => AppStateRequest::MoveToFront {
+                    expected_queue_version: None,
+                    schema_version: 1,
+                    item_id: "b".into(),
+                    reset_av_delay: false,
+                    now: 20.0,
+                },
+                _ => AppStateRequest::SetCurrentItem {
+                    expected_queue_version: None,
+                    schema_version: 1,
+                    item_id: Some("b".into()),
+                    reset_av_delay: false,
+                    now: 20.0,
+                },
+            };
+            let selected = success(state.execute(command)).snapshot.unwrap();
+            assert_eq!(selected.current_item.as_ref().unwrap().id, "b");
+            assert!(!selected.current_item_started);
+            assert!(
+                selected.session_played.iter().all(|e| e.item_id != "b"),
+                "{transition}: selecting a downloading song is not playback"
+            );
+            // Neither unavailable media nor metadata on a paused player is a start.
+            for (duration, now) in [(0.0, 40.0), (100.0, 60.0)] {
+                success(apply_player_status_observation(
+                    &mut state,
+                    selected.playback_generation,
+                    "b",
+                    true,
+                    0.0,
+                    duration,
+                    now,
+                ));
+                assert!(
+                    state
+                        .data
+                        .as_ref()
+                        .unwrap()
+                        .session_played
+                        .iter()
+                        .all(|e| e.item_id != "b")
+                );
+            }
+            let started = success(apply_player_status_observation(
+                &mut state,
+                selected.playback_generation,
+                "b",
+                false,
+                0.0,
+                100.0,
+                120.0,
+            ));
+            assert!(started.effects.write_session_played);
+            let snapshot = started.snapshot.unwrap();
+            let entry = snapshot
+                .session_played
+                .iter()
+                .find(|e| e.item_id == "b")
+                .unwrap();
+            assert_eq!(
+                entry.played_at, 120.0,
+                "{transition}: exclude download wait"
+            );
+            assert_eq!(entry.requester_name, "Bob");
+            for (paused, now) in [(true, 121.0), (false, 122.0)] {
+                success(apply_player_status_observation(
+                    &mut state,
+                    selected.playback_generation,
+                    "b",
+                    paused,
+                    1.0,
+                    100.0,
+                    now,
+                ));
+            }
+            let entries: Vec<_> = state
+                .data
+                .as_ref()
+                .unwrap()
+                .session_played
+                .iter()
+                .filter(|e| e.item_id == "b")
+                .collect();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                entries[0].played_at, 120.0,
+                "pause, resume and repeated reports retain the first start"
+            );
+        }
+    }
+
+    #[test]
+    fn skipping_an_unstarted_song_never_creates_a_played_record() {
+        let mut state = AppState::default();
+        let mut initial = seed();
+        initial.playlist = vec![item("a", "BV-a", "Alice"), item("b", "BV-b", "Bob")];
+        let mounted = initialize(&mut state, initial);
+        let selected = success(state.execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
+            schema_version: 1,
+            expected_playback_generation: mounted.playback_generation,
+            reset_av_delay: false,
+            now: 20.0,
+        }))
+        .snapshot
+        .unwrap();
+        let skipped = success(state.execute(AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
+            schema_version: 1,
+            expected_playback_generation: selected.playback_generation,
+            reset_av_delay: false,
+            now: 30.0,
+        }))
+        .snapshot
+        .unwrap();
+        assert_eq!(skipped.current_item.as_ref().unwrap().id, "b");
+        assert!(skipped.session_played.is_empty());
+        assert!(skipped.history.is_empty());
     }
 
     #[test]
@@ -8987,6 +10010,8 @@ mod tests {
             .item_incarnation_id;
 
         success(state.execute(AppStateRequest::RemoveItem {
+            reset_av_delay: false,
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "a".to_owned(),
             now: 11.0,
@@ -9047,6 +10072,7 @@ mod tests {
             items: vec![played("previous", "Alice")],
         });
         initial.backup = Some(BackupSeed {
+            stable_cycle_cursor: None,
             current_item: Some(item("restored", "BV-restored", "Alice")),
             playlist: vec![item("queued", "BV-queued", "Bob")],
             played_session: Some(SessionArchiveSeed {
@@ -9175,6 +10201,8 @@ mod tests {
             .item_incarnation_id
             .clone();
         success(state.execute(AppStateRequest::RemoveItem {
+            reset_av_delay: false,
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "a".to_owned(),
             now: 11.0,
@@ -9218,6 +10246,8 @@ mod tests {
             .item_incarnation_id;
 
         success(state.execute(AppStateRequest::RemoveItem {
+            reset_av_delay: false,
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "a".to_owned(),
             now: 11.0,
@@ -9571,6 +10601,8 @@ mod tests {
         let (old, old_response) = begin_cache_attempt(&mut state, "a");
         let old_reservation = cache_reservation(&old_response);
         success(state.execute(AppStateRequest::RemoveItem {
+            reset_av_delay: false,
+            expected_queue_version: None,
             schema_version: 1,
             item_id: "a".to_owned(),
             now: 11.0,
@@ -9647,6 +10679,7 @@ mod tests {
         let (queued_token, _) = begin_cache_attempt(&mut state, "b");
 
         success(state.execute(AppStateRequest::ClearPlaylist {
+            expected_queue_version: None,
             schema_version: 1,
             now: 11.0,
         }));
@@ -9889,18 +10922,21 @@ mod tests {
 
     #[test]
     fn added_audio_preselection_survives_admission_and_cache_publication() {
-        for (video_page, parts, ids) in [
+        for (video_page, audio_page, parts, ids) in [
             (
+                2,
                 2,
                 ["Off Vocal", "On Vocal"],
                 ["p1_off_vocal", "p2_on_vocal"],
             ),
             (
                 1,
+                1,
                 ["on vocal", "off vocal"],
                 ["p1_on_vocal", "p2_off_vocal"],
             ),
-            (2, ["伴奏", "原唱"], ["p1_track_1", "p2_track_2"]),
+            (2, 2, ["伴奏", "原唱"], ["p1_track_1", "p2_track_2"]),
+            (1, 2, ["原唱", "伴奏"], ["p1_track_1", "p2_track_2"]),
         ] {
             let mut state = AppState::default();
             initialize(&mut state, seed());
@@ -9916,7 +10952,7 @@ mod tests {
                 requested.available_parts = requested.selected_parts.clone();
                 requested.available_cids = requested.selected_cids.clone();
                 requested.available_durations = requested.selected_durations.clone();
-                let selected_id = ids[video_page as usize - 1];
+                let selected_id = ids[audio_page - 1];
                 requested.selected_audio_variant_id = selected_id.to_owned();
                 // Admission must still discard caller-supplied cached media.
                 let caller_incarnation = "i-00000000000000000000000000000001-0000000000000001";
@@ -10241,5 +11277,136 @@ mod tests {
         assert!(shutdown.committed);
         let after = failure(state.execute(AppStateRequest::Snapshot { schema_version: 1 }));
         assert_eq!(after.status, "uninitialized");
+    }
+    #[test]
+    fn audio_supplement_preserves_program_and_queue_until_explicit_selection() {
+        let mut state = AppState::default();
+        let mut initial = seed();
+        let mut song = item("a", "BV1xx411c7mD", "Alice");
+        song.available_pages = vec![1, 2];
+        song.available_cids = vec![2, 3];
+        song.available_parts = vec!["P1".into(), "P2".into()];
+        song.available_durations = vec![120, 120];
+        initial.current_item = Some(song);
+        initialize(&mut state, initial);
+        let (first, _) = begin_cache_attempt(&mut state, "a");
+        let mut ready = ready_event(
+            &state,
+            "a",
+            first,
+            "video.mp4",
+            &[("p1", "audio.m4a")],
+            "p1",
+        );
+        if let CacheEvent::Ready { audio_variants, .. } = &mut ready {
+            audio_variants[0].insert("page".into(), json!(1));
+        }
+        success(apply_cache(&mut state, "a", first, ready, 11.0));
+        let before = state.data.as_ref().unwrap().snapshot().unwrap();
+        let (token, _) = begin_cache_attempt(&mut state, "a");
+        assert!(state.mark_audio_supplement("a", token, 99).is_err());
+        state.mark_audio_supplement("a", token, 2).unwrap();
+        let mut ready = ready_event(
+            &state,
+            "a",
+            token,
+            "video.mp4",
+            &[("p1", "audio1.m4a"), ("p2", "audio2.m4a")],
+            "p1",
+        );
+        if let CacheEvent::Ready { audio_variants, .. } = &mut ready {
+            for (i, v) in audio_variants.iter_mut().enumerate() {
+                v.insert("page".into(), json!(i + 1));
+            }
+        }
+        let mut malformed = ready.clone();
+        if let CacheEvent::Ready {
+            artifact_set_id, ..
+        } = &mut malformed
+        {
+            *artifact_set_id = "forged".into();
+        }
+        assert!(matches!(
+            apply_cache(&mut state, "a", token, malformed, 12.0),
+            AppStateResponse::Failure(_)
+        ));
+        let completed = success(apply_cache(&mut state, "a", token, ready.clone(), 13.0))
+            .snapshot
+            .unwrap();
+        assert_eq!(completed.playback_generation, before.playback_generation);
+        assert_eq!(completed.playback_program, before.playback_program);
+        assert_eq!(completed.current_item, before.current_item);
+        assert!(completed.playlist.is_empty());
+        assert_eq!(completed.audio_supplements["a"].status, "ready");
+        success(apply_cache(&mut state, "a", token, ready, 14.0));
+        let incarnation = before
+            .current_item
+            .as_ref()
+            .unwrap()
+            .item_incarnation_id
+            .clone();
+        let selected = success(state.execute(AppStateRequest::SetAudioVariant {
+            schema_version: 1,
+            item_id: "a".into(),
+            expected_item_incarnation_id: incarnation.clone(),
+            variant_id: "p2".into(),
+            now: 15.0,
+        }))
+        .snapshot
+        .unwrap();
+        assert_eq!(
+            selected.current_item.as_ref().unwrap().audio_variants.len(),
+            2
+        );
+        assert_eq!(
+            selected
+                .current_item
+                .as_ref()
+                .unwrap()
+                .selected_audio_variant_id,
+            "p2"
+        );
+        assert_eq!(selected.playback_generation, before.playback_generation + 1);
+        let (next, _) = begin_cache_attempt(&mut state, "a");
+        state.mark_audio_supplement("a", next, 2).unwrap();
+        assert!(matches!(
+            apply_cache(
+                &mut state,
+                "a",
+                token,
+                CacheEvent::Failed {
+                    message: "stale".into()
+                },
+                16.0
+            ),
+            AppStateResponse::Failure(_)
+        ));
+        success(apply_cache(
+            &mut state,
+            "a",
+            next,
+            CacheEvent::Failed {
+                message: "failure".into(),
+            },
+            17.0,
+        ));
+        assert_eq!(
+            state
+                .data
+                .as_ref()
+                .unwrap()
+                .find_item("a")
+                .unwrap()
+                .cache_status,
+            "ready"
+        );
+        assert_eq!(
+            state.data.as_ref().unwrap().audio_supplements["a"].status,
+            "failed"
+        );
+        let failure =
+            serde_json::to_value(&state.data.as_ref().unwrap().audio_supplements["a"]).unwrap();
+        assert_eq!(failure["message"], "failure");
+        assert_eq!(failure["cache_attempt_token"], next);
     }
 }

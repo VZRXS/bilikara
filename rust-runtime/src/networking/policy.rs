@@ -164,6 +164,13 @@ pub(super) fn valid_ipv4(value: &str) -> Option<Ipv4Addr> {
     .then_some(address)
 }
 
+/// Include eligible interfaces in diagnostics even when a better QR route exists.
+#[cfg(feature = "native-host")]
+pub(crate) fn lan_interface_address(candidate: &InterfaceAddress) -> Option<Ipv4Addr> {
+    let address = valid_ipv4(&candidate.address)?;
+    role(candidate, address, Platform::parse(std::env::consts::OS)).map(|_| address)
+}
+
 pub fn rank_lan_ipv4_candidates(
     candidates: &[InterfaceAddress],
     route_sources: &[String],
