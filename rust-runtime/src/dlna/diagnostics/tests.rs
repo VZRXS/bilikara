@@ -81,6 +81,85 @@ fn output<'a>(r: &'a Report, name: &str) -> &'a Value {
 }
 
 #[test]
+fn playback_evidence_is_bounded_and_survives_output_rotation_and_reconnect() {
+    let t = trace(1);
+    t.begin_receiver_connection();
+    assert_eq!(t.mark_problem(), None);
+    let id = t.begin_output(&context(), config(None));
+    t.entered(id, 42, EnteredBy::ManualSelect);
+    for i in 0..40 {
+        let poll = TransportPoll {
+            output: id,
+            decision: "observed",
+            state: Some("playing"),
+            receiver_duration_s: Some(100.0),
+            host_duration_s: Some(100.0),
+            receiver_position_s: Some(i as f64),
+            end_duration_source: Some(EndDurationSource::HostOnly),
+            position_advanced: Some(true),
+            position_duration_ratio: None,
+            elapsed_ms: 1,
+            transport_error: None,
+            position_error: None,
+            seen_playing: true,
+            intentional_stop: false,
+        };
+        t.transport_poll(poll.clone());
+        t.end_attempt(
+            EndAttempt {
+                poll,
+                playback_generation: 42,
+                effective_position_s: Some(i as f64),
+                effective_duration_s: 100.0,
+                poll_interval_ms: 2000,
+                delivery_started: true,
+                delivery_complete: true,
+                frozen_samples: 0,
+            },
+            if i == 39 {
+                Ok(vec![])
+            } else {
+                Err(EndCheck::NotAtEnd)
+            },
+        );
+        assert_eq!(t.mark_problem(), Some(id));
+    }
+    t.receiver_end(id, ReceiverEnd::NaturalEnd);
+    let gap = t.begin_gap(
+        id,
+        TransportState::Stopped,
+        crate::dlna::CancellationToken::new(),
+    );
+    for _ in 0..20 {
+        gap.capture(Some(TransportState::Playing));
+    }
+    let second = t.begin_output(&context(), config(None));
+    let transition = t.begin_transition(second).unwrap();
+    transition.start();
+    transition.set_uri();
+    gap.capture(Some(TransportState::Paused));
+    let next = trace(1);
+    next.inherit_history(&t, TraceReplacement::Connection);
+    let archived = next.report();
+    let old = &archived.diagnostics()["cast"]["previous_sessions"][0];
+    assert_eq!(
+        old["evidence"]["problem_marks"].as_array().unwrap().len(),
+        32
+    );
+    assert_eq!(old["recent_outputs"][0]["entered_by"], "manual_select");
+    t.begin_output(&context(), config(None));
+    let report = t.report();
+    let row = &report.diagnostics()["cast"]["recent_outputs"][0];
+    assert_eq!(row["last_polls"].as_array().unwrap().len(), 16);
+    assert_eq!(row["last_polls"][0]["receiver_position_s"], 24.0);
+    assert_eq!(row["end_attempts"][0]["attempt"], 9);
+    assert_eq!(row["end_attempts"][31]["attempt"], 40);
+    assert_eq!(row["end_attempts"][31]["accepted"], true);
+    assert_eq!(row["eof_gap"]["states"].as_array().unwrap().len(), 16);
+    assert_eq!(row["eof_gap"]["dropped_states"], 5);
+}
+
+#[test]
 fn empty_204_description_has_its_own_code_and_other_failures_keep_theirs() {
     let gate = DlnaError::new(ErrorCode::AuthorizationRequired).status(204);
     assert_eq!(gate.code.as_str(), "authorization_required");

@@ -653,6 +653,21 @@ pub(super) fn route(
             ));
         }
         validate_cast_request(app, context, method, body)?;
+        if path == "/api/cast/mark-problem" {
+            if !body.as_object().is_some_and(serde_json::Map::is_empty) {
+                return Err(ApiError::invalid("Expected an empty problem marker"));
+            }
+            let output = app
+                .native()
+                .cast
+                .trace
+                .as_ref()
+                .and_then(|t| t.mark_problem())
+                .ok_or_else(|| {
+                    ApiError::new(409, "cast_report_unavailable", "No cast output yet")
+                })?;
+            return Ok(json!({"accepted":true,"output":output}));
+        }
         if path == "/api/cast/command"
             && matches!(
                 body["command"].as_str(),

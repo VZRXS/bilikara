@@ -1709,6 +1709,25 @@ fn receiver_lifecycle_pause_seek_next_natural_end_disconnect_and_cancellation() 
     let second = host.wait(established(first))["cast"]["generation"]
         .as_u64()
         .unwrap();
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let manual = trace.report();
+    assert_eq!(
+        manual.diagnostics()["cast"]["output"]["entered_by"],
+        "manual_next"
+    );
+    assert_eq!(
+        manual.diagnostics()["cast"]["previous_output"]["ended_by"],
+        "manual"
+    );
+    assert!(manual.diagnostics()["cast"]["previous_output"]["eof_gap"].is_null());
+    {
+        let s = receiver.state.lock().unwrap();
+        let play = s.actions.iter().rposition(|a| a == "Play").unwrap();
+        assert_eq!(
+            &s.actions[play - 3..=play],
+            ["Stop", "GetTransportInfo", "SetAVTransportURI", "Play"]
+        );
+    }
     let reads_before_outage = {
         let mut s = receiver.state.lock().unwrap();
         s.fault_on = Some("GetTransportInfo");
@@ -2415,6 +2434,26 @@ fn api_device_revision_permissions_busy_and_live_seek_restart() {
         .unwrap_err()
         .code,
         "forbidden"
+    );
+    assert_eq!(
+        api::dispatch(
+            &host.context,
+            &remote,
+            false,
+            &Method::POST,
+            "/api/cast/mark-problem",
+            "",
+            json!({})
+        )
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+    assert_eq!(
+        host.post("/api/cast/mark-problem", json!({}))
+            .unwrap_err()
+            .code,
+        "cast_report_unavailable"
     );
     let result = host.post("/api/cast/command", request.clone()).unwrap();
     assert_eq!(result["cast"]["devices"][&key]["mode"], "live");

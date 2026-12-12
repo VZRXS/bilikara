@@ -280,6 +280,10 @@
     const discover=discoverButton;
     discover.disabled=Boolean(actions.has(discover)||blocked||snapshot?.connected);
     text(discover,t(discover.hasAttribute("aria-busy")?"purek.working":"cast.discover"));
+    const mark=byId("cast-mark-problem");
+    mark.hidden=!(value.generation>0&&(value.connected||value.phase==="recovering"||waitingForNetwork()))||Boolean(value.self_test?.running);
+    mark.disabled=pending||actions.has(mark);
+    text(mark,t(actions.has(mark)?"purek.working":"cast.markProblem"));
     const cancel=byId("cast-cancel-operation");
     cancel.hidden=!switching()&&(canReconnectFresh()||!["discovering","connecting","recovering"].includes(value.phase));
     cancel.disabled=actions.has(cancel)||(value.phase==="recovering"&&!value.auto_reconnect);
@@ -734,6 +738,10 @@
     });
   });
   discoverButton.addEventListener("click",event=>void action(event.currentTarget,()=>castAction("discover")));
+  byId("cast-mark-problem").addEventListener("click",event=>void action(event.currentTarget,async()=>{
+    await request("/api/cast/mark-problem");
+    setAppMessage(t("cast.problemMarked"));
+  }));
   function cancelCastOperation() {
     const scan=discovering()||switching()&&cast().phase==="idle";
     return action(byId("cast-cancel-operation"), () => castAction("disconnect",

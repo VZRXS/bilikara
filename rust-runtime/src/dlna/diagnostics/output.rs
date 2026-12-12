@@ -21,6 +21,8 @@ pub(super) struct HttpCounts {
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Output {
     pub id: u64,
+    #[serde(flatten)]
+    pub playback: super::playback::PlaybackTrace,
     pub device: String,
     pub cell: Option<Cell>,
     pub skip_reason: Option<SkipReason>,
@@ -72,6 +74,7 @@ impl Output {
     pub fn new(id: u64, device: String, at: u64, config: OutputConfig) -> Self {
         Self {
             id,
+            playback: Default::default(),
             device,
             cell: config.cell,
             skip_reason: None,
@@ -296,9 +299,13 @@ impl Output {
 
     // Compact history only carries typed, non-identifying media facts.
     pub fn summary(&self) -> Value {
-        json!({"id": self.id, "started_ms": self.started_ms, "mode": self.mode,
+        let mut summary = json!({"id": self.id, "started_ms": self.started_ms, "ended_ms":self.ended_ms, "mode": self.mode,
             "reason": self.reason, "preflight": self.preflight, "transition": self.transition,
-            "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")})
+            "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")});
+        if let Value::Object(playback) = json!(self.playback) {
+            summary.as_object_mut().unwrap().extend(playback);
+        }
+        summary
     }
 
     pub fn snapshot(&self, now: u64) -> Value {

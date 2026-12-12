@@ -8,8 +8,8 @@ use crate::dlna::{
         StartRequest, TransportMonitor,
     },
     diagnostics::{
-        self, EndCheck, EndDurationSource, EndGrace, EndMechanism, OutputConfig, TraceReplacement,
-        TransportPoll,
+        self, EndCheck, EndDurationSource, EndGrace, EndMechanism, EndedBy, EnteredBy,
+        OutputConfig, TraceReplacement, TransportPoll,
     },
     discovery,
     dlna_policy::{FileMetadata, PolicyError, TransportState},
@@ -1420,6 +1420,13 @@ async fn play_session(
     let mut prefetched: Option<Prefetch> = None;
     let mut attempted_output = false;
     let mut leaving_show = false;
+    let mut entry = with_app(|app| {
+        Ok(if app.native().cast.reconnect.is_some() {
+            EnteredBy::Reconnect
+        } else {
+            EnteredBy::Initial
+        })
+    })?;
     let cancel_volume = cancel.child_token();
     let declares_volume = renderer.description.rendering_control.is_some();
     update(id, |state| {
@@ -1468,6 +1475,7 @@ async fn play_session(
                 Err(e) => break Err(e),
             }
         }
+        let mut auto_successor: Option<(u64, tokio_util::sync::DropGuard)> = None;
         let mut switch = false;
         let restore_show_pause = std::mem::take(&mut leaving_show);
         let result = async {
@@ -1485,6 +1493,7 @@ async fn play_session(
         attempted_output = true;
         output = start_output(
                 OutputContext {
+                    entry,
                     context,
                     id,
                     client: &client,
@@ -1501,6 +1510,7 @@ async fn play_session(
             )
             .await?;
         attempted_output = output.is_some();
+        if attempted_output { entry = EnteredBy::Restart; }
         if let Some(started) = output.as_ref().filter(|_| restore_show_pause) {
             update(id, |s| {
                 s.control = s.control.take().or((paused && started.playback_generation == position.0).then_some(Control::Pause));
@@ -1546,6 +1556,7 @@ async fn play_session(
             let enabled = with_app(|app| Ok(app.native().cast.output_enabled))?;
             if !enabled {
                 if let Some(mut previous) = output.take() {
+                    trace.ended(previous.id, EndedBy::Manual);
                     // Stop is best effort: a receiver fault must not revoke the room.
                     let _ = record(trace, connection, Some(previous.id), soap(client.stop(cancel)).await);
                     if let Some(live) = previous.live.take() { live.stop().await; }
@@ -1611,13 +1622,19 @@ async fn play_session(
                 attempted_output = true;
                 failure_stage = "media_preparation";
                 let cached = take_prefetch(&mut prefetched, cancel).await;
-                output = start_output(OutputContext { context, id, client: &client,
+                // A selection while waiting for cache can replace the reserved head.
+                if let Some((generation, _)) = &auto_successor {
+                    entry = if *generation == position.0 { EnteredBy::AutoAdvance } else { EnteredBy::ManualSelect };
+                }
+                output = start_output(OutputContext { entry, context, id, client: &client,
                     endpoint: &endpoint, files: files.clone(), trace, connection, cancel, stop },
                     session_generation, position, cached).await?;
                 let Some(started) = &output else {
                     attempted_output = false;
                     continue;
                 };
+                drop(auto_successor.take());
+                entry = EnteredBy::Restart;
                 update(id, |s| {
                     s.control = s.control.take().or((paused && started.playback_generation == position.0).then_some(Control::Pause));
                     s.control_busy = s.control.is_some();
@@ -1713,7 +1730,7 @@ async fn play_session(
                         failure_stage = "control";
                         update(id, |s| s.switching_track = true);
                         let result = replace_file_track(
-                            &OutputContext { context, id, client: &client, endpoint: &endpoint,
+                            &OutputContext { entry: EnteredBy::Restart, context, id, client: &client, endpoint: &endpoint,
                                 files: files.clone(), trace, connection, cancel, stop },
                             out, playback_generation, &variant,
                         ).await;
@@ -1817,6 +1834,12 @@ async fn play_session(
                         if let Some(live) = out.live.take() {
                             live.stop().await;
                         }
+                        entry = match control {
+                            Control::Next => EnteredBy::ManualNext,
+                            Control::ProgramChanged => EnteredBy::ManualSelect,
+                            _ => EnteredBy::Restart,
+                        };
+                        trace.ended(out.id, if next { EndedBy::Manual } else { EndedBy::Interrupted });
                         trace.complete_output(out.id, Default::default());
                         endpoint.clear_generation();
                         output = None;
@@ -1829,6 +1852,7 @@ async fn play_session(
                         failure_stage = "media_preparation";
                         output = start_output(
                                 OutputContext {
+                                    entry,
                                     context,
                                     id,
                                     client: &client,
@@ -1851,6 +1875,7 @@ async fn play_session(
                             attempted_output = false;
                             continue;
                         }
+                        entry = EnteredBy::Restart;
                         if retain_pause {
                             update(id, |s| {
                                 s.control = Some(Control::Pause);
@@ -2028,18 +2053,27 @@ async fn play_session(
                 if let Some(room) = room.as_mut() {
                     room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
                 }
-                if terminal {
-                    end_duration.source = end_duration.source_for(out.receiver_position);
+                end_duration.source = end_duration.source_for(out.receiver_position);
+                if !terminal {
+                    let tail = measured_now.filter(|p| sample.state == Some(TransportState::Playing)
+                        && !out.intentional_stop && !out.paused && transport_observed_at >= out.seek_settles
+                        && out.last_position.is_some_and(|relative| relative > 0.0)
+                        && end_duration.in_tail(*p));
+                    out.end_progress.tail.observe(tail, transport_observed_at);
+                }
+                let tail_playing = !terminal && out.end_progress.tail.count > 0;
+                if terminal || tail_playing {
                     poll.end_duration_source = Some(end_duration.source);
-                } else if out.paused || out.intentional_stop {
+                }
+                if !terminal && (out.paused || out.intentional_stop) {
                     out.end_progress = EndProgress::default();
-                } else {
+                } else if !terminal {
                     out.end_progress.observe(sample.state, measured_now, Instant::now());
                 }
                 poll.receiver_duration_s = out.receiver_duration;
                 poll.host_duration_s = (out.duration > 0.0).then_some(out.duration);
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
-                trace.transport_poll(poll);
+                trace.transport_poll(poll.clone());
                 // A healthy transport with missing/constant position is not an
                 // unreachable receiver. Use the actual keyframe clock for live.
                 if !transport_failed && out.clock_running && !out.paused && !out.position_usable {
@@ -2074,56 +2108,84 @@ async fn play_session(
                         out.seen_playing = true;
                         stopped = 0;
                     }
-                    if matches!(state, TransportState::Stopped | TransportState::NoMedia) {
+                    if terminal || tail_playing {
                         let observed = sample.operation.as_ref().is_some_and(|op| op.result.as_ref().is_ok_and(|observed| *observed == state));
+                        let delivery = endpoint.diagnostics();
+                        let delivery_started = delivery.generation == Some(out.generation) && delivery.bytes_written > 0;
+                        let delivered = delivery_started && delivery.delivery_complete;
+                        let progress = (terminal && terminal_reset).then(|| out.end_progress.fresh(transport_observed_at)).flatten();
+                        let tail = &out.end_progress.tail;
+                        // Only a missing/reset terminal clock may borrow the last measured tail.
+                        // A new positive RelTime outside the window always takes precedence.
+                        let measured_tail = measured_now.or_else(|| {
+                            (terminal && terminal_reset).then(|| tail.recent(transport_observed_at)).flatten()
+                        }).filter(|p| end_duration.in_tail(*p));
+                        let receiver = measured_now.or(measured_tail).or(progress.map(|sample| sample.position));
+                        let fallback = (terminal && terminal_reset && out.receiver_position.is_none()
+                            && out.end_progress.playing_recently(transport_observed_at)).then_some(old_position);
+                        let attempt = diagnostics::EndAttempt {
+                            poll,
+                            playback_generation: out.playback_generation,
+                            effective_position_s: receiver.or(fallback),
+                            effective_duration_s: end_duration.endpoint(),
+                            poll_interval_ms: poll_interval.as_millis() as u64,
+                            delivery_started,
+                            delivery_complete: delivered,
+                            frozen_samples: tail.count,
+                        };
                         let check = if !observed { Err(EndCheck::NotObserved) }
-                            else if position_failed { Err(EndCheck::PositionFailed) }
                             else if out.paused || out.intentional_stop { Err(EndCheck::Paused) }
                             else if !out.seen_playing { Err(EndCheck::NotSeenPlaying) }
                             else if Instant::now() < out.seek_settles { Err(EndCheck::SeekSettling) }
+                            else if !delivery_started { Err(EndCheck::DeliveryIncomplete) }
+                            else if terminal && measured_tail.is_some() {
+                                Ok(if delivered { vec![EndGrace::TailStop] } else { vec![EndGrace::TailStop, EndGrace::DeliveryWaived] })
+                            }
+                            else if position_failed { Err(EndCheck::PositionFailed) }
+                            else if tail_playing {
+                                if !delivered { Err(EndCheck::DeliveryIncomplete) }
+                                else if tail.frozen(transport_observed_at) { Ok(vec![EndGrace::FrozenPosition]) }
+                                else { Err(EndCheck::FreezePending) }
+                            }
                             else {
-                                let delivery = endpoint.diagnostics();
-                                if delivery.generation != Some(out.generation) || delivery.bytes_written == 0 {
-                                    Err(EndCheck::DeliveryIncomplete)
-                                } else {
-                                    let progress = terminal_reset.then(|| out.end_progress.fresh(transport_observed_at)).flatten();
-                                    EndPosition {
-                                        receiver: measured_now.or(progress.map(|sample| sample.position)),
-                                        playing: progress.filter(|sample| sample.continuous_playing)
-                                            .map(|sample| (sample.position, sample.at)),
-                                        duration: end_duration,
-                                        host_fallback: (terminal_reset && out.receiver_position.is_none()
-                                            && out.end_progress.playing_recently(transport_observed_at)).then_some(old_position),
-                                    }.at_end(transport_observed_at, poll_interval, delivery.delivery_complete)
-                                }
+                                EndPosition {
+                                    receiver,
+                                    playing: progress.filter(|sample| sample.continuous_playing)
+                                        .map(|sample| (sample.position, sample.at)),
+                                    duration: end_duration,
+                                    host_fallback: fallback,
+                                }.at_end(transport_observed_at, poll_interval, delivered)
                             };
-                        out.end_progress.stopped();
+                        if terminal { out.end_progress.stopped(); }
+                        // Exactly one generation-checked commit path for either observation.
                         match check {
-                            Err(check) => trace.song_end_check(out.playback_generation, Err(check)),
+                            Err(reason) => trace.end_attempt(attempt, Err(reason)),
                             Ok(grace) => {
                                 let advanced = finish_song(id, out.playback_generation);
                                 if !matches!(advanced, Ok(true)) {
-                                    trace.song_end_check(out.playback_generation, Err(EndCheck::FinishRejected));
-                                }
-                                if advanced? {
-                                    trace.song_end_check(out.playback_generation, Ok(grace));
-                                    trace.receiver_end(out.id, diagnostics::ReceiverEnd::NaturalEnd);
-                                    if let Some(live) = out.live.take() { live.stop().await; }
-                                    endpoint.clear_generation();
-                                    output = None;
-                                    attempted_output = false;
-                                    if let Some((key, stopping, _)) = &prefetched
-                                        && !with_app(|app| Ok(app.native_cast_input()?.current_item
-                                            .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
-                                    {
-                                        stopping.store(true, Ordering::Release);
-                                        let _ = take_prefetch(&mut prefetched, cancel).await;
-                                    }
+                                    trace.end_attempt(attempt, Err(EndCheck::FinishRejected));
+                                    advanced?;
                                     continue;
                                 }
+                                trace.end_attempt(attempt, Ok(grace));
+                                trace.receiver_end(out.id, diagnostics::ReceiverEnd::NaturalEnd);
+                                let gap = trace.begin_gap(out.id, state, cancel.child_token());
+                                auto_successor = Some((out.playback_generation.saturating_add(1), observe_eof_gap(client.clone(), gap)));
+                                if let Some(live) = out.live.take() { live.stop().await; }
+                                endpoint.clear_generation();
+                                output = None;
+                                attempted_output = false;
+                                if let Some((key, stopping, _)) = &prefetched
+                                    && !with_app(|app| Ok(app.native_cast_input()?.current_item
+                                        .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
+                                {
+                                    stopping.store(true, Ordering::Release);
+                                    let _ = take_prefetch(&mut prefetched, cancel).await;
+                                }
+                                continue;
                             }
                         }
-                        if !out.intentional_stop { stopped = stopped.saturating_add(1); }
+                        if terminal && !out.intentional_stop { stopped = stopped.saturating_add(1); }
                     }
                 }
                 let silent = receiver_silent(last_response, poll_failures, Instant::now());
@@ -2200,6 +2262,7 @@ async fn play_session(
                     live.stop().await;
                 }
                 output_ids.insert(previous.generation, previous.id);
+                trace.ended(previous.id, EndedBy::Error);
                 trace.complete_output(previous.id, Default::default());
             } else if rejected_delivery {
                 let _ = record(trace, connection, None, soap(client.stop(cancel)).await);
@@ -2243,7 +2306,12 @@ async fn play_session(
                 Some("cast_receiver_stalled") => {
                     trace.receiver_end(out.id, diagnostics::ReceiverEnd::Stalled)
                 }
-                _ => trace.complete_output(out.id, Default::default()),
+                _ => {
+                    if result.is_err() && !cancel.is_cancelled() {
+                        trace.ended(out.id, EndedBy::Error);
+                    }
+                    trace.complete_output(out.id, Default::default());
+                }
             }
         }
         endpoint.clear_generation();
@@ -2536,9 +2604,17 @@ async fn play_show(
                     s.playback_generation = input.playback_generation;
                     s.phase = Phase::Connecting;
                     app.native().revision += 1;
-                    Ok(Some(app.native().cast.generation))
+                    let cast = &app.native().cast;
+                    let cause = if cast.reconnect.is_some() {
+                        EnteredBy::Reconnect
+                    } else if *attempted_output {
+                        EnteredBy::Restart
+                    } else {
+                        EnteredBy::Initial
+                    };
+                    Ok(Some((cast.generation, cast.playback_generation, cause)))
                 })?;
-                let Some(generation) = generation else {
+                let Some((generation, playback_generation, cause)) = generation else {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     continue;
                 };
@@ -2553,6 +2629,7 @@ async fn play_show(
                         preflight: Default::default(),
                     },
                 );
+                trace.entered(output, playback_generation, cause);
                 output_ids.insert(generation, output);
                 let sinks =
                     query_capabilities(client, id, trace, connection, Some(output), cancel).await;
@@ -2586,6 +2663,7 @@ async fn play_show(
                         return Ok(ShowExit::Refused(reason));
                     }
                 };
+                trace.prepared(output, false);
                 trace.output_preflight(output, show.preflight.clone());
                 let published =
                     match endpoint.publish_live(generation, show.stream.clone(), TsMime::Mp2t) {
@@ -2950,6 +3028,75 @@ fn advance_locked(app: &mut crate::app_state::AppState, generation: u64) -> Resu
 const END_SAMPLE_MAX_AGE: Duration = Duration::from_secs(6);
 const END_POSITION_MARGIN: f64 = 3.0;
 const END_GRACE_MAX: f64 = 6.0;
+const TAIL_MIN_RATIO: f64 = 0.95;
+const FREEZE_MIN_SAMPLES: u32 = 4;
+const FREEZE_MIN_TIME: Duration = Duration::from_secs(6);
+
+// Only real, consecutive PLAYING observations count. The display clock
+// deliberately keeps running when the receiver clock stalls.
+#[derive(Default)]
+struct TailRun {
+    last: Option<(f64, Instant)>,
+    since: Option<Instant>,
+    count: u32,
+}
+
+impl TailRun {
+    fn observe(&mut self, position: Option<f64>, at: Instant) {
+        let Some(position) = position else {
+            *self = Self::default();
+            return;
+        };
+        if !self
+            .last
+            .is_some_and(|(p, seen)| p == position && recent_end_sample(at, seen))
+        {
+            self.since = Some(at);
+            self.count = 0;
+        }
+        self.last = Some((position, at));
+        self.count = self.count.saturating_add(1);
+    }
+
+    fn recent(&self, now: Instant) -> Option<f64> {
+        self.last
+            .filter(|(_, seen)| recent_end_sample(now, *seen))
+            .map(|(p, _)| p)
+    }
+
+    fn frozen(&self, now: Instant) -> bool {
+        self.count >= FREEZE_MIN_SAMPLES
+            && self.recent(now).is_some()
+            && self
+                .since
+                .is_some_and(|at| now.saturating_duration_since(at) >= FREEZE_MIN_TIME)
+    }
+}
+
+fn observe_eof_gap(
+    client: Arc<ControlClient>,
+    gap: diagnostics::EofGap,
+) -> tokio_util::sync::DropGuard {
+    let guard = gap.cancel.clone().drop_guard();
+    tokio::spawn(async move {
+        // Bound diagnostic traffic even if the successor never becomes ready.
+        for i in 0..16 {
+            let delay = if i < 4 {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(2)
+            };
+            tokio::select! {
+                biased;
+                _ = gap.cancel.cancelled() => break,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            let poll = client.get_transport_info(&gap.cancel).await;
+            gap.capture(poll.result.ok());
+        }
+    });
+    guard
+}
 
 #[derive(Clone, Copy)]
 struct EndSample {
@@ -2960,6 +3107,7 @@ struct EndSample {
 
 #[derive(Default)]
 struct EndProgress {
+    tail: TailRun,
     previous: Option<EndSample>,
     advancing: Option<EndSample>,
     last_playing: Option<Instant>,
@@ -3013,6 +3161,7 @@ impl EndProgress {
     }
 
     fn stopped(&mut self) {
+        self.tail = TailRun::default();
         self.last_playing = None;
         self.sender_clock_gap = true;
         self.previous = None;
@@ -3036,6 +3185,27 @@ struct EndDuration {
 }
 
 impl EndDuration {
+    fn endpoint(&self) -> f64 {
+        if self.source == EndDurationSource::ReceiverStrictBeyondHost {
+            self.position_limit
+        } else {
+            self.seconds
+        }
+    }
+
+    fn in_tail(&self, position: f64) -> bool {
+        let end = self.endpoint();
+        let overshoot = if self.receiver_is_longer() && end == self.seconds {
+            self.host_overshoot()
+        } else {
+            END_POSITION_MARGIN
+        };
+        end > 0.0
+            && position >= end * TAIL_MIN_RATIO
+            && end - position <= END_GRACE_MAX
+            && position <= end + overshoot
+    }
+
     fn receiver_is_longer(&self) -> bool {
         matches!(
             self.source,
@@ -3275,6 +3445,7 @@ fn check_session(
 
 #[derive(Clone)]
 struct OutputContext<'a> {
+    entry: EnteredBy,
     context: &'a Arc<HostContext>,
     id: u64,
     client: &'a ControlClient,
@@ -3286,7 +3457,7 @@ struct OutputContext<'a> {
     stop: &'a Arc<AtomicBool>,
 }
 async fn start_output(
-    resources: OutputContext<'_>,
+    mut resources: OutputContext<'_>,
     session_generation: u64,
     anchor: (u64, f64),
     mut cached: Option<(String, media::Prepared)>,
@@ -3315,6 +3486,9 @@ async fn start_output(
             return Ok(None);
         };
         let generation = input.playback_generation;
+        if matches!(resources.entry, EnteredBy::AutoAdvance) && generation != anchor.0 {
+            resources.entry = EnteredBy::ManualSelect;
+        }
         let position = if generation == anchor.0 {
             anchor.1
         } else {
@@ -3341,6 +3515,11 @@ async fn start_output(
             }
             result = &mut attempt => result,
         };
+        if result.is_err() {
+            resources
+                .trace
+                .failed_start(generation, cancel.is_cancelled());
+        }
         // The first attempt has already retired its producer and URI. Retry the
         // same anchor only while this connection still owns this program.
         let fallback = result.as_ref().err().and_then(|e| match e.code.as_str() {
@@ -3360,12 +3539,14 @@ async fn start_output(
                     && s.fallback_to_file(fallback))
             })?
         {
+            resources.entry = EnteredBy::AutoFallback;
             continue;
         }
         let after = with_app(|app| app.native_cast_input())?;
         if resources.cancel.is_cancelled() || generation == after.playback_generation {
             return result.map(Some);
         }
+        resources.entry = EnteredBy::ManualSelect;
         // A playlist edit can win while mux/Set/Play is in flight. Retire that
         // output and prepare the latest AppState program, retaining ownership.
         if let Ok(mut out) = result {
@@ -3390,6 +3571,7 @@ async fn start_output_once(
     cached: Option<(String, media::Prepared)>,
 ) -> Result<Output, ApiError> {
     let OutputContext {
+        entry,
         context,
         id,
         client,
@@ -3443,6 +3625,8 @@ async fn start_output_once(
             preflight: Default::default(),
         },
     );
+    trace.entered(output_id, snap.playback_generation, entry);
+    let mut prefetch_hit = false;
     for event in endpoint
         .diagnostics()
         .stages
@@ -3493,7 +3677,10 @@ async fn start_output_once(
         let prepared = match cached.filter(|(key, prepared)| {
             *key == media_key(&item) && position == 0.0 && prepared.baked == wanted
         }) {
-            Some((_, prepared)) => prepared,
+            Some((_, prepared)) => {
+                prefetch_hit = true;
+                prepared
+            }
             None => media::file(
                 context.clone(),
                 files,
@@ -3529,6 +3716,7 @@ async fn start_output_once(
         }
         .map_err(|_| error("cast_publish_failed"))?
     };
+    trace.prepared(output_id, prefetch_hit);
     let sinks = query_capabilities(client, id, trace, connection, Some(output_id), cancel).await;
     let auto_live = mode == Mode::Live
         && matches!(
@@ -4410,6 +4598,39 @@ mod tests {
                 EndDurationSource::HostOnMismatch
             );
         }
+    }
+
+    #[test]
+    fn tail_requires_real_consecutive_samples_and_respects_the_credible_timeline() {
+        let mut duration = EndDuration::select(120.0, Some(36000.0));
+        assert!(!duration.in_tail(113.99));
+        assert!(duration.in_tail(114.0));
+        assert!(!duration.in_tail(150.0));
+        duration.source = duration.source_for(Some(150.0));
+        assert!(!duration.in_tail(120.0));
+        assert!(duration.in_tail(35999.0));
+        assert!(!EndDuration::select(120.0, Some(60.0)).in_tail(60.0));
+        assert!(!EndDuration::select(30.0, None).in_tail(28.0));
+        assert!(!EndDuration::select(0.0, None).in_tail(1.0));
+
+        let mut tail = TailRun::default();
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
+        for second in [0, 1, 2, 3] {
+            tail.observe(Some(119.0), at(second));
+            assert!(!tail.frozen(at(second)));
+        }
+        tail.observe(Some(119.5), at(4));
+        assert_eq!(tail.count, 1);
+        for second in [6, 8, 10] {
+            tail.observe(Some(119.5), at(second));
+            assert_eq!(tail.frozen(at(second)), second == 10);
+        }
+        assert_eq!(tail.recent(at(17)), None);
+        tail.observe(Some(119.5), at(17));
+        assert_eq!(tail.count, 1);
+        tail.observe(None, at(18));
+        assert_eq!(tail.recent(at(18)), None);
     }
 
     #[test]

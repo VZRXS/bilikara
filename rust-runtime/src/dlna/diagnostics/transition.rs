@@ -99,6 +99,8 @@ struct Sample {
 struct Window {
     #[serde(skip)]
     stop: Option<Instant>,
+    #[serde(skip)]
+    gap: Option<super::EofGap>,
     states: VecDeque<Sample>,
     dropped_states: u64,
     first_get_since_stop_ms: Option<u64>,
@@ -119,12 +121,23 @@ impl Serialize for TransitionTrace {
 }
 
 impl TransitionTrace {
+    pub(super) fn after_gap(gap: Option<super::EofGap>) -> Self {
+        Self(Arc::new(Mutex::new(Window {
+            gap,
+            ..Default::default()
+        })))
+    }
     pub(crate) fn start(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stop
-            .get_or_insert_with(Instant::now);
+        let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(gap) = &w.gap {
+            gap.stop();
+        }
+        w.stop.get_or_insert_with(Instant::now);
+    }
+    pub(crate) fn set_uri(&self) {
+        if let Some(gap) = self.0.lock().unwrap_or_else(|e| e.into_inner()).gap.take() {
+            gap.set_uri();
+        }
     }
     pub(crate) fn capture(&self, state: Option<TransportState>) {
         let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());

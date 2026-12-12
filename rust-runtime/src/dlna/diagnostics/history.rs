@@ -43,6 +43,7 @@ pub(super) struct SessionEnd {
     reason: &'static str,
     end_mechanism: Option<EndMechanism>,
     evidence: SessionEvidence,
+    recent_outputs: Vec<Value>,
     stage: &'static str,
     stages: VecDeque<StageSummary>,
 }
@@ -160,6 +161,7 @@ impl State {
             ended_at_ms,
             end_mechanism: self.evidence.end_mechanism,
             evidence: self.evidence.clone(),
+            recent_outputs: self.outputs.iter().map(Output::summary).collect(),
             reason,
             stage,
             stages: self.recent.clone(),

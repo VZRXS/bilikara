@@ -390,6 +390,9 @@ impl ControlClient {
             });
             // A receiver can pull as soon as SetURI arrives, or wait for Play.
             // A slow SetURI acknowledgement must not consume the latter's window.
+            if let Some(trace) = transition {
+                trace.set_uri();
+            }
             let play_sent = self
                 .set_and_play(request.uri, &metadata, cancel, stages)
                 .await?;

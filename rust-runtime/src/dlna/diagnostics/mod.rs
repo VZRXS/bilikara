@@ -7,6 +7,8 @@
 mod evidence;
 use evidence::SessionEvidence;
 pub(crate) use evidence::{EndCheck, EndDurationSource, EndGrace, EndMechanism, TransportPoll};
+mod playback;
+pub(crate) use playback::{EndAttempt, EndedBy, EnteredBy, EofGap};
 mod history;
 pub(crate) use history::TraceReplacement;
 use history::{ArchiveState, SessionEnd, StageSummary};
@@ -771,8 +773,8 @@ impl SessionTrace {
     }
     pub(crate) fn begin_transition(&self, output: u64) -> Option<TransitionTrace> {
         let mut s = self.lock();
+        let trace = TransitionTrace::after_gap(Self::previous_gap(&s, output));
         let o = s.outputs.iter_mut().find(|o| o.id == output)?;
-        let trace = TransitionTrace::default();
         o.transition = Some(trace.clone());
         Some(trace)
     }
@@ -813,6 +815,11 @@ impl SessionTrace {
     pub fn receiver_end(&self, output: u64, reason: ReceiverEnd) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.receiver_end = Some(reason);
+            o.playback.ended_by = Some(if reason == ReceiverEnd::NaturalEnd {
+                EndedBy::NaturalEof
+            } else {
+                EndedBy::Error
+            });
             o.failure = (reason != ReceiverEnd::NaturalEnd).then_some(Failure::Interrupted);
             o.terminal = true;
             o.ended_ms = Some(ms(self.elapsed()));
@@ -825,6 +832,7 @@ impl SessionTrace {
             return;
         };
         o.user_answers = answers;
+        o.playback.ended_by.get_or_insert(EndedBy::Interrupted);
         o.terminal = true;
         o.ended_ms = Some(ms(self.elapsed()));
         let cell = o.clone();

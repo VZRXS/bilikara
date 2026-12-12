@@ -89,6 +89,11 @@ counting omissions in `dropped_stages`, like T2's returned stage retention.
 It also retains 128 device projections, six connection summaries, two output
 summaries, five matrix cells, 24 actions/output, 16 disconnects/output, 32
 transport states/output, 32 interface classes and eight unique S0–S7 results.
+The last 32 output summaries retain entry and exit causes, preparation facts,
+16 trailing polls, 32 numbered end decisions and 16 EOF gap states per output.
+A reconnect archives the last two summaries alongside the session evidence.
+Problem markers contain only elapsed milliseconds, output ID and playback
+generation. The session retains the last 32 markers.
 Known MIME classes are a fixed enum set. Counters saturate. Output aggregate
 counts and final classification continue updating even when stage retention
 fills. Source-buffer omissions and broadcast lag are distinct fields

@@ -1,6 +1,153 @@
 use super::*;
 
 #[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; file/live delivery and receiver clock"]
+fn tail_eof_advances_once_and_preserves_transition_evidence() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for scenario in [
+        "frozen",
+        "live_frozen",
+        "stopped",
+        "reset",
+        "freeze_then_stop",
+    ] {
+        let host = Host::new();
+        let receiver = Receiver::new();
+        let frozen = matches!(scenario, "frozen" | "live_frozen");
+        if scenario == "live_frozen" {
+            host.connect(receiver.renderer());
+        } else {
+            host.connect_file(receiver.renderer());
+        }
+        let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+        // The fixture reports RelTime zero. Live starts at its actual first keyframe,
+        // while a T3 file uses the receiver timeline directly.
+        let before = host.wait(|s| {
+            s["cast"]["receiver_state"] == "playing"
+                && trace.report().diagnostics()["cast"]["output"]["last_polls"][0]["state"]
+                    == "playing"
+        });
+        let origin = if scenario == "live_frozen" {
+            trace.report().diagnostics()["cast"]["output"]["last_polls"][0]["receiver_position_s"]
+                .as_f64()
+                .unwrap()
+        } else {
+            0.0
+        };
+        assert_eq!(before["cast"]["duration"], 120.0 + origin);
+        let marked = host.post("/api/cast/mark-problem", json!({})).unwrap();
+        assert!(
+            host.post(
+                "/api/cast/mark-problem",
+                json!({"url":"https://private.test/?token=secret"})
+            )
+            .is_err()
+        );
+        {
+            let mut s = receiver.state.lock().unwrap();
+            s.position = 115;
+            if scenario == "stopped" {
+                s.state = "STOPPED";
+            }
+        }
+        if matches!(scenario, "reset" | "freeze_then_stop") {
+            let count = if scenario == "reset" { 1 } else { 3 };
+            host.wait(|s| {
+                assert_eq!(s["current_item"]["id"], "song-one");
+                trace.report().diagnostics()["cast"]["output"]["end_attempts"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+                    >= count
+            });
+            let mut s = receiver.state.lock().unwrap();
+            s.position = 0;
+            s.state = if scenario == "reset" {
+                "NO_MEDIA_PRESENT"
+            } else {
+                "STOPPED"
+            };
+        }
+        let next = host.wait(|s| {
+            assert_ne!(s["cast"]["phase"], "recovering", "{scenario}");
+            assert_eq!(s["cast"]["connected"], true);
+            s["current_item"]["id"] == "song-two"
+                && s["cast"]["phase"] == "active"
+                && s["cast"]["receiver_state"] == "playing"
+        });
+        assert_eq!(
+            next["playback_generation"],
+            before["playback_generation"].as_u64().unwrap() + 1
+        );
+        assert!(next["queue_version"].is_string());
+        assert_ne!(next["queue_version"], before["queue_version"]);
+        let remaining = with_app(|app| Ok(app.native_core_snapshot()?.playlist)).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "song-three");
+        let history = with_app(|app| Ok(app.native_core_snapshot()?.session_played)).unwrap();
+        assert_eq!(
+            history.iter().filter(|h| h.item_id == "song-one").count(),
+            1
+        );
+        let report = trace.report();
+        let cast = &report.diagnostics()["cast"];
+        let first = &cast["recent_outputs"][0];
+        assert_eq!(first["id"], marked["output"]);
+        assert_eq!(
+            first["mode"],
+            if scenario == "live_frozen" {
+                "live"
+            } else {
+                "file"
+            }
+        );
+        assert_eq!(first["entered_by"], "initial");
+        assert_eq!(first["ended_by"], "natural_eof");
+        assert!(first["preparation_ms"].is_u64());
+        assert!(first["eof_gap"]["stop_ms"].is_u64());
+        assert!(
+            first["eof_gap"]["set_uri_ms"].as_u64().unwrap()
+                >= first["eof_gap"]["stop_ms"].as_u64().unwrap()
+        );
+        assert!(first["eof_gap"]["states"][0]["since_eof_ms"].is_u64());
+        let checks = first["end_attempts"].as_array().unwrap();
+        let accepted = checks.last().unwrap();
+        assert_eq!(checks.iter().filter(|c| c["accepted"] == true).count(), 1);
+        assert_eq!(accepted["attempt"], checks.len());
+        assert_eq!(accepted["effective_position_s"], 115.0 + origin);
+        assert_eq!(accepted["effective_duration_s"], 120.0);
+        assert_eq!(accepted["delivery_complete"], true);
+        assert_eq!(
+            accepted["grace"][0],
+            if frozen {
+                "frozen_position"
+            } else {
+                "tail_stop"
+            }
+        );
+        if frozen {
+            assert_eq!(checks[0]["rejection"], "freeze_pending");
+            assert!(accepted["frozen_samples"].as_u64().unwrap() >= 4);
+        }
+        assert_eq!(
+            first["last_polls"].as_array().unwrap().last().unwrap()["state"],
+            accepted["poll"]["state"]
+        );
+        assert_eq!(cast["output"]["entered_by"], "auto_advance");
+        assert!(cast["output"]["prefetch_hit"].is_boolean());
+        let mark = &cast["session_evidence"]["problem_marks"][0];
+        assert!(mark["at_ms"].is_u64());
+        assert_eq!(mark["output"], first["id"]);
+        assert_eq!(mark["playback_generation"], before["playback_generation"]);
+        for secret in ["http://", "https://", "?token=", "fixture-host", "song-one"] {
+            assert!(!cast.to_string().contains(secret), "{secret}");
+        }
+    }
+}
+
+#[test]
 fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
@@ -684,6 +831,8 @@ fn http_refusal_retries_as_file_only_in_automatic_mode() {
                 assert_eq!(outputs.len(), 2);
                 assert_eq!(outputs[1]["mode"], "file");
                 assert_eq!(outputs[1]["reason"], "auto_fallback_rejected");
+                assert_eq!(outputs[0]["ended_by"], "error");
+                assert_eq!(outputs[1]["entered_by"], "auto_fallback");
             } else {
                 assert_eq!(outputs.len(), 1);
                 assert_eq!(outputs[0]["reason"], "manual");
@@ -1296,6 +1445,18 @@ fn playlist_program_changes_keep_receiver_session() {
         assert_eq!(snap["cast"]["operation_id"], 1);
         assert_eq!(snap["cast"]["owns_playback"], true);
         assert!(snap["cast"]["resume"].is_null());
+        if matches!(action, "set" | "remove") {
+            let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+            let report = trace.report();
+            assert_eq!(
+                report.diagnostics()["cast"]["output"]["entered_by"],
+                "manual_select"
+            );
+            assert_eq!(
+                report.diagnostics()["cast"]["previous_output"]["ended_by"],
+                "manual"
+            );
+        }
         assert!(
             receiver
                 .state

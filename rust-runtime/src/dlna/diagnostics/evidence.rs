@@ -27,6 +27,7 @@ pub(crate) enum EndCheck {
     NotAtEnd,
     DeliveryIncomplete,
     FinishRejected,
+    FreezePending,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -37,6 +38,8 @@ pub(crate) enum EndGrace {
     Ratio,
     PollInterval,
     DeliveryWaived,
+    TailStop,
+    FrozenPosition,
 }
 
 #[derive(Clone, Serialize)]
@@ -63,7 +66,7 @@ pub(crate) enum EndDurationSource {
     Unavailable,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct TransportPoll {
     pub output: u64,
     pub decision: &'static str,
@@ -93,10 +96,11 @@ pub(super) struct SessionEvidence {
     transport_polls: VecDeque<TimedPoll>,
     monitor_disabled: Option<MonitorDisabled>,
     song_ends: VecDeque<SongEnd>,
+    pub(super) problem_marks: VecDeque<super::playback::ProblemMark>,
 }
 
-#[derive(Clone, Serialize)]
-struct TimedPoll {
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct TimedPoll {
     at_ms: u64,
     #[serde(flatten)]
     poll: TransportPoll,
@@ -197,6 +201,12 @@ impl SessionTrace {
         let mut s = self.lock();
         if s.archive_state == ArchiveState::ReceiverConnection {
             s.evidence.end_mechanism.get_or_insert(mechanism);
+            if matches!(mechanism, EndMechanism::User)
+                && let Some(o) = s.outputs.back_mut()
+                && !o.terminal
+            {
+                o.playback.ended_by.get_or_insert(EndedBy::Manual);
+            }
         }
     }
     pub(crate) fn observe_endpoint(&self, endpoint: &super::super::cast_http::CastEndpoint) {
@@ -210,9 +220,6 @@ impl SessionTrace {
         });
     }
     pub(crate) fn song_end_check(&self, generation: u64, result: Result<Vec<EndGrace>, EndCheck>) {
-        if result.as_ref().is_ok_and(Vec::is_empty) {
-            return;
-        }
         let mut s = self.lock();
         let ends = &mut s.evidence.song_ends;
         if ends
@@ -247,6 +254,16 @@ impl SessionTrace {
                 .or((poll.state == Some("unknown")).then_some("unknown_state"))
         {
             s.evidence.monitor_disabled = Some(MonitorDisabled { at_ms, cause });
+        }
+        if let Some(o) = s.outputs.iter_mut().find(|o| o.id == poll.output) {
+            let tail = &mut o.playback.last_polls;
+            if tail.len() == 16 {
+                tail.pop_front();
+            }
+            tail.push_back(TimedPoll {
+                at_ms,
+                poll: poll.clone(),
+            });
         }
         if s.evidence.transport_polls.len() == 8 {
             s.evidence.transport_polls.pop_front();

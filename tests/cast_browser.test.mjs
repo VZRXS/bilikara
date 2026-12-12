@@ -6,6 +6,38 @@ import vm from 'node:vm';
 import {chromium} from 'playwright';
 import {openManage,idle,dictionary,appSection,read} from './cast_browser_support.mjs';
 
+for(const [width,platform] of [[700,'desktop'],[360,'android']])test(`Host cast problem marker stays visible and guarded on ${platform}`,async t=>{
+  const page=await openManage(t,{width,platform});
+  const mark=page.locator('#cast-mark-problem');
+  assert.equal(await mark.isVisible(),false);
+  await page.evaluate(()=>fixture.update({cast:{connected:true,generation:2,phase:'active',owns_playback:true},purek:{connected:true}}));
+  for(const language of ['zh','en','ja']){
+    await page.evaluate(value=>fixture.language(value),language);
+    assert.equal(await mark.innerText(),dictionary[language]['cast.markProblem']);
+    const box=await mark.boundingBox();
+    assert.equal(box.height,44);
+    assert.ok(box.x>=0&&box.x+box.width<=width);
+    assert.deepEqual(await mark.evaluate(n=>[getComputedStyle(n).fontSize,getComputedStyle(n).borderRadius]),['16px','14px']);
+  }
+  await mark.click();
+  await mark.evaluate(node=>node.click());
+  await page.evaluate(()=>fixture.update({cast:{phase:'recovering',connected:false}}));
+  assert.equal(await mark.isDisabled(),true);
+  assert.equal(await mark.getAttribute('aria-busy'),'true');
+  assert.equal(await mark.innerText(),dictionary.ja['purek.working']);
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/mark-problem',payload:{}}]);
+  await page.evaluate(()=>fixture.resolve({accepted:true,output:2}));
+  await idle(page,'#cast-mark-problem');
+  assert.equal(await mark.isEnabled(),true);
+  assert.equal(await mark.innerText(),dictionary.ja['cast.markProblem']);
+  assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),dictionary.ja['cast.problemMarked']);
+  await mark.click();
+  await page.evaluate(()=>fixture.reject('cast_report_unavailable'));
+  await idle(page,'#cast-mark-problem');
+  assert.equal(await mark.isEnabled(),true);
+  assert.equal(await mark.innerText(),dictionary.ja['cast.markProblem']);
+});
+
 test('portrait iOS and Android volume dialogs focus the close button',()=>{
   const source=read('volume-control.js');
   const open=source.slice(source.indexOf('    function openDialog()'),source.indexOf('    value.addEventListener("click", openDialog)'));

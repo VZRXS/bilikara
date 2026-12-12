@@ -32,6 +32,7 @@ native_host::cast_session::tests::round1::playlist_program_changes_keep_receiver
 native_host::cast_session::tests::round1::purek_reconnect_reuses_preference_and_full_store_does_not_block_connect
 native_host::cast_session::tests::round1::real_cast_and_mode_write_leave_checkpoint_readable_by_legacy_seed
 native_host::cast_session::tests::round1::stopped_mid_song_after_pause_and_during_seek_never_advances
+native_host::cast_session::tests::round1::tail_eof_advances_once_and_preserves_transition_evidence
 native_host::cast_session::tests::self_test_scenarios::android_sample_assets_lifecycle_and_b_only_failures
 native_host::cast_session::tests::self_test_scenarios::pipeline_check_runs_once_reports_sample_b_and_cancels_with_local_output
 native_host::cast_session::tests::self_test_scenarios::self_test_automatic_discovery_registers_the_prepared_purek_room
