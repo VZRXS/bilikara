@@ -212,6 +212,15 @@ impl Request {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RemoteTheme {
+    #[default]
+    Light,
+    Dark,
+    Blue,
+}
+
 /// Receipt for the existing Host-only suspension. It never reaches the peer.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -219,6 +228,8 @@ pub(crate) struct RemoteOptions {
     pub lease_id: String,
     pub client_id: String,
     pub language: String,
+    #[serde(default)]
+    pub theme: RemoteTheme,
 }
 impl RemoteOptions {
     fn valid(&self) -> bool {
@@ -881,6 +892,30 @@ mod tests {
             "action":"open-remote-mode","url":"http://192.168.1.2:8000/remote",
             "remote":{"lease_id":"l".repeat(43),"client_id":"host-client","language":"en"}});
         assert!(Request::parse(&base.to_string()).is_ok());
+        assert_eq!(
+            Request::parse(&base.to_string())
+                .unwrap()
+                .remote
+                .unwrap()
+                .theme,
+            RemoteTheme::Light
+        );
+        for (name, theme) in [
+            ("light", RemoteTheme::Light),
+            ("dark", RemoteTheme::Dark),
+            ("blue", RemoteTheme::Blue),
+        ] {
+            let mut themed = base.clone();
+            themed["remote"]["theme"] = name.into();
+            assert_eq!(
+                Request::parse(&themed.to_string())
+                    .unwrap()
+                    .remote
+                    .unwrap()
+                    .theme,
+                theme
+            );
+        }
         let cancel = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,"action":"cancel-remote-mode"});
         assert!(Request::parse(&cancel.to_string()).is_ok());
         let mut session = DocumentSession::default();
@@ -896,6 +931,8 @@ mod tests {
         assert!(!session.accept(&cancel_request));
         assert!(!session.accept(&wait_request));
         for (field, value) in [
+            ("theme", serde_json::json!("system")),
+            ("theme", serde_json::json!({"light":true})),
             ("lease_id", serde_json::json!("short")),
             ("client_id", serde_json::json!("")),
             ("client_id", serde_json::json!("bad\nclient")),

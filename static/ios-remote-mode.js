@@ -258,7 +258,7 @@
             if(state.localNativeRetirement)await state.localNativeRetirement;
             if(state.nativeDocumentRetirement)await state.nativeDocumentRetirement;
           },
-          open:(url,leaseId,signal)=>platform.remoteMode.open(url,leaseId,state.clientId,state.language,signal),
+          open:(url,leaseId,signal)=>platform.remoteMode.open(url,leaseId,state.clientId,state.language,signal,state.theme),
           restore:result=>restore(result,isCurrent)});
       }catch(error){
         if(!isCurrent() || error.name==="AbortError")return;

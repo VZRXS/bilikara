@@ -384,7 +384,7 @@ test('isolated Remote request stays document-bound through presentation, return 
   page.events.addEventListener('bilikara:ios-remote-presented',()=>presented++);
   const work=page.api.remoteMode.open('http://192.168.1.2:8000/remote','l'.repeat(43),'host-client','en').then(value=>{finished=true;return value;});
   const sent=page.sent.at(-1);
-  assert.equal(sent.action,'open-remote-mode');assert.equal(sent.remote.lease_id,'l'.repeat(43));
+  assert.equal(sent.remote.theme,'light');assert.equal(sent.action,'open-remote-mode');assert.equal(sent.remote.lease_id,'l'.repeat(43));
   assert.equal(sent.document_id,page.api.remoteMode.documentId());
   page.reply(sent,{document_id:'b'.repeat(32),data:{status:'presented'}});assert.equal(presented,0);
   page.reply(sent,{data:{status:'presented'}});await Promise.resolve();

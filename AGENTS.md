@@ -251,7 +251,10 @@ insertion and conservation, not assert a global rebuild after every operation.
   rejection. Do not expose general Tauri IPC to HTTP, Remote, login or Audience
   pages. Platform operations remain narrow, separate capabilities.
 - **iOS in-app Remote:** The Playback toolbar switch opens a separate,
-  nonpersistent WKWebView with no Host scripts/bridge. Revalidate the precise
+  nonpersistent WKWebView with no Host scripts/bridge. Keep native Return and
+  Reload outside the peer. The shell may read only the effective theme enum
+  from a visible admitted document, with stale replies discarded. Preserve
+  the trusted Host theme fallback and safe areas. Revalidate the precise
   LAN/public target and main-frame navigation natively. Rust AppState owns the
   Host suspension lease; pause/FIFO drain and real renderer retirement precede
   presentation. Conflicting controls/output changes return normal errors under

@@ -101,10 +101,13 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
   const enter=async expected=>{
     await scan();
     await page.waitForFunction(count=>remoteNativeMessages.length===count,expected);
+    assert.ok(await page.evaluate(()=>remoteNativeMessages.at(-1).remote.theme===state.theme));
     await page.waitForFunction(()=>state.iosRemoteSuspended&&state.data.remote_mode.active&&state.hostPlaybackSession===null&&!document.getElementById('android-remote-dialog').open);
   };
   if(scenario==='handoff and cancelled admission'){
+  await page.evaluate(()=>applyTheme('blue'));
   await enter(1);
+  assert.equal(await page.evaluate(()=>remoteNativeMessages.at(-1).remote.theme),'blue');
   const suspended=await host.api('/api/state');
   assert.equal(suspended.remote_mode.active,true);assert.equal(suspended.player_control_command,null);
   const initial={id:suspended.current_item.id,incarnation:suspended.current_item.item_incarnation_id,generation:suspended.playback_generation,
@@ -228,4 +231,35 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
   assert.equal(await page.evaluate(()=>state.hostPlaybackSession.logicalPlayIntent),false);
   }
   assert.deepEqual(errors,[]);
+});
+
+test('isolated shell palette follows the effective Remote CSS and reads only known theme names', {skip:process.platform!=='linux'}, async t=>{
+  const native=readFileSync(path.join(root,'src-tauri/src/ios_remote.rs'),'utf8');
+  const query=native.match(/const READ_THEME: &str = "([^"]+)"/)[1];
+  const browser=await webkit.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  // Exercise the shipped single Remote styling cascade, including the later Blue override.
+  await page.route('**/*',route=>{
+    const name=new URL(route.request().url()).pathname.slice(1);
+    if(name==='remote.html'||/^[\w-]+\.css$/.test(name)) return route.fulfill({path:path.join(root,'static',name)});
+    return route.abort();
+  });
+  await page.goto('https://remote.test/remote.html');
+  for(const theme of ['light','dark','blue','unknown','']){
+    const values=await page.evaluate(theme=>{
+      if(theme)document.documentElement.dataset.theme=theme;
+      else delete document.documentElement.dataset.theme;
+      const s=getComputedStyle(document.documentElement);
+      return ['bg-top','bg-bottom','ink','muted','chip-bg','top-control-border'].map(key=>s.getPropertyValue('--'+key).trim());
+    },theme);
+    const known=['light','dark','blue'].includes(theme);
+    assert.equal(await page.evaluate(query),known?theme:'');
+    if(!known)continue;
+    const literal=native.split('RemoteTheme::'+theme[0].toUpperCase()+theme.slice(1)+' => Palette {')[1].split('}')[0];
+    const colors=Object.fromEntries([...literal.matchAll(/(\w+): (0x[\da-f]+|0\.\d+)/g)].map(([,k,v])=>[k,Number(v)]));
+    const rgb=hex=>[hex>>16,(hex>>8)&255,hex&255].join(', ');
+    assert.deepEqual(values,[...['top','bottom','ink','muted'].map(k=>'#'+colors[k].toString(16).padStart(6,'0')),
+      'rgba('+rgb(colors.chip)+', 0.56)','1px solid rgba('+rgb(colors.border)+', '+colors.opacity+')'],theme);
+  }
 });

@@ -144,7 +144,14 @@ test('isolated native Remote uses ephemeral WK storage and no Host script or mes
   const native=readFileSync(new URL('../src-tauri/src/ios_remote.rs',import.meta.url),'utf8');
   assert.match(native,/WKWebsiteDataStore::nonPersistentDataStore/);
   assert.match(native,/setUserContentController\(&WKUserContentController::new/);
-  assert.doesNotMatch(native,/addScriptMessageHandler|WKUserScript|evaluate_script|tauri::|initialization_script/);
+  assert.doesNotMatch(native,/addScriptMessageHandler|WKUserScript|evaluateJavaScript:|callAsyncJavaScript|tauri::|initialization_script/);
+  // One fixed main-frame read, with no native values or dynamic source.
+  assert.equal(native.match(/evaluate_script/g)?.length,1);
+  assert.match(native,/evaluate_script\(&NSString::from_str\(READ_THEME\), Some\(&done\)\)/);
+  assert.equal(native.match(/const READ_THEME: &str = "([^"]+)"/)?.[1],
+    "(()=>{switch(document.documentElement.dataset.theme){case 'light':return 'light';case 'dark':return 'dark';case 'blue':return 'blue';default:return ''}})()");
+  assert.match(native,/epoch != ui.epoch.get\(\)/);
+  assert.match(native,/controller.stop_sampling\(\)/);
   assert.match(native,/targetFrame\(\).*isMainFrame/s);
   assert.match(native,/isForMainFrame\(\).*canShowMIMEType/s);
   const navigation=readFileSync(new URL('../src-tauri/src/mobile_navigation.rs',import.meta.url),'utf8');

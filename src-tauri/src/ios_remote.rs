@@ -2,7 +2,7 @@
 //! A new ephemeral WKWebView owns no Host user scripts, message handlers,
 //! bootstrap token, native HTTP client, Tauri IPC, or persistent cookie store.
 use crate::{
-    ios_bridge_policy::{HostFramePolicy, RemoteOptions},
+    ios_bridge_policy::{HostFramePolicy, RemoteOptions, RemoteTheme},
     ios_platform::{HostWebView, reply_data},
     ios_remote_policy::RemoteTarget,
 };
@@ -16,11 +16,13 @@ use objc2::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSError, NSHTTPURLResponse, NSNotificationCenter, NSObjectProtocol,
-    NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+    NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSTimer, NSURL, NSURLRequest,
 };
 use objc2_ui_kit::{
-    UIButton, UIButtonType, UIColor, UIControlEvents, UIControlState, UILabel,
-    UIModalPresentationStyle, UIResponder, UISceneActivationState, UIView, UIViewController,
+    UIButton, UIButtonType, UIColor, UIContentSizeCategoryAdjusting, UIControlEvents,
+    UIControlState, UIFont, UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage, UILabel,
+    UIModalPresentationStyle, UIResponder, UISceneActivationState, UIScrollView,
+    UIScrollViewContentInsetAdjustmentBehavior, UIStatusBarStyle, UIView, UIViewController,
 };
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
@@ -169,6 +171,14 @@ struct RemoteIvars {
     close: Retained<UIButton>,
     reload: Retained<UIButton>,
     status: Retained<UILabel>,
+    notice: Retained<UIScrollView>,
+    bottom: Retained<UIView>,
+    theme: Cell<RemoteTheme>,
+    sampler: RefCell<Option<Retained<NSTimer>>>,
+    visible: Cell<bool>,
+    ready: Cell<bool>,
+    epoch: Cell<u64>,
+    sampling: Cell<bool>,
     target: RemoteTarget,
     language: Language,
     document: String,
@@ -196,14 +206,51 @@ define_class!(
             let right = safe.right.max(8.0);
             let width = (bounds.size.width - left - right).max(0.0);
             let top = safe.top;
-            let close_width = (width - 104.0).clamp(44.0, 180.0);
-            self.ivars().close.setFrame(rect(left, top, close_width, 44.0));
-            self.ivars().reload.setFrame(rect((bounds.size.width - right - 100.0).max(left), top, 100.0, 44.0));
-            let status_height = if self.ivars().status.isHidden() { 0.0 } else { 64.0 };
-            self.ivars().status.setFrame(rect(left + 6.0, top + 44.0, (width - 12.0).max(0.0), status_height));
-            let page_top = top + 44.0 + status_height;
-            self.ivars().page.setFrame(rect(0.0, page_top, bounds.size.width,
-                (bounds.size.height - page_top - safe.bottom).max(0.0)));
+            let ui = self.ivars();
+            let gap = 8.0;
+            let room = (width - 44.0 - gap).max(44.0);
+            let natural = ui.close.sizeThatFits(NSSize::new(room, f64::MAX));
+            let height = (natural.height + 8.0).max(44.0);
+            ui.close.setFrame(rect(left, top, (natural.width + 24.0).clamp(44.0, room), height));
+            ui.reload.setFrame(rect(bounds.size.width - right - 44.0, top, 44.0, height));
+            let content_top = top + height + gap;
+            let available = (bounds.size.height - safe.bottom - content_top).max(0.0);
+            let text_width = (width - 12.0).max(1.0);
+            let text = ui.status.sizeThatFits(NSSize::new(text_width, f64::MAX));
+            let notice = if ui.notice.isHidden() { 0.0 } else {
+                (text.height.ceil() + gap).min(if ui.failed.get() {available} else { available / 2.0 })
+            };
+            ui.notice.setFrame(rect(left, content_top, width, notice));
+            ui.status.setFrame(rect(6.0, 0.0, text_width, text.height.ceil()));
+            ui.notice.setContentSize(NSSize::new(width, text.height.ceil() + gap));
+            ui.page.setFrame(rect(0.0, content_top + notice, bounds.size.width, available - notice));
+            ui.bottom.setFrame(rect(0.0, bounds.size.height - safe.bottom, bounds.size.width, safe.bottom));
+        }
+        #[unsafe(method(preferredStatusBarStyle))]
+        fn status_style(&self) -> UIStatusBarStyle {
+            match self.ivars().theme.get() {
+                RemoteTheme::Light => UIStatusBarStyle::DarkContent,
+                _ => UIStatusBarStyle::LightContent,
+            }
+        }
+        #[unsafe(method(viewDidAppear:))]
+        fn appeared(&self, animated: bool) {
+            unsafe { let _: () = msg_send![super(self), viewDidAppear: animated]; }
+            self.ivars().visible.set(true);
+            self.start_sampling();
+        }
+        #[unsafe(method(viewWillDisappear:))]
+        fn disappearing(&self, animated: bool) {
+            unsafe { let _: () = msg_send![super(self), viewWillDisappear: animated]; }
+            self.ivars().visible.set(false);
+            self.stop_sampling();
+        }
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn navigating(&self, page: &HostWebView, _navigation: Option<&AnyObject>) {
+            if std::ptr::eq(page, &*self.ivars().page) {
+                self.ivars().ready.set(false);
+                self.stop_sampling();
+            }
         }
         #[unsafe(method(viewDidDisappear:))]
         fn disappeared(&self, animated: bool) {
@@ -234,7 +281,7 @@ define_class!(
             decide.call((if allowed { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
             if current && !allowed && unsafe {action.sourceFrame().is_some_and(|frame|frame.isMainFrame())} {
                 self.ivars().status.setText(Some(&NSString::from_str(self.ivars().language.text("blocked"))));
-                self.ivars().status.setHidden(false);
+                self.ivars().notice.setHidden(false);
                 if let Some(root)=self.view(){root.setNeedsLayout();}
             }
         }
@@ -254,8 +301,10 @@ define_class!(
         #[unsafe(method(webView:didFinishNavigation:))]
         fn finished(&self, page: &HostWebView, _navigation: Option<&AnyObject>) {
             if !std::ptr::eq(page, &*self.ivars().page) || self.ivars().closing.get() || self.ivars().failed.get() { return; }
+            self.ivars().ready.set(true);
+            self.start_sampling();
             self.ivars().reload.setEnabled(true);
-            self.ivars().status.setHidden(true);
+            self.ivars().notice.setHidden(true);
             if let Some(root) = self.view() { root.setNeedsLayout(); }
         }
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -278,10 +327,180 @@ fn now_ms() -> u64 {
         .map_or(0, |value| value.as_millis().min(u64::MAX as u128) as u64)
 }
 
+// Mirror Remote's effective --bg-top, --bg-bottom, --ink, --muted, --chip-bg
+// and shared --top-control-border. Never interpret CSS supplied by a peer.
+struct Palette {
+    top: u32,
+    bottom: u32,
+    ink: u32,
+    muted: u32,
+    chip: u32,
+    border: u32,
+    opacity: f64,
+}
+fn palette(theme: RemoteTheme) -> Palette {
+    match theme {
+        RemoteTheme::Light => Palette {
+            top: 0xf7f2ea,
+            bottom: 0xead8c4,
+            ink: 0x1d1a18,
+            muted: 0x6d6258,
+            chip: 0xffffff,
+            border: 0x573f2b,
+            opacity: 0.12,
+        },
+        RemoteTheme::Dark => Palette {
+            top: 0x1c1815,
+            bottom: 0x13110f,
+            ink: 0xf6f1eb,
+            muted: 0xb5a89e,
+            chip: 0x1e1a17,
+            border: 0xf6f1eb,
+            opacity: 0.15,
+        },
+        RemoteTheme::Blue => Palette {
+            top: 0x0b1120,
+            bottom: 0x050810,
+            ink: 0xf0f4f8,
+            muted: 0x8b9bb4,
+            chip: 0x111928,
+            border: 0xffffff,
+            opacity: 0.10,
+        },
+    }
+}
+fn color(rgb: u32, alpha: f64) -> Retained<UIColor> {
+    let channel = |n: u32| f64::from((rgb >> n) & 255) / 255.0;
+    UIColor::colorWithRed_green_blue_alpha(channel(16), channel(8), channel(0), alpha)
+}
+
+// evaluateJavaScript on the main document returns only a literal. No injected
+// script, inbound handler, preference write or navigation is needed.
+const READ_THEME: &str = "(()=>{switch(document.documentElement.dataset.theme){case 'light':return 'light';case 'dark':return 'dark';case 'blue':return 'blue';default:return ''}})()";
+
+impl RemoteController {
+    fn paint(&self, theme: RemoteTheme) {
+        let ui = self.ivars();
+        ui.theme.set(theme);
+        let p = palette(theme);
+        let top = color(p.top, 1.0);
+        let bottom = color(p.bottom, 1.0);
+        let ink = color(p.ink, 1.0);
+        let muted = color(p.muted, 1.0);
+        if let Some(root) = self.view() {
+            root.setBackgroundColor(Some(&top));
+        }
+        ui.bottom.setBackgroundColor(Some(&bottom));
+        unsafe {
+            ui.status.setTextColor(Some(&ink));
+        }
+        ui.page.setBackgroundColor(Some(&top));
+        unsafe {
+            // WKWebView.underPageBackgroundColor is available from iOS 15.
+            let _: () = msg_send![&ui.page,setUnderPageBackgroundColor:&*bottom];
+            let scroll: Retained<UIScrollView> = msg_send![&ui.page, scrollView];
+            scroll.setBackgroundColor(Some(&top));
+        }
+        for button in [&ui.close, &ui.reload] {
+            button.setBackgroundColor(Some(&color(p.chip, 0.56)));
+            unsafe {
+                button.setTintColor(Some(&ink));
+            }
+            button.setTitleColor_forState(Some(&ink), UIControlState::Normal);
+            button.setTitleColor_forState(Some(&muted), UIControlState::Disabled);
+            let border = unsafe { color(p.border, p.opacity).CGColor() };
+            button.layer().setBorderColor(Some(&border));
+        }
+        self.setNeedsStatusBarAppearanceUpdate();
+    }
+    fn stop_sampling(&self) {
+        let ui = self.ivars();
+        ui.epoch.set(ui.epoch.get().wrapping_add(1));
+        ui.sampling.set(false);
+        if let Some(timer) = ui.sampler.borrow_mut().take() {
+            timer.invalidate();
+        }
+    }
+    fn start_sampling(&self) {
+        let ui = self.ivars();
+        if !ui.visible.get() || !ui.ready.get() || ui.closing.get() || ui.sampler.borrow().is_some()
+        {
+            return;
+        }
+        let weak = Weak::new(self);
+        let tick = RcBlock::new(move |timer: std::ptr::NonNull<NSTimer>| {
+            if let Some(controller) = weak.load() {
+                controller.sample_theme();
+            } else {
+                unsafe { timer.as_ref() }.invalidate();
+            }
+        });
+        // Created, fired and invalidated only on the main run loop.
+        let timer =
+            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, true, &tick) };
+        *ui.sampler.borrow_mut() = Some(timer);
+        self.sample_theme();
+    }
+    fn can_sample(&self) -> bool {
+        let ui = self.ivars();
+        ui.visible.get()
+            && ui.ready.get()
+            && !ui.closing.get()
+            && !ui.failed.get()
+            && ui
+                .page
+                .window()
+                .and_then(|w| w.windowScene())
+                .is_some_and(|s| s.activationState() == UISceneActivationState::ForegroundActive)
+            && unsafe { ui.page.url() }
+                .and_then(|u| u.absoluteString())
+                .is_some_and(|u| ui.target.allows_document(&u.to_string(), true))
+    }
+    fn sample_theme(&self) {
+        let ui = self.ivars();
+        if !self.can_sample() || ui.sampling.replace(true) {
+            return;
+        }
+        let weak = Weak::new(self);
+        let epoch = ui.epoch.get();
+        let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            let Some(controller) = weak.load() else {
+                return;
+            };
+            let ui = controller.ivars();
+            if epoch != ui.epoch.get() {
+                return;
+            }
+            ui.sampling.set(false);
+            if !error.is_null() || !controller.can_sample() {
+                return;
+            }
+            let Some(name) = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>())
+            else {
+                return;
+            };
+            let theme = match name.to_string().as_str() {
+                "light" => RemoteTheme::Light,
+                "dark" => RemoteTheme::Dark,
+                "blue" => RemoteTheme::Blue,
+                _ => return,
+            };
+            if theme != ui.theme.get() {
+                controller.paint(theme);
+            }
+        });
+        unsafe {
+            ui.page
+                .evaluate_script(&NSString::from_str(READ_THEME), Some(&done));
+        }
+    }
+}
+
 impl RemoteController {
     fn new(
         target: RemoteTarget,
         language: Language,
+        theme: RemoteTheme,
         document: String,
         id: u32,
         mtm: MainThreadMarker,
@@ -300,23 +519,61 @@ impl RemoteController {
             let page: Retained<HostWebView> = msg_send![HostWebView::alloc(mtm), initWithFrame: rect(0.0,0.0,1.0,1.0), configuration: &*configuration];
             let _: () = msg_send![&page, setAllowsBackForwardNavigationGestures: false];
             let close = UIButton::buttonWithType(UIButtonType::System, mtm);
+            close.setImage_forState(
+                UIImage::systemImageNamed(&NSString::from_str("chevron.backward")).as_deref(),
+                UIControlState::Normal,
+            );
             close.setTitle_forState(
-                Some(&NSString::from_str(language.text("close"))),
+                Some(&NSString::from_str(&format!(
+                    "  {}",
+                    language.text("close")
+                ))),
                 UIControlState::Normal,
             );
+            if let Some(label) = close.titleLabel() {
+                label.setFont(Some(&UIFont::preferredFontForTextStyle(
+                    UIFontTextStyleSubheadline,
+                )));
+                label.setAdjustsFontForContentSizeCategory(true);
+                label.setAdjustsFontSizeToFitWidth(true);
+                label.setMinimumScaleFactor(0.5);
+            }
             let reload = UIButton::buttonWithType(UIButtonType::System, mtm);
-            reload.setTitle_forState(
-                Some(&NSString::from_str(language.text("retry"))),
+            reload.setImage_forState(
+                UIImage::systemImageNamed(&NSString::from_str("arrow.clockwise")).as_deref(),
                 UIControlState::Normal,
             );
+            for (button, key) in [(&close, "close"), (&reload, "retry")] {
+                let _: () = msg_send![button, setAccessibilityLabel: &*NSString::from_str(language.text(key))];
+                button.layer().setCornerRadius(14.0);
+                button.layer().setBorderWidth(1.0);
+            }
             let status = UILabel::new(mtm);
+            status.setFont(Some(&UIFont::preferredFontForTextStyle(
+                UIFontTextStyleBody,
+            )));
+            status.setAdjustsFontForContentSizeCategory(true);
             status.setNumberOfLines(0);
-            status.setTextColor(Some(&UIColor::secondaryLabelColor()));
+            let notice = UIScrollView::new(mtm);
+            notice.setContentInsetAdjustmentBehavior(
+                UIScrollViewContentInsetAdjustmentBehavior::Never,
+            );
+            notice.addSubview(&status);
+            let bottom = UIView::new(mtm);
+            page.setOpaque(false);
             let value = Self::alloc(mtm).set_ivars(RemoteIvars {
                 page,
                 close,
                 reload,
                 status,
+                notice,
+                bottom,
+                theme: Cell::new(theme),
+                visible: Cell::new(false),
+                ready: Cell::new(false),
+                epoch: Cell::new(0),
+                sampler: RefCell::new(None),
+                sampling: Cell::new(false),
                 target,
                 language,
                 document,
@@ -326,12 +583,13 @@ impl RemoteController {
             });
             let controller: Retained<Self> = msg_send![super(value), init];
             let root = UIView::new(mtm);
-            root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+            root.addSubview(&controller.ivars().bottom);
             root.addSubview(&controller.ivars().page);
             root.addSubview(&controller.ivars().close);
             root.addSubview(&controller.ivars().reload);
-            root.addSubview(&controller.ivars().status);
+            root.addSubview(&controller.ivars().notice);
             controller.setView(Some(&root));
+            controller.paint(theme);
             controller.setModalPresentationStyle(UIModalPresentationStyle::FullScreen);
             controller.setModalInPresentation(true);
             controller.ivars().close.addTarget_action_forControlEvents(
@@ -357,12 +615,14 @@ impl RemoteController {
             self.failure("expired");
             return;
         }
+        self.stop_sampling();
+        self.ivars().ready.set(false);
         self.ivars().failed.set(false);
         self.ivars().page.setHidden(false);
         self.ivars().status.setText(Some(&NSString::from_str(
             self.ivars().language.text("loading"),
         )));
-        self.ivars().status.setHidden(false);
+        self.ivars().notice.setHidden(false);
         self.ivars().reload.setEnabled(false);
         if let Some(root) = self.view() {
             root.setNeedsLayout();
@@ -381,11 +641,13 @@ impl RemoteController {
         if self.ivars().closing.get() {
             return;
         }
+        self.stop_sampling();
+        self.ivars().ready.set(false);
         self.ivars().failed.set(true);
         self.ivars()
             .status
             .setText(Some(&NSString::from_str(self.ivars().language.text(key))));
-        self.ivars().status.setHidden(false);
+        self.ivars().notice.setHidden(false);
         self.ivars().reload.setEnabled(key != "expired");
         // Stop any page audio as well as covering a failed document. Neither
         // NSError text nor a QR invitation is interpolated into a web page.
@@ -546,6 +808,7 @@ fn prepared(document: &str, id: u32, result: Result<RemoteTarget, &'static str>)
         let controller = RemoteController::new(
             target,
             Language::parse(&session.options.language)?,
+            session.options.theme,
             document.into(),
             id,
             mtm,
@@ -663,6 +926,7 @@ fn close(document: &str, id: u32, notify: bool) {
         session.closing=true; session.cancelled|=!notify;
         if let Some(controller)=&session.controller {
             controller.ivars().closing.set(true);
+            controller.stop_sampling();
             controller.ivars().close.setEnabled(false);
             controller.ivars().reload.setEnabled(false);
             unsafe {

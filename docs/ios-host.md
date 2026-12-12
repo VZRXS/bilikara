@@ -392,9 +392,18 @@ preserves position when the complete identity still matches. If a newer
 accepted Play already cleared the authoritative return hold, a late close
 reply cannot reinstate its old position or paused hint.
 
-The native Return/Reload controls remain outside the peer page, use the system
-appearance, safe areas and at least 44-point targets, and stay available for
-load/redirect/HTTP failure. Invitation expiry prevents a stale public reload.
+Native Return and Reload stay outside the peer page with safe-area layout,
+44-point minimum targets and system interaction and accessibility feedback.
+The shell starts from the trusted Host theme (Light for older callers). Its
+local palette follows Remote's effective top and bottom backgrounds, ink,
+chip fill and shared toolbar outline. Once the document finishes, a fixed
+main-frame read of the root theme accepts only light, dark or blue. Sample
+at most once per second while visible and active, with one read outstanding.
+Invalidate pending results on navigation, disappearance, failure or close.
+Unknown values keep the last valid palette. There is no incoming peer
+handler, injected Host script, preference write or lease change. Keep Return
+available through load, redirect and HTTP failure. Invitation expiry prevents
+a stale public reload.
 Public HTTPS uses the existing live-camera path when available. LAN HTTP uses
 the existing file/capture input fallback under the browser's ordinary
 secure-context restrictions, as Android already does. The point-of-song Remote

@@ -157,8 +157,8 @@
         const reply=await call("wait-remote-mode-close",{},35000);
         if(reply?.native_closed!==true)throw Error("ios_remote_closing");
       },
-      open: (url, leaseId, clientId, language, signal = null) => call("open-remote-mode", {url,
-        remote: {lease_id:leaseId, client_id:clientId, language}}, 120000, signal),
+      open: (url, leaseId, clientId, language, signal = null, theme = "light") => call("open-remote-mode", {url,
+        remote: {lease_id:leaseId, client_id:clientId, language, theme}}, 120000, signal),
     }),
     openQrWebLink: url => call("open-qr-web-link", {url}),
     openReleasePage: async url => {
