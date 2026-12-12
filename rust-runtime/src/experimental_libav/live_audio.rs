@@ -595,6 +595,7 @@ impl LibavMetadataProbe {
         controls: &mut dyn FnMut() -> Result<Control, ProbeError>,
         composite: Composite<'_>,
     ) -> Result<CompositeReport, ProbeError> {
+        let mut report = CompositeReport::default();
         self.events_run(
             video,
             audio,
@@ -602,9 +603,9 @@ impl LibavMetadataProbe {
             stop,
             visit,
             controls,
-            Some(composite),
-        )
-        .map(|report| report.unwrap_or_default())
+            Some((composite, &mut report)),
+        )?;
+        Ok(report)
     }
 
     /// T4 event adapter for the existing descriptor-only L1 ABI. The native
@@ -621,11 +622,10 @@ impl LibavMetadataProbe {
         controls: &mut dyn FnMut() -> Result<Control, ProbeError>,
     ) -> Result<(), ProbeError> {
         self.events_run(Some(video), audio, start_us, stop, visit, controls, None)
-            .map(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn events_run(
+    pub(crate) fn events_run(
         &self,
         video: Option<&Path>,
         audio: &[&Path],
@@ -633,8 +633,8 @@ impl LibavMetadataProbe {
         stop: &AtomicBool,
         visit: &mut dyn FnMut(Event<'_>) -> bool,
         controls: &mut dyn FnMut() -> Result<Control, ProbeError>,
-        composite: Option<Composite<'_>>,
-    ) -> Result<Option<CompositeReport>, ProbeError> {
+        composite: Option<(Composite<'_>, &mut CompositeReport)>,
+    ) -> Result<(), ProbeError> {
         #[cfg(any(
             target_os = "android",
             target_os = "ios",
@@ -673,9 +673,8 @@ impl LibavMetadataProbe {
             if let Some(error) = error {
                 return Err(error);
             }
-            let report = result?;
-            adapter.finish()?;
-            Ok(report)
+            result?;
+            adapter.finish()
         }
         #[cfg(not(any(
             target_os = "android",
@@ -1294,7 +1293,6 @@ mod native {
             controls,
             None,
         )
-        .map(|_| ())
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_with(
@@ -1305,18 +1303,18 @@ mod native {
         stop: &AtomicBool,
         visit: &mut dyn FnMut(&[u8], i64, bool) -> bool,
         controls: &mut dyn FnMut(i64) -> Result<Control, ProbeError>,
-        composite: Option<Composite<'_>>,
-    ) -> Result<Option<CompositeReport>, ProbeError> {
+        composite: Option<(Composite<'_>, &mut CompositeReport)>,
+    ) -> Result<(), ProbeError> {
         // Composited stills (hold, blank) render silence from no tracks.
         let silent = composite
             .as_ref()
-            .is_some_and(|c| c.source != CompositeSource::Play);
+            .is_some_and(|(c, _)| c.source != CompositeSource::Play);
         if (audio.is_empty() && !silent)
             || audio.len() > 2
             || (video.is_none()
                 && !composite
                     .as_ref()
-                    .is_some_and(|c| c.source == CompositeSource::Blank))
+                    .is_some_and(|(c, _)| c.source == CompositeSource::Blank))
             || !(0..=21_600_000_000).contains(&start)
         {
             return Err(backend_error("invalid L1 sources"));
@@ -1382,8 +1380,8 @@ mod native {
             render,
             opaque,
         };
-        let (status, result, report, video_error) = match (composite, composited) {
-            (Some(composite), Some(composited)) => {
+        let (status, result, video_error) = match (composite, composited) {
+            (Some((composite, evidence)), Some(composited)) => {
                 let mut video = l2::VideoState::new(composite.video, &cancellation.failed);
                 let overlay = composite.overlay.map(l2::OverlayState::new);
                 let request = l2::request(
@@ -1398,18 +1396,20 @@ mod native {
                 let mut result = l2::ResultData::default();
                 // SAFETY: as for L1; the video/overlay states outlive the call.
                 let status = unsafe { (composited.run)(&request, &mut result) };
-                let report = result.report();
+                // The companion records the encoder after open, even when a
+                // later mux/encode step fails. Preserve these facts on error.
+                *evidence = result.report();
                 let error = video
                     .error
                     .take()
                     .or_else(|| overlay.and_then(|o| o.error.into_inner()));
-                (status, result.live(), Some(report), error)
+                (status, result.live(), error)
             }
             _ => {
                 let mut result = ResultData::default();
                 // SAFETY: all descriptors, callbacks, voices and library survive cleanup.
                 let status = unsafe { (cap.run)(&request, &mut result) };
-                (status, result, None, None)
+                (status, result, None)
             }
         };
         if let Some(e) = context.error.or(video_error) {
@@ -1427,6 +1427,6 @@ mod native {
         if result.complete != 1 || result.packets == 0 || result.bytes == 0 {
             return Err(backend_error("incomplete L1 TS output"));
         }
-        Ok(report)
+        Ok(())
     }
 }

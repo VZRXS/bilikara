@@ -304,6 +304,13 @@ for (const engine of engines) {
     const toggle = page.locator('#ear-monitor-toggle');
     const named = page.getByRole('switch',{name:await tr(page,'earMonitor.title'),exact:true});
     assert.equal(await toggle.and(named).count(),1);
+    await toggle.scrollIntoViewIfNeeded();
+    assert.deepEqual(await toggle.evaluate(input => {
+      const box = input.getBoundingClientRect(), track = input.nextElementSibling.getBoundingClientRect();
+      const hits = [2, box.width / 2, box.width - 2].every(x =>
+        document.elementFromPoint(box.left + x, box.top + box.height / 2) === input);
+      return [box.width, box.height, track.width, track.height, hits];
+    }), [48, 44, 48, 30, true], 'the switch track and thumb leave the native input hittable');
     await page.locator('#ear-monitor-title').click();
     const help = page.locator('[aria-describedby="ear-monitor-info"]');
     await help.click();
@@ -315,6 +322,8 @@ for (const engine of engines) {
     await page.evaluate(() => { __ear.mode = 'hold'; });
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-busy'), 'true');
+    const progress = page.locator('#ear-monitor-toggle-status[role="status"]');
+    assert.equal(await progress.innerText(), await tr(page,'earMonitor.enabling'));
     assert.equal(await toggle.isDisabled(), true);
     assert.equal(await named.isChecked(), false);
     for (const selector of ['[data-ear-lead-step="10"]', '#ear-monitor-lead', '#ear-monitor-track']) assert.equal(await page.locator(selector).isDisabled(), true, `${selector} disabled while busy`);
@@ -324,6 +333,7 @@ for (const engine of engines) {
     await page.waitForFunction(() => !document.getElementById('ear-monitor-toggle').hasAttribute('aria-busy'));
     assert.equal(await toggle.isEnabled(), true);
     assert.equal(await named.isChecked(), true);
+    assert.equal(await progress.textContent(), '');
     // Failure: visible error, controls restored; the next successful action clears the error.
     await page.evaluate(() => { __ear.mode = 'fail'; });
     await toggle.press('Space');

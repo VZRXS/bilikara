@@ -28,6 +28,8 @@ pub(super) struct Output {
     pub reason: DeliveryReason,
     pub mime: Mime,
     pub preflight: MediaPreflight,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composite_start: Option<CompositeStartup>,
     pub started_ms: u64,
     pub protocol_info_state: ProtocolState,
     pub sink_mime_classes: Vec<Mime>,
@@ -79,6 +81,7 @@ impl Output {
             reason: config.reason,
             mime: config.mime,
             preflight: config.preflight,
+            composite_start: None,
             started_ms: at,
             protocol_info_state: ProtocolState::NotChecked,
             sink_mime_classes: vec![],
@@ -296,9 +299,13 @@ impl Output {
 
     // Compact history only carries typed, non-identifying media facts.
     pub fn summary(&self) -> Value {
-        json!({"id": self.id, "started_ms": self.started_ms, "mode": self.mode,
+        let mut summary = json!({"id": self.id, "started_ms": self.started_ms, "mode": self.mode,
             "reason": self.reason, "preflight": self.preflight, "transition": self.transition,
-            "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")})
+            "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")});
+        if let Some(start) = &self.composite_start {
+            summary["composite_start"] = json!(start);
+        }
+        summary
     }
 
     pub fn snapshot(&self, now: u64) -> Value {

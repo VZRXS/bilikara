@@ -70,7 +70,7 @@ iOS、桌面和 Remote 的隐藏停止策略不变。
 迟到的回调。授权链接只用于当前页面的明确复制操作，不存入浏览器存储。
 真实 UIKit/WebView 相机许可和外部微信返回仍须对应设备验证。
 
-桌面从独立侧栏「工具设备 → 投屏设备」进入；手机 Host 保留五个底部入口，在「我的 → 设置」最上方放置同一投屏组件及局域网耳返。`host-layout.js` 移动原有分组，设备控制器不另建卡片或接管布局。桌面标题、帮助和实验性标记位于卡片外；手机沿用其他设置组的单层表面，标题和控件同在组内，没有第二张内层卡片。扫码入口使用中性紧凑工具按钮，标题旁保留一处连接摘要；卡内只去除重复的“未连接设备”，输出活动、等待／恢复和实际错误继续显示。DLNA 开关、运行状态和延迟模式保留各自职责。没有可用 Remote 也可以打开连接管理查找普通 DLNA 接收端。管线测试使用内容宽度的次级工具按钮，桌面 30px、手机 44px，长文案可换行而不撑成整行主操作。
+桌面从独立侧栏「工具设备 → 投屏设备」进入；手机 Host 保留五个底部入口，在「我的」中、运行设置与账号组之后及设置入口之前放置同一投屏组件及局域网耳返。`host-layout.js` 移动原有分组，设备控制器不另建卡片或接管布局。桌面标题、帮助和实验性标记位于卡片外；手机沿用其他设置组的单层表面，标题和控件同在组内，没有第二张内层卡片。扫码入口使用中性紧凑工具按钮，标题旁保留一处连接摘要；卡内只去除重复的“未连接设备”，输出活动、等待／恢复和实际错误继续显示。DLNA 开关、运行状态和延迟模式保留各自职责。没有可用 Remote 也可以打开连接管理查找普通 DLNA 接收端。管线测试使用内容宽度的次级工具按钮，桌面 30px、手机 44px，长文案可换行而不撑成整行主操作。
 
 Host 的设备分组不保留常驻扫码说明；桌面入口为“请求 Remote 扫码”，
 操作差异收纳在 i 帮助中。移动 Host 直接进入共享扫码画面，
@@ -361,8 +361,8 @@ Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行�
 
 ## Manage 弹窗与设备行
 
-共享输出组（DLNA 开关、添加设备、管线测试）从桌面「工具设备」或手机「我的 → 设置」顶部进入；
-双屏菜单没有投屏面板，手机“我的”也没有第二张投屏卡片。`#purek-modal`（Scan/Manage）在原有的扫码、纯 K
+共享输出组（DLNA 开关、添加设备、管线测试）从桌面「工具设备」或手机「我的」中的投屏设备组进入；
+双屏菜单没有投屏面板，Settings 中也不复制另一组投屏控件。`#purek-modal`（Scan/Manage）在原有的扫码、纯 K
 授权和协助流程之外，增加发现得到的稳定设备行、临时／保存的偏好标签、`auto`／`file`／`live`
 交付方式、取消发现，以及带展开箭头的手动地址输入。设备行按稳定 key 渲染；偏好修订冲突只重试一次，
 重试前确认设备仍存在且操作仍可执行。异步操作立即 `disabled` 并设置 `aria-busy`，等待权威终态；
@@ -596,11 +596,15 @@ companion 缺少 L1 时使用 T3。
   新片段的音频有短暂淡入。
 - **编码**：会话画面在整场内固定，接收端解码器不会遇到尺寸变化。
   - **平台编码器**（外部单元）：Android 用 MediaCodec 解码到 SurfaceTexture，OpenGL ES 画视频和覆盖层到
-    H.264 编码器的输入 Surface，MediaCodec 硬件编码；画面不经过 CPU。定格和卡片也走同一条 GPU 管线
+    H.264 编码器的输入 Surface，再由 MediaCodec 编码；视频画面不经过 CPU。定格和卡片也走同一条 GPU 管线
     （`HostCastCompositor` 的 `SOURCE_HOLD`／`SOURCE_BLANK`）。1920×1080，8 Mbps。
+    当前通过 `createEncoderByType("video/avc")` 选择系统首选编码器，再尝试 High/CBR、默认 profile/CBR
+    和默认码率控制；这些尝试不更换编码器或分辨率。`android_mediacodec` 表示使用的平台管线，
+    不能单凭该名称认定设备实际选择了硬件编码器。
   - **companion 转码**（`media-libav/composite.c`）：Windows 的 FFmpeg 构建开启 Media Foundation，用系统
-    H.264 编码器 `h264_mf`（先硬件 MFT，再软件 MFT），1920×1080，8 Mbps；其他桌面没有随包的 H.264
-    编码器，用软件 MPEG-2，1280×720，7.5 Mbps。companion 自带双线性缩放和全范围到有限范围的转换
+    H.264 编码器 `h264_mf`（先硬件 MFT，再软件 MFT），1920×1080，8 Mbps；macOS 与 iOS 的构建
+    开启 `h264_videotoolbox`，使用同一 H.264 方案。没有可用 H.264 且 companion 包含 MPEG-2 时，
+    可使用软件 MPEG-2，1280×720，7.5 Mbps。companion 自带双线性缩放和全范围到有限范围的转换
     （构建不含 swscale），源最大 4096×2304。`BmL2Request.source` 选择 `PLAY`／`HOLD`／`BLANK`；
     `HOLD`、`BLANK` 可以没有音轨，由 Rust 渲染静音。
   - 帧率上限 30 fps：歌曲按源帧率（高于 30 时减半），定格和卡片为 30 fps。
@@ -612,18 +616,35 @@ companion 缺少 L1 时使用 T3。
   内容变化（含到期、倒计时秒数）时重画。
 - **自动兼容与回退**：以下情况自动改用纯媒体（按设备的交付模式），原因写入 `composite_reason`，Host 的 i 提示
   和设备行显示说明；重新选择电视画面会再次尝试合成：
-  - `composite_unavailable`：本机没有可用的视频编码器；`l1_unavailable`：缺少 L1 音频处理；
+  - `composite_unavailable`：当前能力、试编码和接收端限制下无法选出合成方案；`l1_unavailable`：缺少 L1 音频处理；
   - `receiver_rejected`：电视拒绝了直播地址（`SetAVTransportURI`／`Play` 失败）；
   - `receiver_live_unsupported`：20 秒内电视既未进入播放也未读取数据，或在播放前连续报告停止。
   companion 注册了 H.264 时，先以投屏尺寸短编码，检查关键帧和视频包。如果失败且接收端未明确排除 MPEG-2，
   选用 720p MPEG-2，`pipeline_reason` 记录 `h264_encoder_unavailable`，继续使用 L2。没有合适的编码器时
   按 `composite_unavailable` 改用纯媒体。投屏地址在实际首段缓冲出关键帧后发布，发布后不在同一地址切换编码器。
   已播放后电视连续三次报告停止时，发送端重新下发一次同一地址；仍失败则按接收端不可达处理。
+  Android 的外部编码路径不经过 companion H.264 的预探测及 MPEG-2 回退分支，但同样必须在发布地址前
+  生成首个关键帧。发现编码器、配置成功、产出关键帧和电视实际播放是不同验证阶段；构建成功或
+  `composite_encoder` 的平台名称都不能替代真机验证。Android 首选编码器的配置/Surface/GL/出帧失败，
+  以及通用的首帧启动超时，可能按生成失败结束输出，不应一概解释为 `composite_unavailable`。
+- **启动诊断**：复现后在断开前导出投屏报告与诊断包，记录安装版本、接收端类型和复现时间。
+  对照 `cast.set_device_picture` 请求结果、设备保存的 `picture`、`media_output` 和
+  `/api/cast/report` 的 `delivery`。按输出 ID 在 `diagnostics.cast.recent_outputs` 找到
+  `composite_start`，即使最后一次输出已切回纯媒体也要检查前一次尝试。
+  - `h264_registered` 只反映 companion 的注册能力。内部 H.264 试编码的 `probe_encoder`
+    在确认打开后才有值。`h264_probe` 的 `open_unconfirmed` 包括未进入打开步骤与打开失败，
+    `no_keyframe` 表示已打开但未确认有效关键帧和视频包，`pipeline_failed` 表示已有帧证据但试编码整体失败。
+  - Android 的 `platform_stage` 记录首段采样时的创建、配置、Surface、启动、GL、来源处理、取编码输出或
+    关键单元阶段。`platform_encoder` 仅保留受限的 `c2.`／`OMX.` 编码器标识，其他名称留空。
+    `create` 不能区分未找到组件和创建失败。阶段表示最后进度，不能单独认定失败原因。
+  - `outcome` 区分准备、能力、取消、生成失败、首帧超时和 `keyframe_ready`。后者只证明流已缓冲关键帧。
+    还要核对发布、SOAP、首次 GET 写入、接收端状态和 `composite_reason`。若没有对应尝试，
+    先核对请求、版本冲突、当前设备及前端快照。不能用偏好按钮推断实际管线。
 - **切换**：纯媒体与合成可在连接中随时切换（设备行的“电视画面”），保持同一个接收端连接和纯 K 注册：
   切到合成时结束当前单曲输出、发布连续流；切回纯媒体时结束连续流、从当前位置重新发布单曲输出。关闭输出
   或断开时与纯媒体相同，回到本地播放（含双屏的 Audience 窗口）并恢复位置。
-  切回纯媒体时重新读取设备保存的交付方式。电视通过 SOAP 拒绝直播启动时暂停输出，保留连接和纯 K 登记，
-  提示用户可选文件模式并重新开启投屏输出。
+  切回纯媒体时重新读取设备保存的交付方式。合成被拒绝后的纯媒体输出仍遵守该设备的交付策略，
+  包括 auto 对当前歌曲的文件重试。画面偏好与本次实际输出分开记录。
 - **状态**：`media_output` 的 `picture`、`composite_encoder`（`android_mediacodec`、`media_foundation_hardware`、
   `media_foundation_software`、`videotoolbox`、`mpeg2_software`；首段报告实际编码器前为计划值
   `companion_h264`／`companion_mpeg2`）、

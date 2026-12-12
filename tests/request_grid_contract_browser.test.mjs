@@ -428,7 +428,7 @@ for (const engine of engines) for (const platform of ['android', 'ios']) for (co
 }
 
 for (const engine of engines) {
-  test(`${engine.name()} tablet song grids keep two columns across the two-column admission boundary [B2 G8]`, {skip: !linux, timeout: 240000}, async t => {
+  test(`${engine.name()} tablet song grids use available width across the two-column admission boundary [B2 G8]`, {skip: !linux, timeout: 240000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
     const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [1180, 820], touch: true});
     await visit(page, pages['search-results'].host);
@@ -442,11 +442,15 @@ for (const engine of engines) {
       const grid = await page.evaluate(measureGrid, '.search-result-item');
       samples.push({width, ...grid});
       if (grid?.hostColumns === 'two') {
-        assert.ok(grid.columns >= 2, `${width}x820 two-column layout keeps two song columns: ` + JSON.stringify(grid));
-        assert.ok(Math.min(...grid.cardWidths) >= 176, `${width}x820 cards keep the phone song width or more: ` + JSON.stringify(grid));
+        // The shell can admit two workspaces before the grid fits two 178px
+        // cards. A scrolling Chromium viewport can lose a further inset.
+        const gap = parseFloat(grid.columnGap);
+        const expected = grid.innerWidth >= 2 * 178 + gap ? 2 : 1;
+        assert.equal(grid.columns, expected, `${width}x820 measured song columns: ` + JSON.stringify(grid));
+        assert.ok(Math.min(...grid.cardWidths) >= 178, `${width}x820 card minimum: ` + JSON.stringify(grid));
       }
     }
-    assert.ok(samples.some(sample => sample?.hostColumns === 'two'), 'the sweep reaches the two-column layout: ' + JSON.stringify(samples.map(s => [s.width, s?.hostColumns])));
+    assert.ok(samples.some(sample => sample?.hostColumns === 'two' && sample.columns === 2), 'the sweep reaches the two-column layout: ' + JSON.stringify(samples.map(s => [s.width, s?.hostColumns])));
     assert.ok(samples.some(sample => sample?.hostColumns !== 'two'), 'the sweep crosses the two-column admission boundary: ' + JSON.stringify(samples.map(s => [s.width, s?.hostColumns])));
     assert.deepEqual(errors, []);
   });
@@ -515,10 +519,11 @@ for (const engine of engines) {
   });
 }
 
-// A panel whose fit region has no height (short landscape, B2-G9 geometry still open) must not wait forever:
-// the pager settles and the list still shows its entries. G9's own layout assertions remain skipped elsewhere.
+// Android Auto keeps the phone workflow when two columns do not fit. Even a
+// fit region shorter than one row must publish a page; iOS overlay ownership
+// is exercised separately by G9 below.
 for (const engine of engines) {
-  test(`${engine.name()} 844x393 source lists still render a page when the fit region has no height [B2 G10]`, {skip: !linux, timeout: 180000}, async t => {
+  test(`${engine.name()} Android Auto 844x393 short source lists retain portrait workflow and render a page [B2 G10]`, {skip: !linux, timeout: 180000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
     for (const [mode, card] of [['uids', '#follow-up-grid [data-uid]'], ['favorites', '#favlist-grid [data-folder-id]']]) {
       const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [844, 393], touch: true});
@@ -527,8 +532,13 @@ for (const engine of engines) {
       await page.waitForFunction(s => document.querySelectorAll(s).length >= 2, card, {timeout: 10000}).catch(() => {});
       const shown = await page.evaluate(s => {
         const pager = [...document.querySelectorAll('.result-pager')].find(p => p.getClientRects().length);
-        return {cards: document.querySelectorAll(s).length, busy: pager?.getAttribute('aria-busy') ?? null, pageSize: pager?.dataset.pageSize ?? null};
+        return {cards: document.querySelectorAll(s).length, busy: pager?.getAttribute('aria-busy') ?? null, pageSize: pager?.dataset.pageSize ?? null,
+          layout: {platform: document.documentElement.dataset.hostPlatform, resolved: document.documentElement.dataset.hostLayout,
+            columns: document.documentElement.dataset.hostColumns,
+            twoColumnsFit: hostTwoColumnsFit(elements.appShell.getBoundingClientRect(), {includeDesktopChrome: true})}};
       }, card);
+      assert.deepEqual(shown.layout, {platform: 'android', resolved: 'portrait', columns: 'phone', twoColumnsFit: false},
+        'Android Auto retains its admitted workflow before paging: ' + JSON.stringify(shown));
       assert.ok(shown.cards >= 2, `${mode}: source entries render, not ${JSON.stringify(shown)}`);
       assert.notEqual(shown.busy, 'true', `${mode}: the pager settles: ${JSON.stringify(shown)}`);
       assert.ok(Number(shown.pageSize) >= 1, `${mode}: a page size is committed: ${JSON.stringify(shown)}`);
@@ -665,12 +675,20 @@ function g9Probe(card) {
   return result;
 }
 const g9Pages = ['source-list', 'uid-detail', 'favorites-list', 'favorites-detail', 'search-results', 'name-tags', 'name-results', 'artist-tags', 'artist-results'];
+async function assertIosOverlay(page) {
+  assert.deepEqual(await page.evaluate(() => ({platform: document.documentElement.dataset.hostPlatform,
+    layout: document.documentElement.dataset.hostLayout, columns: document.documentElement.dataset.hostColumns,
+    tools: document.querySelector('.app-shell').dataset.narrowToolLayout})),
+  {platform: 'ios', layout: 'landscape', columns: 'compact', tools: 'overlay'},
+  'whole-panel admission is exercised in the supported iOS compact landscape overlay');
+}
 for (const engine of engines) {
-  test(`${engine.name()} 844x393 request pages scroll through one whole-panel owner [B2 G9]`, {skip: !linux, timeout: 360000}, async t => {
+  test(`${engine.name()} iOS 844x393 request pages scroll through one whole-panel owner [B2 G9]`, {skip: !linux, timeout: 360000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
     for (const name of g9Pages) {
-      const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [844, 393], touch: true});
+      const {page, errors} = await openSession(t, browser, {kind: 'alpha', platform: 'ios', viewport: [844, 393], touch: true});
       await visit(page, pages[name].host);
+      await assertIosOverlay(page);
       const g = await page.evaluate(g9Probe, pages[name].card), label = `${name}: ` + JSON.stringify(g);
       assert.equal(g.owners?.length, 1, `${name}: exactly one overflowing vertical owner, no nesting: ${JSON.stringify(g.owners)}`);
       assert.equal(Boolean(g.containsCards && g.containsTop && g.containsPager), true, 'the owner scrolls the whole panel (TopSlot, cards, pager): ' + label);
@@ -773,14 +791,15 @@ for (const engine of engines) for (const name of ['uid-detail', 'source-list']) 
 }
 
 // ---------- G9 admission boundary: whole-panel mode never flaps around the one-row threshold ----------
-// Sweeps a landscape phone's height (300..804px) up and back down through the compact-overlay range. At every height the
+// Sweeps an iOS landscape phone's height (300..804px) up and back down through the compact-overlay range. At every height the
 // owner mode and page size stay constant for 30 frames, the mode changes once per direction, both directions
 // agree at each height, and a bounded (non-panel) layout really fits one complete row inside its inner owner.
 for (const engine of engines) for (const name of ['source-list', 'uid-detail']) {
-  test(`${engine.name()} ${name} whole-panel admission is stable across the one-row boundary [B2 G9 R1]`, {skip: !linux, timeout: 360000}, async t => {
+  test(`${engine.name()} iOS ${name} whole-panel admission is stable across the one-row boundary [B2 G9 R1]`, {skip: !linux, timeout: 360000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
-    const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [844, 393], touch: true});
+    const {page, errors} = await openSession(t, browser, {kind: 'alpha', platform: 'ios', viewport: [844, 393], touch: true});
     await visit(page, pages[name].host);
+    await assertIosOverlay(page);
     const card = name === 'source-list' ? '#follow-up-grid > *' : pages[name].card;
     // 300..804px: at 844 wide the compact overlay sheet stays capped (360px) until about 680px, so the bounded side
     // of the boundary is only reached near the top of the range.

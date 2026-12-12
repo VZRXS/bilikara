@@ -1107,13 +1107,13 @@ active genuine sub-tab tree. Queue/History and Request are separate scopes;
 Request's Random leaf uses its real workspace adapter. Preview does not load
 business data or change the route. A committed gesture updates the full
 ancestor/child path synchronously, keeps the primary selection and compresses
-within-section history. Direct parent taps retain child memory. Explicit fixed
-headings, toolbar blank areas and fitting segmented bars provide additional
-gesture zones when cards own content pagination. Short tab taps retain their
-action; a drag cannot also click its starting tab. Registered fixed inputs, Back actions and ordinary buttons also admit horizontal
-drags; short taps keep their original action/focus and active composition stays excluded, and the five primary sections still switch only by activation.
-Pagers own their last-page gesture, and edge Back, dialogs, fullscreen, actually overflowing horizontal strips,
-IME composition, selection controls, sliders and source edits retain priority. Reduced motion is immediate;
+within-section history. Direct parent taps retain child memory. Noninteractive resource
+headings, counts and the remaining free panel space can start a leaf swipe.
+Each result viewport retains the entire sequence, including starts below
+short pages and on empty, loading and boundary pages. A fresh press clears
+any trailing-click guard. Inputs, Back actions, buttons, navigation, segmented
+bars, edge Back, dialogs, fullscreen, overflowing strips, IME composition
+and editing tools retain their own gestures. Reduced motion is immediate;
 cancelled/interrupted gestures restore presentation without committing.
 
 Light phone pages retain the global canvas with a viewport-wide white gradient

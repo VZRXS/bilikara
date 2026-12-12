@@ -4904,6 +4904,7 @@ body.remote-identity-modal-open {
   pointer-events: auto;
   cursor: pointer;
 }
+.ear-monitor-switch .cache-preview-switch { pointer-events: none; }
 .ear-monitor-switch input:disabled { cursor: default; }
 .ear-monitor-switch input:disabled + .cache-preview-switch { opacity: .55; }
 

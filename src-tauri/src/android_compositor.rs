@@ -133,19 +133,10 @@ impl Stream for AndroidStream {
         }
     }
     fn encoder(&self) -> String {
-        self.bridge
-            .call(|env, class| {
-                let value = env
-                    .call_static_method(
-                        class,
-                        "encoderName",
-                        "(J)Ljava/lang/String;",
-                        &[JValue::Long(self.id)],
-                    )?
-                    .l()?;
-                env.get_string(&JString::from(value)).map(String::from)
-            })
-            .unwrap_or_default()
+        self.session_string("encoderName")
+    }
+    fn startup_stage(&self) -> String {
+        self.session_string("startupStage")
     }
     fn set_overlay(&mut self, rgba: &[u8]) -> Result<(), String> {
         self.bridge.call(|env, class| {
@@ -158,6 +149,23 @@ impl Stream for AndroidStream {
             )?
             .v()
         })
+    }
+}
+impl AndroidStream {
+    fn session_string(&self, method: &'static str) -> String {
+        self.bridge
+            .call(|env, class| {
+                let value = env
+                    .call_static_method(
+                        class,
+                        method,
+                        "(J)Ljava/lang/String;",
+                        &[JValue::Long(self.id)],
+                    )?
+                    .l()?;
+                env.get_string(&JString::from(value)).map(String::from)
+            })
+            .unwrap_or_default()
     }
 }
 impl Drop for AndroidStream {

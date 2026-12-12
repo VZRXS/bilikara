@@ -2563,15 +2563,29 @@ async fn play_show(
                         cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
                     ))
                 })?;
-                let show = match show::start(
+                let startup = Arc::new(std::sync::Mutex::new(
+                    diagnostics::CompositeStartup::default(),
+                ));
+                let result = show::start(
                     context.clone(),
                     (id, generation),
                     hub,
                     permits_mpeg2,
                     cancel,
+                    startup.clone(),
                 )
-                .await
-                {
+                .await;
+                let mut facts = startup.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                facts.outcome = Some(match &result {
+                    Ok(_) => "keyframe_ready",
+                    Err(_) if cancel.is_cancelled() => "cancelled",
+                    Err(e) if e.message == "l1_unavailable" => "l1_unavailable",
+                    Err(e) if e.message == "composite_unavailable" => "composite_unavailable",
+                    Err(_) if facts.backend.is_none() => "preparation_failed",
+                    Err(_) => facts.outcome.unwrap_or("generator_failed"),
+                });
+                trace.composite_start(output, facts);
+                let show = match result {
                     Ok(show) => show,
                     Err(e) if cancel.is_cancelled() => return Err(e),
                     Err(e) => {

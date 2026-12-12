@@ -12,8 +12,8 @@ use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
     cast_mux::CastStart,
     live_audio::{
-        Composite, CompositeSource, CompositeVideo, Control, EncodedUnit, Encoder, Event,
-        TranscodeCodec, composite,
+        Composite, CompositeReport, CompositeSource, CompositeVideo, Control, EncodedUnit, Encoder,
+        Event, TranscodeCodec, composite,
     },
 };
 use bilikara_rust::output_audio::OffsetMode;
@@ -142,27 +142,35 @@ fn confirm_plan(
     Ok(selected)
 }
 
-fn probe_transcode(probe: &LibavMetadataProbe, plan: &Plan, stop: &AtomicBool) -> Option<Encoder> {
+type Startup = Arc<Mutex<diagnostics::CompositeStartup>>;
+
+fn probe_transcode(
+    probe: &LibavMetadataProbe,
+    plan: &Plan,
+    stop: &AtomicBool,
+    startup: &Startup,
+) -> Option<Encoder> {
     let Video::Transcode(codec) = plan.video else {
         return None;
     };
     let mut keyframe = false;
-    let report = probe
-        .render_composited_ts_with_events(
-            None,
-            &[],
-            0,
-            stop,
-            &mut |event| {
-                if let Event::Data {
-                    key: true, bytes, ..
-                } = event
-                {
-                    keyframe |= !bytes.is_empty();
-                }
-                !stop.load(Ordering::Acquire)
-            },
-            &mut || Ok(neutral_control()),
+    let mut report = CompositeReport::default();
+    let rendered = probe.events_run(
+        None,
+        &[],
+        0,
+        stop,
+        &mut |event| {
+            if let Event::Data {
+                key: true, bytes, ..
+            } = event
+            {
+                keyframe |= !bytes.is_empty();
+            }
+            !stop.load(Ordering::Acquire)
+        },
+        &mut || Ok(neutral_control()),
+        Some((
             Composite {
                 video: CompositeVideo::Transcode {
                     codec,
@@ -175,9 +183,26 @@ fn probe_transcode(probe: &LibavMetadataProbe, plan: &Plan, stop: &AtomicBool) -
                 end_us: 500_000,
                 overlay: None,
             },
-        )
-        .ok()?;
-    (keyframe && report.video_packets > 0).then_some(report.encoder)
+            &mut report,
+        )),
+    );
+    let mut facts = startup.lock().unwrap_or_else(|e| e.into_inner());
+    if !matches!(report.encoder, Encoder::External | Encoder::Unknown(_)) {
+        facts.probe_encoder = Some(report.encoder.name());
+    }
+    let usable = rendered.is_ok() && keyframe && report.video_packets > 0;
+    facts.h264_probe = Some(if stop.load(Ordering::Acquire) {
+        "cancelled"
+    } else if usable {
+        "keyframe"
+    } else if facts.probe_encoder.is_none() {
+        "open_unconfirmed"
+    } else if !keyframe || report.video_packets == 0 {
+        "no_keyframe"
+    } else {
+        "pipeline_failed"
+    });
+    usable.then_some(report.encoder)
 }
 
 /// What a show segment put on the session clock, for the Host's position.
@@ -303,6 +328,7 @@ pub(super) async fn start(
     hub: Arc<overlay::Hub>,
     permits_mpeg2: bool,
     cancel: &CancellationToken,
+    startup: Startup,
 ) -> Result<Show, ApiError> {
     let (stream, producer) = LiveStream::external(LiveOptions::default())
         .map_err(|_| ApiError::invalid("Invalid live options"))?;
@@ -311,6 +337,7 @@ pub(super) async fn start(
     let task = {
         let stream = stream.clone();
         let shared = shared.clone();
+        let startup = startup.clone();
         tokio::task::spawn_blocking(move || {
             // The companion handle is thread-affine on Windows: load and use
             // it on this thread only.
@@ -329,12 +356,16 @@ pub(super) async fn start(
                     } else {
                         kinds
                     };
+                startup
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .h264_registered = Some(kinds & composite::KIND_H264 != 0);
                 let plan = plan(kinds, cast_compositor::installed())
                     .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 let stop = stream.cancellation();
                 let plan = confirm_plan(plan, kinds, permits_mpeg2, stop, |plan| {
                     matches!(
-                        probe_transcode(&probe, plan, stop),
+                        probe_transcode(&probe, plan, stop, &startup),
                         Some(
                             Encoder::VideoToolbox
                                 | Encoder::MediaFoundationHardware
@@ -343,6 +374,7 @@ pub(super) async fn start(
                     )
                 })
                 .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
+                startup.lock().unwrap_or_else(|e| e.into_inner()).backend = Some(plan.encoder());
                 Ok((probe, plan))
             })();
             let (probe, plan) = match prepared {
@@ -383,6 +415,7 @@ pub(super) async fn start(
                 producer: Some(producer),
                 offset_us: 0,
                 started_generation: None,
+                startup: Some(startup),
             }
             .run()
         })
@@ -419,6 +452,7 @@ pub(super) async fn start(
     // Starting the muxer is not evidence that the encoder emitted a frame.
     while show.stream.snapshot().keyframes == 0 {
         if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+            startup.lock().unwrap_or_else(|e| e.into_inner()).outcome = Some("keyframe_timeout");
             show.stop().await;
             return Err(ApiError::new(
                 409,
@@ -523,6 +557,7 @@ struct Generator {
     offset_us: i64,
     /// The playback generation already reported as started.
     started_generation: Option<u64>,
+    startup: Option<Startup>,
 }
 
 fn neutral_control() -> Control {
@@ -917,6 +952,16 @@ impl Generator {
             },
             _ => None,
         };
+        let mut observe_platform = |platform: &dyn cast_compositor::Stream| {
+            if let Some(startup) = self.startup.take() {
+                let stage = platform.startup_stage();
+                let name = platform.encoder();
+                startup
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .platform(&stage, name);
+            }
+        };
         let card_until = segment.until_us;
         let countdown = matches!(segment.card, Some(Card::Next { .. }));
         let waiting = matches!(segment.card, Some(Card::Waiting { .. }));
@@ -940,8 +985,11 @@ impl Generator {
                     overlay_generation = generation;
                 }
                 let cancelled = &stop;
-                Ok(platform
-                    .next(cancelled)
+                let unit = platform.next(cancelled);
+                if !matches!(&unit, Ok(Some(u)) if !u.key || u.data.is_empty()) {
+                    observe_platform(platform.as_ref());
+                }
+                Ok(unit
                     .map_err(|e| {
                         if cancelled.load(Ordering::Acquire) {
                             ProbeError::Cancelled
@@ -1171,6 +1219,9 @@ impl Generator {
                 },
             )
         };
+        if let Some(platform) = &platform_stream {
+            observe_platform(platform.as_ref());
+        }
         drop(platform_stream);
         if let Some(encoder) = match (&result, &self.plan.video) {
             (Ok(report), Video::Transcode(_)) => Some(report.encoder.name().to_owned()),
@@ -1261,9 +1312,15 @@ mod tests {
         let probe = media::probe().unwrap();
         let plan = plan(composite::KIND_MPEG2, None).unwrap();
         let stop = AtomicBool::new(false);
-        assert_eq!(probe_transcode(&probe, &plan, &stop), Some(Encoder::Mpeg2));
+        assert_eq!(
+            probe_transcode(&probe, &plan, &stop, &Startup::default()),
+            Some(Encoder::Mpeg2)
+        );
         stop.store(true, Ordering::Release);
-        assert_eq!(probe_transcode(&probe, &plan, &stop), None);
+        assert_eq!(
+            probe_transcode(&probe, &plan, &stop, &Startup::default()),
+            None
+        );
     }
 
     #[test]

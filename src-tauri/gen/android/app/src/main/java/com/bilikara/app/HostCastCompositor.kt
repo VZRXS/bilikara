@@ -82,6 +82,9 @@ object HostCastCompositor {
   fun encoderName(id: Long): String = sessions[id]?.encoderName ?: ""
 
   @JvmStatic @Keep
+  fun startupStage(id: Long): String = sessions[id]?.startupStage ?: ""
+
+  @JvmStatic @Keep
   fun close(id: Long) {
     sessions.remove(id)?.close()
   }
@@ -104,6 +107,7 @@ object HostCastCompositor {
     @Volatile private var closed = false
     @Volatile private var pendingOverlay: ByteArray? = null
     @Volatile var encoderName = ""
+    @Volatile var startupStage = "create"
     private val thread = Thread({ run() }, "cast-compositor")
 
     fun start() = thread.start()
@@ -140,10 +144,15 @@ object HostCastCompositor {
       try {
         encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         encoderName = encoder.name
+        startupStage = "configure"
         configure(encoder)
+        startupStage = "surface"
         val encoderSurface = encoder.createInputSurface()
+        startupStage = "start"
         encoder.start()
+        startupStage = "gl"
         gl = Gl(encoderSurface, width, height)
+        startupStage = "source"
         if (source == SOURCE_BLANK) {
           still(encoder, gl, startUs, null)
           return
@@ -324,6 +333,7 @@ object HostCastCompositor {
       var wait = waitUs
       while (true) {
         if (closed) return null
+        if (startupStage == "source") startupStage = "encode"
         val index = encoder.dequeueOutputBuffer(info, wait)
         wait = 0
         if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return Drained(config, false)
@@ -348,6 +358,7 @@ object HostCastCompositor {
         if (bytes.isNotEmpty()) {
           val key = flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
           val data = if (key && !hasSps(bytes)) (config ?: error("missing SPS/PPS")) + bytes else bytes
+          if (key) startupStage = "key_unit"
           put(pack(if (key) 1 else 0, info.presentationTimeUs, data))
         }
         if (flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -364,8 +375,8 @@ object HostCastCompositor {
      */
     private fun configure(encoder: MediaCodec) {
       val capabilities = encoder.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-      val cbr = capabilities.encoderCapabilities.isBitrateModeSupported(
-        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+      val cbr = capabilities.encoderCapabilities?.isBitrateModeSupported(
+        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
       // TS timestamps here are presentation times only, so B-frames must be
       // off; High profile is requested only where that can be guaranteed.
       val high = if (Build.VERSION.SDK_INT >= 29) capabilities.profileLevels

@@ -776,6 +776,11 @@ impl SessionTrace {
         o.transition = Some(trace.clone());
         Some(trace)
     }
+    pub(crate) fn composite_start(&self, output: u64, facts: CompositeStartup) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.composite_start = Some(facts);
+        }
+    }
     pub fn output_preflight(&self, output: u64, facts: MediaPreflight) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.preflight = facts;
@@ -971,6 +976,9 @@ impl SessionTrace {
                 code.unwrap_or("none"),
                 o.bytes_written
             ));
+            if let Some(start) = &o.composite_start {
+                text.push_str(&format!("  L2 startup {}\n", json!(start)));
+            }
             if !s.steps.is_empty() {
                 text.push_str(&format!(
                     "  {:?}: video={:?}; audio={:?}; sync={:?}; skip={:?}\n",

@@ -12,8 +12,8 @@
 #cast-wifi-settings > * + * { margin-inline-start: 6px; }
 #cast-empty-hint, #cast-detection-status, #cast-switch-status, #cast-switch-warning { text-align: center; }
 .purek-heading h3 { margin: 0; }
-.purek-scan-tool {position:relative;display:inline-flex;align-items:center;min-height:44px;margin-inline-start:auto;}
-#purek-open {position:relative;}
+.purek-scan-tool {position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%;min-height:44px;margin-inline-start:auto;}
+#purek-open {position:relative;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;}
 /* The shared 30px settings pill has its own 44px hit region. Reserve that
    space in the wrapper so the target cannot overlap another control. */
 #purek-open::before {content:"";position:absolute;inset:auto 0;top:50%;height:44px;transform:translateY(-50%);}

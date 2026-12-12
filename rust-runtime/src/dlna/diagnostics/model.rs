@@ -241,3 +241,39 @@ pub struct Conclusion {
     pub learned_variant: Option<Variant>,
     pub decision_row: Option<u8>,
 }
+
+/// Evidence from a single L2 startup, retained even after a pure-media retry.
+/// Only fixed stage codes and a bounded platform codec identifier cross this boundary.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct CompositeStartup {
+    pub backend: Option<&'static str>,
+    pub h264_registered: Option<bool>,
+    pub h264_probe: Option<&'static str>,
+    pub probe_encoder: Option<&'static str>,
+    pub platform_stage: Option<&'static str>,
+    platform_encoder: Option<String>,
+    pub outcome: Option<&'static str>,
+}
+
+impl CompositeStartup {
+    pub fn platform(&mut self, stage: &str, name: String) {
+        self.platform_stage = [
+            "create",
+            "configure",
+            "surface",
+            "start",
+            "gl",
+            "source",
+            "encode",
+            "key_unit",
+        ]
+        .into_iter()
+        .find(|&s| s == stage);
+        self.platform_encoder = ((name.starts_with("c2.") || name.starts_with("OMX."))
+            && name.len() <= 96
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        .then_some(name);
+    }
+}

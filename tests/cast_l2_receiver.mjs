@@ -38,6 +38,17 @@ try{
   assert.equal(s.media_output.receiver_capabilities.composited_codec,'mpeg2');
   const report = await f.client.api('/api/cast/report');
   assert.equal(report.delivery.pipeline_reason,expectedFallback);
+  assert.equal(report.delivery.picture,'composited');
+  assert.equal(report.delivery.composite_reason,null);
+  const startup=report.diagnostics.cast.output.composite_start;
+  assert.equal(startup.outcome,'keyframe_ready');
+  assert.equal(startup.backend,'companion_mpeg2');
+  assert.deepEqual(report.diagnostics.cast.recent_outputs.at(-1).composite_start,startup);
+  if(expectedFallback){
+    assert.equal(startup.h264_registered,true);
+    assert.equal(startup.h264_probe,'open_unconfirmed');
+    assert.equal(startup.probe_encoder,null);
+  }
   assert.match(report.delivery.composite_encoder,/^(companion_mpeg2|mpeg2_software)$/);
   assert.equal(s.media_output.composite_reason,null);
   assert.equal(s.purek.output.target_room_id,connection);assert.equal(f.registrations,1);

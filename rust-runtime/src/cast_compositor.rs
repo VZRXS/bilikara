@@ -67,6 +67,10 @@ pub trait Stream: Send {
     fn encoder(&self) -> String {
         String::new()
     }
+    /// Startup milestone, sampled once when the first unit arrives or startup ends.
+    fn startup_stage(&self) -> String {
+        String::new()
+    }
     /// Premultiplied RGBA at the output size; applies to frames encoded
     /// after this call. An all-transparent image clears the overlay.
     fn set_overlay(&mut self, rgba: &[u8]) -> Result<(), String>;

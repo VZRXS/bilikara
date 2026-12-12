@@ -5940,6 +5940,7 @@ const remoteEarMonitorRoot = document.getElementById("remote-ear-monitor");
 let remoteEarMonitorController = null;
 let remoteEarMonitorBound = false;
 let remoteEarMonitorBusy = false;
+let remoteEarMonitorBusyKey = "";
 let remoteEarMonitorActionFailed = false;
 let remoteEarMonitorTracksSignature = "";
 let remoteEarMonitorModel = {
@@ -6050,6 +6051,7 @@ function renderRemoteEarMonitor() {
   const setText = (node, value) => {
     if (node.textContent !== value) node.textContent = value;
   };
+  setText(root.querySelector("#ear-monitor-toggle-status"), remoteEarMonitorBusyKey ? t(remoteEarMonitorBusyKey) : "");
   toggle.checked = Boolean(model.enabled);
   toggle.disabled = busy || !remoteEarMonitorController;
   const settings = root.querySelector("#ear-monitor-settings");
@@ -6117,10 +6119,11 @@ function renderRemoteEarMonitor() {
   root.querySelector("#ear-monitor-error").hidden = !remoteEarMonitorActionFailed;
 }
 
-async function runRemoteEarMonitorAction(button, operation) {
+async function runRemoteEarMonitorAction(button, operation, busyKey = "") {
   if (remoteEarMonitorBusy || button.disabled || !remoteEarMonitorAvailable()) return;
   const wasDisabled = button.disabled;
   remoteEarMonitorBusy = true;
+  remoteEarMonitorBusyKey = busyKey;
   remoteEarMonitorActionFailed = false;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
@@ -6132,6 +6135,7 @@ async function runRemoteEarMonitorAction(button, operation) {
     remoteEarMonitorActionFailed = true;
   } finally {
     remoteEarMonitorBusy = false;
+    remoteEarMonitorBusyKey = "";
     button.disabled = wasDisabled;
     button.removeAttribute("aria-busy");
     renderRemoteEarMonitor();
@@ -6146,7 +6150,8 @@ function bindRemoteEarMonitor() {
   toggle.addEventListener("change", () => {
     const requested = toggle.checked;
     toggle.checked = Boolean(remoteEarMonitorModel.enabled);
-    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(requested));
+    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(requested),
+      requested ? "earMonitor.enabling" : "earMonitor.disabling");
   });
   const resume = root.querySelector("#ear-monitor-resume");
   resume.addEventListener("click", () => runRemoteEarMonitorAction(resume, () => remoteEarMonitorController.resume()));

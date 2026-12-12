@@ -29,16 +29,19 @@ import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment, waitFor} from './native_host_support.mjs';
 
 const linux = process.platform === 'linux';
-// Separated, aperiodic, band-limited bursts (Gaussian σ = 10 ms) with three carrier frequencies.
+// Separated, aperiodic, band-limited bursts (Gaussian σ = 10 ms).
 const PULSES = [1.00, 2.37, 3.81, 5.12, 6.58, 8.03];
-const FREQUENCIES = [731, 1350, 1969];
+// Linux WebKit can repeat or drop a 128-frame Web Audio quantum during playback.
+// Use a distinct whole number of cycles per quantum so the two halves of a
+// marker still correlate in phase. The envelope and all timing gates stay fixed.
+const FREQUENCIES = [2, 4, 5, 3, 6, 7].map(cycles => cycles * 48000 / 128);
 const SOURCE_SECONDS = 60, REFERENCE_SECONDS = 12, PLAY_SECONDS = 9.5;
 // Decoded sample positions are exact; 48 samples (1 ms) matches the native companion gate (media-libav/EAR_AUDIO.md).
 const PRIMING_TOLERANCE_S = 0.005, CLASS_DIFFERENCE_S = 0.005, DECODED_TOLERANCE_S = 0.001, MIN_CORRELATION = 0.9;
 const cleanup = [];
 let alpha, fixtures, flacTrack, aacTrack, referenceWav, video;
 
-const burst = (k, t) => { const x = t - PULSES[k]; return 0.35 * Math.exp(-x * x / 0.0002) * Math.sin(2 * Math.PI * FREQUENCIES[k % 3] * x); };
+const burst = (k, t) => { const x = t - PULSES[k]; return 0.35 * Math.exp(-x * x / 0.0002) * Math.sin(2 * Math.PI * FREQUENCIES[k] * x); };
 const signal = t => PULSES.reduce((sum, center, k) => Math.abs(t - center) < 0.08 ? sum + burst(k, t) : sum, 0);
 
 // Stereo PCM WAV with the same pulse signal on both channels (16- or 24-bit).
@@ -384,6 +387,32 @@ function locate(pcm, rate, k, center, label, radiusSeconds = 0.1) {
 }
 const summary = (label, pulses, extra) => { const offsets = pulses.map(pulse => pulse.offset);
   return {label, offset: median(offsets), spread: Math.max(...offsets) - Math.min(...offsets), correlation: Math.min(...pulses.map(p => p.correlation)), pulses: pulses.length, each: pulses, ...extra}; };
+
+test('W2 markers distinguish content and AAC priming across a WebKit render discontinuity', () => {
+  const rate = 48000, center = 4800, quantum = 128;
+  assert.equal(new Set(FREQUENCIES).size, PULSES.length);
+  for (const [k, time] of PULSES.entries()) {
+    const pcm = Float32Array.from({length: 2 * center}, (_, i) => burst(k, time + (i - center) / rate));
+    const measure = samples => locate(samples, rate, k, center, 'marker ' + k, 0.04);
+    // Repeating the preceding quantum 96 samples before the second peak
+    // reproduced a spurious 10.1 ms shift with the old 1350 Hz carrier.
+    const split = center - 96;
+    for (const step of [-quantum, quantum]) {
+      const rendered = new Float32Array(pcm.length);
+      rendered.set(pcm.subarray(0, split));
+      rendered.set(pcm.subarray(split - step, pcm.length - Math.max(0, step)), split);
+      const marker = measure(rendered);
+      assert.ok(marker.correlation >= MIN_CORRELATION, `pulse ${k}, step ${step}: ${marker.correlation}`);
+      assert.ok(Math.abs(marker.index - center) <= quantum + 1);
+    }
+    const delayed = new Float32Array(pcm.length);
+    delayed.set(pcm.subarray(0, -1024), 1024);
+    assert.ok(Math.abs(measure(delayed).index - center - 1024) < 1, 'untrimmed priming remains visible');
+    assert.ok(measure(new Float32Array(pcm.length)).correlation < MIN_CORRELATION);
+    const other = (k + 1) % PULSES.length;
+    assert.ok(locate(pcm, rate, other, center, 'wrong marker', 0.04).correlation < MIN_CORRELATION);
+  }
+});
 
 // Compare two measurements pulse by pulse: every marker must agree within the limit (no median, no spread allowance).
 function perPulse(a, b, limit, what) {

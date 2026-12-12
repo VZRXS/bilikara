@@ -28,7 +28,7 @@ async function open(t, engine, platform) {
   host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
   await host.api('/api/session-users/add', {name:'QR fixture'});
   browser = await engine.launch();
-  const context = await browser.newContext({viewport:{width:393, height:844}, hasTouch:true});
+  const context = await browser.newContext({viewport:platform==='desktop'?{width:1366,height:900}:{width:393,height:844}, hasTouch:platform!=='desktop'});
   await context.addCookies([...host.cookies].map(([name,value]) => ({name,value,url:host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
   await context.route('**/*', async route => {
@@ -73,7 +73,6 @@ const settled = page => page.evaluate(async () => {
 
 for (const platform of ['android','desktop']) test(platform+' idle QR opens its existing fullscreen menu and restores the windowed entry on exit', {skip,timeout:60000}, async t => {
   const page = await open(t, chromium, platform);
-  if (platform==='desktop') await page.setViewportSize({width:1366,height:900});
   await page.emulateMedia({reducedMotion:'reduce'});
   // The last playing/caching item can finish while the real player panel stays
   // in DOM fullscreen. Its menu must remain inside that fullscreen subtree.
@@ -87,7 +86,9 @@ for (const platform of ['android','desktop']) test(platform+' idle QR opens its 
     state.data.current_item = null; state.data.playlist = [];
     renderEmptyHostPlaybackState(); renderPlayerFullscreenButton();
   });
-  await page.locator('#stage-invite-remote').press('Enter');
+  const invite = page.locator('#stage-invite-remote');
+  assert.deepEqual(await invite.evaluate(n => [n.getBoundingClientRect().height, getComputedStyle(n).borderRadius]), [44, '14px']);
+  await invite.press('Enter');
   const trigger = page.locator(platform==='desktop'?'#player-fullscreen-button':'#android-fullscreen-remote-button');
   assert.ok(await trigger.isVisible());
   assert.deepEqual(await trigger.evaluate(node=>node.getAnimations().filter(a=>a.id==='phone-access-emphasis')
@@ -118,10 +119,12 @@ for (const platform of ['android','desktop']) test(platform+' idle QR opens its 
   assert.equal(await page.locator('#stage-invite-remote').getAttribute('aria-expanded'),'false');
 });
 
-for (const [engine, platform] of [[chromium,'android'], [webkit,'ios']]) {
+for (const [engine, platform] of [[chromium,'android'], [webkit,'ios'], [chromium,'desktop']]) {
   test(`${platform} idle stage reuses its QR and phone menu without hiding cache preparation`, {skip,timeout:90000}, async t => {
     const page = await open(t, engine, platform);
-    for (const viewport of [{width:320,height:568},{width:393,height:844},{width:768,height:1024},{width:1366,height:900}]) {
+    const viewports = platform === 'desktop' ? [{width:1366,height:900}]
+      : [{width:320,height:568},{width:393,height:844},{width:768,height:1024},{width:1366,height:900}];
+    for (const viewport of viewports) {
       await page.setViewportSize(viewport);
       await settled(page);
       for (const language of ['zh','en','ja']) {
@@ -131,21 +134,24 @@ for (const [engine, platform] of [[chromium,'android'], [webkit,'ios']]) {
           const bounds = node => { const r=node.getBoundingClientRect(); return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}; };
           return {portrait:document.documentElement.dataset.hostLayout === 'portrait', frame:bounds(elements.playerFrame),
             qr:bounds(elements.stageInviteQrImage), invite:bounds(elements.stageInvite), button:bounds(elements.stageInviteRemoteButton),
+            radius:getComputedStyle(elements.stageInviteRemoteButton).borderRadius,
             link:bounds(elements.stageInviteUrl), loaded:elements.stageInviteQrImage.dataset.qrState,
             identity:elements.stageInviteQrImage === window.__idleQrNode && elements.stageInviteQrImage.src === window.__idleQrSource};
         });
         assert.equal(geometry.loaded,'loaded');
         assert.equal(geometry.identity,true,'the same QR/image and native source survive layout/language changes');
-        for (const key of ['qr','link']) {
+        for (const key of ['qr','link','button']) {
           const box=geometry[key], frame=geometry.frame;
           assert.ok(box.width>0 && box.height>0, `${platform} ${viewport.width} ${language}: ${key} visible`);
           assert.ok(box.left>=frame.left && box.right<=frame.right+1 && box.top>=frame.top && box.bottom<=frame.bottom+1,
             `${platform} ${viewport.width} ${language}: ${key} fits stage ${JSON.stringify(geometry)}`);
         }
         {
-          assert.ok(geometry.button.height>=44,'phone cue keeps the ordinary hit target');
+          assert.deepEqual([geometry.button.height,geometry.radius],[44,'14px'],'ordinary phone-access button');
+          const original = await page.locator('#remote-mini-trigger').boundingBox();
           await page.locator('#stage-invite-remote').click();
           assert.equal(await page.locator('#remote-mini-trigger').getAttribute('aria-expanded'),'true');
+          assert.deepEqual(await page.locator('#remote-mini-trigger').boundingBox(),original,'the cue keeps the menu anchor fixed');
           assert.equal(await page.locator('#stage-invite-remote').getAttribute('aria-expanded'),'true');
           assert.equal(await page.locator('#remote-mini-trigger').evaluate(n=>n.getAnimations().filter(a=>a.id==='phone-access-emphasis').length),1);
           await page.keyboard.press('Escape');

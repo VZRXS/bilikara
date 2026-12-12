@@ -100,6 +100,34 @@ fn empty_204_description_has_its_own_code_and_other_failures_keep_theirs() {
 }
 
 #[test]
+fn composite_attempt_survives_pure_retry_and_rejects_untrusted_details() {
+    let t = trace(512);
+    let id = t.begin_output(&context(), config(None));
+    let mut facts = CompositeStartup::default();
+    facts.platform("configure", "c2.vendor.avc.encoder".into());
+    facts.outcome = Some("generator_failed");
+    t.composite_start(id, facts);
+    t.complete_output(id, UserAnswers::default());
+    t.begin_output(&context(), config(None));
+    let r = t.report();
+    let first = &output(&r, "previous_output")["composite_start"];
+    assert_eq!(first["platform_encoder"], "c2.vendor.avc.encoder");
+    assert_eq!(first["platform_stage"], "configure");
+    assert!(output(&r, "output")["composite_start"].is_null());
+    assert!(r.text().contains("generator_failed"));
+    let id = t.begin_output(&context(), config(None));
+    let mut facts = CompositeStartup::default();
+    facts.platform("private exception", "OMX.secret/path?token".into());
+    t.composite_start(id, facts);
+    let r = t.report();
+    assert_eq!(output(&r, "recent_outputs")[0]["composite_start"], *first);
+    assert!(output(&r, "output")["composite_start"]["platform_encoder"].is_null());
+    for detail in ["private exception", "OMX.secret"] {
+        assert!(!r.json().contains(detail) && !r.text().contains(detail));
+    }
+}
+
+#[test]
 fn output_stage_separates_preparation_control_request_and_delivery() {
     use cast_http::HttpStage as H;
     let t = trace(512);

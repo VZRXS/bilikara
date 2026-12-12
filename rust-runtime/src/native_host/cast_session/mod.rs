@@ -631,6 +631,8 @@ pub(super) fn route(
                         "delivery": {"pipeline_level":cast.pipeline_level(),
                             "pipeline_reason":cast.pipeline_reason(),
                             "composite_encoder":cast.composited,
+                            "picture":cast.picture,
+                            "composite_reason":cast.composite_refusal,
                             "generation":cast.owns_playback.then_some(cast.generation),
                             "first_get_written":cast.owns_playback && cast.delivered}})
                 })

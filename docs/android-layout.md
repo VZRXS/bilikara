@@ -46,8 +46,11 @@ selections. Remote keeps its document scrolling and fixed source-page limit.
 Android search, discovery and source-detail results also reuse Remote's shared
 result pager: swipe horizontally or use its page number and previous/next
 buttons. Their footer stays outside the internally scrolling result list.
-Swiping a source card changes pages; long-press selection and source editing
-retain their own gestures without triggering pagination.
+The entire result viewport supports horizontal paging, including the blank area
+below a short page. Page boundaries and empty/loading states do not transfer a
+gesture to sub-tabs. Short card taps, vertical scrolling, long-press selection
+and source editing retain their own behavior without triggering pagination;
+the fixed footer is excluded from swipe starts.
 
 The phone layout targets a minimum 360 CSS px window width and also checks
 320 px without horizontal overflow. Source frames fit complete rows at usable

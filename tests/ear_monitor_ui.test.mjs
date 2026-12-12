@@ -48,7 +48,7 @@ test('headphone delay help uses the shared focusable info button and complete tr
 function ui() {
   const document = {activeElement: null, createElement: () => ({})};
   const nodes = new Map();
-  for (const id of ['toggle', 'settings', 'resume', 'lead', 'track', 'status', 'notices', 'fallback', 'selection-fallback', 'background-blocked', 'key-shift', 'error']) {
+  for (const id of ['toggle', 'toggle-status', 'settings', 'resume', 'lead', 'track', 'status', 'notices', 'fallback', 'selection-fallback', 'background-blocked', 'key-shift', 'error']) {
     nodes.set(`#ear-monitor-${id}`, {
       hidden: false, disabled: false, textContent: '', value: '', dataset: {}, attributes: new Map(),
       hasAttribute(name) { return this.attributes.has(name); },

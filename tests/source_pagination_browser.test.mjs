@@ -80,9 +80,9 @@ async function pagerTargets(pager) {
   return value;
 }
 
-async function dragPageTarget(target, distance=-84) {
-  return target.evaluate((node,distance)=>{
-    const box=node.getBoundingClientRect(),x=box.left+box.width*.8,y=box.top+box.height/2;
+async function dragPageTarget(target, distance=-84, point=null) {
+  return target.evaluate((node,{distance,point})=>{
+    const box=node.getBoundingClientRect(),x=point?.x??box.left+box.width*.8,y=point?.y??box.top+box.height/2;
     const emit=(type,dx)=>{
       const points=[{identifier:1,target:node,clientX:x+dx,clientY:y+2}];
       const event=new Event(type,{bubbles:true,cancelable:true});
@@ -91,14 +91,26 @@ async function dragPageTarget(target, distance=-84) {
     };
     emit('touchstart',0);emit('touchmove',Math.sign(distance)*16);
     const owned=emit('touchmove',distance);emit('touchend',distance);return owned;
-  },distance);
+  },{distance,point});
+}
+
+async function blankResultPoint(grid) {
+  const point=await grid.evaluate(node=>{
+    const viewport=node.parentElement,box=viewport.getBoundingClientRect(),cards=node.getBoundingClientRect(),style=getComputedStyle(viewport);
+    const covered=style.getPropertyValue('--result-page-dock-overlap').trim()==='1'?parseFloat(style.scrollPaddingBottom)||0:0;
+    const top=Math.max(cards.bottom,box.top,0),bottom=Math.min(box.bottom-covered,innerHeight);
+    const x=box.left+box.width/2,y=(top+bottom)/2;
+    return {x,y,blankHeight:bottom-top,hit:document.elementFromPoint(x,y)===viewport};
+  });
+  assert.ok(point.blankHeight>8&&point.hit,'the start point is exposed viewport space below the real source cards: '+JSON.stringify(point));
+  return point;
 }
 
 for(const engine of [chromium,webkit])for(const client of ['android','ios','remote'])test(
   `${engine.name()} ${client} request pages share pager slots and Host bottom anchors [B2-G1-G2-G3]`,
   {skip:process.platform!=='linux',timeout:120000},async t=>{
     const {page}=await open(t,client,engine),remote=client==='remote';
-    const owners=Array.from({length:60},(_,i)=>({uid:String(i+42),name:`Fixture UP ${i+1}`,count:posts.length}));
+    const owners=Array.from({length:61},(_,i)=>({uid:String(i+42),name:`Fixture UP ${i+1}`,count:posts.length}));
     const folders=owners.map(owner=>({...owner,id:`${owner.uid}:7`,folder_id:'7',title:`Fixture favorites ${owner.uid}`}));
     const tags=owners.map((owner,i)=>({tag:`A tag ${i+1}`,count:posts.length}));
     await page.context().route(/\/api\/(?:catalog\/search|gatcha\/search|d1\/(?:category-browse|browse)|gatcha\/(?:favlist\/)?browse)(?:\?|$)/,route=>{
@@ -222,6 +234,36 @@ for(const engine of [chromium,webkit])for(const client of ['android','ios','remo
           await settlePager(page);assert.equal(await pager.getAttribute('data-page'),'1');assert.equal(await route(),owner);
           await tools.locator('.source-select-mode').click();
         }
+        const last=Math.ceil(owners.length/Number(await pager.getAttribute('data-page-size')));
+        await pager.focus();await page.keyboard.press('End');await expectPage(last);
+        assert.equal(await grid.locator('.follow-up-button').count(),owners.length%Number(await pager.getAttribute('data-page-size')),
+          'the last page has fewer cards than a complete page');
+        const viewport=grid.locator('..');
+        assert.equal(await dragPageTarget(viewport,-84,await blankResultPoint(grid)),true,'the blank area retains paging at the final boundary');
+        await expectPage(last);assert.equal(await route(),owner,'the final-page blank area never transfers to a sub-tab');
+        assert.equal(await dragPageTarget(viewport,84,await blankResultPoint(grid)),true,'the blank area can page back');
+        await expectPage(last-1);assert.equal(await route(),owner);
+        await pager.focus();await page.keyboard.press('End');await expectPage(last);
+        const blank=await blankResultPoint(grid);
+        await page.mouse.move(blank.x,blank.y);await page.mouse.down();await page.mouse.move(blank.x+84,blank.y,{steps:6});await page.mouse.up();
+        await expectPage(last-1);assert.equal(await route(),owner,'real pointer input from blank space belongs to the pager');
+        if(!remote){
+          const selection=pager.locator('..').locator('.source-select-mode');await selection.click();
+          await pager.focus();await page.keyboard.press('End');await expectPage(last);
+          assert.equal(await dragPageTarget(viewport,-84,await blankResultPoint(grid)),true);await expectPage(last);
+          assert.equal(await viewport.evaluate(node=>{
+            const click=new MouseEvent('click',{bubbles:true,cancelable:true,detail:1});node.dispatchEvent(click);return click.defaultPrevented;
+          }),true,'the same blank-space drag still suppresses its trailing click');
+          // Touch paging can suppress the compatibility click entirely. A new
+          // press on an independent selection target must retire that guard.
+          assert.equal(await dragPageTarget(viewport,-84,await blankResultPoint(grid)),true);await expectPage(last);
+          const checkbox=grid.locator('.source-checkbox').first();assert.equal(await checkbox.isChecked(),false);
+          await grid.locator('.source-select-target').first().tap();
+          assert.equal(await checkbox.isChecked(),true,'the first new selection tap after a blank-space drag remains available');
+          assert.equal(await route(),owner);assert.equal(await pager.getAttribute('data-page'),String(last));
+          await selection.click();
+        }
+        await pager.focus();await page.keyboard.press('Home');await expectPage(1);
         await grid.locator('.follow-up-button').first().click();samples.push(await capture(`${mode}-detail`));
         await sourceBack.click();
       }
@@ -655,9 +697,9 @@ async function open(t,client,engine=chromium,{nativeDock=false}={}) {
   await context.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.origin!==host.base)return route.abort();
-    if(client==='ios'&&url.pathname==='/'){
+    if(['ios','desktop'].includes(client)&&url.pathname==='/'){
       const response=await route.fetch();
-      return route.fulfill({response,body:(await response.text()).replace('data-host-platform="android"','data-host-platform="ios"')});
+      return route.fulfill({response,body:(await response.text()).replace('data-host-platform="android"',`data-host-platform="${client}"`)});
     }
     if(url.pathname==='/api/gatcha/browse'){
       const uid=url.searchParams.get('uid')||'',offset=Number(url.searchParams.get('offset')||0),limit=Number(url.searchParams.get('limit')||100);
@@ -677,8 +719,7 @@ async function open(t,client,engine=chromium,{nativeDock=false}={}) {
   if(client==='remote') {
     await page.locator('#remote-identity-input').fill('Pager tester');await page.locator('#remote-identity-submit').click();
     await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
-  } else if(client==='ios')await page.evaluate(()=>{document.documentElement.dataset.hostPlatform='ios';});
-  else if(client==='desktop')await page.evaluate(()=>{document.documentElement.dataset.hostPlatform='desktop';});
+  }
   assert.match(await page.title(),/bilikara/);
   t.after(()=>assert.deepEqual(errors,[]));
   return {host,page,reads,errors};
@@ -834,6 +875,13 @@ for(const client of ['desktop','android','ios','remote'])test(`${client} source 
     await input.fill(`unsent ${mode} draft`);
     const card=page.locator(favorite?'#favlist-grid [data-folder-id="42:7"]'
       :remote?'#sources-follow-grid [data-uid="42"]':'#follow-up-grid [data-uid="42"]');
+    if(client==='desktop'){
+      await card.waitFor({state:'visible'});
+      assert.equal(await card.evaluate(node=>Boolean(node.closest('.result-page-viewport'))),false,
+        'desktop source lists keep their existing unpaged scroll workflow');
+      assert.equal(await page.locator('.source-mode-panel .result-pager').count(),0,
+        'native source viewport fill never installs a pager on desktop');
+    }
     await card.click();
     const back=page.locator(favorite?'#favlist-browse-back':remote?'#sources-follow-back':'#follow-browse-back');
     await back.waitFor({state:'visible'});

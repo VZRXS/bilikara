@@ -461,9 +461,20 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pager holds gesture
     }
     touch(viewport,'touchstart',180);const vertical=touch(viewport,'touchmove',178,180);touch(viewport,'touchend',178,180);
     const pageBefore=panel.querySelector('.result-pager').dataset.page;
+    const boundary=[];
+    for(const entries of [[], ['only']]) {
+      pager.update({key:'boundary',items:entries,total:entries.length,pageSize:2,hasMore:false});
+      for(const x of [80,280]) {
+        touch(viewport,'touchstart',180);
+        const owned=touch(viewport,'touchmove',x);
+        touch(viewport,'touchend',x);
+        await Promise.allSettled(grid.getAnimations().map(a=>a.finished));
+        boundary.push(owned && !tabs && grid.childElementCount===entries.length);
+      }
+    }
     touch(title,'touchstart',180);touch(title,'touchmove',80);touch(title,'touchend',80);
-    return {clicks,dragClick,controlMoves,busyOwned,clean,vertical,pageBefore,tabs};
+    return {clicks,dragClick,controlMoves,busyOwned,clean,vertical,pageBefore,boundary,tabs};
   });
   assert.deepEqual(result,{clicks:1,dragClick:false,controlMoves:[false,false,false],
-    busyOwned:true,clean:[true,true,true,true],vertical:false,pageBefore:'1',tabs:1});
+    busyOwned:true,clean:[true,true,true,true],vertical:false,pageBefore:'1',boundary:[true,true,true,true],tabs:1});
 });

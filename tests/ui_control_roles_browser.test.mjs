@@ -460,17 +460,18 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.route('http://ui-controls.test/**',route=>new URL(route.request().url()).pathname==='/accent-palette.css'
       ?route.fulfill({path:path.join(root,'static/accent-palette.css'),contentType:'text/css'}):route.abort());
-    await page.setContent('<html data-ui-client="host" data-host-platform="'+platform+'" data-host-layout="'+(platform==='desktop'?'landscape':'portrait')+'"><head><base href="http://ui-controls.test/"></head><body><main class="settings-workspace-body" style="width:calc(100% - 28px);max-width:480px;margin:14px"><section class="settings-section-card"><div data-media-output="settings"></div></section></main></body></html>');
+    await page.setContent('<html data-ui-client="host" data-host-platform="'+platform+'" data-host-layout="'+(platform==='desktop'?'landscape':'portrait')+'"><head><base href="http://ui-controls.test/"></head><body><main class="settings-workspace-body" style="width:calc(100% - 28px);max-width:480px;margin:14px"><section class="settings-section-card"><span class="purek-scan-tool"><button class="toolbar-button settings-tool-button cache-retry-current-button" id="purek-open"></button></span><div data-media-output="settings"></div></section></main></body></html>');
     for(const file of ['styles.css','host-layout.css','ui-surfaces.css','purek-room.css','media-output.css']) await page.addStyleTag({path:path.join(root,'static',file)});
     await page.addScriptTag({path:path.join(root,'static/media-output.js')});
     await page.evaluate(()=>{window.BilikaraNativeOutput={decoderKind:()=> 'mse'};window.pipelineRequests=0;});
     for(const language of ['zh','en','ja']) for(const theme of ['light','dark','blue']) {
-      await page.evaluate(({language,theme,strings})=>{
+      await page.evaluate(({language,theme,strings,platform})=>{
         document.documentElement.dataset.theme=theme;document.documentElement.lang=language;
         window.pipelineStrings=strings;
+        document.getElementById('purek-open').textContent=strings[platform==='desktop'?'ktv.requestScan':'ktv.scan'];
         BilikaraMediaOutput.sync({media_output:{target:'local',available:true,can_manage:true,authorized:false,status:'local',busy:false}},
           {host:true,t:key=>pipelineStrings[key]||key,request:async()=>{pipelineRequests++;}});
-      },{language,theme,strings:strings[language]});
+      },{language,theme,strings:strings[language],platform});
       await settled(page);
       const button=page.locator('.media-output-pipeline-test');
       assert.equal(await button.isVisible(),true,'admitted fixture exposes the actual component tool');
@@ -488,10 +489,32 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
       assert.equal(geometry.outsideIsButton,false,'blank row space is not a button hit target');
       assert.ok(geometry.inside&&geometry.overflow<=1,'localized label fits its bounded control');
       assert.ok(contrast(style.color,style.background)>=4.5);
+      const scan=await readControl(page,'#purek-open');
+      assert.equal(scan.radius,'999px','the scan entry uses the same standard tool pill');
+      assert.equal(scan.height,style.height);
+      assert.equal(scan.fontSize,style.fontSize);
+      assert.equal(scan.fontWeight,style.fontWeight);
+      const spacing=await page.locator('#purek-open').evaluate(button=>{
+        const wrapper=button.parentElement,b=button.getBoundingClientRect(),w=wrapper.getBoundingClientRect();
+        const target=wrapper.parentElement.querySelector('.media-output-targets'),r=target.getBoundingClientRect();
+        const middle=document.elementFromPoint((w.right+r.left)/2,w.top+w.height/2);
+        return {gap:r.left-w.right,centerDelta:r.top+r.height/2-w.top-w.height/2,
+          height:w.height,contained:b.left>=w.left&&b.right<=w.right&&b.top>=w.top&&b.bottom<=w.bottom,
+          overflow:button.scrollWidth-button.clientWidth,freeGap:!button.contains(middle)&&!target.contains(middle)};
+      });
+      assert.ok(spacing.gap>=8 && Math.abs(spacing.centerDelta)<.5 && spacing.height>=44,JSON.stringify(spacing));
+      assert.ok(spacing.contained && spacing.freeGap && spacing.overflow<=1,'scan and DLNA retain separate bounded targets: '+JSON.stringify(spacing));
       assert.equal(await page.evaluate(()=>pipelineRequests),0,'layout checks perform no output mutation');
       samples.push({platform,language,theme,style,geometry});
       if(language==='en')await saveEvidence(page,'pipeline-'+engine.name()+'-'+platform+'-'+theme,samples);
     }
+    await page.setViewportSize({width:320,height:600});
+    assert.equal(await page.locator('#purek-open').evaluate(n=>{
+      n.textContent='Request Remote to scan the QR code displayed on the receiver';
+      const bounds=n.getBoundingClientRect(), targets=n.closest('.media-output-header').querySelector('.media-output-targets');
+      return n.scrollWidth<=n.clientWidth+1 && n.scrollHeight<=n.clientHeight+1
+        && bounds.right+8<=targets.getBoundingClientRect().left+.5;
+    }),true,'long scan labels wrap inside their own slot at 320px');
     assert.deepEqual(errors,[]);await page.close();
   }
 });

@@ -121,9 +121,10 @@ Source tools retain their approved 52px trash slot and 1.15 drag enlargement.
 There is no extra gap between tools and pager: the trash slot's 4px lower inset
 and the pager's 4px upper inset preserve 8px between visible controls. The two
 slots occupy 104px together. Hiding tools collapses their slot without moving
-the pager's bottom edge. A source page filled by the pager's content remains
-within that pager's gesture ownership; change source tabs by tapping (N1).
-Only the result viewport supports swipe paging. Dragging the footer or its
+the pager's bottom edge. The complete source viewport owns paging,
+including gaps and unfilled rows. Noninteractive headings and counts outside
+it can switch leaf tabs. A new press on a checkbox after paging must work
+even when the drag generated no click. Dragging the footer or its
 arrows does not turn pages or switch sub-tabs; short arrow presses turn pages.
 Session-user name actions retain horizontal ellipsis and a 20px
 line with vertical paint room, so descenders such as `g` fit without increasing
@@ -132,7 +133,7 @@ the badge's height.
 | Surface | Placement and scroll owner |
 | --- | --- |
 | Queue and History | Direct destinations on an independent fixed right-side tool rail. Queue's Now Playing card owns the current-song actions; the waiting queue and history list own their scrolling. |
-| Tools & Devices | A separate rail destination for casting and LAN ear monitoring. Phone layout moves those original sections to the top of Settings, retaining the five-item dock. |
+| Tools & Devices | A separate rail destination for casting and LAN ear monitoring. Phone layout moves those original sections into My, after runtime/account content and before the Settings entry, retaining the five-item dock. |
 | Settings | Appearance, Playback & downloads, contributor/account forms and Advanced & system maintenance retain their existing controllers. Update, repair, diagnostics and data actions are subgroups of that single maintenance card. Desktop section headings sit outside cards; phone section surfaces include their headings, without a second inner card. |
 | Request workspaces | Use the same width at a fixed viewport. Search, discovery and source detail keep one scroll owner for the active list, without scrolling their controls away. |
 | Player Stage | Uses width-and-height measured Stage modes. Song and playback controls fit the available frame; they do not change the workspace width or replace media nodes. |

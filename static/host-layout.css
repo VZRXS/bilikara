@@ -1104,6 +1104,11 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .android-res
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .android-result-frame[hidden] { display: none; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .android-result-frame > .result-page-viewport { flex: 1; min-height: 0; overflow-y: auto; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) #host-workspace-request .android-result-frame > .result-page-viewport > :is(.search-results, .tag-browser-tags, .category-browser-home-grid) { height: auto; max-height: none; overflow: visible; }
+/* Source pages retain the complete list area even when only one row remains.
+   Grid stretching fills the paging viewport; taller rows keep the existing
+   outer scroll owner instead of acquiring another bounded scrollport. */
+html:is([data-host-platform="android"], [data-host-platform="ios"]) .source-browse-scroll:not(.is-detail-view) > :is(.follow-browser, .favlist-browser) { display: grid; min-height: 100%; }
+html:is([data-host-platform="android"], [data-host-platform="ios"]) #host-workspace-request .source-browse-scroll:not(.is-detail-view) .follow-up-list-view { align-content: stretch; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags > .android-result-frame:not([hidden]) { grid-row: 2; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags.has-request-session-user-notice > .android-result-frame:not([hidden]) { grid-row: 3; }
 
