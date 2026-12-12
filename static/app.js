@@ -6162,6 +6162,11 @@ function initializePersistentStageFitting() {
     });
     state.stageResizeObserver.observe(elements.leftColumn);
     state.stageResizeObserver.observe(elements.playerPanel);
+    // The heading also hosts the cast status row and DLNA switch. Their
+    // appearance or wrapping changes the reserved height inside a panel whose
+    // own box stays fixed, so observe the heading itself.
+    const stageHeading = elements.playerPanel.querySelector(".panel-head");
+    if (stageHeading) state.stageResizeObserver.observe(stageHeading);
     if (elements.audioVariantAnchor) {
       state.stageResizeObserver.observe(elements.audioVariantAnchor);
     }
