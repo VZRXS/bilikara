@@ -1201,6 +1201,103 @@ mod tests {
     }
 
     #[test]
+    fn continued_session_listener_is_counted_until_its_registration_is_revoked() {
+        let _lock = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let local = "127.0.0.1".parse().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for revoke in ["remove_user", "new_session"] {
+            let root = std::env::temp_dir().join(format!("ear-continued-{}", token().unwrap()));
+            let (mut fixture, _, remote) = fixture(&root);
+            let audio = tracks(&fixture, "").unwrap()["items"][0]["tracks"][1]["url"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            // A Host restart that continues the session keeps only the saved
+            // registration; the still-open Remote does not register again.
+            fixture.native_forget_device_records();
+            with_app(|app| {
+                *app = fixture;
+                Ok(())
+            })
+            .unwrap();
+            let context = context(&root);
+            runtime.block_on(async {
+                let response = route(
+                    context.clone(),
+                    remote.clone(),
+                    local,
+                    request(&audio, Method::GET, Some("bytes=2-4")),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.status(), 206);
+                assert_eq!(
+                    to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+                    b"234"
+                );
+            });
+            with_app(|app| {
+                let ear = app.native_snapshot(true)?["ear_monitor"].clone();
+                assert_eq!(ear["listeners"], 1, "{ear}");
+                assert_eq!(ear["recent"][0]["device_name"], "Alice");
+                assert!(app.native_snapshot(false)?.get("ear_monitor").is_none());
+                let now = 8.0;
+                if revoke == "remove_user" {
+                    app.native_execute(AppStateRequest::RemoveSessionUser {
+                        schema_version: 1,
+                        name: "Alice".into(),
+                        now,
+                    })?;
+                } else {
+                    app.native_execute(AppStateRequest::BeginSession {
+                        schema_version: 1,
+                        new_session: crate::app_state::SessionArchiveSeed {
+                            file_name: "continued-new.json".into(),
+                            session_started_at: now,
+                            items: vec![],
+                        },
+                        now,
+                    })?;
+                }
+                assert_eq!(
+                    app.native_snapshot(true)?["ear_monitor"]["listeners"],
+                    0,
+                    "{revoke}"
+                );
+                assert_eq!(
+                    authorize_audio(app, &remote, local).unwrap_err().status,
+                    403,
+                    "{revoke}"
+                );
+                Ok(())
+            })
+            .unwrap();
+            runtime.block_on(async {
+                let refused = route(
+                    context.clone(),
+                    remote.clone(),
+                    local,
+                    request(&audio, Method::GET, Some("bytes=2-4")),
+                )
+                .await;
+                assert_eq!(
+                    refused
+                        .map(|r| r.status().as_u16())
+                        .unwrap_or_else(|e| e.status),
+                    403,
+                    "{revoke}"
+                );
+            });
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn ear_audio_range_head_reader_lease_and_response_limits() {
         let _lock = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
             .lock()

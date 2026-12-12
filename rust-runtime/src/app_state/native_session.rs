@@ -819,13 +819,13 @@ impl AppState {
             ));
         }
         let digest = device_digest(&identity.token);
-        let current = self.data.as_ref().is_some_and(|data| {
-            self.native_session
-                .devices
-                .get(&digest)
-                .is_some_and(|device| device.generation == data.session_generation)
-        });
-        if !current || self.native_ktv_identity(identity).is_none() {
+        // The same registration the Remote is shown (`native_identity`): a
+        // device record of this session, or this session's saved registration.
+        // The in-memory record is gone after a Host restart that continues the
+        // session, and a still-open Remote reconnects without re-entering
+        // /remote. A new session clears saved registrations, so it still
+        // requires registering again.
+        if self.native_ktv_identity(identity).is_none() {
             return Err(ApiError::new(
                 403,
                 "ear_monitor_unavailable",
@@ -945,19 +945,37 @@ impl AppState {
             return None;
         }
         let data = self.data.as_ref()?;
-        let key = device_digest(&identity.token);
-        let name = self
-            .native_session
-            .devices
-            .get(&key)
-            .filter(|d| d.generation == data.session_generation)
-            .map(|d| &d.name)
-            .or_else(|| data.remote_identities.get(&key))?;
+        let name = self.native_registered_name(&device_digest(&identity.token))?;
         Some((
-            name.clone(),
+            name.to_owned(),
             data.session_user_ids.get(name)?.clone(),
             data.session_generation,
         ))
+    }
+
+    /// The current registration of a Remote device digest: its device record
+    /// of this session generation, or this session's saved registration (the
+    /// only one left after a Host restart that continues the session). The name
+    /// must still be a session user. Ear-monitor authorization (through
+    /// `native_ktv_identity`) and the Host's ear-listener snapshot share it.
+    fn native_registered_name(&self, digest: &str) -> Option<&str> {
+        let data = self.data.as_ref()?;
+        let name = self
+            .native_session
+            .devices
+            .get(digest)
+            .filter(|d| d.generation == data.session_generation)
+            .map(|d| d.name.as_str())
+            .or_else(|| data.remote_identities.get(digest).map(String::as_str))?;
+        data.session_user_ids.contains_key(name).then_some(name)
+    }
+
+    /// Test support: the in-memory device records a Host restart loses, while
+    /// saved registrations remain.
+    #[cfg(test)]
+    pub(crate) fn native_forget_device_records(&mut self) {
+        self.native_session.devices.clear();
+        self.native_session.device_order.clear();
     }
 
     pub(crate) fn native_ktv_internet(
@@ -1716,19 +1734,11 @@ impl AppState {
         value["capabilities"]["stats"] = json!(true);
         value["capabilities"]["ear_monitor"] = json!(snapshot.player_settings.ear_monitor_enabled);
         if host {
-            value["ear_monitor"] =
-                session
-                    .ear_listeners
-                    .snapshot(snapshot.session_generation, |digest| {
-                        session
-                            .devices
-                            .get(digest)
-                            .filter(|device| {
-                                device.generation == snapshot.session_generation
-                                    && !device.name.is_empty()
-                            })
-                            .map(|device| device.name.clone())
-                    });
+            value["ear_monitor"] = session
+                .ear_listeners
+                .snapshot(snapshot.session_generation, |digest| {
+                    self.native_registered_name(digest).map(str::to_owned)
+                });
             value["ear_monitor"]["transcode"] = session.ear_transcode.diagnostics();
         }
         value["app"] = json!({"version":session.installed_app_version().unwrap_or_else(|| "0.8.0-preview.0".to_owned()),

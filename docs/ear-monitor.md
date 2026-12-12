@@ -99,7 +99,7 @@ Rust 只接受已认证、loopback、持有当前 claim client/item/playback_gen
 | `GET` / `HEAD /api/ear-monitor/original/<item>/<artifact>/<variant>` | 同上；仅需转码的音轨提供 `original_url`，始终绕过派生文件读取原音轨，不因准备中返回 409。 |
 | `POST /api/ear-monitor/settings` | **仅 Host**；JSON `{ "enabled": true }` 或 `false`，提交 AppState 命令后返回普通原生快照。Remote 不得调用此接口或其他 Host-only API。 |
 
-LAN 判定接受 loopback、私有与 link-local 地址，包括 IPv6 ULA/link-local、IPv4 映射 LAN 地址和 RFC 6598 的 100.64/10。全局 IPv6 不能单靠地址证明在局域网内，因此不开放。仅有可达地址不够：tracks/audio/original 仍检查非 Host 身份、登记状态和当前会话代次。Host 播放器使用原有 `/media/`，Remote 不应绕过耳返路由访问它。
+LAN 判定接受 loopback、私有与 link-local 地址，包括 IPv6 ULA/link-local、IPv4 映射 LAN 地址和 RFC 6598 的 100.64/10。全局 IPv6 不能单靠地址证明在局域网内，因此不开放。仅有可达地址不够：tracks/audio/original 仍检查非 Host 身份、登记状态和当前会话代次。登记状态与 `/api/remote-identity` 显示的一致：本会话代次的设备记录，或本会话保存的登记（名字须仍在本场用户中）。Host 重启后“继续上一场”时内存中的设备记录已不存在，仍开着的 Remote 只靠事件流重连、不再进入 `/remote`，凭保存的登记继续收听；“开启新一场”会清空保存的登记，需重新登记。Host 播放器使用原有 `/media/`，Remote 不应绕过耳返路由访问它。
 
 `player_settings.ear_monitor_enabled` 持久化且默认 `true`，旧数据缺字段时也为 `true`。关闭许可使快照的 `capabilities.ear_monitor` 为 `false`，Remote 据此隐藏入口；后续 clock/tracks/audio/original 请求返回 403 `ear_monitor_disabled`。已取得租约的响应正常结束。Host 设置接口关闭时仍可用，以便重新开启。
 

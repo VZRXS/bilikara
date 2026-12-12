@@ -735,6 +735,45 @@ mod tests {
         assert!(saved(&directory).remote_identities.is_empty());
     }
 
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn ear_monitor_follows_the_registration_a_continued_session_shows() {
+        use super::super::native_session::Identity;
+        let directory = TestDirectory::new();
+        let remote = Identity {
+            token: "private-ear-remote-token".into(),
+            loopback: false,
+            client: "phone".into(),
+        };
+        let mut app = AppState::default();
+        snapshot(app.initialize_native(&directory.0, seed()));
+        app.native_join_remote("", remote.token.clone()).unwrap();
+        app.native_register(&remote, &json!({"name":"Alice","claim":true}), false, 11.0)
+            .unwrap();
+        assert!(app.native_ear_authorize(&remote).is_ok());
+        drop(app);
+        // The Host restarts and continues; the phone's page stays open and its
+        // event stream reconnects without navigating to /remote.
+        let mut app = AppState::default();
+        snapshot(app.initialize_native(&directory.0, seed()));
+        resolve_session(&mut app, true);
+        assert_eq!(app.native_identity(&remote).unwrap()["registered"], true);
+        assert!(
+            app.native_ear_authorize(&remote).is_ok(),
+            "the Remote shows this device as registered, so its ear monitor is authorized"
+        );
+        drop(app);
+        let mut app = AppState::default();
+        snapshot(app.initialize_native(&directory.0, seed()));
+        resolve_session(&mut app, false);
+        assert_eq!(
+            app.native_identity(&remote).unwrap_or_default()["registered"],
+            Value::Null
+        );
+        let error = app.native_ear_authorize(&remote).unwrap_err();
+        assert_eq!((error.status, error.code.as_str()), (403, "forbidden"));
+    }
+
     fn resolve_session(state: &mut AppState, continue_previous: bool) -> AppSnapshot {
         snapshot(state.execute(AppStateRequest::ResolveNativeSession {
             schema_version: 1,
