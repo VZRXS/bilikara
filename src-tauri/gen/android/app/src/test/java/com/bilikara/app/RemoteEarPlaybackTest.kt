@@ -41,6 +41,28 @@ class RemoteEarPlaybackTest {
     assertEquals(1, stops)
   }
 
+  @Test fun refusedOrEndedKeepAliveKeepsListeningAndRetriesWhenResumed() {
+    val updates = mutableListOf<String?>()
+    val page = RemoteEarPlayback({ updates.add(it.ticket) }, { fail("a lost keep-alive must not reach the page: $it") })
+    page.observe("playing", true)
+    val first = page.ticket!!
+    page.lost(first)
+    assertNull(page.ticket)
+    // Track changes while still in the foreground do not retry a refused start.
+    page.observe("waiting", true)
+    page.observe("playing", true)
+    assertNull(page.ticket)
+    page.foregrounded()
+    val second = page.ticket!!
+    assertNotEquals(first, second)
+    page.lost(first)
+    assertEquals(second, page.ticket)
+    page.observe("off", false)
+    page.observe("playing", true)
+    assertNotNull(page.ticket)
+    assertEquals(listOf(first, null, second, null, page.ticket), updates)
+  }
+
   @Test fun waitingDeadlineDoesNotSlideAndMediaPauseKeepsTheControlsAlive() {
     val controls = mutableListOf<String>()
     val locks = mutableListOf<String>()

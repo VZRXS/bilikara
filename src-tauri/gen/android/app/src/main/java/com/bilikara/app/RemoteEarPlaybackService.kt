@@ -36,12 +36,14 @@ class RemoteEarPlaybackService : Service() {
         owner?.let { it.stop(it.ticket) }
         owner = page
         val intent = Intent(context, RemoteEarPlaybackService::class.java)
+        // A refused keep-alive only gives up background listening; the page
+        // keeps playing in the foreground (a user stop is the only off switch).
         try {
           if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
         } catch (_: IllegalStateException) {
-          page.stop(ticket)
+          page.lost(ticket)
         } catch (_: SecurityException) {
-          page.stop(ticket)
+          page.lost(ticket)
         }
       }
     }
@@ -102,10 +104,10 @@ class RemoteEarPlaybackService : Service() {
       if (ticket == null) finishPlayback()
       else updateState(page)
     } catch (_: IllegalStateException) {
-      page?.stop(ticket)
+      page?.lost(ticket)
       finishPlayback()
     } catch (_: SecurityException) {
-      page?.stop(ticket)
+      page?.lost(ticket)
       finishPlayback()
     }
     return START_NOT_STICKY
@@ -163,7 +165,8 @@ class RemoteEarPlaybackService : Service() {
   override fun onDestroy() {
     if (service === this) {
       service = null
-      owner?.stop(serving)
+      // Ended by the system, not by the user.
+      owner?.lost(serving)
     }
     releaseResources()
     super.onDestroy()

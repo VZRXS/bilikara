@@ -28,6 +28,47 @@ class RemoteEarPlaybackServiceTest {
     assertTrue(condition())
   }
 
+  private fun shell(command: String): String =
+    InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command).use { output ->
+      java.io.FileInputStream(output.fileDescriptor).use { String(it.readBytes()) }
+    }
+
+  // The package mode of START_FOREGROUND ("default" when none is set).
+  private fun foregroundMode(pkg: String) = Regex("(?m)^START_FOREGROUND: ([a-z_]+)")
+    .find(shell("cmd appops get $pkg START_FOREGROUND"))?.groupValues?.get(1) ?: "default"
+
+  @Test fun refusedKeepAliveLeavesForegroundListeningOn() {
+    val test = InstrumentationRegistry.getInstrumentation()
+    val context = test.targetContext
+    val messages = mutableListOf<String>()
+    val page = RemoteEarPlayback({ RemoteEarPlaybackService.update(context, it) }, { messages.add(it) })
+    // The system refuses this App's foreground services, as some OEM power
+    // policies do: startForeground throws and the keep-alive cannot start.
+    val previous = foregroundMode(context.packageName)
+    shell("cmd appops set ${context.packageName} START_FOREGROUND deny")
+    try {
+      assertEquals("deny", foregroundMode(context.packageName))
+      ActivityScenario.launch<WindowTestActivity>(Intent(context, WindowTestActivity::class.java)).use { scenario ->
+        try {
+          scenario.onActivity { page.observe("playing", true) }
+          var released = false
+          val deadline = SystemClock.elapsedRealtime() + 5000
+          while (!released && SystemClock.elapsedRealtime() < deadline) {
+            test.runOnMainSync { released = page.ticket == null }
+            if (!released) SystemClock.sleep(30)
+          }
+          assertTrue("the refused keep-alive lease is released", released)
+          SystemClock.sleep(300)
+          test.runOnMainSync { assertEquals(emptyList<String>(), messages) }
+        } finally {
+          test.runOnMainSync { page.observe("off", false) }
+        }
+      }
+    } finally {
+      shell("cmd appops set ${context.packageName} START_FOREGROUND $previous")
+    }
+  }
+
   @Test fun notificationStopsOnlyLocalPlaybackAndRemovesItsMediaSession() {
     val test = InstrumentationRegistry.getInstrumentation()
     val context = test.targetContext

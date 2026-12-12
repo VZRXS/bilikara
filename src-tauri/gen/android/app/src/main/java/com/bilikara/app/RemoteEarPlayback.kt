@@ -12,18 +12,24 @@ internal class RemoteEarPlayback(
     private set
   private var signal = "off"
   private var stopping = false
+  // Background keep-alive was refused or ended by the system: keep listening in
+  // the foreground and try again only when the Activity next resumes.
+  private var keepAliveLost = false
   val playing get() = signal == "playing"
   val paused get() = signal == "paused"
 
   fun observe(value: String, foreground: Boolean) {
     if (value != "off" && value != "waiting" && value != "playing" && value != "paused") return
     if (stopping && value != "off") return
-    if (value == "off") stopping = false
+    if (value == "off") {
+      stopping = false
+      keepAliveLost = false
+    }
     val previous = signal
     signal = value
     when {
       value == "off" -> release()
-      ticket == null && playing && foreground -> {
+      ticket == null && playing && foreground && !keepAliveLost -> {
         ticket = UUID.randomUUID().toString()
         changed(this)
       }
@@ -31,18 +37,31 @@ internal class RemoteEarPlayback(
     }
   }
 
-  fun foregrounded() = observe(signal, true)
+  fun foregrounded() {
+    keepAliveLost = false
+    observe(signal, true)
+  }
 
   fun mediaKey(expected: String, play: Boolean) {
     if (expected == ticket) sendToPage(if (play) "play" else "pause")
   }
 
+  /** A user stop (notification, media session or task removal): the page turns
+   * its ear monitor off. */
   fun stop(expected: String?) {
     if (expected == null || ticket != expected) return
     stopping = true
     signal = "waiting"
     release()
     sendToPage("stop")
+  }
+
+  /** The keep-alive service could not start or the system ended it. Only the
+   * background lease is released; the page keeps listening, as in a browser. */
+  fun lost(expected: String?) {
+    if (expected == null || ticket != expected) return
+    keepAliveLost = true
+    release()
   }
 
   private fun release() {
