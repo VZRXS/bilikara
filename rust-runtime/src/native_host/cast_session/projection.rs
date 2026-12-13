@@ -183,6 +183,13 @@ impl State {
             "file_regenerating":self.owns_playback && self.mode == Mode::File && self.file_regenerating,
             "file_settings":(self.owns_playback && self.mode == Mode::File).then_some(()).and(self.file_settings)
                 .map(|(offset, key)| json!({"av_offset_ms":offset,"key_shift":key})),
+            // The committed settings rebuild, for this connection and current item.
+            "file_applied":self.file_applied.as_ref()
+                .filter(|applied| self.owns_playback && self.mode == Mode::File
+                    && applied.connection == self.operation
+                    && current.is_some_and(|item| item.id == applied.item_id))
+                .map(|applied| json!({"sequence":applied.sequence,"item_id":applied.item_id,
+                    "av_offset_ms":applied.av_offset_ms,"key_shift":applied.key_shift})),
             "volume_control":self.volume_control(),
             "receiver_volume":self.receiver_volume_connection()
                 .or_else(|| self.receiver_volume.reconnecting().then_some(self.operation))

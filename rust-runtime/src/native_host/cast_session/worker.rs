@@ -752,6 +752,9 @@ fn restore_with_output(
         let local_output_active = app.native().local_output.controller.owns_playback;
         let network_generation = app.native().network.generation();
         let state = &mut app.native().cast;
+        if state.operation == id {
+            clear_file_delivery(state);
+        }
         let mut hand_back = state.owns_playback || state.resume.is_some();
         let mut failure = failure;
         if state.operation == id
@@ -937,6 +940,14 @@ struct ConnectContext<'a> {
     stop: &'a Arc<AtomicBool>,
 }
 
+/// The output that carried file settings ended: no pending rebuild, no
+/// settings and no confirmation belong to the next output.
+fn clear_file_delivery(state: &mut State) {
+    state.file_regenerating = false;
+    state.file_settings = None;
+    state.file_applied = None;
+}
+
 fn is_local_pipeline_failure(error: &ApiError) -> bool {
     matches!(
         error.code.as_str(),
@@ -978,6 +989,7 @@ fn suspend_failed_output(
         s.output_failure = Some((failure.code.clone(), stage));
         s.error_code = Some(failure.code);
         s.output_enabled = false;
+        clear_file_delivery(s);
         s.owns_playback = false;
         s.l1 = false;
         s.volume_host_gain = false;
@@ -4297,6 +4309,21 @@ async fn start_output_once(
         s.file_settings = file_profile
             .as_ref()
             .map(|(baked, _)| (baked.offset_ms, baked.key_shift));
+        // Only a committed settings rebuild is confirmed; any other output
+        // (new song, seek, reconnect) retires an earlier confirmation.
+        s.file_applied = match (settings, &file_profile) {
+            (Some(_), Some((baked, _))) => {
+                s.file_applied_sequence += 1;
+                Some(FileApplied {
+                    sequence: s.file_applied_sequence,
+                    connection: id,
+                    item_id: item.id.clone(),
+                    av_offset_ms: baked.offset_ms,
+                    key_shift: baked.key_shift,
+                })
+            }
+            _ => None,
+        };
         s.receiver_state = Some("playing");
         s.error_code = None;
         s.observation_sequence = s.observation_sequence.saturating_add(1);

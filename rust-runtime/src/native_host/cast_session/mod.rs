@@ -212,6 +212,22 @@ pub(crate) struct State {
     pub file_regenerating: bool,
     /// File delivery: delay (ms) and pitch rendered into the current file.
     pub file_settings: Option<(i32, i32)>,
+    /// File delivery: the last settings rebuild committed on this connection.
+    pub file_applied: Option<FileApplied>,
+    /// Monotonic number of committed settings rebuilds (this Host process).
+    pub file_applied_sequence: u64,
+}
+
+/// A committed file rebuild that put new Host DSP settings on the receiver.
+/// The Host confirms it once, for its connection and item only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileApplied {
+    pub sequence: u64,
+    /// Connection operation that committed it.
+    pub connection: u64,
+    pub item_id: String,
+    pub av_offset_ms: i32,
+    pub key_shift: i32,
 }
 impl State {
     fn configure_delivery(&mut self, device: &crate::app_state::cast::Device) {

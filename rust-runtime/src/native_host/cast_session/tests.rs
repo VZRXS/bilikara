@@ -3113,6 +3113,9 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
             && s["media_output"]["status"] == "streaming"
     });
     assert_eq!(set_count(&receiver), sets + 1, "one settled regeneration");
+    let first = snap["media_output"]["file_applied"].clone();
+    assert_eq!(first["key_shift"], 2, "{first}");
+    assert_eq!(first["item_id"], snap["current_item"]["id"], "{first}");
     assert_eq!(snap["media_output"]["pipeline_level"], "L1");
     assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
     // The growing render starts at the keyframe before the position: the
@@ -3137,6 +3140,8 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
     assert_eq!(snap["cast"]["generation"].as_u64().unwrap(), paused);
     assert_eq!(snap["cast"]["is_paused"], true);
     assert_eq!(set_count(&receiver), sets);
+    // Nothing was committed while paused: the earlier confirmation stands.
+    assert_eq!(snap["media_output"]["file_applied"], first);
     host.command("play");
     let snap = host.wait(|s| {
         s["cast"]["generation"].as_u64().unwrap() > paused
@@ -3145,6 +3150,25 @@ fn file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused() {
     });
     assert_eq!(snap["cast"]["is_paused"], false);
     assert_eq!(set_count(&receiver), sets + 1);
+    // Play rebuilt with the edit made while paused: a new confirmation.
+    let applied = &snap["media_output"]["file_applied"];
+    assert_eq!(applied["key_shift"], 0, "{applied}");
+    assert!(
+        applied["sequence"].as_u64().unwrap() > first["sequence"].as_u64().unwrap(),
+        "{applied}"
+    );
+    // A song change retires it.
+    host.post(
+        "/api/player/next",
+        json!({"playback_generation":snap["playback_generation"]}),
+    )
+    .unwrap();
+    let next = host.wait(|s| {
+        s["current_item"]["id"] != snap["current_item"]["id"]
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_eq!(next["media_output"]["file_applied"], Value::Null);
 }
 
 // Hold the global AppState test lock while using this fixture. The native T3

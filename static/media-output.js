@@ -216,13 +216,17 @@
     return {render,refresh:()=>render(current)};
   }
   const signed=value=>value>0?`+${value}`:`${value}`;
-  let fileRegenerating=false;
+  // Last confirmed settings rebuild ("sequence:item"); undefined before the
+  // first snapshot, so an existing rebuild is not announced on page load.
+  let appliedSeen;
   function sync(data, options) {
-    // One confirmation per regenerated file, once the receiver plays it.
-    const output=data?.media_output, regenerating=Boolean(selected(data)&&output?.file_regenerating);
-    if(fileRegenerating&&!regenerating&&selected(data)&&output?.file_settings&&options.host)
-      options.onNotice?.(options.t("mediaOutput.fileApplied",{offset:signed(output.file_settings.av_offset_ms),key:signed(output.file_settings.key_shift)}));
-    fileRegenerating=regenerating;
+    // One confirmation per settings rebuild that Rust committed for this
+    // connection and item, once the receiver plays the new file.
+    const applied=selected(data)?data?.media_output?.file_applied:null;
+    const key=applied?`${applied.sequence}:${applied.item_id}`:null;
+    if(appliedSeen!==undefined&&key&&key!==appliedSeen&&options.host&&applied.item_id===data?.current_item?.id)
+      options.onNotice?.(options.t("mediaOutput.fileApplied",{offset:signed(applied.av_offset_ms),key:signed(applied.key_shift)}));
+    if(key||appliedSeen===undefined)appliedSeen=key;
     for (const root of document.querySelectorAll("[data-media-output]")) {
       let instance=instances.get(root);
       if (!instance) {instance=create(root, options);instances.set(root,instance);}

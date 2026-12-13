@@ -5,7 +5,7 @@ import test from 'node:test';
 
 // Component behavior only; actual CSS visibility/navigation is checked by the
 // existing real-Host media_output_browser suite.
-function fixture() {
+function fixture(initial={}) {
   class Node {
     constructor(){this.dataset={};this.attrs=new Map();this.children=new Map();this.listeners={};this.classList={add(){}};this.hidden=false;this.disabled=false;this.textContent='';}
     querySelector(key){if(!this.children.has(key))this.children.set(key,new Node());return this.children.get(key);}
@@ -46,7 +46,7 @@ function fixture() {
     MutationObserver:class{constructor(fn){this.fn=fn;}observe(){observers.add(this);}disconnect(){observers.delete(this);}}};
   context.window=context;vm.runInNewContext(readFileSync(new URL('../static/media-output.js',import.meta.url),'utf8'),context);
   const options={host:true,t:key=>key,onError:key=>errors.push(key),request:async()=>{throw Error('request failed');}};
-  let data={media_output:{target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,offset_mode:'splice',busy:false}};
+  let data={...initial,media_output:{target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,offset_mode:'splice',busy:false,...initial.media_output}};
   const sync=patch=>{data={...data,...patch};context.BilikaraMediaOutput.sync(data,options);};sync();
   return {root,page,options,errors,sync,scanButton,scans,created,setDecoder:kind=>{context.BilikaraNativeOutput=kind?{decoderKind:()=>kind}:undefined;},output:patch=>sync({media_output:{...data.media_output,...patch}}),
     node:key=>root.querySelector(key),status:()=>root.querySelector('.media-output-status').textContent,
@@ -287,24 +287,54 @@ test('the info tip lists receiver capabilities, what the picture lacks and a com
 });
 
 
-test('file delivery shows a pending regeneration and confirms the applied settings once',()=>{
+test('file delivery shows a pending regeneration and confirms each committed rebuild once',()=>{
   const f=fixture(), notices=[];
   f.options.onNotice=message=>notices.push(message);
   f.options.t=(key,args)=>args?`${key} ${JSON.stringify(args)}`:key;
-  f.output({target:'purek',requested_target:'purek',status:'streaming',delivery_mode:'file',file_regenerating:false,file_settings:{av_offset_ms:0,key_shift:0}});
+  const applied=(sequence,offset,key,item='song-a')=>({sequence,item_id:item,av_offset_ms:offset,key_shift:key});
+  f.sync({current_item:{id:'song-a'}});
+  f.output({target:'purek',requested_target:'purek',status:'streaming',delivery_mode:'file',file_regenerating:false,file_settings:{av_offset_ms:0,key_shift:0},file_applied:null});
   assert.equal(f.status(),'mediaOutput.status.streaming');
   f.output({file_regenerating:true});
   assert.equal(f.status(),'mediaOutput.fileRegenerating');
   assert.deepEqual(notices,[]);
-  f.output({file_regenerating:false,file_settings:{av_offset_ms:200,key_shift:-1}});
+  // Rust committed the rebuild: confirm its own settings once.
+  f.output({file_regenerating:false,file_settings:{av_offset_ms:200,key_shift:-1},file_applied:applied(1,200,-1)});
   assert.equal(f.status(),'mediaOutput.status.streaming');
   assert.deepEqual(notices,['mediaOutput.fileApplied {"offset":"+200","key":"-1"}']);
+  // Repeated snapshots of the same rebuild do not repeat it.
   f.output({state_revision:9});
-  assert.equal(notices.length,1,'one confirmation per regenerated file');
-  // A regeneration that ends because casting stopped is not a confirmation.
+  f.sync({state_revision:10});
+  assert.equal(notices.length,1,'one confirmation per committed rebuild');
+  // An edit undone within the debounce: pending ends, nothing was committed.
   f.output({file_regenerating:true});
+  f.output({file_regenerating:false});
+  assert.equal(notices.length,1,'a cancelled edit is not a confirmation');
+  // Edited while paused, rebuilt on Play: pending never showed, still confirmed.
+  f.output({status:'paused'});
+  f.output({status:'streaming',file_settings:{av_offset_ms:0,key_shift:-1},file_applied:applied(2,0,-1)});
+  assert.deepEqual(notices.at(-1),'mediaOutput.fileApplied {"offset":"0","key":"-1"}');
+  assert.equal(notices.length,2);
+  // A song change clears it; a rebuild record for another item is not shown.
+  f.sync({current_item:{id:'song-b'}});
+  f.output({file_applied:null,file_settings:{av_offset_ms:0,key_shift:-1}});
+  f.output({file_applied:applied(3,100,0,'song-a')});
+  assert.equal(notices.length,2,'a rebuild of another item is not confirmed');
+  // Casting stopped while pending: no confirmation.
+  f.output({file_regenerating:true,file_applied:null});
   f.output({target:'local',requested_target:'local',status:'local',file_regenerating:false});
-  assert.equal(notices.length,1);
+  assert.equal(notices.length,2);
+});
+
+test('a rebuild already present on first load is not announced',()=>{
+  const notices=[];
+  const applied={sequence:4,item_id:'song-a',av_offset_ms:200,key_shift:0};
+  const f=fixture({current_item:{id:'song-a'},media_output:{target:'purek',requested_target:'purek',status:'streaming',delivery_mode:'file',file_settings:{av_offset_ms:200,key_shift:0},file_applied:applied}});
+  f.options.onNotice=message=>notices.push(message);
+  f.output({state_revision:2});
+  assert.deepEqual(notices,[],'an earlier rebuild is not confirmed again after a reload');
+  f.output({file_applied:{...applied,sequence:5,av_offset_ms:-100}});
+  assert.equal(notices.length,1,'a later rebuild is confirmed');
 });
 
 test('live delivery refusals keep their specific explanation',()=>{
