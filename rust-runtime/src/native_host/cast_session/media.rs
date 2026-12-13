@@ -301,6 +301,136 @@ pub(super) struct Prepared {
     /// Source seconds where the file starts: 0 for T3 copies (the receiver
     /// seeks), the keyframe before the requested position for L1 renders.
     pub origin: f64,
+    /// Complete L1 renders: every keyframe group boundary (source
+    /// microseconds, byte offset), so the file can start at one of them.
+    pub keyframes: Vec<Keyframe>,
+}
+
+/// A keyframe group boundary in a complete render: source microseconds and
+/// the byte offset where the group starts.
+pub(super) type Keyframe = (i64, u64);
+
+/// Index of the keyframe whose source time is nearest `target_us` (the
+/// earlier one on a tie).
+pub(super) fn nearest_keyframe(keys: &[Keyframe], target_us: i64) -> Option<usize> {
+    keys.iter()
+        .enumerate()
+        .min_by_key(|(_, (at, _))| (at.saturating_sub(target_us)).unsigned_abs())
+        .map(|(index, _)| index)
+}
+
+const TS_PACKET: usize = 188;
+
+fn ts_pid(packet: &[u8]) -> u16 {
+    (u16::from(packet[1] & 0x1f) << 8) | u16::from(packet[2])
+}
+
+/// The first PAT packet and the first packet of the PMT it names, from the
+/// start of a TS: what a file that starts at a later group needs first when
+/// that group carries no PSI of its own. None if either is missing.
+pub(super) fn psi_prefix(head: &[u8]) -> Option<Vec<u8>> {
+    let mut pat: Option<&[u8]> = None;
+    let mut pmt_pid = None;
+    let mut pmt: Option<&[u8]> = None;
+    for packet in head.chunks_exact(TS_PACKET) {
+        if packet[0] != 0x47 {
+            return None;
+        }
+        let unit_start = packet[1] & 0x40 != 0;
+        if pat.is_none() && unit_start && ts_pid(packet) == 0 {
+            let mut at = 4;
+            if packet[3] & 0x20 != 0 {
+                at += 1 + usize::from(packet[4]);
+            }
+            // pointer field, then table_id .. last_section_number (8 bytes)
+            at += 1 + usize::from(*packet.get(at)?);
+            let mut entry = at + 8;
+            while entry + 4 <= TS_PACKET {
+                let program = u16::from_be_bytes([packet[entry], packet[entry + 1]]);
+                if program == 0xffff {
+                    break;
+                }
+                if program != 0 {
+                    pmt_pid = Some(
+                        (u16::from(packet[entry + 2] & 0x1f) << 8) | u16::from(packet[entry + 3]),
+                    );
+                    break;
+                }
+                entry += 4;
+            }
+            pat = Some(packet);
+        } else if pmt.is_none() && unit_start && pmt_pid.is_some_and(|pid| ts_pid(packet) == pid) {
+            pmt = Some(packet);
+        }
+        if pat.is_some() && pmt.is_some() {
+            break;
+        }
+    }
+    Some([pat?, pmt?].concat())
+}
+
+/// The same complete render starting at the keyframe group at `offset`
+/// (source `start_us`): its PSI first when that group carries none, then the
+/// group and everything after it. The receiver plays it from its first byte
+/// without a Seek, so decoding starts at an IDR of a closed group.
+pub(super) fn cut_at_keyframe(
+    session: &CastSession,
+    file: &CastFile,
+    offset: u64,
+    start_us: i64,
+) -> Result<CastFile, ApiError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let failed = || ApiError::new(409, "cast_prepare_failed", "Cannot cut cast media");
+    let mut source = std::fs::File::open(file.path()).map_err(|_| failed())?;
+    let mut head = vec![0; 64 * 1024];
+    let read = source.read(&mut head).map_err(|_| failed())?;
+    head.truncate(read - read % TS_PACKET);
+    let mut first = [0u8; TS_PACKET];
+    source
+        .seek(SeekFrom::Start(offset))
+        .and_then(|_| source.read_exact(&mut first))
+        .map_err(|_| failed())?;
+    if first[0] != 0x47 {
+        return Err(failed());
+    }
+    let prefix = if ts_pid(&first) == 0 {
+        Vec::new()
+    } else {
+        psi_prefix(&head).ok_or_else(failed)?
+    };
+    let mut out = session
+        .growing_ts()
+        .map_err(|e| prepare_error(e, "Cannot cut cast media"))?;
+    let write = |out: &mut GrowingTs, bytes: &[u8]| {
+        out.write(bytes)
+            .map_err(|e| prepare_error(e, "Cannot cut cast media"))
+    };
+    write(&mut out, &prefix)?;
+    write(&mut out, &first)?;
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        let n = source.read(&mut buffer).map_err(|_| failed())?;
+        if n == 0 {
+            break;
+        }
+        write(&mut out, &buffer[..n])?;
+    }
+    let end_us = file
+        .summary
+        .source_start_us
+        .saturating_add(file.summary.duration_us);
+    let summary = CastSummary {
+        source_start_us: start_us,
+        duration_us: end_us.saturating_sub(start_us).max(1),
+        ..file.summary.clone()
+    };
+    let length = out.written();
+    let cut = out
+        .declare(length, summary)
+        .map_err(|e| prepare_error(e, "Cannot cut cast media"))?;
+    out.finish()
+        .map_err(|e| prepare_error(e, "Cannot cut cast media"))?;
+    Ok(cut)
 }
 
 /// Time kept before the media end when a start position reaches it.
@@ -406,6 +536,7 @@ pub(super) fn file(
                 refusal,
                 growth: None,
                 origin,
+                keyframes: Vec::new(),
             });
         }
         let facts = facts.map_err(|e| prepare_error(e, "Cannot inspect cast media"))?;
@@ -429,7 +560,7 @@ pub(super) fn file(
                 )
             })
             .map_err(|_| ApiError::new(409, "cast_prepare_failed", "Cannot start cast render"))?;
-        let (file, growth, origin, baked) = declared
+        let (file, growth, origin, baked, keyframes) = declared
             .recv()
             .map_err(|_| ApiError::new(409, "cast_prepare_failed", "Cast render ended"))??;
         Ok(Prepared {
@@ -442,6 +573,7 @@ pub(super) fn file(
             refusal: None,
             growth: Some(growth),
             origin,
+            keyframes,
         })
     })
 }
@@ -450,7 +582,7 @@ pub(super) fn file(
 /// render that runs slightly long is padded rather than truncated.
 const DECLARE_MARGIN_S: f64 = 2.0;
 
-type Declared = Result<(CastFile, Arc<Growth>, f64, Baked), ApiError>;
+type Declared = Result<(CastFile, Arc<Growth>, f64, Baked, Vec<Keyframe>), ApiError>;
 
 /// File delivery with pitch, delay or track edits (B): one L1 render at full
 /// speed from the keyframe before `position`, with a fixed control snapshot
@@ -501,27 +633,32 @@ fn render_growing(
         let mut origin_us = facts.source_start_us;
         let mut mark: Option<(i64, u64)> = None;
         let mut error = None;
-        let mut declare = |growing: &mut GrowingTs, length: u64, origin_us: i64| {
-            let summary = CastSummary {
-                packets: 0,
-                bytes: 0,
-                audio_transcoded: true,
-                source_start_us: origin_us,
-                duration_us: end_us.saturating_sub(origin_us).max(1),
-                ..facts.clone()
+        // Complete renders: keyframe group boundaries, delivered with the file.
+        let mut keyframes: Vec<Keyframe> = Vec::new();
+        let mut first_time_us = None;
+        let mut declare =
+            |growing: &mut GrowingTs, length: u64, origin_us: i64, keyframes: Vec<Keyframe>| {
+                let summary = CastSummary {
+                    packets: 0,
+                    bytes: 0,
+                    audio_transcoded: true,
+                    source_start_us: origin_us,
+                    duration_us: end_us.saturating_sub(origin_us).max(1),
+                    ..facts.clone()
+                };
+                let file = growing.declare(length, summary)?;
+                growth.advance(growing.written());
+                if let Some(ready) = ready.take() {
+                    let _ = ready.send(Ok((
+                        file,
+                        growth.clone(),
+                        origin_us as f64 / 1_000_000.0,
+                        wanted.clone(),
+                        keyframes,
+                    )));
+                }
+                Ok::<u64, ProbeError>(length)
             };
-            let file = growing.declare(length, summary)?;
-            growth.advance(growing.written());
-            if let Some(ready) = ready.take() {
-                let _ = ready.send(Ok((
-                    file,
-                    growth.clone(),
-                    origin_us as f64 / 1_000_000.0,
-                    wanted.clone(),
-                )));
-            }
-            Ok::<u64, ProbeError>(length)
-        };
         let rendered = probe.render_live_ts_with_events(
             &input.video,
             &[input.audio.as_path()],
@@ -532,7 +669,11 @@ fn render_growing(
                     origin_us = start.source_start_us;
                     true
                 }
-                Event::Data { bytes, time_us, .. } => {
+                Event::Data {
+                    bytes,
+                    time_us,
+                    key,
+                } => {
                     #[cfg(test)]
                     while complete
                         && TEST_HOLD_COMPLETE_RENDER.load(Ordering::Acquire)
@@ -542,6 +683,13 @@ fn render_growing(
                     }
                     if growth.abandoned() {
                         return false;
+                    }
+                    let first = *first_time_us.get_or_insert(time_us);
+                    if complete && key {
+                        keyframes.push((
+                            origin_us.saturating_add(time_us.saturating_sub(first)),
+                            growing.written(),
+                        ));
                     }
                     let room = declared.map_or(u64::MAX, |length| length - growing.written());
                     let take = if (bytes.len() as u64) <= room {
@@ -581,6 +729,7 @@ fn render_growing(
                                 &mut growing,
                                 (length as u64).div_ceil(188) * 188,
                                 origin_us,
+                                Vec::new(),
                             ) {
                                 Ok(length) => declared = Some(length),
                                 Err(e) => {
@@ -608,7 +757,8 @@ fn render_growing(
         // Shorter than the measuring window: publish the exact length.
         if declared.is_none() {
             let length = growing.written();
-            declared = Some(declare(&mut growing, length, origin_us).map_err(failed)?);
+            let keyframes = std::mem::take(&mut keyframes);
+            declared = Some(declare(&mut growing, length, origin_us, keyframes).map_err(failed)?);
         }
         growing.finish().map_err(failed)?;
         growth.complete(growing.written());

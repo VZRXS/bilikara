@@ -217,6 +217,9 @@ pub(crate) struct State {
     /// The local handback point while a started file's Seek is checked: the
     /// cast clock shows the file origin meanwhile (see worker::begin_seek_check).
     pub handback_position: Option<f64>,
+    /// How long the last T3 copy on this connection took to prepare: the
+    /// lead for a keyframe start (cleared with seek_unreliable).
+    pub t3_prep: Option<std::time::Duration>,
     /// File delivery: Host DSP settings differ from the file being played
     /// and a regenerated file is pending.
     pub file_regenerating: bool,

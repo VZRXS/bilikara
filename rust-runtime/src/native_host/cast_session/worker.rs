@@ -1491,6 +1491,7 @@ async fn play_session(
             // again; an automatic reconnect keeps what this receiver showed.
             state.auto_fallback = None;
             state.seek_unreliable = false;
+            state.t3_prep = None;
         }
         state.live_available = live_available;
         state.composite_refusal = None;
@@ -3827,6 +3828,14 @@ impl SeekOutcome {
 /// RelTime is often whole seconds and may lag the Seek a little.
 const SEEK_TOLERANCE_S: f64 = 3.0;
 
+/// Time from publishing a restarted file to its first frame on the receiver
+/// (Stop, SetAVTransportURI, Play): added to a keyframe resume target.
+const KEYFRAME_PUBLISH_LEAD_S: f64 = 1.0;
+/// T3 copy time assumed before one was measured on this connection.
+const DEFAULT_T3_PREP_S: f64 = 1.0;
+/// Bytes per second assumed when copying a cut file (phone storage).
+const CUT_COPY_BYTES_PER_S: f64 = 150_000_000.0;
+
 /// A rebuild for `rebuild_at` produced a file starting at `origin` that cannot
 /// be what was asked for: origin 0 while the target is past SEEK_TOLERANCE_S.
 /// A target within the tolerance may legitimately start at the first
@@ -4134,6 +4143,10 @@ async fn start_output_once(
     // The L1 file was rendered completely before publication.
     let mut complete_render = false;
     let mut complete_file = None;
+    // Keyframe resume (tail-reading receivers): the predicted target of a T3
+    // keyframe start, and the target of an L1 cut.
+    let mut keyframe_start_at = None;
+    let mut keyframe_cut = None;
     let duration;
     let origin;
     let published = if mode == Mode::Live {
@@ -4167,10 +4180,34 @@ async fn start_output_once(
         // A receiver that reads a file's end before playing cannot start a
         // growing file; it gets a complete render instead.
         let tail_reader = endpoint.reads_file_tail();
+        // A receiver that reads the file tail first (an IJK player) shows a
+        // broken picture for a moment when a Seek lands inside a group of the
+        // file it just started. Settings restarts for it start the new file
+        // at a keyframe instead, without a Seek: a T3 copy at the keyframe
+        // before the predicted target, an L1 render cut at the keyframe
+        // nearest the exact target once the render is complete.
+        let keyframe_resume =
+            settings.is_some() && tail_reader && rebuild_at.is_none() && !seek_unreliable;
+        let neutral = wanted.is_neutral() && wanted.track == item.selected_audio_variant_id;
+        if keyframe_resume && neutral {
+            let lead = if settings.and_then(|s| s.started).is_some() {
+                with_app(|app| Ok(app.native().cast.t3_prep))?
+                    .map_or(DEFAULT_T3_PREP_S, |prep| prep.as_secs_f64())
+                    + KEYFRAME_PUBLISH_LEAD_S
+            } else {
+                0.0
+            };
+            keyframe_start_at = Some(bounded_position(
+                compensated_position(position, settings, known_duration) + lead,
+                known_duration,
+            ));
+        }
+        let preparing = Instant::now();
         let prepared = match cached.filter(|(key, prepared)| {
             *key == media_key(&item)
                 && position == 0.0
                 && rebuild_at.is_none()
+                && keyframe_start_at.is_none()
                 && prepared.baked == wanted
         }) {
             Some((_, prepared)) => {
@@ -4179,23 +4216,70 @@ async fn start_output_once(
             }
             None => media::file(
                 context.clone(),
-                files,
+                files.clone(),
                 item.clone(),
                 wanted,
-                rebuild_at.unwrap_or(position),
-                rebuild_at.is_some() || with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
+                rebuild_at.or(keyframe_start_at).unwrap_or(position),
+                rebuild_at.is_some()
+                    || keyframe_start_at.is_some()
+                    || with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
                 tail_reader,
                 render_stop.clone(),
             )
             .await
             .map_err(|_| error("cast_prepare_failed"))??,
         };
+        let mut prepared = prepared;
+        if prepared.growth.is_none() && !prefetch_hit {
+            let prep = preparing.elapsed();
+            update(id, |s| s.t3_prep = Some(prep));
+        }
+        // A complete L1 render for a keyframe resume: start the published
+        // file at the keyframe nearest where the receiver should be when it
+        // starts playing. A failed cut keeps the render and its Seek.
+        if keyframe_resume && prepared.growth.is_some() && !prepared.keyframes.is_empty() {
+            let started = settings.and_then(|s| s.started).is_some();
+            let total = prepared.file.summary.bytes as f64;
+            let target = compensated_position(position, settings, known_duration)
+                + if started {
+                    KEYFRAME_PUBLISH_LEAD_S + total / CUT_COPY_BYTES_PER_S
+                } else {
+                    0.0
+                };
+            if let Some(index) =
+                media::nearest_keyframe(&prepared.keyframes, (target * 1_000_000.0) as i64)
+            {
+                let (start_us, offset) = prepared.keyframes[index];
+                if offset == 0 {
+                    keyframe_cut = Some(target);
+                } else {
+                    let session = files.clone();
+                    let source = prepared.file;
+                    let cut = tokio::task::spawn_blocking(move || {
+                        let cut = media::cut_at_keyframe(&session, &source, offset, start_us);
+                        (cut, source)
+                    })
+                    .await
+                    .map_err(|_| error("cast_prepare_failed"))?;
+                    match cut {
+                        (Ok(cut), _) => {
+                            prepared.file = cut;
+                            prepared.growth = None;
+                            prepared.origin = start_us as f64 / 1_000_000.0;
+                            keyframe_cut = Some(target);
+                        }
+                        (Err(_), source) => prepared.file = source,
+                    }
+                }
+            }
+        }
         trace.output_preflight(output_id, prepared.preflight);
         duration = prepared.file.summary.duration_us as f64 / 1_000_000.0
             + prepared.file.summary.source_start_us as f64 / 1_000_000.0;
         file_profile = Some((prepared.baked, prepared.refusal));
         file_origin = prepared.origin;
-        complete_render = tail_reader && prepared.growth.is_some();
+        complete_render =
+            tail_reader && (prepared.growth.is_some() || !prepared.keyframes.is_empty());
         // SetURI starts the file here. A successful Seek SOAP response alone
         // does not mean the receiver applied it; RelTime corrects the clock.
         origin = file_origin;
@@ -4299,6 +4383,13 @@ async fn start_output_once(
         // The rebuilt file starts before the media end (media::file); a
         // target past it is recorded at the end it was kept to.
         ("rebuild", bounded_position(rebuild, duration))
+    } else if let Some(target) = keyframe_cut {
+        ("keyframe_cut", bounded_position(target, duration))
+    } else if let Some(target) =
+        keyframe_start_at.filter(|_| !rebuild_lost_target(keyframe_start_at, file_origin))
+    {
+        // A copy from 0 for a later target lacked media facts: Seek instead.
+        ("keyframe_start", bounded_position(target, duration))
     } else if growing_file && !complete_render {
         ("growing_origin", file_origin)
     } else {

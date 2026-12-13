@@ -2836,9 +2836,16 @@ fn tail_reading_receiver_resumes_a_dsp_restart_from_a_complete_render() {
     host.wait(|_| !receiver.state.lock().unwrap().tail_reads.is_empty());
     assert_eq!(receiver.state.lock().unwrap().tail_reads[0], (206, 188 * 4));
     let generation = snap["cast"]["generation"].as_u64().unwrap();
-    // Past the first seconds, so the Seek target can be verified by RelTime.
+    // Past the first keyframes, so the restart has a later keyframe to use.
     thread::sleep(Duration::from_secs(6));
     let before = host.snapshot();
+    let seeks = |since: usize| {
+        receiver.state.lock().unwrap().actions[since..]
+            .iter()
+            .filter(|a| *a == "Seek")
+            .count()
+    };
+    let mark = receiver.state.lock().unwrap().actions.len();
     host.post("/api/player/key-shift", json!({"key_shift":2}))
         .unwrap();
     host.wait(|s| s["media_output"]["file_regenerating"] == true);
@@ -2868,25 +2875,47 @@ fn tail_reading_receiver_resumes_a_dsp_restart_from_a_complete_render() {
         restart["compensation_ms"].as_u64().unwrap() > 0,
         "{restart}"
     );
+    // This receiver reads file tails first (an IJK player): a Seek into a
+    // group of the file it just started shows a broken picture. The complete
+    // render is cut at the keyframe nearest the target and played from its
+    // start, without a Seek.
+    assert_eq!(restart["strategy"], "keyframe_cut", "{restart}");
+    assert_eq!(restart["seek"], "not_needed", "{restart}");
+    assert_eq!(restart["seek_attempts"], 0, "{restart}");
+    let origin = restart["origin_s"].as_f64().unwrap();
+    let target = restart["target_s"].as_f64().unwrap();
+    assert!(origin > 0.0, "{restart}");
     assert!(
-        restart["target_s"].as_f64().unwrap() >= restart["origin_s"].as_f64().unwrap(),
-        "{restart}"
+        (origin - target).abs() <= FIXTURE_GOP_S / 2.0 + 0.1,
+        "nearest keyframe: {restart}"
     );
-    assert_eq!(restart["strategy"], "seek", "{restart}");
-    // The complete render starts at the keyframe before the position, so the
-    // Seek offset is often under the 3 s RelTime tolerance: indistinguishable
-    // from 0 s, it stays unconfirmed; a larger offset must be verified.
-    let offset_ms = restart["seek_offset_ms"].as_u64().unwrap();
-    assert!(offset_ms > 0, "{restart}");
-    assert_eq!(
-        restart["seek"],
-        if offset_ms <= 3000 {
-            "unconfirmed"
-        } else {
-            "verified"
-        },
-        "{restart}"
+    assert_eq!(seeks(mark), 0, "no Seek after the regeneration");
+    assert!(snap["cast"]["position"].as_f64().unwrap() >= origin);
+
+    // Back to neutral: the T3 copy starts at the keyframe before the predicted
+    // target, again without a Seek.
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    let mark = receiver.state.lock().unwrap().actions.len();
+    host.post("/api/player/key-shift", json!({"key_shift":0}))
+        .unwrap();
+    host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+            && s["media_output"]["file_settings"] == json!({"av_offset_ms":0,"key_shift":0})
+    });
+    let outputs = recent_outputs();
+    let restart = &outputs.last().unwrap()["file_restart"];
+    assert_eq!(restart["strategy"], "keyframe_start", "{restart}");
+    assert_eq!(restart["seek"], "not_needed", "{restart}");
+    let origin = restart["origin_s"].as_f64().unwrap();
+    let target = restart["target_s"].as_f64().unwrap();
+    assert!(origin > 0.0, "{restart}");
+    assert!(
+        target >= origin && target - origin <= FIXTURE_GOP_S + 0.1,
+        "keyframe before the predicted target: {restart}"
     );
+    assert_eq!(seeks(mark), 0, "no Seek after the neutral copy");
 }
 
 #[test]
@@ -4868,4 +4897,58 @@ fn a_failed_seek_check_hands_back_the_original_position() {
         92.0
     );
     assert!(with_app(|app| Ok(app.native().cast.handback_position.is_none())).unwrap());
+}
+
+#[test]
+fn nearest_keyframe_picks_the_closest_group_boundary() {
+    let keys = [(10_000_000, 0), (12_000_000, 5_000), (14_000_000, 9_000)];
+    assert_eq!(media::nearest_keyframe(&keys, 9_000_000), Some(0));
+    assert_eq!(media::nearest_keyframe(&keys, 12_900_000), Some(1));
+    assert_eq!(media::nearest_keyframe(&keys, 13_100_000), Some(2));
+    // A tie keeps the earlier group (repeat rather than skip).
+    assert_eq!(media::nearest_keyframe(&keys, 13_000_000), Some(1));
+    assert_eq!(media::nearest_keyframe(&keys, 40_000_000), Some(2));
+    assert_eq!(media::nearest_keyframe(&[], 1), None);
+}
+
+#[test]
+fn psi_prefix_takes_the_first_pat_and_its_pmt() {
+    let packet = |pid: u16, unit_start: bool, payload: &[u8]| {
+        let mut p = vec![0xff; 188];
+        p[0] = 0x47;
+        p[1] = (if unit_start { 0x40 } else { 0 }) | ((pid >> 8) as u8 & 0x1f);
+        p[2] = pid as u8;
+        p[3] = 0x10;
+        p[4..4 + payload.len()].copy_from_slice(payload);
+        p
+    };
+    // PAT: pointer 0, table 0, length, tsid, version, section numbers, then
+    // program 1 -> PMT PID 0x1000.
+    let pat = packet(
+        0,
+        true,
+        &[
+            0x00, 0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00, 0x00, 0x01, 0xf0, 0x00,
+        ],
+    );
+    let pmt = packet(0x1000, true, &[0x00, 0x02]);
+    let video = packet(0x100, true, &[0x00, 0x00, 0x01, 0xe0]);
+    let head = [
+        video.clone(),
+        pat.clone(),
+        video.clone(),
+        pmt.clone(),
+        pat.clone(),
+    ]
+    .concat();
+    assert_eq!(
+        media::psi_prefix(&head),
+        Some([pat.clone(), pmt.clone()].concat())
+    );
+    // Without the named PMT there is no usable prefix.
+    assert_eq!(media::psi_prefix(&[pat, video.clone()].concat()), None);
+    // A broken sync byte is not a TS.
+    let mut broken = video;
+    broken[0] = 0;
+    assert_eq!(media::psi_prefix(&broken), None);
 }
