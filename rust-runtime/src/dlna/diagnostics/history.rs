@@ -180,6 +180,7 @@ const SESSION_CODES: &[&str] = &[
     "cast_prepare_failed",
     "cast_publish_failed",
     "cast_live_rejected",
+    "cast_live_unsupported",
     "cast_renderer_unavailable",
     "cast_endpoint",
     "cast_media_unavailable",

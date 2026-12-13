@@ -892,8 +892,272 @@ fn live_range_churn_retries_as_file_only_in_automatic_mode() {
         } else {
             assert_eq!(outputs.len(), 1);
             assert_eq!(outputs[0]["reason"], "manual");
+            // The receiver stays connected with output off, local playback
+            // resumes and the manual live preference is kept.
+            assert_eq!(after["cast"]["connected"], true, "{after}");
+            assert_eq!(after["cast"]["output_enabled"], false);
+            assert_eq!(after["media_output"]["target"], "local");
+            assert_eq!(
+                after["media_output"]["failure"],
+                json!({"code":"cast_live_unsupported","stage":"starting"})
+            );
+            assert_eq!(after["cast"]["devices"][&key]["mode"], "live");
+            // Choosing file delivery and turning output on needs no reconnection.
+            receiver.state.lock().unwrap().live_range_churn = false;
+            mode(&host, &key, "file");
+            host.post("/api/cast/output", json!({"enabled":true}))
+                .unwrap();
+            let recovered = host.wait(|s| {
+                s["media_output"]["status"] == "streaming"
+                    && s["media_output"]["delivery_mode"] == "file"
+                    && s["cast"]["busy"] == false
+            });
+            assert_eq!(recovered["cast"]["connected"], true);
+            assert!(receiver.state.lock().unwrap().file_uri);
         }
     }
+}
+
+/// A manual live receiver that is lost, admitted again by automatic recovery
+/// and then reads live only as file windows keeps that re-admitted
+/// connection: recovery ends, output turns off, and file delivery needs no
+/// second registration (DLNA and Pure K).
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real live and file HTTP delivery"]
+fn manual_live_range_churn_after_auto_reconnect_keeps_the_connection() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for purek in [false, true] {
+        let host = Host::new();
+        host.use_long_media();
+        // Same setups as the first-connection tests above: Pure K hands over
+        // local playback; DLNA connects by its discovered key. Live is the
+        // manual choice before connecting.
+        if purek {
+            start_local_playback(&host);
+        }
+        let receiver = Receiver::new();
+        let key = discover(&host, &receiver);
+        mode(&host, &key, "live");
+        let connect = if purek {
+            json!({"purek_qr":receiver.qr()})
+        } else {
+            json!({"device_key":key})
+        };
+        host.post("/api/cast/connect", connect).unwrap();
+        let live = host.wait(|s| {
+            s["media_output"]["status"] == "streaming"
+                && s["media_output"]["delivery_mode"] == "live"
+                && s["cast"]["busy"] == false
+        });
+        let key = live["cast"]["selected"].as_str().unwrap().to_owned();
+        // The receiver stops mid-song: automatic recovery starts.
+        receiver.state.lock().unwrap().state = "STOPPED";
+        host.wait(|s| s["cast"]["auto_reconnect"]["attempt"].as_u64().is_some());
+        // Releases up to here belong to the loss (recovery re-registers).
+        let lost_releases = {
+            let mut state = receiver.state.lock().unwrap();
+            state.state = "PLAYING";
+            state.live_range_churn = true;
+            state.releases
+        };
+        let failed = host.wait(|s| {
+            s["cast"]["error_code"] == "cast_live_unsupported" && s["cast"]["busy"] == false
+        });
+        assert_eq!(failed["cast"]["connected"], true, "purek={purek} {failed}");
+        assert!(failed["cast"]["auto_reconnect"].is_null(), "{failed}");
+        assert_eq!(failed["cast"]["output_enabled"], false);
+        assert_eq!(failed["media_output"]["target"], "local");
+        assert_eq!(
+            failed["media_output"]["failure"],
+            json!({"code":"cast_live_unsupported","stage":"starting"})
+        );
+        assert_eq!(failed["cast"]["devices"][&key]["mode"], "live");
+        assert_eq!(failed["cast"]["resume"]["is_paused"], true);
+        // Recovery registers the Pure K room again: the re-admitted room is
+        // the baseline that must survive the switch to file delivery.
+        let room = failed["purek"]["output"]["target_room_id"].clone();
+        if purek {
+            assert!(room.is_string(), "{failed}");
+        }
+        // Baseline at the re-admission: no further registration or release.
+        let (authorizations, releases) = {
+            let state = receiver.state.lock().unwrap();
+            (
+                state
+                    .actions
+                    .iter()
+                    .filter(|a| *a == "SetDeviceAuthorization")
+                    .count(),
+                state.releases,
+            )
+        };
+        // The unsupported live output itself released nothing.
+        assert_eq!(releases, lost_releases, "purek={purek}");
+        receiver.state.lock().unwrap().live_range_churn = false;
+        mode(&host, &key, "file");
+        host.post("/api/cast/output", json!({"enabled":true}))
+            .unwrap();
+        // The recovery handed playback back paused, so the file output starts
+        // paused at the recovery position.
+        let recovered = host.wait(|s| {
+            s["cast"]["owns_playback"] == true
+                && s["media_output"]["delivery_mode"] == "file"
+                && s["cast"]["busy"] == false
+        });
+        assert_eq!(recovered["cast"]["connected"], true);
+        assert_eq!(
+            recovered["cast"]["is_paused"], true,
+            "{}",
+            recovered["cast"]
+        );
+        if purek {
+            assert_eq!(recovered["purek"]["output"]["target_room_id"], room);
+        }
+        let state = receiver.state.lock().unwrap();
+        assert_eq!(state.releases, releases, "purek={purek}");
+        assert_eq!(
+            state
+                .actions
+                .iter()
+                .filter(|a| *a == "SetDeviceAuthorization")
+                .count(),
+            authorizations,
+            "purek={purek}"
+        );
+    }
+}
+
+/// The song changes while the cleanup of a re-admitted manual live output
+/// waits for Stop. The stale recovery must not end as a kept connection for
+/// the new song: no restore (seek or play) of the old operation reaches it.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real live and file HTTP delivery"]
+fn song_change_during_reconnect_cleanup_sends_nothing_to_the_new_song() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    let receiver = Receiver::new();
+    let key = discover(&host, &receiver);
+    mode(&host, &key, "live");
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    host.wait(|s| {
+        s["media_output"]["status"] == "streaming"
+            && s["media_output"]["delivery_mode"] == "live"
+            && s["cast"]["busy"] == false
+    });
+    receiver.state.lock().unwrap().state = "STOPPED";
+    host.wait(|s| s["cast"]["auto_reconnect"]["attempt"].as_u64().is_some());
+    let mark = {
+        let mut state = receiver.state.lock().unwrap();
+        state.state = "PLAYING";
+        state.live_range_churn = true;
+        state.actions.len()
+    };
+    // The reconnect attempt plays; its cleanup Stop is then held unanswered.
+    host.wait(|_| {
+        let mut state = receiver.state.lock().unwrap();
+        let played = state.actions[mark..].iter().any(|a| a == "Play");
+        if played {
+            state.hang_on = Some("Stop");
+        }
+        played
+    });
+    let play_at = receiver
+        .state
+        .lock()
+        .unwrap()
+        .actions
+        .iter()
+        .rposition(|a| a == "Play")
+        .unwrap();
+    host.wait(|_| {
+        receiver.state.lock().unwrap().actions[play_at..]
+            .iter()
+            .any(|a| a == "Stop")
+    });
+    let held = host.snapshot();
+    let old = held["current_item"]["id"].clone();
+    host.post(
+        "/api/playlist/remove",
+        json!({"item_id":old,"expected_queue_version":held["queue_version"]}),
+    )
+    .unwrap();
+    let changed = host.wait(|s| s["current_item"]["id"] != old);
+    let new = changed["current_item"]["id"].clone();
+    receiver.state.lock().unwrap().hang_on = None;
+    let settled =
+        host.wait(|s| s["cast"]["busy"] == false && s["cast"]["auto_reconnect"].is_null());
+    // Nothing from the stale cleanup is restored onto the new song.
+    let resume = &settled["cast"]["resume"];
+    assert!(
+        resume.is_null() || resume["item_id"] != new,
+        "stale restore for the new song: {resume}"
+    );
+    let command = &settled["player_control_command"];
+    assert!(
+        command.is_null()
+            || command["item_id"] != new
+            || !matches!(command["action"].as_str(), Some("seek-absolute" | "play")),
+        "restore command for the new song: {command}"
+    );
+}
+
+/// A manual live choice on a Pure K room that reads live as file windows keeps
+/// the Host-authorized room: no release, no second authorization.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real live and file HTTP delivery"]
+fn manual_live_range_churn_keeps_the_purek_room() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    start_local_playback(&host);
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().live_range_churn = true;
+    let key = discover(&host, &receiver);
+    mode(&host, &key, "live");
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    let failed = host
+        .wait(|s| s["cast"]["error_code"] == "cast_live_unsupported" && s["cast"]["busy"] == false);
+    let key = failed["cast"]["selected"].as_str().unwrap().to_owned();
+    let connection = failed["purek"]["output"]["target_room_id"].clone();
+    assert!(!connection.is_null(), "{failed}");
+    assert_eq!(failed["cast"]["connected"], true);
+    assert_eq!(failed["cast"]["output_enabled"], false);
+    assert_eq!(failed["media_output"]["target"], "local");
+    assert_eq!(
+        failed["media_output"]["failure"],
+        json!({"code":"cast_live_unsupported","stage":"starting"})
+    );
+    assert_eq!(failed["cast"]["devices"][&key]["mode"], "live");
+    assert_eq!(receiver.state.lock().unwrap().releases, 0);
+
+    receiver.state.lock().unwrap().live_range_churn = false;
+    mode(&host, &key, "file");
+    host.post("/api/cast/output", json!({"enabled":true}))
+        .unwrap();
+    let recovered =
+        host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
+    assert_eq!(recovered["purek"]["output"]["target_room_id"], connection);
+    assert_eq!(recovered["media_output"]["delivery_mode"], "file");
+    let observed = receiver.state.lock().unwrap();
+    assert!(observed.file_uri);
+    assert_eq!(observed.releases, 0);
+    assert_eq!(
+        observed
+            .actions
+            .iter()
+            .filter(|a| *a == "SetDeviceAuthorization")
+            .count(),
+        1
+    );
 }
 
 #[test]

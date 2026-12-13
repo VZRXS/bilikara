@@ -944,15 +944,37 @@ fn is_local_pipeline_failure(error: &ApiError) -> bool {
     )
 }
 
-fn suspend_failed_output(id: u64, failure: ApiError, stage: &'static str) -> Result<(), ApiError> {
+/// Turn output off after a failed output and hand playback back locally,
+/// keeping the connection. During an automatic reconnect this normally
+/// returns the failure (the recovery path owns the outcome). With
+/// `end_recovery` (a receiver admitted again that only cannot play live) the
+/// recovery ends here instead, but only if it is still current under the same
+/// lock: same operation, program, room, before its deadline, no local or
+/// self-test owner. A stale recovery keeps its record for the existing
+/// cancellation path and nothing is handed back to a newer program.
+fn suspend_failed_output(
+    id: u64,
+    failure: ApiError,
+    stage: &'static str,
+    end_recovery: bool,
+) -> Result<(), ApiError> {
     with_app(|app| {
-        let s = &mut app.native().cast;
-        if s.operation != id || s.cancel.is_cancelled() {
+        let state = &app.native().cast;
+        if state.operation != id || state.cancel.is_cancelled() {
             return Err(error("cancelled"));
         }
-        if s.reconnect.is_some() {
-            return Err(failure);
+        if let Some(retry) = state.reconnect.clone() {
+            if !end_recovery || Instant::now() >= retry.deadline || !reconnect_current(app, &retry)
+            {
+                return Err(failure);
+            }
+            let s = &mut app.native().cast;
+            s.reconnect = None;
+            s.position = retry.position;
+            s.paused = true;
+            s.published_resume = None;
         }
+        let s = &mut app.native().cast;
         s.output_failure = Some((failure.code.clone(), stage));
         s.error_code = Some(failure.code);
         s.output_enabled = false;
@@ -1469,7 +1491,7 @@ async fn play_session(
                 }
                 Err(e) if !cancel.is_cancelled() && is_local_pipeline_failure(&e) => {
                     attempted_output = false;
-                    if let Err(error) = suspend_failed_output(id, e, "media_pipeline") {
+                    if let Err(error) = suspend_failed_output(id, e, "media_pipeline", false) {
                         break Err(error);
                     }
                     continue;
@@ -2250,10 +2272,17 @@ async fn play_session(
             continue;
         }
         // Media preparation and receiver refusal of a delivery mode stop the
-        // output. Keep the room so the Host can select a different mode.
-        let rejected_delivery = result
+        // output. Keep the room so the Host can select a different mode. A
+        // receiver that cannot play live (manual live choice) stays connected
+        // too: switching to file delivery and turning output on needs no
+        // reconnection.
+        let unsupported_delivery = result
             .as_ref()
-            .is_err_and(|e| e.code == "cast_live_rejected");
+            .is_err_and(|e| e.code == "cast_live_unsupported");
+        let rejected_delivery = unsupported_delivery
+            || result
+                .as_ref()
+                .is_err_and(|e| e.code == "cast_live_rejected");
         if !cancel.is_cancelled()
             && (rejected_delivery || result.as_ref().is_err_and(is_local_pipeline_failure))
         {
@@ -2280,12 +2309,21 @@ async fn play_session(
             endpoint.clear_generation();
             drain_http(trace, &mut events, &output_ids, None);
             attempted_output = false;
-            let stage = if rejected_delivery {
+            let stage = if unsupported_delivery {
+                // Play was accepted; the receiver never sustained the stream.
+                "starting"
+            } else if rejected_delivery {
                 "before_play"
             } else {
                 failure_stage
             };
-            if let Err(error) = suspend_failed_output(id, result.unwrap_err(), stage) {
+            // The receiver was admitted again and accepted Play; only the live
+            // delivery is unusable. A still-current automatic reconnect ends
+            // with the same kept connection as a first connection: local
+            // playback resumes paused at the recovery position.
+            if let Err(error) =
+                suspend_failed_output(id, result.unwrap_err(), stage, unsupported_delivery)
+            {
                 break Err(error);
             }
             continue;
