@@ -128,7 +128,9 @@
       return options.request("/api/player/cast-recovery", { action: action, recovery_id: recoveryId });
     }).then(function (snapshot) {
       if (snapshot && options.accept) options.accept(snapshot);
-      if (action === "local") close();
+      // A late success closes only the explanation of the recovery it ended;
+      // a newer recovery shown meanwhile keeps its dialog.
+      if (action === "local" && !(latest && latest.id !== recoveryId && valid(latest))) close();
       return true;
     }, function (error) {
       if (options.onError) options.onError(error && error.message ? error.message : t("error.requestFailed"));

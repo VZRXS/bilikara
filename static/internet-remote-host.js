@@ -305,6 +305,18 @@
     } finally { clearTimeout(timeout); }
   }
 
+  // A refused control during a cast recovery: only the recovery's identity and
+  // classified stage cross to the peer (never the Host's private snapshot), so
+  // a public Remote can explain it against its own public snapshot.
+  function sanitizedCastRecovery(value) {
+    if (!value || typeof value !== "object") return undefined;
+    const id = value.id;
+    const remaining = value.remaining_ms;
+    if (typeof remaining !== "number" || !Number.isSafeInteger(id) || id < 1 || !["recovering", "waiting_network"].includes(value.phase)
+      || !Number.isFinite(remaining) || remaining < 0 || remaining > 86_400_000) return undefined;
+    return {id, phase: value.phase, remaining_ms: Math.round(remaining), retry_available: value.retry_available === true};
+  }
+
   function sanitizedManualBinding(value) {
     if (!value || typeof value !== "object" || !Array.isArray(value.pages)) return null;
     const pages = value.pages.slice(0, 256).flatMap((entry) => {
@@ -766,6 +778,7 @@
         code: String(error.code || "internet_remote_request_failed"),
         error: String(error.message || "请求失败").slice(0, 256),
         binding: sanitizedManualBinding(error.payload?.binding),
+        recovery: error.code === "cast_recovering" ? sanitizedCastRecovery(error.payload?.recovery) : undefined,
       });
       return;
     }

@@ -4759,3 +4759,56 @@ fn an_export_waits_for_a_slow_initial_load_outside_the_app_state_lock() {
     assert_eq!(report["available"], true);
     assert!(report.get("loading").is_none());
 }
+
+#[test]
+fn an_action_for_a_recovery_of_an_earlier_host_process_is_refused() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // The first recovery of Host process A, as a stale page still shows it.
+    let host = Host::new();
+    let operation = cast_for_recovery(&host);
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    let old = recovery_id(&host);
+    // Host process B (restart) enters its own first recovery.
+    let host = Host::new();
+    let operation = cast_for_recovery(&host);
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    let new = recovery_id(&host);
+    assert_ne!(
+        old, new,
+        "a restart must not restart ids at a fixed point (collision chance about 2^-51)"
+    );
+    assert!(
+        old < 1 << 52 && new < 1 << 52,
+        "ids stay JavaScript safe integers"
+    );
+    let before = host.snapshot();
+    for action in ["local", "retry"] {
+        let stale = host
+            .post(
+                "/api/player/cast-recovery",
+                json!({"action":action,"recovery_id":old}),
+            )
+            .unwrap_err();
+        assert_eq!(
+            (stale.status, stale.code.as_str()),
+            (409, "cast_not_recovering")
+        );
+    }
+    let after = host.snapshot();
+    assert_eq!(after["media_output"]["recovery"]["id"], new);
+    assert_eq!(
+        after["player_control_command"],
+        before["player_control_command"]
+    );
+    worker_takes_request(true);
+    host.post(
+        "/api/player/cast-recovery",
+        json!({"action":"local","recovery_id":new}),
+    )
+    .unwrap();
+    let (disconnect, request) = worker_takes_request(false);
+    assert!(matches!(request, Some(Request::Disconnect)));
+    worker::restore(disconnect, None);
+}

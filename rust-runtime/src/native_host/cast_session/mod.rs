@@ -501,6 +501,28 @@ impl State {
     /// The automatic recovery the session is in and the time left in its
     /// current stage (the reconnect window, or the wait for the network). Only
     /// a network wait accepts an immediate retry.
+    /// The first recovery id of a process starts at a random point (kept below
+    /// 2^52, a JavaScript safe integer) instead of a fixed one, so a page of an
+    /// earlier Host process no longer certainly names this process's first
+    /// recovery. A collision stays possible but extremely unlikely (about
+    /// 2^-51 per pair of processes; a failing entropy source falls back to the
+    /// clock).
+    pub(super) fn next_recovery_id(&mut self) -> u64 {
+        if self.recovery_seq == 0 {
+            let mut bytes = [0_u8; 8];
+            let seed = if getrandom::fill(&mut bytes).is_ok() {
+                u64::from_le_bytes(bytes)
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_nanos() as u64)
+            };
+            self.recovery_seq = seed & ((1 << 51) - 1);
+        }
+        self.recovery_seq += 1;
+        self.recovery_seq
+    }
+
     pub(crate) fn recovery(&self) -> Option<Value> {
         let retry = self.reconnect.as_ref()?;
         let waiting = self.phase == Phase::WaitingNetwork;

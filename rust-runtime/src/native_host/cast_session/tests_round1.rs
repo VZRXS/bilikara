@@ -1505,15 +1505,54 @@ fn stopped_mid_song_after_pause_and_during_seek_never_advances() {
             assert_eq!(snap["cast"]["resume"]["is_paused"], true);
             assert_eq!(snap["cast"]["auto_reconnect"]["attempt"], 1);
             let old_uri = receiver.state.lock().unwrap().uri.clone();
+            // An explicit Next is a playback control: during the automatic
+            // reconnect it reports the recovery and changes nothing.
+            let refused = host
+                .post(
+                    "/api/player/next",
+                    json!({"playback_generation":snap["playback_generation"]}),
+                )
+                .unwrap_err();
+            assert_eq!(
+                (refused.status, refused.code.as_str()),
+                (409, "cast_recovering"),
+                "{scenario}"
+            );
+            assert_eq!(refused.extra["recovery"]["phase"], "recovering");
+            let recovery_id = refused.extra["recovery"]["id"].as_u64().unwrap();
+            let held = host.snapshot();
+            assert_eq!(held["current_item"]["id"], "song-one");
+            assert_eq!(held["playback_generation"], snap["playback_generation"]);
+            assert!(!held["cast"]["auto_reconnect"].is_null());
+            // Choosing local playback ends the recovery without advancing.
             host.post(
-                "/api/player/next",
-                json!({"playback_generation":snap["playback_generation"]}),
+                "/api/player/cast-recovery",
+                json!({"action":"local","recovery_id":recovery_id}),
             )
             .unwrap();
-            let cancelled = host
+            let local = host
                 .wait(|s| s["cast"]["auto_reconnect"].is_null() && s["cast"]["phase"] == "idle");
-            assert_eq!(cancelled["current_item"]["id"], "song-two");
-            assert!(cancelled["cast"]["resume"].is_null());
+            assert_eq!(
+                local["current_item"]["id"], "song-one",
+                "unexpected natural advance: {scenario}"
+            );
+            assert_eq!(local["media_output"]["target"], "local");
+            // The explicit Next then advances locally and never reaches the receiver.
+            host.post(
+                "/api/player/next",
+                json!({"playback_generation":local["playback_generation"]}),
+            )
+            .unwrap();
+            let next = host.wait(|s| s["current_item"]["id"] == "song-two");
+            // The local choice records its handback for song-one's program; it
+            // only applies while that program is current, never to song-two.
+            let handback = &next["cast"]["resume"];
+            assert_eq!(handback["item_id"], "song-one", "{scenario}: {handback}");
+            assert_eq!(
+                handback["playback_generation"],
+                local["playback_generation"]
+            );
+            assert_ne!(handback["playback_generation"], next["playback_generation"]);
             assert_eq!(receiver.state.lock().unwrap().uri, old_uri);
         }
     }

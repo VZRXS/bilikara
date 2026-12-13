@@ -849,6 +849,10 @@
           if (["session.set_identity", "session.resume"].includes(pending.kind)) error.phase = "identity";
           if (sizeError) error.completed = message.completed === true;
           if (message.binding) error.payload = { binding: message.binding };
+          // Only the recovery identity and stage, rebuilt here as well; the page
+          // checks the id against its own snapshot.
+          const recovery = message.code === "cast_recovering" ? castRecovery(message.recovery) : undefined;
+          if (recovery) error.payload = { ...(error.payload || {}), recovery };
           pending.reject(error);
         } else {
           // Record limits after snapshot-order validation. The HTTP/auth owner
@@ -938,6 +942,18 @@
     } else if (!state.handshakeTimer) {
       scheduleReconnect();
     }
+  }
+
+  // A peer refusal during a cast recovery: the Host relay already reduces it
+  // to these four fields, and this client checks them again independently.
+  function castRecovery(value) {
+    if (!value || typeof value !== "object") return undefined;
+    const id = value.id;
+    const remaining = value.remaining_ms;
+    if (typeof remaining !== "number" || !Number.isSafeInteger(id) || id < 1
+      || !["recovering", "waiting_network"].includes(value.phase)
+      || !Number.isFinite(remaining) || remaining < 0 || remaining > 86_400_000) return undefined;
+    return {id, phase: value.phase, remaining_ms: Math.round(remaining), retry_available: value.retry_available === true};
   }
 
   function request(kind, body, lane = "control", timeoutMs = 15_000, signal = null) {
@@ -1613,6 +1629,8 @@
       if (code === "manual_binding_required" && error?.payload?.binding) {
         failure.binding = error.payload.binding;
       }
+      const recovery = code === "cast_recovering" ? castRecovery(error?.payload?.recovery) : undefined;
+      if (recovery) failure.recovery = recovery;
       return jsonResponse(failure, status);
     } finally {
       releaseRevisionMutation?.();

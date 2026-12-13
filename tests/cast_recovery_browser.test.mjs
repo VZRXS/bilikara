@@ -164,13 +164,13 @@ test('a late refusal from recovery A does not open recovery B; B binds the actio
 test('closing and at once reopening keeps the dialog tracked until recovery ends', async t => {
   const page = await open(t);
   await page.evaluate(recovery => fixture.update(recovery), recovering);
-  await page.evaluate(() => {
+  // Wait for the actual queued close event, which fires after the reopen.
+  await page.evaluate(() => new Promise(resolve => {
+    document.getElementById('cast-recovery-dialog').addEventListener('close', () => setTimeout(resolve, 0), {once: true});
     BilikaraCastRecovery.open(state.data.media_output.recovery);
     BilikaraCastRecovery.close();
     BilikaraCastRecovery.open(state.data.media_output.recovery);
-  });
-  // Let the queued close event fire after the reopen.
-  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+  }));
   assert.deepEqual(await page.evaluate(() => [document.getElementById('cast-recovery-dialog').open, BilikaraCastRecovery.isOpen()]), [true, true]);
   await page.evaluate(() => fixture.update(null));
   assert.deepEqual(await page.evaluate(() => [document.getElementById('cast-recovery-dialog').open, BilikaraCastRecovery.isOpen()]), [false, false]);
@@ -178,10 +178,99 @@ test('closing and at once reopening keeps the dialog tracked until recovery ends
 
 test('a public Remote explains the recovery without LAN casting actions', async t => {
   const page = await open(t, {client: 'remote', platform: 'remote', width: 360, transport: 'internet'});
-  assert.equal(await page.evaluate(error => BilikaraCastRecovery.offer(error), refusal(recovering, 2)), true);
+  // The public refusal carries only the recovery identity (no Host snapshot);
+  // the page checks it against its own public snapshot.
+  // Its time may lag the snapshot: the dialog shows the snapshot's.
+  const publicRefusal = recovery => ({code: 'cast_recovering', payload: {recovery: {...recovery, remaining_ms: 900000}}});
+  await page.evaluate(recovery => fixture.update(recovery), recovering);
+  assert.equal(await page.evaluate(error => BilikaraCastRecovery.offer(error), publicRefusal(recovering)), true);
   const view = await ui(page);
+  assert.equal(view.open, true);
   assert.equal(view.actions, false);
   assert.equal(view.note, dictionary.zh['castRecovery.noteUnavailable']);
+  assert.equal(view.status, dictionary.zh['castRecovery.reconnecting'].replace('{seconds}', '13'));
+  await page.evaluate(() => BilikaraCastRecovery.close());
+  // A recovery that has ended, or been replaced, is not explained.
+  await page.evaluate(() => fixture.update(null));
+  assert.equal(await page.evaluate(error => BilikaraCastRecovery.offer(error), publicRefusal(recovering)), false);
+  await page.evaluate(recovery => fixture.update(recovery), {...recovering, id: 9});
+  assert.equal(await page.evaluate(error => BilikaraCastRecovery.offer(error), publicRefusal(recovering)), false);
+  assert.equal((await ui(page)).open, false);
+});
+
+test('the public relay forwards only the recovery identity and stage', () => {
+  const host = read('internet-remote-host.js').replace(/\r\n/g, '\n');
+  const start = host.indexOf('  function sanitizedCastRecovery(value) {');
+  const end = host.indexOf('\n  }\n', start) + 5;
+  assert.ok(start > 0 && end > start);
+  const sanitize = new Function(host.slice(start, end) + '\nreturn sanitizedCastRecovery;')();
+  assert.deepEqual(sanitize({id: 7, phase: 'waiting_network', remaining_ms: 540000.4, retry_available: true,
+    data: {current_item: {title: 'private'}}, extra: 'private'}),
+  {id: 7, phase: 'waiting_network', remaining_ms: 540000, retry_available: true});
+  for (const bad of [null, {}, {id: '7', phase: 'recovering', remaining_ms: 1}, {id: 7, phase: 'other', remaining_ms: 1},
+    {id: 7, phase: 'recovering', remaining_ms: -1}, {id: 2 ** 53, phase: 'recovering', remaining_ms: 1}]) {
+    assert.equal(sanitize(bad), undefined, JSON.stringify(bad));
+  }
+  assert.match(host, /recovery: error\.code === "cast_recovering" \? sanitizedCastRecovery\(error\.payload\?\.recovery\) : undefined/);
+});
+
+test('the public client rebuilds a refused recovery on its real transport path', async () => {
+  const vm = await import('node:vm');
+  const source = read('remote-transport-client.js').replace('})(globalThis);',
+    'globalThis.adapter={state,fetchInternet,handleDataMessage}; })(globalThis);');
+  const storage = new Map(), sent = [];
+  const sandbox = {fetch: async () => { throw new Error('Unexpected network request'); },
+    location: {hash: '#room=fixture', origin: 'https://example.test', href: 'https://example.test/#room=fixture', pathname: '/'},
+    localStorage: {getItem: key => storage.get(key) || '', setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)},
+    URLSearchParams, URL, Response, Headers, queueMicrotask, setTimeout: () => 1, clearTimeout: () => {}, clearInterval: () => {},
+    navigator: {onLine: true}, addEventListener: () => {}, dispatchEvent: () => {}, Event: class {}, performance,
+    document: {addEventListener: () => {}, documentElement: {dataset: {}}}, crypto: globalThis.crypto, TextEncoder, btoa};
+  vm.runInNewContext(read('internet-remote-transport.js'), sandbox);
+  sandbox.BilikaraInternetTransport.randomBase64Url = () => 'fixture';
+  sandbox.BilikaraInternetTransport.send = (channel, message) => { sent.push(message); };
+  vm.runInNewContext(source, sandbox);
+  const {state, fetchInternet, handleDataMessage} = sandbox.adapter;
+  state.authorized = true;
+  state.control = {readyState: 'open'};
+  // A refusal whose recovery carries more than the four public fields.
+  const refuse = async recovery => {
+    const responding = fetchInternet('/api/player/control', {method: 'POST',
+      body: JSON.stringify({action: 'pause', item_id: 'song', playback_generation: 3})});
+    for (let i = 0; i < 20 && !sent.length; i += 1) await new Promise(resolve => setImmediate(resolve));
+    const {envelope} = sent.pop();
+    assert.equal(envelope.kind, 'playback.pause');
+    handleDataMessage({type: 'response', request_id: envelope.id, sequence: envelope.seq, accepted: false, stale: false,
+      code: 'cast_recovering', error: 'refused', recovery});
+    const response = await responding;
+    return JSON.parse(await response.text());
+  };
+  const forwarded = await refuse({id: 5, phase: 'waiting_network', remaining_ms: 900000.6, retry_available: true,
+    data: {current_item: {title: 'private'}}, extra: 'private'});
+  assert.equal(forwarded.code, 'cast_recovering');
+  assert.deepEqual(forwarded.recovery, {id: 5, phase: 'waiting_network', remaining_ms: 900001, retry_available: true});
+  assert.ok(!JSON.stringify(forwarded).includes('private'));
+  for (const forged of [{id: '5', phase: 'recovering', remaining_ms: 1}, {id: 5, phase: 'recovering', remaining_ms: '1'},
+    {id: 5, phase: 'other', remaining_ms: 1}, 'recovering']) {
+    const body = await refuse(forged);
+    assert.equal(body.code, 'cast_recovering');
+    assert.equal(body.recovery, undefined, JSON.stringify(forged));
+  }
+});
+
+test('a late success of recovery A leaves recovery B\'s explanation open', async t => {
+  const page = await open(t);
+  await page.evaluate(recovery => fixture.update(recovery), recovering); // revision 2
+  await page.evaluate(() => BilikaraCastRecovery.open(state.data.media_output.recovery));
+  await page.locator('#cast-recovery-local').click();
+  // A ended and B started before A's response arrives.
+  await page.evaluate(recovery => fixture.update(recovery), {...recovering, id: 8, remaining_ms: 20000}); // revision 3
+  assert.equal((await ui(page)).open, true);
+  // A's (now stale) success snapshot is refused by the revision guard.
+  await page.evaluate(() => fixture.resolve({state_revision: 2, media_output: {target: 'local', recovery: null}}));
+  await page.waitForFunction(() => !document.getElementById('cast-recovery-local').hasAttribute('aria-busy'));
+  assert.equal((await ui(page)).open, true);
+  assert.equal(await page.evaluate(() => state.data.media_output.recovery.id), 8);
+  assert.equal((await ui(page)).status, dictionary.zh['castRecovery.reconnecting'].replace('{seconds}', '20'));
 });
 
 for (const client of ['host', 'remote']) for (const language of ['zh', 'en', 'ja']) {

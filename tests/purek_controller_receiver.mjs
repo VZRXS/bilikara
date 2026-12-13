@@ -16,10 +16,16 @@ try{
   assert.equal((await f.client.request('/api/player/control-ack',{seq:1})).status,409);
   const publicState=await f.remote.api('/api/state');assert.equal(publicState.media_output.can_manage,false);assert.equal(publicState.purek,undefined);assert.equal(publicState.cast,undefined);
   assert.ok(!JSON.stringify(publicState.media_output).includes('Controller fixture'));
-  assert.deepEqual(Object.keys(s.media_output).sort(),['schema_version','target','requested_target','status','available','authorized','can_manage','experimental','qualified','busy','desired_playing','position','duration','transition_remaining_ms','pipeline_level','volume_control','receiver_volume','volume_error','pipeline_reason','delivery_mode','delivery_reason','audio_track_switch','picture','composite_encoder','composite_reason','receiver_capabilities','stream_generation','producer_eof','preview_tail_sequence','offset_mode','last_error','measured_adjust_latency_ms','position_source','thermal_status','thermal_headroom','failure'].sort());
+  assert.deepEqual(Object.keys(s.media_output).sort(),['schema_version','target','requested_target','status','available','authorized','can_manage','experimental','qualified','busy','desired_playing','position','duration','transition_remaining_ms','pipeline_level','volume_control','receiver_volume','volume_error','pipeline_reason','delivery_mode','delivery_reason','file_regenerating','file_settings','file_applied','recovery','audio_track_switch','picture','composite_encoder','composite_reason','receiver_capabilities','stream_generation','producer_eof','preview_tail_sequence','offset_mode','last_error','measured_adjust_latency_ms','position_source','thermal_status','thermal_headroom','failure'].sort());
   assert.equal(s.media_output.delivery_mode,'file');assert.equal(s.media_output.delivery_reason,'manual');
   // Check the exact projected fields so the adapter cannot leak internal cast state.
   const keys=(value,expected)=>assert.deepEqual(Object.keys(value).sort(),expected.split(' ').sort());
+  // File delivery: the settings baked into the receiver's current file, no
+  // regeneration pending, no committed settings rebuild yet, and no recovery.
+  assert.equal(s.media_output.file_regenerating,false);
+  assert.deepEqual(s.media_output.file_settings,{av_offset_ms:0,key_shift:0});
+  assert.equal(s.media_output.file_applied,null);
+  assert.equal(s.media_output.recovery,null);
   keys(s.purek,'auto_discovery auto_reconnect busy connected room_name room_kind connection_type discovered discovery_hint discovery_outcome error_code error_stage capabilities output phase revision state_epoch waiting_network');
   assert.equal(s.purek.phase,'active');
   assert.equal(s.purek.auto_reconnect,null);
@@ -56,9 +62,14 @@ try{
   assert.equal(s.cast.auto_reconnect.attempt,1);
   assert.equal(s.purek.phase,'recovering');
   assert.deepEqual(s.purek.auto_reconnect,{attempt:1,limit:3});
+  // The shared recovery stage for Host and Remote controls; only a network wait offers a retry.
+  keys(s.media_output.recovery,'id phase remaining_ms retry_available');
+  assert.equal(s.media_output.recovery.phase,'recovering');assert.equal(s.media_output.recovery.retry_available,false);
+  assert.ok(Number.isSafeInteger(s.media_output.recovery.id)&&s.media_output.recovery.remaining_ms>=0);
   assert.equal(s.purek.waiting_network,null);
   f.refuse=false;await f.status('streaming');await waitFor(()=>f.media.length>=3,'real automatically reconnected bytes');
   assert.equal(f.position,37,'receiver resumes the same song at its last position');
+  assert.equal((await f.state()).media_output.recovery,null,'a completed reconnect ends the recovery');
   f.position=119;await waitFor(async()=>(await f.state()).cast.position===119,'near-end observation');f.transport='STOPPED';
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-2'&&s.media_output.status==='waiting'&&s;},'receiver natural finish advances once and waits for cache');
   assert.equal(s.cast.connected,true);assert.equal(s.cast.owns_playback,false);assert.equal(s.cast.error_code,null);

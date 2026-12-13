@@ -786,9 +786,9 @@ fn restore_with_output(
                 && state.playback_generation == generation
                 && let Some(device) = state.selected.clone()
             {
-                state.recovery_seq += 1;
+                let id = state.next_recovery_id();
                 retry = Some(Reconnect {
-                    id: state.recovery_seq,
+                    id,
                     cause: cause.to_owned(),
                     generation,
                     device,
