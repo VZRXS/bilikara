@@ -368,18 +368,16 @@ pub(super) fn capture(
     context: &HostContext,
     identity: &Identity,
     body: &Value,
-) -> Result<
-    (
-        DiagnosticRequest,
-        Option<Arc<crate::dlna::diagnostics::SessionTrace>>,
-    ),
-    ApiError,
-> {
+) -> Result<(DiagnosticRequest, Option<crate::dlna::diagnostics::Report>), ApiError> {
+    let collect_started = std::time::Instant::now();
     let aria2_available = context.desktop && context.aria2().is_some();
-    let (snapshot, native, events, cache_policy, cast_trace, installed_version) =
+    let (snapshot, native, events, cache_policy, cast_report, installed_version) =
         with_app(|app| {
             app.native_authorize(identity, true)?;
-            let mut events = app.native_diagnostics();
+            // One report under the same lock; the archive writes it once as
+            // diagnostics.cast.json instead of three copies in runtime-state.
+            let (mut events, cast_report) = app.native_diagnostics_with_cast();
+            exported_cast_references(&mut events, cast_report.as_ref());
             events["pool_contributor_configured"] =
                 json!(contributor_key::configured(&context.directory).unwrap_or(false));
             events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
@@ -394,7 +392,7 @@ pub(super) fn capture(
                 app.native()
                     .cache_policy
                     .snapshot_with(context.desktop && context.bbdown.is_some(), aria2_available),
-                app.native().cast.trace.clone(),
+                cast_report,
                 app.native().installed_app_version(),
             ))
         })?;
@@ -453,7 +451,9 @@ pub(super) fn capture(
                 "status":s.status,"progress":s.progress,"message":safe_text(&json!(s.message))
             })).collect::<Vec<_>>(),
             "cast":native["cast"],"purek":native["purek"],"media_output":native["media_output"],
-            "ktv_assistance":native["ktv_assistance"],"frontend":frontend,"items":items,"diagnostics":events}),
+            "ktv_assistance":native["ktv_assistance"],"frontend":frontend,"items":items,"diagnostics":events,
+            "diagnostics_package":{"collect_ms":collect_started.elapsed().as_millis() as u64,
+                "previous_package_ms":Some(LAST_PACKAGE_MS.load(std::sync::atomic::Ordering::Relaxed)).filter(|ms| *ms > 0)}}),
         export_diagnostics: body["export_diagnostics"]
             .as_array()
             .map(|v| v.iter().take(64).cloned().collect())
@@ -481,7 +481,29 @@ pub(super) fn capture(
         .into(),
         connectivity_timeout_ms: 5000,
     };
-    Ok((request, cast_trace))
+    Ok((request, cast_report))
+}
+
+/// Total duration of the previous archive (collection, redaction, ZIP).
+/// The current archive cannot contain its own final duration.
+static LAST_PACKAGE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The archive file holding the typed cast report.
+const CAST_REPORT_FILE: &str = "diagnostics.cast.json";
+
+/// `purek` is the full cast report and `cast` its device/output part. When the
+/// archive carries the same report as diagnostics.cast.json, keep only a
+/// reference so runtime-state does not repeat (and re-redact) the trace. A
+/// reference is `<file>#<JSON Pointer>` (RFC 6901) into that file.
+fn exported_cast_references(events: &mut Value, report: Option<&crate::dlna::diagnostics::Report>) {
+    let Some(report) = report else { return };
+    let reference = |pointer: &str| json!({"exported_as":format!("{CAST_REPORT_FILE}#{pointer}")});
+    events["purek"] = reference("/diagnostics");
+    events["cast"] = reference("/diagnostics/cast");
+    let self_test = &report.diagnostics()["cast_self_test"];
+    if !self_test.is_null() && events["cast_self_test"] == *self_test {
+        events["cast_self_test"] = reference("/diagnostics/cast_self_test");
+    }
 }
 
 fn artifact(
@@ -489,15 +511,15 @@ fn artifact(
     identity: &Identity,
     body: &Value,
 ) -> Result<DiagnosticResult, ApiError> {
-    let (request, cast_trace) = capture(context, identity, body)?;
     let started = std::time::Instant::now();
+    let (request, cast_report) = capture(context, identity, body)?;
     eprintln!("[diagnostics] stage=package status=start");
-    let cast_report = cast_trace.map(|trace| trace.report());
     let result = assemble(&request, cast_report.as_ref());
+    let elapsed = started.elapsed().as_millis() as u64;
+    LAST_PACKAGE_MS.store(elapsed, std::sync::atomic::Ordering::Relaxed);
     eprintln!(
-        "[diagnostics] stage=package status={} elapsed_ms={}",
+        "[diagnostics] stage=package status={} elapsed_ms={elapsed}",
         if result.is_ok() { "complete" } else { "failed" },
-        started.elapsed().as_millis()
     );
     result.map_err(|_| ApiError::new(503, "diagnostics", "无法生成原生诊断信息"))
 }
@@ -649,6 +671,82 @@ fn take_prepared(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_references_the_exported_cast_report_instead_of_copying_it() {
+        use crate::dlna::diagnostics::{Platform, SessionTrace, TargetKind};
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use std::fs;
+        let mut untouched = json!({"purek": {"x": 1}, "cast": {"y": 2}, "cast_self_test": null});
+        exported_cast_references(&mut untouched, None);
+        assert_eq!(
+            untouched,
+            json!({"purek": {"x": 1}, "cast": {"y": 2}, "cast_self_test": null})
+        );
+
+        let report = SessionTrace::new(Platform::Windows, TargetKind::Generic, "0.9.0", "11")
+            .unwrap()
+            .report();
+        let mut events = json!({
+            "purek": report.diagnostics().clone(),
+            "cast": report.diagnostics()["cast"].clone(),
+            "cast_self_test": {"other": "trace"},
+        });
+        exported_cast_references(&mut events, Some(&report));
+        assert_eq!(
+            events["purek"],
+            json!({"exported_as": "diagnostics.cast.json#/diagnostics"})
+        );
+        assert_eq!(
+            events["cast"],
+            json!({"exported_as": "diagnostics.cast.json#/diagnostics/cast"})
+        );
+        // A different self-test trace is not represented by the exported report.
+        assert_eq!(events["cast_self_test"], json!({"other": "trace"}));
+
+        // In an assembled archive each reference is a JSON Pointer that resolves
+        // in diagnostics.cast.json. The typed report keeps its session history,
+        // while the same key in untyped runtime data stays redacted.
+        events["untyped"] = json!({"previous_sessions": ["opaque-value"]});
+        let root = std::env::temp_dir().join(format!("cast-reference-{}", token().unwrap()));
+        fs::create_dir_all(&root).unwrap();
+        let request: DiagnosticRequest = serde_json::from_value(json!({
+            "app_home":root,"log_dir":root.join("logs"),"system":{},"tools_and_tasks":{},"cache_policy":{},
+            "runtime_state":{"diagnostics":events},"connectivity_override":{}
+        }))
+        .unwrap();
+        let artifact = assemble(&request, Some(&report)).unwrap();
+        let file = |name: &str| -> Value {
+            serde_json::from_slice(&BASE64.decode(&artifact.files[name]).unwrap()).unwrap()
+        };
+        let runtime = file("runtime-state.json");
+        let cast = file("diagnostics.cast.json");
+        for (field, expected) in [
+            ("purek", report.diagnostics()),
+            ("cast", &report.diagnostics()["cast"]),
+        ] {
+            let reference = runtime["diagnostics"][field]["exported_as"]
+                .as_str()
+                .unwrap();
+            let (name, pointer) = reference.split_once('#').unwrap();
+            assert_eq!(name, "diagnostics.cast.json");
+            assert!(pointer.starts_with('/'), "{reference}");
+            assert_eq!(cast.pointer(pointer), Some(expected), "{reference}");
+        }
+        assert!(
+            cast.pointer("/diagnostics/cast/previous_sessions")
+                .is_some_and(Value::is_array)
+        );
+        assert!(
+            cast.pointer("/diagnostics/cast/session_evidence")
+                .is_some_and(Value::is_object)
+        );
+        assert_eq!(
+            runtime["diagnostics"]["untyped"]["previous_sessions"],
+            "[REDACTED]"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[tokio::test]
     async fn prepared_diagnostics_match_redacted_artifact_and_expire_after_one_read() {

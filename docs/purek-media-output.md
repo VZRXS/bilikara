@@ -727,6 +727,10 @@ Host-only `/api/cast/report` 的 `lifecycle.platform` 提供 Android Activity、
 由“复制诊断报告”、诊断 ZIP 的 `diagnostics.cast`／`diagnostics.cast_self_test` 和 `/api/cast/report` 输出；
 `diagnostics.purek` 只是兼容摘要。失败阶段区分媒体准备、控制命令、电视未拉流、拉流被拒绝或中断、
 已写入但未确认播放、播放随后停止。“已写入”只表示数据进入本机套接字。
+诊断 ZIP 只在 `diagnostics.cast.json` 里写一次类型化投屏报告（不经过通用脱敏，它本身只含类型化字段）；
+`runtime-state.json` 的 `diagnostics.purek`、`diagnostics.cast`（以及相同时的 `diagnostics.cast_self_test`）改为
+`{"exported_as":"diagnostics.cast.json#/diagnostics/cast"}` 这样的引用，`#` 后是 RFC 6901 JSON Pointer。
+其他未类型化的数据仍按通用敏感键规则整段隐藏，包括名为 `previous_sessions`、`session_evidence` 的键。
 
 Host 可在投屏管理面板点“出问题了”。`session_evidence.problem_marks` 保留最近 32 个会话相对时间、输出 ID 和播放代次。
 `recent_outputs` 的每段包含进入和结束原因（`entered_by`、`ended_by`，在播时后者为空）、预取命中与准备耗时、

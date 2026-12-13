@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::thread;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -64,7 +65,7 @@ fn default_timeout_ms() -> u64 {
 pub fn build_diagnostic_artifact(
     request: &DiagnosticRequest,
 ) -> Result<DiagnosticResult, DiagnosticError> {
-    let names = normalized_usernames(&request.local_usernames);
+    let names = Redactor::new(&request.local_usernames);
     let system = redact_value(request.system.clone(), "", &names);
     let tools_and_tasks = redact_value(request.tools_and_tasks.clone(), "", &names);
     let policy = redact_value(request.cache_policy.clone(), "", &names);
@@ -139,7 +140,7 @@ pub fn probe_connectivity_only(
     timeout_ms: u64,
     local_usernames: &[String],
 ) -> Value {
-    probe_connectivity(targets, timeout_ms, &normalized_usernames(local_usernames))
+    probe_connectivity(targets, timeout_ms, &Redactor::new(local_usernames))
 }
 
 /// T7a's report is already a typed, fail-closed projection. Keep this an
@@ -190,7 +191,7 @@ fn normalized_usernames(values: &[String]) -> Vec<String> {
     names
 }
 
-fn redact_value(value: Value, key: &str, names: &[String]) -> Value {
+fn redact_value(value: Value, key: &str, names: &Redactor) -> Value {
     if sensitive_key(key) || username_key(key) {
         return Value::String(REDACTED.to_owned());
     }
@@ -253,30 +254,59 @@ fn username_key(key: &str) -> bool {
     )
 }
 
-fn redact_text(text: &str, names: &[String]) -> String {
-    let mut sanitized = text.to_owned();
-    for name in names {
-        if let Ok(pattern) = Regex::new(&format!("(?i){}", regex::escape(name))) {
-            sanitized = pattern.replace_all(&sanitized, REDACTED).into_owned();
-        }
-    }
-    let patterns = [
+fn redact_text(text: &str, names: &Redactor) -> String {
+    names.text(text)
+}
+
+/// Fixed credential patterns, compiled once per process.
+static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
         r"(?im)(cookie\s*:\s*)[^\r\n]*",
         r"(?i)(authorization\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+",
         r"(?i)((?:cookie|sessdata|bili_jct|token|secret|password|access[_-]?key)\s*[:=]\s*)[^\s,;]+",
         r"(?i)([?&](?:token|secret|password|access_key|key)=)[^&#\s]+",
-    ];
-    for raw in patterns {
-        if let Ok(pattern) = Regex::new(raw) {
-            sanitized = pattern
-                .replace_all(&sanitized, format!("${{1}}{REDACTED}"))
-                .into_owned();
-        }
-    }
-    sanitized
+    ]
+    .iter()
+    .map(|raw| Regex::new(raw).expect("fixed redaction pattern"))
+    .collect()
+});
+
+/// Redaction rules compiled once per artifact. Compiling them for every
+/// string dominated a diagnostic export (tens of thousands of strings after
+/// a cast session). Replacement order and semantics are unchanged: local
+/// names longest first, case-insensitive, then the fixed credential patterns.
+pub(crate) struct Redactor {
+    names: Vec<Regex>,
 }
 
-fn sanitize_exports(values: &[Value], names: &[String]) -> Value {
+impl Redactor {
+    pub(crate) fn new(values: &[String]) -> Self {
+        let names = normalized_usernames(values)
+            .iter()
+            .filter_map(|name| Regex::new(&format!("(?i){}", regex::escape(name))).ok())
+            .collect();
+        Self { names }
+    }
+
+    fn text(&self, text: &str) -> String {
+        let mut sanitized = text.to_owned();
+        for pattern in &self.names {
+            if pattern.is_match(&sanitized) {
+                sanitized = pattern.replace_all(&sanitized, REDACTED).into_owned();
+            }
+        }
+        for pattern in SECRET_PATTERNS.iter() {
+            if pattern.is_match(&sanitized) {
+                sanitized = pattern
+                    .replace_all(&sanitized, format!("${{1}}{REDACTED}"))
+                    .into_owned();
+            }
+        }
+        sanitized
+    }
+}
+
+fn sanitize_exports(values: &[Value], names: &Redactor) -> Value {
     let allowed = [
         "timestamp",
         "surface",
@@ -330,7 +360,7 @@ fn sanitize_exports(values: &[Value], names: &[String]) -> Value {
     Value::Array(entries)
 }
 
-fn sanitize_internet_remote_diagnostics(values: &[Value], names: &[String]) -> Value {
+fn sanitize_internet_remote_diagnostics(values: &[Value], names: &Redactor) -> Value {
     let entries = values
         .iter()
         .rev()
@@ -459,7 +489,7 @@ fn sanitize_internet_transport(value: Option<&Value>) -> Value {
     })
 }
 
-fn disk_snapshot(path: &Path, names: &[String]) -> Value {
+fn disk_snapshot(path: &Path, names: &Redactor) -> Value {
     match (fs2::total_space(path), fs2::available_space(path)) {
         (Ok(total), Ok(free)) => json!({
             "path": redact_text(&path.to_string_lossy(), names),
@@ -482,7 +512,7 @@ fn disk_snapshot(path: &Path, names: &[String]) -> Value {
 fn probe_connectivity(
     targets: &BTreeMap<String, String>,
     timeout_ms: u64,
-    names: &[String],
+    names: &Redactor,
 ) -> Value {
     let handles: Vec<_> = targets
         .iter()
@@ -531,7 +561,7 @@ fn probe_connectivity(
     Value::Object(results)
 }
 
-fn collect_configs(paths: &[PathBuf], names: &[String]) -> BTreeMap<String, Value> {
+fn collect_configs(paths: &[PathBuf], names: &Redactor) -> BTreeMap<String, Value> {
     let mut configs = BTreeMap::new();
     for path in paths {
         if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024) {
@@ -553,7 +583,7 @@ fn collect_configs(paths: &[PathBuf], names: &[String]) -> BTreeMap<String, Valu
     configs
 }
 
-fn collect_logs(log_dir: &Path, names: &[String]) -> BTreeMap<String, String> {
+fn collect_logs(log_dir: &Path, names: &Redactor) -> BTreeMap<String, String> {
     let mut candidates = Vec::new();
     collect_log_paths(log_dir, &mut candidates);
     candidates.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
@@ -572,7 +602,7 @@ fn collect_logs(log_dir: &Path, names: &[String]) -> BTreeMap<String, String> {
     logs
 }
 
-fn read_log_tail(path: &Path, names: &[String]) -> Option<String> {
+fn read_log_tail(path: &Path, names: &Redactor) -> Option<String> {
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }
@@ -964,7 +994,7 @@ mod tests {
         let mut bytes = vec![b'x'; MAX_LOG_BYTES as usize * 2];
         bytes.extend_from_slice(b"\nCookie: private-value\n/Users/Alice/runtime\n");
         fs::write(&log, bytes).unwrap();
-        let tail = read_log_tail(&log, &["Alice".into()]).unwrap();
+        let tail = read_log_tail(&log, &Redactor::new(&["Alice".into()])).unwrap();
         assert!(tail.len() <= MAX_LOG_BYTES as usize + 64);
         assert!(!tail.contains("private-value"));
         assert!(!tail.contains("Alice"));
@@ -973,7 +1003,7 @@ mod tests {
         {
             let link = root.join("alias.log");
             std::os::unix::fs::symlink(&log, &link).unwrap();
-            assert!(read_log_tail(&link, &[]).is_none());
+            assert!(read_log_tail(&link, &Redactor::new(&[])).is_none());
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -985,11 +1015,91 @@ mod tests {
             "path": r"C:\Users\Kevin\bilikara",
             "nested": {"authorization": "Bearer secret"},
         });
-        let redacted = redact_value(value, "", &["Kevin".to_owned()]);
+        let redacted = redact_value(value, "", &Redactor::new(&["Kevin".to_owned()]));
         let text = redacted.to_string();
         assert!(!text.contains("secret"));
         assert!(!text.contains("Kevin"));
         assert!(text.contains(REDACTED));
+    }
+
+    /// The per-call implementation this replaced; kept as the reference output.
+    fn redact_text_per_call(text: &str, names: &[String]) -> String {
+        let mut sanitized = text.to_owned();
+        for name in normalized_usernames(names) {
+            if let Ok(pattern) = Regex::new(&format!("(?i){}", regex::escape(&name))) {
+                sanitized = pattern.replace_all(&sanitized, REDACTED).into_owned();
+            }
+        }
+        for raw in [
+            r"(?im)(cookie\s*:\s*)[^\r\n]*",
+            r"(?i)(authorization\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+",
+            r"(?i)((?:cookie|sessdata|bili_jct|token|secret|password|access[_-]?key)\s*[:=]\s*)[^\s,;]+",
+            r"(?i)([?&](?:token|secret|password|access_key|key)=)[^&#\s]+",
+        ] {
+            sanitized = Regex::new(raw)
+                .unwrap()
+                .replace_all(&sanitized, format!("${{1}}{REDACTED}"))
+                .into_owned();
+        }
+        sanitized
+    }
+
+    #[test]
+    fn compiled_redactor_matches_the_per_call_reference() {
+        let names = vec![
+            "Kevin".to_owned(),
+            "kevin".to_owned(),
+            " 歌手甲 ".to_owned(),
+            "a".to_owned(),
+            "Kev".to_owned(),
+            "a.b*c".to_owned(),
+        ];
+        let redactor = Redactor::new(&names);
+        for text in [
+            "",
+            "plain status text",
+            r"C:\Users\KEVIN\bilikara and kev and Kevinx",
+            "歌手甲 唱了 歌手甲乙",
+            "Cookie: SESSDATA=abc; bili_jct=def",
+            "authorization=Bearer abc.def, token: xyz; password=p",
+            "https://h/x?token=t&key=k&ok=1#f",
+            "pattern a.b*c and aXbbc",
+            "line1\ncookie : value\nline3",
+        ] {
+            assert_eq!(
+                redactor.text(text),
+                redact_text_per_call(text, &names),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_named_keys_stay_hidden_in_untyped_data() {
+        // Only the typed cast report may carry previous_sessions or
+        // session_evidence; untyped data (a config, runtime JSON) is not trusted.
+        let redactor = Redactor::new(&[]);
+        let value = json!({
+            "previous_sessions": ["opaque-value"],
+            "session_evidence": {"url": "http://192.0.2.1/example", "ip": "192.0.2.1"},
+            "session_id": "abc",
+            "remote_session_id": "def",
+            "session": "ghi",
+        });
+        let redacted = redact_value(value, "", &redactor);
+        for key in [
+            "previous_sessions",
+            "session_evidence",
+            "session_id",
+            "remote_session_id",
+            "session",
+        ] {
+            assert_eq!(redacted[key], REDACTED, "{key}");
+        }
+        let text = redacted.to_string();
+        for private in ["opaque-value", "192.0.2.1"] {
+            assert!(!text.contains(private), "{private}");
+        }
     }
 
     #[test]
@@ -998,7 +1108,7 @@ mod tests {
         let values = (0..70)
             .map(|_| json!({"format": "csv", "requester": "hidden", "stageTimings": vec![timing.clone(); 20]}))
             .collect::<Vec<_>>();
-        let result = sanitize_exports(&values, &[]);
+        let result = sanitize_exports(&values, &Redactor::new(&[]));
         let entries = result.as_array().unwrap();
         assert_eq!(entries.len(), 64);
         assert_eq!(entries[0]["stageTimings"].as_array().unwrap().len(), 16);
@@ -1060,7 +1170,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let result = sanitize_internet_remote_diagnostics(&values, &[]);
+        let result = sanitize_internet_remote_diagnostics(&values, &Redactor::new(&[]));
         let entries = result.as_array().unwrap();
         assert_eq!(entries.len(), 64);
         assert!(entries[0].get("roomId").is_none());
@@ -1091,7 +1201,10 @@ mod tests {
                 "relay_protocol":"tls","address":"192.0.2.123","username":"private-turn-user"},
             "credential":"private-turn-credential", "password":"private-password", "sdp":"private-sdp",
         });
-        let result = sanitize_internet_remote_diagnostics(&[json!({"transport":transport})], &[]);
+        let result = sanitize_internet_remote_diagnostics(
+            &[json!({"transport":transport})],
+            &Redactor::new(&[]),
+        );
         let sanitized = &result[0]["transport"];
         assert_eq!(
             sanitized["stages"],

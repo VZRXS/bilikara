@@ -2410,7 +2410,27 @@ impl AppState {
     }
 
     pub(crate) fn native_diagnostics(&self) -> Value {
-        json!({"backend":"rust","queue_departures":self.data.as_ref().map(|data| &data.queue_departures),"events":self.native_session.diagnostics,
+        self.native_diagnostics_with_cast().0
+    }
+
+    /// Runtime diagnostics and the cast report they were derived from; the
+    /// report is generated once for both (and for the archive attachment).
+    pub(crate) fn native_diagnostics_with_cast(
+        &self,
+    ) -> (Value, Option<crate::dlna::diagnostics::Report>) {
+        let cast_report = self
+            .native_session
+            .cast
+            .trace
+            .as_ref()
+            .map(|trace| trace.report());
+        let purek = cast_report
+            .as_ref()
+            .map_or(Value::Null, |report| report.diagnostics().clone());
+        let cast = cast_report
+            .as_ref()
+            .map(|report| report.diagnostics()["cast"].clone());
+        let events = json!({"backend":"rust","queue_departures":self.data.as_ref().map(|data| &data.queue_departures),"events":self.native_session.diagnostics,
         "playback_delivery": {
             "head": self.player_control_head(),
             "claim_generation": self.native_session.claim.as_ref().map(|claim| claim.generation),
@@ -2420,8 +2440,8 @@ impl AppState {
         "bilibili_login":self.native_session.login_diagnostics,
         "library_refresh":self.native_session.library_diagnostics,
         "ratings":self.native_session.ratings.events,
-        "purek":self.native_session.cast.diagnostics(),
-        "cast":self.native_session.cast.trace.as_ref().map(|t|t.report().diagnostics()["cast"].clone()),
+        "purek":purek,
+        "cast":cast,
         "cast_self_test":self.native_session.cast.self_test.trace.as_ref().map(|t|t.report().diagnostics()["cast_self_test"].clone()),
         "gatcha_task":self.native_session.login.gacha_snapshot(),
         "ear_monitor":{
@@ -2431,7 +2451,8 @@ impl AppState {
             "lan_connections":self.native_session.lan_connections.values().sum::<usize>(),
             "audio":self.native_session.ear_listeners.diagnostics(self.data.as_ref().map_or(0, |data| data.session_generation)),
             "transcode":self.native_session.ear_transcode.diagnostics(),
-        }})
+        }});
+        (events, cast_report)
     }
 
     pub(crate) fn native_remote_connection_diagnostic(&mut self, body: &Value, now: f64) {

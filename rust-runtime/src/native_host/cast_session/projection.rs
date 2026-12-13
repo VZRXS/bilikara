@@ -448,13 +448,6 @@ impl State {
             "observed_phase":phase,"is_paused":phase!="playing","current_time":if current {self.position} else {0.0},"duration":if current {self.duration} else {0.0},
             "position_source":"sender_estimate"})
     }
-
-    pub(crate) fn diagnostics(&self) -> Value {
-        self.trace
-            .as_ref()
-            .map(|t| t.report().diagnostics().clone())
-            .unwrap_or(Value::Null)
-    }
 }
 
 /// The B5/B5b command contract remains usable by old Hosts and public Remotes.
