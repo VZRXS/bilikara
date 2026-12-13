@@ -6652,20 +6652,32 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   background-size: cover;
 }
 
+/* Every Host layout labels a category cover the same way: lower left over a
+   soft scrim, white with a soft shadow and no outline, in every theme. Type
+   sizes stay with their layout owners. The Remote keeps its own title pill. */
+.category-browser-card-media::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 40%, rgba(10, 6, 16, 0.7));
+}
+
 .category-browser-card-name {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
   /* Keep readable insets/type before container units became available. */
   padding: 8px;
   font-size: 18px;
   /* The title scales with the card as the grid adds columns. */
   padding: clamp(8px, 7cqi, 18px);
-  color: var(--ink);
+  color: #fff;
   font-size: clamp(18px, 13cqi, 34px);
   font-weight: 800;
-  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.72);
+  text-align: left;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
 }
 
 .category-browser-detail {
@@ -6725,7 +6737,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.76);
 }
 
-:root:not([data-theme="dark"]):not([data-theme="blue"]) .category-browser-card-name,
 :root:not([data-theme="dark"]):not([data-theme="blue"]) .category-browser-tab-name {
   -webkit-text-stroke: 1.4px var(--accent);
   paint-order: stroke fill;

@@ -200,28 +200,13 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   line-height: 1.4;
 }
 
-/* ------------------------------------------- category covers: label on a scrim
-   The label keeps its owner's size and weight; it moves to the lower left over
-   a soft gradient so the artwork stays visible. */
+/* ------------------------------------------------- category covers: surface
+   The lower-left label over a scrim is shared by every Host layout
+   (styles.css); the desktop card drops its border for a soft shadow. */
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-card {
   border: 0;
   border-radius: 16px;
   box-shadow: 0 6px 18px rgba(30, 15, 5, 0.12);
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-card-media::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, transparent 40%, rgba(10, 6, 16, 0.7));
-}
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .category-browser-card-name {
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-start;
-  text-align: left;
-  color: #fff;
-  -webkit-text-stroke: 0;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
 }
 
 /* ------------------------------------------------------------ empty lists
