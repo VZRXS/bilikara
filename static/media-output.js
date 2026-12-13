@@ -161,6 +161,8 @@
       text(nodes.status, t(`mediaOutput.status.${["local","notConnected","authorized","probing","unverified","ready","unsupported","starting","streaming","paused","pausing","stopping","waiting","error","stopped"].includes(phase)?phase:"stopped"}`));
       if(waiting && ["song","cache","cache_failed"].includes(output.waiting_reason))
         text(nodes.status,t(`cast.waiting.${output.waiting_reason}`));
+      // File delivery: delay/pitch edits wait for a regenerated file.
+      if(network && output.file_regenerating)text(nodes.status,t("mediaOutput.fileRegenerating"));
       text(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"purek.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "purek.output.unverified" : "mediaOutput.chooseHint"));
       renderCapabilities(output, network, t);
       const localTest=standalone(), nativePreview=output.target==="native";
@@ -213,7 +215,14 @@
     }
     return {render,refresh:()=>render(current)};
   }
+  const signed=value=>value>0?`+${value}`:`${value}`;
+  let fileRegenerating=false;
   function sync(data, options) {
+    // One confirmation per regenerated file, once the receiver plays it.
+    const output=data?.media_output, regenerating=Boolean(selected(data)&&output?.file_regenerating);
+    if(fileRegenerating&&!regenerating&&selected(data)&&output?.file_settings&&options.host)
+      options.onNotice?.(options.t("mediaOutput.fileApplied",{offset:signed(output.file_settings.av_offset_ms),key:signed(output.file_settings.key_shift)}));
+    fileRegenerating=regenerating;
     for (const root of document.querySelectorAll("[data-media-output]")) {
       let instance=instances.get(root);
       if (!instance) {instance=create(root, options);instances.set(root,instance);}

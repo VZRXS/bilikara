@@ -16498,7 +16498,7 @@ function renderVolumeControls(playbackMode) {
 
 function networkDspUnavailable() {
   const output = state.data?.media_output;
-  // L1 and the composited L2 both render pitch, delay and track live.
+  // L1 (live, or regenerated files) and the composited L2 render pitch, delay and track.
   return output?.target === "purek" && !["L1", "L2"].includes(output.pipeline_level);
 }
 
@@ -16506,11 +16506,14 @@ function renderNetworkDspHelp(panel, helpId) {
   const help = document.getElementById(helpId);
   if (!help) return;
   const unavailable = networkDspUnavailable();
-  help.hidden = !unavailable;
+  const output = state.data?.media_output;
+  // L1 file delivery renders edits into a regenerated file, not live.
+  const fileDelivery = !unavailable && output?.target === "purek" && output.delivery_mode === "file" && output.pipeline_level === "L1";
+  help.hidden = !unavailable && !fileDelivery;
   help.parentElement.querySelector("[data-network-dsp-default]").hidden = unavailable;
   // A refused source cannot be fixed by changing the delivery mode.
-  const reason = state.data?.media_output?.pipeline_reason;
-  setTextContent(help, t(reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable"));
+  const reason = output?.pipeline_reason;
+  setTextContent(help, t(fileDelivery ? "mediaOutput.dspFileDelivery" : reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable"));
   // Keep the positioned bubble associated only with its info trigger.
   // Disabled controls describe the reason itself, including while the bubble is closed.
   for (const control of panel.querySelectorAll("input,button:not(.cache-advanced-info-button)")) {
@@ -18565,6 +18568,7 @@ function syncMediaOutputComponents() {
     openManagement:()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();window.BilikaraPureK?.show();},
     bindHelp:bindHostContextualInfo,
     onError:(message,key,code)=>setAppMessage(message,true,key,code),
+    onNotice:message=>setAppMessage(message,false),
     onBusy:()=>renderPresentationHostSurface(),
     accept:snapshot=>{
       if(acceptHostStateSnapshot(snapshot))render();

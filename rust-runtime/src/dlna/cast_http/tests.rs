@@ -121,6 +121,54 @@ fn growing_file(
 }
 
 #[test]
+fn file_tail_windows_are_recognized() {
+    assert!(tail_window(13_887_600, 250_000, 14_137_600));
+    assert!(tail_window(6, 4, 10));
+    assert!(!tail_window(0, 10, 10));
+    assert!(!tail_window(2, 8, 10)); // starts in the first half
+    assert!(!tail_window(6, 3, 10)); // does not reach the end
+}
+
+#[test]
+fn a_receiver_that_reads_a_file_tail_is_remembered_for_the_session() {
+    run(async {
+        let temp = Temp::new();
+        let path = temp.file("complete.ts", b"0123456789");
+        let endpoint = endpoint().await;
+        let media = endpoint
+            .publish(
+                1,
+                Body::File(FileBody {
+                    path: path.clone(),
+                    length: 10,
+                    mp4: false,
+                    converted: false,
+                    growth: None,
+                    _lease: None,
+                }),
+                TsMime::Mp2t,
+            )
+            .unwrap();
+        let head = request(&endpoint, "GET", &media.uri, "Range: bytes=0-3\r\n").await;
+        assert_eq!(head.status, 206);
+        assert_eq!(head.body().await, b"0123");
+        let probe = request(&endpoint, "HEAD", &media.uri, "Range: bytes=6-9\r\n").await;
+        assert_eq!(probe.status, 206);
+        assert!(
+            !endpoint.reads_file_tail(),
+            "head reads and HEAD do not count"
+        );
+        let tail = request(&endpoint, "GET", &media.uri, "Range: bytes=6-9\r\n").await;
+        assert_eq!(tail.status, 206);
+        assert_eq!(tail.body().await, b"6789");
+        assert!(endpoint.reads_file_tail());
+        endpoint.clear_generation();
+        assert!(endpoint.reads_file_tail(), "kept for the receiver session");
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
 fn growing_file_declares_its_length_and_reads_wait_at_the_rendered_edge() {
     run(async {
         let temp = Temp::new();

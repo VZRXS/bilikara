@@ -1170,6 +1170,8 @@ struct Output {
     /// differing Host setting with the time it was first seen (debounce).
     baked: Option<media::Baked>,
     regenerate: Option<(media::Baked, Instant)>,
+    /// Last file_regenerating value published for this output.
+    regenerating: bool,
     began: Instant,
     start: f64,
     receiver_origin: f64,
@@ -1719,10 +1721,18 @@ async fn play_session(
                             out.regenerate = Some((wanted, Instant::now()));
                         } else if settled && control.is_none() && !out.paused {
                             control = Some(Control::Restart);
-                            update(id, |s| s.control_busy = true);
+                            update(id, |s| {
+                                s.control_busy = true;
+                                s.restart_started = Some(Instant::now());
+                            });
                         }
                     }
                 }
+            }
+            let regenerating = dsp_stale && !out.paused;
+            if regenerating != out.regenerating {
+                out.regenerating = regenerating;
+                update(id, |s| s.file_regenerating = regenerating);
             }
             if let Some(control) = control {
                 match control {
@@ -1907,7 +1917,7 @@ async fn play_session(
                     pre_stop.clone(),
                     // Next songs usually start with neutral settings; a
                     // mismatch is rendered on demand when the song starts.
-                    media::file(context.clone(), files.clone(), item.clone(), media::Baked::neutral(item), 0.0, false, pre_stop),
+                    media::file(context.clone(), files.clone(), item.clone(), media::Baked::neutral(item), 0.0, false, false, pre_stop),
                 ));
             }
             if Instant::now() >= next_poll {
@@ -3462,6 +3472,7 @@ async fn start_output(
     anchor: (u64, f64),
     mut cached: Option<(String, media::Prepared)>,
 ) -> Result<Option<Output>, ApiError> {
+    let mut seek_retried = false;
     loop {
         let input = with_app(|app| {
             let input = app.native_cast_input()?;
@@ -3522,6 +3533,16 @@ async fn start_output(
         }
         // The first attempt has already retired its producer and URI. Retry the
         // same anchor only while this connection still owns this program.
+        // A receiver that dropped the Seek is retried once from the keyframe
+        // before the position (seek_unreliable is now set for the session).
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == "cast_seek_ignored")
+            && !seek_retried
+        {
+            seek_retried = true;
+            continue;
+        }
         let fallback = result.as_ref().err().and_then(|e| match e.code.as_str() {
             "cast_live_rejected" => Some(diagnostics::DeliveryReason::AutoFallbackRejected),
             "cast_not_requested" => Some(diagnostics::DeliveryReason::AutoFallbackNoRequest),
@@ -3559,6 +3580,78 @@ async fn start_output(
         resources.endpoint.clear_generation();
         if with_app(|app| Ok(app.native().cast.reconnect.is_some()))? {
             return Err(error("cast_reconnect_superseded"));
+        }
+    }
+}
+
+/// Result of positioning a just-started file with SOAP Seek.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeekOutcome {
+    Verified,
+    /// The receiver reports no usable RelTime; keep the Seek and its clock.
+    Unconfirmed,
+    /// RelTime stayed near the file start: the receiver dropped the Seek.
+    Ignored,
+}
+
+/// Seek a started file once the receiver plays it. Some receivers (an IJK
+/// player) answer a Seek sent during TRANSITIONING with 200 OK and then play
+/// from the start, so wait for PLAYING, confirm with RelTime and retry once.
+async fn seek_started_file(
+    client: &ControlClient,
+    trace: &SessionTrace,
+    connection: u64,
+    output_id: u64,
+    offset: f64,
+    cancel: &CancellationToken,
+) -> Result<(SeekOutcome, u8), ApiError> {
+    const PLAYING_WAIT: Duration = Duration::from_secs(6);
+    const VERIFY_WAIT: Duration = Duration::from_secs(4);
+    // RelTime is often whole seconds and may lag the Seek a little.
+    const TOLERANCE_S: f64 = 3.0;
+    let pause = |d: Duration| async move {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(error("cancelled")),
+            _ = tokio::time::sleep(d) => Ok(()),
+        }
+    };
+    let playing_by = Instant::now() + PLAYING_WAIT;
+    loop {
+        let op = soap(client.get_transport_info(cancel)).await;
+        trace.record_operation(Some(connection), Some(output_id), &op);
+        if matches!(op.result, Ok(TransportState::Playing)) || Instant::now() >= playing_by {
+            break;
+        }
+        pause(Duration::from_millis(250)).await?;
+    }
+    let mut attempts = 0u8;
+    loop {
+        attempts += 1;
+        record(
+            trace,
+            connection,
+            Some(output_id),
+            soap(client.seek(Duration::from_secs_f64(offset), cancel)).await,
+        )?;
+        let verify_by = Instant::now() + VERIFY_WAIT;
+        let mut seen = None;
+        while Instant::now() < verify_by {
+            pause(Duration::from_millis(500)).await?;
+            let op = soap(client.get_position_info(cancel)).await;
+            trace.record_operation(Some(connection), Some(output_id), &op);
+            if let Ok(Some(at)) = op.result.map(|info| info.position) {
+                let at = at.as_secs_f64();
+                if at + TOLERANCE_S >= offset {
+                    return Ok((SeekOutcome::Verified, attempts));
+                }
+                seen = Some(at);
+            }
+        }
+        match seen {
+            Some(_) if attempts < 2 => continue,
+            Some(_) => return Ok((SeekOutcome::Ignored, attempts)),
+            None => return Ok((SeekOutcome::Unconfirmed, attempts)),
         }
     }
 }
@@ -3682,6 +3775,8 @@ async fn start_output_once(
         s.generation
     })
     .ok_or_else(|| error("cancelled"))?;
+    let restart_started = update(id, |s| s.restart_started.take()).flatten();
+    let seek_unreliable = with_app(|app| Ok(app.native().cast.seek_unreliable))?;
     let output_id = trace.begin_output(
         &client.renderer().context,
         OutputConfig {
@@ -3714,6 +3809,8 @@ async fn start_output_once(
     // clocks and Seek targets are relative to this point.
     let mut file_origin = 0.0;
     let mut growing_file = false;
+    // The L1 file was rendered completely before publication.
+    let mut complete_render = false;
     let mut complete_file = None;
     let duration;
     let origin;
@@ -3745,6 +3842,9 @@ async fn start_output_once(
         // later edits regenerate it (the run loop's debounce).
         let wanted = with_app(|app| Ok(media::Baked::current(app, &item)))?
             .unwrap_or_else(|| media::Baked::neutral(&item));
+        // A receiver that reads a file's end before playing cannot start a
+        // growing file; it gets a complete render instead.
+        let tail_reader = endpoint.reads_file_tail();
         let prepared = match cached.filter(|(key, prepared)| {
             *key == media_key(&item) && position == 0.0 && prepared.baked == wanted
         }) {
@@ -3758,7 +3858,8 @@ async fn start_output_once(
                 item.clone(),
                 wanted,
                 position,
-                with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
+                seek_unreliable || with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
+                tail_reader,
                 stop.clone(),
             )
             .await
@@ -3769,6 +3870,7 @@ async fn start_output_once(
             + prepared.file.summary.source_start_us as f64 / 1_000_000.0;
         file_profile = Some((prepared.baked, prepared.refusal));
         file_origin = prepared.origin;
+        complete_render = tail_reader && prepared.growth.is_some();
         // SetURI starts the file here. A successful Seek SOAP response alone
         // does not mean the receiver applied it; RelTime corrects the clock.
         origin = file_origin;
@@ -3839,19 +3941,71 @@ async fn start_output_once(
             return Err(error("cast_live_unsupported"));
         }
     }
+    // A file restarted while the receiver kept playing resumes after the
+    // preparation time, not at the moment the restart began.
+    let target = restart_started
+        .filter(|_| mode == Mode::File)
+        .map_or(position, |at| {
+            bounded_position(position + at.elapsed().as_secs_f64(), duration)
+        });
+    let mut file_start = None;
     if started.is_ok()
         && mode == Mode::File
-        && !growing_file
-        && position > file_origin
-        && let Err(e) = record(
+        && (!growing_file || complete_render)
+        && target > file_origin
+    {
+        match seek_started_file(
+            client,
             trace,
             connection,
-            Some(output_id),
-            soap(client.seek(Duration::from_secs_f64(position - file_origin), cancel)).await,
+            output_id,
+            target - file_origin,
+            cancel,
         )
-    {
-        started = Err(e);
+        .await
+        {
+            Ok(outcome) => file_start = Some(outcome),
+            Err(e) => started = Err(e),
+        }
     }
+    if mode == Mode::File && (restart_started.is_some() || file_start.is_some() || complete_render)
+    {
+        trace.file_restart(
+            output_id,
+            diagnostics::FileRestart {
+                target_s: (target * 10.0).round() / 10.0,
+                origin_s: (file_origin * 10.0).round() / 10.0,
+                compensation_ms: ((target - position).max(0.0) * 1000.0) as u64,
+                complete_render,
+                seek_attempts: file_start.map_or(0, |(_, attempts)| attempts),
+                seek: match file_start.map(|(outcome, _)| outcome) {
+                    None => "not_needed",
+                    Some(SeekOutcome::Verified) => "verified",
+                    Some(SeekOutcome::Unconfirmed) => "unconfirmed",
+                    Some(SeekOutcome::Ignored) => "ignored",
+                },
+            },
+        );
+    }
+    let seek_ignored = file_start.is_some_and(|(outcome, _)| outcome == SeekOutcome::Ignored);
+    if seek_ignored && !seek_unreliable {
+        // This receiver plays the file from its start. Rebuild once at the
+        // keyframe before the target (start_output) and remember it.
+        update(id, |s| {
+            s.seek_unreliable = true;
+            s.restart_started = restart_started;
+        });
+        endpoint.clear_generation();
+        trace.complete_output(output_id, Default::default());
+        return Err(error("cast_seek_ignored"));
+    }
+    // Verified: the receiver plays from the target. Otherwise RelTime polls
+    // correct the clock from the file origin, as before.
+    let clock_origin = if file_start.is_some_and(|(outcome, _)| outcome == SeekOutcome::Verified) {
+        target
+    } else {
+        origin
+    };
     if started.is_ok()
         && let Err(e) =
             confirm_reconnected_transport(id, client, trace, connection, output_id, cancel).await
@@ -3934,7 +4088,11 @@ async fn start_output_once(
             }
         }
         s.duration = duration;
-        s.position = origin;
+        s.position = clock_origin;
+        s.file_regenerating = false;
+        s.file_settings = file_profile
+            .as_ref()
+            .map(|(baked, _)| (baked.offset_ms, baked.key_shift));
         s.receiver_state = Some("playing");
         s.error_code = None;
         s.observation_sequence = s.observation_sequence.saturating_add(1);
@@ -3961,10 +4119,11 @@ async fn start_output_once(
         complete_file,
         baked: file_profile.map(|(baked, _)| baked),
         regenerate: None,
+        regenerating: false,
         began: Instant::now()
             .checked_sub(live_check)
             .unwrap_or_else(Instant::now),
-        start: origin,
+        start: clock_origin,
         // Receiver-relative times map to source time from here: the live
         // stream's or growing file's start, 0 for a T3 file copy.
         receiver_origin: if mode == Mode::Live {
@@ -4031,6 +4190,7 @@ async fn replace_file_track(
         item.clone(),
         baked,
         0.0,
+        false,
         false,
         resources.stop.clone(),
     )

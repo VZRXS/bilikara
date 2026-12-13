@@ -256,3 +256,20 @@ pub(crate) struct LiveConsumption {
     pub sustained: bool,
     pub outcome: &'static str,
 }
+
+/// How a file output reached its start position after a restart: plain
+/// seconds and fixed codes, no paths or titles.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub(crate) struct FileRestart {
+    /// Source second the output had to resume at (after preparation time).
+    pub target_s: f64,
+    /// Source second at the first keyframe of the published file.
+    pub origin_s: f64,
+    /// Preparation time added because the receiver kept playing meanwhile.
+    pub compensation_ms: u64,
+    /// The L1 render was completed before publication (tail-reading receiver).
+    pub complete_render: bool,
+    pub seek_attempts: u8,
+    /// not_needed, verified, unconfirmed or ignored.
+    pub seek: &'static str,
+}

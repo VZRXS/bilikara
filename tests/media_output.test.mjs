@@ -287,6 +287,26 @@ test('the info tip lists receiver capabilities, what the picture lacks and a com
 });
 
 
+test('file delivery shows a pending regeneration and confirms the applied settings once',()=>{
+  const f=fixture(), notices=[];
+  f.options.onNotice=message=>notices.push(message);
+  f.options.t=(key,args)=>args?`${key} ${JSON.stringify(args)}`:key;
+  f.output({target:'purek',requested_target:'purek',status:'streaming',delivery_mode:'file',file_regenerating:false,file_settings:{av_offset_ms:0,key_shift:0}});
+  assert.equal(f.status(),'mediaOutput.status.streaming');
+  f.output({file_regenerating:true});
+  assert.equal(f.status(),'mediaOutput.fileRegenerating');
+  assert.deepEqual(notices,[]);
+  f.output({file_regenerating:false,file_settings:{av_offset_ms:200,key_shift:-1}});
+  assert.equal(f.status(),'mediaOutput.status.streaming');
+  assert.deepEqual(notices,['mediaOutput.fileApplied {"offset":"+200","key":"-1"}']);
+  f.output({state_revision:9});
+  assert.equal(notices.length,1,'one confirmation per regenerated file');
+  // A regeneration that ends because casting stopped is not a confirmation.
+  f.output({file_regenerating:true});
+  f.output({target:'local',requested_target:'local',status:'local',file_regenerating:false});
+  assert.equal(notices.length,1);
+});
+
 test('live delivery refusals keep their specific explanation',()=>{
   const f=fixture();
   for(const code of ['cast_live_rejected','cast_live_unsupported']){

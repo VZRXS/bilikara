@@ -178,6 +178,11 @@ impl State {
             "transition_remaining_ms":0,"pipeline_level":self.pipeline_level(),
             "delivery_mode":self.owns_playback.then_some(self.mode),
             "delivery_reason":self.owns_playback.then(|| self.delivery_reason()),
+            // File delivery bakes delay/pitch into the file: whether a regenerated
+            // file is pending, and the values the receiver's current file carries.
+            "file_regenerating":self.owns_playback && self.mode == Mode::File && self.file_regenerating,
+            "file_settings":(self.owns_playback && self.mode == Mode::File).then_some(()).and(self.file_settings)
+                .map(|(offset, key)| json!({"av_offset_ms":offset,"key_shift":key})),
             "volume_control":self.volume_control(),
             "receiver_volume":self.receiver_volume_connection()
                 .or_else(|| self.receiver_volume.reconnecting().then_some(self.operation))

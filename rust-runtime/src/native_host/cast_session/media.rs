@@ -295,15 +295,21 @@ pub(super) struct Prepared {
     pub origin: f64,
 }
 
-/// File delivery always starts at 0 and the receiver seeks over SOAP, so a
+/// File delivery normally starts at 0 and the receiver seeks over SOAP, so a
 /// regeneration keeps the existing position and Seek semantics.
+/// `start_at_position` starts a neutral copy at the keyframe before
+/// `position` instead (a reconnect, or a receiver that ignores Seek).
+/// `complete` renders an L1 file to its exact length before publication,
+/// for receivers that read the end of a file before playing it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn file(
     context: Arc<HostContext>,
     session: Arc<CastSession>,
     item: PlaylistItem,
     wanted: Baked,
     position: f64,
-    reconnect: bool,
+    start_at_position: bool,
+    complete: bool,
     stop: Arc<AtomicBool>,
 ) -> tokio::task::JoinHandle<Result<Prepared, ApiError>> {
     tokio::task::spawn_blocking(move || {
@@ -331,7 +337,7 @@ pub(super) fn file(
             // A receiver may acknowledge Seek without moving its decoder.
             // Start a recovery file at the preceding keyframe when the saved
             // position is on the source timeline.
-            let start_us = if reconnect && position > 0.0 {
+            let start_us = if start_at_position && position > 0.0 {
                 let target = (position * 1_000_000.0) as i64;
                 facts
                     .as_ref()
@@ -377,7 +383,11 @@ pub(super) fn file(
         let (ready, declared) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("cast-file-l1".into())
-            .spawn(move || render_growing(session, input, facts, wanted, position, stop, ready))
+            .spawn(move || {
+                render_growing(
+                    session, input, facts, wanted, position, complete, stop, ready,
+                )
+            })
             .map_err(|_| ApiError::new(409, "cast_prepare_failed", "Cannot start cast render"))?;
         let (file, growth, origin, baked) = declared
             .recv()
@@ -408,12 +418,14 @@ type Declared = Result<(CastFile, Arc<Growth>, f64, Baked), ApiError>;
 /// seconds; the file is then published at a declared length (`ready`) while
 /// rendering continues, and finally padded with null packets to that length.
 /// A render that would exceed it is cut at the declared length.
+#[allow(clippy::too_many_arguments)]
 fn render_growing(
     session: Arc<CastSession>,
     input: Inputs,
     facts: CastSummary,
     wanted: Baked,
     position: f64,
+    complete: bool,
     stop: Arc<AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Declared>,
 ) {
@@ -489,6 +501,11 @@ fn render_growing(
                     }
                     if declared.is_some() {
                         growth.advance(growing.written());
+                        return true;
+                    }
+                    // A complete render is declared at its exact length once
+                    // rendering finishes (below), never while it grows.
+                    if complete {
                         return true;
                     }
                     // Measure the constant mux rate over two rendered seconds.

@@ -202,6 +202,17 @@ pub(crate) struct State {
     pub trace: Option<Arc<SessionTrace>>,
     pub worker_started: bool,
     pub worker_mutation: bool,
+    /// A file DSP restart began here while the receiver kept playing; the
+    /// new output resumes after the preparation time (consumed once).
+    pub restart_started: Option<std::time::Instant>,
+    /// This receiver dropped a confirmed Seek in this session: restarted
+    /// files start at the keyframe before the position instead.
+    pub seek_unreliable: bool,
+    /// File delivery: Host DSP settings differ from the file being played
+    /// and a regenerated file is pending.
+    pub file_regenerating: bool,
+    /// File delivery: delay (ms) and pitch rendered into the current file.
+    pub file_settings: Option<(i32, i32)>,
 }
 impl State {
     fn configure_delivery(&mut self, device: &crate::app_state::cast::Device) {

@@ -77,6 +77,9 @@ struct ReceiverState {
     reject_files: bool,
     reject_live: bool,
     live_range_churn: bool,
+    read_tail_first: bool,
+    ignore_seek: bool,
+    tail_reads: Vec<(u16, usize)>,
     reject_next_sets: usize,
     file_uri: bool,
     state: &'static str,
@@ -135,6 +138,9 @@ impl Receiver {
             reject_files: false,
             reject_live: false,
             live_range_churn: false,
+            read_tail_first: false,
+            ignore_seek: false,
+            tail_reads: Vec::new(),
             reject_next_sets: 0,
             file_uri: false,
             state: "PLAYING",
@@ -340,7 +346,50 @@ impl Receiver {
                                         let synchronize = state.synchronize_pulls;
                                         let (ready, received) = std::sync::mpsc::channel();
                                         let (release, read) = std::sync::mpsc::channel();
+                                        let tail_first = state.read_tail_first && state.file_uri;
                                         pulls.push(thread::spawn(move || {
+                                            if tail_first {
+                                                // An IJK-style receiver reads the end of a file
+                                                // (its duration) before playing it.
+                                                let read = client
+                                                    .head(uri.as_str())
+                                                    .send()
+                                                    .ok()
+                                                    .and_then(|r| {
+                                                        r.headers()
+                                                            .get("content-length")?
+                                                            .to_str()
+                                                            .ok()?
+                                                            .parse::<u64>()
+                                                            .ok()
+                                                    })
+                                                    .map(|length| {
+                                                        let start = length.saturating_sub(188 * 4);
+                                                        match client
+                                                            .get(uri.as_str())
+                                                            .header(
+                                                                "Range",
+                                                                format!(
+                                                                    "bytes={start}-{}",
+                                                                    length - 1
+                                                                ),
+                                                            )
+                                                            .send()
+                                                        {
+                                                            Ok(mut r) => {
+                                                                let mut body = Vec::new();
+                                                                let _ = r.read_to_end(&mut body);
+                                                                (r.status().as_u16(), body.len())
+                                                            }
+                                                            Err(_) => (0, 0),
+                                                        }
+                                                    });
+                                                shared
+                                                    .lock()
+                                                    .unwrap()
+                                                    .tail_reads
+                                                    .push(read.unwrap_or((0, 0)));
+                                            }
                                             let response = client.get(uri).send();
                                             if synchronize {
                                                 // A successful response header is the endpoint's
@@ -397,6 +446,7 @@ impl Receiver {
                             state.state = "STOPPED";
                             String::new()
                         }
+                        "Seek" if state.ignore_seek => String::new(),
                         "Seek" => {
                             let target = field(&raw, "Target").unwrap();
                             state.position = target
@@ -2687,6 +2737,127 @@ fn set_count(receiver: &Receiver) -> usize {
         .iter()
         .filter(|a| *a == "SetAVTransportURI")
         .count()
+}
+
+fn recent_outputs() -> Vec<Value> {
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    trace.report().diagnostics()["cast"]["recent_outputs"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn tail_reading_receiver_resumes_a_dsp_restart_from_a_complete_render() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().read_tail_first = true;
+    let host = Host::new();
+    host.use_long_media();
+    host.connect_file(receiver.renderer());
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snap["media_output"]["file_regenerating"], false);
+    assert_eq!(
+        snap["media_output"]["file_settings"],
+        json!({"av_offset_ms":0,"key_shift":0})
+    );
+    // The neutral copy is complete: its tail read succeeds and is learned.
+    host.wait(|_| !receiver.state.lock().unwrap().tail_reads.is_empty());
+    assert_eq!(receiver.state.lock().unwrap().tail_reads[0], (206, 188 * 4));
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    thread::sleep(Duration::from_secs(2));
+    let before = host.snapshot();
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
+    host.wait(|s| s["media_output"]["file_regenerating"] == true);
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_eq!(snap["media_output"]["file_regenerating"], false);
+    assert_eq!(
+        snap["media_output"]["file_settings"],
+        json!({"av_offset_ms":0,"key_shift":2})
+    );
+    assert_eq!(snap["playback_generation"], before["playback_generation"]);
+    assert_eq!(snap["queue_version"], before["queue_version"]);
+    assert_eq!(snap["current_item"]["id"], before["current_item"]["id"]);
+    // The regenerated L1 file was complete before SetURI: its tail is readable.
+    host.wait(|_| receiver.state.lock().unwrap().tail_reads.len() >= 2);
+    assert_eq!(
+        *receiver.state.lock().unwrap().tail_reads.last().unwrap(),
+        (206, 188 * 4)
+    );
+    let outputs = recent_outputs();
+    let restart = &outputs.last().unwrap()["file_restart"];
+    assert_eq!(restart["complete_render"], true, "{restart}");
+    assert!(
+        restart["compensation_ms"].as_u64().unwrap() > 0,
+        "{restart}"
+    );
+    assert!(
+        restart["target_s"].as_f64().unwrap() >= restart["origin_s"].as_f64().unwrap(),
+        "{restart}"
+    );
+    assert!(
+        ["verified", "not_needed"].contains(&restart["seek"].as_str().unwrap()),
+        "{restart}"
+    );
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn receiver_that_drops_seek_is_rebuilt_from_the_keyframe() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().ignore_seek = true;
+    let host = Host::new();
+    host.use_long_media();
+    host.connect_file(receiver.renderer());
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    // Let the sender clock move past the first keyframes.
+    thread::sleep(Duration::from_secs(6));
+    host.post("/api/player/key-shift", json!({"key_shift":1}))
+        .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    let before = host.snapshot();
+    // Back to neutral: a T3 copy from 0 needs a Seek, which this receiver drops.
+    host.post("/api/player/key-shift", json!({"key_shift":0}))
+        .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation + 1
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_eq!(snap["playback_generation"], before["playback_generation"]);
+    assert_eq!(snap["queue_version"], before["queue_version"]);
+    assert_eq!(snap["current_item"]["id"], before["current_item"]["id"]);
+    assert!(with_app(|app| Ok(app.native().cast.seek_unreliable)).unwrap());
+    let outputs = recent_outputs();
+    let n = outputs.len();
+    let ignored = &outputs[n - 2]["file_restart"];
+    assert_eq!(ignored["seek"], "ignored", "{ignored}");
+    assert_eq!(ignored["seek_attempts"], 2, "{ignored}");
+    assert_eq!(ignored["origin_s"], 0.0, "{ignored}");
+    let rebuilt = &outputs[n - 1]["file_restart"];
+    assert!(rebuilt["origin_s"].as_f64().unwrap() > 0.0, "{rebuilt}");
+    assert!(
+        rebuilt["target_s"].as_f64().unwrap() >= rebuilt["origin_s"].as_f64().unwrap(),
+        "{rebuilt}"
+    );
 }
 
 #[test]

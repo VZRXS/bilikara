@@ -32,6 +32,8 @@ pub(super) struct Output {
     pub preflight: MediaPreflight,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_consumption: Option<LiveConsumption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_restart: Option<FileRestart>,
     pub started_ms: u64,
     pub protocol_info_state: ProtocolState,
     pub sink_mime_classes: Vec<Mime>,
@@ -85,6 +87,7 @@ impl Output {
             mime: config.mime,
             preflight: config.preflight,
             live_consumption: None,
+            file_restart: None,
             started_ms: at,
             protocol_info_state: ProtocolState::NotChecked,
             sink_mime_classes: vec![],
@@ -310,6 +313,9 @@ impl Output {
         }
         if let Some(live) = &self.live_consumption {
             summary["live_consumption"] = json!(live);
+        }
+        if let Some(restart) = &self.file_restart {
+            summary["file_restart"] = json!(restart);
         }
         summary
     }

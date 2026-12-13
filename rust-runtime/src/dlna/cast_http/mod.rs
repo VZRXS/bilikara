@@ -274,6 +274,11 @@ fn churned_request(bounded: bool, closed_early: bool, media_bytes: u64) -> bool 
     bounded && closed_early && media_bytes > 0
 }
 
+/// A range ending at the end of a file and starting in its second half.
+fn tail_window(start: u64, length: u64, total: u64) -> bool {
+    start > 0 && start.saturating_add(length) == total && start >= total / 2
+}
+
 /// `bytes=START-END` or a suffix `bytes=-N`: the reader asks for a fixed byte
 /// window. Open-ended `bytes=START-` is ordinary live/progressive reading.
 fn bounded_range(header: Option<&str>) -> bool {
@@ -340,6 +345,9 @@ struct Shared {
     clients: Mutex<VecDeque<Client>>,
     admission: tokio::sync::Mutex<()>,
     next_connection: AtomicU64,
+    /// The receiver read the end of a file before playing it (for example to
+    /// find its duration). It then needs a complete file, not a growing one.
+    tail_reads: AtomicBool,
     renderer: Ipv4Addr,
     server: String,
     diag: Diagnostics,
@@ -507,6 +515,7 @@ impl CastEndpoint {
             clients: Mutex::new(VecDeque::new()),
             admission: tokio::sync::Mutex::new(()),
             next_connection: AtomicU64::new(1),
+            tail_reads: AtomicBool::new(false),
             renderer,
             server: server.0,
             diag: Diagnostics::new(context, stages),
@@ -718,6 +727,11 @@ impl CastEndpoint {
         current.last = Some(id);
         self.shared.diag.generation(id);
         Ok(output)
+    }
+
+    /// Whether this receiver has read the tail of a file in this session.
+    pub fn reads_file_tail(&self) -> bool {
+        self.shared.tail_reads.load(Ordering::Acquire)
     }
 
     /// Live read pattern of the published generation, if it is that live one.
@@ -942,6 +956,9 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         Body::File(file) => match protocol::byte_range(request.range.as_deref(), file.length) {
             ByteRange::Full => (200, Some(file.length), None, 0),
             ByteRange::Partial { start, length } => {
+                if !head && tail_window(start, length, file.length) {
+                    shared.tail_reads.store(true, Ordering::Release);
+                }
                 (206, Some(length), Some((start, length, file.length)), start)
             }
             ByteRange::Unsatisfiable => (416, Some(0), Some((0, 0, file.length)), 0),

@@ -783,6 +783,11 @@ impl SessionTrace {
             o.live_consumption = Some(facts);
         }
     }
+    pub(crate) fn file_restart(&self, output: u64, facts: FileRestart) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.file_restart = Some(facts);
+        }
+    }
     pub fn output_preflight(&self, output: u64, facts: MediaPreflight) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.preflight = facts;
@@ -986,6 +991,9 @@ impl SessionTrace {
             ));
             if let Some(live) = &o.live_consumption {
                 text.push_str(&format!("  live consumption {}\n", json!(live)));
+            }
+            if let Some(restart) = &o.file_restart {
+                text.push_str(&format!("  file restart {}\n", json!(restart)));
             }
             if !s.steps.is_empty() {
                 text.push_str(&format!(
