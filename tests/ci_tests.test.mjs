@@ -205,7 +205,7 @@ test('CI shared selection retains every public suite test exactly once, includin
   assert.equal(plan.files.length, new Set(plan.files).size);
   for (const file of ['ios_playback', 'ios_playback_browser', 'media_output_transport', 'media_output_browser',
     'app_update_startup', 'app_update_startup_browser', 'internet_remote_deployment', 'internet_remote_provisioning',
-    'shared_host_layout_browser', 'mobile_host_browser', 'mobile_idle_qr_browser', 'fullscreen_player_browser', 'shared_workspace_icon', 'native_desktop_media',
+    'shared_host_layout_browser', 'mobile_host_browser', 'mobile_idle_qr_browser', 'play_stats_tap_browser', 'fullscreen_player_browser', 'shared_workspace_icon', 'native_desktop_media',
     'network_diagnostics', 'network_diagnostics_browser', 'user_sync_frontend', 'user_sync_browser',
     'native_transport', 'native_transport_browser', 'mobile_focus_browser', 'android_webview_admission', 'bilibili_video_link', 'bilibili_video_browser']) {
     assert.ok(plan.files.includes(`tests/${file}.test.mjs`), file);
@@ -230,6 +230,8 @@ test('CI shared selection retains every public suite test exactly once, includin
     assert.equal(selection.files.filter(file => file === 'tests/user_sync_frontend.test.mjs').length, 1);
     assert.equal(selection.entries.filter(file => file === 'tests/mobile_idle_qr_browser.test.mjs').length, 1);
     assert.equal(selection.files.filter(file => file === 'tests/mobile_idle_qr_browser.test.mjs').length, 1);
+    assert.equal(selection.entries.filter(file => file === 'tests/play_stats_tap_browser.test.mjs').length, 1);
+    assert.equal(selection.files.filter(file => file === 'tests/play_stats_tap_browser.test.mjs').length, 1);
   }
 });
 

@@ -166,7 +166,7 @@ function install({t, request, workspace, modal}) {
   let active = "intro", range = "all", data = null, allHasPlays = false, pending = null;
   let observer, layoutObserver, rangeSwipe, frame, generation = 0;
   let phone = false, dirty = false, exitTimer = null;
-  let hintDismissed = false, hintTimer, drag, layoutTimer, lastDeckScroll = -Infinity;
+  let hintDismissed = false, hintTimer, drag, layoutTimer, lastDeckScroll = -Infinity, tap = null;
   function hideHint() {
     clearTimeout(hintTimer);
     body.querySelector(".deck-hint")?.classList.remove("is-visible");
@@ -455,6 +455,45 @@ function install({t, request, workspace, modal}) {
   window.addEventListener("pointerup", e => finishDrag(e.pointerId));
   window.addEventListener("pointercancel", e => finishDrag(e.pointerId));
   window.addEventListener("blur", () => finishDrag());
+  // Stories-style paging on phone cards: a touch or pen tap on the left third
+  // of the visible card goes back, the rest goes forward. A mouse click keeps
+  // its existing meaning (mouse users drag, use the arrows or the progress).
+  // Card controls keep their own action; drags (native scrolling), long
+  // presses and text selections never page, and the ends stay put. Paging
+  // goes through go(), so the hint, the aria-live count and reduced motion
+  // follow the existing rules. Ranges stay on the segmented control.
+  // A press that starts on a control, or while text is selected (the tap
+  // that clears it), is not a page tap even if its click lands on the card.
+  const tapControls = "button, a, input, select, textarea, summary, label, [role='button'], [contenteditable='true']";
+  const selecting = () => {
+    const selection = window.getSelection?.();
+    return Boolean(selection && !selection.isCollapsed && String(selection).trim());
+  };
+  body.addEventListener("pointerdown", e => {
+    tap = phone && e.isPrimary && e.button === 0 && e.pointerType !== "mouse" && e.target.closest(".deck")
+      && !e.target.closest(tapControls) && !selecting()
+      ? {id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now()} : null;
+  }, true);
+  window.addEventListener("pointermove", e => {
+    if (tap?.id === e.pointerId && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) tap = null;
+  }, {passive: true});
+  window.addEventListener("pointercancel", e => { if (tap?.id === e.pointerId) tap = null; });
+  function tapPage(e) {
+    const gesture = tap;
+    tap = null;
+    const track = phone && data && exitTimer === null ? e.target.closest(".deck") : null;
+    if (!track || !gesture || !e.detail || track.children.length < 2) return false;
+    if (e.target.closest(tapControls)) return false;
+    if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > 10 || performance.now() - gesture.at > 500) return false;
+    if (selecting()) return false;
+    // The card under the finger, even while a snap is still settling.
+    const step = track.children[1].offsetLeft - track.children[0].offsetLeft;
+    const current = Math.max(0, Math.min(track.children.length - 1, Math.round(track.scrollLeft / step)));
+    const rect = track.children[current].getBoundingClientRect();
+    const target = current + (e.clientX - rect.left < rect.width / 3 ? -1 : 1);
+    if (target >= 0 && target < track.children.length) go(target, true);
+    return true;
+  }
   // A page with a modal key dispatcher (Remote) routes Tab and Escape to the
   // phone sheet while it is the top layer, including its exit animation; the
   // keydown listener below stays the owner of the inline desk panel and Host.
@@ -474,6 +513,7 @@ function install({t, request, workspace, modal}) {
   panel.addEventListener("error",e=>{if(e.target.matches?.(".cover img"))e.target.remove();},true);
   panel.addEventListener("click",e=>{
     if (exitTimer !== null) return;
+    if (tapPage(e)) return;
     const btn=e.target.closest("button"); if(!btn) return;
     if(btn.dataset.range && btn.dataset.range!==range) return void load(btn.dataset.range);
     const action=btn.dataset.act;

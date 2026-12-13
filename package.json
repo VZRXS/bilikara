@@ -22,7 +22,7 @@
     "test:ios-fullscreen": "node --test tests/ios_platform.test.mjs tests/ios_fullscreen_browser.test.mjs",
     "test:ios-build": "node --test tests/ios_build_entry.test.mjs tests/ios_branding.test.mjs",
     "test:ios-signing": "node --test tests/ios_signing.test.mjs",
-    "test:mobile-host": "node --test tests/mobile_host_viewport.test.mjs tests/mobile_focus_browser.test.mjs tests/mobile_host_browser.test.mjs tests/mobile_idle_qr_browser.test.mjs",
+    "test:mobile-host": "node --test tests/mobile_host_viewport.test.mjs tests/mobile_focus_browser.test.mjs tests/mobile_host_browser.test.mjs tests/mobile_idle_qr_browser.test.mjs tests/play_stats_tap_browser.test.mjs",
     "test:ios-playback": "node --test tests/ios_playback.test.mjs tests/ios_playback_browser.test.mjs tests/v7_playback_regression.test.mjs tests/audio_clock.test.mjs",
     "dev": "tauri dev",
     "dev:rust": "tauri dev",
