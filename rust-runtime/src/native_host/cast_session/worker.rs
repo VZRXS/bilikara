@@ -4098,6 +4098,17 @@ async fn start_output_once(
         Ok(app.native_cast_program_matches(snap.playback_generation)
             && app.native().cast.operation == id)
     })?;
+    // A rebuild for a non-zero target that still produced a file from 0 would
+    // replay the whole song while claiming the target: a preparation failure,
+    // before the receiver is told about the file.
+    let wrong_rebuild = mode == Mode::File
+        && rebuild_at.is_some_and(|rebuild| rebuild > SEEK_TOLERANCE_S)
+        && file_origin <= 0.0;
+    if wrong_rebuild {
+        endpoint.clear_generation();
+        trace.complete_output(output_id, Default::default());
+        return Err(error("cast_prepare_failed"));
+    }
     if cancel.is_cancelled() || !current {
         if let Some(producer) = live {
             producer.stop().await;
@@ -4164,8 +4175,10 @@ async fn start_output_once(
     // A file restarted while the receiver kept playing resumes after the
     // preparation time, not at the moment the restart began. A rebuilt file
     // already starts there; a growing file plays from its keyframe origin.
-    let (strategy, target) = if rebuild_at.is_some() {
-        ("rebuild", rebuild_at.unwrap_or(position))
+    let (strategy, target) = if let Some(rebuild) = rebuild_at {
+        // The rebuilt file starts before the media end (media::file); a
+        // target past it is recorded at the end it was kept to.
+        ("rebuild", bounded_position(rebuild, duration))
     } else if growing_file && !complete_render {
         ("growing_origin", file_origin)
     } else {

@@ -295,6 +295,34 @@ pub(super) struct Prepared {
     pub origin: f64,
 }
 
+/// Time kept before the media end when a start position reaches it.
+const END_MARGIN_US: i64 = 1_000_000;
+
+/// Source microsecond a file starting at `position` begins at (its keyframe
+/// is chosen by the mux). A target at or past the actual media end (a
+/// compensated target near the end, or a listed duration longer than the
+/// file) is kept `END_MARGIN_US` before the end: the receiver gets the final
+/// group of pictures and the normal end-of-song path, never the song from 0.
+/// Without media facts the target is used as is. A start within the first
+/// `END_MARGIN_US` of the media (a target near its start, or very short media
+/// whose end clamp reaches back there) is the ordinary file from 0: its origin
+/// stays 0, so Seek targets keep the source position.
+pub(super) fn position_start_us(position: f64, media: Option<(i64, i64)>) -> i64 {
+    let target = (position.max(0.0) * 1_000_000.0) as i64;
+    match media {
+        Some((start_us, duration_us)) => {
+            let end = start_us.saturating_add(duration_us);
+            let kept = target.min(end.saturating_sub(END_MARGIN_US).max(start_us));
+            if kept < start_us.saturating_add(END_MARGIN_US) {
+                0
+            } else {
+                kept
+            }
+        }
+        None => target,
+    }
+}
+
 /// File delivery normally starts at 0 and the receiver seeks over SOAP, so a
 /// regeneration keeps the existing position and Seek semantics.
 /// `start_at_position` starts a neutral copy at the keyframe before
@@ -330,6 +358,10 @@ pub(super) fn file(
                 .map_err(|e| prepare_error(e, "Cannot prepare cast media"))
         };
         let facts = probe.cast_preflight(&input.video, &stop);
+        let media = facts
+            .as_ref()
+            .ok()
+            .map(|facts| (facts.source_start_us, facts.duration_us));
         let refusal = l1_refusal(&probe);
         if refusal.is_some()
             || (wanted.is_neutral() && wanted.track == item.selected_audio_variant_id)
@@ -338,14 +370,7 @@ pub(super) fn file(
             // Start a recovery file at the preceding keyframe when the saved
             // position is on the source timeline.
             let start_us = if start_at_position && position > 0.0 {
-                let target = (position * 1_000_000.0) as i64;
-                facts
-                    .as_ref()
-                    .ok()
-                    .filter(|facts| {
-                        target < facts.source_start_us.saturating_add(facts.duration_us)
-                    })
-                    .map_or(0, |_| target)
+                position_start_us(position, media)
             } else {
                 0
             };
@@ -379,6 +404,13 @@ pub(super) fn file(
         // The companion handle is thread-affine (Windows): the renderer
         // thread loads its own and keeps the input leases until it ends.
         let preflight = video_facts(&facts);
+        // The L1 render starts at the keyframe before the position: keep it
+        // inside the media as well.
+        let position = if position > 0.0 {
+            position_start_us(position, media) as f64 / 1_000_000.0
+        } else {
+            0.0
+        };
         drop(probe);
         let (ready, declared) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()

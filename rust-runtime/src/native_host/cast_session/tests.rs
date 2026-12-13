@@ -3747,3 +3747,87 @@ async fn attempt_stop_follows_its_cancellation_and_the_connection() {
     .await
     .expect("a stopped connection stops the render");
 }
+
+#[test]
+fn position_start_stays_before_the_actual_media_end() {
+    let media = Some((0, 30_000_000));
+    assert_eq!(media::position_start_us(12.5, media), 12_500_000);
+    // At or past the end (a compensated target, or a listed duration longer
+    // than the file): the final second, never the song from 0.
+    assert_eq!(media::position_start_us(30.0, media), 29_000_000);
+    assert_eq!(media::position_start_us(41.3, media), 29_000_000);
+    // A source that starts later keeps the same margin before its end.
+    assert_eq!(
+        media::position_start_us(80.0, Some((2_000_000, 30_000_000))),
+        31_000_000
+    );
+    // Without media facts the target is used as is.
+    assert_eq!(media::position_start_us(7.0, None), 7_000_000);
+    // Very short media (about 1 s, starting at 21 ms): the end clamp reaches
+    // back to its first second, which is the ordinary file from 0, not a file
+    // whose origin would shift every Seek target by 21 ms.
+    assert_eq!(media::position_start_us(37.0, Some((21_000, 1_000_000))), 0);
+    assert_eq!(media::position_start_us(37.0, Some((21_000, 1_019_000))), 0);
+    // A target within the first second of longer media starts from 0 too.
+    assert_eq!(media::position_start_us(0.5, Some((0, 30_000_000))), 0);
+    assert_eq!(
+        media::position_start_us(1.0, Some((0, 30_000_000))),
+        1_000_000
+    );
+}
+
+/// A rebuild near the end of a song (the compensated target passes the actual
+/// file end because the receiver dropped two Seeks, taking longer than the
+/// remaining seconds) starts at the final keyframe, not at 0, and keeps the
+/// connection and the current song.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn rebuild_past_the_media_end_starts_at_the_final_keyframe() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().ignore_seek = true;
+    let host = Host::new();
+    // 30 s of media while the item lists 120 s.
+    host.use_long_media();
+    host.connect_file(receiver.renderer());
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    let item = snap["current_item"]["id"].clone();
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    host.post("/api/player/key-shift", json!({"key_shift":1}))
+        .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    // The receiver reports a position two seconds before the media end.
+    receiver.state.lock().unwrap().position = 28;
+    host.wait(|s| s["cast"]["position"].as_f64().unwrap() >= 27.5);
+    host.post("/api/player/key-shift", json!({"key_shift":0}))
+        .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation + 1
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    let outputs = recent_outputs();
+    let n = outputs.len();
+    let failed = &outputs[n - 2]["file_restart"];
+    assert_eq!(failed["seek"], "ignored", "{failed}");
+    let rebuilt = &outputs[n - 1]["file_restart"];
+    assert_eq!(rebuilt["strategy"], "rebuild", "{rebuilt}");
+    let origin = rebuilt["origin_s"].as_f64().unwrap();
+    let target = rebuilt["target_s"].as_f64().unwrap();
+    // keyframes-30s.mp4: the last keyframe before 29 s is at 28 s.
+    assert!((26.0..30.0).contains(&origin), "final keyframe: {rebuilt}");
+    assert!(target <= 30.1 && target >= origin, "{rebuilt}");
+    assert!(snap["cast"]["position"].as_f64().unwrap() >= origin);
+    assert_eq!(snap["cast"]["connected"], true);
+    assert_eq!(snap["current_item"]["id"], item, "no extra advance");
+    // The URI the receiver got is the rebuilt file, and no Seek followed it.
+    let state = receiver.state.lock().unwrap();
+    assert_eq!(state.actions.iter().filter(|a| *a == "Seek").count(), 2);
+}
