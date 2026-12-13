@@ -35,9 +35,9 @@ function callArguments(source, marker) {
 
 // file -> number of creation sites and the dispatcher layers covering them.
 const SURFACES = {
-  'remote.html': {sites: 16, layers: ['historyExport', 'binding', 'gatchaFavlist', 'poolConfig', 'reorderConfirm', 'playback',
-    'identity', 'rescan', 'duplicate', 'ktv']},
-  'remote.js': {sites: 6, layers: ['rating', 'historyExport', 'duplicate', 'rescan']},
+  'remote.html': {sites: 17, layers: ['historyExport', 'binding', 'gatchaFavlist', 'poolConfig', 'reorderConfirm', 'playback',
+    'identity', 'rescan', 'duplicate', 'ktv', 'castRecovery']},
+  'remote.js': {sites: 7, layers: ['rating', 'historyExport', 'duplicate', 'rescan', 'castRecovery']},
   'volume-control.js': {sites: 2, layers: ['volume']},
   'play-stats.js': {sites: 3, layers: ['playStats']},
   'song-detail.js': {sites: 2, layers: ['songDetail']},
@@ -49,7 +49,7 @@ const MARKUP = {
   'history-export-dialog': 'historyExport', 'binding-sheet': 'binding', 'gatcha-favlist-sheet': 'gatchaFavlist',
   'gatcha-pool-config-sheet': 'poolConfig', 'reorder-confirm-sheet': 'reorderConfirm', 'playback-sheet': 'playback',
   'remote-identity-modal': 'identity', 'remote-rescan-dialog': 'rescan', 'duplicate-request-dialog': 'duplicate',
-  'ktv-remote-modal': 'ktv',
+  'ktv-remote-modal': 'ktv', 'cast-recovery-dialog': 'castRecovery',
 };
 // file -> lines that read Tab or Escape, and why each cannot pre-empt an open layer.
 const KEY_HANDLERS = {
@@ -110,7 +110,7 @@ test('every inventoried modal surface is registered with the modal key dispatche
   // Every layer reports both its opening and its closing.
   const reports = {
     'remote.js': ['rescan', 'binding', 'gatchaFavlist', 'poolConfig', 'reorderConfirm', 'playback', 'rating', 'historyExport',
-      'duplicate', 'identity'].map(id => [`remoteModalOpened("${id}")`, `remoteModalClosed("${id}")`]).flat(),
+      'duplicate', 'identity', 'castRecovery'].map(id => [`remoteModalOpened("${id}")`, `remoteModalClosed("${id}")`]).flat(),
     'volume-control.js': ['modal?.opened("volume")', 'modal?.closed("volume")'],
     'play-stats.js': ['modal?.opened("playStats")', 'modal?.closed("playStats")'],
     'ktv-remote.js': ['modalLayers.opened("ktv")', 'modalLayers.closed("ktv")'],

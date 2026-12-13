@@ -175,7 +175,7 @@ assert.ok(contains("role=\"dialog\"", dialog));
 assert.ok(contains("aria-modal=\"true\"", dialog));
 }
 close_buttons = Array.from(this.remote_markup.matchAll(new RegExp("<button[^>]+class=\"binding-sheet-close\"[^>]*><svg class=\"close-icon\"[^>]*><path[^>]+/></svg></button>","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
-assert.deepEqual(close_buttons.length, 6);
+assert.deepEqual(close_buttons.length, 7);
 assert.ok(hasContent(Array.from(Array.from(iterableValues(close_buttons))).map((button) => (contains("data-i18n-aria-label=\"common.close\"", button))).every(Boolean)));
 sheet_rule = this.remote_styles.match(new RegExp("\\.binding-sheet\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("display: grid", sheet_rule));

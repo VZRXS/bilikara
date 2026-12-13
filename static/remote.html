@@ -1221,6 +1221,20 @@
         </div>
       </form>
     </dialog>
+    <dialog id="cast-recovery-dialog" class="history-export-dialog" aria-labelledby="cast-recovery-title" aria-describedby="cast-recovery-status cast-recovery-note">
+      <div class="cast-recovery-body">
+        <div class="binding-sheet-head">
+          <div class="binding-sheet-heading"><div class="binding-sheet-title-row"><h2 id="cast-recovery-title" data-i18n="castRecovery.title">投屏正在恢复连接</h2></div></div>
+          <button type="button" id="cast-recovery-close" class="binding-sheet-close" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        </div>
+        <p id="cast-recovery-status" class="cast-recovery-status" aria-live="polite"></p>
+        <p id="cast-recovery-note" class="cast-recovery-note"></p>
+        <div id="cast-recovery-actions" class="history-export-actions cast-recovery-actions">
+          <button type="button" id="cast-recovery-retry" class="ghost-button" data-i18n="cast.retryNow">立即重试</button>
+          <button type="button" id="cast-recovery-local" class="primary-button" data-i18n="castRecovery.localRemote">断开并改由 Host 播放</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="ktv-remote-modal" class="history-export-dialog ktv-dialog" aria-labelledby="ktv-remote-title">
       <div class="ktv-dialog-head">
         <div class="ktv-dialog-heading remote-contextual-info-region">
@@ -1293,6 +1307,7 @@
     <script src="/playback-restart.js" defer></script>
     <script src="/playback-sheet-gestures.js" defer></script>
     <script src="/media-output.js" defer></script>
+    <script src="/cast-recovery.js" defer></script>
     <script src="/remote-ear-monitor.js" defer></script>
     <script src="/play-stats.js" defer></script>
     <script src="/gatcha-dice.js" defer></script>

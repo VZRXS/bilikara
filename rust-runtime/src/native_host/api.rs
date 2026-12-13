@@ -540,6 +540,10 @@ pub(super) fn dispatch(
                 app.native_control(identity, &body, now)?;
                 return app.native_snapshot(host);
             }
+            "/api/player/cast-recovery" => {
+                cast_session::recovery_action(app, context, identity, &body)?;
+                return app.native_snapshot(host);
+            }
             "/api/player/control-ack" => {
                 app.native_ack(identity, &body)?;
                 return Ok(json!({}));
@@ -655,6 +659,9 @@ pub(super) fn dispatch(
                 command["key"] = json!(key);
             }
             "/api/player/next" => {
+                if let Some(error) = app.native().cast.recovery_error() {
+                    return Err(error);
+                }
                 if app.native().cast.owns_playback {
                     let mut command = body.clone();
                     command["action"] = json!("next");

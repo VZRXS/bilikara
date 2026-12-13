@@ -2236,6 +2236,12 @@ impl AppState {
         if self.native_session.cast.owns_playback {
             return crate::native_host::cast_session::enqueue(self, body);
         }
+        // A reconnecting cast keeps its handback paused: a local command here
+        // would neither reach the receiver nor play locally. Report the
+        // recovery so the user can choose local playback or a retry.
+        if let Some(error) = self.native_session.cast.recovery_error() {
+            return Err(error);
+        }
         let clear_return_hold = matches!(action.as_str(), "play" | "toggle-play" | "next-track");
         self.native_execute(AppStateRequest::IssuePlayerControl {
             schema_version: 1,
@@ -2257,7 +2263,6 @@ impl AppState {
         if clear_return_hold {
             self.native_session.remote_mode_return = None;
         }
-        self.native_session.cast.prefer_local_playback();
         Ok(())
     }
 

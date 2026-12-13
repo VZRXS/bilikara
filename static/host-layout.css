@@ -955,16 +955,16 @@ html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
 }
 #android-remote-switch:not([hidden]):active { background: var(--btn-secondary-bg); }
 #android-remote-switch svg { display: block; width: 24px; height: 24px; }
-#android-remote-switch[hidden], #android-remote-dialog [hidden] { display: none; }
-#android-remote-dialog {
+#android-remote-switch[hidden], #android-remote-dialog [hidden], #cast-recovery-dialog [hidden] { display: none; }
+#android-remote-dialog, #cast-recovery-dialog {
   box-sizing: border-box; width: min(360px, calc(100% - 28px)); max-height: 90%; padding: 20px;
   color: var(--ink);
 }
-#android-remote-dialog h2 { margin: 0 0 12px; font-size: 18px; line-height: 24px; }
+:is(#android-remote-dialog, #cast-recovery-dialog) h2 { margin: 0 0 12px; font-size: 18px; line-height: 24px; }
 #android-remote-status { overflow-wrap: anywhere; }
 #android-remote-status:empty { display: none; }
-#android-remote-dialog .android-remote-actions { margin-top: 0; }
-#android-remote-dialog .android-remote-actions > button { margin-top: 12px; }
+:is(#android-remote-dialog, #cast-recovery-dialog) .android-remote-actions { margin-top: 0; }
+:is(#android-remote-dialog, #cast-recovery-dialog) .android-remote-actions > button { margin-top: 12px; }
 .android-remote-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 html[data-host-layout="portrait"] .topbar .top-controls { width: auto; flex: 0 0 auto; overflow: visible; gap: 8px; }
 html[data-host-layout="portrait"] .topbar :is(#remote-mini-control, #presentation-settings) {

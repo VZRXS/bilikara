@@ -4253,6 +4253,9 @@ function toggleMountedLocalPlayback() {
   if (frontendPlaybackMode(state.data?.playback_mode) !== "local" || !state.data?.current_item) {
     return false;
   }
+  if (offerCastRecoveryForLocalControl()) {
+    return true;
+  }
   if (isLocalAdvanceHoldingItem(state.data.current_item.id)) {
     return true;
   }
@@ -4291,8 +4294,17 @@ function toggleMountedLocalPlayback() {
   return true;
 }
 
+// While a cast reconnects, its handback holds local playback paused. A local
+// control explains that and offers local playback or a retry instead of
+// silently ending the cast (Rust owns the stage and time left).
+function offerCastRecoveryForLocalControl() {
+  const recovery = window.BilikaraCastRecovery?.active();
+  return Boolean(recovery && window.BilikaraCastRecovery.open(recovery));
+}
+
 async function handlePresentationHostControl(action, button) {
   const network = networkOutputOwnsPlayback();
+  if (!network && offerCastRecoveryForLocalControl()) return;
   if (
     (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos", "windows"].includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
@@ -6565,6 +6577,7 @@ function localizedApiMessage(message) {
   }
   if (["队列已更新，请重新拖动", "队列已更新，请刷新后重试"].includes(raw)) return t("remote.queueChanged");
   if (raw === "歌曲已离开等待队列，请刷新后重试") return t("remote.queueItemMissing");
+  if (raw === "投屏正在恢复连接") return t("castRecovery.title");
   if (raw === "共享曲库暂时不可用") return t("gatcha.catalogUnavailable");
   if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
@@ -18582,6 +18595,7 @@ function syncMediaOutputComponents() {
       }
     },
   });
+  window.BilikaraCastRecovery?.sync();
 }
 
 function holdLocalPlaybackForNetworkOutput() {
@@ -22496,7 +22510,7 @@ async function advanceLocalPlayerNow({
     return true;
   } catch (error) {
     releaseOwnedLocalAdvance();
-    setAppMessage(error.message, true);
+    if (!window.BilikaraCastRecovery?.offer(error)) setAppMessage(error.message, true);
     return false;
   } finally {
     if (!shouldHoldCurrentItemForTransition(state.data?.current_item)) {
@@ -24291,6 +24305,16 @@ elements.clearHistoryButton?.addEventListener("click", (event) => {
 });
 
 window.BilikaraSettingsFind?.install({ root: document.getElementById("host-workspace-settings"), t });
+window.BilikaraCastRecovery?.install({
+  t, remote: false,
+  getData: () => state.data,
+  request: (url, payload) => apiPost(url, payload),
+  accept: snapshot => { if (acceptHostStateSnapshot(snapshot)) render(); },
+  onError: message => setAppMessage(message, true),
+  open: dialog => dialog.showModal(),
+  close: dialog => dialog.close(),
+});
+
 window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-workspace-history"),
   request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }) });
 

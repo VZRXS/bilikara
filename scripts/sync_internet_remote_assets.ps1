@@ -44,6 +44,7 @@ $files = @(
     "remote-transport-client.js",
     "remote-ear-monitor.js",
     "media-output.js",
+    "cast-recovery.js",
     "media-output.css",
     "remote.css",
     "remote.html",

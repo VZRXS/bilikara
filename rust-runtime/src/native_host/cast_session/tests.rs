@@ -1611,7 +1611,7 @@ fn disconnect_while_waiting_for_network_releases_platform_output() {
 }
 
 #[test]
-fn local_play_intent_or_seek_cancels_backoff_without_replaying_the_handback() {
+fn local_play_intent_cancels_backoff_but_a_requested_seek_reports_it() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1653,18 +1653,22 @@ fn local_play_intent_or_seek_cancels_backoff_without_replaying_the_handback() {
         report(2, false, 21.0);
         assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
         if seek {
-            host.post("/api/player/control", json!({"action":"seek-absolute","item_id":item["id"],"playback_generation":generation,"target_seconds":31})).unwrap();
-        } else {
-            report(3, true, 26.0);
+            // A requested control reports the recovery instead of silently
+            // ending it; the user picks local playback or a retry explicitly
+            // (playback_controls_during_recovery_report_it_and_offer_local_or_retry).
+            let refused = host.post("/api/player/control", json!({"action":"seek-absolute","item_id":item["id"],"playback_generation":generation,"target_seconds":31})).unwrap_err();
+            assert_eq!(refused.code, "cast_recovering");
+            assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+            continue;
         }
+        // Actual local playback the Host reports still takes precedence.
+        report(3, true, 26.0);
         let local = host.snapshot();
         assert!(local["cast"]["auto_reconnect"].is_null());
         assert!(local["cast"]["resume"].is_null());
         worker::restore(12, Some("cancelled".into()));
         let local = host.snapshot();
-        if seek {
-            assert_eq!(local["player_control_command"]["target_seconds"], 31.0);
-        } else {
+        {
             assert_eq!(local["player_status"]["current_time"], 26.0);
             assert_eq!(local["player_status"]["is_paused"], false);
             assert!(local["player_control_command"].is_null());
@@ -3934,4 +3938,152 @@ fn a_rebuild_from_zero_is_rejected_only_past_the_seek_tolerance() {
     assert!(worker::rebuild_lost_target(Some(40.0), 0.0));
     assert!(!worker::rebuild_lost_target(Some(40.0), 28.0));
     assert!(!worker::rebuild_lost_target(None, 0.0));
+}
+
+#[test]
+fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+    let operation = with_app(|app| {
+        let state = &mut app.native().cast;
+        state.operation += 1;
+        state.playback_generation = generation;
+        state.owns_playback = true;
+        state.output_enabled = true;
+        state.connected = true;
+        state.selected = Some("receiver".into());
+        state.position = 21.0;
+        state.paused = false;
+        Ok(state.operation)
+    })
+    .unwrap();
+    let remote = with_app(|app| {
+        Ok(Identity {
+            token: app.native_join_remote("", "recovery-phone".into())?,
+            loopback: false,
+            client: "recovery-phone".into(),
+        })
+    })
+    .unwrap();
+    let as_remote = |path: &str, body: Value| {
+        api::dispatch(&host.context, &remote, false, &Method::POST, path, "", body)
+    };
+    let item = host.snapshot()["current_item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let play = json!({"action":"play","item_id":item,"playback_generation":generation});
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    let held = host.snapshot()["player_control_command"].clone();
+
+    // Automatic reconnect: controls report the recovery and keep the cast.
+    for refused in [
+        host.post("/api/player/control", play.clone()).unwrap_err(),
+        as_remote("/api/player/control", play.clone()).unwrap_err(),
+        host.post(
+            "/api/player/next",
+            json!({"playback_generation":generation}),
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(
+            (refused.status, refused.code.as_str()),
+            (409, "cast_recovering")
+        );
+        let recovery = &refused.extra["recovery"];
+        assert_eq!(recovery["phase"], "recovering");
+        assert_eq!(recovery["retry_available"], false);
+        let remaining = recovery["remaining_ms"].as_u64().unwrap();
+        assert!(remaining > 0 && remaining <= 30_000, "{remaining}");
+    }
+    let snapshot = host.snapshot();
+    assert_eq!(snapshot["playback_generation"], generation);
+    assert_eq!(snapshot["cast"]["auto_reconnect"]["attempt"], 1);
+    assert_eq!(snapshot["player_control_command"], held);
+    assert_eq!(snapshot["media_output"]["recovery"]["phase"], "recovering");
+    let remote_view = with_app(|app| app.native_snapshot(false)).unwrap();
+    assert_eq!(
+        remote_view["media_output"]["recovery"]["phase"],
+        "recovering"
+    );
+    let early = as_remote("/api/player/cast-recovery", json!({"action":"retry"})).unwrap_err();
+    assert_eq!(early.code, "cast_recovering");
+    assert_eq!(early.extra["recovery"]["retry_available"], false);
+
+    // Network wait: the same report, and an immediate retry wakes the worker.
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.pending.take();
+        state.reconnect.as_mut().unwrap().deadline = Instant::now();
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(operation, Some("timeout".into()));
+    let refused = as_remote("/api/player/control", play.clone()).unwrap_err();
+    assert_eq!(refused.code, "cast_recovering");
+    assert_eq!(refused.extra["recovery"]["phase"], "waiting_network");
+    assert_eq!(refused.extra["recovery"]["retry_available"], true);
+    assert!(refused.extra["recovery"]["remaining_ms"].as_u64().unwrap() <= 600_000);
+    let wake = with_app(|app| {
+        let state = &mut app.native().cast;
+        state.worker_started = true;
+        Ok(state
+            .reconnect
+            .as_ref()
+            .unwrap()
+            .wait
+            .as_ref()
+            .unwrap()
+            .wake
+            .clone())
+    })
+    .unwrap();
+    as_remote("/api/player/cast-recovery", json!({"action":"retry"})).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_millis(100), wake.notified())
+                .await
+                .unwrap()
+        });
+    for invalid in [
+        json!({}),
+        json!({"action":"disconnect"}),
+        json!({"action":"local","x":1}),
+    ] {
+        assert_eq!(
+            as_remote("/api/player/cast-recovery", invalid)
+                .unwrap_err()
+                .status,
+            400
+        );
+    }
+
+    // Local playback: the cast ends and the receiver's playing state continues
+    // locally at the recovery position once the worker drains.
+    as_remote("/api/player/cast-recovery", json!({"action":"local"})).unwrap();
+    let drained = with_app(|app| {
+        let state = &mut app.native().cast;
+        assert!(state.reconnect.is_none());
+        assert!(matches!(state.pending.take(), Some(Request::Disconnect)));
+        state.worker_started = false;
+        Ok(state.operation)
+    })
+    .unwrap();
+    worker::restore(drained, None);
+    let local = host.snapshot();
+    assert_eq!(local["cast"]["phase"], "idle");
+    assert_eq!(local["media_output"]["target"], "local");
+    assert!(local["media_output"]["recovery"].is_null());
+    assert_eq!(local["player_control_command"]["play_intent"], true);
+    assert_eq!(local["player_control_command"]["target_seconds"], 21.0);
+    // A late second action changes nothing; local controls work again.
+    let late = as_remote("/api/player/cast-recovery", json!({"action":"retry"})).unwrap_err();
+    assert_eq!(late.code, "cast_not_recovering");
+    as_remote("/api/player/control", play).unwrap();
 }

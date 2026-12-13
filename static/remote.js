@@ -474,6 +474,7 @@ const elements = {
   historyViewButton: document.getElementById("history-view-button"),
   historyExportButton: document.getElementById("history-export-button"),
   duplicateDialog: document.getElementById("duplicate-request-dialog"),
+  castRecoveryDialog: document.getElementById("cast-recovery-dialog"),
   historyExportDialog: document.getElementById("history-export-dialog"),
   ktvRemoteDialog: document.getElementById("ktv-remote-modal"),
   historyExportClose: document.getElementById("history-export-close"),
@@ -550,6 +551,7 @@ function localizedApiMessage(message) {
   }
   if (["队列已更新，请重新拖动", "队列已更新，请刷新后重试"].includes(raw)) return t("remote.queueChanged");
   if (raw === "歌曲已离开等待队列，请刷新后重试") return t("remote.queueItemMissing");
+  if (raw === "投屏正在恢复连接") return t("castRecovery.title");
   if (raw === "共享曲库暂时不可用") return t("gatcha.catalogUnavailable");
   if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
@@ -2729,6 +2731,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   if (
     remoteIdentityModalIsOpen()
     || elements.duplicateDialog?.open
+    || elements.castRecoveryDialog?.open
     || elements.historyExportDialog?.open
     || state.bindingSheetOpen
     || state.gatchaFavlistSheetOpen
@@ -3148,7 +3151,12 @@ async function submitAddRequest(url, position, options = {}) {
 
 let duplicateRequestPending = false;
 function positionDuplicateDialog() {
-  const dialog = elements.duplicateDialog;
+  positionVisibleDialog(elements.duplicateDialog);
+  positionVisibleDialog(elements.castRecoveryDialog);
+}
+
+// Confine a modal to the visible viewport above the playback dock.
+function positionVisibleDialog(dialog) {
   if (!dialog?.open) return;
   const viewport = window.visualViewport;
   const top = viewport?.offsetTop || 0;
@@ -6266,6 +6274,7 @@ function render() {
 
   renderRemoteEarMonitor();
   window.BilikaraMediaOutput?.sync(data,{host:false,t,request:apiPost,bindHelp:bindRemoteContextualInfo,onError:message=>setFormMessage(message,true),accept:snapshot=>{if(applyStateSnapshot(snapshot))render();}});
+  window.BilikaraCastRecovery?.sync();
   window.BilikaraKtvRemote?.room(data.ktv_room);
   renderRemoteIdentity();
   renderCurrentItem(data.current_item, playbackMode);
@@ -9584,9 +9593,13 @@ async function sendPlayerControl(action, controlValue = 0) {
     }
   } catch (error) {
     clearPlayerControlStatusSync(controlSync);
-    setFormMessage(error.message, true);
-    if (typeof reportRemoteIssue === "function") {
-      reportRemoteIssue(issueSignature, error.message || t("remote.controlCommandFailed"));
+    if (window.BilikaraCastRecovery?.offer(error)) {
+      renderAfterPlayerControlStatusSync();
+    } else {
+      setFormMessage(error.message, true);
+      if (typeof reportRemoteIssue === "function") {
+        reportRemoteIssue(issueSignature, error.message || t("remote.controlCommandFailed"));
+      }
     }
   }
   state.playerControlPendingAction = "";
@@ -9622,9 +9635,11 @@ async function sendPlayerNext() {
       reportRemoteIssue(issueSignature, t("remote.controlRejected"));
     }
   } catch (error) {
-    setFormMessage(error.message, true);
-    if (typeof reportRemoteIssue === "function") {
-      reportRemoteIssue(issueSignature, error.message || t("remote.controlCommandFailed"));
+    if (!window.BilikaraCastRecovery?.offer(error)) {
+      setFormMessage(error.message, true);
+      if (typeof reportRemoteIssue === "function") {
+        reportRemoteIssue(issueSignature, error.message || t("remote.controlCommandFailed"));
+      }
     }
   }
   state.playerControlPendingAction = "";
@@ -11244,11 +11259,33 @@ window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { he
   modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed } });
 
 window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
+window.BilikaraCastRecovery?.install({
+  t, remote: true,
+  getData: () => state.data,
+  request: (url, payload) => apiPost(url, payload),
+  accept: snapshot => { if (applyStateSnapshot(snapshot)) render(); },
+  onError: message => setFormMessage(message, true),
+  // A public room cannot reach the Host's LAN casting actions.
+  actionsAvailable: () => window.BilikaraRemoteTransport?.mode === "local",
+  open: dialog => {
+    closeRemoteContextualInfo();
+    dialog.showModal();
+    remoteModalOpened("castRecovery");
+    positionVisibleDialog(dialog);
+  },
+  close: dialog => dialog.close(),
+});
+// Buttons, programmatic close, cancel, native close and pagehide all end in
+// the close event; a rapid reopen keeps the layer (it is still open).
+elements.castRecoveryDialog?.addEventListener("close", () => remoteModalClosed("castRecovery"));
+if (elements.castRecoveryDialog) window.BilikaraExportGuard.bindBackdropDismiss(elements.castRecoveryDialog,
+  () => !elements.castRecoveryDialog.querySelector("[aria-busy='true']"));
 window.addEventListener("resize", positionDuplicateDialog);
 window.visualViewport?.addEventListener("resize", positionDuplicateDialog);
 window.visualViewport?.addEventListener("scroll", positionDuplicateDialog);
 window.addEventListener("pagehide", () => {
   if (elements.duplicateDialog.open) elements.duplicateDialog.close("cancel");
+  window.BilikaraCastRecovery?.close();
 });
 elements.historyExportButton?.addEventListener("click", openHistoryExportDialog);
 elements.historyExportClose?.addEventListener("click", closeHistoryExportDialog);
@@ -11460,6 +11497,7 @@ function syncRemoteShellInert() {
 function anotherRemoteModalIsOpen() {
   return Boolean(
     elements.duplicateDialog?.open
+    || elements.castRecoveryDialog?.open
     || elements.historyExportDialog?.open
     || elements.ktvRemoteDialog?.open
     || state.ratingPromptElement
@@ -11656,6 +11694,15 @@ registerRemoteModal("historyExport", {rank: 7, native: true, isOpen: () => Boole
   closing: () => Boolean(elements.historyExportDialog?.classList.contains("closing")),
   root: () => elements.historyExportDialog, initialFocus: () => elements.historyExportClose,
   escape: () => closeHistoryExportDialog()});
+// The cast recovery explanation (cast-recovery.js) is a native dialog that
+// can open above any layer when a control is refused during a recovery.
+// Escape closes it unless one of its actions is pending, the same fence as
+// its native cancel and backdrop.
+registerRemoteModal("castRecovery", {rank: 12, native: true, isOpen: () => Boolean(elements.castRecoveryDialog?.open),
+  root: () => elements.castRecoveryDialog, initialFocus: () => document.getElementById("cast-recovery-close"),
+  escape: () => {
+    if (!elements.castRecoveryDialog.querySelector("[aria-busy='true']")) window.BilikaraCastRecovery?.close();
+  }});
 registerRemoteModal("duplicate", {rank: 10, native: true, isOpen: () => Boolean(elements.duplicateDialog?.open),
   root: () => elements.duplicateDialog, initialFocus: () => elements.duplicateDialog?.querySelector("[autofocus]"),
   escape: () => elements.duplicateDialog.close("cancel")});

@@ -38,6 +38,7 @@ on:
       - static/gatcha-dice.css
       - static/gatcha-dice.js
       - static/media-output.js
+      - static/cast-recovery.js
       - static/media-output.css
       - static/media-list.js
       - static/remote.css
@@ -99,6 +100,7 @@ jobs:
           node --check static/remote-ear-monitor.js
           node --check static/gatcha-dice.js
           node --check static/media-output.js
+          node --check static/cast-recovery.js
           node --check static/media-list.js
           node --check static/part-selector.js
           node --check static/play-stats.js

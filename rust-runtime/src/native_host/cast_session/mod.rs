@@ -490,6 +490,29 @@ impl State {
         }
     }
 
+    /// The automatic recovery the session is in and the time left in its
+    /// current stage (the reconnect window, or the wait for the network). Only
+    /// a network wait accepts an immediate retry.
+    pub(crate) fn recovery(&self) -> Option<Value> {
+        let retry = self.reconnect.as_ref()?;
+        let waiting = self.phase == Phase::WaitingNetwork;
+        Some(
+            json!({"phase":if waiting {"waiting_network"} else {"recovering"},
+            "remaining_ms":retry.deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64,
+            "retry_available":waiting}),
+        )
+    }
+
+    /// Playback controls cannot reach a receiver that is reconnecting. Report
+    /// the recovery instead of silently giving up the cast or dropping the
+    /// command; the user chooses local playback or an immediate retry.
+    pub(crate) fn recovery_error(&self) -> Option<ApiError> {
+        let recovery = self.recovery()?;
+        let mut error = ApiError::new(409, "cast_recovering", "投屏正在恢复连接");
+        error.extra = json!({"recovery":recovery});
+        Some(error)
+    }
+
     pub(crate) fn volume_control(&self) -> Option<&'static str> {
         self.owns_playback.then(|| {
             if self.volume_host_gain {
@@ -1304,6 +1327,75 @@ pub(crate) fn enqueue(app: &mut crate::app_state::AppState, body: &Value) -> Res
     state.control_busy = true;
     app.native().revision += 1;
     Ok(())
+}
+
+/// The two ways out of an automatic recovery, for the Host and LAN Remotes:
+/// `local` ends the cast (keeping an authorized room for a later connection)
+/// and continues locally in the state the receiver was in; `retry` wakes a
+/// network wait at once. Both are refused outside a recovery, so a late tap
+/// after the other action or after recovery ended changes nothing.
+pub(crate) fn recovery_action(
+    app: &mut crate::app_state::AppState,
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    body: &Value,
+) -> Result<(), ApiError> {
+    let action = match body.as_object() {
+        Some(fields) if fields.len() == 1 => body["action"].as_str(),
+        _ => None,
+    }
+    .filter(|action| matches!(*action, "local" | "retry"))
+    .ok_or_else(|| ApiError::invalid("Invalid recovery action"))?
+    .to_owned();
+    {
+        app.native_authorize(identity, false)?;
+        app.native_remote_mode_guard()?;
+        let state = &mut app.native().cast;
+        let Some(retry) = state.reconnect.as_ref() else {
+            return Err(ApiError::new(
+                409,
+                "cast_not_recovering",
+                "Casting is not reconnecting",
+            ));
+        };
+        if action == "retry" {
+            let wake = retry
+                .wait
+                .as_ref()
+                .filter(|_| state.phase == Phase::WaitingNetwork)
+                .map(|wait| wait.wake.clone());
+            let Some(wake) = wake else {
+                return Err(state.recovery_error().unwrap_or_else(|| {
+                    ApiError::new(409, "cast_not_waiting", "Cast is not waiting for a network")
+                }));
+            };
+            wake.notify_one();
+            return Ok(());
+        }
+        let (was_paused, generation, position) =
+            (retry.was_paused, retry.generation, retry.position);
+        disconnect_room(app.native(), true);
+        let state = &mut app.native().cast;
+        state.room_busy = false;
+        state.protocol_state = None;
+        state.protocol_error = None;
+        state.sink_protocols.clear();
+        state.replace(Request::Disconnect, Phase::Recovering);
+        // Hand back now, at the recovery position and in the receiver's last
+        // play state instead of the recovery's paused hold. replace() cleared
+        // the held handback, and the drained disconnect republishes the same
+        // values, so the local command is issued exactly once.
+        state.position = position;
+        state.paused = was_paused;
+        state.resume_status_pending = false;
+        let operation = state.operation;
+        let item = app.native_cast_input()?.current_item.map(|item| item.id);
+        app.native().cast.resume = Some(json!({"playback_generation":generation,"item_id":item,
+            "position":position,"is_paused":was_paused,"operation_id":operation}));
+        projection::resume_local(app)?;
+        app.native().revision += 1;
+        ensure_worker(app, context)
+    }
 }
 
 #[cfg(test)]

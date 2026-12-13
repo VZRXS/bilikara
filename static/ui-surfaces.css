@@ -2694,3 +2694,8 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
   .history-export-actions > .ui-icon::before,
   #confirm-popover.is-export :is(#confirm-ok, #confirm-secondary).ui-icon::before { display: none; }
 }
+
+/* Cast recovery explanation (shared Host/Remote dialog, cast-recovery.js). */
+.cast-recovery-status { margin: 0; color: var(--ink); font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
+.cast-recovery-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#cast-recovery-dialog .cast-recovery-body .cast-recovery-note { margin: 0; }

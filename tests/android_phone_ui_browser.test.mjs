@@ -2538,13 +2538,14 @@ test('every Remote dialog and modal surface is registered with the modal key dis
       owners: Object.fromEntries(surfaces.map(node => [describe(node), owner(node)])),
     };
   });
-  assert.deepEqual(report.layers, ['binding', 'duplicate', 'gatchaFavlist', 'historyExport', 'identity', 'internetJoin', 'ktv',
+  assert.deepEqual(report.layers, ['binding', 'castRecovery', 'duplicate', 'gatchaFavlist', 'historyExport', 'identity', 'internetJoin', 'ktv',
     'playStats', 'playback', 'poolConfig', 'rating', 'reorderConfirm', 'rescan', 'songDetail', 'volume'].sort());
   assert.deepEqual(report.owners, {
     'history-export-dialog': ['historyExport'], 'binding-sheet': ['binding'], 'gatcha-favlist-sheet': ['gatchaFavlist'],
     'gatcha-pool-config-sheet': ['poolConfig'], 'reorder-confirm-sheet': ['reorderConfirm'], 'playback-sheet': ['playback'],
     'remote-identity-modal': ['identity'], 'remote-rescan-dialog': ['rescan'], 'duplicate-request-dialog': ['duplicate'],
     'ktv-remote-modal': ['ktv'], 'volume-adjust-popover': ['volume'], 'song-detail-view': ['songDetail'],
+    'cast-recovery-dialog': ['castRecovery'],
   }, 'each mounted Remote modal surface belongs to exactly its expected layer');
 });
 
@@ -2570,6 +2571,7 @@ test('each Remote modal layer becomes the dispatcher top with its own root when 
     ['duplicate', '#duplicate-request-dialog', () => { confirmDuplicateRequest('duplicate'); }],
     ['rescan', '#remote-rescan-dialog', () => window.dispatchEvent(new Event('remote-rescan'))],
     ['historyExport', '#history-export-dialog', () => openHistoryExportDialog()],
+    ['castRecovery', '#cast-recovery-dialog', () => BilikaraCastRecovery.open({id:1, phase:'waiting_network', remaining_ms:600000, retry_available:true})],
     ['volume', '.volume-adjust-popover', () => document.getElementById('remote-volume-value').click()],
     ['playStats', '#play-stats', () => { elements.historyViewButton.click(); const entry = document.getElementById('history-stats-button'); entry.classList.remove('hidden'); entry.click(); }],
     ['songDetail', '.song-detail-view', () => { initSearchDetailController(); searchDetailController.open({url:'https://www.bilibili.com/video/BV1xx411c7mD', title:'详情'}); }],
@@ -2589,6 +2591,59 @@ test('each Remote modal layer becomes the dispatcher top with its own root when 
     }
     await page.waitForFunction(id => !remoteModalStore().layers.get(id).isOpen() && !topRemoteModal(), id);
   }
+});
+
+test('the cast recovery dialog keeps the keys above later and earlier layers and hands them back', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  const dialog = page.locator('#cast-recovery-dialog');
+  const recovery = {id:3, phase:'waiting_network', remaining_ms:600000, retry_available:true};
+  await page.evaluate(recovery => BilikaraCastRecovery.open(recovery), recovery);
+  await dialog.waitFor({state:'visible'});
+  assert.equal(await page.evaluate(() => topRemoteModal()?.id), 'castRecovery');
+  // A binding sheet that arrives later (a late request reply) is a div layer:
+  // the native recovery dialog stays above it and keeps Tab and Escape.
+  await page.evaluate(() => openBindingSheet({}, {preferred_page:1, pages:[{page:1, part:'主歌', duration:30}, {page:2, part:'副歌', duration:40}]}));
+  await page.waitForFunction(() => state.bindingSheetOpen && document.getElementById('binding-sheet').classList.contains('is-open'));
+  assert.deepEqual(await page.evaluate(() => openRemoteModalLayers().map(layer => layer.id)), ['binding', 'castRecovery']);
+  assert.equal(await page.evaluate(() => topRemoteModal()?.id), 'castRecovery');
+  await page.locator('#cast-recovery-close').focus();
+  await keyTrail(page, 'cast-recovery-dialog', 'Tab', 4);
+  await keyTrail(page, 'cast-recovery-dialog', 'Shift+Tab', 4);
+  // While an action is pending, Escape keeps the dialog (and reaches no layer below).
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/player/cast-recovery', async route => {
+    await held;
+    await route.fulfill({status:409, json:{ok:false, code:'cast_not_recovering', error:'not recovering'}});
+  });
+  await page.locator('#cast-recovery-retry').click();
+  await page.waitForFunction(() => document.getElementById('cast-recovery-retry').getAttribute('aria-busy') === 'true');
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.isVisible(), true, 'a pending action keeps the dialog');
+  assert.equal(await page.evaluate(() => state.bindingSheetOpen), true, 'and the binding sheet below');
+  release();
+  await page.waitForFunction(() => !document.getElementById('cast-recovery-retry').hasAttribute('aria-busy'));
+  // Escape now closes the recovery dialog; the binding sheet takes the keys.
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  await page.waitForFunction(() => topRemoteModal()?.id === 'binding' && document.getElementById('binding-sheet').contains(document.activeElement));
+  await keyTrail(page, 'binding-sheet', 'Tab', 3);
+  for (let i = 0; i < 3 && await page.evaluate(() => state.bindingSheetOpen); i++) await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !state.bindingSheetOpen && !topRemoteModal());
+  // A refusal arriving while the volume editor (an earlier native layer) is
+  // open puts the recovery dialog on top; Escape closes it first.
+  await page.evaluate(() => document.getElementById('remote-volume-value').click());
+  await page.waitForFunction(() => { const layer = remoteModalStore().layers.get('volume'); return layer.isOpen() && !layer.closing?.(); });
+  await page.evaluate(recovery => BilikaraCastRecovery.open(recovery), recovery);
+  await dialog.waitFor({state:'visible'});
+  assert.deepEqual(await page.evaluate(() => openRemoteModalLayers().map(layer => layer.id)), ['volume', 'castRecovery']);
+  assert.equal(await page.evaluate(() => topRemoteModal()?.id), 'castRecovery');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => topRemoteModal()?.id), 'volume');
+  assert.equal(await page.evaluate(() => remoteModalStore().layers.get('volume').isOpen()), true, 'the editor below stays open');
 });
 
 test('a binding sheet that arrives during a rename waits under it and takes the keys after it closes', async t => {
