@@ -2311,6 +2311,135 @@ test('LAN scan sheet owns Tab and Escape above the registration panel and keeps 
   assert.equal(await identity.isVisible(), true);
   assert.equal(await input.inputValue(), '草稿名字');
 });
+test('a confirmation opened above the scan sheet keeps its own Tab and Escape', async t => {
+  const page = await plainHttpRemote(t);
+  // A duplicate-request reply needs a registered requester, so no registration panel is open.
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  await page.evaluate(() => window.dispatchEvent(new Event('remote-rescan')));
+  const sheet = page.locator('#remote-rescan-dialog'), confirm = page.locator('#duplicate-request-dialog');
+  await sheet.waitFor({state:'visible'});
+  // Focus a control inside the sheet; a late duplicate-request reply then opens above it.
+  await page.locator('#remote-rescan-import').focus();
+  await page.evaluate(() => { confirmDuplicateRequest('late duplicate').then(value => { window.duplicateConfirmed = value; }); });
+  await confirm.waitFor({state:'visible'});
+  const inside = id => page.evaluate(id => document.getElementById(id).contains(document.activeElement), id);
+  assert.equal(await inside('duplicate-request-dialog'), true);
+  for (let i = 0; i < 4; i++) { await page.keyboard.press('Tab'); assert.equal(await inside('duplicate-request-dialog'), true, 'Tab ' + i); }
+  for (let i = 0; i < 4; i++) { await page.keyboard.press('Shift+Tab'); assert.equal(await inside('duplicate-request-dialog'), true, 'Shift+Tab ' + i); }
+  // Escape cancels only the confirmation; the scan sheet below stays open and gets its focus back.
+  await page.keyboard.press('Escape');
+  await confirm.waitFor({state:'hidden'});
+  await page.waitForFunction(() => window.duplicateConfirmed === false);
+  assert.equal(await sheet.isVisible(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'remote-rescan-import');
+  // The sheet owns its keys again once it is the topmost layer.
+  for (let i = 0; i < 4; i++) { await page.keyboard.press('Tab'); assert.equal(await inside('remote-rescan-dialog'), true, 'sheet Tab ' + i); }
+  // Focus may rest on the info button: its bubble closes first, then the sheet.
+  if (await page.evaluate(() => Boolean(document.querySelector('#remote-rescan-dialog .info-trigger-wrap.is-visible')))) {
+    await page.keyboard.press('Escape');
+    await page.locator('#remote-rescan-info').waitFor({state:'hidden'});
+    assert.equal(await sheet.isVisible(), true);
+  }
+  await page.keyboard.press('Escape');
+  await sheet.waitFor({state:'hidden'});
+  assert.equal(await confirm.isVisible(), false);
+});
+// Presses Tab (or Shift+Tab) and records where focus lands each time. The focus
+// must move, stay inside the layer that owns the keys, and come back around.
+async function keyTrail(page, layerId, key, presses) {
+  const trail = [];
+  for (let i = 0; i < presses; i++) {
+    await page.keyboard.press(key);
+    trail.push(await page.evaluate(layerId => {
+      const active = document.activeElement;
+      const layer = document.getElementById(layerId);
+      return {inside: Boolean(layer && layer.contains(active)),
+        key: active ? (active.id || active.className || active.tagName) + '|' + (active.textContent || '').trim().slice(0, 12) : 'none'};
+    }, layerId));
+  }
+  assert.ok(trail.every(step => step.inside), key + ' left ' + layerId + ': ' + JSON.stringify(trail));
+  const keys = trail.map(step => step.key);
+  assert.ok(new Set(keys).size > 1, key + ' did not move in ' + layerId + ': ' + JSON.stringify(keys));
+  assert.ok(new Set(keys).size < keys.length, key + ' did not cycle in ' + layerId + ': ' + JSON.stringify(keys));
+}
+const layerOwnsFocus = (page, layerId) => page.evaluate(id => document.getElementById(id).contains(document.activeElement), layerId);
+// Escape until the given layer closes; an open info bubble inside it closes first.
+async function escapeLayer(page, locator) {
+  for (let i = 0; i < 3 && await locator.isVisible(); i++) await page.keyboard.press('Escape');
+  await locator.waitFor({state:'hidden'});
+}
+
+test('three stacked layers (rename, scan, confirmation) hand Tab and Escape to the latest one', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  const rename = page.locator('#remote-identity-modal'), sheet = page.locator('#remote-rescan-dialog'), confirm = page.locator('#duplicate-request-dialog');
+  await rename.waitFor({state:'hidden'});
+  // A registered requester with a pending request opens rename, the connection
+  // drops, a rescan starts and then the late duplicate reply arrives.
+  await page.evaluate(() => openRemoteIdentityRename());
+  await rename.waitFor({state:'visible'});
+  await page.locator('#remote-identity-input').fill('新名字草稿');
+  await page.evaluate(() => window.dispatchEvent(new Event('remote-rescan')));
+  await sheet.waitFor({state:'visible'});
+  await page.locator('#remote-rescan-import').focus();
+  await page.evaluate(() => { confirmDuplicateRequest('late duplicate').then(value => { window.duplicateConfirmed = value; }); });
+  await confirm.waitFor({state:'visible'});
+
+  await keyTrail(page, 'duplicate-request-dialog', 'Tab', 5);
+  await keyTrail(page, 'duplicate-request-dialog', 'Shift+Tab', 5);
+  await page.keyboard.press('Escape');
+  await confirm.waitFor({state:'hidden'});
+  await page.waitForFunction(() => window.duplicateConfirmed === false);
+  assert.equal(await sheet.isVisible(), true);
+  assert.equal(await rename.isVisible(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'remote-rescan-import');
+
+  await keyTrail(page, 'remote-rescan-dialog', 'Tab', 6);
+  await escapeLayer(page, sheet);
+  assert.equal(await rename.isVisible(), true);
+  assert.equal(await layerOwnsFocus(page, 'remote-identity-modal'), true);
+
+  await keyTrail(page, 'remote-identity-modal', 'Tab', 8);
+  assert.equal(await page.locator('#remote-identity-input').inputValue(), '新名字草稿');
+  await page.keyboard.press('Escape');
+  await rename.waitFor({state:'hidden'});
+});
+
+test('a scan sheet opened above a confirmation keeps the keys while a photo read disables its buttons', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  const sheet = page.locator('#remote-rescan-dialog'), confirm = page.locator('#duplicate-request-dialog');
+  await page.evaluate(() => { confirmDuplicateRequest('late duplicate').then(value => { window.duplicateConfirmed = value; }); });
+  await confirm.waitFor({state:'visible'});
+  const confirmFocus = await page.evaluate(() => document.activeElement?.textContent?.trim());
+  await page.evaluate(() => window.dispatchEvent(new Event('remote-rescan')));
+  await sheet.waitFor({state:'visible'});
+  // Reading a photo disables the sheet's buttons, so focus falls to the body.
+  await page.evaluate(() => { window.holdDecode = true; });
+  const blank = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#remote-rescan-import').tap();
+  await (await chooser).setFiles({name:'blank.png', mimeType:'image/png', buffer:Buffer.from(blank, 'base64')});
+  await page.waitForFunction(() => document.getElementById('remote-rescan-import').disabled);
+  await page.evaluate(() => document.activeElement?.blur());
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  // The scan sheet opened last, so it keeps Tab even with focus on the body.
+  await page.keyboard.press('Tab');
+  assert.equal(await layerOwnsFocus(page, 'remote-rescan-dialog'), true);
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await layerOwnsFocus(page, 'remote-rescan-dialog'), true);
+  await escapeLayer(page, sheet);
+  await page.evaluate(() => { window.holdDecode = false; window.continueDecode?.(); });
+  assert.equal(await confirm.isVisible(), true);
+  assert.equal(await layerOwnsFocus(page, 'duplicate-request-dialog'), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), confirmFocus);
+  await keyTrail(page, 'duplicate-request-dialog', 'Tab', 5);
+  await page.keyboard.press('Escape');
+  await confirm.waitFor({state:'hidden'});
+  await page.waitForFunction(() => window.duplicateConfirmed === false);
+});
 
 test('foreground recovery after the public budget expires shows actionable localized failure and rejoins once', async t=>{
   const {page,entry}=await hostedRoomPage(t,'/remote.html',200);

@@ -1930,9 +1930,12 @@ function renderRemoteIdentity() {
     else pastNamesSelect.removeAttribute("aria-busy");
   }
   const identityModal = elements.remoteIdentityModal;
+  const identityWasOpen = Boolean(identityModal && !identityModal.classList.contains("hidden")
+    && !identityModal.classList.contains("closing"));
   if (identityModal && modalOpen) {
     identityModal.classList.remove("hidden", "closing");
     identityModal.inert = false;
+    if (!identityWasOpen) remoteModalOpened("identity");
   } else if (identityModal && !identityModal.classList.contains("hidden") && !identityModal.classList.contains("closing")) {
     const finish = () => {
       if (!identityModal.classList.contains("closing")) return;
@@ -1942,6 +1945,7 @@ function renderRemoteIdentity() {
     };
     identityModal.inert = true;
     identityModal.classList.add("closing");
+    remoteModalClosed("identity");
     const animation = prefersReducedMotion() ? null : identityModal.querySelector(".remote-identity-card")?.getAnimations()
       .find((entry) => entry.animationName === "scale-to-center-card");
     if (animation) animation.finished.then(finish, finish);
@@ -2660,6 +2664,7 @@ function closeRatingPrompt({ submit = false, restoreFocus = true, trigger = null
   root.querySelector('[role="dialog"]')?.setAttribute("aria-modal", "false");
 
   state.ratingPromptElement = null;
+  remoteModalClosed("rating");
   state.ratingPromptItem = null;
   state.ratingPromptItems = null;
   state.ratingPromptActiveTab = "current";
@@ -2836,6 +2841,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   root.append(backdrop, card);
   document.body.appendChild(root);
   state.ratingPromptElement = root;
+  remoteModalOpened("rating");
   state.ratingPromptPreviousFocus = previousFocus;
   state.ratingPromptReturnFocusToDock = returnFocusToDock;
   lockPlaybackSheetDocumentScroll();
@@ -3024,6 +3030,7 @@ function openHistoryExportDialog() {
   elements.historyExportStatus.textContent = "";
   historyExportRestoreFocus = true;
   dialog.showModal();
+  remoteModalOpened("historyExport");
   lockPlaybackSheetDocumentScroll();
   syncHistoryExportPreview();
   elements.historyExportClose.focus({ preventScroll: true });
@@ -3153,11 +3160,13 @@ function confirmDuplicateRequest(message) {
   dialog.querySelector("#duplicate-request-message").textContent = message;
   dialog.returnValue = "";
   dialog.showModal();
+  remoteModalOpened("duplicate");
   duplicateRequestPending = true;
   positionDuplicateDialog();
   return new Promise(resolve => {
     dialog.addEventListener("close", () => {
       duplicateRequestPending = false;
+      remoteModalClosed("duplicate");
       resolve(dialog.returnValue === "confirm");
     }, { once: true });
   });
@@ -7662,6 +7671,7 @@ function openBindingSheet(intent, payload) {
   renderBindingAccordion();
 
   state.bindingSheetOpen = true;
+  remoteModalOpened("binding");
   elements.bindingSheet.classList.remove("hidden");
   elements.bindingSheet.setAttribute("aria-hidden", "false");
   requestAnimationFrame(() => {
@@ -7674,6 +7684,7 @@ function openBindingSheet(intent, payload) {
 function closeBindingSheet() {
   const opener = state.bindingIntent?.focusElement;
   state.bindingSheetOpen = false;
+  remoteModalClosed("binding");
   state.bindingIntent = null;
   state.bindingAccordion.video = false;
   state.bindingAccordion.audio = false;
@@ -7738,6 +7749,7 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
     elements.gatchaFavlistSheetOptions.appendChild(renderGatchaFavlistOption(folder));
   });
   state.gatchaFavlistSheetOpen = true;
+  remoteModalOpened("gatchaFavlist");
   elements.gatchaFavlistSheet.classList.remove("hidden");
   elements.gatchaFavlistSheet.setAttribute("aria-hidden", "false");
   requestAnimationFrame(() => {
@@ -7747,6 +7759,7 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
 
 function closeGatchaFavlistSheet() {
   state.gatchaFavlistSheetOpen = false;
+  remoteModalClosed("gatchaFavlist");
   state.gatchaFavlistIntent = null;
   elements.gatchaFavlistSheet.classList.remove("is-open");
   elements.gatchaFavlistSheet.setAttribute("aria-hidden", "true");
@@ -7893,6 +7906,7 @@ async function openPoolConfigSheet() {
   }
   retireTransientPlaybackModalForModal();
   state.poolConfigSheetOpen = true;
+  remoteModalOpened("poolConfig");
   state.poolConfigSaving = false;
   state.poolConfigData = { ...state.data?.gatcha_pool_config };
   elements.poolConfigSheet.classList.remove("hidden");
@@ -7914,6 +7928,7 @@ async function openPoolConfigSheet() {
 
 function closePoolConfigSheet() {
   state.poolConfigSheetOpen = false;
+  remoteModalClosed("poolConfig");
   state.poolConfigSaving = false;
   elements.poolConfigSheet?.classList.remove("is-open");
   elements.poolConfigSheet?.setAttribute("aria-hidden", "true");
@@ -8021,6 +8036,7 @@ function openReorderConfirmSheet(intent) {
   };
   state.reorderConfirmSaving = false;
   state.reorderConfirmSheetOpen = true;
+  remoteModalOpened("reorderConfirm");
   if (elements.reorderConfirmSheetText) {
     elements.reorderConfirmSheetText.textContent = t("remote.queueOrderMessage", {
       title,
@@ -8040,6 +8056,7 @@ function openReorderConfirmSheet(intent) {
 
 function closeReorderConfirmSheet() {
   state.reorderConfirmSheetOpen = false;
+  remoteModalClosed("reorderConfirm");
   state.reorderConfirmIntent = null;
   elements.reorderConfirmSheet?.classList.remove("is-open");
   elements.reorderConfirmSheet?.setAttribute("aria-hidden", "true");
@@ -10289,6 +10306,7 @@ function rescanRemote(event) {
   setRemoteMenuOpen(false);
   retireTransientPlaybackModalForModal();
   rescanDialog.showModal();
+  remoteModalOpened("rescan");
   document.getElementById("remote-rescan-close").focus({preventScroll:true});
   if (rescanLive()) startRescanCamera();
 }
@@ -10329,17 +10347,13 @@ rescanDialog?.addEventListener("close", () => {
   if (opener?.isConnected && opener.getClientRects().length && !opener.disabled && !opener.closest("[inert]")) {
     opener.focus({preventScroll:true});
   }
+  remoteModalClosed("rescan");
 });
-// The topmost sheet owns Tab and Escape; panels beneath it keep their drafts.
-document.addEventListener("keydown", event => {
-  if (!rescanDialog?.open || !["Escape", "Tab"].includes(event.key)) return;
-  event.stopImmediatePropagation();
-  if (event.key === "Escape") {
-    event.preventDefault();
-    if (rescanDialog.querySelector(".info-trigger-wrap.is-visible")) closeRemoteContextualInfo();
-    else closeRescan();
-  } else trapFocusWithin(rescanDialog, event, document.getElementById("remote-rescan-close"));
-}, true);
+// The scan sheet joins the shared modal key dispatcher: it owns Tab and
+// Escape only while it is the most recently opened layer still open.
+registerRemoteModal("rescan", {rank: 9, isOpen: () => Boolean(rescanDialog?.open),
+  root: () => rescanDialog, initialFocus: () => document.getElementById("remote-rescan-close"),
+  escape: () => closeRescan()});
 // The camera never runs in the background; a sheet still open on return resumes it.
 // A photo decode cancelled by hiding restores the idle message, not "reading".
 function syncRescanVisibility() {
@@ -11223,6 +11237,7 @@ elements.historyExportDialog?.addEventListener("close", () => {
   if (elements.historyExportDialog.open) return;
   unlockPlaybackSheetDocumentScroll();
   if (historyExportRestoreFocus) elements.historyExportButton?.focus({ preventScroll: true });
+  remoteModalClosed("historyExport");
 });
 elements.historyExportDialog?.addEventListener("click", (event) => {
   if (event.target !== elements.historyExportDialog) return;
@@ -11278,69 +11293,15 @@ document.addEventListener("click", (event) => {
   }
 });
 
+// Modal layers (identity, confirmations, export, rating, binding and playback
+// sheets, scan, KTV) are dispatched in opening order by the modal key
+// dispatcher above. Only non-modal popups remain here.
 document.addEventListener("keydown", (event) => {
-  if (remoteIdentityModalIsOpen()) {
-    if (event.key === "Tab") {
-      trapFocusWithin(elements.remoteIdentityModal, event, elements.remoteIdentityInput);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      closeRemoteIdentityRename();
-    }
-    return;
-  }
-  if (elements.duplicateDialog?.open) {
-    if (event.key === "Tab") trapFocusWithin(elements.duplicateDialog, event, elements.duplicateDialog.querySelector("[autofocus]"));
-    return;
-  }
-  if (elements.historyExportDialog?.open) {
-    if (event.key === "Tab") {
-      trapFocusWithin(elements.historyExportDialog, event, elements.historyExportClose);
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      closeHistoryExportDialog();
-    }
-    return;
-  }
-  if (event.key === "Tab") {
-    if (state.ratingPromptElement) {
-      trapFocusWithin(
-        state.ratingPromptElement,
-        event,
-        state.ratingPromptElement.querySelector(".rating-close"),
-      );
-      return;
-    }
-    if (state.bindingSheetOpen) {
-      trapFocusWithin(elements.bindingSheet, event, elements.bindingSheetClose);
-      return;
-    }
-    if (playbackSheetIsOpen()) {
-      trapFocusWithin(elements.playbackSheetPanel, event, elements.playbackSheetCollapse);
-    }
-    return;
-  }
-
   if (event.key !== "Escape") {
     return;
   }
-  if (state.ratingPromptElement) {
-    closeRatingPrompt({ submit: false });
-  } else if (state.audioVariantBarExpanded) {
+  if (state.audioVariantBarExpanded) {
     setAudioVariantPopoverOpen(false, { restoreFocus: true });
-  } else if (playbackSheetIsOpen()) {
-    closePlaybackSheet();
-  } else if (state.reorderConfirmSheetOpen) {
-    closeReorderConfirmSheet();
-  } else if (state.poolConfigSheetOpen) {
-    closePoolConfigSheet();
-  } else if (state.gatchaFavlistSheetOpen) {
-    closeGatchaFavlistSheet();
-  } else if (state.bindingSheetOpen) {
-    closeBindingSheet();
   } else if (state.openQueueMenuId || state.openHistoryMenuId) {
     closeOpenMenus({ restoreFocus: true });
   } else {
@@ -11546,6 +11507,100 @@ function trapFocusWithin(root, event, preferredElement = null) {
   return false;
 }
 
+// One key dispatcher for every Remote modal layer. Each layer registers how
+// to tell it is open, its root, its first control and its Escape action, and
+// reports when it opens and closes. Tab and Escape go only to the layer that
+// opened last among those still open, never by focus position or class name.
+// A layer whose opening was not reported (none today) sits below reported
+// ones, ordered by rank. The store lives on the function so layers that open
+// while this script is still loading are recorded before registration.
+function remoteModalStore() {
+  return remoteModalStore.value || (remoteModalStore.value = {layers: new Map(), openedAt: new Map(), sequence: 0});
+}
+function registerRemoteModal(id, spec) {
+  remoteModalStore().layers.set(id, {id, rank: 0, lastFocus: null, ...spec});
+}
+function openRemoteModalLayers() {
+  const store = remoteModalStore();
+  const order = layer => store.openedAt.get(layer.id) ?? -1;
+  return [...store.layers.values()]
+    .filter(layer => layer.isOpen())
+    .sort((a, b) => (order(a) - order(b)) || (a.rank - b.rank));
+}
+function topRemoteModal() {
+  const layers = openRemoteModalLayers();
+  return layers[layers.length - 1] || null;
+}
+function remoteModalOpened(id) {
+  const store = remoteModalStore();
+  store.openedAt.set(id, ++store.sequence);
+}
+function remoteModalClosed(id) {
+  const store = remoteModalStore(), layer = store.layers.get(id);
+  if (layer?.isOpen()) return;
+  store.openedAt.delete(id);
+  if (layer) layer.lastFocus = null;
+  // Return focus to the layer that is now on top, where it last was.
+  const next = topRemoteModal();
+  const root = next?.root?.();
+  if (!root || root.contains(document.activeElement)) return;
+  const usable = element => element?.isConnected && root.contains(element) && !element.disabled
+    && element.getClientRects().length && !element.closest("[hidden], .hidden, [inert]");
+  const target = usable(next.lastFocus) ? next.lastFocus : next.initialFocus?.();
+  target?.focus?.({ preventScroll: true });
+}
+document.addEventListener("focusin", event => {
+  for (const layer of openRemoteModalLayers()) {
+    if (layer.root?.()?.contains(event.target)) layer.lastFocus = event.target;
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Tab" && event.key !== "Escape") return;
+  const top = topRemoteModal();
+  if (!top) return;
+  if (event.key === "Tab") {
+    const root = top.root?.();
+    if (!root) return; // A layer without its own focus loop keeps native Tab.
+    event.stopImmediatePropagation();
+    trapFocusWithin(root, event, top.initialFocus?.());
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  // Transient annotations inside the top layer close before the layer itself.
+  if (closePlaybackMetadataPopover({ restoreFocus: true }) || closeRemoteContextualInfo()) return;
+  top.escape();
+}, true);
+registerRemoteModal("binding", {rank: 1, isOpen: () => Boolean(state.bindingSheetOpen),
+  root: () => elements.bindingSheet, initialFocus: () => elements.bindingSheetClose, escape: () => closeBindingSheet()});
+registerRemoteModal("gatchaFavlist", {rank: 2, isOpen: () => Boolean(state.gatchaFavlistSheetOpen),
+  escape: () => closeGatchaFavlistSheet()});
+registerRemoteModal("poolConfig", {rank: 3, isOpen: () => Boolean(state.poolConfigSheetOpen),
+  escape: () => closePoolConfigSheet()});
+registerRemoteModal("reorderConfirm", {rank: 4, isOpen: () => Boolean(state.reorderConfirmSheetOpen),
+  escape: () => closeReorderConfirmSheet()});
+// The audio variant popover lives inside the playback sheet and closes first.
+registerRemoteModal("playback", {rank: 5, isOpen: () => playbackSheetIsOpen(),
+  root: () => elements.playbackSheetPanel, initialFocus: () => elements.playbackSheetCollapse,
+  escape: () => {
+    if (state.audioVariantBarExpanded) setAudioVariantPopoverOpen(false, { restoreFocus: true });
+    else closePlaybackSheet();
+  }});
+registerRemoteModal("rating", {rank: 6, isOpen: () => Boolean(state.ratingPromptElement),
+  root: () => state.ratingPromptElement, initialFocus: () => state.ratingPromptElement?.querySelector(".rating-close"),
+  escape: () => closeRatingPrompt({ submit: false })});
+registerRemoteModal("historyExport", {rank: 7, isOpen: () => Boolean(elements.historyExportDialog?.open),
+  root: () => elements.historyExportDialog, initialFocus: () => elements.historyExportClose,
+  escape: () => closeHistoryExportDialog()});
+registerRemoteModal("duplicate", {rank: 10, isOpen: () => Boolean(elements.duplicateDialog?.open),
+  root: () => elements.duplicateDialog, initialFocus: () => elements.duplicateDialog?.querySelector("[autofocus]"),
+  escape: () => elements.duplicateDialog.close("cancel")});
+// Registration cannot be dismissed; Escape there only ends a rename.
+registerRemoteModal("identity", {rank: 11,
+  isOpen: () => remoteIdentityModalIsOpen() && !elements.remoteIdentityModal.classList.contains("closing"),
+  root: () => elements.remoteIdentityModal, initialFocus: () => elements.remoteIdentityInput,
+  escape: () => closeRemoteIdentityRename()});
+
 function openPlaybackSheet({ animate = true } = {}) {
   if (!state.data || !elements.playbackSheet || anotherRemoteModalIsOpen()) {
     return false;
@@ -11560,6 +11615,7 @@ function openPlaybackSheet({ animate = true } = {}) {
     state.playbackSheetCloseTimer = null;
   }
   state.playbackSheetOpen = true;
+  remoteModalOpened("playback");
   elements.playbackSheet.classList.remove("hidden", "is-closing");
   elements.playbackSheet.removeAttribute("inert");
   elements.playbackSheet.setAttribute("aria-hidden", "false");
@@ -11602,6 +11658,7 @@ function closePlaybackSheet({ immediate = false, restoreFocus = true, animate = 
   setAudioVariantPopoverOpen(false);
   closePlaybackMetadataPopover();
   state.playbackSheetOpen = false;
+  remoteModalClosed("playback");
   state.playbackMetadataLayoutSignature = "";
   state.playbackMetadataLayoutPendingSignature = "";
   state.playbackMetadataLayoutViewportChange = false;

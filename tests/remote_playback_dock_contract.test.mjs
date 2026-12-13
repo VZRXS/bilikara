@@ -393,9 +393,15 @@ rating_open = this.script.slice(sourceIndex(this.script, "function openRatingPro
 assert.ok(!contains("retirePlaybackSheetForModal()", rating_open));
 assert.ok(contains("if (!playbackSheetIsOpen()) unlockPlaybackSheetDocumentScroll();", this.script));
 assert.ok(contains("elements.playbackSheet.inert = Boolean(state.ratingPromptElement", this.script));
-escape_owner = this.script.slice(sourceIndex(this.script, "document.addEventListener(\"keydown\", (event) => {"), sourceIndex(this.script, "document.addEventListener(\"visibilitychange\""));
-assert.ok(sourceIndex(escape_owner, "if (state.ratingPromptElement)") < sourceIndex(escape_owner, "else if (state.audioVariantBarExpanded)"));
-assert.ok(sourceIndex(escape_owner, "else if (state.audioVariantBarExpanded)") < sourceIndex(escape_owner, "else if (playbackSheetIsOpen())"));
+// Escape goes to the most recently opened modal layer. A rating prompt opened
+// above the playback sheet is registered and outranks it, and the playback
+// sheet closes its audio variant popover before the sheet itself.
+escape_owner = this.script.slice(sourceIndex(this.script, "registerRemoteModal(\"playback\""), sourceIndex(this.script, "registerRemoteModal(\"historyExport\""));
+assert.ok(contains("remoteModalOpened(\"rating\");", this.script));
+assert.ok(contains("remoteModalOpened(\"playback\");", this.script));
+assert.ok(Number(escape_owner.match(/registerRemoteModal\("rating", \{rank: (\d+)/)[1]) > Number(escape_owner.match(/registerRemoteModal\("playback", \{rank: (\d+)/)[1]));
+assert.ok(sourceIndex(escape_owner, "if (state.audioVariantBarExpanded) setAudioVariantPopoverOpen(false, { restoreFocus: true });") < sourceIndex(escape_owner, "else closePlaybackSheet();"));
+assert.ok(contains("escape: () => closeRatingPrompt({ submit: false })", escape_owner));
 },
 async test_sheet_css_uses_measured_two_column_threshold_and_one_scroller() {
 let body_rule, column, header_rule, portrait_rule, rule, sheet_rule;

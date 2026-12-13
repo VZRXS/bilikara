@@ -3,6 +3,8 @@
 (() => {
   "use strict";
   const byId=id=>document.getElementById(id),dialog=byId("ktv-remote-modal");if(!dialog)return;
+  // The shared Remote modal key dispatcher (remote.js); absent when this file loads alone.
+  const modalLayers=typeof registerRemoteModal==="function"?{register:registerRemoteModal,opened:remoteModalOpened,closed:remoteModalClosed}:{register(){},opened(){},closed(){}};
   let view=null,room={status:"disconnected"},officialUrl="",notice="",wantScanner=false,busy=false,requesting=false,restoring=false,reconnecting=false,presenceSeq=document.hidden?2:1,life=0,expiry=null,previousFocus=null,scrollY=0,closing=false,ignoredCloses=0;
   const retiredEpochs=new Set(),retiredConnections=new Set(),closedRequests=new Set(),controllers=new Set();
   function remember(set,key,limit=32){set.add(key);while(set.size>limit)set.delete(set.values().next().value);}
@@ -79,7 +81,7 @@
     if(dialog.open)return;
     previousFocus=document.activeElement;scrollY=window.scrollY;
     setRemoteMenuOpen(false);
-    document.documentElement.classList.add("ktv-modal-open");dialog.showModal();byId("ktv-remote-close").focus({preventScroll:true});
+    document.documentElement.classList.add("ktv-modal-open");dialog.showModal();modalLayers.opened("ktv");byId("ktv-remote-close").focus({preventScroll:true});
   }
   function retireActions(){
     life++;wantScanner=false;busy=false;requesting=false;
@@ -91,6 +93,7 @@
     clearTimeout(expiry);expiry=null;notice="";
     retireActions();clearPrivate();showWeb(null);
     document.documentElement.classList.remove("ktv-modal-open");
+    modalLayers.closed("ktv");
     if(restore){
       window.scrollTo({top:scrollY,behavior:"instant"});
       const canReturn=previousFocus!==document.body&&previousFocus?.getClientRects().length&&!previousFocus.closest("[inert]")&&!previousFocus.matches(":disabled");
@@ -247,14 +250,10 @@
   byId("ktv-accept").addEventListener("click",()=>void action(byId("ktv-accept"),async()=>{const ticket=life,bound=binding();wantScanner=true;const result=await post("ktv.scan.accept",bound);if(ticket!==life||binding()?.request_id!==bound?.request_id)return;presence(result);if(view?.session?.status==="accepted")openScanner();}));
   byId("ktv-decline").addEventListener("click",()=>exit(true));byId("ktv-remote-close").addEventListener("click",()=>exit(true));byId("ktv-cancel-session").addEventListener("click",()=>exit(true));
   dialog.addEventListener("cancel",event=>{event.preventDefault();exit(true);});dialog.addEventListener("close",()=>{if(ignoredCloses){ignoredCloses--;return;}exit(true);});
-  // Native dialogs can stack above an existing export/rating modal. Its older
-  // document listener must not trap focus or consume this dialog's Escape.
-  document.addEventListener("keydown",event=>{
-    if(!dialog.open||document.activeElement?.closest("#duplicate-request-dialog")||!["Escape","Tab"].includes(event.key))return;
-    event.stopImmediatePropagation();
-    if(event.key==="Escape"){event.preventDefault();if(dialog.querySelector('.info-trigger-wrap.is-visible'))closeRemoteContextualInfo();else exit(true);}
-    else trapFocusWithin(dialog,event,byId("ktv-remote-close"));
-  },true);
+  // Native dialogs can stack above an existing export/rating modal: the shared
+  // Remote modal dispatcher gives Tab and Escape to the most recently opened
+  // layer (an open info bubble closes first).
+  modalLayers.register("ktv",{rank:8,isOpen:()=>dialog.open,root:()=>dialog,initialFocus:()=>byId("ktv-remote-close"),escape:()=>exit(true)});
   async function startScanner(){
     if(!canScan()||view?.session?.status!=="accepted")return;
     await action(scanner.capture,()=>scanner.open());
