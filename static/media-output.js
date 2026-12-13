@@ -124,7 +124,7 @@
     function renderCapabilities(output, network, t) {
       const caps = network ? output.receiver_capabilities : null, lines = [];
       if (network && ["file", "live"].includes(output.delivery_mode)) {
-        const fallback = ["auto_fallback_rejected", "auto_fallback_no_request"].includes(output.delivery_reason);
+        const fallback = ["auto_fallback_rejected", "auto_fallback_no_request", "auto_fallback_unsupported"].includes(output.delivery_reason);
         lines.push(fallback ? t("cast.deliveryFallback") : `${t("cast.delivery")} · ${t(`cast.mode.${output.delivery_mode}`)}`);
       }
       if (caps?.declared) {
@@ -187,7 +187,7 @@
       if (!nodes.select.hasAttribute("aria-busy")) nodes.select.value=output.offset_mode||"splice";
       nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy;
       const serverError = output.status==="error" || output.status==="unsupported";
-      const deliveryError = output.last_error === "cast_live_rejected" ? "cast.error.cast_live_rejected" : null;
+      const deliveryError = ["cast_live_rejected", "cast_live_unsupported"].includes(output.last_error) ? `cast.error.${output.last_error}` : null;
       const specific = deliveryError || {purek_authorization_required:"purek.error.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"purek.output.noAvTransport",purek_output_no_video_format:"purek.output.noVideoFormat",purek_output_not_requested:"purek.output.notRequested",purek_output_request_rejected:"purek.output.requestRejected",purek_output_no_delivery:"purek.output.noDelivery"}[output.last_error];
       // Host-only stable stage and code for reports; Remote never receives them.
       const failure=!trackError&&!errorKey&&options.host&&output.failure?.code===output.last_error&&["media_preparation","media_pipeline","control","before_play","starting","not_requested","request_rejected_or_interrupted","transport_stopped","delivered_unverified"].includes(output.failure?.stage)?output.failure:null;

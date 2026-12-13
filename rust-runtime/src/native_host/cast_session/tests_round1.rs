@@ -843,6 +843,61 @@ fn http_refusal_retries_as_file_only_in_automatic_mode() {
 
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real live and file HTTP delivery"]
+fn live_range_churn_retries_as_file_only_in_automatic_mode() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for automatic in [true, false] {
+        let host = Host::new();
+        host.use_long_media();
+        let receiver = Receiver::new();
+        receiver.state.lock().unwrap().live_range_churn = true;
+        let key = discover(&host, &receiver);
+        if !automatic {
+            mode(&host, &key, "live");
+        }
+        let before = host.snapshot();
+        host.post("/api/cast/connect", json!({"device_key":key}))
+            .unwrap();
+        let after = if automatic {
+            host.wait(|s| {
+                s["media_output"]["status"] == "streaming"
+                    && s["media_output"]["delivery_mode"] == "file"
+            })
+        } else {
+            host.wait(|s| {
+                s["cast"]["error_code"] == "cast_live_unsupported" && s["cast"]["busy"] == false
+            })
+        };
+        assert_eq!(after["playback_generation"], before["playback_generation"]);
+        assert_eq!(after["queue_version"], before["queue_version"]);
+        assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
+        let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+        let report = trace.report();
+        let outputs = report.diagnostics()["cast"]["recent_outputs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(outputs[0]["mode"], "live");
+        let live = &outputs[0]["live_consumption"];
+        assert_eq!(live["outcome"], "range_churn", "{live}");
+        assert_eq!(live["sustained"], false, "{live}");
+        assert!(live["bounded_ranges"].as_u64().unwrap() >= 20, "{live}");
+        assert!(live["short_closes"].as_u64().unwrap() >= 20, "{live}");
+        if automatic {
+            assert_eq!(outputs.len(), 2);
+            assert_eq!(outputs[1]["mode"], "file");
+            assert_eq!(outputs[1]["reason"], "auto_fallback_unsupported");
+            assert_eq!(outputs[1]["entered_by"], "auto_fallback");
+            assert!(receiver.state.lock().unwrap().file_uri);
+        } else {
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(outputs[0]["reason"], "manual");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real live and file HTTP delivery"]
 fn automatic_live_retries_current_and_remembers_file_until_disconnect() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()

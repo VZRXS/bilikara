@@ -23,6 +23,7 @@ native_host::cast_session::tests::round1::corrupt_preferences_do_not_block_cast_
 native_host::cast_session::tests::round1::destructive_session_changes_exit_with_explicit_reason_and_clear_queue_retains_cast
 native_host::cast_session::tests::round1::http_refusal_retries_as_file_only_in_automatic_mode
 native_host::cast_session::tests::round1::hung_poll_is_interrupted_by_command_and_recovers_within_deadline
+native_host::cast_session::tests::round1::live_range_churn_retries_as_file_only_in_automatic_mode
 native_host::cast_session::tests::round1::live_receiver_refusal_keeps_registered_room_and_allows_file_delivery
 native_host::cast_session::tests::round1::live_seek_uses_actual_keyframe_for_receiver_position_and_local_resume
 native_host::cast_session::tests::round1::live_zero_missing_and_stagnant_position_advance_and_pause_is_idempotent

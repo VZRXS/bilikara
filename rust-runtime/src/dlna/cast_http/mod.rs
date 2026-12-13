@@ -34,7 +34,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -235,6 +235,57 @@ enum Body {
     File(FileBody),
     Live(Arc<LiveStream>),
 }
+/// How a receiver reads one live generation. Some receivers (for example an
+/// IJK segment downloader) treat a live URI as a seekable file: every request
+/// carries a bounded Range and is closed after the first burst, so playback
+/// never starts. The worker uses these counters to fall back to file delivery.
+#[derive(Default)]
+struct LiveConsumption {
+    requests: AtomicU32,
+    bounded_ranges: AtomicU32,
+    short_closes: AtomicU32,
+    /// Requests that were all of: a bounded Range, given media bytes, and
+    /// closed by the peer within LIVE_SHORT_CLOSE (one request, not two counts).
+    churned: AtomicU32,
+    /// Live reads still open; one may be about to become sustained.
+    active: AtomicU32,
+    sustained: AtomicBool,
+}
+
+/// A live reader that stays connected this long is consuming the stream.
+const LIVE_SUSTAINED: Duration = Duration::from_secs(2);
+/// A peer close within this time after the response counts as a short close.
+const LIVE_SHORT_CLOSE: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveConsumptionFacts {
+    pub requests: u32,
+    pub bounded_ranges: u32,
+    pub short_closes: u32,
+    pub churned: u32,
+    pub active: u32,
+    pub sustained: bool,
+}
+
+/// One live request read the stream as a file window: a bounded Range that
+/// received media bytes and was closed by the peer right after the burst. A
+/// request closed before any media byte, or an open-ended read, is not one.
+fn churned_request(bounded: bool, closed_early: bool, media_bytes: u64) -> bool {
+    bounded && closed_early && media_bytes > 0
+}
+
+/// `bytes=START-END` or a suffix `bytes=-N`: the reader asks for a fixed byte
+/// window. Open-ended `bytes=START-` is ordinary live/progressive reading.
+fn bounded_range(header: Option<&str>) -> bool {
+    header
+        .and_then(|value| {
+            let (unit, spec) = value.trim().split_once('=')?;
+            let (_, end) = spec.split_once('-')?;
+            Some(unit.trim().eq_ignore_ascii_case("bytes") && !end.trim().is_empty())
+        })
+        .unwrap_or(false)
+}
+
 struct Generation {
     id: u64,
     target: String,
@@ -242,6 +293,7 @@ struct Generation {
     body: Body,
     first: AtomicBool,
     cancel: CancellationToken,
+    live: LiveConsumption,
 }
 impl Generation {
     fn mime(&self) -> &'static str {
@@ -651,6 +703,7 @@ impl CastEndpoint {
             body,
             first: AtomicBool::new(false),
             cancel: CancellationToken::new(),
+            live: LiveConsumption::default(),
         });
         let output = PublishedMedia {
             uri: format!("http://{}{}", self.address, media.target),
@@ -665,6 +718,24 @@ impl CastEndpoint {
         current.last = Some(id);
         self.shared.diag.generation(id);
         Ok(output)
+    }
+
+    /// Live read pattern of the published generation, if it is that live one.
+    pub fn live_consumption(&self, generation: u64) -> Option<LiveConsumptionFacts> {
+        let current = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let media = current.media.as_ref().filter(|m| m.id == generation)?;
+        matches!(media.body, Body::Live(_)).then(|| LiveConsumptionFacts {
+            requests: media.live.requests.load(Ordering::Acquire),
+            bounded_ranges: media.live.bounded_ranges.load(Ordering::Acquire),
+            short_closes: media.live.short_closes.load(Ordering::Acquire),
+            churned: media.live.churned.load(Ordering::Acquire),
+            active: media.live.active.load(Ordering::Acquire),
+            sustained: media.live.sustained.load(Ordering::Acquire),
+        })
     }
 
     pub fn clear_generation(&self) {
@@ -894,6 +965,16 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         writer.event(HttpStage::Rejected, Err(Reason::Range));
     }
     let response = protocol::headers(shared, Some(media), status, length, range);
+    let live_read = !head && matches!(media.body, Body::Live(_));
+    let bounded = live_read && bounded_range(request.range.as_deref());
+    if live_read {
+        media.live.requests.fetch_add(1, Ordering::AcqRel);
+        media.live.active.fetch_add(1, Ordering::AcqRel);
+        if bounded {
+            media.live.bounded_ranges.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+    let opened = std::time::Instant::now();
     let result = async {
         writer.send(&response, false).await?;
         if head || status == 416 {
@@ -903,10 +984,21 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
             Body::File(file) => {
                 serve_file(&mut writer, file, offset, length.expect("file length")).await
             }
-            Body::Live(stream) => serve_live(&mut writer, stream).await,
+            Body::Live(stream) => serve_live(&mut writer, stream, opened).await,
         }
     }
     .await;
+    if live_read {
+        let closed_early =
+            matches!(result, Err(Reason::PeerClosed)) && opened.elapsed() < LIVE_SHORT_CLOSE;
+        if closed_early {
+            media.live.short_closes.fetch_add(1, Ordering::AcqRel);
+        }
+        if churned_request(bounded, closed_early, writer.bytes) {
+            media.live.churned.fetch_add(1, Ordering::AcqRel);
+        }
+        media.live.active.fetch_sub(1, Ordering::AcqRel);
+    }
     if !head && matches!(media.body, Body::Live(_)) && writer.media.is_none() {
         writer.event(HttpStage::Get, result);
     }
@@ -1010,7 +1102,11 @@ async fn rendered(writer: &Writer<'_>, growth: &Growth, position: u64) -> Result
     }
 }
 
-async fn serve_live(writer: &mut Writer<'_>, stream: &LiveStream) -> Result<(), Reason> {
+async fn serve_live(
+    writer: &mut Writer<'_>,
+    stream: &LiveStream,
+    opened: std::time::Instant,
+) -> Result<(), Reason> {
     let mut cursor = live::Cursor::new();
     let mut continuity = continuity::Continuity::new();
     let mut origin = None;
@@ -1060,6 +1156,11 @@ async fn serve_live(writer: &mut Writer<'_>, stream: &LiveStream) -> Result<(), 
                     let mut bytes = bytes.to_vec();
                     continuity.rewrite(&mut bytes);
                     writer.send(&bytes, true).await?;
+                }
+                if opened.elapsed() >= LIVE_SUSTAINED
+                    && let Some(generation) = writer.generation
+                {
+                    generation.live.sustained.store(true, Ordering::Release);
                 }
             }
             live::Read::Wait => {

@@ -76,6 +76,7 @@ struct ReceiverState {
     synchronize_pulls: bool,
     reject_files: bool,
     reject_live: bool,
+    live_range_churn: bool,
     reject_next_sets: usize,
     file_uri: bool,
     state: &'static str,
@@ -133,6 +134,7 @@ impl Receiver {
             synchronize_pulls: false,
             reject_files: false,
             reject_live: false,
+            live_range_churn: false,
             reject_next_sets: 0,
             file_uri: false,
             state: "PLAYING",
@@ -312,55 +314,77 @@ impl Receiver {
                                     .timeout(Duration::from_secs(30))
                                     .build()
                                     .unwrap();
-                                let mut release_reads = Vec::new();
-                                for _ in 0..state.clients {
-                                    let uri = uri.clone();
+                                if state.live_range_churn && !state.file_uri {
+                                    // An IJK-style segment reader: every live request asks
+                                    // for a fixed window and is dropped after the first bytes.
                                     let client = client.clone();
-                                    let shared = shared.clone();
-                                    let synchronize = state.synchronize_pulls;
-                                    let (ready, received) = std::sync::mpsc::channel();
-                                    let (release, read) = std::sync::mpsc::channel();
                                     pulls.push(thread::spawn(move || {
-                                        let response = client.get(uri).send();
-                                        if synchronize {
-                                            // A successful response header is the endpoint's
-                                            // acknowledgement of this GET, not merely an attempt.
-                                            let _ = ready.send(
-                                                response
-                                                    .as_ref()
-                                                    .map(|r| r.status())
-                                                    .map_err(ToString::to_string),
-                                            );
-                                            if read.recv_timeout(Duration::from_secs(30)).is_err() {
-                                                return;
+                                        for _ in 0..80 {
+                                            if let Ok(mut response) = client
+                                                .get(uri.as_str())
+                                                .header("Range", "bytes=0-624999")
+                                                .send()
+                                            {
+                                                let mut data = [0u8; 1880];
+                                                let _ = response.read(&mut data);
                                             }
-                                        }
-                                        if let Ok(mut response) = response {
-                                            if !response.status().is_success() {
-                                                return;
-                                            } // superseded URI
-                                            let mut data = [0u8; 8192];
-                                            while let Ok(n) = response.read(&mut data) {
-                                                if n == 0 {
-                                                    break;
-                                                }
-                                                shared.lock().unwrap().bytes += n as u64;
-                                            }
+                                            thread::sleep(Duration::from_millis(15));
                                         }
                                     }));
-                                    if synchronize {
-                                        let status = received
-                                            .recv_timeout(Duration::from_secs(30))
-                                            .expect("endpoint must acknowledge each GET")
-                                            .expect("loopback GET must reach the endpoint");
-                                        assert!(status.is_success(), "loopback GET: {status}");
-                                        // Keep earlier readers open until the Nth GET is admitted.
-                                        // In particular the fifth GET must evict an active reader.
-                                        release_reads.push(release);
+                                } else {
+                                    let mut release_reads = Vec::new();
+                                    for _ in 0..state.clients {
+                                        let uri = uri.clone();
+                                        let client = client.clone();
+                                        let shared = shared.clone();
+                                        let synchronize = state.synchronize_pulls;
+                                        let (ready, received) = std::sync::mpsc::channel();
+                                        let (release, read) = std::sync::mpsc::channel();
+                                        pulls.push(thread::spawn(move || {
+                                            let response = client.get(uri).send();
+                                            if synchronize {
+                                                // A successful response header is the endpoint's
+                                                // acknowledgement of this GET, not merely an attempt.
+                                                let _ = ready.send(
+                                                    response
+                                                        .as_ref()
+                                                        .map(|r| r.status())
+                                                        .map_err(ToString::to_string),
+                                                );
+                                                if read
+                                                    .recv_timeout(Duration::from_secs(30))
+                                                    .is_err()
+                                                {
+                                                    return;
+                                                }
+                                            }
+                                            if let Ok(mut response) = response {
+                                                if !response.status().is_success() {
+                                                    return;
+                                                } // superseded URI
+                                                let mut data = [0u8; 8192];
+                                                while let Ok(n) = response.read(&mut data) {
+                                                    if n == 0 {
+                                                        break;
+                                                    }
+                                                    shared.lock().unwrap().bytes += n as u64;
+                                                }
+                                            }
+                                        }));
+                                        if synchronize {
+                                            let status = received
+                                                .recv_timeout(Duration::from_secs(30))
+                                                .expect("endpoint must acknowledge each GET")
+                                                .expect("loopback GET must reach the endpoint");
+                                            assert!(status.is_success(), "loopback GET: {status}");
+                                            // Keep earlier readers open until the Nth GET is admitted.
+                                            // In particular the fifth GET must evict an active reader.
+                                            release_reads.push(release);
+                                        }
                                     }
-                                }
-                                for release in release_reads {
-                                    let _ = release.send(());
+                                    for release in release_reads {
+                                        let _ = release.send(());
+                                    }
                                 }
                             }
                             String::new()
@@ -2637,10 +2661,18 @@ fn long_gop_live_keeps_l1_dsp_and_keyframe_seeks() {
             .iter()
             .any(|a| a == "Seek")
     );
+    // The producer starts at the 10 s keyframe. The receiver plays during the
+    // live start check (a sustained read takes 2 s), so the clock may be past
+    // the origin by that check; it never starts at the 11 s target itself.
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let report = trace.report();
+    let start = &report.diagnostics()["cast"]["output"]["live_start"]["source_start_us"];
+    let origin = start.as_i64().unwrap() as f64 / 1_000_000.0;
+    assert!((9.9..=10.1).contains(&origin), "keyframe origin: {start}");
     let position = snap["cast"]["position"].as_f64().unwrap();
     assert!(
-        (10.0..=12.0).contains(&position),
-        "keyframe origin: {position}"
+        (origin..=origin + 4.0).contains(&position),
+        "position after the keyframe origin: {position}"
     );
     assert_eq!(snap["media_output"]["pipeline_level"], "L1");
     assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
@@ -3187,4 +3219,66 @@ fn remote_mode_admission_is_rechecked_under_the_output_mutation_lock() {
         )
     })
     .unwrap();
+}
+
+/// Live start verdicts: threshold, sustained readers and receivers that read
+/// open-ended (Pure K, ordinary DLNA renderers) are never churn.
+#[test]
+fn live_start_verdict_matrix() {
+    use crate::dlna::cast_http::LiveConsumptionFacts;
+    use std::time::Duration;
+    let facts = |churned, active, sustained| LiveConsumptionFacts {
+        requests: churned + active,
+        bounded_ranges: churned,
+        short_closes: churned,
+        churned,
+        active,
+        sustained,
+    };
+    let grace = Duration::from_millis(2500);
+    let at = Some(Duration::ZERO);
+    // One below the limit keeps watching; the limit with no open read decides.
+    assert_eq!(worker::live_verdict(&facts(19, 0, false), at), None);
+    assert_eq!(
+        worker::live_verdict(&facts(20, 0, false), at),
+        Some("range_churn")
+    );
+    // Twenty probes, then a reader that is still open: wait for it.
+    assert_eq!(worker::live_verdict(&facts(20, 1, false), at), None);
+    assert_eq!(
+        worker::live_verdict(&facts(20, 1, true), at),
+        Some("sustained")
+    );
+    // An open read that never became sustained within the grace: churn.
+    assert_eq!(
+        worker::live_verdict(&facts(20, 1, false), Some(grace)),
+        Some("range_churn")
+    );
+    // A sustained reader wins even after many probes.
+    assert_eq!(
+        worker::live_verdict(&facts(40, 0, true), Some(grace)),
+        Some("sustained")
+    );
+    // Pure K and ordinary renderers: open-ended requests, short reconnects
+    // without bounded windows, probes closed before media bytes. None churn.
+    let open_reader = LiveConsumptionFacts {
+        requests: 30,
+        bounded_ranges: 0,
+        short_closes: 30,
+        churned: 0,
+        active: 1,
+        sustained: false,
+    };
+    assert_eq!(worker::live_verdict(&open_reader, Some(grace)), None);
+    let mixed = LiveConsumptionFacts {
+        requests: 40,
+        bounded_ranges: 25,
+        short_closes: 25,
+        churned: 10,
+        active: 0,
+        sustained: false,
+    };
+    assert_eq!(worker::live_verdict(&mixed, Some(grace)), None);
+    // Without a recorded churn start the limit alone does not decide.
+    assert_eq!(worker::live_verdict(&facts(20, 0, false), None), None);
 }

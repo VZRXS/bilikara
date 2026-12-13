@@ -71,6 +71,7 @@ choices!(DeliveryReason {
     AutoDefaultLive,
     AutoFallbackRejected,
     AutoFallbackNoRequest,
+    AutoFallbackUnsupported,
     LiveUnavailable,
     Composited,
     SelfTest
@@ -240,4 +241,18 @@ pub struct Conclusion {
     pub learned_mode: Option<Mode>,
     pub learned_variant: Option<Variant>,
     pub decision_row: Option<u8>,
+}
+
+/// How the receiver read a live output during its start window: plain counts
+/// and a fixed outcome code. A receiver that reads live as a seekable file
+/// (bounded ranges, closed after each burst) gets file delivery instead.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub(crate) struct LiveConsumption {
+    pub requests: u32,
+    pub bounded_ranges: u32,
+    pub short_closes: u32,
+    /// Requests that were bounded, got media bytes and closed right after.
+    pub churned: u32,
+    pub sustained: bool,
+    pub outcome: &'static str,
 }

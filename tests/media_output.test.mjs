@@ -287,12 +287,21 @@ test('the info tip lists receiver capabilities, what the picture lacks and a com
 });
 
 
+test('live delivery refusals keep their specific explanation',()=>{
+  const f=fixture();
+  for(const code of ['cast_live_rejected','cast_live_unsupported']){
+    f.output({target:'local',requested_target:'local',authorized:true,status:'error',last_error:code});
+    assert.equal(f.node('.media-output-error').hidden,false,code);
+    assert.equal(f.node('.media-output-error').textContent,`cast.error.${code}`);
+  }
+});
+
 test('the info tip displays the delivery selected by the cast session',()=>{
   const f=fixture(), caps=()=>f.created.find(node=>node.className==='media-output-capabilities');
   f.output({target:'purek',status:'streaming',delivery_mode:'live',delivery_reason:'auto_default_live'});
   assert.equal(caps().hidden,false);
   assert.equal(caps().textContent,'cast.delivery · cast.mode.live');
-  for(const reason of ['auto_fallback_rejected','auto_fallback_no_request']){
+  for(const reason of ['auto_fallback_rejected','auto_fallback_no_request','auto_fallback_unsupported']){
     f.output({delivery_mode:'file',delivery_reason:reason});
     assert.equal(caps().textContent,'cast.deliveryFallback');
   }

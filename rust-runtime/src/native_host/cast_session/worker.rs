@@ -2,7 +2,7 @@ use super::*;
 use crate::app_state::{AppStateRequest, PlaylistItem};
 use crate::dlna::{
     ErrorCode, Operation,
-    cast_http::{CastEndpoint, HttpStageResult, ServerIdentity, TsMime},
+    cast_http::{CastEndpoint, HttpStageResult, LiveConsumptionFacts, ServerIdentity, TsMime},
     control::{
         CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
         StartRequest, TransportMonitor,
@@ -3525,6 +3525,7 @@ async fn start_output(
         let fallback = result.as_ref().err().and_then(|e| match e.code.as_str() {
             "cast_live_rejected" => Some(diagnostics::DeliveryReason::AutoFallbackRejected),
             "cast_not_requested" => Some(diagnostics::DeliveryReason::AutoFallbackNoRequest),
+            "cast_live_unsupported" => Some(diagnostics::DeliveryReason::AutoFallbackUnsupported),
             _ => None,
         });
         if let Some(fallback) = fallback
@@ -3560,6 +3561,76 @@ async fn start_output(
             return Err(error("cast_reconnect_superseded"));
         }
     }
+}
+
+/// Start window for a live output: a reader that stays connected ends it at
+/// once; short ranged reconnects past the limit mean the receiver reads live
+/// as a seekable file and never plays it. The window starts when Play is
+/// observed; the counters include requests since publication.
+const LIVE_CONSUMPTION_WINDOW: Duration = Duration::from_secs(6);
+/// Requests that were each bounded, got media bytes and closed at once.
+const LIVE_CHURN_LIMIT: u32 = 20;
+/// Once the churn limit is reached, a live read that is still open gets this
+/// long to become sustained (LIVE_SUSTAINED plus margin) before the verdict.
+const LIVE_ACTIVE_GRACE: Duration = Duration::from_millis(2500);
+
+/// Verdict for a live start from its read facts, or None to keep watching.
+/// `churn_for` is how long the churn limit has been reached. A sustained
+/// reader always wins; churn is final only when no read is still open or the
+/// open one did not become sustained within the grace.
+pub(super) fn live_verdict(
+    facts: &LiveConsumptionFacts,
+    churn_for: Option<Duration>,
+) -> Option<&'static str> {
+    if facts.sustained {
+        return Some("sustained");
+    }
+    let churn_for = churn_for.filter(|_| facts.churned >= LIVE_CHURN_LIMIT)?;
+    (facts.active == 0 || churn_for >= LIVE_ACTIVE_GRACE).then_some("range_churn")
+}
+
+/// Watch how the receiver reads a just-started live generation. Returns the
+/// recorded evidence and whether live delivery is unusable for it.
+async fn live_consumption(
+    endpoint: &CastEndpoint,
+    generation: u64,
+    cancel: &CancellationToken,
+) -> (diagnostics::LiveConsumption, bool) {
+    let deadline = tokio::time::Instant::now() + LIVE_CONSUMPTION_WINDOW;
+    let mut facts = LiveConsumptionFacts::default();
+    let mut churn_since = None;
+    let outcome = loop {
+        match endpoint.live_consumption(generation) {
+            Some(current) => facts = current,
+            None => break "generation_ended",
+        }
+        if facts.churned >= LIVE_CHURN_LIMIT {
+            churn_since.get_or_insert_with(Instant::now);
+        }
+        if let Some(verdict) = live_verdict(&facts, churn_since.map(|at: Instant| at.elapsed())) {
+            break verdict;
+        }
+        // A pending churn verdict is bounded by LIVE_ACTIVE_GRACE instead.
+        if churn_since.is_none() && tokio::time::Instant::now() >= deadline {
+            break "window_elapsed";
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break "cancelled",
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+    };
+    (
+        diagnostics::LiveConsumption {
+            requests: facts.requests,
+            bounded_ranges: facts.bounded_ranges,
+            short_closes: facts.short_closes,
+            churned: facts.churned,
+            sustained: facts.sustained,
+            outcome,
+        },
+        outcome == "range_churn",
+    )
 }
 
 async fn start_output_once(
@@ -3749,6 +3820,25 @@ async fn start_output_once(
             )
             .await,
     );
+    // A receiver that reads the live URI only as short ranged windows never
+    // starts playback. Auto retries with file delivery; a manual choice reports it.
+    // The receiver plays during the check: its duration counts toward the
+    // output clock, which starts at commit below.
+    let mut live_check = Duration::ZERO;
+    if started.is_ok() && mode == Mode::Live {
+        let checking = Instant::now();
+        let (facts, unsupported) = live_consumption(endpoint, generation, cancel).await;
+        live_check = checking.elapsed();
+        trace.live_consumption(output_id, facts);
+        if unsupported {
+            if let Some(producer) = live {
+                producer.stop().await;
+            }
+            endpoint.clear_generation();
+            trace.complete_output(output_id, Default::default());
+            return Err(error("cast_live_unsupported"));
+        }
+    }
     if started.is_ok()
         && mode == Mode::File
         && !growing_file
@@ -3871,7 +3961,9 @@ async fn start_output_once(
         complete_file,
         baked: file_profile.map(|(baked, _)| baked),
         regenerate: None,
-        began: Instant::now(),
+        began: Instant::now()
+            .checked_sub(live_check)
+            .unwrap_or_else(Instant::now),
         start: origin,
         // Receiver-relative times map to source time from here: the live
         // stream's or growing file's start, 0 for a T3 file copy.

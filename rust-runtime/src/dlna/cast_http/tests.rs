@@ -976,6 +976,111 @@ fn live_midstream_join_uses_playback_keyframe_and_ignores_every_range() {
 }
 
 #[test]
+fn live_ranges_are_classified_as_bounded_windows_or_open_reads() {
+    for (header, bounded) in [
+        (Some("bytes=0-624999"), true),
+        (Some("BYTES = 418248716-418381823"), true),
+        (Some("bytes=-500"), true),
+        (Some("bytes=0-"), false),
+        (Some("bytes=999999999-"), false),
+        (Some("items=2-3"), false),
+        (Some("bytes=malformed"), false),
+        (None, false),
+    ] {
+        assert_eq!(bounded_range(header), bounded, "{header:?}");
+    }
+}
+
+#[test]
+fn live_consumption_counts_bounded_readers_that_close_after_the_burst() {
+    run(async {
+        let endpoint = endpoint().await;
+        let stream = live(LiveOptions {
+            retention: Duration::from_secs(120),
+            burst: Duration::from_secs(60),
+            ..LiveOptions::default()
+        });
+        for i in 0..15 {
+            push(&stream, i64::from(i) * 1_000_000, i, i % 3 == 0);
+        }
+        stream.set_elapsed(Duration::from_secs(5));
+        let media = endpoint
+            .publish_live(1, stream.clone(), TsMime::Mp2t)
+            .unwrap();
+        assert_eq!(
+            endpoint.live_consumption(1),
+            Some(LiveConsumptionFacts::default())
+        );
+        for _ in 0..3 {
+            let mut response =
+                request(&endpoint, "GET", &media.uri, "Range: bytes=0-624999\r\n").await;
+            assert_eq!(response.status, 200);
+            let mut data = [0; 188];
+            timeout(
+                Duration::from_secs(1),
+                response.socket.read_exact(&mut data),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        // An open-ended reader is ordinary live consumption.
+        let mut open = request(&endpoint, "GET", &media.uri, "Range: bytes=0-\r\n").await;
+        assert_eq!(open.status, 200);
+        let reader = tokio::spawn(async move {
+            let mut sink = vec![0; 64 * 1024];
+            while let Ok(Ok(n)) = timeout(Duration::from_secs(5), open.socket.read(&mut sink)).await
+            {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+        // New data makes the server write to the readers that already left.
+        let mut facts = LiveConsumptionFacts::default();
+        for i in 15..40 {
+            push(&stream, i64::from(i) * 1_000_000, i, i % 3 == 0);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            facts = endpoint.live_consumption(1).unwrap();
+            if facts.short_closes == 3 {
+                break;
+            }
+        }
+        assert_eq!(facts.requests, 4, "{facts:?}");
+        assert_eq!(facts.bounded_ranges, 3, "{facts:?}");
+        assert_eq!(facts.short_closes, 3, "{facts:?}");
+        assert_eq!(facts.churned, 3, "{facts:?}");
+        // The open-ended reader is still connected and not churn.
+        assert_eq!(facts.active, 1, "{facts:?}");
+        assert!(!facts.sustained, "{facts:?}");
+        // The open reader keeps receiving past the sustained threshold.
+        tokio::time::sleep(LIVE_SUSTAINED + Duration::from_millis(200)).await;
+        for i in 40..45 {
+            push(&stream, i64::from(i) * 1_000_000, i, i % 3 == 0);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let facts = endpoint.live_consumption(1).unwrap();
+        assert!(facts.sustained, "{facts:?}");
+        assert_eq!(facts.short_closes, 3, "{facts:?}");
+        assert!(endpoint.live_consumption(2).is_none());
+        endpoint.shutdown().await;
+        reader.abort();
+    });
+}
+
+#[test]
+fn live_churn_counts_one_request_only_when_all_conditions_hold() {
+    // bounded Range, closed right after the burst, media bytes written
+    assert!(churned_request(true, true, 188));
+    // a bounded probe closed before any media byte is not file-window reading
+    assert!(!churned_request(true, true, 0));
+    // an open-ended Range is ordinary progressive reading even if short
+    assert!(!churned_request(false, true, 188));
+    // a bounded reader that stays connected is consuming the stream
+    assert!(!churned_request(true, false, 1 << 20));
+}
+
+#[test]
 fn live_default_five_second_burst_then_one_x_and_configurable_burst() {
     run(async {
         for (burst, times) in [

@@ -30,6 +30,8 @@ pub(super) struct Output {
     pub reason: DeliveryReason,
     pub mime: Mime,
     pub preflight: MediaPreflight,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_consumption: Option<LiveConsumption>,
     pub started_ms: u64,
     pub protocol_info_state: ProtocolState,
     pub sink_mime_classes: Vec<Mime>,
@@ -82,6 +84,7 @@ impl Output {
             reason: config.reason,
             mime: config.mime,
             preflight: config.preflight,
+            live_consumption: None,
             started_ms: at,
             protocol_info_state: ProtocolState::NotChecked,
             sink_mime_classes: vec![],
@@ -304,6 +307,9 @@ impl Output {
             "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")});
         if let Value::Object(playback) = json!(self.playback) {
             summary.as_object_mut().unwrap().extend(playback);
+        }
+        if let Some(live) = &self.live_consumption {
+            summary["live_consumption"] = json!(live);
         }
         summary
     }
