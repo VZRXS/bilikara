@@ -774,6 +774,9 @@ impl Orchestration {
         reuse: &Reuse,
     ) -> Result<Value, CacheRuntimeError> {
         check_owner(app, owner, facts)?;
+        // The Source Host applies actions without a Runtime sync; drop retry
+        // marks of attempts that already finished here too.
+        retain_live_manual_retries(state);
         if self.owner != owner {
             if !self.owner.is_empty() && (!state.jobs.is_empty() || !state.active.is_empty()) {
                 return Err(CacheRuntimeError::new(
@@ -835,7 +838,7 @@ impl Orchestration {
                 .filter(|a| a.primary || a.urgent)
                 .map(|a| a.item_id.clone()),
         );
-        let urgent = items
+        let urgent: Vec<String> = items
             .iter()
             .filter(|item| {
                 external.get(item.id.as_str()).is_some_and(|a| a.urgent)
@@ -891,24 +894,61 @@ impl Orchestration {
                 (item.id.clone(), job)
             })
             .collect();
-        let plan = plan_cache_window(CachePlanRequest {
-            items: items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| CacheItem {
-                    original_index: index,
-                    item_id: item.id.clone(),
-                    cache_ready: reuse.ready(item),
-                })
-                .collect(),
-            max_items: if clearing { 0 } else { facts.max_cache_items },
-            retention_limit: 3,
-            active_item_ids: active.into_iter().collect(),
-            primary_active_item_id: primary.clone(),
-            urgent_item_ids: urgent,
-        })
-        .map_err(|_| CacheRuntimeError::new("cache_plan", "Rust cache window is invalid"))?;
+        // Items whose last attempt failed (status or runtime terminal event) stay
+        // failed until an explicit retry or a pending replacement.
+        let failed: HashSet<String> = items
+            .iter()
+            .filter(|item| {
+                !recache
+                    && (item.cache_status == "failed"
+                        || state.terminal_events.get(&item.id).is_some_and(|event| {
+                            event.kind == "failed"
+                                && app
+                                    .cache_runtime_item(&item.id, event.cache_attempt_token)
+                                    .is_ok()
+                        }))
+            })
+            .map(|item| item.id.clone())
+            .collect();
+        // Blocked items (failed without a pending replacement, or no job can be
+        // built: unavailable downloader or login) keep their slot but never
+        // preempt the running download. Rebuilt below when this round's
+        // explicit retry adds a replacement, so the retried item is ordered now.
+        let build_plan = |replacements: &HashSet<(String, String)>| {
+            plan_cache_window(CachePlanRequest {
+                items: items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| CacheItem {
+                        original_index: index,
+                        item_id: item.id.clone(),
+                        cache_ready: reuse.ready(item),
+                        cache_blocked: jobs.get(&item.id).is_none_or(Result::is_err)
+                            || (failed.contains(&item.id)
+                                && !replacements.contains(&(
+                                    item.id.clone(),
+                                    item.item_incarnation_id.clone(),
+                                ))),
+                    })
+                    .collect(),
+                max_items: if clearing { 0 } else { facts.max_cache_items },
+                retention_limit: 3,
+                active_item_ids: active.iter().cloned().collect(),
+                primary_active_item_id: primary.clone(),
+                urgent_item_ids: urgent.clone(),
+            })
+            .map_err(|_| CacheRuntimeError::new("cache_plan", "Rust cache window is invalid"))
+        };
+        let mut plan = build_plan(&self.replacements)?;
         let mut manual_urgent = None;
+        let manual_retry_key = match &action {
+            Action::Retry {
+                item_id,
+                incarnation,
+                ..
+            } => Some((item_id.clone(), incarnation.clone())),
+            _ => None,
+        };
         if let Action::Retry {
             item_id,
             incarnation,
@@ -947,6 +987,7 @@ impl Orchestration {
             .then(|| item_id.clone());
             self.replacements
                 .insert((item_id.clone(), incarnation.clone()));
+            plan = build_plan(&self.replacements)?;
             if matches!(facts.download_source.as_str(), "bbdown" | "downkyi")
                 && external.contains_key(item_id.as_str())
             {
@@ -1064,7 +1105,26 @@ impl Orchestration {
             if failed && !replace {
                 continue;
             }
-            let preempt = plan.preempt_ids.contains(&item.id)
+            // Yield only to a front item that will actually run: its job of the
+            // planned incarnation is queued (submitted earlier in this loop or
+            // before) and not already running. A failed, finished but not yet
+            // projected, or missing front item must not cancel this download.
+            let front_waiting = plan.pending_order.first().is_some_and(|front_id| {
+                front_id != &item.id
+                    && !state.active.contains_key(front_id)
+                    // Waiting for the primary worker; an urgent job has its own.
+                    && state.normal_queue.iter().any(|queued| queued == front_id)
+                    && items
+                        .iter()
+                        .find(|entry| &entry.id == front_id)
+                        .is_some_and(|front| {
+                            state.jobs.get(front_id).is_some_and(|queued| {
+                                queued.spec.item_incarnation_id == front.item_incarnation_id
+                            })
+                        })
+            });
+            let preempt = front_waiting
+                && plan.preempt_ids.contains(&item.id)
                 && state
                     .active
                     .get(&item.id)
@@ -1149,9 +1209,18 @@ impl Orchestration {
                         })
                 })
                 .map(|old| old.reservation.clone());
-            CacheRuntime::submit_locked(state, job, priority, replace || preempt, |id, inc| {
-                reserve(app, id, inc)
-            })?;
+            let attempt = CacheRuntime::submit_locked(
+                state,
+                job,
+                priority,
+                replace || preempt,
+                |id, inc| reserve(app, id, inc),
+            )?;
+            if manual_retry_key.as_ref() == Some(&key) {
+                state
+                    .manual_retries
+                    .insert((item.id.clone(), attempt.generation));
+            }
             if let Some(reservation) = superseded {
                 app.settle_artifact_reservation(&reservation);
             }
@@ -1270,6 +1339,11 @@ fn retry_native_host_locked(
         true,
         |id, incarnation| reserve(app, id, incarnation),
     )?;
+    // An explicit user retry may make the running download yield even after
+    // the preemption breaker tripped for that pair (see preempt_locked).
+    state
+        .manual_retries
+        .insert((id.clone(), attempt.generation));
     if force && !urgent {
         state.manual_front = Some((id, attempt.generation));
     }

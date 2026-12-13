@@ -237,23 +237,34 @@ fn tick(
         .as_str()
         .filter(|id| active.iter().any(|item| item == id))
         .map(str::to_owned);
-    let plan = plan_cache_window(CachePlanRequest {
-        items: items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| CacheItem {
-                original_index: index,
-                item_id: item.id.clone(),
-                cache_ready: item.cache_status == "ready",
-            })
-            .collect(),
-        max_items: policy.max_cache_items,
-        retention_limit: 3,
-        active_item_ids: active,
-        primary_active_item_id: primary,
-        urgent_item_ids: ids("urgent_item_ids"),
-    })
-    .map_err(|_| ApiError::new(500, "cache_plan", "Rust 缓存规划失败"))?;
+    let urgent = ids("urgent_item_ids");
+    // Ordering and preemption consider only items that can run now. A failed
+    // item stays failed until an explicit retry and an unusable one has no
+    // downloader or decoder; both keep their window and retention slots but
+    // are blocked, so they cannot preempt the running download. Items
+    // resubmitted below (compatibility replacement) are unblocked again.
+    let blocked = |item: &PlaylistItem| item.cache_status == "failed" || !usable_for(item);
+    let plan_for = |unblocked: &[String]| {
+        plan_cache_window(CachePlanRequest {
+            items: items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| CacheItem {
+                    original_index: index,
+                    item_id: item.id.clone(),
+                    cache_ready: item.cache_status == "ready",
+                    cache_blocked: blocked(item) && !unblocked.contains(&item.id),
+                })
+                .collect(),
+            max_items: policy.max_cache_items,
+            retention_limit: 3,
+            active_item_ids: active.clone(),
+            primary_active_item_id: primary.clone(),
+            urgent_item_ids: urgent.clone(),
+        })
+        .map_err(|_| ApiError::new(500, "cache_plan", "Rust 缓存规划失败"))
+    };
+    let mut plan = plan_for(&[])?;
     selections.retain(|id, (incarnation, _, _)| {
         items
             .iter()
@@ -295,6 +306,12 @@ fn tick(
                 .entry(item.id.clone())
                 .or_insert_with(|| (item.item_incarnation_id.clone(), effective.clone(), true));
         }
+    }
+    if replaced
+        .iter()
+        .any(|id| items.iter().any(|item| &item.id == id && blocked(item)))
+    {
+        plan = plan_for(&replaced)?;
     }
     let jobs = items
         .iter()
@@ -660,6 +677,7 @@ pub(super) fn retry(
 #[cfg(test)]
 mod log_tests {
     use super::*;
+    use crate::cache_runtime::download_hook;
 
     #[test]
     fn cache_usage_ignores_private_roots_during_snapshot_refresh() {
@@ -725,22 +743,22 @@ mod log_tests {
         };
         with_app(|app| {
             app.execute(AppStateRequest::Shutdown {schema_version:1});
-            let seed = serde_json::from_value(json!({"session_users":["Alice"],"session_started_at":1,"session_played_file":"test.json","updated_at":1})).unwrap();
+            let seed = serde_json::from_value(json!({"session_users":["Alice"],"session_started_at":1,"session_played_file":"test.json","updated_at":1})).map_err(fixture_error)?;
             app.native_execute(AppStateRequest::Initialize {schema_version:1,state:Box::new(seed)})?;
-            app.open_artifact_lifetime(&context.cache_root).unwrap();
+            app.open_artifact_lifetime(&context.cache_root).map_err(fixture_error)?;
             for index in 0..count {
                 let id = format!("song{index}");
-                let item = serde_json::from_value(json!({"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":index+1,"title":"Song","part_title":"P1","display_title":"Song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[index+1],"selected_durations":[120],"selected_parts":["P1"],"available_pages":[1],"available_cids":[index+1],"available_durations":[120],"available_parts":["P1"]})).unwrap();
+                let item = serde_json::from_value(json!({"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":index+1,"title":"Song","part_title":"P1","display_title":"Song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[index+1],"selected_durations":[120],"selected_parts":["P1"],"available_pages":[1],"available_cids":[index+1],"available_durations":[120],"available_parts":["P1"]})).map_err(fixture_error)?;
                 app.native_execute(AppStateRequest::AddItem { requester_user_id: None,
 schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset_av_delay:false,allow_repeat:true,now:2.0})?;
-                let item = app.native_core_snapshot()?.current_item.into_iter().chain(app.native_core_snapshot()?.playlist).find(|i| i.id == id).unwrap();
-                let reservation = app.reserve_runtime_attempt(&id,&item.item_incarnation_id).unwrap();
+                let item = app.native_core_snapshot()?.current_item.into_iter().chain(app.native_core_snapshot()?.playlist).find(|i| i.id == id).ok_or_else(|| fixture_error(&id))?;
+                let reservation = app.reserve_runtime_attempt(&id,&item.item_incarnation_id).map_err(fixture_error)?;
                 let relative = &reservation.artifact_relative_directory;
                 let dir = context.cache_root.join(relative);
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(dir.join("video.mp4"),b"fixture video").unwrap();
-                std::fs::write(dir.join("audio.m4a"),b"fixture audio").unwrap();
-                let event: CacheEvent = serde_json::from_value(json!({"kind":"ready","message":"ready","video_relative_path":format!("{relative}/video.mp4"),"video_media_url":format!("/media/{relative}/video.mp4"),"audio_variants":[{"id":"p1_p1","label":"P1","page":1,"audio_url":format!("/media/{relative}/audio.m4a")}],"selected_audio_variant_id":"p1_p1","item_incarnation_id":reservation.item_incarnation_id,"artifact_set_id":reservation.artifact_set_id,"artifact_relative_directory":relative})).unwrap();
+                std::fs::create_dir_all(&dir).map_err(fixture_error)?;
+                std::fs::write(dir.join("video.mp4"),b"fixture video").map_err(fixture_error)?;
+                std::fs::write(dir.join("audio.m4a"),b"fixture audio").map_err(fixture_error)?;
+                let event: CacheEvent = serde_json::from_value(json!({"kind":"ready","message":"ready","video_relative_path":format!("{relative}/video.mp4"),"video_media_url":format!("/media/{relative}/video.mp4"),"audio_variants":[{"id":"p1_p1","label":"P1","page":1,"audio_url":format!("/media/{relative}/audio.m4a")}],"selected_audio_variant_id":"p1_p1","item_incarnation_id":reservation.item_incarnation_id,"artifact_set_id":reservation.artifact_set_id,"artifact_relative_directory":relative})).map_err(fixture_error)?;
                 app.native_execute(AppStateRequest::ApplyCacheEvent {schema_version:1,item_id:id,cache_attempt_token:reservation.cache_attempt_token,event,now:3.0})?;
             }
             Ok(())
@@ -807,6 +825,311 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
         std::fs::remove_dir_all(&context.directory).unwrap();
     }
 
+    // Runs one real-Host cache scenario (tick + AppState + cache runtime
+    // workers) with the test-only download hook. Whatever the body does,
+    // including a panic, the cache runtime stops, the hook is removed,
+    // published media is drained and AppState shuts down before the shared
+    // locks are released, so a failing scenario neither poisons them nor
+    // leaks a hook or a running worker into later tests. Its panic is raised
+    // again only after that cleanup.
+    fn host_scenario(
+        hook: impl Fn(&download_hook::Download<'_>) -> download_hook::Outcome + Send + Sync + 'static,
+        body: impl FnOnce(&HostContext),
+    ) {
+        use crate::app_state::AppStateRequest;
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+        let serial = download_hook::SERIAL
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let global = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let context = catch_unwind(|| ready_fixture(0));
+        let outcome = match &context {
+            Ok(context) => {
+                let installed = download_hook::install(context.cache_root.clone(), hook);
+                let outcome = catch_unwind(AssertUnwindSafe(|| body(context)));
+                let _ = execute_cache_runtime(CacheRuntimeCommand::Shutdown {});
+                drop(installed);
+                outcome
+            }
+            Err(_) => Ok(()),
+        };
+        // Every cleanup step runs; their errors are reported after the locks
+        // are released, behind the scenario's own failure.
+        let teardown = catch_unwind(AssertUnwindSafe(|| {
+            let mut errors = Vec::new();
+            if let Err(error) = execute_cache_runtime(CacheRuntimeCommand::Shutdown {}) {
+                errors.push(format!("cache runtime shutdown: {error:?}"));
+            }
+            let Ok(context) = &context else {
+                // No fixture: only release whatever state is left, best effort.
+                let _ = with_app(|app| {
+                    app.native_retire_cache();
+                    app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+                    Ok(())
+                });
+                return errors;
+            };
+            if let Err(error) = with_app(|app| {
+                app.native_retire_cache();
+                Ok(())
+            }) {
+                errors.push(format!("retire cache: {error:?}"));
+            }
+            if let Err(error) = super::super::maintenance::collect(&context.cache_root, false) {
+                errors.push(format!("collect media: {error:?}"));
+            }
+            if let Err(error) = with_app(|app| {
+                let response = app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+                match response.error() {
+                    Some(error) => Err(ApiError::new(500, &error.kind, error.message.clone())),
+                    None => Ok(()),
+                }
+            }) {
+                errors.push(format!("AppState shutdown: {error:?}"));
+            }
+            if let Err(error) = std::fs::remove_dir_all(&context.directory) {
+                errors.push(format!("remove fixture directory: {error}"));
+            }
+            errors
+        }));
+        drop(global);
+        drop(serial);
+        for result in [context.map(drop), outcome] {
+            if let Err(panic) = result {
+                resume_unwind(panic);
+            }
+        }
+        match teardown {
+            Err(panic) => resume_unwind(panic),
+            Ok(errors) => assert!(
+                errors.is_empty(),
+                "host scenario cleanup failed: {errors:?}"
+            ),
+        }
+    }
+
+    fn add_host_items(items: &[(&str, u64)]) -> Result<(), ApiError> {
+        use crate::app_state::AppStateRequest;
+        with_app(|app| {
+            for (id, cid) in items {
+                let item = serde_json::from_value(json!({"id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song","bvid":"BV1xx411c7mD","aid":1,"cid":cid,"title":"Song","part_title":"P1","display_title":"Song","cover_url":"","embed_url":"","selected_pages":[1],"selected_cids":[cid],"selected_durations":[120],"selected_parts":["P1"],"available_pages":[1],"available_cids":[cid],"available_durations":[120],"available_parts":["P1"]})).map_err(fixture_error)?;
+                app.native_execute(AppStateRequest::AddItem {
+                    requester_user_id: None,
+                    schema_version: 1,
+                    item,
+                    position: "tail".into(),
+                    requester_name: "Alice".into(),
+                    reset_av_delay: false,
+                    allow_repeat: true,
+                    now: 2.0,
+                })?;
+            }
+            Ok(())
+        })
+    }
+
+    fn host_item(id: &str) -> Result<PlaylistItem, ApiError> {
+        with_app(|app| {
+            let snapshot = app.native_core_snapshot()?;
+            snapshot
+                .current_item
+                .into_iter()
+                .chain(snapshot.playlist)
+                .find(|item| item.id == id)
+                .ok_or_else(|| ApiError::new(404, "fixture", format!("missing {id}")))
+        })
+    }
+
+    fn fixture_error(error: impl std::fmt::Debug) -> ApiError {
+        ApiError::new(500, "fixture", format!("{error:?}"))
+    }
+
+    struct Attempt {
+        item_id: String,
+        generation: u64,
+        artifact_set_id: String,
+        started: std::time::Instant,
+        finished: Option<std::time::Instant>,
+        cancelled: bool,
+    }
+
+    // The failed current item A, then B downloading longer than two 2 s
+    // integrity cycles, then C (same media as B, another item id). A must not
+    // be retried, B must finish on its first attempt with no cancellation and
+    // publish that attempt's artifacts, and C must start after B.
+    #[test]
+    fn a_failed_current_item_lets_the_next_songs_finish_through_the_host_loop() {
+        use crate::cache_runtime::download_hook::Outcome;
+        use std::time::{Duration, Instant};
+        let attempts: Arc<std::sync::Mutex<Vec<Attempt>>> = Arc::default();
+        let log = Arc::clone(&attempts);
+        let hook = move |download: &download_hook::Download<'_>| {
+            let index = {
+                let mut log = log.lock().unwrap_or_else(|p| p.into_inner());
+                log.push(Attempt {
+                    item_id: download.item_id.to_owned(),
+                    generation: download.generation,
+                    artifact_set_id: download.artifact_set_id.to_owned(),
+                    started: Instant::now(),
+                    finished: None,
+                    cancelled: false,
+                });
+                log.len() - 1
+            };
+            let finish = |cancelled: bool| {
+                let mut log = log.lock().unwrap_or_else(|p| p.into_inner());
+                log[index].finished = Some(Instant::now());
+                log[index].cancelled = cancelled;
+            };
+            let steps = if download.item_id == "b-slow" { 120 } else { 1 };
+            for _ in 0..steps {
+                if download.cancel.load(Ordering::Acquire) {
+                    finish(true);
+                    return Outcome::Cancelled;
+                }
+                if steps > 1 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            finish(false);
+            if download.item_id == "a-failed" {
+                Outcome::Failed("no audio stream is available")
+            } else {
+                Outcome::Ready
+            }
+        };
+        host_scenario(hook, |context| {
+            add_host_items(&[("a-failed", 11), ("b-slow", 12), ("c-same-media", 12)]).unwrap();
+            execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+            let mut fingerprint = String::new();
+            let mut selections = HashMap::new();
+            let started = Instant::now();
+            let mut integrity = Instant::now();
+            let mut recomputes_while_b_ran = 0;
+            let status = |id: &str| host_item(id).unwrap().cache_status;
+            let b_running = || {
+                attempts
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .any(|attempt| attempt.item_id == "b-slow" && attempt.finished.is_none())
+            };
+            let mut recompute_due = false;
+            while started.elapsed() < Duration::from_secs(25) {
+                let b_ran_before = b_running();
+                tick(context, &mut fingerprint, &mut selections).unwrap();
+                // Count a recompute only once its sync has returned with B
+                // running both before and after it.
+                if std::mem::take(&mut recompute_due) && b_ran_before && b_running() {
+                    recomputes_while_b_ran += 1;
+                }
+                if integrity.elapsed() >= Duration::from_secs(2) {
+                    fingerprint.clear(); // The pump's periodic integrity recompute.
+                    integrity = Instant::now();
+                    recompute_due = true;
+                }
+                if status("c-same-media") == "ready" {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let statuses = ["a-failed", "b-slow", "c-same-media"].map(status);
+            execute_cache_runtime(CacheRuntimeCommand::Shutdown {}).unwrap();
+            let attempts = attempts.lock().unwrap_or_else(|p| p.into_inner());
+            let of = |id: &str| {
+                attempts
+                    .iter()
+                    .filter(|attempt| attempt.item_id == id)
+                    .collect::<Vec<_>>()
+            };
+            let summary = format!(
+                "{statuses:?} recomputes={recomputes_while_b_ran} {:?}",
+                attempts
+                    .iter()
+                    .map(|a| (&a.item_id, a.generation, a.cancelled))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                of("a-failed").len(),
+                1,
+                "A was retried automatically: {summary}"
+            );
+            assert_eq!(statuses[0], "failed", "{summary}");
+            let b = of("b-slow");
+            assert_eq!(
+                b.iter().filter(|attempt| attempt.cancelled).count(),
+                0,
+                "B was cancelled: {summary}"
+            );
+            assert_eq!(b.len(), 1, "B finished on its first attempt: {summary}");
+            assert!(
+                recomputes_while_b_ran >= 2,
+                "B outlived two integrity recomputes: {summary}"
+            );
+            assert_eq!(statuses[1], "ready", "{summary}");
+            let b_finished = b[0].finished.expect("B finished");
+            let c = of("c-same-media");
+            assert_eq!(c.len(), 1, "{summary}");
+            assert!(c[0].started >= b_finished, "C started after B: {summary}");
+            assert_eq!(statuses[2], "ready", "{summary}");
+            let published = host_item("b-slow").unwrap();
+            assert_eq!(
+                published.artifact_set_id, b[0].artifact_set_id,
+                "B published the artifacts of its only attempt: {summary}"
+            );
+            assert!(
+                context
+                    .cache_root
+                    .join(&published.video_relative_path)
+                    .is_file()
+            );
+            assert_eq!(published.audio_variants.len(), 1);
+            let audio = published.audio_variants[0]["audio_url"]
+                .as_str()
+                .and_then(|url| url.strip_prefix("/media/"))
+                .expect("media URL");
+            assert!(context.cache_root.join(audio).is_file(), "{audio}");
+        });
+    }
+
+    // A scenario that fails part-way, with the runtime running, must leave the
+    // shared test lock unpoisoned, the hook removed and AppState ready for the
+    // next test.
+    #[test]
+    fn a_failing_host_scenario_leaves_the_shared_test_state_usable() {
+        use crate::cache_runtime::download_hook::Outcome;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            host_scenario(
+                |_| Outcome::Ready,
+                |context| {
+                    add_host_items(&[("x-first", 21)]).unwrap();
+                    execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+                    let mut fingerprint = String::new();
+                    tick(context, &mut fingerprint, &mut HashMap::new()).unwrap();
+                    panic!("scenario failed on purpose");
+                },
+            )
+        }));
+        assert!(failed.is_err());
+        assert!(!crate::app_state::native_session::GLOBAL_APP_TEST_LOCK.is_poisoned());
+        {
+            let _serial = download_hook::SERIAL
+                .lock()
+                .expect("hook serialization lock is not poisoned");
+            assert!(!download_hook::installed());
+        }
+        // A fresh scenario initializes AppState again and starts from nothing.
+        host_scenario(
+            |_| Outcome::Ready,
+            |_| {
+                assert!(host_item("x-first").is_err());
+            },
+        );
+    }
+
     #[test]
     fn native_pump_retains_three_ready_items_self_heals_and_reports_unavailable_source() {
         use crate::app_state::AppStateRequest;
@@ -852,6 +1175,14 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
         assert_eq!(failed.cache_status, "failed");
         assert!(failed.cache_message.starts_with("缓存不可用: "));
         execute_cache_runtime(CacheRuntimeCommand::Shutdown {}).unwrap();
+        // Drain the published media as the Host does when it stops, so the
+        // next test can initialize AppState again.
+        with_app(|app| {
+            app.native_retire_cache();
+            Ok(())
+        })
+        .unwrap();
+        super::super::maintenance::collect(&context.cache_root, false).unwrap();
         with_app(|app| {
             app.execute(AppStateRequest::Shutdown { schema_version: 1 });
             Ok(())

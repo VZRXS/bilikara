@@ -11,6 +11,11 @@ pub struct CacheItem {
     pub original_index: usize,
     pub item_id: String,
     pub cache_ready: bool,
+    /// Not admissible for automatic caching: the last attempt failed and
+    /// stays failed until an explicit retry, or no usable downloader or
+    /// decoder exists for it. The item keeps its window and retention slots
+    /// (it is not evicted) but is not pending work, so it cannot preempt.
+    pub cache_blocked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +55,7 @@ pub fn plan_cache_window(request: CachePlanRequest) -> Result<CachePlan, CachePl
     let desired_ids: Vec<String> = window.iter().map(|item| item.item_id.clone()).collect();
     let pending_order: Vec<String> = window
         .iter()
-        .filter(|item| !item.cache_ready)
+        .filter(|item| !item.cache_ready && !item.cache_blocked)
         .map(|item| item.item_id.clone())
         .collect();
 
@@ -88,6 +93,26 @@ pub fn plan_cache_window(request: CachePlanRequest) -> Result<CachePlan, CachePl
         retained_ids,
         preempt_ids,
     })
+}
+
+/// Window preemption circuit breaker: at most this many real cancellations of
+/// one running attempt for the same front item within the window.
+pub const PREEMPTION_LIMIT: usize = 3;
+pub const PREEMPTION_WINDOW_MS: u64 = 60_000;
+
+/// Pure breaker decision. `recent_ms` holds the times (milliseconds on any
+/// monotonic clock) at which the same running attempt was actually cancelled
+/// for the same front item. Returns the entries still inside the window and
+/// whether one more preemption is admitted. The caller records `now_ms` only
+/// after a cancellation really happened.
+pub fn preemption_breaker(recent_ms: &[u64], now_ms: u64) -> (Vec<u64>, bool) {
+    let kept: Vec<u64> = recent_ms
+        .iter()
+        .copied()
+        .filter(|at| *at <= now_ms && now_ms - at < PREEMPTION_WINDOW_MS)
+        .collect();
+    let admitted = kept.len() < PREEMPTION_LIMIT;
+    (kept, admitted)
 }
 
 fn validate_request(request: &CachePlanRequest) -> Result<(), CachePlanError> {
@@ -146,6 +171,8 @@ struct CacheItemWire {
     original_index: usize,
     item_id: String,
     cache_ready: bool,
+    #[serde(default)]
+    cache_blocked: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,6 +209,7 @@ pub(crate) fn plan_cache_window_json(request_json: &str) -> Option<String> {
                 original_index: item.original_index,
                 item_id: item.item_id,
                 cache_ready: item.cache_ready,
+                cache_blocked: item.cache_blocked,
             })
             .collect(),
         max_items: wire.max_items,
@@ -210,6 +238,7 @@ mod tests {
             original_index: index,
             item_id: id.to_string(),
             cache_ready: ready,
+            cache_blocked: false,
         }
     }
 
@@ -396,5 +425,87 @@ mod tests {
         assert!(plan_cache_window_json(duplicate_index).is_none());
         assert!(plan_cache_window_json(invalid_reference).is_none());
         assert!(plan_cache_window_json("not json").is_none());
+    }
+
+    fn window_with_active(items: Vec<CacheItem>, primary: &str) -> CachePlanRequest {
+        CachePlanRequest {
+            active_item_ids: vec![primary.to_string()],
+            primary_active_item_id: Some(primary.to_string()),
+            ..request(items, 3, 3)
+        }
+    }
+
+    // A failed current item first in the window and the next item downloading:
+    // the failed item keeps its window and retention slots but is not pending
+    // work, so the running item is never preempted for it.
+    #[test]
+    fn a_blocked_front_item_is_kept_but_never_preempts_the_running_item() {
+        let mut failed = item(0, "current", false);
+        failed.cache_blocked = true;
+        let plan = plan_cache_window(window_with_active(
+            vec![failed, item(1, "next", false), item(2, "next-copy", false)],
+            "next",
+        ))
+        .unwrap();
+        assert_eq!(plan.desired_ids, ["current", "next", "next-copy"]);
+        assert_eq!(plan.retained_ids, ["current", "next", "next-copy"]);
+        assert_eq!(plan.pending_order, ["next", "next-copy"]);
+        assert!(plan.preempt_ids.is_empty());
+    }
+
+    // Without the failure flag the same window preempts the running item for
+    // the not-ready current item: the condition behind the restart loop.
+    #[test]
+    fn an_unflagged_not_ready_front_item_still_preempts_the_running_item() {
+        let plan = plan_cache_window(window_with_active(
+            vec![item(0, "current", false), item(1, "next", false)],
+            "next",
+        ))
+        .unwrap();
+        assert_eq!(plan.preempt_ids, ["next"]);
+    }
+
+    // Two queued copies of the same media and no failed item: the running copy
+    // is first in the order, so nothing is preempted.
+    #[test]
+    fn duplicate_pending_items_without_a_failure_do_not_preempt() {
+        let plan = plan_cache_window(window_with_active(
+            vec![item(0, "copy-a", false), item(1, "copy-b", false)],
+            "copy-a",
+        ))
+        .unwrap();
+        assert_eq!(plan.pending_order, ["copy-a", "copy-b"]);
+        assert!(plan.preempt_ids.is_empty());
+    }
+
+    #[test]
+    fn wire_accepts_the_optional_blocked_flag() {
+        let with_flag = r#"{"schema_version":1,"items":[{"original_index":0,"item_id":"a","cache_ready":false,"cache_blocked":true},{"original_index":1,"item_id":"b","cache_ready":false}],"max_items":2,"retention_limit":0,"active_item_ids":["b"],"primary_active_item_id":"b","urgent_item_ids":[]}"#;
+        assert_eq!(
+            plan_cache_window_json(with_flag).unwrap(),
+            r#"{"schema_version":1,"desired_ids":["a","b"],"pending_order":["b"],"retained_ids":["a","b"],"preempt_ids":[]}"#
+        );
+        let without_flag = with_flag.replace(",\"cache_blocked\":true", "");
+        assert_eq!(
+            plan_cache_window_json(&without_flag).unwrap(),
+            r#"{"schema_version":1,"desired_ids":["a","b"],"pending_order":["a","b"],"retained_ids":["a","b"],"preempt_ids":["b"]}"#
+        );
+    }
+
+    #[test]
+    fn the_breaker_admits_until_the_limit_and_recovers_after_the_window() {
+        assert_eq!(preemption_breaker(&[], 0), (vec![], true));
+        let recent = [1_000, 2_000];
+        assert_eq!(preemption_breaker(&recent, 3_000), (recent.to_vec(), true));
+        let full = [1_000, 2_000, 3_000];
+        assert_eq!(preemption_breaker(&full, 4_000), (full.to_vec(), false));
+        // At the window edge the oldest entry expires and one more is admitted.
+        assert_eq!(
+            preemption_breaker(&full, 1_000 + PREEMPTION_WINDOW_MS),
+            (vec![2_000, 3_000], true)
+        );
+        assert!(!preemption_breaker(&full, 1_000 + PREEMPTION_WINDOW_MS - 1).1);
+        // Entries from a later clock reading than now are not trusted.
+        assert_eq!(preemption_breaker(&[9_000], 5_000), (vec![], true));
     }
 }
