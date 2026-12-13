@@ -724,9 +724,27 @@ fn prepare_reconnect(
     })
 }
 
+/// While a started file's Seek is checked, the receiver plays from the file
+/// origin: the cast clock shows that origin, and the local handback point is
+/// kept apart so a failed check or start still hands back where the user was.
+pub(super) fn begin_seek_check(state: &mut State, origin: f64) {
+    if state.handback_position.is_none() {
+        state.handback_position = Some(state.position);
+    }
+    state.position = origin;
+}
+
+/// Put back the local handback point kept during a Seek check.
+pub(super) fn restore_handback(state: &mut State) {
+    if let Some(position) = state.handback_position.take() {
+        state.position = position;
+    }
+}
+
 fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), ApiError> {
     let snap = app.native_cast_input()?;
     let state = &mut app.native().cast;
+    restore_handback(state);
     if state.playback_generation != snap.playback_generation {
         state.position = 0.0;
         state.paused = false;
@@ -754,6 +772,9 @@ fn restore_with_output(
         let network_generation = app.native().network.generation();
         let app_version = app.native().installed_app_version();
         let state = &mut app.native().cast;
+        if state.operation == id {
+            restore_handback(state);
+        }
         if state.operation == id {
             clear_file_delivery(state);
         }
@@ -4064,6 +4085,7 @@ async fn start_output_once(
         // Keep the local handback point until preparation and receiver Play
         // succeed. A failed preparation never acquired a receiver position.
         s.position = position;
+        s.handback_position = None;
         s.duration = 0.0;
         s.receiver_state = None;
         s.generation
@@ -4287,6 +4309,9 @@ async fn start_output_once(
     };
     let mut file_start = None;
     if started.is_ok() && mode == Mode::File && strategy == "seek" && target > file_origin {
+        // Play succeeded: the receiver plays from the file origin until the
+        // Seek is confirmed.
+        update(id, |s| begin_seek_check(s, file_origin));
         match seek_started_file(
             client,
             trace,
@@ -4422,6 +4447,7 @@ async fn start_output_once(
         }
         s.duration = duration;
         s.position = clock_origin;
+        s.handback_position = None;
         s.file_regenerating = false;
         s.file_settings = file_profile
             .as_ref()

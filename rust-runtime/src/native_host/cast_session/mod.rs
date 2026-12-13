@@ -214,6 +214,9 @@ pub(crate) struct State {
     /// Cleared by a new explicit connection; an automatic reconnect to the
     /// same receiver keeps it.
     pub seek_unreliable: bool,
+    /// The local handback point while a started file's Seek is checked: the
+    /// cast clock shows the file origin meanwhile (see worker::begin_seek_check).
+    pub handback_position: Option<f64>,
     /// File delivery: Host DSP settings differ from the file being played
     /// and a regenerated file is pending.
     pub file_regenerating: bool,

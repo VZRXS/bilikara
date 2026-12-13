@@ -4812,3 +4812,60 @@ fn an_action_for_a_recovery_of_an_earlier_host_process_is_refused() {
     assert!(matches!(request, Some(Request::Disconnect)));
     worker::restore(disconnect, None);
 }
+
+#[test]
+fn seek_check_shows_the_file_origin_and_keeps_the_handback_point() {
+    let mut state = State {
+        position: 92.0,
+        ..Default::default()
+    };
+    worker::begin_seek_check(&mut state, 0.0);
+    assert_eq!(
+        state.position, 0.0,
+        "the receiver plays from the file origin"
+    );
+    assert_eq!(state.handback_position, Some(92.0));
+    // A second check (the retry) keeps the original handback point.
+    worker::begin_seek_check(&mut state, 4.0);
+    assert_eq!(state.handback_position, Some(92.0));
+    worker::restore_handback(&mut state);
+    assert_eq!(state.position, 92.0);
+    assert_eq!(state.handback_position, None);
+    // Nothing kept: nothing changes.
+    worker::restore_handback(&mut state);
+    assert_eq!(state.position, 92.0);
+}
+
+/// During the Seek check the snapshot clock shows the file origin, not the
+/// local resume point; a start that then fails hands back the original point.
+#[test]
+fn a_failed_seek_check_hands_back_the_original_position() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.operation = 12;
+        state.playback_generation = generation;
+        state.owns_playback = true;
+        state.output_enabled = true;
+        state.connected = true;
+        state.selected = Some("receiver".into());
+        state.position = 92.0;
+        state.paused = false;
+        worker::begin_seek_check(state, 0.0);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(host.snapshot()["cast"]["position"], 0.0);
+    worker::restore(12, Some("cast_receiver_unreachable".into()));
+    let handed_back = host.snapshot();
+    assert_eq!(handed_back["cast"]["resume"]["position"], 92.0);
+    assert_eq!(
+        handed_back["player_control_command"]["target_seconds"],
+        92.0
+    );
+    assert!(with_app(|app| Ok(app.native().cast.handback_position.is_none())).unwrap());
+}
