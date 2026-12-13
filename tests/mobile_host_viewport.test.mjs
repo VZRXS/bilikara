@@ -332,3 +332,42 @@ test('diagnostic controls select only supported platform bridges and guard the w
     }
   }
 });
+
+test('Android asks for the previous process exit only for an export, with explicit fallbacks', async () => {
+  const app = readFileSync(new URL('../static/app.js',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+  const start = app.indexOf('async function androidDiagnosticEnvironment()');
+  const fragment = app.slice(start, app.indexOf('\n}\n', start) + 3);
+  assert.ok(start > 0);
+  const run = async previousExit => {
+    const counts = {environment:0, previousExit:0};
+    const bridge = {environment: async () => { counts.environment += 1; return {sdk:36}; }};
+    if (previousExit) bridge.previousExit = () => { counts.previousExit += 1; return previousExit(); };
+    const value = await vm.runInNewContext(fragment + '\nandroidDiagnosticEnvironment()', {globalThis:{BilikaraAndroidPlatform:bridge}});
+    // Plain copies: objects made in the VM realm have its prototypes.
+    return {value: JSON.parse(JSON.stringify(value)), counts};
+  };
+  const exit = {available:true,reason:'low_memory',reason_code:3};
+  assert.deepEqual(await run(async () => exit), {value:{sdk:36,previous_exit:exit}, counts:{environment:1,previousExit:1}});
+  const timeout = Object.assign(new Error('timeout'), {code:'timeout'});
+  assert.deepEqual((await run(() => Promise.reject(timeout))).value.previous_exit, {available:false,reason:'query_timeout'});
+  assert.deepEqual((await run(() => Promise.reject(new Error('refused')))).value.previous_exit, {available:false,reason:'query_failed'});
+  assert.equal(await vm.runInNewContext(fragment + '\nandroidDiagnosticEnvironment()', {globalThis:{}}), undefined);
+  // Startup capability probes and update checks use the light environment only.
+  const support = app.slice(app.indexOf('async function refreshAndroidDiagnosticsSupport()'));
+  assert.ok(!support.slice(0, support.indexOf('\n}\n')).includes('previousExit'));
+  assert.ok(!readFileSync(new URL('../static/host-updates.js',import.meta.url),'utf8').includes('previousExit'));
+  assert.equal(app.split('androidDiagnosticEnvironment()').length - 1, 2, 'defined once, used by the export only');
+  // The bridge itself: its own short deadline and a typed timeout.
+  const calls = [], timers = [];
+  const bridge = {postMessage: wire => calls.push(JSON.parse(wire))};
+  const context = {BilikaraHostPlatform:bridge, setTimeout:(fn,ms) => { timers.push([fn,ms]); return timers.length; }, clearTimeout() {},
+    document:{documentElement:{dataset:{nativeHost:'true',hostPlatform:'android'}},getElementById:() => null}};
+  vm.runInNewContext(readFileSync(new URL('../static/android-platform.js',import.meta.url),'utf8'),context);
+  const pending = context.BilikaraAndroidPlatform.previousExit();
+  const {id, ...body} = calls.at(-1);
+  assert.deepEqual(body, {action:'previous-exit'});
+  assert.equal(timers.at(-1)[1], 4000);
+  timers.at(-1)[0]();
+  await assert.rejects(pending, {code:'timeout'});
+  assert.ok(id);
+});

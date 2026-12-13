@@ -12,6 +12,21 @@ internal object ProcessExitReport {
   /** The platform facts of one historical exit (ApplicationExitInfo). */
   data class Exit(val processName: String, val reason: Int, val status: Int, val importance: Int, val timestamp: Long)
 
+  /** The recent exits of a package (the system history in the App; a fake in tests). */
+  fun interface History {
+    fun recent(packageName: String, max: Int): List<Exit>
+  }
+
+  /** The report for a diagnostics export. Before API 30 the history is never
+   * queried; a refused query is reported as query_failed, not as no history. */
+  fun query(sdk: Int, packageName: String, history: History, now: Long): JSONObject {
+    if (sdk < MIN_SDK) return unavailable("api_unavailable")
+    val exits = try { history.recent(packageName, 8) } catch (_: Exception) { return unavailable("query_failed") }
+    return report(sdk, packageName, exits, now)
+  }
+
+  private fun unavailable(reason: String) = JSONObject().put("available", false).put("reason", reason)
+
   // ApplicationExitInfo.REASON_* constants (stable public API values).
   private val reasons = mapOf(
     0 to "unknown", 1 to "exit_self", 2 to "signaled", 3 to "low_memory", 4 to "crash",
@@ -29,7 +44,7 @@ internal object ProcessExitReport {
   )
 
   fun report(sdk: Int, packageName: String, exits: List<Exit>, now: Long): JSONObject {
-    if (sdk < MIN_SDK) return JSONObject().put("available", false).put("reason", "api_unavailable")
+    if (sdk < MIN_SDK) return unavailable("api_unavailable")
     // The Remote handoff trampoline (":restart") and other helpers are separate
     // processes; only the main Host/Remote process explains a vanished session.
     val last = exits.filter { it.processName == packageName }.maxByOrNull { it.timestamp }

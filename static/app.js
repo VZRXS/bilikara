@@ -21941,6 +21941,22 @@ function setDiagnosticsBusy(busy, active = elements.diagnosticPackageButton) {
   state.diagnosticsBusy = Boolean(busy);
 }
 
+// The Android environment for an export. Only an export asks for the previous
+// process exit (a system query off the WebView message thread); a refused or
+// slow query is reported as such instead of holding up the export.
+async function androidDiagnosticEnvironment() {
+  const bridge = globalThis.BilikaraAndroidPlatform;
+  if (!bridge?.environment) return undefined;
+  const environment = await bridge.environment().catch(() => ({}));
+  if (bridge.previousExit && environment && typeof environment === "object") {
+    environment.previous_exit = await bridge.previousExit().catch((error) => ({
+      available: false,
+      reason: error?.code === "timeout" ? "query_timeout" : "query_failed",
+    }));
+  }
+  return environment;
+}
+
 async function diagnosticResponse(path) {
   const exportDiagnostics = window.BilikaraExportDownload?.getExportDiagnosticsSnapshot
     ? window.BilikaraExportDownload.getExportDiagnosticsSnapshot()
@@ -21951,7 +21967,7 @@ async function diagnosticResponse(path) {
     headers: clientHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       browser: diagnosticBrowserInfo(),
-      native_environment: await globalThis.BilikaraAndroidPlatform?.environment?.().catch(() => ({})),
+      native_environment: await androidDiagnosticEnvironment(),
       export_diagnostics: exportDiagnostics,
       internet_remote_diagnostics: internetRemoteDiagnosticsSnapshot(),
     }),

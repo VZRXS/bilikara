@@ -34,7 +34,12 @@ signed release. The technical bootstrap names `android-alpha.html` and
   (`ApplicationExitInfo`: reason name, status, importance at exit and how long
   before the report), from enumerated names and numbers only; the system
   description and process names are never copied. Earlier releases report the
-  record as unavailable.
+  record as unavailable. Only a diagnostics export asks for it (bridge action
+  `previous-exit`, run off the WebView message thread with a 4 s deadline);
+  startup capability probes and update checks use the light `environment`
+  and never query the history. A refused or slow query is reported as
+  `query_failed` / `query_timeout`. Rust accepts only the enumerated reason
+  that names its code, a known importance and bounded numbers, on Android only.
 - Internet Remote uses the **same frontend, room lifecycle and Rust protocol**
   as desktop. The native adapter connects already-validated commands to native
   queue/player/catalog/Gacha/rating services. Peer identity, replay/generation

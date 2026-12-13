@@ -25,7 +25,9 @@
       const id = `platform-${++sequence}`;
       const timeout = setTimeout(() => {
         pending.delete(id);
-        reject(new Error("Android 系统操作超时"));
+        const error = new Error("Android 系统操作超时");
+        error.code = "timeout";
+        reject(error);
       }, timeoutMs);
       pending.set(id, { resolve, reject, timeout });
       try { bridge.postMessage(JSON.stringify({ ...data, action, id })); }
@@ -61,6 +63,8 @@
     requestCameraPermission: () => call("camera-permission", {}, 120000),
     openAppSettings: () => call("open-app-settings"),
     environment: () => call("environment"),
+    // A system-service query, made only for a diagnostics export.
+    previousExit: () => call("previous-exit", {}, 4000),
     webviewDiagnostics: () => call("webview-diagnostics"),
     shareDiagnostics: (token, format) => call("share-diagnostics", {token, format}, 60000),
     copyDiagnostics: token => call("copy-diagnostics", {token}),

@@ -225,6 +225,22 @@ fn volume_controls(value: &Value) -> Vec<Value> {
 }
 
 fn environment(body: &Value, timestamp: f64, installed_version: Option<&str>) -> Value {
+    environment_for(
+        body,
+        timestamp,
+        installed_version,
+        cfg!(target_os = "android"),
+    )
+}
+
+/// `android` selects the Android shell's platform facts (a parameter so the
+/// gate itself is testable on every build host).
+fn environment_for(
+    body: &Value,
+    timestamp: f64,
+    installed_version: Option<&str>,
+    android: bool,
+) -> Value {
     let date = time::OffsetDateTime::from_unix_timestamp(timestamp as i64)
         .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
     let platform = &body["native_environment"];
@@ -238,7 +254,7 @@ fn environment(body: &Value, timestamp: f64, installed_version: Option<&str>) ->
     system["browser"]["volume_controls"] =
         json!(volume_controls(&body["browser"]["volume_controls"]));
     // Client platform facts are informational only, never authorization input.
-    if cfg!(target_os = "android") && platform["sdk"].as_u64().is_some_and(|sdk| sdk > 0) {
+    if android && platform["sdk"].as_u64().is_some_and(|sdk| sdk > 0) {
         system["system"] = json!(format!(
             "Android {} (API {}) · {} {} · {}",
             safe_text(&platform["release"]),
@@ -260,40 +276,99 @@ fn environment(body: &Value, timestamp: f64, installed_version: Option<&str>) ->
         ));
     }
     // Android reports why its previous main process ended (ProcessExitReport.kt).
-    if let Some(exit) = previous_exit(&platform["previous_exit"]) {
+    if android
+        && let Some(exit) = previous_exit(&platform["previous_exit"], platform["sdk"].as_u64())
+    {
         system["previous_process_exit"] = exit;
     }
     add_source_commit(&mut system, SOURCE_COMMIT, SOURCE_COMMIT_ORIGIN);
     system
 }
 
-/// The previous main-process exit an Android shell reports: enumerated names
-/// and bounded numbers only. Any other field or a free-text value is dropped,
-/// so a system description, process name or path never reaches the export.
-fn previous_exit(value: &Value) -> Option<Value> {
+/// ApplicationExitInfo.REASON_* names in code order (ProcessExitReport.kt).
+const EXIT_REASONS: [&str; 17] = [
+    "unknown",
+    "exit_self",
+    "signaled",
+    "low_memory",
+    "crash",
+    "crash_native",
+    "anr",
+    "initialization_failure",
+    "permission_change",
+    "excessive_resource_usage",
+    "user_requested",
+    "user_stopped",
+    "dependency_died",
+    "other",
+    "freezer",
+    "package_state_change",
+    "package_updated",
+];
+/// RunningAppProcessInfo importance names, and "other" for any further value.
+const EXIT_IMPORTANCES: [&str; 11] = [
+    "foreground",
+    "foreground_service",
+    "top_sleeping_pre_28",
+    "visible",
+    "perceptible",
+    "service",
+    "top_sleeping",
+    "cant_save_state",
+    "cached",
+    "gone",
+    "other",
+];
+/// Why no record is available: an API before 30, or a refused or slow query.
+const EXIT_UNAVAILABLE: [&str; 3] = ["api_unavailable", "query_failed", "query_timeout"];
+
+/// The previous main-process exit an Android shell reports, as an exact
+/// combination of enumerated names and bounded numbers: the reason must name
+/// its reason code, the importance must be a known name, and an Android
+/// release before API 30 (no ApplicationExitInfo) is always api_unavailable.
+/// Anything else is dropped, so free text never reaches the export.
+fn previous_exit(value: &Value, sdk: Option<u64>) -> Option<Value> {
+    let sdk = sdk.filter(|sdk| *sdk > 0)?;
+    if sdk < 30 {
+        return Some(json!({"available":false,"reason":"api_unavailable"}));
+    }
     let object = value.as_object()?;
-    let name = |field: &str| {
-        object.get(field)?.as_str().filter(|text| {
-            !text.is_empty()
-                && text.len() <= 40
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        })
-    };
     let available = object.get("available")?.as_bool()?;
-    let mut exit = json!({"available":available,"reason":name("reason")?});
-    if let Some(importance) = name("importance") {
+    let reason = object.get("reason")?.as_str()?;
+    if !available {
+        return EXIT_UNAVAILABLE
+            .contains(&reason)
+            .then(|| json!({"available":false,"reason":reason}));
+    }
+    if reason == "none" {
+        return Some(json!({"available":true,"reason":"none"}));
+    }
+    let code = object
+        .get("reason_code")?
+        .as_i64()
+        .filter(|code| (0..=1 << 20).contains(code))?;
+    let named = usize::try_from(code)
+        .ok()
+        .and_then(|code| EXIT_REASONS.get(code))
+        .copied()
+        .unwrap_or("unrecognized");
+    if reason != named {
+        return None;
+    }
+    let mut exit = json!({"available":true,"reason":reason,"reason_code":code});
+    if let Some(importance) = object
+        .get("importance")
+        .and_then(Value::as_str)
+        .filter(|importance| EXIT_IMPORTANCES.contains(importance))
+    {
         exit["importance"] = json!(importance);
     }
-    for field in ["reason_code", "status"] {
-        if let Some(number) = object
-            .get(field)
-            .and_then(Value::as_i64)
-            .filter(|n| n.unsigned_abs() <= 1 << 20)
-        {
-            exit[field] = json!(number);
-        }
+    if let Some(status) = object
+        .get("status")
+        .and_then(Value::as_i64)
+        .filter(|n| n.unsigned_abs() <= 1 << 20)
+    {
+        exit["status"] = json!(status);
     }
     if let Some(age) = object.get("ended_ms_before_report").and_then(Value::as_u64) {
         exit["ended_ms_before_report"] = json!(age);
@@ -1157,39 +1232,119 @@ mod tests {
     }
 
     #[test]
-    fn android_previous_process_exit_keeps_names_and_numbers_only() {
-        let exit = |previous: Value| {
-            environment(
-                &json!({"browser":{},"native_environment":{"previous_exit":previous}}),
+    fn android_previous_process_exit_is_typed_and_platform_gated() {
+        let system = |environment: Value, android: bool| {
+            environment_for(
+                &json!({"browser":{},"native_environment":environment}),
                 1.0,
                 None,
-            )["previous_process_exit"]
+                android,
+            )
+        };
+        let exit = |previous: Value, sdk: u64| {
+            system(json!({"sdk":sdk,"previous_exit":previous}), true)["previous_process_exit"]
                 .clone()
         };
+        // The final artifact's one Environment line for that report.
+        let line = |previous: Value, sdk: u64| {
+            let request = crate::DiagnosticRequest {
+                app_home: ".tmp/no-exit-data".into(),
+                log_dir: ".tmp/no-exit-logs".into(),
+                additional_logs: Vec::new(),
+                config_files: Vec::new(),
+                system: system(json!({"sdk":sdk,"previous_exit":previous}), true),
+                tools_and_tasks: json!({}),
+                cache_policy: json!({}),
+                runtime_state: json!({}),
+                export_diagnostics: Vec::new(),
+                internet_remote_diagnostics: Vec::new(),
+                local_usernames: Vec::new(),
+                connectivity_override: Some(json!({})),
+                connectivity_targets: Default::default(),
+                connectivity_timeout_ms: 1,
+                cast_session_ends: None,
+            };
+            let markdown = build_diagnostic_artifact(&request).unwrap().markdown;
+            markdown
+                .lines()
+                .find(|line| line.starts_with("- Previous process exit:"))
+                .map(str::to_owned)
+        };
+        let legit = json!({"available":true,"reason":"freezer","reason_code":14,"status":-9,"importance":"cached",
+            "ended_ms_before_report":60000,"description":"killed com.bilikara.app.alpha /data/user/0",
+            "process_name":"com.bilikara.app.alpha"});
+        // A valid API 30+ report keeps its names and numbers only.
         assert_eq!(
-            exit(
-                json!({"available":true,"reason":"freezer","reason_code":14,"status":-9,"importance":"cached",
-                "ended_ms_before_report":60000,"description":"killed com.bilikara.app.alpha /data/user/0",
-                "process_name":"com.bilikara.app.alpha"})
-            ),
+            exit(legit.clone(), 36),
             json!({"available":true,"reason":"freezer","reason_code":14,"status":-9,"importance":"cached",
                 "ended_ms_before_report":60000})
         );
         assert_eq!(
-            exit(json!({"available":false,"reason":"api_unavailable"})),
+            line(legit.clone(), 36).as_deref(),
+            Some(
+                "- Previous process exit: `freezer · importance cached · status -9 · 1 min before this report`"
+            )
+        );
+        // No environment, or a non-Android build: no field and no line.
+        assert!(
+            system(json!(null), true)
+                .get("previous_process_exit")
+                .is_none()
+        );
+        assert!(
+            system(json!({"sdk":36,"previous_exit":legit.clone()}), false)
+                .get("previous_process_exit")
+                .is_none()
+        );
+        // API 29 has no ApplicationExitInfo, whatever the page claims.
+        assert_eq!(
+            exit(legit, 29),
             json!({"available":false,"reason":"api_unavailable"})
         );
-        // A free-text reason, an out-of-range number or a missing field drops
-        // the value rather than copying it.
-        assert!(exit(json!({"available":true,"reason":"Process com.bilikara killed"})).is_null());
-        assert!(exit(json!({"reason":"crash"})).is_null());
+        // A refused or slow query is reported as such.
+        for reason in ["query_failed", "query_timeout"] {
+            assert_eq!(
+                exit(json!({"available":false,"reason":reason}), 31),
+                json!({"available":false,"reason":reason})
+            );
+        }
+        assert_eq!(
+            line(json!({"available":false,"reason":"query_failed"}), 31).as_deref(),
+            Some("- Previous process exit: `unavailable (query_failed)`")
+        );
+        assert_eq!(
+            exit(json!({"available":true,"reason":"none"}), 31),
+            json!({"available":true,"reason":"none"})
+        );
+        // Forged names: an invented reason, a reason that does not name its
+        // code, an unavailable reason outside the list. An unknown importance
+        // is dropped; free text never appears.
+        for forged in [
+            json!({"available":true,"reason":"sample_user","reason_code":3}),
+            json!({"available":true,"reason":"crash","reason_code":3}),
+            json!({"available":true,"reason":"crash"}),
+            json!({"available":false,"reason":"sample_user"}),
+            json!({"reason":"crash","reason_code":4}),
+            json!("crash"),
+        ] {
+            assert!(exit(forged.clone(), 31).is_null(), "{forged}");
+            assert_eq!(line(forged, 31), None);
+        }
         assert_eq!(
             exit(
-                json!({"available":true,"reason":"crash","status":1_u64 << 40,"importance":"Top App"})
+                json!({"available":true,"reason":"crash","reason_code":4,"importance":"opaque_token",
+                "status":1_u64 << 40}),
+                31
             ),
-            json!({"available":true,"reason":"crash"})
+            json!({"available":true,"reason":"crash","reason_code":4})
         );
-        assert!(exit(json!("crash")).is_null());
+        assert_eq!(
+            exit(
+                json!({"available":true,"reason":"unrecognized","reason_code":99}),
+                37
+            ),
+            json!({"available":true,"reason":"unrecognized","reason_code":99})
+        );
     }
 
     #[test]

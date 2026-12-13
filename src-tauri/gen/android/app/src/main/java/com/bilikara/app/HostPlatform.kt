@@ -17,12 +17,20 @@ internal class HostPlatform(private val activity: AppCompatActivity,
   private val diagnostics: HostWebViewDiagnostics = HostWebViewDiagnostics(activity),
   private val wifiDetection: HostWifiDetection? = null,
   private val cameraPermission: CameraPermission? = null,
-  private val openVideo: (Intent) -> Unit = activity::startActivity) {
+  private val openVideo: (Intent) -> Unit = activity::startActivity,
+  exitHistory: ProcessExitReport.History = systemExitHistory(activity)) {
   private var installed = false
   private val updater = HostUpdate(activity)
   private val diagnosticExports = HostExports.Diagnostics(activity)
+  private val platformEnvironment =
+    PlatformEnvironment(Build.VERSION.SDK_INT, { activity.packageName }, exitHistory, ::environment)
+  /** The exit history query never runs on the WebView message thread. */
+  private val exitQueries = java.util.concurrent.Executors.newSingleThreadExecutor()
 
-  fun close() = diagnosticExports.close()
+  fun close() {
+    diagnosticExports.close()
+    exitQueries.shutdownNow()
+  }
 
   fun install(webView: WebView, origin: String): Boolean {
     if (installed) return true
@@ -58,6 +66,21 @@ internal class HostPlatform(private val activity: AppCompatActivity,
           runCatching { reply.postMessage(result.toString()) }
         }
         if (cameraPermission == null) respond(null, "permission_unavailable") else cameraPermission.request(::respond)
+        return@addWebMessageListener
+      }
+      if (action == "previous-exit") {
+        exitQueries.execute {
+          val data = runCatching { platformEnvironment.previousExit() }
+            .getOrElse { JSONObject().put("available", false).put("reason", "query_failed") }
+          activity.runOnUiThread {
+            // Reply only to the Host document that asked, while it is still loaded.
+            val current = Uri.parse(webView.url ?: "")
+            if (activity.isFinishing || activity.isDestroyed || current.scheme != expected.scheme ||
+              current.authority != expected.authority || current.path !in listOf("/", "/index.html")) return@runOnUiThread
+            result.put("ok", true).put("data", data)
+            runCatching { reply.postMessage(result.toString()) }
+          }
+        }
         return@addWebMessageListener
       }
       if (input.optString("action") == "install-update") {
@@ -167,7 +190,7 @@ internal class HostPlatform(private val activity: AppCompatActivity,
             }
             JSONObject()
           }
-          "environment" -> environment()
+          "environment" -> platformEnvironment.environment()
           "webview-diagnostics" -> { diagnostics.show(webView); JSONObject().put("shown", true) }
           "get-update-preferences" -> updatePreferences()
           "save-update-preferences" -> saveUpdatePreferences(input.getJSONObject("preferences"))
@@ -199,19 +222,16 @@ internal class HostPlatform(private val activity: AppCompatActivity,
       .put("webview_package", webView?.packageName ?: "unknown")
       .put("webview_version", webView?.versionName ?: "unknown")
       .put("debug_build", BuildConfig.DEBUG).put("diagnostics_export", true)
-      .put("previous_exit", previousExit())
   }
 
-  private fun previousExit(): JSONObject {
-    val sdk = Build.VERSION.SDK_INT
-    val exits = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) runCatching {
-      activity.getSystemService(android.app.ActivityManager::class.java)
-        .getHistoricalProcessExitReasons(activity.packageName, 0, 8)
+  companion object {
+    /** ApplicationExitInfo history (API 30+; ProcessExitReport.query never asks earlier). */
+    fun systemExitHistory(activity: AppCompatActivity) = ProcessExitReport.History { packageName, max ->
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) emptyList()
+      else activity.getSystemService(android.app.ActivityManager::class.java)
+        .getHistoricalProcessExitReasons(packageName, 0, max)
         .map { ProcessExitReport.Exit(it.processName, it.reason, it.status, it.importance, it.timestamp) }
-    }.getOrNull() else emptyList()
-    // The system service can refuse the query; report that, not an empty history.
-    if (exits == null) return JSONObject().put("available", false).put("reason", "query_failed")
-    return ProcessExitReport.report(sdk, activity.packageName, exits, System.currentTimeMillis())
+    }
   }
 
   private fun updatePreferences(): Any {
