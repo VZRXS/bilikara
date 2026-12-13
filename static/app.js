@@ -9897,6 +9897,7 @@ function renderCategoryBrowseView(appending = false) {
     }
   }
   if (!selected) {
+    window.BilikaraCatalogCategories?.revealStrip(tabs, null);
     window.BilikaraBrowseSearch?.reset(view.querySelector("[data-category-browse-search]"));
     return;
   }
@@ -9910,6 +9911,7 @@ function renderCategoryBrowseView(appending = false) {
     const active = tabs.querySelector(".active");
     if (active) active.disabled = state.categoryBrowseLoading;
   } else if (tabs) {
+    window.BilikaraCatalogCategories?.holdStrip(tabs);
     tabs.innerHTML = "";
     const backButton = createCategoryBrowseBackCard();
     backButton.disabled = false;
@@ -9929,6 +9931,8 @@ function renderCategoryBrowseView(appending = false) {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
     loading: state.categoryBrowseLoading, translate: t,
   });
+  // After the search bar has wrapped the strip, so the strip has its final width.
+  window.BilikaraCatalogCategories?.revealStrip(tabs, selected.id);
 }
 
 async function loadCategoryBrowse({ categoryId = state.categoryBrowseSelectedId, query = state.categoryBrowseQuery, append = false } = {}) {
