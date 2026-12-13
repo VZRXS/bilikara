@@ -4258,6 +4258,12 @@ fn cast_session_ends_survive_a_host_restart_in_the_diagnostics_export() {
             .error()
             .is_none()
     );
+    // The new process loads the file on its writer thread.
+    with_app(|app| {
+        app.cast_session_ends_settle();
+        Ok(())
+    })
+    .unwrap();
     let after = ends();
     assert_eq!(summary(&after), expected);
     assert!(with_app(|app| Ok(app.native_diagnostics()["cast"].is_null())).unwrap());
@@ -4569,8 +4575,13 @@ fn a_blocked_session_end_write_does_not_hold_up_the_handback() {
     let hook: WriteHook = Arc::new(move |path: &Path| {
         if path == target {
             let _ = entered.send(());
-            let _ = wait_release.lock().unwrap().recv();
+            // Bounded, so a failure before the release cannot hang the cleanup.
+            let _ = wait_release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
         }
+        true
     });
     BEFORE_WRITE.lock().unwrap().push(hook.clone());
     let end_session = || {
@@ -4618,4 +4629,133 @@ fn a_blocked_session_end_write_does_not_hold_up_the_handback() {
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|e| e["reason"] == "cast_live_rejected"));
     assert!(entries[0]["at_unix_ms"].as_u64() <= entries[1]["at_unix_ms"].as_u64());
+}
+
+#[test]
+fn shutdown_keeps_the_directory_until_the_session_end_writer_drains() {
+    use crate::app_state::cast::session_ends::{BEFORE_WRITE, WriteHook};
+    use crate::native_host_storage::NativeHostStorage;
+    use std::sync::mpsc;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(120, false);
+    let directory = host.context.directory.clone();
+    let (entered, wait_entered) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel::<()>();
+    let wait_release = Arc::new(Mutex::new(wait_release));
+    let target = directory.clone();
+    let hook: WriteHook = Arc::new(move |path: &Path| {
+        if path == target {
+            let _ = entered.send(());
+            // Bounded, so a failure before the release cannot hang the cleanup.
+            let _ = wait_release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        }
+        true
+    });
+    BEFORE_WRITE.lock().unwrap().push(hook.clone());
+    let operation = cast_for_recovery(&host);
+    with_app(|app| {
+        app.native().cast.phase = Phase::Active;
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(operation, Some("cast_live_rejected".into()));
+    wait_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    // Shut down while the writer is blocked inside its write.
+    let shutdown = std::thread::spawn(|| {
+        crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 })
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    // The AppState lock is free while the writer drains...
+    let started = Instant::now();
+    let _ = crate::execute_app_state(AppStateRequest::Snapshot { schema_version: 1 });
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    // ...and no other owner can take the directory before it has finished.
+    assert!(!shutdown.is_finished());
+    assert!(NativeHostStorage::open(&directory).is_err());
+    release.send(()).unwrap();
+    shutdown.join().unwrap();
+    BEFORE_WRITE
+        .lock()
+        .unwrap()
+        .retain(|other| !Arc::ptr_eq(other, &hook));
+    let (storage, _) = NativeHostStorage::open(&directory).unwrap();
+    drop(storage);
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("cast-session-ends.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["entries"][0]["reason"], "cast_live_rejected");
+}
+
+#[test]
+fn an_export_waits_for_a_slow_initial_load_outside_the_app_state_lock() {
+    use crate::app_state::cast::session_ends::{BEFORE_LOAD, WriteHook};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // Host fixture directories are serialized by the lock above.
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let wait_release = Arc::new(Mutex::new(wait_release));
+    let hook: WriteHook = Arc::new(move |path: &Path| {
+        if path.to_string_lossy().contains("cast-session-")
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == ".tmp")
+        {
+            // Bounded, so a failure before the release cannot hang the cleanup.
+            let _ = wait_release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        }
+        true
+    });
+    BEFORE_LOAD.lock().unwrap().push(hook.clone());
+    let host = Host::with_storage(120, false);
+    let context = host.context.clone();
+    let identity = host.identity.clone();
+    let export = std::thread::spawn(move || {
+        let started = Instant::now();
+        let (request, _) =
+            crate::native_host::diagnostics::capture(&context, &identity, &json!({})).unwrap();
+        (
+            started.elapsed(),
+            request.cast_session_ends.unwrap().value(),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    // While the export waits for the load, Host operations proceed.
+    let started = Instant::now();
+    host.snapshot();
+    with_app(|app| Ok(app.native_diagnostics())).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "{:?}",
+        started.elapsed()
+    );
+    let (elapsed, report) = export.join().unwrap();
+    assert!(elapsed >= Duration::from_millis(400), "{elapsed:?}");
+    assert_eq!(report["loading"], true);
+    release.send(()).unwrap();
+    with_app(|app| {
+        app.cast_session_ends_settle();
+        Ok(())
+    })
+    .unwrap();
+    BEFORE_LOAD
+        .lock()
+        .unwrap()
+        .retain(|other| !Arc::ptr_eq(other, &hook));
+    let report = with_app(|app| Ok(app.native_diagnostics()["cast_session_ends"].clone())).unwrap();
+    assert_eq!(report["available"], true);
+    assert!(report.get("loading").is_none());
 }

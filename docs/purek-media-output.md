@@ -410,9 +410,14 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
 投屏会话的结束摘要另存于同目录的 `cast-session-ends.json`，只用于诊断，进程重启后仍能导出（运行时诊断 `diagnostics.cast_session_ends`）：
 
 - 写入时机：会话因错误结束且没有自动恢复（`ended`）、自动重连耗尽进入等待网络（`waiting_network`）、等待网络到期断开（`wait_expired`）。用户主动断开不写。
-- 内容：事件、墙钟时间、结束原因、阶段、结束机制、去掉构建后缀的版本号，以及最后一次归档会话的最多 12 条阶段摘要。阶段摘要只保留 `stage`、`at_ms`、`attempt`、`elapsed_ms`、`transport_error`、`http_status`、`upnp_code`、`disposition`。记录是类型化的：名称必须与投屏 trace 的分类词表完全一致（`dlna::diagnostics::history::vocabulary`，由 trace 自身使用的枚举生成），数字按字段类型解析，版本号必须是 `主.次.修订` 加可选的预发布和构建标识。写入和读回用同一套校验；不在词表里的原因记为 `unknown`，其他不合格内容整条丢弃。不保存设备地址、URL、曲名、正文或凭据。
+- 内容：事件、墙钟时间、结束原因、阶段、结束机制、去掉构建后缀的版本号，以及最后一次归档会话的最多 12 条阶段摘要。阶段摘要只保留 `stage`、`at_ms`、`attempt`、`elapsed_ms`、`transport_error`、`http_status`、`upnp_code`、`disposition`。记录是类型化的：名称必须与投屏 trace 的分类词表完全一致（`dlna::diagnostics::history::vocabulary`，由 trace 自身使用的枚举生成），数字按字段类型解析，版本号只保存 `主.次.修订` 或 `主.次.修订-dev`：预发布标签和构建后缀可以是任意文本，写入时一律去掉，读回时不接受其他形式。三个阶段的过滤规则不同：
+  - 由 trace 构造记录时：词表之外的原因记为 `unknown`；词表之外的阶段丢弃该阶段；词表之外的 `transport_error`、`disposition` 只省略该字段，同一阶段的其他合法字段和数值保留；
+  - 写入前校验整条记录：不合格（例如版本号不是允许的形式）则整条不写；
+  - 读回文件时：任何一条记录不合格，整个文件按受保护处理，不读入、不覆盖。
+
+  不保存设备地址、URL、曲名、正文或凭据。
 - 最多 5 条、文件上限 64 KiB，最旧的先淘汰；不进入主 checkpoint。Ready 之前只记在内存，Ready 后写盘；损坏、超限、未知版本或含未分类内容的原文件不覆盖、不阻止启动，导出显示 `available: false`。桌面导入工具不转换、不校验它。
-- 文件读写只在单独的写入线程中进行（数据目录归属确定后启动），不在 AppState 锁内，也不在投屏交还路径上：AppState 只在锁内追加记录和版本号，写入线程写入最新版本，失败时重试，进程收尾时先写完再退出。
+- 文件读写只在单独的写入线程中进行（数据目录归属确定后启动），不在 AppState 锁内，也不在投屏交还路径上：AppState 只在锁内追加记录和版本号，写入线程写入最新版本，失败时重试（每个版本单独计次），进程收尾时先写完再退出。Shutdown 在释放 AppState 锁之后，先让写入线程写完并结束，再释放数据目录锁，所以旧进程的写入不会覆盖下一个拥有者的文件。导出时在 AppState 锁外等待首次读盘（最多 500 ms），锁内只取不阻塞的快照，仍在读盘时标记 `loading`。
 - 导出：类型化的摘要在脱敏之后插入 `runtime-state.json` 的 `diagnostics.cast_session_ends`（Markdown 和 ZIP 用同一份），而不是给这个键开脱敏例外；其他来源的同名字段仍按通用规则隐藏。
 
 ## 交付模式与拉流

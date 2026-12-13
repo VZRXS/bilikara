@@ -253,6 +253,13 @@ impl AppState {
         }
     }
 
+    /// Waits for the initial load; use it outside the AppState lock.
+    pub(crate) fn cast_session_ends_waiter(&self) -> Option<session_ends::LoadWaiter> {
+        self.cast_session_ends
+            .as_ref()
+            .map(session_ends::Store::load_waiter)
+    }
+
     /// None when this AppState has no native data directory.
     pub(crate) fn cast_session_ends_report(&self) -> Option<session_ends::Report> {
         self.cast_session_ends

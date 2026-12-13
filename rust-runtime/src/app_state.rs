@@ -1226,11 +1226,18 @@ pub struct AppState {
     #[cfg(feature = "native-host")]
     analysis_verification: Option<automatic_volume::VerificationSignal>,
     data: Option<AppStateData>,
+    // Declared before native_storage: dropping AppState drains the session
+    // ends writer before the data directory lock is released.
+    #[cfg(feature = "native-host")]
+    cast_session_ends: Option<cast::session_ends::Store>,
     native_storage: Option<NativeHostStorage>,
     cast_storage: Option<cast::storage::Storage>,
     cast_startup_dirty: bool,
-    #[cfg(feature = "native-host")]
-    cast_session_ends: Option<cast::session_ends::Store>,
+    /// Owners retired by Shutdown. Under the process-wide lock they are kept
+    /// (`defer_retired`) and dropped once that lock is released; a directly
+    /// owned AppState drops them at once, in the same order.
+    retired_native: Vec<RetiredNative>,
+    defer_retired: bool,
     // Process-local startup transaction, completed at Ready or discarded on Shutdown.
     native_startup_pending: bool,
     next_cache_attempt_token: u64,
@@ -1290,6 +1297,8 @@ impl Default for AppState {
             native_storage: None,
             cast_storage: None,
             cast_startup_dirty: false,
+            retired_native: Vec::new(),
+            defer_retired: false,
             #[cfg(feature = "native-host")]
             cast_session_ends: None,
             native_startup_pending: false,
@@ -5941,13 +5950,21 @@ impl AppState {
                 #[cfg(feature = "native-host")]
                 self.notify_analysis(true);
                 let was_initialized = self.data.take().is_some();
-                self.native_storage = None;
+                // Draining the session ends writer may wait for file IO, so the
+                // owners are dropped after the AppState lock is released, the
+                // writer before the data directory lock (RetiredNative).
+                let retired = RetiredNative {
+                    #[cfg(feature = "native-host")]
+                    _session_ends: self.cast_session_ends.take(),
+                    _storage: self.native_storage.take(),
+                };
+                if self.defer_retired {
+                    self.retired_native.push(retired);
+                } else {
+                    drop(retired);
+                }
                 self.cast_storage = None;
                 self.cast_startup_dirty = false;
-                #[cfg(feature = "native-host")]
-                {
-                    self.cast_session_ends = None;
-                }
                 self.native_startup_pending = false;
                 self.internet_remote_peers.clear();
                 self.player_controls.clear();
@@ -6540,6 +6557,17 @@ impl AppStateResponse {
     }
 }
 
+/// A data directory's owners retired by Shutdown. Field order is drop order:
+/// the session ends writer stops (after persisting) before the directory lock
+/// is released, so it never writes into a directory another owner holds.
+#[derive(Debug)]
+struct RetiredNative {
+    // Held only for their drop order; never read.
+    #[cfg(feature = "native-host")]
+    _session_ends: Option<cast::session_ends::Store>,
+    _storage: Option<NativeHostStorage>,
+}
+
 pub fn execute_app_state(request: AppStateRequest) -> AppStateResponse {
     execute_app_state_from(request, QueueActor::Runtime)
 }
@@ -6550,8 +6578,14 @@ fn execute_app_state_from(request: AppStateRequest, actor: QueueActor) -> AppSta
     let Ok(mut state) = state.lock() else {
         return internal_error_response("Rust AppState lock is poisoned");
     };
+    state.defer_retired = true;
     let response = state.execute_from(request, actor);
+    state.defer_retired = false;
+    let retired = std::mem::take(&mut state.retired_native);
     drop(state);
+    // Outside the lock: the session ends writer drains, then the directory
+    // lock is released for the next owner.
+    drop(retired);
     if shutdown {
         let _ = artifact_lifetime::collect_artifacts(None);
     }

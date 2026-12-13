@@ -31,7 +31,10 @@ pub(crate) const MAX_STAGES: usize = 12;
 const MAX_VERSION: usize = 64;
 /// Attempts per version before waiting for a newer record.
 const WRITE_ATTEMPTS: u32 = 3;
+#[cfg(not(test))]
 const RETRY_DELAY: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const RETRY_DELAY: Duration = Duration::from_millis(20);
 /// How long a diagnostics export waits for the initial load.
 const LOAD_WAIT: Duration = Duration::from_millis(500);
 
@@ -140,32 +143,38 @@ struct File {
     entries: VecDeque<Record>,
 }
 
-/// The installed version syntax: `MAJOR.MINOR.PATCH`, then an optional
-/// `-pre.release` and `+build` of ASCII letters, digits and hyphens.
-fn version(value: &str) -> bool {
-    fn identifiers(part: &str) -> bool {
-        part.split('.')
-            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-    }
-    if value.is_empty() || value.len() > MAX_VERSION {
-        return false;
-    }
-    let (rest, build) = value.split_once('+').unwrap_or((value, ""));
-    let (core, pre) = rest.split_once('-').unwrap_or((rest, ""));
-    let numbers: Vec<_> = core.split('.').collect();
+/// `MAJOR.MINOR.PATCH` of up to nine digits each.
+fn version_core(value: &str) -> bool {
+    let numbers: Vec<_> = value.split('.').collect();
     numbers.len() == 3
         && numbers
             .iter()
             .all(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()))
-        && (pre.is_empty() && !rest.ends_with('-') || identifiers(pre))
-        && (build.is_empty() && !value.ends_with('+') || identifiers(build))
 }
 
-/// The installed version label without build decorations (for example
-/// `0.9.0-dev-batch8` from `0.9.0-dev-batch8 (9000016)`), or none.
+/// The only stored version forms: the release core, or the core of a
+/// development build (`0.9.0`, `0.9.0-dev`). Labels and build metadata are
+/// free text (a pre-release or `+build` suffix can carry anything), so they
+/// are never stored.
+fn version(value: &str) -> bool {
+    version_core(value.strip_suffix("-dev").unwrap_or(value))
+}
+
+/// The installed version reduced to a stored form: `0.9.0-dev-batch8 (9000016)`
+/// becomes `0.9.0-dev`, `0.9.0+build` becomes `0.9.0`; a label whose core
+/// is not `MAJOR.MINOR.PATCH` is none.
 pub(crate) fn app_version(raw: Option<String>) -> Option<String> {
-    raw.and_then(|raw| raw.split_whitespace().next().map(str::to_owned))
-        .filter(|label| version(label))
+    let label = raw?.split_whitespace().next()?.to_owned();
+    let label = label.split('+').next()?;
+    let (core, pre) = label.split_once('-').unwrap_or((label, ""));
+    if !version_core(core) || core.len() > MAX_VERSION {
+        return None;
+    }
+    Some(if pre.starts_with("dev") {
+        format!("{core}-dev")
+    } else {
+        core.to_owned()
+    })
 }
 
 fn read(path: &Path) -> io::Result<VecDeque<Record>> {
@@ -250,14 +259,30 @@ impl Inner {
     }
 }
 
-/// Test hook run by the writer before each write of the given directory.
+/// Test hooks for a directory: before each write (returning false makes that
+/// write fail) and before the initial load.
 #[cfg(test)]
-pub(crate) type WriteHook = Arc<dyn Fn(&Path) + Send + Sync>;
+pub(crate) type WriteHook = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 #[cfg(test)]
 pub(crate) static BEFORE_WRITE: Mutex<Vec<WriteHook>> = Mutex::new(Vec::new());
+#[cfg(test)]
+pub(crate) static BEFORE_LOAD: Mutex<Vec<WriteHook>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn run_hooks(hooks: &Mutex<Vec<WriteHook>>, directory: &Path) -> bool {
+    let hooks = hooks.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    // Every hook runs (they may block or count), even after one fails.
+    let mut ok = true;
+    for hook in hooks {
+        ok &= hook(directory);
+    }
+    ok
+}
 
 fn writer(shared: Arc<Shared>, directory: PathBuf) {
     let path = directory.join(FILE);
+    #[cfg(test)]
+    run_hooks(&BEFORE_LOAD, &directory);
     let loaded = read(&path);
     {
         let mut inner = shared.lock();
@@ -281,7 +306,9 @@ fn writer(shared: Arc<Shared>, directory: PathBuf) {
         }
         shared.changed.notify_all();
     }
+    // Consecutive failures of one version; a newer version starts afresh.
     let mut failures = 0;
+    let mut failing_version = 0;
     loop {
         let mut inner = shared.lock();
         while !inner.stop && !inner.pending() {
@@ -303,18 +330,19 @@ fn writer(shared: Arc<Shared>, directory: PathBuf) {
             inner.abandoned = version;
             continue;
         };
+        if version != failing_version {
+            failing_version = version;
+            failures = 0;
+        }
         let stopping = inner.stop;
         drop(inner);
         #[cfg(test)]
-        {
-            let hooks = BEFORE_WRITE
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            for hook in hooks {
-                hook(&directory);
-            }
-        }
+        let result = if run_hooks(&BEFORE_WRITE, &directory) {
+            publish_sidecar(&directory, &path, &bytes)
+        } else {
+            Err(io::Error::other("test write failure"))
+        };
+        #[cfg(not(test))]
         let result = publish_sidecar(&directory, &path, &bytes);
         let mut inner = shared.lock();
         if result.is_ok() {
@@ -350,6 +378,19 @@ pub(crate) struct Report {
 impl Report {
     pub(crate) fn value(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+/// Waits (bounded) for a store's initial load; held outside the AppState lock.
+pub(crate) struct LoadWaiter(Arc<Shared>);
+
+impl LoadWaiter {
+    pub(crate) fn wait(&self) {
+        let inner = self.0.lock();
+        let _ = self
+            .0
+            .changed
+            .wait_timeout_while(inner, LOAD_WAIT, |inner| inner.load == Load::Loading);
     }
 }
 
@@ -419,20 +460,21 @@ impl Store {
         self.shared.changed.notify_all();
     }
 
-    /// Oldest first, for the Host diagnostics export. Waits briefly for the
-    /// initial load, which runs as soon as the directory is owned.
+    /// Oldest first, for the Host diagnostics export. Never waits: it runs
+    /// under the AppState lock, so an export first waits for the initial load
+    /// outside that lock (`load_waiter`).
     pub(crate) fn report(&self) -> Report {
         let inner = self.shared.lock();
-        let (inner, _) = self
-            .shared
-            .changed
-            .wait_timeout_while(inner, LOAD_WAIT, |inner| inner.load == Load::Loading)
-            .unwrap_or_else(|p| p.into_inner());
         Report {
             available: inner.load == Load::Available,
             loading: inner.load == Load::Loading,
             entries: inner.entries.clone(),
         }
+    }
+
+    /// A handle to wait for the initial load without the AppState lock.
+    pub(crate) fn load_waiter(&self) -> LoadWaiter {
+        LoadWaiter(self.shared.clone())
     }
 
     #[cfg(test)]
@@ -503,7 +545,7 @@ mod tests {
             reason: reason.into(),
             stage: Some("delivery_confirmation".into()),
             end_mechanism: Some("delivery_stalled".into()),
-            app_version: Some("0.9.0-dev+b1".into()),
+            app_version: Some("0.9.0-dev".into()),
             stages: vec![stage()],
         }
     }
@@ -562,6 +604,11 @@ mod tests {
             ("app_version", "0.9"),
             ("app_version", "0.9.0-"),
             ("app_version", "0.9.0-a..b"),
+            // A label or build suffix can carry free text; only the core
+            // (and the -dev marker) is ever stored.
+            ("app_version", "0.9.0-sampleuser"),
+            ("app_version", "0.9.0-dev+192.0.2.1"),
+            ("app_version", "0.9.0-dev-batch8"),
         ] {
             let mut bad = record("cast_receiver_stalled", 2);
             match field {
@@ -582,7 +629,8 @@ mod tests {
         // Legitimate controls: a SOAP action stage, zero values, a prerelease
         // version and every typed field.
         let mut good = record("cast_receiver_stalled", 0);
-        good.app_version = Some("0.9.0-dev-batch8".into());
+        good.app_version = app_version(Some("0.9.0-dev-batch8 (9000016)".into()));
+        assert_eq!(good.app_version.as_deref(), Some("0.9.0-dev"));
         good.stages[0].at_ms = Some(0);
         good.stages[0].http_status = Some(500);
         good.stages[0].upnp_code = Some(0);
@@ -607,6 +655,7 @@ mod tests {
             // Shape-valid but not classified: an address, a credential-like
             // stage, an IPv4 "version", a user name and a text number.
             ("untyped", br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"fd00::1","stage":"Cookie:example","app_version":"192.0.2.1","stages":[{"stage":"sample_user","attempt":"opaque_token","http_status":"sample_body"}]}]}"#.to_vec()),
+            ("version-suffix", br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"timeout","app_version":"0.9.0-sampleuser+192.0.2.1"}]}"#.to_vec()),
             ("unclassified", br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"sample_user"}]}"#.to_vec()),
             ("large", vec![b' '; LIMIT as usize + 1]),
         ] {
@@ -633,8 +682,13 @@ mod tests {
         let hook: WriteHook = Arc::new(move |path: &Path| {
             if path == target {
                 let _ = entered.send(());
-                let _ = wait_release.lock().unwrap().recv();
+                // Bounded, so a failure before the release cannot hang the cleanup.
+                let _ = wait_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
             }
+            true
         });
         BEFORE_WRITE.lock().unwrap().push(hook.clone());
         let store = Store::open(&dir, true);
@@ -665,6 +719,143 @@ mod tests {
             .map(|e| e["at_unix_ms"].as_u64().unwrap())
             .collect();
         assert_eq!(at, [3, 4, 5, 6, 7]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_installed_version_is_reduced_to_its_core_or_the_dev_marker() {
+        for (raw, stored) in [
+            ("0.9.0", Some("0.9.0")),
+            ("0.9.0-dev-batch8 (9000016)", Some("0.9.0-dev")),
+            ("0.9.0-dev", Some("0.9.0-dev")),
+            ("0.9.0-sampleuser+192.0.2.1", Some("0.9.0")),
+            ("1.2.3+build.5", Some("1.2.3")),
+            ("192.0.2.1", None),
+            ("sample", None),
+            ("", None),
+        ] {
+            assert_eq!(app_version(Some(raw.into())).as_deref(), stored, "{raw}");
+        }
+    }
+
+    #[test]
+    fn stage_facts_drop_only_unclassified_fields() {
+        let facts = |stage, error, disposition| StageFacts {
+            stage,
+            at_ms: 0,
+            attempt: 1,
+            elapsed_ms: Some(0),
+            transport_error: error,
+            http_status: Some(503),
+            upnp_code: None,
+            disposition,
+        };
+        let kept =
+            StageRecord::from_facts(&facts("Play", Some("opaque_token"), "sample_user")).unwrap();
+        assert_eq!(kept.transport_error, None);
+        assert_eq!(kept.disposition, None);
+        assert_eq!(
+            (kept.at_ms, kept.attempt, kept.http_status),
+            (Some(0), Some(1), Some(503))
+        );
+        assert!(
+            StageRecord::from_facts(&facts("sample_user", Some("timeout"), "applied")).is_none()
+        );
+        let full = StageRecord::from_facts(&facts("Play", Some("timeout"), "applied")).unwrap();
+        assert_eq!(
+            (full.transport_error.as_deref(), full.disposition.as_deref()),
+            (Some("timeout"), Some("applied"))
+        );
+    }
+
+    #[test]
+    fn a_newer_version_gets_its_own_write_attempts() {
+        // Version A fails twice; B arrives during A's retry and fails once,
+        // then the disk recovers: B must still be written.
+        let dir = directory("attempts");
+        let (signal, wait_signal) = std::sync::mpsc::channel();
+        let (go, wait_go) = std::sync::mpsc::channel::<()>();
+        let wait_go = Arc::new(Mutex::new(wait_go));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let target = dir.clone();
+        let counter = calls.clone();
+        let hook: WriteHook = Arc::new(move |path: &Path| {
+            if path != target {
+                return true;
+            }
+            let call = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if call == 2 {
+                let _ = signal.send(());
+                // Bounded, so a failure before the release cannot hang the cleanup.
+                let _ = wait_go
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+            call > 3
+        });
+        BEFORE_WRITE.lock().unwrap().push(hook.clone());
+        let store = Store::open(&dir, true);
+        store.record(record("cast_receiver_stalled", 1));
+        wait_signal.recv().unwrap();
+        store.record(record("cast_receiver_unreachable", 2));
+        go.send(()).unwrap();
+        store.settle();
+        drop(store);
+        BEFORE_WRITE
+            .lock()
+            .unwrap()
+            .retain(|other| !Arc::ptr_eq(other, &hook));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(reopen(&dir)["entries"].as_array().unwrap().len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_slow_initial_load_never_blocks_the_report() {
+        let dir = directory("slow-load");
+        fs::write(
+            dir.join(FILE),
+            br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"timeout"}]}"#,
+        )
+        .unwrap();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let wait_release = Arc::new(Mutex::new(wait_release));
+        let target = dir.clone();
+        let hook: WriteHook = Arc::new(move |path: &Path| {
+            if path == target {
+                // Bounded, so a failure before the release cannot hang the cleanup.
+                let _ = wait_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+            true
+        });
+        BEFORE_LOAD.lock().unwrap().push(hook.clone());
+        let store = Store::open(&dir, true);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            store.snapshot(),
+            json!({"available":false,"loading":true,"entries":[]})
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            started.elapsed()
+        );
+        // The bounded wait is for callers outside the AppState lock.
+        let started = std::time::Instant::now();
+        store.load_waiter().wait();
+        assert!(started.elapsed() >= LOAD_WAIT);
+        release.send(()).unwrap();
+        store.load_waiter().wait();
+        assert_eq!(store.snapshot()["entries"].as_array().unwrap().len(), 1);
+        drop(store);
+        BEFORE_LOAD
+            .lock()
+            .unwrap()
+            .retain(|other| !Arc::ptr_eq(other, &hook));
         fs::remove_dir_all(dir).unwrap();
     }
 }

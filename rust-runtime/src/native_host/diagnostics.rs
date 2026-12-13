@@ -484,6 +484,11 @@ pub(super) fn capture(
 ) -> Result<(DiagnosticRequest, Option<crate::dlna::diagnostics::Report>), ApiError> {
     let collect_started = std::time::Instant::now();
     let aria2_available = context.desktop && context.aria2().is_some();
+    // The saved session end summaries load right after startup; wait (bounded)
+    // for that here, outside the AppState lock, not inside the capture below.
+    if let Some(waiter) = with_app(|app| Ok(app.cast_session_ends_waiter()))? {
+        waiter.wait();
+    }
     let (snapshot, native, events, cache_policy, cast_report, installed_version, session_ends) =
         with_app(|app| {
             app.native_authorize(identity, true)?;
