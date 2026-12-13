@@ -677,6 +677,12 @@ fn build_markdown(inputs: MarkdownInputs<'_>) -> String {
     ) {
         lines.push(format!("- Source commit: `{commit}` (`{origin}`)"));
     }
+    if let Some(exit) = system.get("previous_process_exit") {
+        lines.push(format!(
+            "- Previous process exit: `{}`",
+            previous_exit_label(exit)
+        ));
+    }
     lines.extend([
         format!("- System: `{}`", text_field(system, "system")),
         format!(
@@ -909,6 +915,29 @@ fn browser_label(browser: Option<&Value>) -> String {
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_owned()
+}
+
+/// One Environment line, for example
+/// `low_memory · importance cached · status 0 · 31 min before this report`.
+fn previous_exit_label(exit: &Value) -> String {
+    let reason = exit["reason"].as_str().unwrap_or("unknown");
+    if exit["available"] != true {
+        return format!("unavailable ({reason})");
+    }
+    if reason == "none" {
+        return "none recorded".to_owned();
+    }
+    let mut parts = vec![reason.to_owned()];
+    if let Some(importance) = exit["importance"].as_str() {
+        parts.push(format!("importance {importance}"));
+    }
+    if let Some(status) = exit["status"].as_i64() {
+        parts.push(format!("status {status}"));
+    }
+    if let Some(age) = exit["ended_ms_before_report"].as_u64() {
+        parts.push(format!("{} min before this report", age / 60_000));
+    }
+    parts.join(" · ")
 }
 
 fn text_field(value: &Value, key: &str) -> String {
@@ -1148,6 +1177,41 @@ mod tests {
 
         assert!(markdown.contains("| Tool | Installed | Version | State | Message |"));
         assert!(markdown.contains("legacy BBDown prewarm failed"));
+    }
+
+    #[test]
+    fn environment_reports_the_previous_process_exit_in_one_line() {
+        let empty = json!({});
+        let logs = BTreeMap::new();
+        let render = |exit: Option<Value>| {
+            let mut system = json!({"generated_at":"2026-12-13T06:53:44Z","app_version":"0.9.0","system":"Android 17"});
+            if let Some(exit) = exit {
+                system["previous_process_exit"] = exit;
+            }
+            build_markdown(MarkdownInputs {
+                system: &system,
+                tools_and_tasks: &empty,
+                policy: &empty,
+                runtime: &empty,
+                disk: &empty,
+                connectivity: &empty,
+                exports: &json!([]),
+                internet_remote: &json!([]),
+                logs: &logs,
+            })
+        };
+        assert!(!render(None).contains("Previous process exit"));
+        assert!(
+            render(Some(json!({"available":false,"reason":"api_unavailable"})))
+                .contains("- Previous process exit: `unavailable (api_unavailable)`")
+        );
+        assert!(
+            render(Some(json!({"available":true,"reason":"none"})))
+                .contains("- Previous process exit: `none recorded`")
+        );
+        assert!(render(Some(json!({"available":true,"reason":"low_memory","reason_code":3,"status":0,
+            "importance":"cached","ended_ms_before_report":1_860_000})))
+            .contains("- Previous process exit: `low_memory · importance cached · status 0 · 31 min before this report`"));
     }
 
     #[test]

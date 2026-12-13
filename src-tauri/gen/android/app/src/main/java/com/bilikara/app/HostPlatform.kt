@@ -199,6 +199,19 @@ internal class HostPlatform(private val activity: AppCompatActivity,
       .put("webview_package", webView?.packageName ?: "unknown")
       .put("webview_version", webView?.versionName ?: "unknown")
       .put("debug_build", BuildConfig.DEBUG).put("diagnostics_export", true)
+      .put("previous_exit", previousExit())
+  }
+
+  private fun previousExit(): JSONObject {
+    val sdk = Build.VERSION.SDK_INT
+    val exits = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) runCatching {
+      activity.getSystemService(android.app.ActivityManager::class.java)
+        .getHistoricalProcessExitReasons(activity.packageName, 0, 8)
+        .map { ProcessExitReport.Exit(it.processName, it.reason, it.status, it.importance, it.timestamp) }
+    }.getOrNull() else emptyList()
+    // The system service can refuse the query; report that, not an empty history.
+    if (exits == null) return JSONObject().put("available", false).put("reason", "query_failed")
+    return ProcessExitReport.report(sdk, activity.packageName, exits, System.currentTimeMillis())
   }
 
   private fun updatePreferences(): Any {

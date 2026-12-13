@@ -30,6 +30,11 @@ signed release. The technical bootstrap names `android-alpha.html` and
   actual package version, WebView package/version and browser facts. Python is
   explicitly not applicable. Connectivity checks target Bilibili, GitHub and the
   release mirror with bounded timeouts, not D1 scans. Existing sanitizers remain.
+  On API 30+ it also reports why the previous main process ended
+  (`ApplicationExitInfo`: reason name, status, importance at exit and how long
+  before the report), from enumerated names and numbers only; the system
+  description and process names are never copied. Earlier releases report the
+  record as unavailable.
 - Internet Remote uses the **same frontend, room lifecycle and Rust protocol**
   as desktop. The native adapter connects already-validated commands to native
   queue/player/catalog/Gacha/rating services. Peer identity, replay/generation

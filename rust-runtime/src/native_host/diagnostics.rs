@@ -259,8 +259,46 @@ fn environment(body: &Value, timestamp: f64, installed_version: Option<&str>) ->
             safe_text(&platform["webview_version"])
         ));
     }
+    // Android reports why its previous main process ended (ProcessExitReport.kt).
+    if let Some(exit) = previous_exit(&platform["previous_exit"]) {
+        system["previous_process_exit"] = exit;
+    }
     add_source_commit(&mut system, SOURCE_COMMIT, SOURCE_COMMIT_ORIGIN);
     system
+}
+
+/// The previous main-process exit an Android shell reports: enumerated names
+/// and bounded numbers only. Any other field or a free-text value is dropped,
+/// so a system description, process name or path never reaches the export.
+fn previous_exit(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let name = |field: &str| {
+        object.get(field)?.as_str().filter(|text| {
+            !text.is_empty()
+                && text.len() <= 40
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+    };
+    let available = object.get("available")?.as_bool()?;
+    let mut exit = json!({"available":available,"reason":name("reason")?});
+    if let Some(importance) = name("importance") {
+        exit["importance"] = json!(importance);
+    }
+    for field in ["reason_code", "status"] {
+        if let Some(number) = object
+            .get(field)
+            .and_then(Value::as_i64)
+            .filter(|n| n.unsigned_abs() <= 1 << 20)
+        {
+            exit[field] = json!(number);
+        }
+    }
+    if let Some(age) = object.get("ended_ms_before_report").and_then(Value::as_u64) {
+        exit["ended_ms_before_report"] = json!(age);
+    }
+    Some(exit)
 }
 
 fn add_source_commit(system: &mut Value, commit: Option<&str>, origin: Option<&str>) {
@@ -1108,6 +1146,42 @@ mod tests {
         assert!(!value["system"].as_str().unwrap().is_empty());
         assert_eq!(value["browser"]["user_agent"], "Android WebViewTest");
         assert!(value["browser"].get("secret").is_none());
+    }
+
+    #[test]
+    fn android_previous_process_exit_keeps_names_and_numbers_only() {
+        let exit = |previous: Value| {
+            environment(
+                &json!({"browser":{},"native_environment":{"previous_exit":previous}}),
+                1.0,
+                None,
+            )["previous_process_exit"]
+                .clone()
+        };
+        assert_eq!(
+            exit(
+                json!({"available":true,"reason":"freezer","reason_code":14,"status":-9,"importance":"cached",
+                "ended_ms_before_report":60000,"description":"killed com.bilikara.app.alpha /data/user/0",
+                "process_name":"com.bilikara.app.alpha"})
+            ),
+            json!({"available":true,"reason":"freezer","reason_code":14,"status":-9,"importance":"cached",
+                "ended_ms_before_report":60000})
+        );
+        assert_eq!(
+            exit(json!({"available":false,"reason":"api_unavailable"})),
+            json!({"available":false,"reason":"api_unavailable"})
+        );
+        // A free-text reason, an out-of-range number or a missing field drops
+        // the value rather than copying it.
+        assert!(exit(json!({"available":true,"reason":"Process com.bilikara killed"})).is_null());
+        assert!(exit(json!({"reason":"crash"})).is_null());
+        assert_eq!(
+            exit(
+                json!({"available":true,"reason":"crash","status":1_u64 << 40,"importance":"Top App"})
+            ),
+            json!({"available":true,"reason":"crash"})
+        );
+        assert!(exit(json!("crash")).is_null());
     }
 
     #[test]
