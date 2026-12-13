@@ -1029,6 +1029,8 @@ html[data-host-layout="portrait"] .bbdown-login-badge.is-logged:focus-visible .b
 }
 html[data-host-layout="portrait"] .bbdown-login-badge[data-logout-armed="true"] { color: var(--red); background: var(--danger-btn-bg); }
 html[data-host-layout="portrait"] .settings-workspace-head { display: flex; align-items: center; gap: 12px; }
+/* The phone Settings page keeps its own back-and-title header. */
+html[data-host-layout="portrait"] .settings-find { display: none; }
 html[data-host-layout="portrait"] .android-settings-back {
   display: inline-flex;
   align-items: center;

@@ -1,3 +1,8 @@
+// Rendered checks for the adopted desktop UI run-5 items on the real native Host
+// (desktop) and the native alpha (Android phone Host and LAN Remote): the
+// category strip keeps the selected cover in view (07), the pool weights sit on
+// their own sides with selection counts in the column heads (09), the
+// audience-screen map (13) and the settings finder (14).
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
@@ -589,4 +594,111 @@ test('13 desktop map accepts a reported origin of zero', {skip, timeout: 120000}
   const by = Object.fromEntries(m.screens.map(screen => [screen.id, screen]));
   assert.equal(m.hidden, false, JSON.stringify(m));
   assert.ok(by.laptop.x < by.tv.x && Math.abs(by.laptop.y - by.tv.y) < 1 && Math.abs(by.laptop.w - by.tv.w) < 1, JSON.stringify(m));
+});
+
+// 14 · Settings finder -------------------------------------------------------
+
+async function openSettings(page) {
+  await page.locator('[data-host-workspace="settings"]').click();
+  await page.locator('#host-workspace-settings').waitFor({state: 'visible'});
+  await frames(page);
+}
+
+const finder = page => page.evaluate(() => {
+  const head = document.querySelector('#host-workspace-settings .settings-workspace-head');
+  const trigger = document.getElementById('settings-find-trigger');
+  const panel = document.getElementById('settings-find-panel');
+  const title = head.querySelector('h2').getBoundingClientRect(), button = trigger.getBoundingClientRect();
+  const rect = panel.getBoundingClientRect();
+  return {hidden: panel.hidden, expanded: trigger.getAttribute('aria-expanded'), active: document.activeElement?.id || document.activeElement?.className,
+    results: [...panel.querySelectorAll('.settings-find-result')].map(node => ({
+      title: node.querySelector('.settings-find-result-title').textContent, meta: node.querySelector('.settings-find-result-meta')?.textContent || ''})),
+    empty: panel.querySelector('.settings-find-empty')?.textContent || '',
+    groups: [...document.querySelectorAll('#host-workspace-settings .settings-workspace-body > .settings-section')]
+      .filter(section => !section.hidden && section.getClientRects().length).map(section => section.querySelector('h3').textContent.trim()),
+    beside: button.left >= title.right && button.top < title.bottom && button.bottom > title.top - 24,
+    height: button.height, panel: {left: rect.left, right: rect.right, bottom: rect.bottom},
+    rects: {title: [title.left, title.top, title.right, title.bottom], button: [button.left, button.top, button.right, button.bottom]},
+    animation: getComputedStyle(panel).animationName, viewport: innerWidth};
+});
+
+test('14 desktop settings finder locates fields from the header in every language', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  await openSettings(page);
+  for (const [width, height] of [[1440, 900], [900, 700], [700, 600]]) {
+    await page.setViewportSize({width, height});
+    for (const language of LANGUAGES) {
+      await page.evaluate(language => setLanguage(language), language);
+      await page.locator('#settings-find-trigger').click();
+      let f = await finder(page);
+      const detail = JSON.stringify({width, language, ...f});
+      assert.deepEqual([f.hidden, f.expanded, f.active], [false, 'true', 'settings-find-input'], detail);
+      assert.ok(f.beside && f.height === 44, detail);
+      assert.deepEqual(f.results.map(r => r.title), f.groups, 'groups come first');
+      assert.ok(f.groups.length >= 4, detail);
+      assert.ok(f.panel.left >= 0 && f.panel.right <= f.viewport, detail);
+      assert.equal(f.animation, 'none', 'reduced motion opens without animation');
+      const [label, group] = await page.evaluate(() => [t('service.diagnostics'), t('service.advancedSettings')]);
+      await page.locator('#settings-find-input').fill(label.slice(0, 2));
+      f = await finder(page);
+      assert.ok(f.results.some(r => r.title === label && r.meta === group), JSON.stringify({width, language, f}));
+      await page.locator('#settings-find-input').fill(label);
+      await page.locator('#settings-find-input').press('Enter');
+      await frames(page);
+      const located = await page.evaluate(label => {
+        const node = [...document.querySelectorAll('#host-workspace-settings .cache-panel-label')].find(n => n.textContent.trim() === label);
+        const row = node.closest('.cache-panel-row'), body = document.querySelector('#host-workspace-settings .settings-workspace-body');
+        const r = row.getBoundingClientRect(), b = body.getBoundingClientRect(), focused = document.activeElement;
+        return {marked: row.classList.contains('is-find-target'), inside: r.top >= b.top - 1 && r.bottom <= b.bottom + 1,
+          focusInRow: row.contains(focused) && focused !== node, help: Boolean(focused.closest('.cache-advanced-info')),
+          control: focused.matches('button, input, select')};
+      }, label);
+      assert.deepEqual(located, {marked: true, inside: true, focusInRow: true, help: false, control: true}, JSON.stringify({width, language, located}));
+      f = await finder(page);
+      assert.deepEqual([f.hidden, f.expanded], [true, 'false']);
+      // Rows with several settings focus the matched label's own control.
+      for (const [key, id] of [['settings.requesterDisplayLabel', 'requester-display-style'], ['service.resetOffset', 'reset-offset-checkbox']]) {
+        const text = await page.evaluate(key => t(key), key);
+        await page.locator('#settings-find-trigger').click();
+        await page.locator('#settings-find-input').fill(text);
+        await page.locator('#settings-find-input').press('Enter');
+        await frames(page);
+        assert.equal(await page.evaluate(() => document.activeElement.id), id, JSON.stringify({width, language, text}));
+      }
+    }
+  }
+  // Keyboard: arrows move through results; a group result focuses its heading; Escape returns.
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.evaluate(() => setLanguage('zh'));
+  await page.locator('#settings-find-trigger').click();
+  await page.locator('#settings-find-input').press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.classList.contains('settings-find-result')), true);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-find-input');
+  await page.locator('#settings-find-input').fill('播放与下载');
+  await page.locator('#settings-find-input').press('Enter');
+  await frames(page);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-playback-title');
+  await page.locator('#settings-find-trigger').click();
+  await page.locator('#settings-find-input').fill('zzzz');
+  assert.equal((await finder(page)).empty, '没有匹配的设置');
+  await page.keyboard.press('Escape');
+  const closed = await finder(page);
+  assert.deepEqual([closed.hidden, closed.active], [true, 'settings-find-trigger']);
+  // The mark is brief.
+  await page.waitForFunction(() => !document.querySelector('#host-workspace-settings .is-find-target'), null, {timeout: 3000});
+});
+
+test('14 settings finder opens with motion only when allowed and stays off phone pages', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop', {reducedMotion: 'no-preference'});
+  await openSettings(page);
+  await page.locator('#settings-find-trigger').click();
+  assert.equal((await finder(page)).animation, 'settings-find-in');
+  await page.mouse.click(20, 880);
+  assert.equal((await finder(page)).hidden, true, 'an outside press closes the finder');
+  const phone = await open(t, 'phone', {width: 390, height: 844});
+  await phone.page.locator('[data-android-page="my"]').click();
+  await phone.page.locator('#android-open-settings').click();
+  await phone.page.locator('#host-workspace-settings').waitFor({state: 'visible'});
+  assert.equal(await phone.page.locator('.settings-find').evaluate(node => getComputedStyle(node).display), 'none');
 });

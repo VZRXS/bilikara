@@ -11125,6 +11125,136 @@ body.is-tauri-fullscreen-active .left-column {
   border-bottom: 1px solid var(--line);
 }
 
+/* The settings finder sits beside the bilingual title; the title keeps its
+   original block rhythm (no gap between the eyebrow and the heading). */
+:root:not([data-host-layout="portrait"]) .settings-workspace-head.host-peer-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  row-gap: 0;
+  align-items: center;
+}
+
+/* Settings finder: beside the bilingual title, it lists the visible groups and
+   locates a group or field in place. The panel uses the shared floating
+   surface; the list is its only scroll owner. */
+.settings-find {
+  position: relative;
+}
+
+.settings-find-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+
+.settings-find-panel:not([hidden]) {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 48px));
+  max-height: min(420px, 62vh);
+  padding: 10px;
+}
+
+.settings-find-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--input-bg);
+  color: var(--ink);
+}
+
+.settings-find-results {
+  --field-focus-shadow: inset 0 0 0 var(--focus-spread) var(--accent-soft-hover);
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.settings-find-result {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.settings-find-result:focus-visible {
+  background: var(--accent-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .settings-find-result:hover {
+    background: var(--accent-soft);
+  }
+}
+
+.settings-find-result-meta {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.settings-find-empty {
+  margin: 0;
+  padding: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* The located row or group heading is marked briefly. */
+.settings-workspace-body .cache-panel-row.is-find-target,
+.settings-workspace-body .settings-section-heading.is-find-target {
+  border-radius: 10px;
+  background: var(--accent-soft);
+  /* Extends the mark past the row's text sideways, inside the card's inset,
+     without moving it; rows already have vertical padding. */
+  box-shadow: -8px 0 0 var(--accent-soft), 8px 0 0 var(--accent-soft);
+}
+
+.settings-workspace-body .settings-section-heading.is-find-target {
+  box-shadow: 0 0 0 6px var(--accent-soft);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-workspace-body .cache-panel-row,
+  .settings-workspace-body .settings-section-heading {
+    transition: background-color 400ms ease, box-shadow 400ms ease;
+  }
+
+  .settings-find-panel:not([hidden]) {
+    animation: settings-find-in 120ms ease-out;
+  }
+
+  @keyframes settings-find-in {
+    from { opacity: 0; transform: translateY(-3px); }
+  }
+}
+
 .settings-workspace-body {
   --settings-section-gap: 16px;
   min-height: 0;

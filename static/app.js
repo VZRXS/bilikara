@@ -1360,6 +1360,7 @@ function setLanguage(language) {
   invalidateLanguageSensitiveRenderCache();
   applyStaticI18n();
   window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigModal, t);
+  window.BilikaraSettingsFind?.refresh();
   announceStaticI18n();
   renderLanguageSwitch();
   render();
@@ -24335,6 +24336,7 @@ elements.clearHistoryButton?.addEventListener("click", (event) => {
   });
 });
 
+window.BilikaraSettingsFind?.install({ root: document.getElementById("host-workspace-settings"), t });
 window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-workspace-history"),
   request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }) });
 

@@ -1018,6 +1018,17 @@
               <h2 id="workspace-settings-heading" data-host-workspace-heading tabindex="-1"
                 data-i18n="settings.title">设置</h2>
             </div>
+            <div class="settings-find" data-settings-find>
+              <button type="button" class="toolbar-button ui-icon ui-icon-search settings-find-trigger" id="settings-find-trigger"
+                aria-expanded="false" aria-controls="settings-find-panel"><span data-i18n="settings.find">查找设置</span></button>
+              <div class="settings-find-panel" id="settings-find-panel" role="dialog" aria-label="查找设置"
+                data-i18n-aria-label="settings.find" hidden>
+                <input type="search" class="settings-find-input" id="settings-find-input" autocomplete="off" enterkeyhint="search"
+                  placeholder="输入设置名称" aria-label="输入设置名称" aria-controls="settings-find-results"
+                  data-i18n-placeholder="settings.findPlaceholder" data-i18n-aria-label="settings.findPlaceholder">
+                <div class="settings-find-results" id="settings-find-results"></div>
+              </div>
+            </div>
           </header>
 
           <div class="settings-workspace-body">
@@ -2405,6 +2416,7 @@
   <script src="/default-audio-track.js" defer></script>
   <script src="/host-observation-clock.js" defer></script>
   <script src="/play-stats.js" defer></script>
+  <script src="/settings-find.js" defer></script>
   <script src="/gatcha-dice.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/cast-self-test.js" defer></script>
