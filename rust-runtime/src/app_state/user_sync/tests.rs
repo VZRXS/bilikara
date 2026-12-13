@@ -99,6 +99,164 @@ fn remote_names_are_private_in_snapshots_even_when_readable() {
     }
 }
 
+// Previous names are grouped only when they are written the same: NFC as the
+// profiles store it, without surrounding whitespace. Names that look or read
+// differently stay separate entries.
+#[test]
+fn past_name_key_keeps_visibly_different_names_apart() {
+    assert_eq!(past_name_key("VZRXS"), past_name_key(" VZRXS "));
+    assert_eq!(past_name_key("e\u{301}"), past_name_key("\u{e9}"));
+    for (a, b) in [
+        ("歌手①", "歌手1"),
+        ("ＶＺＲＸＳ", "VZRXS"),
+        ("vzrxs", "VZRXS"),
+        ("👩\u{200d}🔬", "👩🔬"),
+        ("kevin\u{200b}", "kevin"),
+    ] {
+        assert_ne!(past_name_key(a), past_name_key(b), "{a:?} / {b:?}");
+    }
+}
+
+#[cfg(feature = "native-host")]
+fn past_names_app(users: &[&str]) -> (AppState, Vec<String>) {
+    let mut app = AppState::default();
+    app.native_execute(AppStateRequest::Initialize {
+        schema_version: 1,
+        state: serde_json::from_value(json!({"session_users": users,
+            "session_started_at":1,"updated_at":1,"session_played_file":"native.json"}))
+        .unwrap(),
+    })
+    .unwrap();
+    let members = app.native_snapshot(true).unwrap()["session_user_entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .collect();
+    let store = app.sync_runtime().unwrap();
+    store.root = "https://example.invalid".into();
+    store.login(Some("42".into()), "pending");
+    store.account_mut().unwrap().allow_remote_names = true;
+    (app, members)
+}
+
+#[cfg(feature = "native-host")]
+fn named(i: usize, name: &str, last_used_at: u64) -> Singer {
+    Singer {
+        display_name: name.into(),
+        last_used_at,
+        ..singer(i)
+    }
+}
+
+// Two devices can each create a profile for the same name. The Remote list
+// shows that name once; a name that only resembles another (①/1, width, case)
+// keeps its own entry, and choosing an entry attributes songs to the profile
+// it stands for, never to a similar one.
+#[cfg(feature = "native-host")]
+#[test]
+fn remote_past_names_list_each_written_name_once_and_keep_attribution() {
+    let (mut app, members) = past_names_app(&["Current", "Other"]);
+    let account = app.sync_runtime().unwrap().account_mut().unwrap();
+    // Already in latest-first order, as the view keeps it.
+    account.view.singers = vec![
+        named(1, "歌手①", 60),
+        named(2, "VZRXS", 50),
+        named(3, "歌手1", 40),
+        named(4, "VZRXS", 30),
+        named(5, "vzrxs", 20),
+        named(6, "ＶＺＲＸＳ", 10),
+    ];
+    account
+        .bindings
+        .insert(members[0].clone(), singer(3).singer_id);
+    account
+        .bindings
+        .insert(members[1].clone(), singer(4).singer_id);
+    assert_eq!(
+        app.remote_past_names(),
+        json!([
+            {"name":"歌手①","requester":"歌手①"},
+            {"name":"VZRXS","requester":"Other"},
+            {"name":"歌手1","requester":"Current"},
+            {"name":"vzrxs","requester":"vzrxs"},
+            {"name":"ＶＺＲＸＳ","requester":"ＶＺＲＸＳ"},
+        ])
+    );
+    // Choosing "歌手①" registers a new member under that name; its song goes to
+    // the 歌手① profile, not to the bound 歌手1 one.
+    let store = app.sync_runtime().unwrap();
+    store.request("item-circled", "member-new", "歌手①", 100);
+    assert_eq!(store.items["item-circled"].singer_id, singer(1).singer_id);
+    // Choosing "VZRXS" claims the member already bound to that same name.
+    store.request("item-bound", &members[1], "VZRXS", 101);
+    assert_eq!(store.items["item-bound"].singer_id, singer(4).singer_id);
+    let view = &store.account_mut().unwrap().view;
+    let used = |i: usize| {
+        view.singers
+            .iter()
+            .find(|s| s.singer_id == singer(i).singer_id)
+            .map(|s| (s.display_name.clone(), s.last_used_at))
+            .unwrap()
+    };
+    assert_eq!(
+        used(3),
+        ("歌手1".into(), 40),
+        "the similar profile is untouched"
+    );
+    assert_eq!(
+        used(2),
+        ("VZRXS".into(), 50),
+        "the unbound same name is untouched"
+    );
+    assert_eq!(view.singers.len(), 6);
+}
+
+// A member bound to an older profile, then a newer profile with the same name
+// pulled from another Host: the Host choice offers the bound profile, so
+// confirming it keeps the binding instead of failing with already_bound.
+#[cfg(feature = "native-host")]
+#[test]
+fn host_past_names_keep_a_present_members_binding() {
+    let (mut app, members) = past_names_app(&["VZRXS"]);
+    let member = members[0].clone();
+    let account = app.sync_runtime().unwrap().account_mut().unwrap();
+    account.view.singers = vec![named(2, "VZRXS", 50), named(4, "VZRXS", 30)];
+    account.bindings.insert(member.clone(), singer(4).singer_id);
+    let chosen = {
+        let account = app.sync_store().unwrap().shared_account().unwrap();
+        account
+            .view
+            .past_names(|s| {
+                account
+                    .bindings
+                    .iter()
+                    .any(|(m, p)| *p == s.singer_id && app.sync_member_present(m))
+            })
+            .iter()
+            .map(|s| s.singer_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(chosen, [singer(4).singer_id]);
+    let version = app.native_snapshot(true).unwrap()["session_users_version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The newer profile cannot take over the member's binding.
+    let error = app
+        .sync_bind(&singer(2).singer_id, &version, Some(&member), 100)
+        .unwrap_err();
+    assert_eq!(error.status, 409);
+    app.sync_bind(&singer(4).singer_id, &version, Some(&member), 100)
+        .unwrap();
+    let store = app.sync_runtime().unwrap();
+    let account = store.account_mut().unwrap();
+    assert_eq!(account.bindings[&member], singer(4).singer_id);
+    assert_eq!(account.view.singers.len(), 2);
+    store.request("item-next", &member, "VZRXS", 101);
+    assert_eq!(store.items["item-next"].singer_id, singer(4).singer_id);
+}
+
 fn singer(i: usize) -> Singer {
     Singer {
         singer_id: format!("00000000-0000-4000-8000-{i:012}"),

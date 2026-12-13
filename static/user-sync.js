@@ -195,7 +195,8 @@
   function render() {
     if (!dialog.open || !info || !info.view) return;
     const kind = choosing ? "singers" : tab.value;
-    const rows = info.view[kind];
+    // Choosing lists each previous name once (Rust past_names); management lists every profile.
+    const rows = choosing ? (info.past_names || info.view.singers) : info.view[kind];
     const perPage = 30;
     page = Math.min(page, Math.max(0, Math.ceil(rows.length / perPage) - 1));
     clear(content);
@@ -203,7 +204,8 @@
     byId("user-sync-title").textContent = tr(choosing ? "past" : "manage");
     tab.hidden = choosing;
     byId("user-sync-clear").hidden = choosing;
-    byId("user-sync-limit").hidden = kind !== "singers" || rows.length < 30;
+    // Capacity counts stored profiles; choosing may list fewer (same names once).
+    byId("user-sync-limit").hidden = kind !== "singers" || info.view.singers.length < 30;
     if (!rows.length) {const empty=document.createElement("p");empty.dataset.i18n="userSync.empty";empty.textContent=tr("empty");content.appendChild(empty);}
     rows.slice(page * perPage, (page + 1) * perPage).forEach(item => {
       const row = document.createElement("div");

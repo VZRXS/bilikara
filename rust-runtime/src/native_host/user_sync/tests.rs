@@ -330,3 +330,53 @@ fn two_hosts_with_local_d1() {
     drop(b);
     command(json!({"command":"shutdown"}));
 }
+
+// The Host "choose a previous name" dialog lists each written name once:
+// a present member's bound profile when there is one, else the most recently
+// used profile. Width and case variants stay separate; management still sees
+// every profile.
+#[test]
+fn host_past_names_list_each_written_name_once() {
+    let mut store = Store::default();
+    store.root = "https://example.invalid".into();
+    store.login(Some("42".into()), "pending");
+    let profile = |i: u64, name: &str| {
+        serde_json::from_value::<crate::app_state::user_sync::Singer>(json!({
+            "singer_id": format!("00000000-0000-4000-8000-{i:012}"),
+            "display_name": name, "name_updated_at": 1, "last_used_at": 100 - i,
+        }))
+        .unwrap()
+    };
+    store.account_mut().unwrap().view.singers = vec![
+        profile(1, "VZRXS"),
+        profile(2, "kevin"),
+        profile(3, "VZRXS"),
+        profile(4, "ＫＥＶＩＮ"),
+    ];
+    store.account_mut().unwrap().bindings.insert(
+        "member".into(),
+        "00000000-0000-4000-8000-000000000003".into(),
+    );
+    let id = |i: u64| format!("00000000-0000-4000-8000-{i:012}");
+    let shown = |value: &Value| -> Vec<(String, String)> {
+        value["past_names"]
+            .as_array()
+            .expect("past_names")
+            .iter()
+            .map(|s| {
+                (
+                    s["display_name"].as_str().unwrap().to_owned(),
+                    s["singer_id"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let absent = summary(&store, &|_| false);
+    assert_eq!(
+        shown(&absent),
+        [("VZRXS", 1), ("kevin", 2), ("ＫＥＶＩＮ", 4)].map(|(n, i)| (n.to_owned(), id(i)))
+    );
+    let present = summary(&store, &|member| member == "member");
+    assert_eq!(shown(&present)[0], ("VZRXS".to_owned(), id(3)));
+    assert_eq!(present["view"]["singers"].as_array().unwrap().len(), 4);
+}

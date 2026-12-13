@@ -60,6 +60,10 @@ test('desktop and Android share private sync settings, singer selection and mana
   for (let i = 2; i <= 30; i++) {
     singers.push({...singer, last_used_at:1, singer_id: '10000000-0000-4000-8000-'+String(i).padStart(12,'0'), display_name: '歌手 '+i});
   }
+  // Another device created a second profile for the same name: 30 profiles,
+  // 29 distinct previous names.
+  singers[29].display_name = singers[28].display_name;
+  const distinctNames = new Set(singers.map(s => s.display_name)).size;
   const cloud={singers,songs:[],sources:[],favlists:[]};
   const calls=[];
   const worker=await localServer(req=>{calls.push(req.method);return {data:cloud};});
@@ -133,7 +137,7 @@ test('desktop and Android share private sync settings, singer selection and mana
       const box = await choices.boundingBox();
       assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 360, JSON.stringify(box));
       assert.deepEqual(await internetNames(), await remote.api('/api/remote/past-names'));
-      assert.equal((await internetNames()).length, singers.length);
+      assert.equal((await internetNames()).length, distinctNames);
       const publicState = await host.api('/api/internet-remote/state');
       assert.equal(publicState.capabilities.past_names, (await remote.api('/api/state')).capabilities.past_names);
       assert.ok(!JSON.stringify(publicState).includes('小梅'));
@@ -197,6 +201,10 @@ test('desktop and Android share private sync settings, singer selection and mana
       assert.match(await page.locator('#user-sync-roster-capacity').innerText(), /30.*关联/);
       assert.equal(await page.locator('#user-sync-pick-capacity').evaluate(el => el.hidden),false);
       await page.locator('#user-sync-roster').click();
+      // Choosing lists each name once, yet the capacity notice counts profiles.
+      await dialog.locator('.user-sync-row').first().waitFor();
+      assert.equal(await dialog.locator('.user-sync-row').count(), distinctNames);
+      assert.equal(await page.locator('#user-sync-limit').isVisible(), true);
       await dialog.locator('.user-sync-row').filter({hasText:'新名字'}).getByText('使用这个名称',{exact:true}).click();
       await page.waitForFunction(()=>document.querySelector('#requester-select').value==='新名字');
       assert.equal((await host.api('/api/state')).session_user_entries.length,1);

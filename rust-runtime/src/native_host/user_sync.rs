@@ -303,10 +303,14 @@ fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
     }
     Ok(())
 }
-fn summary(s: &Store) -> Value {
+fn summary(s: &Store, present: &dyn Fn(&str) -> bool) -> Value {
     let account = s.active.as_ref().and_then(|u| s.accounts.get(u));
     json!({"generation":s.generation,"status":s.label(),
-      "enabled":s.enabled(),"uid":s.active,"view":account.filter(|_|s.enabled()).map(|a|&a.view),"bindings":account.filter(|_|s.enabled()).map(|a|&a.bindings)})
+      "enabled":s.enabled(),"uid":s.active,"view":account.filter(|_|s.enabled()).map(|a|&a.view),"bindings":account.filter(|_|s.enabled()).map(|a|&a.bindings),
+      // The "choose a previous name" list: each name once, preferring the
+      // profile a present room member is already bound to (Rows::past_names).
+      "past_names":account.filter(|_|s.enabled()).map(|a|a.view.past_names(|singer|a.bindings.iter()
+        .any(|(member,profile)|*profile==singer.singer_id && present(member))))})
 }
 pub(super) fn route(
     context: &Arc<HostContext>,
@@ -317,7 +321,10 @@ pub(super) fn route(
     let current = || {
         with_app(|app| {
             app.native_authorize(identity, true)?;
-            Ok(summary(app.sync_store()?))
+            let app = &*app;
+            Ok(summary(app.sync_store()?, &|member| {
+                app.sync_member_present(member)
+            }))
         })
     };
     if *method == Method::GET {

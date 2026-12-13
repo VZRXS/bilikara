@@ -4427,15 +4427,24 @@ impl AppState {
                 .shared_account()
                 .into_iter()
                 .flat_map(move |account| {
-                    account.view.singers.iter().map(move |singer| {
-                        let requester = account
+                    // One entry per previous name (see Rows::past_names); its
+                    // requester is the present member bound to that very
+                    // profile, so choosing it keeps the profile shown.
+                    let member = move |singer: &user_sync::Singer| {
+                        account
                             .bindings
                             .iter()
                             .filter(|(_, profile)| **profile == singer.singer_id)
                             .find_map(|(id, _)| data.user_name_for_id(id))
-                            .unwrap_or(&singer.display_name);
-                        (singer.display_name.as_str(), requester)
-                    })
+                    };
+                    account
+                        .view
+                        .past_names(move |singer| member(singer).is_some())
+                        .into_iter()
+                        .map(move |singer| {
+                            let requester = member(singer).unwrap_or(&singer.display_name);
+                            (singer.display_name.as_str(), requester)
+                        })
                 })
         })
     }

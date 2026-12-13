@@ -9,6 +9,12 @@ impl AppState {
             .map(|d| &d.user_sync)
             .ok_or_else(|| ApiError::invalid("Host not ready"))
     }
+    /// Whether a room member with this id is present (previous-name choices).
+    pub(crate) fn sync_member_present(&self, member: &str) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| data.user_name_for_id(member).is_some())
+    }
     pub(crate) fn sync_runtime(&mut self) -> Result<&mut Store, ApiError> {
         self.data
             .as_mut()

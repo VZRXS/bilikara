@@ -81,11 +81,50 @@ pub(crate) struct Rows {
     pub favlists: Vec<Favlist>,
     pub sources: Vec<Source>,
 }
+/// Previous names that are written the same are listed once. Profiles keep
+/// their own ids (another device may have created one for the same name before
+/// it pulled the first); only the listing compares this key, which keeps every
+/// visible glyph: canonical composition (NFC, as profiles are stored) without
+/// surrounding whitespace. Width, case, compatibility forms and joiners still
+/// tell names apart.
+pub(crate) fn past_name_key(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(name.trim())
+        .into_owned()
+}
 fn latest<T>(rows: &mut Vec<T>, limit: usize, key: impl Fn(&T) -> (u64, &str)) {
     rows.sort_unstable_by(|a, b| key(b).cmp(&key(a)));
     rows.truncate(limit);
 }
 impl Rows {
+    /// One profile per previous name, most recently used name first. Among
+    /// profiles with the same name the one chosen is, deterministically, a
+    /// profile already bound to a present room member (so that binding stays
+    /// usable), else the most recently used one (then the larger id).
+    pub fn past_names(&self, bound: impl Fn(&Singer) -> bool) -> Vec<&Singer> {
+        self.past_name_groups()
+            .into_iter()
+            .map(|group| group.iter().copied().find(|s| bound(s)).unwrap_or(group[0]))
+            .collect()
+    }
+    fn past_name_groups(&self) -> Vec<Vec<&Singer>> {
+        let mut order: Vec<&Singer> = self.singers.iter().collect();
+        order.sort_by(|a, b| (b.last_used_at, &b.singer_id).cmp(&(a.last_used_at, &a.singer_id)));
+        let mut groups: Vec<Vec<&Singer>> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for singer in order {
+            match index.entry(past_name_key(&singer.display_name)) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    groups[*entry.get()].push(singer);
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(groups.len());
+                    groups.push(vec![singer]);
+                }
+            }
+        }
+        groups
+    }
     pub fn count(&self) -> usize {
         self.singers.len() + self.songs.len() + self.favlists.len() + self.sources.len()
     }
