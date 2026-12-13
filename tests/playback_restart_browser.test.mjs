@@ -88,6 +88,9 @@ for (const layout of ['portrait','landscape']) test(`real Remote ${layout} resta
       assert.equal(await menu.locator('button').isDisabled(),true,'Opening the capsule does not enable an unavailable Restart');
       await remote.keyboard.press('Escape');
       await menu.waitFor({state:'hidden'});
+      // The sheet's modal key dispatcher closes only the menu and returns focus to Next.
+      assert.equal(await remote.evaluate(()=>playbackSheetIsOpen()),true,'Escape on the menu keeps the playback sheet');
+      assert.equal(await anchor.evaluate(node=>document.activeElement===node),true);
       const before=commands.length,beforeNext=nextCommands.length;
       const held=await hold({release:false});
       assert.equal(await menu.locator('button').isDisabled(),true,'A real held touch can reveal a disabled Restart');
@@ -113,6 +116,27 @@ for (const layout of ['portrait','landscape']) test(`real Remote ${layout} resta
     await remote.waitForFunction(()=>state.data.player_status?.observed_phase==='playing');
     await anchor.waitFor();
     await remote.waitForFunction(()=>!document.querySelector('[data-control-action="next-track"]').disabled);
+    if(layout==='portrait') {
+      // A confirmation opened above the open menu takes Escape first; the sheet
+      // stays, and the menu (if still open) closes with the next Escape.
+      // Run after media readiness so the Host media gate is not held longer.
+      const commandsBefore=commands.length;
+      await anchor.click({button:'right'});
+      await menu.waitFor({state:'visible'});
+      const confirm=remote.locator('#duplicate-request-dialog');
+      await remote.evaluate(()=>{confirmDuplicateRequest('late duplicate').then(value=>{window.duplicateConfirmed=value;});});
+      await confirm.waitFor({state:'visible'});
+      await remote.keyboard.press('Escape');
+      await confirm.waitFor({state:'hidden'});
+      await remote.waitForFunction(()=>window.duplicateConfirmed===false);
+      assert.equal(await remote.evaluate(()=>playbackSheetIsOpen()),true,'Escape in the confirmation keeps the playback sheet');
+      if(await menu.isVisible()) {
+        await remote.keyboard.press('Escape');
+        await menu.waitFor({state:'hidden'});
+        assert.equal(await remote.evaluate(()=>playbackSheetIsOpen()),true);
+      }
+      assert.equal(commands.length,commandsBefore,'Dismissing the menu and the confirmation sends no player command');
+    }
     const progress=remote.locator('#playback-sheet-seek');
     async function seekToMiddle() {
       await remote.waitForFunction(()=>!document.querySelector('#playback-sheet-seek').disabled);

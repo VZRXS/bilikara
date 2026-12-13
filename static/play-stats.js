@@ -147,7 +147,7 @@ function cardTypes(data) {
   return [...types,"summary"];
 }
 
-function install({t, request, workspace}) {
+function install({t, request, workspace, modal}) {
   const entry = document.getElementById("history-stats-button");
   if (!entry) return;
   translate = t;
@@ -214,6 +214,8 @@ function install({t, request, workspace}) {
     panel.toggleAttribute("data-cover-native-dock", phone);
     if (phone) panel.setAttribute("aria-modal", "true"); else panel.removeAttribute("aria-modal");
     if (phone) panel.showModal(); else panel.show();
+    // Only the phone sheet is modal; the inline desk panel keeps its own keys.
+    if (phone) modal?.opened("playStats"); else modal?.closed("playStats");
   }
   function cancelPendingLoad() {
     dirty = false;
@@ -249,6 +251,9 @@ function install({t, request, workspace}) {
     workspace?.classList.remove("stats-workspace-open");
     if (!workspace) entry.closest(".queue-panel").classList.remove("stats-remote-open");
     if (restoreFocus && entry.getClientRects().length) entry.focus({preventScroll:true});
+    // Report the close after restoring focus: a layer still open above the
+    // entry (for example a later binding sheet) then takes focus back.
+    modal?.closed("playStats");
   }
   function animate(el) {
     if (el.classList.contains("play")) return;
@@ -450,6 +455,13 @@ function install({t, request, workspace}) {
   window.addEventListener("pointerup", e => finishDrag(e.pointerId));
   window.addEventListener("pointercancel", e => finishDrag(e.pointerId));
   window.addEventListener("blur", () => finishDrag());
+  // A page with a modal key dispatcher (Remote) routes Tab and Escape to the
+  // phone sheet while it is the top layer, including its exit animation; the
+  // keydown listener below stays the owner of the inline desk panel and Host.
+  modal?.register("playStats", {
+    rank: 13, native: true, isOpen: () => panel.open && phone, closing: () => exitTimer !== null,
+    root: () => panel, initialFocus: () => panel.querySelector(".icon-close"), escape: () => close(),
+  });
   panel.addEventListener("cancel",e=>{e.preventDefault();close();});
   panel.addEventListener("keydown",e=>{
     if (exitTimer !== null) return;

@@ -97,7 +97,7 @@
     inlineStepRenderers.get(slider)?.(percent);
   }
 
-  function bind({ slider, value, mute, t, getValue, onInput, onCommit, onStep, getAutomatic, onAutomatic, bindInfo, closeInfo }) {
+  function bind({ slider, value, mute, t, getValue, onInput, onCommit, onStep, getAutomatic, onAutomatic, bindInfo, closeInfo, modal }) {
     if (!slider || !value) return;
     const control = slider.parentElement;
     const panel = mute?.closest("#volume-panel, #remote-volume-panel");
@@ -389,6 +389,7 @@
       const scrollers = isRemote ? [...document.querySelectorAll('.playback-sheet-body')]
         .map(element => [element, element.scrollTop, element.scrollLeft]) : [];
       dialog.showModal();
+      modal?.opened("volume");
       value.setAttribute("aria-expanded", "true");
       position();
       for (const [element, top, left] of scrollers) element.scrollTo({top, left, behavior: "instant"});
@@ -421,7 +422,21 @@
       }
     });
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); dismiss(); });
-    dialog.addEventListener("close", () => { uiLease += 1; value.setAttribute("aria-expanded", "false"); });
+    dialog.addEventListener("close", () => {
+      uiLease += 1;
+      value.setAttribute("aria-expanded", "false");
+      modal?.closed("volume");
+    });
+    // A page with a modal key dispatcher (Remote) routes Tab and Escape here
+    // while this dialog is the top layer; it then runs before the keydown
+    // listener above, which stays the owner on pages without one (Host).
+    // The editor stays the top layer through its exit animation (closing), so
+    // a quick second Escape cannot reach the playback sheet below it.
+    modal?.register("volume", {
+      rank: 12, native: true, isOpen: () => dialog.open, closing: () => closing,
+      root: () => dialog, initialFocus: () => close,
+      escape: () => { if (!closeInfo?.()) dismiss(); },
+    });
     let backdropPressed = false;
     const trackBackdropPress = (event) => { backdropPressed = event.target === dialog; };
     dialog.addEventListener("mousedown", trackBackdropPress);

@@ -45,7 +45,8 @@
   }
 
   function create({ anchor, iconSource, getContext, label, onRestart, onBusy, onError,
-    firstUse = null, canShowHint = () => true, alwaysInline = false, hoverHints = false, extraHintControls = [] }) {
+    firstUse = null, canShowHint = () => true, alwaysInline = false, hoverHints = false, extraHintControls = [],
+    handleEscape = true }) {
     if (!anchor || !iconSource) return null;
     const icon = createRestartIcon(iconSource);
     if (!icon) return null;
@@ -406,7 +407,11 @@
     listen(document, "keydown", event => {
       if (!captured) return;
       if (["Enter", " "].includes(event.key) && (popup.contains(event.target) || anchor.contains(event.target))) popup.classList.remove("is-held-open");
-      if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); close({ focus: true }); }
+      // A page with its own modal key dispatcher closes the menu from there, so
+      // a dialog stacked above the menu's sheet keeps Escape.
+      if (event.key === "Escape") {
+        if (handleEscape) { event.preventDefault(); event.stopImmediatePropagation(); close({ focus: true }); }
+      }
       else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) && (popup.contains(event.target) || anchor.contains(event.target))) {
         event.preventDefault(); (document.activeElement === action ? anchor : action).focus();
       } else if (event.key === "Tab") close();
@@ -507,7 +512,7 @@
       refresh();
     }).catch(() => { hintRead = hintSeen = true; });
     refresh();
-    return { refresh, close, destroy() { destroyed = true; window.clearTimeout(hoverTimer); close({ immediate: true }); listeners.abort(); popup.remove(); bubble.remove(); group.before(anchor); group.remove(); anchor.removeAttribute("data-playback-restart-anchor"); anchor.removeAttribute("aria-haspopup"); anchor.removeAttribute("aria-controls"); anchor.removeAttribute("aria-expanded"); anchor.removeAttribute("aria-description"); } };
+    return { refresh, close, isOpen: () => Boolean(captured), destroy() { destroyed = true; window.clearTimeout(hoverTimer); close({ immediate: true }); listeners.abort(); popup.remove(); bubble.remove(); group.before(anchor); group.remove(); anchor.removeAttribute("data-playback-restart-anchor"); anchor.removeAttribute("aria-haspopup"); anchor.removeAttribute("aria-controls"); anchor.removeAttribute("aria-expanded"); anchor.removeAttribute("aria-description"); } };
   }
 
   globalThis.BilikaraPlaybackRestart = Object.freeze({ create, restart, firstUseStore });

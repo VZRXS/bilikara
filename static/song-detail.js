@@ -205,6 +205,8 @@
       ? options.resolveReturnFocus
       : null;
     const onClose = typeof options?.onClose === "function" ? options.onClose : null;
+    // Optional shared modal key dispatcher (Remote): { id, register, opened, closed }.
+    const modal = options?.modal || null;
     const requestButtonClass = stringValue(options?.requestButtonClass);
     const nextButtonClass = stringValue(options?.nextButtonClass);
     if (!container) {
@@ -346,6 +348,7 @@
       root.classList.remove("hidden", "closing");
       root.setAttribute("aria-hidden", "false");
       render(activeItem);
+      modal?.opened(modal.id);
       global.requestAnimationFrame(() => elements.close?.focus({ preventScroll: true }));
       return true;
     }
@@ -378,6 +381,8 @@
           }
         }
         previouslyFocused = null;
+        // After the focus restore above, so a layer still open on top keeps focus.
+        modal?.closed(modal.id);
         onClose?.({ item: closingItem, reason, restoredFocus: restoreFocus });
       };
       if (immediate) {
@@ -425,6 +430,15 @@
     });
     elements.request.addEventListener("click", () => request("tail"));
     elements.next.addEventListener("click", () => request("next"));
+    // With a dispatcher, the detail is a layer until its 220 ms exit ends
+    // (closing); the dispatcher then owns Tab and Escape before this listener.
+    modal?.register(modal.id, {
+      rank: 9.5,
+      isOpen: () => !root.classList.contains("hidden") && root.getAttribute("aria-modal") === "true",
+      closing: () => root.classList.contains("closing"),
+      root: () => root, initialFocus: () => elements.close,
+      escape: () => close(),
+    });
     root.addEventListener("keydown", (event) => {
       if (event.key === "Tab" && root.getAttribute("aria-modal") === "true") {
         const nodes = [...root.querySelectorAll('button,a[href],input,select,textarea,[tabindex]')]

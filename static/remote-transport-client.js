@@ -355,6 +355,15 @@
     renderConnectionCopy();
   }
 
+  // The join gate is a layer of the Remote modal key dispatcher (registered in
+  // remote.js); report its showing and hiding so it ranks by opening order.
+  function reportJoinLayer() {
+    // Pages without the dispatcher (and transport tests) have nothing to report to.
+    if (typeof global.remoteModalOpened !== "function" || typeof global.remoteModalClosed !== "function") return;
+    const hidden = !state.overlay || state.overlay.classList.contains("hidden");
+    (hidden ? global.remoteModalClosed : global.remoteModalOpened)("internetJoin");
+  }
+
   function ensureJoinOverlay() {
     if (state.overlay) return;
     const overlay = document.createElement("div");
@@ -375,6 +384,7 @@
       </div>`;
     document.body.appendChild(overlay);
     state.overlay = overlay;
+    reportJoinLayer();
     state.identityInput = overlay.querySelector('input[name="identity"]');
     state.passwordInput = overlay.querySelector('input[name="password"]');
     state.connectButton = overlay.querySelector('button[type="submit"]');
@@ -794,6 +804,7 @@
         state.diagnostic?.stage("ready");
         void state.diagnostic?.capture();
         state.overlay.classList.add("hidden");
+        reportJoinLayer();
         document.documentElement.dataset.remoteTransport = "internet";
         state.connectButton.disabled = false;
         state.connectButton.removeAttribute("aria-busy");
@@ -1673,6 +1684,7 @@
     resetPeer();
     socket?.close(1000, "Connection failed");
     state.overlay?.classList.remove("hidden");
+    reportJoinLayer();
     state.connectButton && (state.connectButton.disabled = false);
     state.connectButton?.removeAttribute("aria-busy");
     setConnectionStatus(configurationMessage || String(error?.message || error || "连接失败"), true);
@@ -1739,6 +1751,7 @@
     if (!state.password) {
       ensureJoinOverlay();
       state.overlay.classList.remove("hidden");
+      reportJoinLayer();
       return false;
     }
     autoRetryStopped = false;

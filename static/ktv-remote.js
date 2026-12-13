@@ -253,7 +253,7 @@
   // Native dialogs can stack above an existing export/rating modal: the shared
   // Remote modal dispatcher gives Tab and Escape to the most recently opened
   // layer (an open info bubble closes first).
-  modalLayers.register("ktv",{rank:8,isOpen:()=>dialog.open,root:()=>dialog,initialFocus:()=>byId("ktv-remote-close"),escape:()=>exit(true)});
+  modalLayers.register("ktv",{rank:8,native:true,isOpen:()=>dialog.open,root:()=>dialog,initialFocus:()=>byId("ktv-remote-close"),escape:()=>exit(true)});
   async function startScanner(){
     if(!canScan()||view?.session?.status!=="accepted")return;
     await action(scanner.capture,()=>scanner.open());

@@ -43,6 +43,7 @@ test('portrait iOS and Android volume dialogs focus the close button',()=>{
   const open=source.slice(source.indexOf('    function openDialog()'),source.indexOf('    value.addEventListener("click", openDialog)'));
   for(const [hostPlatform,hostLayout,expected] of [['ios','portrait','close'],['android','portrait','close'],['ios','landscape','input'],['desktop','portrait','input']]){
     let focused;
+    const opened=[];
     const noop=()=>{},control=key=>({setAttribute:noop,focus:()=>{focused=key;},select:noop});
     vm.runInNewContext(open+'\nopenDialog();',{
       document:{documentElement:{dataset:{hostPlatform,hostLayout}}}, dialog:{...control(),showModal:noop},
@@ -50,8 +51,11 @@ test('portrait iOS and Android volume dialogs focus the close button',()=>{
       isRemote:false,unavailable:false,uiLease:0,openingPosition:0,draftDirty:false,
       toPosition:Number,getValue:()=>35,t:key=>key,setText:noop,inputValue:()=>35,manualResetDisabled:noop,
       bounded:Number,renderAutomatic:noop,position:noop,
+      // The modal key dispatcher hooks passed by Remote (bind's `modal` option).
+      modal:{opened:id=>opened.push(id)},
     });
     assert.equal(focused,expected,`${hostPlatform} ${hostLayout}`);
+    assert.deepEqual(opened,['volume'],`${hostPlatform} ${hostLayout} reports the open editor to the dispatcher`);
   }
 });
 
@@ -890,6 +894,9 @@ test('Remote cast volume reads the projected capability and cancels queued write
     };
     window.volumeErrors = [];
     window.setFormMessage = message => volumeErrors.push(message);
+    // The playback metadata popover is not part of this fixture; the modal key
+    // dispatcher below only asks it to close.
+    window.closePlaybackMetadataPopover = () => false;
     window.remoteVolumeCommitDebounceMs = 160;
     window.playerSettingsEchoSuppressMs = 1000;
   }, {html: read('remote.html'), strings: dictionary.en});
@@ -907,6 +914,8 @@ test('Remote cast volume reads the projected capability and cancels queued write
     section('function renderRemoteVolumeControls(', 'function renderRemoteKeyShiftControls('),
     section('function clearRemoteVolumeCommitTimer(', 'function hasLocalSplitMedia('),
     section('let remoteContextualInfoPositionFrame', 'elements.playbackSheetSummaryCopy?.addEventListener('),
+    // The shared modal key dispatcher: Remote registers the volume editor with it.
+    section('function trapFocusWithin(', 'registerRemoteModal("binding"'),
     section('document.addEventListener("click", (event) => {\n  if (\n    state.playbackMetadataPopoverField',
       'document.addEventListener("keydown"'),
     section('globalThis.BilikaraVolumeControl?.bind({', 'elements.remoteKeyShiftPanel?.addEventListener('),

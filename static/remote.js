@@ -230,6 +230,7 @@ const state = {
   playbackSheetTransitionSequence: 0,
   playbackSheetScrollLock: null,
   ratingPromptElement: null,
+  ratingPromptClosingElement: null,
   ratingPromptItem: null,
   ratingPromptItems: null,
   ratingPromptActiveTab: "current",
@@ -1942,10 +1943,10 @@ function renderRemoteIdentity() {
       identityModal.classList.add("hidden");
       identityModal.classList.remove("closing");
       syncRemoteShellInert();
+      remoteModalClosed("identity");
     };
     identityModal.inert = true;
     identityModal.classList.add("closing");
-    remoteModalClosed("identity");
     const animation = prefersReducedMotion() ? null : identityModal.querySelector(".remote-identity-card")?.getAnimations()
       .find((entry) => entry.animationName === "scale-to-center-card");
     if (animation) animation.finished.then(finish, finish);
@@ -2664,7 +2665,8 @@ function closeRatingPrompt({ submit = false, restoreFocus = true, trigger = null
   root.querySelector('[role="dialog"]')?.setAttribute("aria-modal", "false");
 
   state.ratingPromptElement = null;
-  remoteModalClosed("rating");
+  // The leaving card stays the rating layer (closing) until it is removed.
+  state.ratingPromptClosingElement = root;
   state.ratingPromptItem = null;
   state.ratingPromptItems = null;
   state.ratingPromptActiveTab = "current";
@@ -2677,8 +2679,13 @@ function closeRatingPrompt({ submit = false, restoreFocus = true, trigger = null
 
   const animation = root.querySelector(".rating-card")?.getAnimations()
     .find((entry) => entry.animationName === "scale-to-center-card");
-  if (animation) animation.finished.catch(() => {}).then(() => root.remove());
-  else root.remove();
+  const removeRoot = () => {
+    root.remove();
+    if (state.ratingPromptClosingElement === root) state.ratingPromptClosingElement = null;
+    remoteModalClosed("rating");
+  };
+  if (animation) animation.finished.catch(() => {}).then(removeRoot);
+  else removeRoot();
 
   if (
     restoreFocus
@@ -5522,6 +5529,7 @@ function initSearchDetailController() {
     requestButtonClass: "primary-button",
     nextButtonClass: "secondary-button",
     resolveReturnFocus: resolveRequestDetailReturnFocus,
+    modal: { id: "songDetail", register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed },
     onClose: () => {
       state.activeRequestDetailOwner = "";
     },
@@ -7684,7 +7692,6 @@ function openBindingSheet(intent, payload) {
 function closeBindingSheet() {
   const opener = state.bindingIntent?.focusElement;
   state.bindingSheetOpen = false;
-  remoteModalClosed("binding");
   state.bindingIntent = null;
   state.bindingAccordion.video = false;
   state.bindingAccordion.audio = false;
@@ -7696,6 +7703,7 @@ function closeBindingSheet() {
       return;
     }
     elements.bindingSheet.classList.add("hidden");
+    remoteModalClosed("binding");
     elements.bindingSheetVideoOptions.innerHTML = "";
     elements.bindingSheetAudioOptions.innerHTML = "";
     renderBindingAccordion();
@@ -7759,7 +7767,6 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
 
 function closeGatchaFavlistSheet() {
   state.gatchaFavlistSheetOpen = false;
-  remoteModalClosed("gatchaFavlist");
   state.gatchaFavlistIntent = null;
   elements.gatchaFavlistSheet.classList.remove("is-open");
   elements.gatchaFavlistSheet.setAttribute("aria-hidden", "true");
@@ -7768,6 +7775,7 @@ function closeGatchaFavlistSheet() {
       return;
     }
     elements.gatchaFavlistSheet.classList.add("hidden");
+    remoteModalClosed("gatchaFavlist");
     elements.gatchaFavlistSheetOptions.innerHTML = "";
   }, 280);
 }
@@ -7928,7 +7936,6 @@ async function openPoolConfigSheet() {
 
 function closePoolConfigSheet() {
   state.poolConfigSheetOpen = false;
-  remoteModalClosed("poolConfig");
   state.poolConfigSaving = false;
   elements.poolConfigSheet?.classList.remove("is-open");
   elements.poolConfigSheet?.setAttribute("aria-hidden", "true");
@@ -7937,6 +7944,7 @@ function closePoolConfigSheet() {
       return;
     }
     elements.poolConfigSheet?.classList.add("hidden");
+    remoteModalClosed("poolConfig");
     state.poolConfigData = null;
     poolConfigSetMessage("");
   }, 280);
@@ -8056,7 +8064,6 @@ function openReorderConfirmSheet(intent) {
 
 function closeReorderConfirmSheet() {
   state.reorderConfirmSheetOpen = false;
-  remoteModalClosed("reorderConfirm");
   state.reorderConfirmIntent = null;
   elements.reorderConfirmSheet?.classList.remove("is-open");
   elements.reorderConfirmSheet?.setAttribute("aria-hidden", "true");
@@ -8065,6 +8072,7 @@ function closeReorderConfirmSheet() {
       return;
     }
     elements.reorderConfirmSheet?.classList.add("hidden");
+    remoteModalClosed("reorderConfirm");
     if (elements.reorderConfirmSheetText) {
       elements.reorderConfirmSheetText.textContent = "";
     }
@@ -10351,7 +10359,7 @@ rescanDialog?.addEventListener("close", () => {
 });
 // The scan sheet joins the shared modal key dispatcher: it owns Tab and
 // Escape only while it is the most recently opened layer still open.
-registerRemoteModal("rescan", {rank: 9, isOpen: () => Boolean(rescanDialog?.open),
+registerRemoteModal("rescan", {rank: 9, native: true, isOpen: () => Boolean(rescanDialog?.open),
   root: () => rescanDialog, initialFocus: () => document.getElementById("remote-rescan-close"),
   escape: () => closeRescan()});
 // The camera never runs in the background; a sheet still open on return resumes it.
@@ -10737,6 +10745,7 @@ globalThis.BilikaraVolumeControl?.bind({
   getAutomatic: () => state.data?.automatic_volume,
   bindInfo: (region) => bindRemoteContextualInfo(region),
   closeInfo: () => closeRemoteContextualInfo(),
+  modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed },
   onInput: (percent) => setRemoteVolumeSettings({
     volumePercent: percent,
     isMuted: currentRemoteMuted(),
@@ -10995,6 +11004,7 @@ let restartControlSync = null;
 playbackRestartMenu = globalThis.BilikaraPlaybackRestart?.create({
   firstUse: globalThis.BilikaraPlaybackRestart.firstUseStore?.("remote") || null,
   canShowHint: () => playbackSheetIsOpen() && !anotherRemoteModalIsOpen() && !playbackSheetGesture?.active,
+  handleEscape: false, // The playback layer of the modal key dispatcher closes it.
   anchor: elements.playerControlPanel.querySelector('[data-control-action="next-track"]'),
   iconSource: elements.playerControlPanel.querySelector('[data-control-action="seek-relative"][data-delta="-15"]'),
   getContext: remoteRestartContext, label: t,
@@ -11221,7 +11231,8 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
   }
 });
 
-window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { headers: clientHeaders(), signal }) });
+window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { headers: clientHeaders(), signal }),
+  modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed } });
 
 window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
 window.addEventListener("resize", positionDuplicateDialog);
@@ -11511,24 +11522,46 @@ function trapFocusWithin(root, event, preferredElement = null) {
 // to tell it is open, its root, its first control and its Escape action, and
 // reports when it opens and closes. Tab and Escape go only to the layer that
 // opened last among those still open, never by focus position or class name.
-// A layer whose opening was not reported (none today) sits below reported
-// ones, ordered by rank. The store lives on the function so layers that open
-// while this script is still loading are recorded before registration.
+// Native dialogs opened with showModal() render in the top layer and make the
+// rest of the page inert, so every open native layer sits above every div
+// layer, even one that opened later (for example a late binding sheet behind
+// the scan dialog). Within each group the latest opening wins. A layer whose
+// opening was not reported (none today) sits below reported ones, ordered by
+// rank. The store lives on the function so layers that open while this script
+// is still loading are recorded before registration.
+// Layers with an exit animation stay open until it has finished and report
+// their closing only then. Those that define closing() (volume, playStats,
+// historyExport, identity, rating, songDetail and the four bottom sheets until
+// .hidden) absorb Tab and Escape while they are the top and leaving, so a
+// quick second press cannot reach the layer below. The playback sheet has no
+// closing(): it stays open through its gesture exit and another Escape only
+// settles the same close. duplicate, rescan and ktv close at once, and the
+// join gate has no exit. Every Remote <dialog> and aria-modal surface is
+// registered here (tests/remote_modal_inventory.test.mjs keeps the list).
 function remoteModalStore() {
   return remoteModalStore.value || (remoteModalStore.value = {layers: new Map(), openedAt: new Map(), sequence: 0});
 }
 function registerRemoteModal(id, spec) {
-  remoteModalStore().layers.set(id, {id, rank: 0, lastFocus: null, ...spec});
+  remoteModalStore().layers.set(id, {id, rank: 0, native: false, lastFocus: null, ...spec});
 }
 function openRemoteModalLayers() {
   const store = remoteModalStore();
   const order = layer => store.openedAt.get(layer.id) ?? -1;
   return [...store.layers.values()]
     .filter(layer => layer.isOpen())
-    .sort((a, b) => (order(a) - order(b)) || (a.rank - b.rank));
+    .sort((a, b) => (Number(a.native) - Number(b.native)) || (order(a) - order(b)) || (a.rank - b.rank));
+}
+// A div layer inside an ancestor made inert by another layer (for example a
+// binding sheet in #remote-shell under the rename dialog) cannot take focus,
+// so it does not take the keys either; it keeps its opening record and
+// becomes the top again when the covering layer closes. A layer's own inert
+// root while it is leaving does not count, and native dialogs keep priority.
+function remoteModalCovered(layer) {
+  if (layer.native) return false;
+  return Boolean(layer.root?.()?.parentElement?.closest("[inert]"));
 }
 function topRemoteModal() {
-  const layers = openRemoteModalLayers();
+  const layers = openRemoteModalLayers().filter(layer => !remoteModalCovered(layer));
   return layers[layers.length - 1] || null;
 }
 function remoteModalOpened(id) {
@@ -11558,6 +11591,11 @@ document.addEventListener("keydown", event => {
   if (event.key !== "Tab" && event.key !== "Escape") return;
   const top = topRemoteModal();
   if (!top) return;
+  if (top.closing?.()) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
   if (event.key === "Tab") {
     const root = top.root?.();
     if (!root) return; // A layer without its own focus loop keeps native Tab.
@@ -11571,35 +11609,63 @@ document.addEventListener("keydown", event => {
   if (closePlaybackMetadataPopover({ restoreFocus: true }) || closeRemoteContextualInfo()) return;
   top.escape();
 }, true);
-registerRemoteModal("binding", {rank: 1, isOpen: () => Boolean(state.bindingSheetOpen),
+// The bottom sheets drop their open flag when they start to slide out and add
+// .hidden when the slide ends; they count as open (and closing) until then.
+const sheetVisible = sheet => Boolean(sheet && !sheet.classList.contains("hidden"));
+registerRemoteModal("binding", {rank: 1, isOpen: () => sheetVisible(elements.bindingSheet),
+  closing: () => !state.bindingSheetOpen,
   root: () => elements.bindingSheet, initialFocus: () => elements.bindingSheetClose, escape: () => closeBindingSheet()});
-registerRemoteModal("gatchaFavlist", {rank: 2, isOpen: () => Boolean(state.gatchaFavlistSheetOpen),
+registerRemoteModal("gatchaFavlist", {rank: 2, isOpen: () => sheetVisible(elements.gatchaFavlistSheet),
+  closing: () => !state.gatchaFavlistSheetOpen,
+  root: () => elements.gatchaFavlistSheet, initialFocus: () => elements.gatchaFavlistSheetClose,
   escape: () => closeGatchaFavlistSheet()});
-registerRemoteModal("poolConfig", {rank: 3, isOpen: () => Boolean(state.poolConfigSheetOpen),
+registerRemoteModal("poolConfig", {rank: 3, isOpen: () => sheetVisible(elements.poolConfigSheet),
+  closing: () => !state.poolConfigSheetOpen,
+  root: () => elements.poolConfigSheet, initialFocus: () => elements.poolConfigSheetClose,
   escape: () => closePoolConfigSheet()});
-registerRemoteModal("reorderConfirm", {rank: 4, isOpen: () => Boolean(state.reorderConfirmSheetOpen),
+registerRemoteModal("reorderConfirm", {rank: 4, isOpen: () => sheetVisible(elements.reorderConfirmSheet),
+  closing: () => !state.reorderConfirmSheetOpen,
+  root: () => elements.reorderConfirmSheet, initialFocus: () => elements.reorderConfirmSheetClose,
   escape: () => closeReorderConfirmSheet()});
-// The audio variant popover lives inside the playback sheet and closes first.
+// The replay menu and the audio variant popover live inside the playback sheet
+// and close before the sheet itself. The replay menu leaves Escape to this layer.
 registerRemoteModal("playback", {rank: 5, isOpen: () => playbackSheetIsOpen(),
   root: () => elements.playbackSheetPanel, initialFocus: () => elements.playbackSheetCollapse,
   escape: () => {
-    if (state.audioVariantBarExpanded) setAudioVariantPopoverOpen(false, { restoreFocus: true });
+    if (playbackRestartMenu?.isOpen()) playbackRestartMenu.close({ focus: true });
+    else if (state.audioVariantBarExpanded) setAudioVariantPopoverOpen(false, { restoreFocus: true });
     else closePlaybackSheet();
   }});
-registerRemoteModal("rating", {rank: 6, isOpen: () => Boolean(state.ratingPromptElement),
-  root: () => state.ratingPromptElement, initialFocus: () => state.ratingPromptElement?.querySelector(".rating-close"),
+// A closing rating card stays in the document until its exit animation ends.
+registerRemoteModal("rating", {rank: 6,
+  isOpen: () => Boolean(state.ratingPromptElement || state.ratingPromptClosingElement),
+  closing: () => !state.ratingPromptElement,
+  root: () => state.ratingPromptElement || state.ratingPromptClosingElement,
+  initialFocus: () => state.ratingPromptElement?.querySelector(".rating-close"),
   escape: () => closeRatingPrompt({ submit: false })});
-registerRemoteModal("historyExport", {rank: 7, isOpen: () => Boolean(elements.historyExportDialog?.open),
+registerRemoteModal("historyExport", {rank: 7, native: true, isOpen: () => Boolean(elements.historyExportDialog?.open),
+  closing: () => Boolean(elements.historyExportDialog?.classList.contains("closing")),
   root: () => elements.historyExportDialog, initialFocus: () => elements.historyExportClose,
   escape: () => closeHistoryExportDialog()});
-registerRemoteModal("duplicate", {rank: 10, isOpen: () => Boolean(elements.duplicateDialog?.open),
+registerRemoteModal("duplicate", {rank: 10, native: true, isOpen: () => Boolean(elements.duplicateDialog?.open),
   root: () => elements.duplicateDialog, initialFocus: () => elements.duplicateDialog?.querySelector("[autofocus]"),
   escape: () => elements.duplicateDialog.close("cancel")});
 // Registration cannot be dismissed; Escape there only ends a rename.
-registerRemoteModal("identity", {rank: 11,
-  isOpen: () => remoteIdentityModalIsOpen() && !elements.remoteIdentityModal.classList.contains("closing"),
+registerRemoteModal("identity", {rank: 11, isOpen: () => remoteIdentityModalIsOpen(),
+  closing: () => elements.remoteIdentityModal.classList.contains("closing"),
   root: () => elements.remoteIdentityModal, initialFocus: () => elements.remoteIdentityInput,
   escape: () => closeRemoteIdentityRename()});
+// The public room join gate (remote-transport-client.js) cannot be dismissed:
+// Tab stays inside it and Escape does nothing. The client reports its
+// showing and hiding; the overlay element is created on first use.
+const internetJoinOverlay = () => document.querySelector(".internet-remote-join-overlay");
+registerRemoteModal("internetJoin", {rank: 14,
+  isOpen: () => Boolean(internetJoinOverlay() && !internetJoinOverlay().classList.contains("hidden")),
+  root: () => internetJoinOverlay(), initialFocus: () => document.getElementById("internet-join-identity"),
+  escape: () => {}});
+// The volume editor (volume-control.js), the phone play statistics sheet
+// (play-stats.js) and the song detail (song-detail.js) register themselves
+// through the modal hooks passed to them above.
 
 function openPlaybackSheet({ animate = true } = {}) {
   if (!state.data || !elements.playbackSheet || anotherRemoteModalIsOpen()) {

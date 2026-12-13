@@ -2345,23 +2345,44 @@ test('a confirmation opened above the scan sheet keeps its own Tab and Escape', 
   await sheet.waitFor({state:'hidden'});
   assert.equal(await confirm.isVisible(), false);
 });
-// Presses Tab (or Shift+Tab) and records where focus lands each time. The focus
-// must move, stay inside the layer that owns the keys, and come back around.
+// The layer's sequential focus order: its focusable, visible controls in
+// document order, with one stop per radio group (the checked radio, else the
+// first), as the browser and the dispatcher's focus loop both use it.
+async function focusOrder(page, layerId) {
+  return page.evaluate(layerId => {
+    const root = document.getElementById(layerId);
+    const nodes = [...root.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')]
+      .filter(node => !node.disabled && !node.hidden && !node.closest('[hidden], .hidden, [inert]')
+        && node.getAttribute('aria-hidden') !== 'true' && node.getClientRects().length
+        && getComputedStyle(node).visibility !== 'hidden');
+    window.keyTrailOrder = nodes.filter(node => {
+      if (node.type !== 'radio' || !node.name) return true;
+      const group = nodes.filter(other => other.type === 'radio' && other.name === node.name);
+      return node === (group.find(other => other.checked) || group[0]);
+    });
+    return window.keyTrailOrder.map(node => node.id || node.className || node.tagName);
+  }, layerId);
+}
+// Presses Tab (or Shift+Tab) and checks every step against the expected focus
+// order: each press moves to the next (previous) control of the layer that owns
+// the keys, from outside to its first (last) control, and wraps at the ends.
+// It presses max(presses, controls + 1) times.
 async function keyTrail(page, layerId, key, presses) {
-  const trail = [];
-  for (let i = 0; i < presses; i++) {
+  const order = await focusOrder(page, layerId);
+  assert.ok(order.length > 1, layerId + ' has fewer than two focusable controls: ' + JSON.stringify(order));
+  const position = () => page.evaluate(() => window.keyTrailOrder.indexOf(document.activeElement));
+  const active = () => page.evaluate(() => { const node = document.activeElement; return node ? node.id || node.className || node.tagName : 'none'; });
+  const back = key === 'Shift+Tab';
+  let current = await position();
+  // At least one full lap plus one press, so every run crosses a wrap boundary.
+  const count = Math.max(presses, order.length + 1);
+  for (let step = 0; step < count; step++) {
     await page.keyboard.press(key);
-    trail.push(await page.evaluate(layerId => {
-      const active = document.activeElement;
-      const layer = document.getElementById(layerId);
-      return {inside: Boolean(layer && layer.contains(active)),
-        key: active ? (active.id || active.className || active.tagName) + '|' + (active.textContent || '').trim().slice(0, 12) : 'none'};
-    }, layerId));
+    const expected = current < 0 ? (back ? order.length - 1 : 0) : (current + (back ? order.length - 1 : 1)) % order.length;
+    const actual = await position();
+    assert.equal(actual, expected, `${key} step ${step} in ${layerId}: expected ${order[expected]}, got ${actual < 0 ? await active() : order[actual]} (order ${JSON.stringify(order)})`);
+    current = actual;
   }
-  assert.ok(trail.every(step => step.inside), key + ' left ' + layerId + ': ' + JSON.stringify(trail));
-  const keys = trail.map(step => step.key);
-  assert.ok(new Set(keys).size > 1, key + ' did not move in ' + layerId + ': ' + JSON.stringify(keys));
-  assert.ok(new Set(keys).size < keys.length, key + ' did not cycle in ' + layerId + ': ' + JSON.stringify(keys));
 }
 const layerOwnsFocus = (page, layerId) => page.evaluate(id => document.getElementById(id).contains(document.activeElement), layerId);
 // Escape until the given layer closes; an open info bubble inside it closes first.
@@ -2404,6 +2425,205 @@ test('three stacked layers (rename, scan, confirmation) hand Tab and Escape to t
   assert.equal(await page.locator('#remote-identity-input').inputValue(), '新名字草稿');
   await page.keyboard.press('Escape');
   await rename.waitFor({state:'hidden'});
+});
+
+test('a binding sheet arriving during a scan stays below the native scan dialog until it closes', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  const sheet = page.locator('#remote-rescan-dialog');
+  await page.evaluate(() => window.dispatchEvent(new Event('remote-rescan')));
+  await sheet.waitFor({state:'visible'});
+  await page.locator('#remote-rescan-import').focus();
+  // A request sent before the scan replies manual_binding_required while the
+  // scan dialog, a top-layer native modal, is still open.
+  await page.evaluate(() => openBindingSheet({}, {preferred_page:1, pages:[{page:1, part:'主歌', duration:30}, {page:2, part:'副歌', duration:40}]}));
+  await page.waitForFunction(() => state.bindingSheetOpen && document.getElementById('binding-sheet').classList.contains('is-open'));
+  // The non-native binding sheet opened later but is inert under the dialog:
+  // the scan dialog keeps Tab in both directions and the first Escape.
+  assert.equal(await layerOwnsFocus(page, 'remote-rescan-dialog'), true);
+  await keyTrail(page, 'remote-rescan-dialog', 'Tab', 6);
+  await keyTrail(page, 'remote-rescan-dialog', 'Shift+Tab', 6);
+  await escapeLayer(page, sheet);
+  assert.equal(await page.evaluate(() => state.bindingSheetOpen), true, 'Escape on the scan dialog keeps the binding sheet');
+  // Once the scan dialog closes, the binding sheet becomes the top layer.
+  await page.waitForFunction(() => document.getElementById('binding-sheet').contains(document.activeElement));
+  await keyTrail(page, 'binding-sheet', 'Tab', 8);
+  await keyTrail(page, 'binding-sheet', 'Shift+Tab', 8);
+  // An info bubble shown for a focused help button closes before the sheet.
+  for (let i = 0; i < 3 && await page.evaluate(() => state.bindingSheetOpen); i++) await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !state.bindingSheetOpen);
+});
+
+test('phone play statistics keep Escape above a binding sheet that arrives later', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  await page.route('**/api/stats/summary?*', route => route.fulfill({json:{ok:true, data:{
+    scope:'device', range:'all', totals:{plays:0}, top_songs:[], top_tags:[], karaoke_king:[], night_owl:null,
+  }}}));
+  // The fixture has no Host snapshot advertising statistics, so show the
+  // resident History heading and its entry directly; it must be laid out.
+  await page.evaluate(() => { elements.historyViewButton.click(); document.getElementById('history-stats-button').classList.remove('hidden'); });
+  const entry = page.locator('#history-stats-button'), stats = page.locator('#play-stats');
+  assert.equal(await entry.evaluate(node => node.getClientRects().length > 0), true);
+  await entry.click();
+  await page.waitForFunction(() => document.getElementById('play-stats')?.matches(':modal'));
+  await page.evaluate(() => openBindingSheet({}, {preferred_page:1, pages:[{page:1, part:'主歌', duration:30}, {page:2, part:'副歌', duration:40}]}));
+  await page.waitForFunction(() => state.bindingSheetOpen && document.getElementById('binding-sheet').classList.contains('is-open'));
+  // The native statistics sheet stays on top of the later div sheet.
+  await keyTrail(page, 'play-stats', 'Tab', 4);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('play-stats'));
+  assert.equal(await page.evaluate(() => state.bindingSheetOpen), true, 'Escape on the statistics keeps the binding sheet');
+  await page.waitForFunction(() => document.getElementById('binding-sheet').contains(document.activeElement));
+  await keyTrail(page, 'binding-sheet', 'Tab', 6);
+  for (let i = 0; i < 3 && await page.evaluate(() => state.bindingSheetOpen); i++) await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !state.bindingSheetOpen);
+  assert.equal(await stats.count(), 0);
+});
+
+test('a second Escape during the volume editor exit does not reach the layer below', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  const rename = page.locator('#remote-identity-modal'), editor = page.locator('.volume-adjust-popover');
+  await rename.waitFor({state:'hidden'});
+  await page.evaluate(() => openRemoteIdentityRename());
+  await rename.waitFor({state:'visible'});
+  await page.evaluate(() => document.getElementById('remote-volume-value').click());
+  await page.waitForFunction(() => document.querySelector('.volume-adjust-popover').open);
+  await page.evaluate(() => Promise.allSettled(document.querySelector('.volume-adjust-popover').getAnimations().map(animation => animation.finished)));
+  // The editor owns Tab in both directions, step by step (test-only id for lookup).
+  await page.evaluate(() => { document.querySelector('.volume-adjust-popover').id = 'volume-editor-under-test'; });
+  await keyTrail(page, 'volume-editor-under-test', 'Tab', 10);
+  await keyTrail(page, 'volume-editor-under-test', 'Shift+Tab', 10);
+  // Leave focus on the close button so no keyboard-shown help bubble takes the first Escape.
+  await page.evaluate(() => document.querySelector('.volume-adjust-popover [data-volume-close]').focus());
+  await page.waitForFunction(() => !document.querySelector('.volume-adjust-popover .info-trigger-wrap.is-visible'));
+  // Two quick presses: the first starts the 200 ms exit, the second arrives
+  // while the editor is still leaving and must not close the rename below.
+  await page.keyboard.press('Escape');
+  assert.equal(await editor.evaluate(node => node.open && node.classList.contains('closing')), true, 'the editor is leaving');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.volume-adjust-popover').open);
+  assert.equal(await rename.isVisible(), true, 'the rename below the editor stays open');
+  assert.equal(await page.evaluate(() => state.remoteIdentityModalMode), 'rename');
+  await page.waitForFunction(() => document.getElementById('remote-identity-modal').contains(document.activeElement));
+  await keyTrail(page, 'remote-identity-modal', 'Tab', 6);
+});
+
+test('every Remote dialog and modal surface is registered with the modal key dispatcher', async t => {
+  const page = await plainHttpRemote(t);
+  // Create the surfaces that only exist after first use, then compare every
+  // <dialog>, [role=dialog] and [aria-modal=true] element with the registered
+  // layer roots (a layer root may wrap the dialog element or sit inside it).
+  await page.evaluate(() => { initSearchDetailController(); });
+  const report = await page.evaluate(() => {
+    const layers = [...remoteModalStore().layers.values()];
+    const surfaces = [...document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"]')];
+    const describe = node => node.id || node.classList[0] || node.tagName;
+    // Each surface is exactly one layer's root; only the playback sheet uses
+    // its inner panel as the root (the dialog element wraps it).
+    const owner = node => layers.filter(layer => {
+      const root = layer.root?.();
+      return root === node || (node.id === 'playback-sheet' && root === document.getElementById('playback-sheet-panel'));
+    }).map(layer => layer.id);
+    return {
+      layers: layers.map(layer => layer.id).sort(),
+      owners: Object.fromEntries(surfaces.map(node => [describe(node), owner(node)])),
+    };
+  });
+  assert.deepEqual(report.layers, ['binding', 'duplicate', 'gatchaFavlist', 'historyExport', 'identity', 'internetJoin', 'ktv',
+    'playStats', 'playback', 'poolConfig', 'rating', 'reorderConfirm', 'rescan', 'songDetail', 'volume'].sort());
+  assert.deepEqual(report.owners, {
+    'history-export-dialog': ['historyExport'], 'binding-sheet': ['binding'], 'gatcha-favlist-sheet': ['gatchaFavlist'],
+    'gatcha-pool-config-sheet': ['poolConfig'], 'reorder-confirm-sheet': ['reorderConfirm'], 'playback-sheet': ['playback'],
+    'remote-identity-modal': ['identity'], 'remote-rescan-dialog': ['rescan'], 'duplicate-request-dialog': ['duplicate'],
+    'ktv-remote-modal': ['ktv'], 'volume-adjust-popover': ['volume'], 'song-detail-view': ['songDetail'],
+  }, 'each mounted Remote modal surface belongs to exactly its expected layer');
+});
+
+// Opens each layer the static Remote page can open on its own, one at a time,
+// and checks the layer id, its root and that it is the actual top of the key
+// dispatcher; Escape then closes it. Layers that need a Host or a room are
+// covered elsewhere: playback and rating (playback_restart_browser,
+// automatic_volume and the dispatcher contract), ktv (ktv_assistance_browser),
+// internetJoin (public Remote tests).
+test('each Remote modal layer becomes the dispatcher top with its own root when opened', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  await page.route('**/api/stats/summary?*', route => route.fulfill({json:{ok:true, data:{
+    scope:'device', range:'all', totals:{plays:0}, top_songs:[], top_tags:[], karaoke_king:[], night_owl:null,
+  }}}));
+  const cases = [
+    ['identity', '#remote-identity-modal', () => openRemoteIdentityRename()],
+    ['binding', '#binding-sheet', () => openBindingSheet({}, {preferred_page:1, pages:[{page:1, part:'主歌', duration:30}, {page:2, part:'副歌', duration:40}]})],
+    ['gatchaFavlist', '#gatcha-favlist-sheet', () => openGatchaFavlistSheet('1', {uid:'1', folders:[{id:7, title:'收藏', media_count:3}]})],
+    ['poolConfig', '#gatcha-pool-config-sheet', () => { openPoolConfigSheet(); }],
+    ['reorderConfirm', '#reorder-confirm-sheet', () => openReorderConfirmSheet({itemId:'item-1', targetIndex:0, title:'歌', queueVersion:'1'})],
+    ['duplicate', '#duplicate-request-dialog', () => { confirmDuplicateRequest('duplicate'); }],
+    ['rescan', '#remote-rescan-dialog', () => window.dispatchEvent(new Event('remote-rescan'))],
+    ['historyExport', '#history-export-dialog', () => openHistoryExportDialog()],
+    ['volume', '.volume-adjust-popover', () => document.getElementById('remote-volume-value').click()],
+    ['playStats', '#play-stats', () => { elements.historyViewButton.click(); const entry = document.getElementById('history-stats-button'); entry.classList.remove('hidden'); entry.click(); }],
+    ['songDetail', '.song-detail-view', () => { initSearchDetailController(); searchDetailController.open({url:'https://www.bilibili.com/video/BV1xx411c7mD', title:'详情'}); }],
+  ];
+  for (const [id, selector, open] of cases) {
+    await page.evaluate(`(${open})()`);
+    await page.waitForFunction(id => { const layer = remoteModalStore().layers.get(id); return layer.isOpen() && !layer.closing?.(); }, id);
+    await page.evaluate(selector => Promise.allSettled([...document.querySelector(selector).getAnimations({subtree:true})].map(animation => animation.finished)), selector);
+    const top = await page.evaluate(selector => {
+      const layer = topRemoteModal();
+      return {id: layer?.id, root: layer?.root?.() === document.querySelector(selector), open: openRemoteModalLayers().map(entry => entry.id)};
+    }, selector);
+    assert.deepEqual(top, {id, root:true, open:[id]}, `opening ${id}`);
+    for (let i = 0; i < 4 && await page.evaluate(id => remoteModalStore().layers.get(id).isOpen(), id); i++) {
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(350);
+    }
+    await page.waitForFunction(id => !remoteModalStore().layers.get(id).isOpen() && !topRemoteModal(), id);
+  }
+});
+
+test('a binding sheet that arrives during a rename waits under it and takes the keys after it closes', async t => {
+  const page = await plainHttpRemote(t);
+  await page.evaluate(() => applyRemoteIdentity({registered:true, name:'Singer', user_id:'u1', session_id:'s1'}));
+  const rename = page.locator('#remote-identity-modal');
+  await rename.waitFor({state:'hidden'});
+  // Hold the request reply until the rename is open.
+  let release, entered;
+  const reply = new Promise(resolve => { release = resolve; });
+  const requested = new Promise(resolve => { entered = resolve; });
+  await page.route('**/api/playlist/add', async route => {
+    entered();
+    await reply;
+    await route.fulfill({status:409, json:{ok:false, code:'manual_binding_required', error:'需要选择分 P',
+      binding:{preferred_page:1, pages:[{page:1, part:'主歌', duration:30}, {page:2, part:'副歌', duration:40}]}}});
+  });
+  await page.evaluate(() => { elements.urlInput.value = 'https://www.bilibili.com/video/BV1xx411c7mD'; submitRequest('tail'); });
+  await requested;
+  await page.evaluate(() => openRemoteIdentityRename());
+  await rename.waitFor({state:'visible'});
+  await page.locator('#remote-identity-input').fill('改名草稿');
+  release();
+  await page.waitForFunction(() => state.bindingSheetOpen && state.bindingIntent && document.getElementById('binding-sheet').classList.contains('is-open'));
+  // The binding sheet opened last but sits in the inert shell under the rename.
+  assert.equal(await page.evaluate(() => topRemoteModal()?.id), 'identity');
+  await page.locator('#remote-identity-input').focus();
+  await keyTrail(page, 'remote-identity-modal', 'Tab', 4);
+  await keyTrail(page, 'remote-identity-modal', 'Shift+Tab', 4);
+  // The first Escape ends only the rename; the pending binding intent stays.
+  await page.keyboard.press('Escape');
+  await rename.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(() => state.remoteIdentityModalMode), 'register');
+  assert.equal(await page.evaluate(() => Boolean(state.bindingSheetOpen && state.bindingIntent?.url)), true, 'the binding intent survives');
+  // After the rename has left, the binding sheet is the top and holds focus.
+  await page.waitForFunction(() => topRemoteModal()?.id === 'binding' && document.getElementById('binding-sheet').contains(document.activeElement));
+  await keyTrail(page, 'binding-sheet', 'Tab', 4);
+  await keyTrail(page, 'binding-sheet', 'Shift+Tab', 4);
+  for (let i = 0; i < 3 && await page.evaluate(() => state.bindingSheetOpen); i++) await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !state.bindingSheetOpen);
 });
 
 test('a scan sheet opened above a confirmation keeps the keys while a photo read disables its buttons', async t => {

@@ -66,6 +66,7 @@ import './presentation_tauri_source_contract.test.mjs';
 import './remote_header_refinement_contract.test.mjs';
 import './remote_late_responses_contract.test.mjs';
 import './remote_playback_dock_contract.test.mjs';
+import './remote_modal_inventory.test.mjs';
 import './remote_request_workspace_contract.test.mjs';
 import './remote_search_expansion_contract.test.mjs';
 import './remote_search_hardening_contract.test.mjs';

@@ -383,12 +383,37 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   await phone.api('/api/player/volume',{volume_percent:66});
   assert.equal((await host.request('/api/player/automatic-volume',{action:'reference',context:stale})).status,409);
   await remote.keyboard.press('Escape'); await remote.keyboard.press('Escape');
+  // The help closes first, then only the editor: the playback sheet below stays open.
+  await remote.waitForFunction(()=>!document.querySelector('.volume-adjust-popover').open);
+  assert.equal(await remote.evaluate(()=>playbackSheetIsOpen()),true,'Escape in the volume editor keeps the playback sheet');
   await host.api('/api/player/next',{playback_generation:(await host.api('/api/state')).playback_generation});
   await waitFor(async()=>{const current=await host.api('/api/state');return current.current_item?.title==='海风练习' && current.automatic_volume.status==='automatic' && current;},'next song returns to automatic',45000);
   const next=await host.api('/api/state'); assert.ok(Math.abs(next.player_settings.volume_percent-32)<=1);
   await remote.locator('#remote-volume-value').click(); await remote.waitForFunction(()=>state.data.automatic_volume.status==='automatic');
   await settle(remoteDialog);
   await remote.screenshot({path:path.join(evidence,'05-remote-next-automatic.png')});
+  // Above the playback sheet the editor owns Tab in both directions: every
+  // press moves to the next (previous) control in its focus order and wraps.
+  for (const key of ['Tab','Shift+Tab']) {
+    const order=await remote.evaluate(()=>{
+      const editor=document.querySelector('.volume-adjust-popover');
+      window.volumeTrailOrder=[...editor.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')]
+        .filter(node=>!node.disabled && !node.hidden && !node.closest('[hidden], .hidden, [inert]') && node.getAttribute('aria-hidden')!=='true'
+          && node.getClientRects().length && getComputedStyle(node).visibility!=='hidden');
+      return window.volumeTrailOrder.map(node=>node.dataset ? Object.keys(node.dataset).join(',')||node.className||node.tagName : node.tagName);
+    });
+    assert.ok(order.length>1,JSON.stringify(order));
+    const back=key==='Shift+Tab';
+    let current=await remote.evaluate(()=>window.volumeTrailOrder.indexOf(document.activeElement));
+    for (let step=0;step<Math.max(10,order.length+1);step++) {
+      await remote.keyboard.press(key);
+      const expected=current<0 ? (back?order.length-1:0) : (current+(back?order.length-1:1))%order.length;
+      const actual=await remote.evaluate(()=>window.volumeTrailOrder.indexOf(document.activeElement));
+      assert.equal(actual,expected,`${key} step ${step} in the volume editor: expected ${order[expected]}, got ${order[actual]??'outside'} (${JSON.stringify(order)})`);
+      current=actual;
+    }
+  }
+  assert.equal(await remoteDialog.evaluate(node=>node.open),true);
   // An unrelated real SSE update preserves a numeric draft and modal focus.
   const draft=remoteDialog.locator('input[type=number]'); await draft.fill('73');
   await host.api('/api/session-users/add',{name:'会场访客'});
@@ -396,6 +421,8 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   assert.equal(await draft.inputValue(),'73');
   assert.equal(await draft.evaluate(node=>document.activeElement===node),true);
   await remote.keyboard.press('Escape'); await remote.waitForFunction(()=>!document.querySelector('.volume-adjust-popover').open);
+  assert.equal(await remote.evaluate(()=>playbackSheetIsOpen() && document.getElementById('playback-sheet-panel').contains(document.activeElement)),true,
+    'closing the volume editor returns focus to the open playback sheet');
   const savedTarget=JSON.parse(readFileSync(path.join(fixture.data,'host-state.json'))).state.automatic_volume.target_lufs;
   await page.locator('#volume-value').click();
   let releaseReference, enteredReference;
