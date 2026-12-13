@@ -43,6 +43,13 @@ pub struct DiagnosticRequest {
     pub connectivity_targets: BTreeMap<String, String>,
     #[serde(default = "default_timeout_ms")]
     pub connectivity_timeout_ms: u64,
+    /// A native Host's typed cast session end summaries (classified names and
+    /// typed numbers only). Never read from request JSON: it is inserted into
+    /// runtime-state after redaction, so the generic sensitive-key rule (any
+    /// key containing `session`) still hides same-named fields elsewhere.
+    #[cfg(feature = "native-host")]
+    #[serde(skip)]
+    pub(crate) cast_session_ends: Option<crate::app_state::cast::session_ends::Report>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -70,6 +77,8 @@ pub fn build_diagnostic_artifact(
     let tools_and_tasks = redact_value(request.tools_and_tasks.clone(), "", &names);
     let policy = redact_value(request.cache_policy.clone(), "", &names);
     let runtime = redact_value(request.runtime_state.clone(), "", &names);
+    #[cfg(feature = "native-host")]
+    let runtime = with_session_ends(runtime, request.cast_session_ends.as_ref());
     let exports = sanitize_exports(&request.export_diagnostics, &names);
     let internet_remote =
         sanitize_internet_remote_diagnostics(&request.internet_remote_diagnostics, &names);
@@ -964,6 +973,27 @@ fn json_code_block(value: &Value) -> String {
         "```json\n{}\n```",
         serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_owned())
     )
+}
+
+/// Adds the typed session end report at /diagnostics/cast_session_ends.
+#[cfg(feature = "native-host")]
+fn with_session_ends(
+    mut runtime: Value,
+    report: Option<&crate::app_state::cast::session_ends::Report>,
+) -> Value {
+    let Some(report) = report else {
+        return runtime;
+    };
+    let Some(fields) = runtime.as_object_mut() else {
+        return runtime;
+    };
+    let diagnostics = fields
+        .entry("diagnostics")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if let Some(diagnostics) = diagnostics.as_object_mut() {
+        diagnostics.insert("cast_session_ends".into(), report.value());
+    }
+    runtime
 }
 
 fn json_bytes(value: &Value) -> Vec<u8> {

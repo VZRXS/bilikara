@@ -1,34 +1,39 @@
 //! Cast session end summaries that survive a Host restart (diagnostics only).
 //! A bounded `cast-session-ends.json` beside `cast-devices.json`, outside the
-//! checkpoint. Records hold only classified codes, stage names and numbers:
-//! no address, URL, title, body or credential. A malformed file never blocks
-//! startup and is never overwritten; it is only reported as unavailable.
+//! checkpoint. Records are typed: names must exactly match the classified
+//! vocabularies of the cast trace (`dlna::diagnostics::history::vocabulary`),
+//! numbers are typed per field and the version follows the installed version
+//! syntax, so no address, URL, title, body or credential can be kept. The same
+//! check applies when a record is written and when the file is read back; a
+//! file that fails it is never overwritten and is only reported unavailable.
+//!
+//! File IO never runs under the AppState lock: AppState records into a small
+//! shared store, and a single writer thread (started once the data directory
+//! is owned) loads the file and persists the latest version after Ready.
+use crate::dlna::diagnostics::{StageFacts, vocabulary as names};
 use crate::native_host_storage::{publish_sidecar, regular_sidecar as regular};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::{
     collections::VecDeque,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    thread::JoinHandle,
+    time::Duration,
 };
 
 pub(crate) const FILE: &str = "cast-session-ends.json";
 const LIMIT: u64 = 64 * 1024;
 pub(crate) const MAX_ENTRIES: usize = 5;
 pub(crate) const MAX_STAGES: usize = 12;
-const MAX_CODE: usize = 64;
-/// The classified stage fields a record keeps; every other field is dropped.
-const STAGE_FIELDS: [&str; 8] = [
-    "stage",
-    "at_ms",
-    "attempt",
-    "elapsed_ms",
-    "transport_error",
-    "http_status",
-    "upnp_code",
-    "disposition",
-];
+const MAX_VERSION: usize = 64;
+/// Attempts per version before waiting for a newer record.
+const WRITE_ATTEMPTS: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+/// How long a diagnostics export waits for the initial load.
+const LOAD_WAIT: Duration = Duration::from_millis(500);
 
 /// Why a record was written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +47,60 @@ pub(crate) enum Event {
     WaitExpired,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One classified stage of the archived session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StageRecord {
+    pub stage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upnp_code: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<String>,
+}
+
+impl StageRecord {
+    /// From the trace's typed stage facts; names outside the vocabularies
+    /// (a variant this build does not list) drop the stage or the field.
+    pub(crate) fn from_facts(facts: &StageFacts) -> Option<Self> {
+        Some(Self {
+            stage: names::stage(facts.stage)?.to_owned(),
+            at_ms: Some(facts.at_ms),
+            attempt: Some(facts.attempt),
+            elapsed_ms: facts.elapsed_ms,
+            transport_error: facts
+                .transport_error
+                .and_then(names::transport_error)
+                .map(str::to_owned),
+            http_status: facts.http_status,
+            upnp_code: facts.upnp_code,
+            disposition: names::disposition(facts.disposition).map(str::to_owned),
+        })
+    }
+
+    fn valid(&self) -> bool {
+        names::stage(&self.stage).is_some()
+            && self
+                .transport_error
+                .as_deref()
+                .is_none_or(|value| names::transport_error(value).is_some())
+            && self
+                .disposition
+                .as_deref()
+                .is_none_or(|value| names::disposition(value).is_some())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     pub event: Event,
@@ -55,36 +113,52 @@ pub(crate) struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stages: Vec<Map<String, Value>>,
+    pub stages: Vec<StageRecord>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+impl Record {
+    fn valid(&self) -> bool {
+        names::reason(&self.reason).is_some()
+            && self
+                .stage
+                .as_deref()
+                .is_none_or(|value| names::stage(value).is_some())
+            && self
+                .end_mechanism
+                .as_deref()
+                .is_none_or(|value| names::end_mechanism(value).is_some())
+            && self.app_version.as_deref().is_none_or(version)
+            && self.stages.len() <= MAX_STAGES
+            && self.stages.iter().all(StageRecord::valid)
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     schema_version: u32,
     entries: VecDeque<Record>,
 }
 
-/// A code or stage name (for example `cast_receiver_stalled`, `action:Play`):
-/// it starts with a letter, so a bare address never qualifies, and has no
-/// separator a URL, path or sentence would need.
-pub(crate) fn code(value: &str) -> bool {
-    value.len() <= MAX_CODE
-        && value
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphabetic)
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b':'))
-}
-
+/// The installed version syntax: `MAJOR.MINOR.PATCH`, then an optional
+/// `-pre.release` and `+build` of ASCII letters, digits and hyphens.
 fn version(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_CODE
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'+'))
+    fn identifiers(part: &str) -> bool {
+        part.split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    }
+    if value.is_empty() || value.len() > MAX_VERSION {
+        return false;
+    }
+    let (rest, build) = value.split_once('+').unwrap_or((value, ""));
+    let (core, pre) = rest.split_once('-').unwrap_or((rest, ""));
+    let numbers: Vec<_> = core.split('.').collect();
+    numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()))
+        && (pre.is_empty() && !rest.ends_with('-') || identifiers(pre))
+        && (build.is_empty() && !value.ends_with('+') || identifiers(build))
 }
 
 /// The installed version label without build decorations (for example
@@ -92,50 +166,6 @@ fn version(value: &str) -> bool {
 pub(crate) fn app_version(raw: Option<String>) -> Option<String> {
     raw.and_then(|raw| raw.split_whitespace().next().map(str::to_owned))
         .filter(|label| version(label))
-}
-
-/// Keep only the classified stage fields: strings must be codes, numbers
-/// must be non-negative integers. Anything else is dropped, not escaped.
-pub(crate) fn stage_summary(source: &Value) -> Option<Map<String, Value>> {
-    let source = source.as_object()?;
-    let mut stage = Map::new();
-    for field in STAGE_FIELDS {
-        let Some(value) = source.get(field) else {
-            continue;
-        };
-        let kept = match value {
-            Value::String(text) if code(text) => Some(value.clone()),
-            Value::Number(number) if number.is_u64() => Some(value.clone()),
-            _ => None,
-        };
-        if let Some(value) = kept {
-            stage.insert(field.to_owned(), value);
-        }
-    }
-    stage.get("stage").is_some().then_some(stage)
-}
-
-impl Record {
-    fn valid(&self) -> bool {
-        code(&self.reason)
-            && self.stage.as_deref().is_none_or(code)
-            && self.end_mechanism.as_deref().is_none_or(code)
-            && self.app_version.as_deref().is_none_or(version)
-            && self.stages.len() <= MAX_STAGES
-            && self
-                .stages
-                .iter()
-                .all(|stage| stage_summary(&Value::Object(stage.clone())).as_ref() == Some(stage))
-    }
-}
-
-/// The loaded summaries and whether the original file may be replaced.
-#[derive(Debug)]
-pub(crate) struct Store {
-    directory: PathBuf,
-    entries: VecDeque<Record>,
-    protected: bool,
-    dirty: bool,
 }
 
 fn read(path: &Path) -> io::Result<VecDeque<Record>> {
@@ -157,70 +187,284 @@ fn read(path: &Path) -> io::Result<VecDeque<Record>> {
     Ok(file.entries)
 }
 
-impl Store {
-    pub(crate) fn load(directory: &Path) -> Self {
-        let (entries, protected) = match read(&directory.join(FILE)) {
-            Ok(entries) => (entries, false),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (VecDeque::new(), false),
-            Err(_) => {
-                eprintln!("[cast-storage] session ends unavailable; preserving original file");
-                (VecDeque::new(), true)
-            }
-        };
-        Self {
-            directory: directory.to_owned(),
-            entries,
-            protected,
-            dirty: false,
-        }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Load {
+    Loading,
+    Available,
+    /// The original file is malformed: preserve it, never write.
+    Protected,
+}
+
+#[derive(Debug)]
+struct Inner {
+    load: Load,
+    entries: VecDeque<Record>,
+    /// Incremented per accepted record; `written` is the persisted version.
+    version: u64,
+    written: u64,
+    /// A version that failed WRITE_ATTEMPTS times waits for a newer one.
+    abandoned: u64,
+    ready: bool,
+    stop: bool,
+    /// Set while the writer has no pending work (tests wait for it).
+    idle: bool,
+}
+
+#[derive(Debug)]
+struct Shared {
+    inner: Mutex<Inner>,
+    changed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl Inner {
+    fn pending(&self) -> bool {
+        self.ready
+            && self.load == Load::Available
+            && self.version > self.written
+            && self.version > self.abandoned
     }
 
-    /// Records are diagnostic: an invalid one is dropped rather than failing
-    /// the cast operation that produced it.
-    pub(crate) fn record(&mut self, record: Record, ready: bool) {
-        if !record.valid() {
-            return;
-        }
-        if self.entries.len() == MAX_ENTRIES {
-            self.entries.pop_front();
-        }
-        self.entries.push_back(record);
-        self.dirty = true;
-        if ready {
-            self.flush();
-        }
-    }
-
-    /// Writes pending records once the native startup is Ready. A write
-    /// failure keeps them in memory for the diagnostics of this process.
-    pub(crate) fn flush(&mut self) {
-        if !self.dirty || self.protected {
-            return;
-        }
+    /// The file bytes of the current entries, dropping the oldest records
+    /// when the encoding exceeds the size limit.
+    fn encode(&mut self) -> Option<Vec<u8>> {
         let mut file = File {
             schema_version: 1,
             entries: self.entries.clone(),
         };
-        let mut bytes = serde_json::to_vec(&file).unwrap_or_default();
+        let mut bytes = serde_json::to_vec(&file).ok()?;
         while bytes.len() as u64 > LIMIT && file.entries.len() > 1 {
             file.entries.pop_front();
-            bytes = serde_json::to_vec(&file).unwrap_or_default();
+            bytes = serde_json::to_vec(&file).ok()?;
         }
-        if bytes.is_empty() || bytes.len() as u64 > LIMIT {
+        if bytes.len() as u64 > LIMIT {
+            return None;
+        }
+        self.entries = file.entries;
+        Some(bytes)
+    }
+}
+
+/// Test hook run by the writer before each write of the given directory.
+#[cfg(test)]
+pub(crate) type WriteHook = Arc<dyn Fn(&Path) + Send + Sync>;
+#[cfg(test)]
+pub(crate) static BEFORE_WRITE: Mutex<Vec<WriteHook>> = Mutex::new(Vec::new());
+
+fn writer(shared: Arc<Shared>, directory: PathBuf) {
+    let path = directory.join(FILE);
+    let loaded = read(&path);
+    {
+        let mut inner = shared.lock();
+        match loaded {
+            Ok(mut entries) => {
+                // Records made while loading are newer than the file.
+                entries.extend(inner.entries.drain(..));
+                while entries.len() > MAX_ENTRIES {
+                    entries.pop_front();
+                }
+                inner.entries = entries;
+                inner.load = Load::Available;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                inner.load = Load::Available;
+            }
+            Err(_) => {
+                eprintln!("[cast-storage] session ends unavailable; preserving original file");
+                inner.load = Load::Protected;
+            }
+        }
+        shared.changed.notify_all();
+    }
+    let mut failures = 0;
+    loop {
+        let mut inner = shared.lock();
+        while !inner.stop && !inner.pending() {
+            inner.idle = true;
+            shared.changed.notify_all();
+            inner = shared
+                .changed
+                .wait(inner)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+        if !inner.pending() {
+            inner.idle = true;
+            shared.changed.notify_all();
             return;
         }
-        let path = self.directory.join(FILE);
-        if publish_sidecar(&self.directory, &path, &bytes).is_ok() {
-            self.entries = file.entries;
-            self.dirty = false;
-        } else {
-            eprintln!("[cast-storage] session ends could not be saved");
+        inner.idle = false;
+        let version = inner.version;
+        let Some(bytes) = inner.encode() else {
+            inner.abandoned = version;
+            continue;
+        };
+        let stopping = inner.stop;
+        drop(inner);
+        #[cfg(test)]
+        {
+            let hooks = BEFORE_WRITE
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            for hook in hooks {
+                hook(&directory);
+            }
+        }
+        let result = publish_sidecar(&directory, &path, &bytes);
+        let mut inner = shared.lock();
+        if result.is_ok() {
+            inner.written = inner.written.max(version);
+            failures = 0;
+            continue;
+        }
+        eprintln!("[cast-storage] session ends could not be saved");
+        failures += 1;
+        if stopping || failures >= WRITE_ATTEMPTS {
+            // Kept in memory for this process; a newer record retries.
+            inner.abandoned = version;
+            failures = 0;
+            continue;
+        }
+        let _ = shared
+            .changed
+            .wait_timeout_while(inner, RETRY_DELAY, |inner| !inner.stop)
+            .unwrap_or_else(|p| p.into_inner());
+    }
+}
+
+/// The typed export of the store: built only from validated records, so the
+/// diagnostics artifact may include it after redaction.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Report {
+    available: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    loading: bool,
+    entries: VecDeque<Record>,
+}
+
+impl Report {
+    pub(crate) fn value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+/// The session end summaries of this data directory. Dropping the store
+/// stops its writer after it persisted any pending records (Ready only).
+#[derive(Debug)]
+pub(crate) struct Store {
+    shared: Arc<Shared>,
+    writer: Option<JoinHandle<()>>,
+}
+
+impl Store {
+    /// Called once the data directory is owned. `ready` is false while a
+    /// native startup is pending: records stay in memory until `set_ready`.
+    pub(crate) fn open(directory: &Path, ready: bool) -> Self {
+        let shared = Arc::new(Shared {
+            inner: Mutex::new(Inner {
+                load: Load::Loading,
+                entries: VecDeque::new(),
+                version: 0,
+                written: 0,
+                abandoned: 0,
+                ready,
+                stop: false,
+                idle: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let writer = {
+            let shared = shared.clone();
+            let directory = directory.to_owned();
+            std::thread::Builder::new()
+                .name("cast-session-ends".into())
+                .spawn(move || writer(shared, directory))
+        };
+        let writer = match writer {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                eprintln!("[cast-storage] session ends writer unavailable");
+                shared.lock().load = Load::Protected;
+                None
+            }
+        };
+        Self { shared, writer }
+    }
+
+    /// Records are diagnostic: an invalid one is dropped rather than failing
+    /// the cast operation that produced it. Never blocks on file IO.
+    pub(crate) fn record(&self, record: Record) {
+        if !record.valid() {
+            return;
+        }
+        let mut inner = self.shared.lock();
+        if inner.entries.len() == MAX_ENTRIES {
+            inner.entries.pop_front();
+        }
+        inner.entries.push_back(record);
+        inner.version += 1;
+        inner.idle = false;
+        self.shared.changed.notify_all();
+    }
+
+    /// Native startup is Ready: pending records may now be written.
+    pub(crate) fn set_ready(&self) {
+        let mut inner = self.shared.lock();
+        inner.ready = true;
+        self.shared.changed.notify_all();
+    }
+
+    /// Oldest first, for the Host diagnostics export. Waits briefly for the
+    /// initial load, which runs as soon as the directory is owned.
+    pub(crate) fn report(&self) -> Report {
+        let inner = self.shared.lock();
+        let (inner, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(inner, LOAD_WAIT, |inner| inner.load == Load::Loading)
+            .unwrap_or_else(|p| p.into_inner());
+        Report {
+            available: inner.load == Load::Available,
+            loading: inner.load == Load::Loading,
+            entries: inner.entries.clone(),
         }
     }
 
-    /// Oldest first, for the Host diagnostics export.
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Value {
-        serde_json::json!({"available":!self.protected,"entries":self.entries})
+        self.report().value()
+    }
+
+    /// Waits until the writer has loaded the file and has nothing pending.
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        let inner = self.shared.lock();
+        let (inner, timeout) = self
+            .shared
+            .changed
+            .wait_timeout_while(inner, Duration::from_secs(10), |inner| {
+                inner.load == Load::Loading || inner.pending() || !inner.idle
+            })
+            .unwrap_or_else(|p| p.into_inner());
+        assert!(
+            !timeout.timed_out(),
+            "session ends writer did not settle: {inner:?}"
+        );
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.shared.lock().stop = true;
+        self.shared.changed.notify_all();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
     }
 }
 
@@ -239,6 +483,19 @@ mod tests {
         path
     }
 
+    fn stage() -> StageRecord {
+        StageRecord {
+            stage: "Play".into(),
+            at_ms: Some(0),
+            attempt: Some(2),
+            elapsed_ms: Some(3012),
+            transport_error: Some("timeout".into()),
+            http_status: None,
+            upnp_code: None,
+            disposition: Some("retrying".into()),
+        }
+    }
+
     fn record(reason: &str, at: u64) -> Record {
         Record {
             event: Event::Ended,
@@ -247,88 +504,167 @@ mod tests {
             stage: Some("delivery_confirmation".into()),
             end_mechanism: Some("delivery_stalled".into()),
             app_version: Some("0.9.0-dev+b1".into()),
-            stages: vec![
-                stage_summary(&json!({"stage":"action:Play","attempt":2,"elapsed_ms":3012,
-                    "transport_error":"timeout","disposition":"retrying"}))
-                .unwrap(),
-            ],
+            stages: vec![stage()],
         }
+    }
+
+    fn reopen(dir: &Path) -> Value {
+        let store = Store::open(dir, true);
+        store.settle();
+        store.snapshot()
     }
 
     #[test]
     fn records_survive_a_restart_with_a_bounded_count_and_size() {
         let dir = directory("restart");
-        let mut store = Store::load(&dir);
-        store.record(record("cast_receiver_stalled", 1), false);
+        let store = Store::open(&dir, false);
+        store.record(record("cast_receiver_stalled", 1));
+        store.settle();
         assert!(!dir.join(FILE).exists(), "nothing is written before Ready");
-        store.flush();
+        store.set_ready();
         for at in 2..=8 {
-            store.record(record("cast_receiver_unreachable", at), true);
+            store.record(record("cast_receiver_unreachable", at));
         }
-        let reopened = Store::load(&dir);
-        let entries = &reopened.snapshot()["entries"];
+        store.settle();
+        drop(store);
+        let snapshot = reopen(&dir);
+        let entries = &snapshot["entries"];
         assert_eq!(entries.as_array().unwrap().len(), MAX_ENTRIES);
         assert_eq!(entries[0]["at_unix_ms"], 4);
         assert_eq!(entries[4]["at_unix_ms"], 8);
-        assert_eq!(entries[4]["stages"][0]["stage"], "action:Play");
-        assert_eq!(reopened.snapshot()["available"], true);
+        assert_eq!(entries[4]["stages"][0]["stage"], "Play");
+        assert_eq!(snapshot["available"], true);
         assert!(fs::metadata(dir.join(FILE)).unwrap().len() <= LIMIT);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn records_keep_only_classified_codes_and_numbers() {
-        // An address, URL, title or credential never reaches the file.
-        let stage = stage_summary(&json!({"stage":"purek_description_before","attempt":1,
-            "transport_error":"http://192.168.1.20:8200/desc","location":"http://192.168.1.20/",
-            "elapsed_ms":-5,"disposition":"Applied 歌名","http_status":200}))
-        .unwrap();
-        assert_eq!(
-            stage,
-            json!({"stage":"purek_description_before","attempt":1,"http_status":200})
-                .as_object()
-                .unwrap()
-                .clone()
-        );
+    fn records_keep_only_classified_names_and_typed_numbers() {
         let dir = directory("redaction");
-        let mut store = Store::load(&dir);
+        let store = Store::open(&dir, true);
         for invalid in [
             "",
             "token=secret",
             "192.168.1.20",
             "192.168.1.20:8200/desc",
             "歌名",
+            "sample_user",
+            "fd00::1",
             &"x".repeat(65),
         ] {
-            store.record(record(invalid, 1), true);
+            store.record(record(invalid, 1));
         }
-        let mut url_stage = record("cast_receiver_stalled", 2);
-        url_stage.stage = Some("http://receiver/".into());
-        store.record(url_stage, true);
+        for (field, value) in [
+            ("stage", "http://receiver/"),
+            ("stage", "Cookie:example"),
+            ("end_mechanism", "sample_user"),
+            ("app_version", "192.0.2.1"),
+            ("app_version", "0.9"),
+            ("app_version", "0.9.0-"),
+            ("app_version", "0.9.0-a..b"),
+        ] {
+            let mut bad = record("cast_receiver_stalled", 2);
+            match field {
+                "stage" => bad.stage = Some(value.into()),
+                "end_mechanism" => bad.end_mechanism = Some(value.into()),
+                _ => bad.app_version = Some(value.into()),
+            }
+            store.record(bad);
+        }
+        let mut bad_stage = record("cast_receiver_stalled", 3);
+        bad_stage.stages[0].stage = "sample_user".into();
+        store.record(bad_stage);
+        let mut bad_error = record("cast_receiver_stalled", 3);
+        bad_error.stages[0].transport_error = Some("opaque_token".into());
+        store.record(bad_error);
+        store.settle();
         assert!(!dir.join(FILE).exists());
-        store.record(record("cast_receiver_stalled", 3), true);
+        // Legitimate controls: a SOAP action stage, zero values, a prerelease
+        // version and every typed field.
+        let mut good = record("cast_receiver_stalled", 0);
+        good.app_version = Some("0.9.0-dev-batch8".into());
+        good.stages[0].at_ms = Some(0);
+        good.stages[0].http_status = Some(500);
+        good.stages[0].upnp_code = Some(0);
+        store.record(good.clone());
+        store.settle();
+        drop(store);
         let text = fs::read_to_string(dir.join(FILE)).unwrap();
-        for private in ["192.168", "http", "token", "歌名"] {
+        for private in ["192.168", "http:", "token", "歌名", "sample_user", "fd00"] {
             assert!(!text.contains(private), "{private}");
         }
+        assert_eq!(reopen(&dir)["entries"], json!([good]));
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_malformed_or_oversized_file_is_preserved_and_reported() {
+    fn a_malformed_oversized_or_untyped_file_is_preserved_and_reported() {
         for (name, bytes) in [
             ("malformed", b"{not json".to_vec()),
             ("unknown", br#"{"schema_version":1,"entries":[],"extra":1}"#.to_vec()),
+            ("schema", br#"{"schema_version":2,"entries":[]}"#.to_vec()),
             ("private", br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"http://x/"}]}"#.to_vec()),
+            // Shape-valid but not classified: an address, a credential-like
+            // stage, an IPv4 "version", a user name and a text number.
+            ("untyped", br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"fd00::1","stage":"Cookie:example","app_version":"192.0.2.1","stages":[{"stage":"sample_user","attempt":"opaque_token","http_status":"sample_body"}]}]}"#.to_vec()),
+            ("unclassified", br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"sample_user"}]}"#.to_vec()),
             ("large", vec![b' '; LIMIT as usize + 1]),
         ] {
             let dir = directory(name);
             fs::write(dir.join(FILE), &bytes).unwrap();
-            let mut store = Store::load(&dir);
+            let store = Store::open(&dir, true);
+            store.settle();
             assert_eq!(store.snapshot(), json!({"available":false,"entries":[]}), "{name}");
-            store.record(record("cast_receiver_stalled", 1), true);
+            store.record(record("cast_receiver_stalled", 1));
+            store.settle();
+            drop(store);
             assert_eq!(fs::read(dir.join(FILE)).unwrap(), bytes, "{name}");
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_blocked_write_never_blocks_recording_and_the_latest_version_lands() {
+        let dir = directory("blocked");
+        let (entered, wait_entered) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let wait_release = Arc::new(Mutex::new(wait_release));
+        let target = dir.clone();
+        let hook: WriteHook = Arc::new(move |path: &Path| {
+            if path == target {
+                let _ = entered.send(());
+                let _ = wait_release.lock().unwrap().recv();
+            }
+        });
+        BEFORE_WRITE.lock().unwrap().push(hook.clone());
+        let store = Store::open(&dir, true);
+        store.record(record("cast_receiver_stalled", 1));
+        wait_entered.recv().unwrap();
+        // The writer is blocked in IO: recording and reading still proceed.
+        for at in 2..=7 {
+            store.record(record("cast_receiver_unreachable", at));
+        }
+        assert_eq!(
+            store.snapshot()["entries"].as_array().unwrap().len(),
+            MAX_ENTRIES
+        );
+        release.send(()).unwrap();
+        wait_entered.recv().unwrap();
+        release.send(()).unwrap();
+        store.settle();
+        drop(store);
+        BEFORE_WRITE
+            .lock()
+            .unwrap()
+            .retain(|other| !Arc::ptr_eq(other, &hook));
+        let entries = reopen(&dir)["entries"].clone();
+        let at: Vec<_> = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["at_unix_ms"].as_u64().unwrap())
+            .collect();
+        assert_eq!(at, [3, 4, 5, 6, 7]);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

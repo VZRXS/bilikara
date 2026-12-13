@@ -237,19 +237,27 @@ impl AppState {
 
 #[cfg(feature = "native-host")]
 impl AppState {
-    /// A diagnostic record; written at once after native startup is Ready,
-    /// otherwise kept for the startup commit.
+    /// A diagnostic record. The store's writer persists it outside this lock
+    /// once native startup is Ready; until then it stays in memory.
     pub(crate) fn cast_record_session_end(&mut self, record: session_ends::Record) {
-        let ready = !self.native_startup_pending;
-        if let Some(store) = self.cast_session_ends.as_mut() {
-            store.record(record, ready);
+        if let Some(store) = self.cast_session_ends.as_ref() {
+            store.record(record);
         }
     }
 
-    pub(crate) fn cast_session_ends(&self) -> Value {
+    /// Waits for the session ends writer (it never takes the AppState lock).
+    #[cfg(test)]
+    pub(crate) fn cast_session_ends_settle(&self) {
+        if let Some(store) = self.cast_session_ends.as_ref() {
+            store.settle();
+        }
+    }
+
+    /// None when this AppState has no native data directory.
+    pub(crate) fn cast_session_ends_report(&self) -> Option<session_ends::Report> {
         self.cast_session_ends
             .as_ref()
-            .map_or(Value::Null, session_ends::Store::snapshot)
+            .map(session_ends::Store::report)
     }
 }
 

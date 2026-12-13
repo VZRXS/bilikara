@@ -124,8 +124,8 @@ impl AppState {
             }
             self.native_startup_pending = false;
             #[cfg(feature = "native-host")]
-            if let Some(store) = self.cast_session_ends.as_mut() {
-                store.flush();
+            if let Some(store) = self.cast_session_ends.as_ref() {
+                store.set_ready();
             }
             if self.cast_startup_dirty {
                 if let Some(storage) = &self.cast_storage
@@ -196,9 +196,14 @@ impl AppState {
             let (storage, preferences) = cast::storage::Storage::load(directory);
             data.cast = preferences;
             self.cast_storage = Some(storage);
+            // The data directory is owned now. The store's writer reads and
+            // writes its file outside this lock.
             #[cfg(feature = "native-host")]
             {
-                self.cast_session_ends = Some(cast::session_ends::Store::load(directory));
+                self.cast_session_ends = Some(cast::session_ends::Store::open(
+                    directory,
+                    !self.native_startup_pending,
+                ));
             }
         }
         response

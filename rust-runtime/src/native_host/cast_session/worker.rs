@@ -957,7 +957,7 @@ fn restore_with_output(
             state.local_handback = None;
         }
         let record = persisted.map(|(event, reason)| {
-            session_end_record(event, reason, app_version, state.trace.as_deref())
+            session_end_record(event, &reason, app_version, state.trace.as_deref())
         });
         if let Some(record) = record {
             app.cast_record_session_end(record);
@@ -973,27 +973,23 @@ fn restore_with_output(
 /// The bounded, classified record of a session end that survives a restart:
 /// the worker's own code and wall time plus the trace's latest archived stage
 /// summaries, filtered through the session_ends allowlist.
+/// A typed record from the trace's classified end facts. The reason must be a
+/// classified name; any other code is recorded as `unknown`.
 fn session_end_record(
     event: session_ends::Event,
-    reason: String,
+    reason: &str,
     app_version: Option<String>,
     trace: Option<&SessionTrace>,
 ) -> session_ends::Record {
+    use crate::dlna::diagnostics::vocabulary as names;
     let end = trace.and_then(SessionTrace::last_end);
-    let text = |field: &str| {
-        end.as_ref()
-            .and_then(|end| end[field].as_str())
-            .filter(|value| session_ends::code(value))
-            .map(str::to_owned)
-    };
     let stages = end
         .as_ref()
-        .and_then(|end| end["stages"].as_array())
-        .map(|stages| {
-            let start = stages.len().saturating_sub(session_ends::MAX_STAGES);
-            stages[start..]
+        .map(|end| {
+            let start = end.stages.len().saturating_sub(session_ends::MAX_STAGES);
+            end.stages[start..]
                 .iter()
-                .filter_map(session_ends::stage_summary)
+                .filter_map(session_ends::StageRecord::from_facts)
                 .collect()
         })
         .unwrap_or_default();
@@ -1002,9 +998,16 @@ fn session_end_record(
         at_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64),
-        reason,
-        stage: text("stage"),
-        end_mechanism: text("end_mechanism"),
+        reason: names::reason(reason).unwrap_or("unknown").to_owned(),
+        stage: end
+            .as_ref()
+            .and_then(|end| names::stage(end.stage))
+            .map(str::to_owned),
+        end_mechanism: end
+            .as_ref()
+            .and_then(|end| end.end_mechanism)
+            .and_then(names::end_mechanism)
+            .map(str::to_owned),
         app_version: session_ends::app_version(app_version),
         stages,
     }

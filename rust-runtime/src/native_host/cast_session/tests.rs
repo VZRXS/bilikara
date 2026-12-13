@@ -3956,7 +3956,7 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let host = Host::new();
+    let host = Host::with_storage(120, false);
     let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
     let operation = with_app(|app| {
         let state = &mut app.native().cast;
@@ -3992,7 +3992,8 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     let recovery_id = host.snapshot()["media_output"]["recovery"]["id"]
         .as_u64()
         .unwrap();
-    let ends = || with_app(|app| Ok(app.cast_session_ends())).unwrap();
+    let ends =
+        || with_app(|app| Ok(app.native_diagnostics()["cast_session_ends"].clone())).unwrap();
     let ends_before = ends();
 
     // Automatic reconnect: controls report the recovery and keep the cast.
@@ -4049,6 +4050,12 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     })
     .unwrap();
     worker::restore(operation, Some("timeout".into()));
+    // Entering the network wait is itself a recorded session end.
+    let ends_waiting = ends();
+    assert_eq!(
+        ends_waiting["entries"].as_array().unwrap().len(),
+        ends_before["entries"].as_array().unwrap().len() + 1
+    );
     let refused = as_remote("/api/player/control", play.clone()).unwrap_err();
     assert_eq!(refused.code, "cast_recovering");
     assert_eq!(refused.extra["recovery"]["phase"], "waiting_network");
@@ -4056,7 +4063,7 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     assert!(refused.extra["recovery"]["remaining_ms"].as_u64().unwrap() <= 600_000);
     // The wait continues the same recovery.
     assert_eq!(refused.extra["recovery"]["id"], recovery_id);
-    assert_eq!(ends(), ends_before);
+    assert_eq!(ends(), ends_waiting);
     let wake = with_app(|app| {
         let state = &mut app.native().cast;
         state.worker_started = true;
@@ -4231,6 +4238,11 @@ fn cast_session_ends_survive_a_host_restart_in_the_diagnostics_export() {
     assert_eq!(summary(&before), expected);
     assert_eq!(before["available"], true);
     assert!(before["entries"][0]["at_unix_ms"].as_u64().unwrap() > 1_700_000_000_000);
+    with_app(|app| {
+        app.cast_session_ends_settle();
+        Ok(())
+    })
+    .unwrap();
     let saved = std::fs::read_to_string(directory.join("cast-session-ends.json")).unwrap();
     assert!(
         !saved.contains("receiver\""),
@@ -4249,6 +4261,81 @@ fn cast_session_ends_survive_a_host_restart_in_the_diagnostics_export() {
     let after = ends();
     assert_eq!(summary(&after), expected);
     assert!(with_app(|app| Ok(app.native_diagnostics()["cast"].is_null())).unwrap());
+    // The final artifact (no trace in this process) carries the typed
+    // summaries in runtime-state.json, the Markdown and the ZIP.
+    let exported = export_session_ends(&host);
+    assert_eq!(summary(&exported), expected);
+    assert_eq!(exported["available"], true);
+    // With a trace in this process the same summaries are exported.
+    with_app(|app| {
+        app.native().cast.trace = Some(Arc::new(
+            crate::dlna::diagnostics::SessionTrace::new(
+                worker::platform(),
+                crate::dlna::diagnostics::TargetKind::Generic,
+                "0.9.0",
+                "11",
+            )
+            .unwrap(),
+        ));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(summary(&export_session_ends(&host)), expected);
+    // A corrupt file is preserved and exported as unavailable.
+    crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+    std::fs::write(directory.join("cast-session-ends.json"), b"{broken").unwrap();
+    let seed = serde_json::from_value(json!({"session_users":["Alice"],"session_started_at":1,
+        "session_played_file":"session.json","updated_at":1}))
+    .unwrap();
+    assert!(
+        crate::app_state::initialize_native_host(&directory, seed)
+            .error()
+            .is_none()
+    );
+    assert_eq!(
+        export_session_ends(&host),
+        json!({"available":false,"entries":[]})
+    );
+}
+
+/// Exports diagnostics through the native capture and final assembly and
+/// returns `cast_session_ends` as read back from the ZIP's runtime-state.json,
+/// after checking the Markdown carries the same report.
+fn export_session_ends(host: &Host) -> Value {
+    use std::io::Read as _;
+    // A re-initialized Host has a new token; restore the fixture's.
+    with_app(|app| {
+        app.native().host_token = "fixture-host".into();
+        Ok(())
+    })
+    .unwrap();
+    let (mut request, cast) =
+        crate::native_host::diagnostics::capture(&host.context, &host.identity, &json!({}))
+            .unwrap();
+    request.connectivity_override = Some(json!({}));
+    // A same-named field from any other source keeps the generic redaction.
+    request.runtime_state["frontend"]["cast_session_ends"] = json!({"entries":["sample_user"]});
+    let artifact = crate::native_host::diagnostics::assemble(&request, cast.as_ref()).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(artifact.zip_base64)
+        .unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut runtime = String::new();
+    zip.by_name("runtime-state.json")
+        .unwrap()
+        .read_to_string(&mut runtime)
+        .unwrap();
+    let runtime: Value = serde_json::from_str(&runtime).unwrap();
+    assert_eq!(runtime["frontend"]["cast_session_ends"], "[REDACTED]");
+    let report = runtime["diagnostics"]["cast_session_ends"].clone();
+    assert!(report.is_object(), "{report}");
+    // The Markdown renders the same sanitized runtime state.
+    assert!(artifact.markdown.contains("\"cast_session_ends\": {"));
+    for entry in report["entries"].as_array().unwrap() {
+        let reason = format!("\"reason\": \"{}\"", entry["reason"].as_str().unwrap());
+        assert!(artifact.markdown.contains(&reason), "{reason}");
+    }
+    report
 }
 
 /// Casting state for the recovery tests: a receiver that owns playback at
@@ -4464,4 +4551,71 @@ fn an_action_for_an_ended_recovery_does_not_touch_the_next_one() {
     assert!(matches!(request, Some(Request::Disconnect)));
     worker::restore(disconnect, None);
     assert!(host.snapshot()["media_output"]["recovery"].is_null());
+}
+
+#[test]
+fn a_blocked_session_end_write_does_not_hold_up_the_handback() {
+    use crate::app_state::cast::session_ends::{BEFORE_WRITE, WriteHook};
+    use std::sync::mpsc;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(120, false);
+    let directory = host.context.directory.clone();
+    let (entered, wait_entered) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel::<()>();
+    let wait_release = Arc::new(Mutex::new(wait_release));
+    let target = directory.clone();
+    let hook: WriteHook = Arc::new(move |path: &Path| {
+        if path == target {
+            let _ = entered.send(());
+            let _ = wait_release.lock().unwrap().recv();
+        }
+    });
+    BEFORE_WRITE.lock().unwrap().push(hook.clone());
+    let end_session = || {
+        let operation = cast_for_recovery(&host);
+        with_app(|app| {
+            app.native().cast.phase = Phase::Active;
+            Ok(())
+        })
+        .unwrap();
+        worker::restore(operation, Some("cast_live_rejected".into()));
+    };
+    end_session();
+    // The writer is now blocked inside its file write.
+    wait_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    // The handback has already been published and state operations proceed.
+    let snapshot = host.snapshot();
+    assert_eq!(snapshot["media_output"]["target"], "local");
+    assert!(!snapshot["player_control_command"].is_null());
+    ack_commands(&host);
+    let item = snapshot["current_item"]["id"].clone();
+    host.post(
+        "/api/player/control",
+        json!({"action":"pause","item_id":item,"playback_generation":snapshot["playback_generation"]}),
+    )
+    .unwrap();
+    // A second end while the first write is still blocked.
+    ack_commands(&host);
+    end_session();
+    release.send(()).unwrap();
+    wait_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    release.send(()).unwrap();
+    with_app(|app| {
+        app.cast_session_ends_settle();
+        Ok(())
+    })
+    .unwrap();
+    BEFORE_WRITE
+        .lock()
+        .unwrap()
+        .retain(|other| !Arc::ptr_eq(other, &hook));
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("cast-session-ends.json")).unwrap())
+            .unwrap();
+    let entries = saved["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e["reason"] == "cast_live_rejected"));
+    assert!(entries[0]["at_unix_ms"].as_u64() <= entries[1]["at_unix_ms"].as_u64());
 }

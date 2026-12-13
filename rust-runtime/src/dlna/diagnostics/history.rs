@@ -48,6 +48,25 @@ pub(super) struct SessionEnd {
     stages: VecDeque<StageSummary>,
 }
 
+/// Typed facts of an archived session end (`SessionTrace::last_end`).
+pub(crate) struct EndFacts {
+    pub stage: &'static str,
+    pub end_mechanism: Option<&'static str>,
+    pub stages: Vec<StageFacts>,
+}
+
+/// Typed facts of one archived stage.
+pub(crate) struct StageFacts {
+    pub stage: &'static str,
+    pub at_ms: u64,
+    pub attempt: u8,
+    pub elapsed_ms: Option<u64>,
+    pub transport_error: Option<&'static str>,
+    pub http_status: Option<u16>,
+    pub upnp_code: Option<u32>,
+    pub disposition: &'static str,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TraceReplacement {
     Connection,
@@ -107,14 +126,29 @@ impl SessionTrace {
         drop(old);
         self.lock().previous_sessions = history;
     }
-    /// The latest archived session end (already classified, bounded facts),
-    /// for the restart-surviving summary the cast session persists.
-    pub(crate) fn last_end(&self) -> Option<Value> {
+    /// The latest archived session end as typed, classified facts, for the
+    /// restart-surviving summary the cast session persists.
+    pub(crate) fn last_end(&self) -> Option<EndFacts> {
         let state = self.lock();
-        state
-            .previous_sessions
-            .back()
-            .and_then(|end| serde_json::to_value(end).ok())
+        let end = state.previous_sessions.back()?;
+        Some(EndFacts {
+            stage: end.stage,
+            end_mechanism: end.end_mechanism.map(vocabulary::mechanism_name),
+            stages: end
+                .stages
+                .iter()
+                .map(|s| StageFacts {
+                    stage: s.stage,
+                    at_ms: s.at_ms,
+                    attempt: s.attempt,
+                    elapsed_ms: s.elapsed_ms,
+                    transport_error: s.transport_error,
+                    http_status: s.http_status,
+                    upnp_code: s.upnp_code,
+                    disposition: s.disposition,
+                })
+                .collect(),
+        })
     }
     pub(crate) fn archive_cancelled(&self) {
         let mut state = self.lock();
@@ -216,3 +250,268 @@ const SESSION_CODES: &[&str] = &[
     "stale_player",
     "cancelled",
 ];
+
+/// Exact vocabularies of the classified names a restart-surviving session-end
+/// record may hold (`app_state::cast::session_ends`). Each list is built from
+/// the typed enums the trace itself uses, so a name is accepted only if this
+/// build could have produced it. A variant missing from a list degrades to
+/// `unknown` or is dropped; arbitrary text is never accepted.
+pub(crate) mod vocabulary {
+    use super::{EndMechanism, SESSION_CODES};
+    use crate::dlna::{
+        ErrorCode, Stage,
+        cast_http::{HttpStage, Reason},
+        dlna_policy::{PolicyError, SoapAction},
+        purek::{Phase, PureKErrorCode, qr::CastQrVendor},
+    };
+
+    const ACTIONS: [SoapAction; 13] = [
+        SoapAction::GetProtocolInfo,
+        SoapAction::SetDeviceAuthorization,
+        SoapAction::Stop,
+        SoapAction::SetAVTransportURI,
+        SoapAction::Play,
+        SoapAction::Pause,
+        SoapAction::Seek,
+        SoapAction::GetTransportInfo,
+        SoapAction::GetMediaInfo,
+        SoapAction::GetPositionInfo,
+        SoapAction::SetNextAVTransportURI,
+        SoapAction::GetVolume,
+        SoapAction::SetVolume,
+    ];
+    const STAGES: [Stage; 10] = [
+        Stage::Discovery,
+        Stage::SearchBind,
+        Stage::NotifyListen,
+        Stage::MulticastJoin,
+        Stage::SearchSend,
+        Stage::Advertisement,
+        Stage::Route,
+        Stage::Description,
+        Stage::StopUnconfirmed,
+        Stage::DeliveryConfirmation,
+    ];
+    const HTTP_STAGES: [HttpStage; 9] = [
+        HttpStage::Listener,
+        HttpStage::Get,
+        HttpStage::Head,
+        HttpStage::PeerMismatch,
+        HttpStage::FirstByte,
+        HttpStage::BytesWritten,
+        HttpStage::LiveJump,
+        HttpStage::Rejected,
+        HttpStage::Disconnect,
+    ];
+    const PHASES: [Phase; 9] = [
+        Phase::Parse,
+        Phase::Resolve,
+        Phase::Route,
+        Phase::DescriptionBefore,
+        Phase::Register,
+        Phase::Confirm,
+        Phase::Announcement,
+        Phase::Health,
+        Phase::Revoke,
+    ];
+    const ERRORS: [ErrorCode; 30] = [
+        ErrorCode::Cancelled,
+        ErrorCode::NoInterfaces,
+        ErrorCode::DiscoveryUnavailable,
+        ErrorCode::SocketBind,
+        ErrorCode::MulticastJoin,
+        ErrorCode::SearchSend,
+        ErrorCode::RouteUnavailable,
+        ErrorCode::HttpInitialization,
+        ErrorCode::Connect,
+        ErrorCode::Timeout,
+        ErrorCode::Io,
+        ErrorCode::HttpStatus,
+        ErrorCode::ReceiverStalled,
+        ErrorCode::InvalidUtf8,
+        ErrorCode::Unavailable,
+        ErrorCode::AuthorizationRequired,
+        ErrorCode::Policy(PolicyError::InvalidUrl),
+        ErrorCode::Policy(PolicyError::AddressNotAllowed),
+        ErrorCode::Policy(PolicyError::ExternalControl),
+        ErrorCode::Policy(PolicyError::InvalidXml),
+        ErrorCode::Policy(PolicyError::TooLarge),
+        ErrorCode::Policy(PolicyError::TooDeep),
+        ErrorCode::Policy(PolicyError::NotRenderer),
+        ErrorCode::Policy(PolicyError::MissingAvTransport),
+        ErrorCode::Policy(PolicyError::InvalidService),
+        ErrorCode::Policy(PolicyError::AdvertisementSourceMismatch),
+        ErrorCode::Policy(PolicyError::RouteNotLocal),
+        ErrorCode::Policy(PolicyError::InvalidSoap),
+        ErrorCode::Policy(PolicyError::SoapFault(None)),
+        ErrorCode::Policy(PolicyError::InvalidTime),
+    ];
+    const HTTP_REASONS: [Reason; 19] = [
+        Reason::Cancelled,
+        Reason::GenerationEnded,
+        Reason::Replaced,
+        Reason::Completed,
+        Reason::PeerClosed,
+        Reason::WriteStall,
+        Reason::WriteError,
+        Reason::ReadError,
+        Reason::FileChanged,
+        Reason::ProducerFailed,
+        Reason::PublicPeer,
+        Reason::NotFound,
+        Reason::Method,
+        Reason::MalformedRequest,
+        Reason::IncompleteHeader,
+        Reason::HeaderTimeout,
+        Reason::HeaderTooLarge,
+        Reason::HeaderPreempted,
+        Reason::Range,
+    ];
+    const PUREK_ERRORS: [PureKErrorCode; 17] = [
+        PureKErrorCode::InvalidQr,
+        PureKErrorCode::ThirdPartyQr(CastQrVendor::Lebo),
+        PureKErrorCode::ThirdPartyQr(CastQrVendor::Youzi),
+        PureKErrorCode::ThirdPartyQr(CastQrVendor::Dangbei),
+        PureKErrorCode::AddressConfirmationRequired,
+        PureKErrorCode::AddressNotAllowed,
+        PureKErrorCode::Resolve,
+        PureKErrorCode::Route,
+        PureKErrorCode::Description,
+        PureKErrorCode::MissingRegistrationService,
+        PureKErrorCode::AuthorizationRequired,
+        PureKErrorCode::AuthorizationRejected,
+        PureKErrorCode::Http,
+        PureKErrorCode::IdentityChanged,
+        PureKErrorCode::RouteChanged,
+        PureKErrorCode::Unavailable,
+        PureKErrorCode::Cancelled,
+    ];
+    const MECHANISMS: [EndMechanism; 8] = [
+        EndMechanism::HealthOffline,
+        EndMechanism::HealthIdentityChanged,
+        EndMechanism::TransportStopped,
+        EndMechanism::ReceiverSilent,
+        EndMechanism::DeliveryStalled,
+        EndMechanism::User,
+        EndMechanism::Superseded,
+        EndMechanism::SupersededByDiscovery,
+    ];
+    /// Stage codes (`stage_code`, `http_code`) and archive reasons.
+    const OUTCOMES: [&str; 18] = [
+        "stop_unconfirmed",
+        "cast_cancelled",
+        "cast_capability_unavailable",
+        "cast_control_unreachable",
+        "cast_control_fault",
+        "cast_control_http",
+        "cast_authorization_required",
+        "cast_description_unreachable",
+        "cast_description_invalid",
+        "cast_route_unavailable",
+        "cast_discovery_unavailable",
+        "cast_request_rejected",
+        "cast_media_pipeline_failed",
+        "cast_interrupted",
+        "cancelled",
+        "reconnected",
+        "superseded_by_discovery",
+        "unknown",
+    ];
+
+    fn find(value: &str, mut names: impl Iterator<Item = &'static str>) -> Option<&'static str> {
+        names.find(|name| *name == value)
+    }
+
+    /// A trace stage name (`Play`, `description`, `http.get`, `purek_route`, `session`).
+    pub(crate) fn stage(value: &str) -> Option<&'static str> {
+        find(
+            value,
+            STAGES
+                .iter()
+                .map(|s| s.as_str())
+                .chain(ACTIONS.iter().map(|a| a.as_str()))
+                .chain(HTTP_STAGES.iter().map(|s| s.as_str()))
+                .chain(PHASES.iter().map(|p| p.as_str()))
+                .chain(["session"]),
+        )
+    }
+
+    /// A transport error classification (DLNA error code or cast HTTP reason).
+    pub(crate) fn transport_error(value: &str) -> Option<&'static str> {
+        find(
+            value,
+            ERRORS
+                .iter()
+                .map(|e| e.as_str())
+                .chain(HTTP_REASONS.iter().map(|r| r.as_str())),
+        )
+    }
+
+    pub(crate) fn disposition(value: &str) -> Option<&'static str> {
+        find(value, ["applied", "ignored", "retrying"].into_iter())
+    }
+
+    /// The serialized name of an end mechanism (exhaustive: a new variant
+    /// must be named here).
+    pub(crate) fn mechanism_name(mechanism: EndMechanism) -> &'static str {
+        match mechanism {
+            EndMechanism::HealthOffline => "health_offline",
+            EndMechanism::HealthIdentityChanged => "health_identity_changed",
+            EndMechanism::TransportStopped => "transport_stopped",
+            EndMechanism::ReceiverSilent => "receiver_silent",
+            EndMechanism::DeliveryStalled => "delivery_stalled",
+            EndMechanism::User => "user",
+            EndMechanism::Superseded => "superseded",
+            EndMechanism::SupersededByDiscovery => "superseded_by_discovery",
+        }
+    }
+
+    pub(crate) fn end_mechanism(value: &str) -> Option<&'static str> {
+        find(value, MECHANISMS.into_iter().map(mechanism_name))
+    }
+
+    /// Why a session ended: a classified trace outcome, a session-level code,
+    /// or a transport error classification.
+    pub(crate) fn reason(value: &str) -> Option<&'static str> {
+        find(
+            value,
+            OUTCOMES
+                .into_iter()
+                .chain(SESSION_CODES.iter().copied())
+                .chain(PUREK_ERRORS.iter().map(|e| e.as_str())),
+        )
+        .or_else(|| transport_error(value))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn names_match_their_serialized_forms() {
+            for mechanism in MECHANISMS {
+                let name = serde_json::to_value(mechanism).unwrap();
+                assert_eq!(end_mechanism(name.as_str().unwrap()), name.as_str());
+            }
+            for name in ["Play", "description", "http.get", "purek_revoke", "session"] {
+                assert_eq!(stage(name), Some(name));
+            }
+            for name in [
+                "sample_user",
+                "action:Play",
+                "Cookie:example",
+                "fd00::1",
+                "",
+            ] {
+                assert_eq!(stage(name), None, "{name}");
+                assert_eq!(reason(name), None, "{name}");
+            }
+            assert_eq!(
+                reason("cast_receiver_unreachable"),
+                Some("cast_receiver_unreachable")
+            );
+            assert_eq!(reason("timeout"), Some("timeout"));
+            assert_eq!(transport_error("peer_closed"), Some("peer_closed"));
+        }
+    }
+}

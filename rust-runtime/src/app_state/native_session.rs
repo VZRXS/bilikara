@@ -2443,7 +2443,7 @@ impl AppState {
         let cast = cast_report
             .as_ref()
             .map(|report| report.diagnostics()["cast"].clone());
-        let events = json!({"backend":"rust","queue_departures":self.data.as_ref().map(|data| &data.queue_departures),"events":self.native_session.diagnostics,
+        let mut events = json!({"backend":"rust","queue_departures":self.data.as_ref().map(|data| &data.queue_departures),"events":self.native_session.diagnostics,
         "playback_delivery": {
             "head": self.player_control_head(),
             "claim_generation": self.native_session.claim.as_ref().map(|claim| claim.generation),
@@ -2456,8 +2456,6 @@ impl AppState {
         "purek":purek,
         "cast":cast,
         "cast_self_test":self.native_session.cast.self_test.trace.as_ref().map(|t|t.report().diagnostics()["cast_self_test"].clone()),
-        // Session ends saved across Host restarts (the trace above is per process).
-        "cast_session_ends":self.cast_session_ends(),
         "gatcha_task":self.native_session.login.gacha_snapshot(),
         "ear_monitor":{
             "timing":self.native_session.ear_timing.snapshot(),
@@ -2467,6 +2465,11 @@ impl AppState {
             "audio":self.native_session.ear_listeners.diagnostics(self.data.as_ref().map_or(0, |data| data.session_generation)),
             "transcode":self.native_session.ear_transcode.diagnostics(),
         }});
+        // Session ends saved across Host restarts (the trace above is per
+        // process); absent when this AppState has no native data directory.
+        if let Some(report) = self.cast_session_ends_report() {
+            events["cast_session_ends"] = report.value();
+        }
         (events, cast_report)
     }
 

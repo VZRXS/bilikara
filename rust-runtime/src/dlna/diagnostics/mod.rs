@@ -10,8 +10,8 @@ pub(crate) use evidence::{EndCheck, EndDurationSource, EndGrace, EndMechanism, T
 mod playback;
 pub(crate) use playback::{EndAttempt, EndedBy, EnteredBy, EofGap};
 mod history;
-pub(crate) use history::TraceReplacement;
 use history::{ArchiveState, SessionEnd, StageSummary};
+pub(crate) use history::{StageFacts, TraceReplacement, vocabulary};
 mod identification;
 mod model;
 mod output;
