@@ -745,6 +745,7 @@ const elements = {
   presentationOutputMeta: document.getElementById("presentation-output-meta"),
   presentationStateDot: document.getElementById("presentation-state-dot"),
   presentationDisplayList: document.getElementById("presentation-display-list"),
+  presentationDisplayMap: document.getElementById("presentation-display-map"),
   presentationHostTargetSection: document.getElementById("presentation-host-target-section"),
   presentationHostTargetSummary: document.getElementById("presentation-host-target-summary"),
   presentationHostDisplayList: document.getElementById("presentation-host-display-list"),
@@ -2416,9 +2417,13 @@ function normalizePresentationDisplayInfo(candidate) {
     if (!id || id.length > 1024) {
       return [];
     }
+    // A reported 0 is a real origin; a missing, null or empty value is not.
+    const reported = value => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
     return [{
       id,
       name: String(display.name || ""),
+      geometryKnown: ["positionX", "positionY", "width", "height"].every(key => reported(display[key]))
+        && Number(display.width) > 0 && Number(display.height) > 0,
       positionX: Number(display.positionX || 0),
       positionY: Number(display.positionY || 0),
       width: Math.max(0, Number(display.width || 0)),
@@ -2879,6 +2884,121 @@ function renderPresentationDisplayList() {
     }
     elements.presentationHostDisplayList.replaceChildren(hostFragment);
   }
+  renderPresentationDisplayMap(displays, discovery);
+}
+
+// The audience-screen map draws the system-reported arrangement above the
+// list so similar monitors can be told apart: the Host's screen is
+// underlined and the screen about to be used carries the selection colour.
+// It is decorative; choosing stays in the list and numbered identification
+// still needs the explicit action. Missing, mirrored or overlapping geometry
+// keeps the plain list.
+function presentationDisplayGeometry(displays) {
+  if (displays.length < 2 || displays.length > 6) return null;
+  const rects = [];
+  for (const display of displays) {
+    const { positionX: x, positionY: y, width: w, height: h } = display;
+    if (!display.geometryKnown || ![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0
+      || display.mirrored || display.requiresConnection) return null;
+    if (rects.some(rect => rect.x < x + w && x < rect.x + rect.w && rect.y < y + h && y < rect.y + rect.h)) return null;
+    rects.push({ display, x, y, w, h });
+  }
+  const left = Math.min(...rects.map(rect => rect.x));
+  const top = Math.min(...rects.map(rect => rect.y));
+  return {
+    rects, left, top,
+    width: Math.max(...rects.map(rect => rect.x + rect.w)) - left,
+    height: Math.max(...rects.map(rect => rect.y + rect.h)) - top,
+  };
+}
+
+// Labelled cells need room for the number above the Host underline: when
+// the arrangement leaves a screen too short (for example screens stacked
+// vertically), the scale grows within the width and maxHeight; otherwise the
+// map is omitted.
+const PRESENTATION_MAP_CELL_HEIGHT = 30;
+function createPresentationDisplayPlan(geometry, { width, height, maxHeight = height, highlight, labels, minimum }) {
+  let ratio = Math.min(width / geometry.width, height / geometry.height);
+  const shortest = Math.min(...geometry.rects.map(rect => rect.h));
+  if (shortest * ratio < PRESENTATION_MAP_CELL_HEIGHT) {
+    ratio = Math.min(width / geometry.width, maxHeight / geometry.height, PRESENTATION_MAP_CELL_HEIGHT / shortest);
+  }
+  if (geometry.rects.some(rect => Math.min(rect.w, rect.h) * ratio < minimum
+    || rect.h * ratio < PRESENTATION_MAP_CELL_HEIGHT - 0.5)) return null;
+  const plan = document.createElement("span");
+  plan.className = "presentation-display-plan";
+  plan.setAttribute("aria-hidden", "true");
+  plan.style.width = `${Math.round(geometry.width * ratio)}px`;
+  plan.style.height = `${Math.round(geometry.height * ratio)}px`;
+  for (const rect of geometry.rects) {
+    const screen = document.createElement("span");
+    screen.className = "presentation-display-screen";
+    screen.classList.toggle("is-target", rect.display.id === highlight);
+    screen.classList.toggle("is-host", rect.display.controller);
+    // A separate attribute: list lookups for real options never match the map.
+    screen.dataset.displayMapId = rect.display.id;
+    Object.assign(screen.style, {
+      left: `${(rect.x - geometry.left) * ratio}px`, top: `${(rect.y - geometry.top) * ratio}px`,
+      width: `${rect.w * ratio}px`, height: `${rect.h * ratio}px`,
+    });
+    const glass = document.createElement("span");
+    glass.className = "presentation-display-glass";
+    if (labels) {
+      const number = document.createElement("span");
+      number.className = "presentation-display-index";
+      number.textContent = String(presentationDisplayNumber(rect.display.id));
+      if (rect.display.id === highlight && rect.w * ratio >= 66 && rect.h * ratio >= 38) {
+        glass.append(createPresentationDeviceIcon("output"));
+      }
+      glass.append(number);
+    }
+    screen.append(glass);
+    plan.append(screen);
+  }
+  return plan;
+}
+
+// The list width comes from its ResizeObserver, so ordinary Host renders do
+// not measure layout; the map is rebuilt only when its inputs change.
+let presentationDisplayListWidth = 0;
+let presentationDisplayMapKey = "";
+function renderPresentationDisplayMap(displays = state.presentationDisplayInfo?.displays || [], discovery = presentationDiscoveryStatus()) {
+  const map = elements.presentationDisplayMap;
+  if (!map) return;
+  const geometry = discovery === "available" ? presentationDisplayGeometry(displays) : null;
+  if (!geometry || !presentationDisplayListWidth) {
+    if (!map.hidden || presentationDisplayMapKey) {
+      map.hidden = true;
+      map.replaceChildren();
+      presentationDisplayMapKey = "";
+    }
+    return;
+  }
+  // Choosing another Host screen in a short window keeps both lists
+  // reachable with a smaller map; the arrangement, Host mark and target stay.
+  const compact = !elements.presentationHostTargetSection?.classList.contains("hidden") && window.innerHeight < 800;
+  const height = compact ? 58 : window.innerHeight < 720 ? 90 : 122;
+  const key = JSON.stringify([geometry.rects.map(rect => [rect.display.id, rect.x, rect.y, rect.w, rect.h, rect.display.controller]),
+    state.presentationSelectedDisplayId, presentationDisplayListWidth, height]);
+  if (key === presentationDisplayMapKey) return;
+  presentationDisplayMapKey = key;
+  const plan = createPresentationDisplayPlan(geometry, {
+    width: presentationDisplayListWidth - (compact ? 14 : 24), height, maxHeight: 122,
+    highlight: state.presentationSelectedDisplayId, labels: true, minimum: compact ? 12 : 26,
+  });
+  map.classList.toggle("is-compact", compact);
+  map.replaceChildren(...(plan ? [plan] : []));
+  map.hidden = !plan;
+}
+
+// The display menu can render while closed; draw the map once it has width.
+if (typeof ResizeObserver === "function" && elements.presentationDisplayList) {
+  new ResizeObserver(entries => {
+    const width = Math.round(entries[entries.length - 1]?.contentRect.width || 0);
+    if (width === presentationDisplayListWidth) return;
+    presentationDisplayListWidth = width;
+    renderPresentationDisplayMap();
+  }).observe(elements.presentationDisplayList);
 }
 
 function renderPresentationOutputControl() {
@@ -3124,7 +3244,7 @@ function selectPresentationDisplay(displayId) {
   state.presentationSelectedHostDisplayId = alternatives.find((display) => display.builtIn)?.id || "";
   renderPresentationOutputControl();
   const replacement = Array.from(
-    elements.presentationDisplayList?.querySelectorAll("[data-presentation-display-id]") || [],
+    elements.presentationDisplayList?.querySelectorAll("button[data-presentation-display-id]") || [],
   ).find((option) => option.dataset.presentationDisplayId === target.id);
   replacement?.focus();
 }
@@ -23805,7 +23925,7 @@ elements.presentationSettingsToggle?.addEventListener("click", async () => {
 });
 
 elements.presentationDisplayList?.addEventListener("click", (event) => {
-  const option = event.target.closest("[data-presentation-display-id]");
+  const option = event.target.closest("button[data-presentation-display-id]");
   if (!option || option.disabled) {
     return;
   }

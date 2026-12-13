@@ -369,3 +369,224 @@ for (const kind of ['phone', 'remote']) {
     }
   });
 }
+
+// 13 · Audience-screen map ---------------------------------------------------
+
+const DISPLAYS = [
+  {id: 'laptop', name: '内置显示器', positionX: 0, positionY: 0, width: 1920, height: 1080, scaleFactor: 1, builtIn: true,
+    controller: true, selectable: true, identityStable: true, identityQuality: 'stable'},
+  {id: 'tv', name: '客厅电视', positionX: 1920, positionY: -540, width: 3840, height: 2160, scaleFactor: 1,
+    selectable: true, identityStable: true, identityQuality: 'stable'},
+  {id: 'tall', name: '竖屏显示器', positionX: -1080, positionY: -420, width: 1080, height: 1920, scaleFactor: 1,
+    selectable: true, identityStable: true, identityQuality: 'stable'},
+];
+function presentationStub(displays) {
+  window.presentationCalls = [];
+  const session = {mode: 'singleScreen', phase: 'inactive', generation: 0, controllerReady: false, hostReady: false,
+    selectedOutputDisplayId: '', controllerDisplayId: 'laptop', playbackAuthority: 'host', mediaRendererOwner: 'host'};
+  window.BilikaraNativePresentation = {platform: 'windows',
+    invoke: async command => {
+      window.presentationCalls.push(command);
+      if (command === 'get_presentation_session') return {...session};
+      if (command === 'get_presentation_displays') return {monitorCount: displays.length, controllerDisplayId: 'laptop',
+        recommendedDisplayId: 'tv', displays};
+      return null;
+    },
+    listen: async () => () => {},
+    postMaster() {},
+  };
+  window.__TAURI__ = {};
+}
+
+async function openDisplays(page) {
+  await page.waitForFunction(() => state.presentationDisplayInfo?.displays?.length);
+  await page.locator('#presentation-settings-toggle').click();
+  await page.locator('#presentation-display-list button').first().waitFor({state: 'visible'});
+  await frames(page);
+}
+
+const mapState = page => page.evaluate(() => {
+  const map = document.getElementById('presentation-display-map');
+  const list = document.getElementById('presentation-display-list');
+  const screens = [...map.querySelectorAll('.presentation-display-screen')].map(screen => {
+    const r = screen.getBoundingClientRect(), glass = screen.querySelector('.presentation-display-glass');
+    const after = getComputedStyle(glass, '::after');
+    return {id: screen.dataset.displayMapId, x: r.left, y: r.top, w: r.width, h: r.height,
+      target: screen.classList.contains('is-target'), host: screen.classList.contains('is-host'),
+      underline: after.content !== 'none' && after.height === '3px', border: getComputedStyle(glass).borderTopColor,
+      borderWidth: getComputedStyle(glass).borderTopWidth, number: screen.querySelector('.presentation-display-index')?.textContent};
+  });
+  const green = (() => { const probe = document.createElement('span'); probe.style.color = 'var(--green)'; map.append(probe);
+    const color = getComputedStyle(probe).color; probe.remove(); return color; })();
+  return {hidden: map.hidden, compact: map.classList.contains('is-compact'), screens, green, mapBottom: map.getBoundingClientRect().bottom, listTop: list.getBoundingClientRect().top,
+    rows: list.querySelectorAll('button[data-presentation-display-id]').length,
+    inline: list.querySelectorAll('.presentation-display-plan').length,
+    focusable: map.querySelectorAll('button, a, input, [tabindex]').length, ariaHidden: map.getAttribute('aria-hidden'),
+    pointer: getComputedStyle(map).pointerEvents, calls: window.presentationCalls,
+    within: map.getBoundingClientRect().right <= innerWidth && map.scrollWidth <= map.clientWidth + 1};
+});
+
+// Each cell keeps its 13px number inside the border and clear of the Host underline.
+const cellLayout = page => page.evaluate(() => [...document.querySelectorAll('#presentation-display-map .presentation-display-screen')].map(screen => {
+  const glass = screen.querySelector('.presentation-display-glass'), number = screen.querySelector('.presentation-display-index');
+  const g = glass.getBoundingClientRect(), n = number.getBoundingClientRect(), style = getComputedStyle(glass), after = getComputedStyle(glass, '::after');
+  const inner = {top: g.top + parseFloat(style.borderTopWidth), bottom: g.bottom - parseFloat(style.borderBottomWidth)};
+  const host = screen.classList.contains('is-host');
+  const lineBottom = inner.bottom - parseFloat(after.bottom || '0'), lineTop = lineBottom - parseFloat(after.height || '0');
+  return {id: screen.dataset.displayMapId, font: getComputedStyle(number).fontSize, host,
+    inside: n.top >= inner.top - 0.5 && n.bottom <= inner.bottom + 0.5,
+    clear: !host || (n.bottom <= lineTop + 0.5 && lineBottom <= inner.bottom + 0.5)};
+}));
+const assertCells = (cells, detail) => {
+  assert.ok(cells.length > 0, detail);
+  for (const cell of cells) assert.deepEqual([cell.font, cell.inside, cell.clear], ['13px', true, true], detail + ' ' + JSON.stringify(cell));
+};
+
+test('13 desktop audience-screen map follows reported placement in every theme', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop', {init: {script: presentationStub, arg: DISPLAYS}});
+  await openDisplays(page);
+  for (const theme of THEMES) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    await frames(page);
+    const m = await mapState(page);
+    const detail = JSON.stringify({theme, ...m});
+    assert.equal(m.hidden, false, detail);
+    assert.equal(m.screens.length, 3, detail);
+    assert.ok(m.mapBottom <= m.listTop + 0.5, 'the map stands above the list');
+    assert.equal(m.rows, 3);
+    const by = Object.fromEntries(m.screens.map(screen => [screen.id, screen]));
+    // Left-to-right and vertical placement keep the system's arrangement.
+    assert.ok(by.tall.x < by.laptop.x && by.laptop.x < by.tv.x, detail);
+    assert.ok(by.tv.y < by.laptop.y && by.tall.y < by.laptop.y, detail);
+    assert.ok(Math.abs(by.tv.w / by.laptop.w - 2) < 0.06 && by.tall.h > by.tall.w, detail);
+    assert.deepEqual(m.screens.filter(s => s.host).map(s => [s.id, s.underline]), [['laptop', true]], detail);
+    assert.deepEqual(m.screens.filter(s => s.target).map(s => s.id), ['tv'], detail);
+    assert.equal(by.tv.border, m.green, detail);
+    assert.equal(by.tv.borderWidth, '2px', detail);
+    assert.notEqual(by.laptop.border, m.green, detail);
+    assert.deepEqual([m.focusable, m.ariaHidden, m.pointer, m.within], [0, 'true', 'none', true], detail);
+    assertCells(await cellLayout(page), detail);
+  }
+  // The list still chooses; the map follows it.
+  await page.locator('#presentation-display-list button[data-presentation-display-id="tall"]').click();
+  await frames(page);
+  let m = await mapState(page);
+  assert.deepEqual(m.screens.filter(s => s.target).map(s => s.id), ['tall']);
+  // Choosing the Host's own screen in a short window keeps one smaller map
+  // with the same arrangement, Host mark and target colour, and both lists
+  // stay reachable.
+  for (const theme of THEMES) for (const [width, height] of [[900, 700], [700, 600]]) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    await page.setViewportSize({width, height});
+    await page.locator('#presentation-display-list button[data-presentation-display-id="laptop"]').click();
+    await frames(page);
+    m = await mapState(page);
+    const detail = JSON.stringify({theme, width, height, ...m});
+    assertCells(await cellLayout(page), detail);
+    assert.deepEqual([m.hidden, m.compact, m.inline, m.screens.length], [false, true, 0, 3], detail);
+    const by = Object.fromEntries(m.screens.map(screen => [screen.id, screen]));
+    assert.ok(by.tall.x < by.laptop.x && by.laptop.x < by.tv.x && by.tv.y < by.laptop.y, detail);
+    assert.deepEqual(m.screens.filter(s => s.host).map(s => [s.id, s.underline]), [['laptop', true]], detail);
+    assert.deepEqual(m.screens.filter(s => s.target).map(s => [s.id, s.border, s.borderWidth]), [['laptop', m.green, '2px']], detail);
+    assert.ok(m.mapBottom <= m.listTop + 0.5, detail);
+    const reach = await page.evaluate(() => [...document.querySelectorAll(
+      '#presentation-display-list button[data-presentation-display-id], #presentation-host-display-list button')].map(button => {
+      button.scrollIntoView({block: 'nearest'});
+      const r = button.getBoundingClientRect();
+      return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') === button;
+    }));
+    assert.ok(reach.length === 5 && reach.every(Boolean), JSON.stringify({width, reach}));
+  }
+  assert.ok(!m.calls.includes('show_presentation_display_identifiers'), 'the map never opens identifier windows');
+});
+
+test('13 compact map keeps room for numbers and the Host underline with stacked screens', {skip, timeout: 120000}, async t => {
+  const stacked = [{...DISPLAYS[0], positionX: 0, positionY: 0}, {...DISPLAYS[1], positionX: 0, positionY: 1080}];
+  const {page} = await open(t, 'desktop', {width: 900, height: 700, init: {script: presentationStub, arg: stacked}});
+  await openDisplays(page);
+  for (const theme of THEMES) for (const [width, height] of [[900, 700], [700, 600]]) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    await page.setViewportSize({width, height});
+    await page.locator('#presentation-display-list button[data-presentation-display-id="laptop"]').click();
+    await frames(page);
+    const m = await mapState(page);
+    const detail = JSON.stringify({theme, width, height, ...m});
+    assert.deepEqual([m.hidden, m.compact, m.screens.length], [false, true, 2], detail);
+    const by = Object.fromEntries(m.screens.map(screen => [screen.id, screen]));
+    assert.ok(by.laptop.y < by.tv.y && Math.abs(by.laptop.x - by.tv.x) < 1 && by.laptop.h >= 29.5, detail);
+    assert.deepEqual(m.screens.filter(s => s.target).map(s => [s.id, s.border, s.borderWidth]), [['laptop', m.green, '2px']], detail);
+    assertCells(await cellLayout(page), detail);
+    const reach = await page.evaluate(() => [...document.querySelectorAll(
+      '#presentation-display-list button[data-presentation-display-id], #presentation-host-display-list button')].map(button => {
+      button.scrollIntoView({block: 'nearest'});
+      const r = button.getBoundingClientRect();
+      return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') === button;
+    }));
+    assert.ok(reach.length === 3 && reach.every(Boolean), JSON.stringify({theme, width, reach}));
+  }
+});
+
+test('13 keyboard selection keeps focus on the chosen row when the Host is not listed first', {skip, timeout: 120000}, async t => {
+  const ordered = [DISPLAYS[1], DISPLAYS[0], DISPLAYS[2]];
+  const {page} = await open(t, 'desktop', {width: 900, height: 700, init: {script: presentationStub, arg: ordered}});
+  await openDisplays(page);
+  for (const id of ['laptop', 'tall', 'tv']) {
+    await page.locator(`#presentation-display-list button[data-presentation-display-id="${id}"]`).focus();
+    await page.keyboard.press('Enter');
+    await frames(page);
+    const focus = await page.evaluate(() => ({tag: document.activeElement.tagName,
+      id: document.activeElement.dataset.presentationDisplayId, inList: document.getElementById('presentation-display-list').contains(document.activeElement),
+      target: [...document.querySelectorAll('#presentation-display-map .is-target')].map(node => node.dataset.displayMapId)}));
+    assert.deepEqual(focus, {tag: 'BUTTON', id, inList: true, target: [id]}, id);
+  }
+});
+
+test('13 unrelated Host renders neither measure nor rebuild the map', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop', {init: {script: presentationStub, arg: DISPLAYS}});
+  await openDisplays(page);
+  const result = await page.evaluate(() => {
+    const list = document.getElementById('presentation-display-list'), map = document.getElementById('presentation-display-map');
+    const plan = map.firstElementChild;
+    let reads = 0;
+    const own = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth');
+    Object.defineProperty(list, 'clientWidth', {configurable: true, get() { reads += 1; return own.get.call(this); }});
+    for (let i = 0; i < 3; i += 1) render();
+    renderPresentationOutputControl();
+    delete list.clientWidth;
+    return {reads, same: map.firstElementChild === plan, hidden: map.hidden};
+  });
+  assert.deepEqual(result, {reads: 0, same: true, hidden: false});
+});
+
+const omit = (display, key) => { const copy = {...display}; delete copy[key]; return copy; };
+for (const [name, displays] of [
+  ['without positions', DISPLAYS.map(({positionX, positionY, ...display}) => display)],
+  ['with one missing axis', [omit(DISPLAYS[0], 'positionX'), {...DISPLAYS[1], positionY: 0}]],
+  ['with a null axis', [DISPLAYS[0], {...DISPLAYS[1], positionY: null}, DISPLAYS[2]]],
+  ['without a size', [DISPLAYS[0], DISPLAYS[1], omit(DISPLAYS[2], 'width')]],
+  ['while mirrored', DISPLAYS.map((display, index) => index === 1 ? {...display, mirrored: true, selectable: false} : display)],
+]) {
+  test(`13 desktop display list falls back ${name}`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, 'desktop', {init: {script: presentationStub, arg: displays}});
+    await openDisplays(page);
+    let m = await mapState(page);
+    assert.deepEqual([m.hidden, m.inline, m.rows], [true, 0, displays.length], JSON.stringify(m));
+    // The short-window Host choice falls back the same way.
+    await page.setViewportSize({width: 900, height: 700});
+    await page.locator('#presentation-display-list button[data-presentation-display-id="laptop"]').click();
+    await frames(page);
+    m = await mapState(page);
+    assert.deepEqual([m.hidden, m.inline, m.screens.length], [true, 0, 0], JSON.stringify(m));
+    assert.ok(!m.calls.includes('show_presentation_display_identifiers'));
+  });
+}
+
+test('13 desktop map accepts a reported origin of zero', {skip, timeout: 120000}, async t => {
+  const pair = [{...DISPLAYS[0], positionX: 0, positionY: 0}, {...DISPLAYS[1], positionX: 1920, positionY: 0, width: 1920, height: 1080}];
+  const {page} = await open(t, 'desktop', {init: {script: presentationStub, arg: pair}});
+  await openDisplays(page);
+  const m = await mapState(page);
+  const by = Object.fromEntries(m.screens.map(screen => [screen.id, screen]));
+  assert.equal(m.hidden, false, JSON.stringify(m));
+  assert.ok(by.laptop.x < by.tv.x && Math.abs(by.laptop.y - by.tv.y) < 1 && Math.abs(by.laptop.w - by.tv.w) < 1, JSON.stringify(m));
+});
