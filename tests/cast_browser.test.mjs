@@ -261,6 +261,40 @@ test('discovery waits beyond 45 seconds for the authoritative terminal phase and
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
 });
 
+test('a receiver found during discovery connects at once and later scan rows keep its busy state',async t=>{
+  const page=await openManage(t);
+  await page.locator('#cast-discover').click();
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'discovering',busy:true,operation_id:1,renderers:[{device_key:'one',label:'Fixture TV'}]}});
+    fixture.resolve({accepted:true,operation_id:1});
+  });
+  assert.equal(await page.locator('#cast-discover').getAttribute('aria-busy'),'true');
+  const connect=page.locator('[data-cast-connect="one"]');
+  assert.equal(await connect.isEnabled(),true,'a found receiver is connectable while the scan continues');
+  assert.equal(await page.locator('[data-cast-device="one"] [data-cast-mode="live"]').isEnabled(),true);
+  await page.evaluate(()=>{window.foundRow=document.querySelector('[data-cast-device="one"]');});
+  await connect.click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/connect',payload:{device_key:'one'}});
+  assert.equal(await connect.getAttribute('aria-busy'),'true');
+  // Rust replaces the discovery operation: the scan is cancelled, found rows stay,
+  // and a late list refresh neither rebuilds the row nor ends its busy state.
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'connecting',busy:true,operation_id:2,discovery_outcome:'cancelled',
+      renderers:[{device_key:'one',label:'Fixture TV'},{device_key:'two',label:'Late TV'}]}});
+    fixture.resolve({accepted:true,operation_id:2},'/api/cast/connect');
+  });
+  assert.equal(await connect.getAttribute('aria-busy'),'true');
+  assert.equal(await connect.isDisabled(),true,'no second activation while connecting');
+  assert.equal(await page.evaluate(()=>window.foundRow===document.querySelector('[data-cast-device="one"]')),true);
+  assert.equal(await page.locator('[data-cast-connect="two"]').isDisabled(),true,'other rows wait for the connection');
+  await page.evaluate(()=>fixture.update({cast:{phase:'active',busy:false,connected:true,selected:'one',operation_id:2},
+    purek:{connected:true,room_name:'Fixture TV'},media_output:{authorized:true}}));
+  await idle(page,'[data-cast-connect="one"]');
+  await idle(page,'#cast-discover');
+  assert.equal(await connect.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await page.locator('[data-cast-device="two"]').count(),1,'the list keeps rows found before the connection');
+});
+
 test('Host can prepare a KTV QR while the discover button awaits its terminal snapshot',async t=>{
   const page=await openManage(t);
   await page.locator('#cast-discover').click();

@@ -283,6 +283,9 @@
   function paintReceivers(){
     const value=cast(),devices=Array.isArray(value.renderers)?value.renderers:[];
     const blocked=pending||waitingForNetwork()||switching()||castWorking()||selfTest?.busy()||value.self_test?.running||active();
+    // A receiver found during discovery is usable at once: Connect replaces the
+    // discovery operation in Rust (the scan stops, found rows stay).
+    const rowBlocked=pending||waitingForNetwork()||switching()||castWorking()&&!discovering()||selfTest?.busy()||value.self_test?.running||active();
     const discover=discoverButton;
     discover.disabled=Boolean(actions.has(discover)||blocked||snapshot?.connected);
     discover.dataset.i18n=actions.has(discover)||discovering()?"cast.searching":
@@ -329,7 +332,7 @@
       }
       text(row.querySelector("h4"),device.label);
       const selected=value.connected&&value.selected===device.device_key,connect=row.querySelector("[data-cast-connect]");
-      connect.disabled=Boolean(blocked||selected);
+      connect.disabled=Boolean(rowBlocked||selected);
       text(connect,t(actions.has(connect)?"purek.working":selected?"purek.connected":"purek.connectShort"));
       const label=t(device.preferences_persisted===false?"cast.deliveryThisRun":"cast.delivery");
       text(row.querySelector("p"),label);row.querySelector("[role=group]").setAttribute("aria-label",label);
@@ -337,13 +340,13 @@
       // stays stored for when the picture returns to pure media.
       const picture=value.devices?.[device.device_key]?.picture||"pure";
       for(const button of row.querySelectorAll("[data-cast-mode]")){
-        button.disabled=Boolean(blocked||picture==="composited");button.setAttribute("aria-pressed",String((value.devices?.[device.device_key]?.mode||"auto")===button.dataset.castMode));
+        button.disabled=Boolean(rowBlocked||picture==="composited");button.setAttribute("aria-pressed",String((value.devices?.[device.device_key]?.mode||"auto")===button.dataset.castMode));
         text(button,t(actions.has(button)?"purek.working":`cast.mode.${button.dataset.castMode}`));
       }
       const pictureLabel=t("cast.picture");
       text(row.querySelector(".cast-picture-label"),pictureLabel);row.querySelector(".cast-pictures").setAttribute("aria-label",pictureLabel);
       for(const button of row.querySelectorAll("[data-cast-picture]")){
-        button.disabled=Boolean(blocked);button.setAttribute("aria-pressed",String(picture===button.dataset.castPicture));
+        button.disabled=Boolean(rowBlocked);button.setAttribute("aria-pressed",String(picture===button.dataset.castPicture));
         text(button,t(actions.has(button)?"purek.working":`cast.picture.${button.dataset.castPicture}`));
       }
       // The connected receiver: why a composited picture fell back, or what

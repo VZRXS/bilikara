@@ -355,7 +355,7 @@ Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行�
 | --- | --- |
 | `POST /api/cast/mark-problem` | 仅 Host，接受空对象 `{}`。在当前投屏诊断中标记最近一段输出和时间，返回 `accepted` 和 `output`。尚无输出时返回 409。 |
 | `POST /api/cast/discover` | 逐网卡发现；可选 `description_url`（局域网 IPv4 描述地址）。已连接或会话占用播放时 409 |
-| `POST /api/cast/connect` | `device_key`（发现得到的设备行），或使用 `/api/purek/prepare` 已准备的房间（纯 K 二维码或普通 DLNA 描述地址）。接受后异步执行，返回操作 ID；结果经快照发布 |
+| `POST /api/cast/connect` | `device_key`（发现得到的设备行），或使用 `/api/purek/prepare` 已准备的房间（纯 K 二维码或普通 DLNA 描述地址）。接受后异步执行，返回操作 ID；结果经快照发布。扫描进行中也可以连接已发现的设备行：连接替换发现操作，扫描停止（`discovery_outcome: cancelled`），已发现的行保留 |
 | `POST /api/cast/disconnect` | 撤销纯 K 登记并等待 release 后才结束会话；可选布尔 `retain_room`，见“门店自检”。仅传 `discovery_operation_id` 时，只取消匹配的发现，保留已准备的房间 |
 | `POST /api/cast/output` | `{"enabled":bool}`，只切换输出、保留连接和登记 |
 | `POST /api/cast/probe` | `{}`，对已连接设备重新查询 GetProtocolInfo；不接受客户端提供的地址 |

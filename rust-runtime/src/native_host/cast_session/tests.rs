@@ -1968,6 +1968,36 @@ fn select_native_preview() {
 }
 
 #[test]
+fn connecting_a_found_receiver_replaces_discovery_and_keeps_found_rows() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let (key, discovery) = with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.replace(Request::Discover(None), Phase::Discovering);
+        let renderer = receiver.renderer();
+        let key = renderer_key(&renderer);
+        cast.renderers.push(renderer);
+        Ok((key, cast.cancel.clone()))
+    })
+    .unwrap();
+    // The Host UI offers Connect on rows found while the scan runs.
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    assert!(discovery.is_cancelled(), "Connect stops the running scan");
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        assert_eq!(cast.discovery_outcome, Some("cancelled"));
+        assert_ne!(cast.phase, Phase::Discovering);
+        assert!(cast.renderers.iter().any(|r| renderer_key(r) == key));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn preparing_ktv_supersedes_queued_discovery_but_preserves_other_pending_work() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
