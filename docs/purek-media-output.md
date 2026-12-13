@@ -407,6 +407,12 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
 - 电视画面 `picture`：`pure`（默认，纯媒体）或 `composited`（合成，见“合成投屏（L2，连续流）”）。合成总是直播交付，
   交付方式的选择仍保存，切回纯媒体后生效。`pure` 不写入文件，旧版本仍能读取。
 
+投屏会话的结束摘要另存于同目录的 `cast-session-ends.json`，只用于诊断，进程重启后仍能导出（运行时诊断 `diagnostics.cast_session_ends`）：
+
+- 写入时机：会话因错误结束且没有自动恢复（`ended`）、自动重连耗尽进入等待网络（`waiting_network`）、等待网络到期断开（`wait_expired`）。用户主动断开不写。
+- 内容：事件、墙钟时间、错误码、阶段、结束机制、去掉构建后缀的版本号，以及最后一次归档会话的最多 12 条阶段摘要。阶段摘要只保留 `stage`、`attempt`、`elapsed_ms`、`transport_error`、`http_status`、`upnp_code`、`disposition`；字符串必须是以字母开头、不含空格和 `/` 的代码，数字必须是非负整数，其他内容一律丢弃。不保存设备地址、URL、曲名、正文或凭据。
+- 最多 5 条、文件上限 64 KiB，最旧的先淘汰；不进入主 checkpoint。与 `cast-devices.json` 相同：Ready 之前只记在内存，Ready 时写盘；损坏或超限的原文件不覆盖、不阻止启动，导出显示 `available: false`。桌面导入工具不转换、不校验它。
+
 ## 交付模式与拉流
 
 - **模式 F（文件）**：T3 合流（`media-libav/cast_mux.c`）生成定长 MPEG-TS（自检的追加格为 faststart MP4）。

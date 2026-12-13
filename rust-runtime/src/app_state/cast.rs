@@ -1,5 +1,7 @@
 //! Persisted device choices. Addresses, credentials and active sessions never belong here.
 use super::*;
+#[cfg(feature = "native-host")]
+pub(crate) mod session_ends;
 pub(super) mod storage;
 use std::collections::BTreeMap;
 
@@ -230,6 +232,24 @@ impl AppState {
         self.data = Some(next);
         self.native_session.revision += 1;
         Ok(())
+    }
+}
+
+#[cfg(feature = "native-host")]
+impl AppState {
+    /// A diagnostic record; written at once after native startup is Ready,
+    /// otherwise kept for the startup commit.
+    pub(crate) fn cast_record_session_end(&mut self, record: session_ends::Record) {
+        let ready = !self.native_startup_pending;
+        if let Some(store) = self.cast_session_ends.as_mut() {
+            store.record(record, ready);
+        }
+    }
+
+    pub(crate) fn cast_session_ends(&self) -> Value {
+        self.cast_session_ends
+            .as_ref()
+            .map_or(Value::Null, session_ends::Store::snapshot)
     }
 }
 

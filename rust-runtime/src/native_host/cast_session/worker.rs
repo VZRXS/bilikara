@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_state::cast::session_ends;
 use crate::app_state::{AppStateRequest, PlaylistItem};
 use crate::dlna::{
     ErrorCode, Operation,
@@ -751,12 +752,15 @@ fn restore_with_output(
             .map(|input| input.playback_generation);
         let local_output_active = app.native().local_output.controller.owns_playback;
         let network_generation = app.native().network.generation();
+        let app_version = app.native().installed_app_version();
         let state = &mut app.native().cast;
         if state.operation == id {
             clear_file_delivery(state);
         }
         let mut hand_back = state.owns_playback || state.resume.is_some();
         let mut failure = failure;
+        // A restart-surviving summary for the diagnostics export (session_ends).
+        let mut persisted: Option<(session_ends::Event, String)> = None;
         if state.operation == id
             && output.is_some()
             && let (Some(trace), Some(code)) = (&state.trace, &failure)
@@ -828,6 +832,10 @@ fn restore_with_output(
                         transient || (failure.as_deref() == Some("cancelled") && timeout);
                     if r.wait.is_some() && timeout {
                         failure = Some("cast_network_wait_expired".into());
+                        persisted = Some((
+                            session_ends::Event::WaitExpired,
+                            "cast_network_wait_expired".into(),
+                        ));
                         hand_back = false;
                     } else if transient
                         && r.wait.is_none()
@@ -850,6 +858,10 @@ fn restore_with_output(
                         }) {
                             Ok(lease) => {
                                 if r.wait.is_none() {
+                                    persisted = Some((
+                                        session_ends::Event::WaitingNetwork,
+                                        r.cause.clone(),
+                                    ));
                                     r.deadline = now + state.network_wait_limit();
                                     r.wait = Some(WaitNetwork {
                                         wake: Arc::default(),
@@ -924,12 +936,70 @@ fn restore_with_output(
             state.capability_probe_running = false;
             state.receiver_state = None;
         }
+        let ended = state.operation == id
+            && state.reconnect.is_none()
+            && state
+                .error_code
+                .as_deref()
+                .is_some_and(|code| code != "cancelled" && code != "cast_network_wait_expired");
+        if persisted.is_none() && ended {
+            persisted = state
+                .error_code
+                .clone()
+                .map(|code| (session_ends::Event::Ended, code));
+        }
+        let record = persisted.map(|(event, reason)| {
+            session_end_record(event, reason, app_version, state.trace.as_deref())
+        });
+        if let Some(record) = record {
+            app.cast_record_session_end(record);
+        }
         if hand_back && generation.is_some() {
             hand_back_local(app, id)?;
         }
         app.native().revision += 1;
         Ok(())
     });
+}
+
+/// The bounded, classified record of a session end that survives a restart:
+/// the worker's own code and wall time plus the trace's latest archived stage
+/// summaries, filtered through the session_ends allowlist.
+fn session_end_record(
+    event: session_ends::Event,
+    reason: String,
+    app_version: Option<String>,
+    trace: Option<&SessionTrace>,
+) -> session_ends::Record {
+    let end = trace.and_then(SessionTrace::last_end);
+    let text = |field: &str| {
+        end.as_ref()
+            .and_then(|end| end[field].as_str())
+            .filter(|value| session_ends::code(value))
+            .map(str::to_owned)
+    };
+    let stages = end
+        .as_ref()
+        .and_then(|end| end["stages"].as_array())
+        .map(|stages| {
+            let start = stages.len().saturating_sub(session_ends::MAX_STAGES);
+            stages[start..]
+                .iter()
+                .filter_map(session_ends::stage_summary)
+                .collect()
+        })
+        .unwrap_or_default();
+    session_ends::Record {
+        event,
+        at_unix_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
+        reason,
+        stage: text("stage"),
+        end_mechanism: text("end_mechanism"),
+        app_version: session_ends::app_version(app_version),
+        stages,
+    }
 }
 
 struct ConnectContext<'a> {

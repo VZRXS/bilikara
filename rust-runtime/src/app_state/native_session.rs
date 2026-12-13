@@ -2448,6 +2448,8 @@ impl AppState {
         "purek":purek,
         "cast":cast,
         "cast_self_test":self.native_session.cast.self_test.trace.as_ref().map(|t|t.report().diagnostics()["cast_self_test"].clone()),
+        // Session ends saved across Host restarts (the trace above is per process).
+        "cast_session_ends":self.cast_session_ends(),
         "gatcha_task":self.native_session.login.gacha_snapshot(),
         "ear_monitor":{
             "timing":self.native_session.ear_timing.snapshot(),

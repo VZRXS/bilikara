@@ -184,7 +184,9 @@ separate `cast-devices.json` beside `host-state.json`, never in the checkpoint;
 they are not written before native startup is Ready, and the desktop import tool
 neither converts nor validates them (a native directory copy carries the file
 unchanged). The same storage and Ready boundary applies to `host-network.json`,
-which holds the preferred listener port and same-SSID switch preference.
+which holds the preferred listener port and same-SSID switch preference, and to
+the diagnostics-only `cast-session-ends.json` (at most five bounded session-end
+summaries of classified codes and stage numbers, exported after a restart).
 Self-test sample B ships in desktop `cast-samples/` resources outside frontend
 dist, in Android APK assets unless `bilikara.includeCastSamples=false`, and in
 the iOS device app bundle through the checked XcodeGen resource inputs. The

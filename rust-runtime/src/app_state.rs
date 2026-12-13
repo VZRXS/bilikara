@@ -1229,6 +1229,8 @@ pub struct AppState {
     native_storage: Option<NativeHostStorage>,
     cast_storage: Option<cast::storage::Storage>,
     cast_startup_dirty: bool,
+    #[cfg(feature = "native-host")]
+    cast_session_ends: Option<cast::session_ends::Store>,
     // Process-local startup transaction, completed at Ready or discarded on Shutdown.
     native_startup_pending: bool,
     next_cache_attempt_token: u64,
@@ -1288,6 +1290,8 @@ impl Default for AppState {
             native_storage: None,
             cast_storage: None,
             cast_startup_dirty: false,
+            #[cfg(feature = "native-host")]
+            cast_session_ends: None,
             native_startup_pending: false,
             next_cache_attempt_token: 0,
             next_item_incarnation_id: 0,
@@ -5940,6 +5944,10 @@ impl AppState {
                 self.native_storage = None;
                 self.cast_storage = None;
                 self.cast_startup_dirty = false;
+                #[cfg(feature = "native-host")]
+                {
+                    self.cast_session_ends = None;
+                }
                 self.native_startup_pending = false;
                 self.internet_remote_peers.clear();
                 self.player_controls.clear();

@@ -4087,3 +4087,108 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     assert_eq!(late.code, "cast_not_recovering");
     as_remote("/api/player/control", play).unwrap();
 }
+
+#[test]
+fn cast_session_ends_survive_a_host_restart_in_the_diagnostics_export() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(120, false);
+    let directory = host.context.directory.clone();
+    let cast = |reconnect_left: bool| {
+        let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+        with_app(|app| {
+            let state = &mut app.native().cast;
+            state.reconnect = None;
+            state.pending = None;
+            state.operation += 1;
+            state.playback_generation = generation;
+            state.owns_playback = true;
+            state.output_enabled = true;
+            state.connected = true;
+            state.selected = Some("receiver".into());
+            state.position = 21.0;
+            if !reconnect_left {
+                state.phase = Phase::Active;
+            }
+            Ok(state.operation)
+        })
+        .unwrap()
+    };
+    let expire = || {
+        with_app(|app| {
+            let state = &mut app.native().cast;
+            state.pending.take();
+            state.reconnect.as_mut().unwrap().deadline = Instant::now();
+            Ok(())
+        })
+        .unwrap()
+    };
+    let ends =
+        || with_app(|app| Ok(app.native_diagnostics()["cast_session_ends"].clone())).unwrap();
+    // An ordinary user disconnect is not a failure and writes nothing.
+    let operation = cast(false);
+    worker::restore(operation, None);
+    assert_eq!(ends()["entries"], json!([]));
+    // Reconnects exhausted -> network wait -> wait expired.
+    let operation = cast(false);
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    assert_eq!(
+        ends()["entries"],
+        json!([]),
+        "an automatic reconnect is still recovering"
+    );
+    expire();
+    worker::restore(operation, Some("timeout".into()));
+    expire();
+    worker::restore(operation, Some("timeout".into()));
+    // A non-transient failure ends the session without recovery.
+    let operation = cast(false);
+    worker::restore(operation, Some("cast_live_rejected".into()));
+    let summary = |value: &Value| {
+        value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|end| {
+                (
+                    end["event"].as_str().unwrap().to_owned(),
+                    end["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        (
+            "waiting_network".to_owned(),
+            "cast_receiver_unreachable".to_owned(),
+        ),
+        (
+            "wait_expired".to_owned(),
+            "cast_network_wait_expired".to_owned(),
+        ),
+        ("ended".to_owned(), "cast_live_rejected".to_owned()),
+    ];
+    let before = ends();
+    assert_eq!(summary(&before), expected);
+    assert_eq!(before["available"], true);
+    assert!(before["entries"][0]["at_unix_ms"].as_u64().unwrap() > 1_700_000_000_000);
+    let saved = std::fs::read_to_string(directory.join("cast-session-ends.json")).unwrap();
+    assert!(
+        !saved.contains("receiver\""),
+        "no device identity is saved: {saved}"
+    );
+    // A new Host process: the trace is gone, the saved summaries are exported.
+    crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+    let seed = serde_json::from_value(json!({"session_users":["Alice"],"session_started_at":1,
+        "session_played_file":"session.json","updated_at":1}))
+    .unwrap();
+    assert!(
+        crate::app_state::initialize_native_host(&directory, seed)
+            .error()
+            .is_none()
+    );
+    let after = ends();
+    assert_eq!(summary(&after), expected);
+    assert!(with_app(|app| Ok(app.native_diagnostics()["cast"].is_null())).unwrap());
+}

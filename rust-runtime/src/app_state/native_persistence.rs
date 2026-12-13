@@ -123,6 +123,10 @@ impl AppState {
                 return storage_error_response(error);
             }
             self.native_startup_pending = false;
+            #[cfg(feature = "native-host")]
+            if let Some(store) = self.cast_session_ends.as_mut() {
+                store.flush();
+            }
             if self.cast_startup_dirty {
                 if let Some(storage) = &self.cast_storage
                     && storage.save(&data.cast).is_err()
@@ -192,6 +196,10 @@ impl AppState {
             let (storage, preferences) = cast::storage::Storage::load(directory);
             data.cast = preferences;
             self.cast_storage = Some(storage);
+            #[cfg(feature = "native-host")]
+            {
+                self.cast_session_ends = Some(cast::session_ends::Store::load(directory));
+            }
         }
         response
     }

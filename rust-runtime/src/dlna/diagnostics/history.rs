@@ -107,6 +107,15 @@ impl SessionTrace {
         drop(old);
         self.lock().previous_sessions = history;
     }
+    /// The latest archived session end (already classified, bounded facts),
+    /// for the restart-surviving summary the cast session persists.
+    pub(crate) fn last_end(&self) -> Option<Value> {
+        let state = self.lock();
+        state
+            .previous_sessions
+            .back()
+            .and_then(|end| serde_json::to_value(end).ok())
+    }
     pub(crate) fn archive_cancelled(&self) {
         let mut state = self.lock();
         if state.archive_state == ArchiveState::ReceiverConnection {
